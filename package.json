@@ -1,0 +1,74 @@
+{
+  "name": "owlgate",
+  "version": "0.1.0",
+  "description": "Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot for Orca",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/matrix7095/owlgate.git"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "owlgate": "./bin/owlgate.mjs"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "policy/",
+    "templates/",
+    "prompts/",
+    "skills/",
+    "orca-plugin.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "contracts:generate": "node --import tsx tools/generate-contracts.ts",
+    "contracts:check": "node --import tsx tools/generate-contracts.ts --check",
+    "typecheck": "tsc --noEmit",
+    "build": "node --import tsx tools/build.ts",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:arch": "vitest run tests/arch",
+    "test:invariants": "vitest run tests/invariants",
+    "test:conformance": "vitest run tests/conformance",
+    "test:contract": "vitest run tests/contract",
+    "test:migration": "vitest run tests/migration",
+    "test:policy": "vitest run tests/policy",
+    "test:integration": "vitest run tests/integration",
+    "test:plugin": "vitest run tests/plugin",
+    "test:meta": "vitest run tests/meta",
+    "check:invariants": "node --import tsx tools/check-invariants.ts",
+    "check:rules": "node --import tsx tools/check-rules.ts",
+    "check:exceptions": "node --import tsx tools/check-exceptions.ts",
+    "check:schema-compat": "node --import tsx tools/check-schema-compat.ts",
+    "check:deps": "node --import tsx tools/check-deps.ts",
+    "check:tla": "node --import tsx tools/check-tla.ts",
+    "check:pr-governance": "node --import tsx tools/check-pr-governance.ts",
+    "verify": "npm run contracts:check && npm run check:deps && npm run typecheck && npm run check:invariants && npm run check:rules && npm run check:exceptions && npm run check:schema-compat && npm run check:tla && npm run build && npm run test",
+    "mutation": "stryker run",
+    "changeset": "changeset"
+  },
+  "dependencies": {
+    "canonicalize": "5.1.0",
+    "picomatch": "4.0.7",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.1.0",
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
+    "@types/node": "26.6.11",
+    "ajv": "8.20.0",
+    "esbuild": "0.28.2",
+    "fast-check": "4.11.0",
+    "json-schema-to-typescript": "16.0.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

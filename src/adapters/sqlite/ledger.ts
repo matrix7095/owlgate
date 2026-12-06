@@ -1,0 +1,548 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { PRE_DISPATCH_ROUND, projectRunsFromEvents } from "../../kernel/events.js";
+import type { LedgerEvent, RunRecord, Store } from "../../kernel/ports.js";
+import {
+  CURRENT_LEDGER_VERSION,
+  ensureLedgerMigrated,
+  type MigrationCheckResult,
+} from "./migrations.js";
+
+export class SqliteLedger implements Store {
+  readonly db: DatabaseSync;
+  readonly migrationState: MigrationCheckResult;
+  private inImmediateTx = false;
+
+  constructor(dbPath: string, binaryVersion: number = CURRENT_LEDGER_VERSION) {
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.migrationState = ensureLedgerMigrated(this.db, dbPath, binaryVersion);
+  }
+
+  private assertWritable(): void {
+    if (this.migrationState.readOnly) {
+      throw new Error(
+        `Ledger schema v${this.migrationState.dbVersion} requires min_writer>=${this.migrationState.minWriter}; opening read-only. Please upgrade owlgate.`,
+      );
+    }
+  }
+
+  private withImmediateTransaction<T>(fn: (rollback: () => void) => T): T {
+    this.assertWritable();
+    if (this.inImmediateTx) {
+      throw new Error("Nested IMMEDIATE transaction is not supported");
+    }
+    this.db.exec("BEGIN IMMEDIATE;");
+    this.inImmediateTx = true;
+    let rolledBack = false;
+    const rollback = (): void => {
+      if (!rolledBack) {
+        rolledBack = true;
+        this.inImmediateTx = false;
+        this.db.exec("ROLLBACK;");
+      }
+    };
+    try {
+      const result = fn(rollback);
+      if (!rolledBack) {
+        this.db.exec("COMMIT;");
+      }
+      return result;
+    } catch (err) {
+      try {
+        rollback();
+      } catch {
+        // SQLite may have already rolled back the transaction on I/O or constraint abort.
+      }
+      throw err;
+    } finally {
+      this.inImmediateTx = false;
+    }
+  }
+
+  appendEvent(event: Omit<LedgerEvent, "seq">): LedgerEvent {
+    return this.withImmediateTransaction(() => {
+      const stmt = this.db.prepare(
+        `INSERT INTO events
+          (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const info = stmt.run(
+        event.run_id,
+        event.at,
+        event.phase,
+        event.kind,
+        event.decision,
+        event.reason,
+        event.evidence_ref,
+        event.result,
+        event.rollback_plan,
+        JSON.stringify(event.payload),
+      );
+      const seq = Number(info.lastInsertRowid);
+      const full: LedgerEvent = { seq, ...event };
+      this.syncRunsTable();
+      return full;
+    });
+  }
+
+  acquireSettleLease(runId: string, token: string, at: string): boolean {
+    return this.withImmediateTransaction((rollback) => {
+      const updated = this.db
+        .prepare(
+          `UPDATE runs
+           SET settle_token = ?, status = 'settling', updated_at = ?
+           WHERE run_id = ? AND settled_at IS NULL AND settle_token IS NULL`,
+        )
+        .run(token, at, runId);
+      if (Number(updated.changes) === 0) {
+        rollback();
+        return false;
+      }
+      this.db
+        .prepare(
+          `INSERT INTO events
+            (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+           VALUES (?, ?, 'settling', 'lease_acquired', '', 'acquire settle lease', '', 'acquired', '', ?)`,
+        )
+        .run(runId, at, JSON.stringify({ settle_token: token }));
+      return true;
+    });
+  }
+
+  listEvents(runId?: string): readonly LedgerEvent[] {
+    const rows = (
+      runId
+        ? this.db.prepare("SELECT * FROM events WHERE run_id = ? ORDER BY seq ASC").all(runId)
+        : this.db.prepare("SELECT * FROM events ORDER BY seq ASC").all()
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => ({
+      seq: Number(row["seq"]),
+      run_id: String(row["run_id"]),
+      at: String(row["at"]),
+      phase: String(row["phase"]) as LedgerEvent["phase"],
+      kind: String(row["kind"]) as LedgerEvent["kind"],
+      decision: String(row["decision"]),
+      reason: String(row["reason"]),
+      evidence_ref: String(row["evidence_ref"]),
+      result: String(row["result"]),
+      rollback_plan: String(row["rollback_plan"]),
+      payload: JSON.parse(String(row["payload_json"])) as Record<string, unknown>,
+    }));
+  }
+
+  getRun(runId: string): RunRecord | null {
+    const row = this.db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      return null;
+    }
+    return this.rowToRun(row);
+  }
+
+  listRuns(): readonly RunRecord[] {
+    const rows = this.db.prepare("SELECT * FROM runs ORDER BY run_id ASC").all() as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((r) => this.rowToRun(r));
+  }
+
+  rebuildRuns(): readonly RunRecord[] {
+    return this.withImmediateTransaction(() => {
+      this.syncRunsTable();
+      return this.listRuns();
+    });
+  }
+
+  getKv(key: string, nowIso?: string): string | null {
+    const row = this.db
+      .prepare("SELECT value, expires_at FROM kv WHERE key = ?")
+      .get(key) as { value?: string; expires_at?: string | null } | undefined;
+    if (!row || typeof row.value !== "string") return null;
+    if (row.expires_at && nowIso && row.expires_at <= nowIso) {
+      return null;
+    }
+    return row.value;
+  }
+
+  setKv(key: string, value: string, expiresAt: string | null = null): void {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO kv(key, value, expires_at) VALUES(?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
+      )
+      .run(key, value, expiresAt);
+  }
+
+  deleteKv(key: string): void {
+    this.assertWritable();
+    this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+  }
+
+  getPreflightCache(input: {
+    readonly repoRoot: string;
+    readonly baseSha: string;
+    readonly headSha: string;
+    readonly treeSha: string;
+    readonly cmdHash: string;
+  }): { readonly passed: boolean; readonly outputSummary: string; readonly recordedAt: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT passed, output_summary, recorded_at FROM preflight_cache
+         WHERE repo_root = ? AND base_sha = ? AND head_sha = ? AND tree_sha = ? AND cmd_hash = ?`,
+      )
+      .get(input.repoRoot, input.baseSha, input.headSha, input.treeSha, input.cmdHash) as
+      | { passed?: number; output_summary?: string; recorded_at?: string }
+      | undefined;
+    if (!row || typeof row.passed !== "number") return null;
+    return {
+      passed: row.passed === 1,
+      outputSummary: String(row.output_summary ?? ""),
+      recordedAt: String(row.recorded_at ?? ""),
+    };
+  }
+
+  setPreflightCache(input: {
+    readonly repoRoot: string;
+    readonly baseSha: string;
+    readonly headSha: string;
+    readonly treeSha: string;
+    readonly cmdHash: string;
+    readonly passed: boolean;
+    readonly outputSummary: string;
+    readonly recordedAt: string;
+  }): void {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO preflight_cache
+          (repo_root, base_sha, head_sha, tree_sha, cmd_hash, passed, output_summary, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(repo_root, base_sha, head_sha, tree_sha, cmd_hash)
+         DO UPDATE SET passed = excluded.passed, output_summary = excluded.output_summary, recorded_at = excluded.recorded_at`,
+      )
+      .run(
+        input.repoRoot,
+        input.baseSha,
+        input.headSha,
+        input.treeSha,
+        input.cmdHash,
+        input.passed ? 1 : 0,
+        input.outputSummary,
+        input.recordedAt,
+      );
+  }
+
+  countRoundsForBranchBase(repo: string, branch: string, baseSha: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM runs
+         WHERE repo = ? AND branch = ? AND base_sha = ? AND gate = 'release-qa' AND round > ?`,
+      )
+      .get(repo, branch, baseSha, PRE_DISPATCH_ROUND) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  reserveReleaseQaRound(input: {
+    readonly repo: string;
+    readonly branch: string;
+    readonly baseSha: string;
+    readonly maxRounds: number;
+    readonly maxExtendedRounds: number;
+    readonly extended: boolean;
+    readonly event: Omit<LedgerEvent, "seq">;
+  }):
+    | { readonly ok: true; readonly round: number; readonly event: LedgerEvent }
+    | {
+        readonly ok: false;
+        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED";
+        readonly prevRounds: number;
+      } {
+    return this.withImmediateTransaction((rollback) => {
+      const prevRounds = this.countRoundsForBranchBase(input.repo, input.branch, input.baseSha);
+      if (prevRounds >= input.maxExtendedRounds) {
+        rollback();
+        return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
+      }
+      if (prevRounds >= input.maxRounds && !input.extended) {
+        rollback();
+        return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+      }
+      const round = prevRounds + 1;
+      const payload = { ...input.event.payload, round };
+      const info = this.db
+        .prepare(
+          `INSERT INTO events
+            (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.event.run_id,
+          input.event.at,
+          input.event.phase,
+          input.event.kind,
+          input.event.decision,
+          input.event.reason,
+          input.event.evidence_ref,
+          input.event.result,
+          input.event.rollback_plan,
+          JSON.stringify(payload),
+        );
+      this.syncRunsTable();
+      return { ok: true, round, event: { seq: Number(info.lastInsertRowid), ...input.event, payload } };
+    });
+  }
+
+  settleArbitrationUnderRoundCap(input: {
+    readonly repo: string;
+    readonly branch: string;
+    readonly baseSha: string;
+    readonly targetRound: number;
+    readonly maxExtendedRounds: number;
+    readonly candidateDecision: NonNullable<RunRecord["decision"]>;
+    readonly event: Omit<LedgerEvent, "seq">;
+  }): {
+    readonly effectiveDecision: NonNullable<RunRecord["decision"]>;
+    readonly effectiveRounds: number;
+    readonly ledgerSeq: number;
+  } {
+    return this.withImmediateTransaction(() => {
+      const branchRounds = this.countRoundsForBranchBase(input.repo, input.branch, input.baseSha);
+      const effectiveRounds = Math.max(input.targetRound, branchRounds);
+      const effectiveDecision: NonNullable<RunRecord["decision"]> =
+        effectiveRounds >= input.maxExtendedRounds &&
+        (input.candidateDecision === "EXTEND" || input.candidateDecision === "WAIVE_AND_MERGE")
+          ? "ESCALATE_HUMAN"
+          : input.candidateDecision;
+      const phase = effectiveDecision === "ESCALATE_HUMAN" ? "escalated" : "completed";
+      const info = this.db
+        .prepare(
+          `INSERT INTO events
+            (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.event.run_id,
+          input.event.at,
+          phase,
+          input.event.kind,
+          effectiveDecision,
+          input.event.reason,
+          input.event.evidence_ref,
+          input.event.result,
+          input.event.rollback_plan,
+          JSON.stringify(input.event.payload),
+        );
+      this.syncRunsTable();
+      return { effectiveDecision, effectiveRounds, ledgerSeq: Number(info.lastInsertRowid) };
+    });
+  }
+
+  recordPreDispatchStop(input: {
+    readonly runId: string;
+    readonly at: string;
+    readonly repo: string;
+    readonly branch: string;
+    readonly baseSha: string;
+    readonly headSha: string;
+    readonly gate: RunRecord["gate"];
+    readonly authorSessionId: string;
+    readonly reason: string;
+    readonly result: string;
+    readonly extraPayload?: Readonly<Record<string, unknown>>;
+  }): void {
+    this.withImmediateTransaction(() => {
+      const insert = this.db.prepare(
+        `INSERT INTO events
+          (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insert.run(
+        input.runId,
+        input.at,
+        "preflight",
+        "run_created",
+        "",
+        `${input.gate} (pre-dispatch stop)`,
+        "",
+        input.result,
+        "",
+        JSON.stringify({
+          repo: input.repo,
+          branch: input.branch,
+          base_sha: input.baseSha,
+          head_sha: input.headSha,
+          gate: input.gate,
+          round: PRE_DISPATCH_ROUND,
+          author_session_id: input.authorSessionId,
+        }),
+      );
+      insert.run(
+        input.runId,
+        input.at,
+        "escalated",
+        "settled",
+        "ESCALATE_HUMAN",
+        input.reason,
+        "",
+        input.result,
+        "",
+        JSON.stringify({
+          gate: input.gate,
+          decision: "ESCALATE_HUMAN",
+          repo: input.repo,
+          branch: input.branch,
+          head_sha: input.headSha,
+          ...(input.extraPayload ?? {}),
+        }),
+      );
+      this.syncRunsTable();
+    });
+  }
+
+  listBranchReleaseQaHistory(
+    repo: string,
+    branch: string,
+    baseSha: string,
+  ): {
+    readonly rejectedRuns: readonly RunRecord[];
+    readonly latestRejectedRun: RunRecord | null;
+    readonly latestRejectedBlockingIds: readonly string[];
+    readonly rejectedBlockingCounts: readonly number[];
+    readonly waivedFindingIds: readonly string[];
+  } {
+    const runs = this.listRuns()
+      .filter((r) => r.repo === repo && r.branch === branch && r.base_sha === baseSha && r.gate === "release-qa" && r.round > PRE_DISPATCH_ROUND)
+      .sort((a, b) => a.round - b.round);
+    const runIds = new Set(runs.map((r) => r.run_id));
+    const events = this.listEvents();
+    const blockingIdsByRun = new Map<string, readonly string[]>();
+    const blockingCountByRun = new Map<string, number>();
+    const waived = new Set<string>();
+
+    const rejectedRuns = runs.filter((r) => r.decision === "REJECTED");
+    const latestRejectedRun = rejectedRuns.length > 0 ? rejectedRuns[rejectedRuns.length - 1]! : null;
+    const latestRejectedRunId = latestRejectedRun?.run_id ?? null;
+
+    for (const ev of events) {
+      if (ev.kind !== "settled") continue;
+      if (ev.payload["gate"] === "release-qa" && runIds.has(ev.run_id) && ev.decision === "REJECTED") {
+        const ids = Array.isArray(ev.payload["blockingFindingIds"])
+          ? (ev.payload["blockingFindingIds"] as unknown[]).filter((x): x is string => typeof x === "string")
+          : [];
+        const cnt = typeof ev.payload["blockingCount"] === "number" ? ev.payload["blockingCount"] : Math.max(1, ids.length);
+        blockingIdsByRun.set(ev.run_id, ids);
+        blockingCountByRun.set(ev.run_id, cnt);
+      }
+      // Scope waivers strictly to EXTEND/WAIVE_AND_MERGE arbitrations targeting the latest rejected run.
+      if (
+        ev.payload["gate"] === "arbitration" &&
+        (ev.decision === "EXTEND" || ev.decision === "WAIVE_AND_MERGE") &&
+        latestRejectedRunId !== null &&
+        ev.payload["disputed_run_id"] === latestRejectedRunId
+      ) {
+        const wIds = ev.payload["waived_finding_ids"];
+        if (Array.isArray(wIds)) {
+          for (const id of wIds) {
+            if (typeof id === "string" && /^F[1-9][0-9]*$/.test(id)) waived.add(id);
+          }
+        }
+      }
+    }
+
+    const rejectedBlockingCounts = rejectedRuns.map((r) => blockingCountByRun.get(r.run_id) ?? 1);
+    const latestRejectedBlockingIds = latestRejectedRun ? (blockingIdsByRun.get(latestRejectedRun.run_id) ?? []) : [];
+
+    return {
+      rejectedRuns,
+      latestRejectedRun,
+      latestRejectedBlockingIds,
+      rejectedBlockingCounts,
+      waivedFindingIds: [...waived],
+    };
+  }
+
+  findLatestApprovedRunByPatchId(repo: string, patchId: string): {
+    readonly run_id: string;
+    readonly verdict: "APPROVED" | "WAIVE_AND_MERGE";
+  } | null {
+    const events = this.listEvents();
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]!;
+      if (
+        ev.kind === "attestation_issued" &&
+        ev.payload["repo"] === repo &&
+        ev.payload["patch_id"] === patchId &&
+        (ev.payload["verdict"] === "APPROVED" || ev.payload["verdict"] === "WAIVE_AND_MERGE")
+      ) {
+        return {
+          run_id: ev.run_id,
+          verdict: ev.payload["verdict"],
+        };
+      }
+    }
+    return null;
+  }
+
+  private syncRunsTable(): void {
+    if (!this.inImmediateTx) {
+      throw new Error("syncRunsTable must run inside an active IMMEDIATE transaction");
+    }
+    const projected = projectRunsFromEvents(this.listEvents());
+    this.db.exec("DELETE FROM runs;");
+    const insert = this.db.prepare(
+      `INSERT INTO runs
+        (run_id, repo, branch, base_sha, head_sha, gate, round, status,
+         author_session_id, reviewer_session_id, decision, settle_token, settled_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const run of projected.values()) {
+      insert.run(
+        run.run_id,
+        run.repo,
+        run.branch,
+        run.base_sha,
+        run.head_sha,
+        run.gate,
+        run.round,
+        run.status,
+        run.author_session_id,
+        run.reviewer_session_id,
+        run.decision,
+        run.settle_token,
+        run.settled_at,
+        run.updated_at,
+      );
+    }
+  }
+
+  private rowToRun(row: Record<string, unknown>): RunRecord {
+    return {
+      run_id: String(row["run_id"]),
+      repo: String(row["repo"]),
+      branch: String(row["branch"]),
+      base_sha: String(row["base_sha"]),
+      head_sha: String(row["head_sha"]),
+      gate: String(row["gate"]) as RunRecord["gate"],
+      round: Number(row["round"]),
+      status: String(row["status"]) as RunRecord["status"],
+      author_session_id: String(row["author_session_id"]),
+      reviewer_session_id:
+        row["reviewer_session_id"] === null ? null : String(row["reviewer_session_id"]),
+      decision: row["decision"] === null ? null : (String(row["decision"]) as RunRecord["decision"]),
+      settle_token: row["settle_token"] === null ? null : String(row["settle_token"]),
+      settled_at: row["settled_at"] === null ? null : String(row["settled_at"]),
+      updated_at: String(row["updated_at"]),
+    };
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

@@ -1,0 +1,237 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const ROOT = resolve(import.meta.dirname, "..");
+
+export interface SchemaBreakingChange {
+  readonly schema: string;
+  readonly path: string;
+  readonly reason: string;
+}
+
+type JsonObj = Record<string, unknown>;
+
+function isObj(v: unknown): v is JsonObj {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+export function diffSchemas(
+  schemaName: string,
+  prev: JsonObj,
+  next: JsonObj,
+  path = "#",
+): SchemaBreakingChange[] {
+  const issues: SchemaBreakingChange[] = [];
+
+  if (prev["type"] !== undefined && prev["type"] !== next["type"]) {
+    issues.push({
+      schema: schemaName,
+      path,
+      reason: `type changed from ${JSON.stringify(prev["type"])} to ${JSON.stringify(next["type"])}`,
+    });
+  }
+
+  if (prev["const"] !== undefined && JSON.stringify(prev["const"]) !== JSON.stringify(next["const"])) {
+    issues.push({
+      schema: schemaName,
+      path,
+      reason: `const changed from ${JSON.stringify(prev["const"])} to ${JSON.stringify(next["const"])}`,
+    });
+  }
+
+  if (Array.isArray(prev["enum"])) {
+    const nextEnum = Array.isArray(next["enum"]) ? new Set(next["enum"].map((x) => JSON.stringify(x))) : null;
+    if (!nextEnum) {
+      issues.push({ schema: schemaName, path, reason: "enum constraint removed or replaced incompatibly" });
+    } else {
+      for (const val of prev["enum"]) {
+        if (!nextEnum.has(JSON.stringify(val))) {
+          issues.push({
+            schema: schemaName,
+            path,
+            reason: `enum value ${JSON.stringify(val)} removed (tightening enum)`,
+          });
+        }
+      }
+    }
+  }
+
+  if (prev["additionalProperties"] !== false && next["additionalProperties"] === false) {
+    issues.push({
+      schema: schemaName,
+      path,
+      reason: "additionalProperties tightened to false",
+    });
+  }
+
+  if (typeof prev["minLength"] === "number" && typeof next["minLength"] === "number" && next["minLength"] > prev["minLength"]) {
+    issues.push({ schema: schemaName, path, reason: `minLength increased (${prev["minLength"]} -> ${next["minLength"]})` });
+  }
+  if (typeof prev["maxLength"] === "number" && typeof next["maxLength"] === "number" && next["maxLength"] < prev["maxLength"]) {
+    issues.push({ schema: schemaName, path, reason: `maxLength decreased (${prev["maxLength"]} -> ${next["maxLength"]})` });
+  }
+  if (typeof prev["minimum"] === "number" && typeof next["minimum"] === "number" && next["minimum"] > prev["minimum"]) {
+    issues.push({ schema: schemaName, path, reason: `minimum increased (${prev["minimum"]} -> ${next["minimum"]})` });
+  }
+  if (typeof prev["maximum"] === "number" && typeof next["maximum"] === "number" && next["maximum"] < prev["maximum"]) {
+    issues.push({ schema: schemaName, path, reason: `maximum decreased (${prev["maximum"]} -> ${next["maximum"]})` });
+  }
+  if (typeof prev["pattern"] === "string" && next["pattern"] !== prev["pattern"]) {
+    issues.push({
+      schema: schemaName,
+      path,
+      reason: `pattern changed from ${JSON.stringify(prev["pattern"])} to ${JSON.stringify(next["pattern"])}`,
+    });
+  }
+
+  const prevReq = new Set(Array.isArray(prev["required"]) ? (prev["required"] as string[]) : []);
+  const nextReq = Array.isArray(next["required"]) ? (next["required"] as string[]) : [];
+  for (const field of nextReq) {
+    if (!prevReq.has(field)) {
+      issues.push({
+        schema: schemaName,
+        path,
+        reason: `field "${field}" added to required`,
+      });
+    }
+  }
+
+  if (isObj(prev["properties"])) {
+    const nextProps = isObj(next["properties"]) ? next["properties"] : {};
+    for (const [propName, prevProp] of Object.entries(prev["properties"])) {
+      const nextProp = nextProps[propName];
+      if (!isObj(nextProp)) {
+        issues.push({
+          schema: schemaName,
+          path: `${path}.properties.${propName}`,
+          reason: `property "${propName}" deleted`,
+        });
+      } else if (isObj(prevProp)) {
+        issues.push(...diffSchemas(schemaName, prevProp, nextProp, `${path}.properties.${propName}`));
+      }
+    }
+  }
+
+  if (isObj(prev["definitions"]) && isObj(next["definitions"])) {
+    for (const [defName, prevDef] of Object.entries(prev["definitions"])) {
+      const nextDef = next["definitions"][defName];
+      if (!isObj(nextDef)) {
+        issues.push({
+          schema: schemaName,
+          path: `${path}.definitions.${defName}`,
+          reason: `definition "${defName}" deleted`,
+        });
+      } else if (isObj(prevDef)) {
+        issues.push(...diffSchemas(schemaName, prevDef, nextDef, `${path}.definitions.${defName}`));
+      }
+    }
+  }
+
+  if (isObj(prev["items"]) && isObj(next["items"])) {
+    issues.push(...diffSchemas(schemaName, prev["items"], next["items"], `${path}.items`));
+  }
+
+  return issues;
+}
+
+export function hasMajorChangeset(changesetDir: string): boolean {
+  if (!existsSync(changesetDir)) return false;
+  for (const file of readdirSync(changesetDir)) {
+    if (!file.endsWith(".md") || file === "README.md") continue;
+    const text = readFileSync(join(changesetDir, file), "utf8");
+    if (/^["']?owlgate["']?\s*:\s*major\b/m.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findComparisonRef(repoRoot: string): string | null {
+  const explicit = process.env["OWLGATE_SCHEMA_BASE_REF"];
+  if (explicit) return explicit;
+  try {
+    const tag = execFileSync("git", ["describe", "--tags", "--abbrev=0"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (tag) return tag;
+  } catch {
+  }
+  return null;
+}
+
+function readGitSchemas(repoRoot: string, ref: string): Map<string, JsonObj> {
+  const out = new Map<string, JsonObj>();
+  let listRaw = "";
+  try {
+    listRaw = execFileSync("git", ["ls-tree", "-r", "--name-only", ref, "contracts/schemas"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return out;
+  }
+  for (const relPath of listRaw.split("\n").filter((f) => f.endsWith(".schema.json"))) {
+    const file = relPath.split("/").pop()!;
+    const raw = execFileSync("git", ["show", `${ref}:${relPath}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    out.set(file, JSON.parse(raw) as JsonObj);
+  }
+  return out;
+}
+
+function main(): void {
+  const baseRef = findComparisonRef(ROOT);
+  if (!baseRef) {
+    console.log("OK: No prior release tag or base ref yet; schema compatibility baseline established.");
+    return;
+  }
+  const prevSchemas = readGitSchemas(ROOT, baseRef);
+  if (prevSchemas.size === 0) {
+    console.log(`OK: No schemas present at ${baseRef}; skipping compat diff.`);
+    return;
+  }
+
+  const schemasDir = join(ROOT, "contracts", "schemas");
+  const breaking: SchemaBreakingChange[] = [];
+
+  for (const [file, prev] of prevSchemas) {
+    const curPath = join(schemasDir, file);
+    if (!existsSync(curPath)) {
+      breaking.push({ schema: file, path: "#", reason: "schema file deleted" });
+      continue;
+    }
+    const next = JSON.parse(readFileSync(curPath, "utf8")) as JsonObj;
+    breaking.push(...diffSchemas(file, prev, next));
+  }
+
+  if (breaking.length === 0) {
+    console.log(`OK: All schemas backward-compatible against ${baseRef}.`);
+    return;
+  }
+
+  if (hasMajorChangeset(join(ROOT, ".changeset"))) {
+    console.log(
+      `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, covered by major changeset.`,
+    );
+    return;
+  }
+
+  console.error(`ERROR: Breaking schema changes detected against ${baseRef} without a major changeset:`);
+  for (const b of breaking) {
+    console.error(`  - ${b.schema} (${b.path}): ${b.reason}`);
+  }
+  console.error('Run `npx changeset` and mark "owlgate": major, plus attach an ADR.');
+  process.exit(1);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main();
+}

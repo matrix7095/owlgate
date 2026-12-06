@@ -1,0 +1,51 @@
+version: 1
+path_globs:
+  - id: L2-PATH-MIGRATIONS
+    pattern: "**/migrations/**"
+    reason: Database migrations require explicit human sign-off.
+  - id: L2-PATH-AUTH
+    pattern: "auth/**"
+    reason: Authentication and authorization paths are L2 protected.
+  - id: L2-PATH-BILLING
+    pattern: "billing/**"
+    reason: Billing and payment code requires human approval.
+  - id: L2-PATH-SQL
+    pattern: "**/*.sql"
+    reason: Raw SQL files can alter schemas or data irreversibly.
+  - id: L2-PATH-POLICY-L2
+    pattern: "policy/l2-rules.yaml"
+    reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).
+  - id: L2-PATH-SECRETS
+    pattern: "**/{.env,.env.*,*.pem,*.key}"
+    reason: Secret and key files require explicit human handling.
+
+command_patterns:
+  - id: L2-CMD-FORCE-PUSH-DEFAULT
+    regex: "\\bgit\\s+push\\b.*(--force|-f\\b|--force-with-lease).*\\b(main|master)\\b"
+    reason: Force pushing to a default branch is irreversible.
+  - id: L2-CMD-DROP-TABLE
+    regex: "\\bDROP\\s+(TABLE|DATABASE|SCHEMA)\\b"
+    reason: Destructive DDL command requires human approval.
+  - id: L2-CMD-RM-ROOT
+    regex: "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+/(\\s|$)"
+    reason: Destructive root filesystem removal is forbidden without human approval.
+  - id: L2-CMD-NO-VERIFY
+    regex: "\\bgit\\s+push\\b.*--no-verify\\b"
+    reason: Bypassing git pre-push hooks requires human review.
+
+change_types:
+  - id: L2-TYPE-SCHEMA
+    type: schema_change
+    reason: Persistent schema changes require human approval.
+  - id: L2-TYPE-DATA-DELETE
+    type: data_deletion
+    reason: Destructive data deletion requires human approval.
+  - id: L2-TYPE-EXTERNAL-SEND
+    type: external_send
+    reason: External communications or broadcasts require human approval.
+  - id: L2-TYPE-SECRET-FILE
+    type: secret_file
+    reason: Secret material changes require human approval.
+  - id: L2-TYPE-GATE-RELAXATION
+    type: gate_relaxation
+    reason: Relaxing gate policy, thresholds, or required checks is always L2.

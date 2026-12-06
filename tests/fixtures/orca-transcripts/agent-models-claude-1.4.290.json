@@ -1,0 +1,16 @@
+{
+  "id": "a197c36b-3ac1-4e5d-9444-4195dda556d7",
+  "ok": true,
+  "result": {
+    "agent": "claude",
+    "origin": "probe",
+    "models": [
+      { "id": "claude-opus-5-5", "resolvedModel": "claude-opus-5-5", "label": "Opus 5.5", "isDefault": true },
+      { "id": "claude-sonnet-5-5", "resolvedModel": "claude-sonnet-5-5", "label": "Sonnet 5.5", "isDefault": false },
+      { "id": "claude-fable-5-2", "resolvedModel": "claude-fable-5-2", "label": "Fable 5.2", "isDefault": false }
+    ]
+  },
+  "_meta": {
+    "runtimeId": "95767bec-502e-436b-8837-b8bf78a4478f"
+  }
+}

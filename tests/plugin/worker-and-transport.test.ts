@@ -1,0 +1,1513 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { transformSync } from "esbuild";
+import type { OrcaProjectInfo, OrcaWorkerApi, OrcaWorkspaceInfo } from "orca/worker";
+import { describe, expect, it } from "vitest";
+import { encodeFrame } from "../../src/adapters/frame/codec.js";
+import { runGit } from "../../src/adapters/git/index.js";
+import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
+import { runCli } from "../../src/apps/cli/index.js";
+import {
+  compareSemver,
+  ensureLocalCliAutoInstalled,
+  extractExecErrorDetail,
+  fetchLatestReleaseTag,
+  isValidReleaseTag,
+  listModelsViaOrca,
+  parseOrcaHostListJson,
+  parseOrcaModelList,
+  runCliOnPairedEnv,
+} from "../../src/apps/plugin/orca-env.js";
+import { redactSecrets } from "../../src/apps/plugin/diagnostics.js";
+import type {
+  CockpitSnapshot,
+  DiagnosticsListResponse,
+  HostCheckUpdateResponse,
+  SnapshotCachedResponse,
+  VerdictGetResponse,
+} from "../../src/apps/plugin/protocol.js";
+import {
+  discoverOrcaHosts,
+  evaluateToolBeforeHook,
+  formatRemoteCliCommand,
+  isProtocolVersionCompatible,
+  isSshCliMissingError,
+  isValidSshTarget,
+  runLocalCliAsync,
+  runRemoteCliViaOrca,
+} from "../../src/apps/plugin/transport.js";
+import {
+  buildVerdictEditorViewModel,
+  renderVerdictEditorHtml,
+} from "../../src/apps/plugin/verdict-editor.js";
+import { createPluginWorker, presentL2Escalation } from "../../src/apps/plugin/worker.js";
+
+function createFakeOrca(opts: {
+  readonly remoteHostOutput?: string;
+  readonly remotePollOutputs?: readonly string[];
+  readonly workspaces?: readonly OrcaWorkspaceInfo[];
+  readonly projects?: readonly OrcaProjectInfo[];
+}) {
+  const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
+  const posted: Array<{ event: string; payload: unknown }> = [];
+  const notifications: Array<{ title: string; body?: string }> = [];
+  const focusedTerminals: string[] = [];
+  const openedEditors: Array<{ workspaceId: string; path: string }> = [];
+  const closedTerminals: string[] = [];
+  const createdCommands: string[] = [];
+  const storage = new Map<string, unknown>();
+  let readAttempt = 0;
+  let hookHandler: ((ev: { agent?: string; tool?: string; input?: Record<string, unknown> }) => unknown) | null = null;
+
+  const workspaces: readonly OrcaWorkspaceInfo[] = opts.workspaces ?? [
+    { id: "ws-local-1", hostId: "local", path: "/repo" },
+    { id: "ws-gcp-1", hostId: "ssh:gcp-dev-box", path: "/srv/repo" },
+  ];
+  const projects: readonly OrcaProjectInfo[] = opts.projects ?? [];
+
+  const api: OrcaWorkerApi = {
+    log: () => {},
+    host: {
+      call: async (method, params = {}) => {
+        switch (method) {
+          case "workspace.list":
+            return { workspaces, truncated: false };
+          case "project.list":
+            return { projects, truncated: false };
+          case "workspace.open":
+            return { opened: true };
+          case "terminal.create":
+            createdCommands.push(String(params["command"] ?? ""));
+            return { terminalId: "term-sync-1" };
+          case "terminal.read": {
+            const raw = opts.remotePollOutputs
+              ? (opts.remotePollOutputs[Math.min(readAttempt++, opts.remotePollOutputs.length - 1)] ?? "")
+              : (opts.remoteHostOutput ?? "");
+            return { lines: raw.split("\n"), truncated: false };
+          }
+          case "terminal.close":
+            closedTerminals.push(String(params["terminalId"] ?? ""));
+            return { closed: true };
+          case "terminal.focus":
+            focusedTerminals.push(String(params["terminalId"] ?? ""));
+            return { focused: true };
+          case "editor.open":
+            openedEditors.push({
+              workspaceId: String(params["workspaceId"] ?? ""),
+              path: String(params["path"] ?? ""),
+            });
+            return { opened: true };
+          case "notifications.show": {
+            for (const key of Object.keys(params)) {
+              if (key !== "title" && key !== "body") {
+                throw new Error(`invalid_params: unknown field "${key}"`);
+              }
+            }
+            notifications.push({
+              title: String(params["title"] ?? ""),
+              ...(typeof params["body"] === "string" ? { body: params["body"] } : {}),
+            });
+            return { delivered: true };
+          }
+          default:
+            throw new Error(`unknown_method: ${method}`);
+        }
+      },
+    },
+    panels: {
+      handle: (method, fn) => {
+        handlers.set(method, fn as (payload: unknown) => Promise<unknown> | unknown);
+      },
+      post: (event, payload) => {
+        posted.push({ event, payload });
+      },
+    },
+    hooks: {
+      on: (_event, fn) => {
+        hookHandler = fn as (ev: { agent?: string; tool?: string; input?: Record<string, unknown> }) => unknown;
+      },
+    },
+    storage: {
+      get: async (k) => storage.get(k),
+      set: async (k, v) => {
+        storage.set(k, v);
+      },
+    },
+  };
+
+  return {
+    api,
+    handlers,
+    posted,
+    notifications,
+    focusedTerminals,
+    openedEditors,
+    closedTerminals,
+    createdCommands,
+    getHook: () => hookHandler,
+  };
+}
+
+describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and verdict editor", () => {
+  it("blocks dangerous commands in agent.tool.before (real Orca tool/input shape) and allows safe git commands", () => {
+    expect(
+      evaluateToolBeforeHook({
+        agent: "claude",
+        tool: "Bash",
+        input: { command: "git push --no-verify origin main" },
+      })?.deny,
+    ).toContain("owlgate submit");
+    expect(
+      evaluateToolBeforeHook({
+        agent: "claude",
+        tool: "Bash",
+        input: { command: "git push --force origin main" },
+      })?.deny,
+    ).toContain("L2");
+    expect(
+      evaluateToolBeforeHook({
+        agent: "claude",
+        tool: "Bash",
+        input: { command: "git config core.hooksPath /tmp/empty" },
+      })?.deny,
+    ).toContain("core.hooksPath");
+    expect(
+      evaluateToolBeforeHook({
+        agent: "claude",
+        tool: "Bash",
+        input: { command: "git push origin feat/clean" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("discovers remote runtime hosts via project.list fallback and validates SSH targets safely", async () => {
+    const fake = createFakeOrca({
+      workspaces: [{ id: "ws-1", projectId: "proj-gcp", hostId: null, path: "/home/Administrator/workspace/owlgate" }],
+      projects: [{ id: "proj-gcp", name: "owlgate", hostId: "runtime:95767bec-502e", path: "/home/Administrator/workspace/owlgate" }],
+    });
+    const discovered = await discoverOrcaHosts(fake.api);
+    expect(discovered.hostIds).toContain("runtime:95767bec-502e");
+    expect(discovered.workspaces[0]?.effectiveHostId).toBe("runtime:95767bec-502e");
+
+    expect(isValidSshTarget("Administrator@100.122.70.39")).toBe(true);
+    expect(isValidSshTarget("gcp-dev-box")).toBe(true);
+    expect(isValidSshTarget("-oProxyCommand=id")).toBe(false);
+    expect(isValidSshTarget("host; rm -rf /")).toBe(false);
+    expect(formatRemoteCliCommand(["version"])).toContain('PATH="$HOME/.local/bin:$PATH" owlgate');
+
+    const cliHosts = parseOrcaHostListJson(
+      JSON.stringify({
+        ok: true,
+        result: {
+          hosts: [
+            { kind: "local", name: "this machine", id: "local", machineName: "MacBook", platform: "darwin" },
+            { kind: "environment", name: "Gcp", id: "env-1", selector: "--environment Gcp" },
+            { kind: "environment", name: "Mini", id: "env-2", selector: "--environment Mini" },
+            { kind: "environment", name: "WinNas", id: "env-3", selector: "--environment WinNas" },
+          ],
+        },
+      }),
+    );
+    expect(cliHosts.map((h) => [h.hostId, h.label])).toEqual([
+      ["local", "本地 (MacBook)"],
+      ["env:Gcp", "Gcp"],
+      ["env:Mini", "Mini"],
+      ["env:WinNas", "WinNas"],
+    ]);
+
+    const tmpHome = mkdtempSync(join(tmpdir(), "owlgate-autoinstall-"));
+    try {
+      const installed = ensureLocalCliAutoInstalled(process.cwd(), tmpHome, "linux", "/usr/bin/node");
+      expect(installed.installedPath).toBe(join(tmpHome, ".local", "bin", "owlgate"));
+      expect(installed.created).toBe(true);
+      expect(readFileSync(installed.installedPath!, "utf8")).toContain("# owlgate-plugin-shim");
+    } finally {
+      rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-switches from local ENOENT to reachable remote host and manages custom SSH hosts", async () => {
+    const fake = createFakeOrca({
+      workspaces: [{ id: "ws-gcp", hostId: "runtime:gcp123456", path: "/home/Administrator/workspace/owlgate" }],
+    });
+    let gcpVersion = "0.1.0-canary.6";
+    const activate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({
+        hosts: [
+          { kind: "local", hostId: "local", label: "本地 (Mac)" },
+          { kind: "environment", hostId: "env:Gcp", label: "Gcp", envName: "Gcp" },
+        ],
+      }),
+      installPairedEnvCli: async (envName, tag) => {
+        if (tag) gcpVersion = tag.replace(/^v/, "");
+        return { ok: true, message: `installed on ${envName}` };
+      },
+      runLocal: () => ({ ok: false, output: null, error: "spawnSync owlgate ENOENT" }),
+      runRemote: async (_orca, _hostId, args) => ({
+        ok: true,
+        output: {
+          schema_version: 1,
+          ok: true,
+          command: args[0] ?? "version",
+          protocol_version: 1,
+          data: args[0] === "version" ? { version: gcpVersion, protocolRange: ">=1 <2" } : { runs: [] },
+        },
+      }),
+    });
+    activate(fake.api);
+
+    const snap = (await fake.handlers.get("snapshot.get")!({ hostId: "local" })) as {
+      hostId: string;
+      protocolCompatible: boolean;
+      hosts: Array<{ hostId: string; label: string }>;
+    };
+    expect(snap.hostId).toBe("env:Gcp");
+    expect(snap.protocolCompatible).toBe(true);
+    expect(snap.hosts.some((h) => h.hostId === "env:Gcp" && h.label === "Gcp")).toBe(true);
+
+    const installRes = (await fake.handlers.get("hosts.installCli")!({ hostId: "env:Gcp" })) as {
+      ok: boolean;
+      message: string;
+    };
+    expect(installRes.ok).toBe(true);
+    expect(installRes.message).toContain("Gcp");
+
+    const upd = (await fake.handlers.get("config.update")!({
+      hostId: "env:Gcp",
+      repoPath: "/home/Administrator/workspace/owlgate",
+      roles: {
+        reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2-sol", effort: "xhigh" }] },
+      },
+    })) as { ok: boolean };
+    expect(upd.ok).toBe(true);
+
+    const badAdd = (await fake.handlers.get("hosts.addSsh")!({ target: "-oBad=1" })) as { ok: boolean };
+    expect(badAdd.ok).toBe(false);
+
+    const goodAdd = (await fake.handlers.get("hosts.addSsh")!({ target: "Administrator@100.122.70.39" })) as {
+      ok: boolean;
+      hostId: string;
+    };
+    expect(goodAdd.ok).toBe(true);
+    expect(goodAdd.hostId).toBe("direct-ssh:Administrator@100.122.70.39");
+  });
+
+  it("persists user-wide settings and ordered role chains via `owlgate config show|set`", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-cfg-cmd-"));
+    const prevCfgDir = process.env["OWLGATE_CONFIG_DIR"];
+    process.env["OWLGATE_CONFIG_DIR"] = join(dir, "user-config");
+    try {
+      runGit(dir, ["init", "-b", "main"]);
+      runGit(dir, ["config", "user.email", "t@example.com"]);
+      runGit(dir, ["config", "user.name", "Tester"]);
+      writeFileSync(join(dir, "README.md"), "# demo\n", "utf8");
+      runGit(dir, ["add", "."]);
+      runGit(dir, ["commit", "-m", "init"]);
+
+      const ledgerPath = join(dir, "ledger.v1.sqlite");
+      const setRes = await runCli(
+        [
+          "config",
+          "set",
+          "--repo-root",
+          dir,
+          "--preset",
+          "strict-guard",
+          "--overnight-start",
+          "22:30",
+          "--overnight-end",
+          "08:30",
+          "--models-mode",
+          "detailed",
+          "--budget",
+          "large",
+          "--roles-json",
+          JSON.stringify({
+            reviewer: {
+              agent: "codex",
+              model: "gpt-6.2-sol",
+              effort: "xhigh",
+              crossFamily: true,
+              fallbacks: [{ agent: "claude", model: "claude-opus-5-5", effort: "high" }],
+            },
+          }),
+          "--oracle",
+          "claude/claude-opus-5-5",
+          "--json",
+        ],
+        { cwd: dir, ledgerPath },
+      );
+      expect(setRes.exitCode).toBe(0);
+      expect(setRes.output.data?.["saved"]).toBe(true);
+
+      const showRes = await runCli(["config", "show", "--repo-root", dir, "--json"], { cwd: dir, ledgerPath });
+      expect(showRes.exitCode).toBe(0);
+      expect(showRes.output.data?.["initialized"]).toBe(true);
+      const globalFile = JSON.parse(readFileSync(join(dir, "user-config", "settings.json"), "utf8")) as Record<string, unknown>;
+      expect(globalFile["preset"]).toBeUndefined();
+
+      const modelOnly = await runCli(["config", "set", "--reviewer", "claude/claude-sonnet-5-5", "--json"], { cwd: tmpdir(), ledgerPath });
+      expect(modelOnly.exitCode).toBe(0);
+      const bad = await runCli(["config", "set", "--roles-json", JSON.stringify({ reviewer: { agent: "codex", model: "", effort: "bad" } }), "--json"], { cwd: tmpdir(), ledgerPath });
+      expect(bad.exitCode).not.toBe(0);
+      const cfg = showRes.output.data?.["config"] as {
+        preset: string;
+        overnightWindow: { start: string; end: string };
+        models: {
+          mode: string;
+          budget: string;
+          roles?: Record<string, { agent: string; model: string; crossFamily?: boolean; fallbacks?: { model: string }[] }>;
+        };
+      };
+      expect(cfg.preset).toBe("strict-guard");
+      expect(cfg.overnightWindow).toEqual({ start: "22:30", end: "08:30" });
+      expect(cfg.models.mode).toBe("detailed");
+      expect(cfg.models.budget).toBe("large");
+      expect(cfg.models.roles?.["reviewer"]?.model).toBe("gpt-6.2-sol");
+      expect(cfg.models.roles?.["reviewer"]?.crossFamily).toBe(true);
+      expect(cfg.models.roles?.["reviewer"]?.fallbacks?.map((f) => f.model)).toEqual(["claude-opus-5-5"]);
+      const after = await runCli(["config", "show", "--repo-root", dir, "--json"], { cwd: dir, ledgerPath });
+      const afterCfg = after.output.data?.["config"] as { preset: string; models: { roles?: Record<string, { model: string }> } };
+      expect(afterCfg.preset).toBe("strict-guard");
+      expect(afterCfg.models.roles?.["reviewer"]?.model).toBe("claude-sonnet-5-5");
+      expect(cfg.models.roles?.["oracle"]?.model).toBe("claude-opus-5-5");
+    } finally {
+      if (prevCfgDir === undefined) delete process.env["OWLGATE_CONFIG_DIR"];
+      else process.env["OWLGATE_CONFIG_DIR"] = prevCfgDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads framed JSON over Orca 1.4.290 host.call terminal channel (with polling) and closes terminal afterward (3.6)", async () => {
+    const cliJson = JSON.stringify({
+      schema_version: 1,
+      ok: true,
+      command: "version",
+      protocol_version: 1,
+      data: { version: "0.1.0-canary.2", protocolRange: ">=1 <2" },
+    });
+    const fake = createFakeOrca({
+      remotePollOutputs: [
+        "starting...",
+        `\u001b[36m[sync]\u001b[0m\n${encodeFrame(cliJson, "sync0001")}`,
+      ],
+    });
+
+    const res = await runRemoteCliViaOrca(fake.api, "ssh:gcp-dev-box", ["version"], "req-1", {
+      pollIntervalMs: 1,
+      timeoutMs: 1000,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.output?.data?.["protocolRange"]).toBe(">=1 <2");
+    expect(fake.closedTerminals).toEqual(["term-sync-1"]);
+    expect(fake.createdCommands[0]).toContain('PATH="$HOME/.local/bin:$PATH" owlgate');
+
+    const missing = await runRemoteCliViaOrca(fake.api, "ssh:offline-box", ["version"], undefined, {
+      pollIntervalMs: 0,
+      timeoutMs: 100,
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.stale).toBe(true);
+    expect(missing.error).toContain("无工作区");
+
+    const corruptFake = createFakeOrca({
+      remoteHostOutput: `@@OG-BEGIN bad00001 ${"0".repeat(64)}\nAAAA\n@@OG-END bad00001\n`,
+    });
+    const corrupt = await runRemoteCliViaOrca(corruptFake.api, "ssh:gcp-dev-box", ["version"], undefined, {
+      pollIntervalMs: 0,
+      timeoutMs: 100,
+    });
+    expect(corrupt.ok).toBe(false);
+    expect(corrupt.stale).toBe(true);
+  });
+
+  it("enforces protocolRange handshake and serves snapshot, jump, and verdict.open via host.call", async () => {
+    expect(isProtocolVersionCompatible(">=1 <2", 1)).toBe(true);
+    expect(isProtocolVersionCompatible(">=2 <3", 1)).toBe(false);
+
+    const fake = createFakeOrca({});
+    const activate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [] }),
+      runLocal: (args) => {
+        if (args[0] === "version") {
+          return {
+            ok: true,
+            output: {
+              schema_version: 1,
+              ok: true,
+              command: "version",
+              protocol_version: 1,
+              data: { version: "0.1.0-canary.2", protocolRange: ">=2 <3" },
+            },
+          };
+        }
+        if (args[0] === "show") {
+          return {
+            ok: true,
+            output: {
+              schema_version: 1,
+              ok: true,
+              command: "show",
+              protocol_version: 1,
+              data: { run: { repo: "repo" }, exportedPath: "/repo/.owlgate/review/r1.owlgate" },
+            },
+          };
+        }
+        return {
+          ok: true,
+          output: { schema_version: 1, ok: true, command: args[0] ?? "ok", protocol_version: 1, data: args[0] === "config" ? { repoSlug: "repo", repoRoot: "/repo" } : {} },
+        };
+      },
+    });
+    activate(fake.api);
+
+    const snap = (await fake.handlers.get("snapshot.get")!({ hostId: "local" })) as {
+      protocolCompatible: boolean;
+      protocolNotice: string;
+    };
+    expect(snap.protocolCompatible).toBe(false);
+    expect(snap.protocolNotice).toContain("请升级 CLI");
+
+    await fake.handlers.get("jump.open")!({ terminalId: "term-oracle-1" });
+    expect(fake.focusedTerminals).toEqual(["term-oracle-1"]);
+
+    await fake.handlers.get("verdict.open")!({ hostId: "local", runId: "r1" });
+    expect(fake.openedEditors).toEqual([
+      { workspaceId: "ws-local-1", path: "/repo/.owlgate/review/r1.owlgate" },
+    ]);
+  });
+
+  it("routes L2 presentation by orchestration task availability (2.1) with strict notifications.show params and renders .owlgate editor", async () => {
+    const fake = createFakeOrca({});
+    const withTask = await presentL2Escalation(fake.api, {
+      id: "e1",
+      repo: "matrix7095/owlgate",
+      tier: "L2",
+      summary: "migrations/** touched",
+      runId: "r1",
+      orchestrationTaskId: "task-99",
+    });
+    expect(withTask.channel).toBe("orchestration_gate");
+
+    const withoutTask = await presentL2Escalation(fake.api, {
+      id: "e2",
+      repo: "matrix7095/owlgate",
+      tier: "L2",
+      summary: "auth/** touched",
+      runId: "r2",
+      orchestrationTaskId: null,
+    });
+    expect(withoutTask.channel).toBe("cockpit_and_notification");
+    expect(fake.notifications.length).toBe(1);
+
+    const vm = buildVerdictEditorViewModel(
+      JSON.stringify({
+        run: { run_id: "r1", repo: "matrix7095/owlgate", gate: "release-qa", decision: "APPROVED", head_sha: "a".repeat(40) },
+        events: [{ seq: 1, reason: "Clean diff", evidence_ref: "src/index.ts:10", rollback_plan: "git revert aaaa" }],
+      }),
+    );
+    const html = renderVerdictEditorHtml(vm);
+    expect(html).toContain("F1");
+    expect(html).toContain("src/index.ts:10");
+    expect(html).toContain("git revert aaaa");
+  });
+
+  it("lists models from Orca's catalog with labels, gate-supported efforts and routing groups", async () => {
+    const parsed = parseOrcaModelList("codex", {
+      ok: true,
+      result: {
+        models: [
+          { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: [{ value: "low" }, { value: "xhigh" }, { value: "max" }] },
+          { id: "group/oracle", label: "Group Oracle · routing group" },
+          { id: "default" },
+        ],
+      },
+    });
+    expect(parsed.map((m) => m.id)).toEqual(["codex/gpt-6.2-sol", "codex/group/oracle"]);
+    expect(parsed[0]?.efforts).toEqual(["low", "xhigh"]);
+    expect(parsed[0]?.label).toBe("GPT-6.2-Sol");
+
+    const fake = createFakeOrca({});
+    const calls: Array<string | null> = [];
+    const activate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [] }),
+      listModels: async (env) => {
+        calls.push(env);
+        return { models: parsed };
+      },
+    });
+    activate(fake.api);
+    const list = fake.handlers.get("models.list")!;
+    const paired = (await list({ hostId: "env:Gcp" })) as { ok: boolean; models: unknown[]; source: string };
+    expect(paired.ok).toBe(true);
+    expect(paired.models).toHaveLength(2);
+    await list({ hostId: "env:Gcp" });
+    await list({ hostId: "local" });
+    expect(calls).toEqual(["Gcp", null]);
+    const ssh = (await list({ hostId: "direct-ssh:me@host" })) as { source: string };
+    expect(ssh.source).toBe("unsupported");
+  });
+
+  it("preserves partial-agent errors, avoids caching incomplete catalogs, and prevents stale host models after host switch", async () => {
+    const partial = await listModelsViaOrca("Paired", "orca", async (_bin, args) => {
+      if (args[3] === "codex") throw new Error("desktop query timed out");
+      return { ok: true, result: { models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] } };
+    });
+    expect(partial.models.map((m) => m.id)).toEqual(["claude/claude-opus-5-5"]);
+    expect(partial.error).toContain("codex: desktop query timed out");
+
+    const okFalse = await listModelsViaOrca("Paired", "orca", async (_bin, args) => {
+      if (args[3] === "codex") return { ok: false, error: { message: "codex unavailable" } };
+      return { ok: true, result: { models: [{ id: "claude-opus-5-5" }] } };
+    });
+    expect(okFalse.error).toContain("codex: codex unavailable");
+
+    const fake = createFakeOrca({});
+    let attempts = 0;
+    const activate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [] }),
+      listModels: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            models: [{ id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "anthropic" }],
+            error: "codex: desktop query timed out",
+          };
+        }
+        return {
+          models: [
+            { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "anthropic" },
+            { id: "codex/gpt-6.2-sol", agent: "codex", model: "gpt-6.2-sol", family: "openai" },
+          ],
+        };
+      },
+    });
+    activate(fake.api);
+    const list = fake.handlers.get("models.list")!;
+    const firstRes = (await list({ hostId: "env:Paired" })) as { ok: boolean; models: unknown[]; error?: string };
+    expect(firstRes.ok).toBe(false);
+    expect(firstRes.models).toHaveLength(1);
+    expect(firstRes.error).toContain("codex");
+    const secondRes = (await list({ hostId: "env:Paired" })) as { ok: boolean; models: unknown[]; error?: string };
+    expect(secondRes.ok).toBe(true);
+    expect(secondRes.models).toHaveLength(2);
+    expect(secondRes.error).toBeUndefined();
+    expect(attempts).toBe(2);
+
+    interface FakeNode {
+      type: unknown;
+      props: Record<string, unknown>;
+      children: unknown[];
+    }
+    const stubEl = (type: string) => (props: Record<string, unknown>) => ({ type, props, children: [] });
+    let requestImpl: (method: string, payload?: unknown) => Promise<unknown> = async () => ({});
+    const savedFiles: Array<{ suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }> = [];
+    const atomPersistScopes = new Map<string, string | undefined>();
+    const listeners = new Map<string, (payload: unknown) => void>();
+    const fakeOrcaUi = {
+      atom: <T,>(a: unknown, b?: unknown, opts?: { persist?: string }) => {
+        if (typeof a === "string") atomPersistScopes.set(a, opts?.persist);
+        return { value: (b !== undefined ? b : a) as T };
+      },
+      read: <T,>(a: { value: T }) => a.value,
+      set: <T,>(a: { value: T }, v: T) => {
+        a.value = v;
+      },
+      update: <T,>(a: { value: T }, fn: (p: T) => T) => {
+        a.value = fn(a.value);
+      },
+      plugin: {
+        request: (method: string, payload?: unknown) => requestImpl(method, payload),
+        on: (event: string, cb: (payload: unknown) => void) => {
+          listeners.set(event, cb);
+          return { dispose: () => listeners.delete(event) };
+        },
+      },
+      files: {
+        saveAs: async (opts: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => {
+          savedFiles.push(opts);
+          return { status: "saved" as const };
+        },
+      },
+      Badge: stubEl("Badge"),
+      Box: stubEl("Box"),
+      Button: stubEl("Button"),
+      Callout: stubEl("Callout"),
+      Card: stubEl("Card"),
+      Code: stubEl("Code"),
+      CodeView: stubEl("CodeView"),
+      Collapsible: stubEl("Collapsible"),
+      EmptyState: stubEl("EmptyState"),
+      Grid: stubEl("Grid"),
+      Heading: stubEl("Heading"),
+      IconButton: stubEl("IconButton"),
+      Input: stubEl("Input"),
+      KeyValue: stubEl("KeyValue"),
+      List: stubEl("List"),
+      ListItem: stubEl("ListItem"),
+      Row: stubEl("Row"),
+      Select: stubEl("Select"),
+      Separator: stubEl("Separator"),
+      Spinner: stubEl("Spinner"),
+      Stack: stubEl("Stack"),
+      Switch: stubEl("Switch"),
+      Tab: stubEl("Tab"),
+      Tabs: stubEl("Tabs"),
+      Text: stubEl("Text"),
+    };
+    const transformed = transformSync(readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8"), {
+      loader: "tsx",
+      format: "cjs",
+      jsx: "transform",
+      jsxFactory: "h",
+    });
+    const exportsObj: Record<string, unknown> = {};
+    const modObj = { exports: exportsObj };
+    const runPanelModule = new Function("require", "module", "exports", "h", transformed.code) as (
+      req: (spec: string) => unknown,
+      mod: { exports: Record<string, unknown> },
+      exp: Record<string, unknown>,
+      h: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => FakeNode,
+    ) => void;
+    runPanelModule(
+      (spec) => {
+        if (spec === "orca") return fakeOrcaUi;
+        throw new Error(`Unexpected runtime import in panel.tsx: ${spec}`);
+      },
+      modObj,
+      exportsObj,
+      (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    );
+    const Panel = modObj.exports["default"] as () => FakeNode;
+    const mergeModelCatalogs = modObj.exports["mergeModelCatalogs"] as (
+      a: ReadonlyArray<{ id: string; agent: string; model: string; family: string; label?: string }>,
+      b: ReadonlyArray<{ id: string; agent: string; model: string; family: string; label?: string }>,
+    ) => ReadonlyArray<{ id: string; agent: string; model: string; family: string; label?: string }>;
+    const setup = modObj.exports["setup"] as (ctx: { visible: { value: boolean }; subscriptions: Array<{ dispose(): void }> }) => void;
+
+    const merged = mergeModelCatalogs(
+      [{ id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "anthropic", label: "Opus 5.5" }],
+      [
+        { id: "claude/old-claude", agent: "claude", model: "old-claude", family: "anthropic" },
+        { id: "codex/gpt-6.2-sol", agent: "codex", model: "gpt-6.2-sol", family: "openai" },
+      ],
+    );
+    expect(merged.map((m) => m.id)).toEqual(["claude/claude-opus-5-5", "codex/gpt-6.2-sol"]);
+
+    const findNodes = (node: unknown, pred: (n: FakeNode) => boolean, out: FakeNode[] = []): FakeNode[] => {
+      if (!node || typeof node !== "object") return out;
+      if (Array.isArray(node)) {
+        for (const item of node) findNodes(item, pred, out);
+        return out;
+      }
+      const n = node as FakeNode;
+      if (pred(n)) out.push(n);
+      if (n.props && "children" in n.props) findNodes(n.props["children"], pred, out);
+      if (Array.isArray(n.children)) findNodes(n.children, pred, out);
+      return out;
+    };
+
+    const makeSnap = (hostId: string, availableModels: Array<{ id: string; agent: string; model: string; family: string }>) => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+        { hostId: "env:Paired", label: "Paired", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+        { hostId: "direct-ssh:review@example.test", label: "review@example.test", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+      ],
+      repos: [],
+      selectedRepo: null,
+      repoInitialized: false,
+      configLoaded: true,
+      protocolCompatible: true,
+      protocolNotice: null,
+      defenseTier: "detect",
+      defenseDetail: { prePushHookInstalled: false, keyExists: false, keyModeOk: false, forgeType: "auto", forgeTokenPresent: false },
+      afkPrerequisites: { unlocked: false, missing: [] },
+      presenceMode: "online",
+      paused: false,
+      overnightWindow: { start: "23:00", end: "09:00", progressPct: 0 },
+      roleChains: {
+        reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2-sol", effort: "high" }] },
+        oracle: { crossFamily: true, chain: [] },
+      },
+      availableModels,
+      firstRoundPassRate7d: 1,
+      unauditedMergedCount: 0,
+      ketchupBanner: { mergedPrs: 0, delegatedDecisions: 0, pendingEscalations: 0 },
+      pendingEscalations: [],
+      activeRuns: [],
+      recentRuns: [],
+      cliVersion: "0.1.0",
+      pluginVersion: "0.1.0",
+      latestCliVersion: "0.1.0",
+      cliUpdateAvailable: false,
+      cliCanUpgrade: true,
+      refreshedAt: "2026-12-06T00:00:00.000Z",
+    });
+
+    const selectHostViaPicker = (label: string) => {
+      (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.props["icon"] === "database")[0]!.props["onPress"] as () => void)();
+      const list = findNodes(Panel(), (n) => n.type === fakeOrcaUi.List && n.props["label"] === "主机")[0]!;
+      (findNodes(list, (n) => n.type === fakeOrcaUi.ListItem && String(n.props["title"] ?? "").startsWith(label))[0]!.props["onPress"] as () => void)();
+    };
+    const setSettingsOpen = (want: boolean) => {
+      if ((findNodes(Panel(), (n) => n.type === fakeOrcaUi.Tabs && n.props["label"] === "设置项").length > 0) === want) return;
+      (findNodes(Panel(), (n) => n.type === fakeOrcaUi.IconButton && n.props["icon"] === "settings" && n.props["label"] === "设置")[0]!.props["onPress"] as () => void)();
+    };
+
+    const localModelsDeferred = Promise.withResolvers<unknown>();
+    const pairedModelsDeferred = Promise.withResolvers<unknown>();
+    const localSnapDeferred = Promise.withResolvers<unknown>();
+    const pairedSnapDeferred = Promise.withResolvers<unknown>();
+    const modelCalls: string[] = [];
+
+    requestImpl = (method, payload) => {
+      const hostId = (payload as { hostId?: string } | undefined)?.hostId ?? "";
+      if (method === "models.list") {
+        modelCalls.push(hostId);
+        return hostId === "local" ? localModelsDeferred.promise : pairedModelsDeferred.promise;
+      }
+      if (method === "snapshot.get") {
+        return hostId === "local" ? localSnapDeferred.promise : pairedSnapDeferred.promise;
+      }
+      return Promise.resolve({ ok: true });
+    };
+
+    const flush = () => new Promise<void>((r) => setImmediate(r));
+    const subs: Array<{ dispose(): void }> = [];
+    setup({ visible: { value: true }, subscriptions: subs });
+    expect(modelCalls).toEqual(["local"]);
+
+    const treeBefore = Panel();
+    expect(findNodes(treeBefore, (n) => n.type === fakeOrcaUi.Select && String(n.props["label"] ?? "").startsWith("主机"))).toHaveLength(0);
+    expect(findNodes(treeBefore, (n) => n.type === fakeOrcaUi.Tab).map((n) => n.props["value"])).toEqual(["overview", "history"]);
+    listeners.get("snapshot.updated")?.(makeSnap("local", []));
+    (findNodes(Panel(), (n) => n.type === fakeOrcaUi.IconButton && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
+    selectHostViaPicker("Paired");
+    expect(modelCalls).toEqual(["local", "env:Paired"]);
+
+    localModelsDeferred.resolve({
+      ok: true,
+      source: "orca",
+      models: [{ id: "codex/local-only", agent: "codex", model: "local-only", family: "openai" }],
+    });
+    localSnapDeferred.resolve(makeSnap("local", [{ id: "codex/local-only", agent: "codex", model: "local-only", family: "openai" }]));
+    await flush();
+
+    listeners.get("snapshot.updated")?.(
+      makeSnap("local", [{ id: "codex/local-only", agent: "codex", model: "local-only", family: "openai" }]),
+    );
+
+    pairedModelsDeferred.resolve({
+      ok: false,
+      source: "orca",
+      models: [{ id: "claude/claude-on-paired", agent: "claude", model: "claude-on-paired", family: "anthropic" }],
+      error: "codex: desktop query timed out",
+    });
+    await flush();
+
+    setSettingsOpen(true);
+    const treeWhileSnapLoading = Panel();
+    const earlyAddButtons = findNodes(
+      treeWhileSnapLoading,
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c.includes("添加候选")),
+    );
+    expect(earlyAddButtons).toHaveLength(0);
+
+    pairedSnapDeferred.resolve(
+      makeSnap("env:Paired", [{ id: "codex/codex-on-host", agent: "codex", model: "codex-on-host", family: "openai" }]),
+    );
+    await flush();
+
+    const treeAfter = Panel();
+    const hostBtnAfter = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Button && n.props["icon"] === "database")[0]!;
+    expect(hostBtnAfter.children).toContain("Paired");
+    const modelSelects = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Select && n.props["label"] === "模型");
+    const optionValues = ((modelSelects[0]?.props["options"] as Array<{ value: string }>) ?? []).map((o) => o.value);
+    expect(optionValues).toContain("codex-on-host");
+    expect(optionValues).not.toContain("local-only");
+    const warnings = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Callout && n.props["tone"] === "warning");
+    expect(warnings.some((w) => String(w.props["title"]).includes("未读全"))).toBe(true);
+
+    const configUpdates: unknown[] = [];
+    requestImpl = (method, payload) => {
+      if (method === "config.update") {
+        configUpdates.push(payload);
+        return Promise.resolve({ ok: true });
+      }
+      return new Promise(() => {});
+    };
+    selectHostViaPicker("本地");
+    selectHostViaPicker("Paired");
+    const treeReturned = Panel();
+    const saveBtns = findNodes(
+      treeReturned,
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c.includes("保存")),
+    );
+    expect(saveBtns.every((b) => b.props["disabled"] === true)).toBe(true);
+    for (const btn of saveBtns) (btn.props["onPress"] as (() => void) | undefined)?.();
+    expect(configUpdates).toHaveLength(0);
+
+    const cfgFailFake = createFakeOrca({});
+    const cfgFailActivate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [] }),
+      runLocal: (args) => {
+        if (args[0] === "version") {
+          return {
+            ok: true,
+            output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { protocolRange: ">=1 <2" } },
+          };
+        }
+        if (args[0] === "status") {
+          return {
+            ok: true,
+            output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { runs: [] } },
+          };
+        }
+        return { ok: false, output: null, error: "config show timed out" };
+      },
+    });
+    cfgFailActivate(cfgFailFake.api);
+    const failedCfgSnap = (await cfgFailFake.handlers.get("snapshot.get")!({ hostId: "local" })) as {
+      hostId: string;
+      protocolCompatible: boolean;
+      configLoaded: boolean;
+    };
+    expect(failedCfgSnap.protocolCompatible).toBe(true);
+    expect(failedCfgSnap.configLoaded).toBe(false);
+
+    requestImpl = (method, payload) => {
+      if (method === "snapshot.get") {
+        return Promise.resolve({
+          ...failedCfgSnap,
+          hosts: makeSnap("local", []).hosts,
+        });
+      }
+      if (method === "models.list") {
+        return Promise.resolve({
+          ok: true,
+          source: "orca",
+          models: [{ id: "claude/claude-test", agent: "claude", model: "claude-test", family: "anthropic" }],
+        });
+      }
+      if (method === "config.update") {
+        configUpdates.push(payload);
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({ ok: true });
+    };
+    selectHostViaPicker("本地");
+    await flush();
+    const treeCfgFailed = Panel();
+    expect(
+      findNodes(
+        treeCfgFailed,
+        (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c.includes("添加候选")),
+      ),
+    ).toHaveLength(0);
+
+    requestImpl = (method, payload) => {
+      if (method === "snapshot.get") {
+        return Promise.resolve(
+          makeSnap("env:Paired", [{ id: "claude/claude-test", agent: "claude", model: "claude-test", family: "anthropic" }]),
+        );
+      }
+      if (method === "models.list") {
+        return Promise.resolve({
+          ok: true,
+          source: "orca",
+          models: [{ id: "claude/claude-test", agent: "claude", model: "claude-test", family: "anthropic" }],
+        });
+      }
+      if (method === "config.update") {
+        configUpdates.push(payload);
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({ ok: true });
+    };
+    selectHostViaPicker("Paired");
+    await flush();
+    const addButtons = findNodes(
+      Panel(),
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c.includes("添加候选")),
+    );
+    expect(addButtons.length).toBe(2);
+    (addButtons[0]!.props["onPress"] as () => void)();
+    const saveAfterEdit = findNodes(
+      Panel(),
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c === "保存"),
+    )[0]!;
+    expect(saveAfterEdit.props["disabled"]).toBe(false);
+    (saveAfterEdit.props["onPress"] as () => void)();
+    await flush();
+    expect(configUpdates).toHaveLength(1);
+    const savedRoles = (configUpdates[0] as { roles: Record<string, unknown> }).roles;
+    expect(Object.keys(savedRoles)).toEqual(["reviewer"]);
+
+    (addButtons[0]!.props["onPress"] as () => void)();
+    listeners.get("snapshot.updated")?.({
+      ...makeSnap("env:Paired", [{ id: "claude/claude-test", agent: "claude", model: "claude-test", family: "anthropic" }]),
+      selectedRepo: "/srv/paired-repo",
+      roleChains: {
+        reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2-sol", effort: "high" }] },
+        oracle: { crossFamily: true, chain: [{ agent: "claude", model: "claude-remote-added", effort: "high" }] },
+      },
+    });
+    const saveAfterConcurrent = findNodes(
+      Panel(),
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c === "保存"),
+    )[0]!;
+    (saveAfterConcurrent.props["onPress"] as () => void)();
+    await flush();
+    expect(configUpdates).toHaveLength(2);
+    expect(Object.keys((configUpdates[1] as { roles: Record<string, unknown> }).roles)).toEqual(["reviewer"]);
+    expect((configUpdates[1] as { repoPath?: string }).repoPath).toBe("/srv/paired-repo");
+
+    listeners.get("snapshot.updated")?.({
+      ...makeSnap("env:Paired", [{ id: "claude/claude-test", agent: "claude", model: "claude-test", family: "anthropic" }]),
+      selectedRepo: "/srv/paired-repo",
+      roleChains: {
+        reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-old", effort: "high" }] },
+        oracle: { crossFamily: true, chain: [{ agent: "claude", model: "claude-remote-added", effort: "high" }] },
+      },
+    });
+    const switches = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Switch && n.props["label"] === "跨家族优先");
+    expect(switches).toHaveLength(2);
+    (switches[0]!.props["onChange"] as (checked: boolean) => void)(false);
+    (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Switch && n.props["label"] === "跨家族优先")[0]!.props["onChange"] as (checked: boolean) => void)(true);
+    listeners.get("snapshot.updated")?.({
+      ...makeSnap("env:Paired", [{ id: "claude/claude-test", agent: "claude", model: "claude-test", family: "anthropic" }]),
+      selectedRepo: "/srv/paired-repo",
+      roleChains: {
+        reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-external", effort: "high" }] },
+        oracle: { crossFamily: true, chain: [{ agent: "claude", model: "claude-remote-added", effort: "high" }] },
+      },
+    });
+    const oracleSwitch = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Switch && n.props["label"] === "跨家族优先")[1]!;
+    (oracleSwitch.props["onChange"] as (checked: boolean) => void)(false);
+    const saveOracleOnly = findNodes(
+      Panel(),
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c === "保存"),
+    )[0]!;
+    (saveOracleOnly.props["onPress"] as () => void)();
+    await flush();
+    expect(configUpdates).toHaveLength(3);
+    expect(Object.keys((configUpdates[2] as { roles: Record<string, unknown> }).roles)).toEqual(["oracle"]);
+
+    const sshHost = "direct-ssh:review@example.test";
+    requestImpl = (method, payload) => {
+      if (method === "snapshot.get") {
+        return Promise.resolve({
+          ...makeSnap(sshHost, []),
+          roleChains: { reviewer: { crossFamily: true, chain: [] }, oracle: { crossFamily: true, chain: [] } },
+        });
+      }
+      if (method === "models.list") return Promise.resolve({ ok: false, source: "unsupported", models: [] });
+      if (method === "config.update") {
+        configUpdates.push(payload);
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({ ok: true });
+    };
+    selectHostViaPicker("review@example.test");
+    await flush();
+    const sshAdd = findNodes(
+      Panel(),
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c.includes("添加候选")),
+    )[0]!;
+    (sshAdd.props["onPress"] as () => void)();
+    const manualInput = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && n.props["label"] === "模型 ID")[0];
+    expect(manualInput).toBeDefined();
+    (manualInput!.props["onChange"] as (v: string) => void)("claude-opus-5-5");
+    expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && n.props["label"] === "模型 ID")).toHaveLength(1);
+    const sshSave = findNodes(
+      Panel(),
+      (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c === "保存"),
+    )[0]!;
+    expect(sshSave.props["disabled"]).toBe(false);
+    (sshSave.props["onPress"] as () => void)();
+    await flush();
+    expect(configUpdates).toHaveLength(4);
+    expect((configUpdates[3] as { roles: { reviewer: { chain: Array<{ model: string }> } } }).roles.reviewer.chain[0]?.model).toBe(
+      "claude-opus-5-5",
+    );
+
+    let dynamicWorkspaces: OrcaWorkspaceInfo[] = [{ id: "ws-close", hostId: "local", path: "/previously-open" }];
+    let lastConfigSetArgs: readonly string[] = [];
+    const closeFake = createFakeOrca({});
+    const origCall = closeFake.api.host.call;
+    closeFake.api.host.call = async (method, params) => {
+      if (method === "workspace.list") return { workspaces: dynamicWorkspaces, truncated: false };
+      return origCall(method, params);
+    };
+    const closeActivate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [] }),
+      runLocal: (args) => {
+        if (args[0] === "config" && args[1] === "set") lastConfigSetArgs = args;
+        return {
+          ok: true,
+          output: {
+            schema_version: 1,
+            ok: true,
+            command: args[0] ?? "ok",
+            protocol_version: 1,
+            data: args[0] === "version" ? { protocolRange: ">=1 <2" } : {},
+          },
+        };
+      },
+    });
+    closeActivate(closeFake.api);
+    await closeFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: "/previously-open" });
+    dynamicWorkspaces = [];
+    const afterClose = (await closeFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: null })) as {
+      selectedRepo: string | null;
+    };
+    expect(afterClose.selectedRepo).toBeNull();
+    await closeFake.handlers.get("config.update")!({ hostId: "local", overnightStart: "22:00" });
+    expect(lastConfigSetArgs).not.toContain("--repo-root");
+
+    let failVersion = false;
+    const stalePrevFake = createFakeOrca({
+      workspaces: [
+        { id: "ws-a", hostId: "local", path: "/repo-a" },
+        { id: "ws-b", hostId: "local", path: "/repo-b" },
+      ],
+    });
+    const stalePrevActivate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [] }),
+      runLocal: (args) => {
+        if (args[0] === "version" && failVersion) return { ok: false, output: null, error: "version timeout" };
+        return {
+          ok: true,
+          output: {
+            schema_version: 1,
+            ok: true,
+            command: args[0] ?? "ok",
+            protocol_version: 1,
+            data:
+              args[0] === "version"
+                ? { protocolRange: ">=1 <2" }
+                : { config: { models: { roles: { reviewer: { agent: "codex", model: "gpt-a", effort: "high" } } } } },
+          },
+        };
+      },
+    });
+    stalePrevActivate(stalePrevFake.api);
+    const snapA = (await stalePrevFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: "/repo-a" })) as {
+      configLoaded: boolean;
+    };
+    expect(snapA.configLoaded).toBe(true);
+    const origNow = Date.now;
+    try {
+      Date.now = () => origNow() + 6 * 60_000;
+      failVersion = true;
+      const snapB = (await stalePrevFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: "/repo-b" })) as {
+        selectedRepo: string | null;
+        configLoaded: boolean;
+      };
+      expect(snapB.selectedRepo).toBe("/repo-b");
+      expect(snapB.configLoaded).toBe(false);
+    } finally {
+      Date.now = origNow;
+    }
+
+    const repoBDeferred = Promise.withResolvers<unknown>();
+    const repoWindowUpdates: unknown[] = [];
+    requestImpl = (method, payload) => {
+      const p = payload as { repoPath?: string | null } | undefined;
+      if (method === "config.update") { repoWindowUpdates.push(payload); return Promise.resolve({ ok: true }); }
+      if (method === "models.list") return Promise.resolve({ ok: true, source: "orca", models: [] });
+      if (p?.repoPath === "/repo-b") return repoBDeferred.promise;
+      return Promise.resolve({
+        ...makeSnap("local", []),
+        repos: [{ path: "/repo-a", name: "A" }, { path: "/repo-b", name: "B" }],
+        selectedRepo: "/repo-a",
+        defenseDetail: { prePushHookInstalled: true, keyExists: true, keyModeOk: true, forgeType: "github", forgeTokenPresent: true },
+        recentRuns: [{ runId: "run-42", repo: "owlgate", gate: "release-qa", decision: "APPROVED", status: "completed", updatedAt: "2026-12-06T16:40:00Z" }],
+        cliVersion: "0.1.0-canary.6", cliUpdateAvailable: true,
+      });
+    };
+    selectHostViaPicker("本地");
+    await flush();
+    setSettingsOpen(true);
+    (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && n.props["label"] === "开始")[0]!.props["onChange"] as (v: string) => void)("22:00");
+    (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "分支保护…"))[0]!.props["onPress"] as () => void)();
+    expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "确认开启"))).toHaveLength(1);
+    (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Select && n.props["label"] === "仓库")[0]!.props["onChange"] as (v: string) => void)("/repo-b");
+    expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "确认开启"))).toHaveLength(0);
+    const saveWindowWhileSwitching = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "保存时段"))[0]!;
+    expect(saveWindowWhileSwitching.props["disabled"]).toBe(true);
+    (saveWindowWhileSwitching.props["onPress"] as () => void)();
+    expect(repoWindowUpdates).toHaveLength(0);
+
+    setSettingsOpen(false);
+    const installRequests: unknown[] = [], verdictGets: unknown[] = [], verdictOpens: unknown[] = [], UI = fakeOrcaUi;
+    const nodes = (t: FakeNode, ty: unknown, fn: (n: FakeNode) => boolean = () => true) => findNodes(t, (n) => n.type === ty && fn(n));
+    const btnByText = (t: FakeNode, s: string) => nodes(t, UI.Button, (n) => n.children.includes(s))[0]!;
+    const press = (n: FakeNode) => (n.props["onPress"] as () => void)();
+    requestImpl = (m, p) => m === "hosts.installCli" ? (installRequests.push(p), Promise.resolve({ ok: true, message: "ok" })) : m === "verdict.get" ? (verdictGets.push(p), Promise.resolve({ ok: true, detail: { runId: "run-42", repo: "owlgate", branch: "feat", gate: "release-qa", decision: "APPROVED", status: "completed", headSha: "abcdef1234567890", updatedAt: "2026-12-06T16:40:00Z", summary: "ok", findings: [{ id: "F1", severity: "P1", title: "I", location: "src/worker.ts:42", trace: ["s1"], reproCmd: "node qa-repro.mjs", reproExpect: "exit=0", reproFiles: [{ path: "qa-repro.mjs", content: "console.log(1)" }] }], safetyFacts: [{ fact: "ok", proofLevel: 3, ref: "tsc --noEmit" }], followUps: [{ title: "P", category: "chore", details: "d", location: "src/a.ts:1" }], events: [{ seq: 1, at: "2026-12-06T16:40:00Z", decision: "APPROVED", reason: "ok", evidenceRef: "src/panel.tsx:10" }] } })) : m === "verdict.open" ? (verdictOpens.push(p), Promise.resolve({ ok: false, error: "当前窗口未打开对应工作区" })) : Promise.resolve({ ok: true });
+    press(btnByText(Panel(), "升级"));
+    await flush();
+    expect(installRequests).toEqual([{ hostId: "local", versionTag: "v0.1.0" }]);
+    press(nodes(Panel(), UI.ListItem, (n) => String(n.props["title"] ?? "").includes("owlgate · release-qa"))[0]!);
+    await flush();
+    expect(verdictGets).toEqual([{ hostId: "local", runId: "run-42" }]);
+    const dt = Panel();
+    for (const c of ["src/panel.tsx:10", "src/worker.ts:42", "node qa-repro.mjs", "tsc --noEmit"]) expect(nodes(dt, UI.Code, (n) => n.children.includes(c))).toHaveLength(1);
+    expect(nodes(dt, UI.Collapsible, (n) => n.props["title"] === "qa-repro.mjs")).toHaveLength(1);
+    press(nodes(dt, UI.Button, (n) => n.props["icon"] === "open-external")[0]!);
+    await flush();
+    expect(verdictOpens).toHaveLength(1);
+    expect(nodes(Panel(), UI.Callout, (n) => String(n.props["title"]).includes("未打开对应工作区"))).toHaveLength(1);
+
+    listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), selectedRepo: "/repo-b", hosts: [{ hostId: "local", label: "本地", reachable: false, stale: true, lastSuccessIso: "2026-12-06T08:00:00Z", errorMessage: "timeout" }, ...makeSnap("local", []).hosts.slice(1)] });
+    const st = Panel();
+    expect(nodes(st, UI.Badge, (n) => n.children.some((c) => typeof c === "string" && c.startsWith("已离线")))).toHaveLength(1);
+    expect(btnByText(st, "托管 8h").props["disabled"]).toBe(true);
+
+    expect([atomPersistScopes.get("host"), atomPersistScopes.get("panelTab")]).toEqual(["storage", "storage"]);
+    setSettingsOpen(true);
+    requestImpl = (m) => (m === "models.list" ? Promise.resolve({ ok: false, source: "orca", models: [], error: 'claude: ghp_1234567890abcdefghij1234567890\n{"Authorization":"Token panAuth88"}\nAuthorization: Negotiate negPan99\nX-API-Key: hdrsecret99\nCookie: a=1]2; sid="ckpanel88"; theme=dark\nCookie: "q"; sid=ckPQ99\nBearer supersecretbearertoken123456' }) : m === "diagnostics.list" ? Promise.reject(new Error("down")) : Promise.resolve({ ok: true }));
+    press(nodes(Panel(), UI.IconButton, (n) => n.props["label"] === "刷新模型")[0]!);
+    await flush();
+    press(btnByText(Panel(), "导出"));
+    await flush();
+    const expTxt = String(savedFiles.at(-1)?.data ?? "");
+    expect(savedFiles.at(-1)?.suggestedName).toMatch(/^owlgate-diagnostics-.*\.log$/);
+    expect(expTxt).toContain("[REDACTED_GH_TOKEN]");
+    for (const s of ["panAuth88", "negPan99", "hdrsecret99", "ckpanel88", "ckPQ99", "supersecretbearertoken123456", "ghp_1234567890"]) expect(expTxt).not.toContain(s);
+
+    requestImpl = (m) => (m === "snapshot.get" ? Promise.resolve({ ...makeSnap("local", []), hosts: [{ hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null }] }) : m === "models.list" ? Promise.resolve({ ok: true, source: "orca", models: [] }) : Promise.resolve({ ok: true }));
+    selectHostViaPicker("Paired");
+    await flush();
+    expect(nodes(Panel(), UI.Button, (n) => n.props["icon"] === "database")[0]!.children).toContain("本地");
+
+    listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), cliVersion: "0.1.0-canary.8", cliUpdateAvailable: true, cliCanUpgrade: true, fromCache: true });
+    setSettingsOpen(true);
+    const cachedBtns = nodes(Panel(), UI.Button, (n) => n.children.some((c) => typeof c === "string" && (c === "重装" || c.startsWith("升级"))));
+    expect(cachedBtns.length).toBeGreaterThan(0);
+    expect(cachedBtns.every((b) => b.props["disabled"] === true)).toBe(true);
+    for (const s of subs) s.dispose();
+  });
+
+  it("compares semver versions, upgrades paired CLI with cache invalidation, checks GitHub updates, and serves verdict.get/verdict.open safely", async () => {
+    type FO = ReturnType<typeof createFakeOrca>;
+    type WD = Parameters<typeof createPluginWorker>[0];
+    const okCli = (command: string, data: Record<string, unknown> = {}) => ({ ok: true as const, output: { schema_version: 1 as const, ok: true as const, command, protocol_version: 1 as const, data } });
+    const ver = (v: string) => okCli("version", { version: v, protocolRange: ">=1 <2" });
+    const verCli = (getVer: () => string) => (a: readonly string[]) => a[0] === "version" ? ver(getVer()) : okCli(a[0] ?? "ok");
+    const envH = (n: string) => ({ kind: "environment" as const, hostId: `env:${n}`, label: n, envName: n });
+    const bind = (f: FO, d: WD) => (createPluginWorker({ skipAutoInstallLocal: true, discoverCliHosts: () => ({ hosts: [] }), listEnvRepos: () => [], ...d })(f.api), f);
+    const mkW = (d: WD, o: Parameters<typeof createFakeOrca>[0] = {}) => bind(createFakeOrca(o), d);
+    type RpcResponseMap = {
+      "snapshot.get": CockpitSnapshot;
+      "snapshot.cached": SnapshotCachedResponse;
+      "hosts.checkUpdate": HostCheckUpdateResponse;
+      "hosts.installCli": { readonly ok: boolean; readonly message: string };
+      "hosts.addSsh": { readonly ok: boolean; readonly message?: string };
+      "hosts.removeSsh": { readonly ok: boolean; readonly message?: string };
+      "verdict.get": VerdictGetResponse;
+      "verdict.open": { readonly ok: boolean; readonly error?: string };
+      "diagnostics.record": { readonly ok: boolean };
+      "diagnostics.list": DiagnosticsListResponse;
+      "diagnostics.clear": { readonly ok: boolean };
+      "dispatch.pause": { readonly ok: boolean; readonly message?: string };
+    };
+    const call = <M extends keyof RpcResponseMap>(f: FO, m: M, p: unknown = {}) =>
+      f.handlers.get(m)!(p) as Promise<RpcResponseMap[M]>;
+    const snap = (f: FO, hostId = "local", x: Record<string, unknown> = {}) => call(f, "snapshot.get", { hostId, ...x });
+    const inst = (f: FO, hostId: string, x: Record<string, unknown> = {}) => call(f, "hosts.installCli", { hostId, ...x });
+    const vOpen = (f: FO, hostId: string, runId = "r") => call(f, "verdict.open", { hostId, runId });
+    const envD = (n: string) => () => ({ hosts: [envH(n)] });
+    const mkE = (n: string, d: WD, o: Parameters<typeof createFakeOrca>[0] = {}) => mkW({ discoverCliHosts: envD(n), ...d }, o);
+    const rr = (fn: (a: readonly string[]) => ReturnType<NonNullable<NonNullable<WD>["runLocal"]>>) => async (_o: unknown, _h: string, a: readonly string[]) => fn(a);
+    const pwr = () => Promise.withResolvers<void>(), verC9 = verCli(() => "0.1.0"), okM = { ok: true, message: "ok" };
+    const failR = (e = "timeout") => ({ ok: false as const, output: null, stale: true as const, error: e });
+    const hostsOf = (s: { readonly hosts: readonly { readonly hostId: string }[] }) => s.hosts.map((h) => h.hostId);
+    const withEnv = async (k: string, fn: (dir: string) => Promise<void>) => {
+      const d = mkdtempSync(join(tmpdir(), "owlgate-t-")), prev = process.env[k];
+      process.env[k] = d;
+      try { await fn(d); } finally { if (prev === undefined) delete process.env[k]; else process.env[k] = prev; rmSync(d, { recursive: true, force: true }); }
+    };
+    const seedRun = (l: SqliteLedger, runId: string, at: string, dec: string) => {
+      const esc = dec === "ESCALATE_HUMAN";
+      l.appendEvent({ run_id: runId, at, phase: "running", kind: "run_created", decision: "", reason: "qa", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "demo", branch: "main", base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa", round: 1 } });
+      l.appendEvent({ run_id: runId, at, phase: esc ? "escalated" : "completed", kind: "settled", decision: dec, reason: dec, evidence_ref: "", result: esc ? "SETTLED_ESCALATED" : dec === "REJECTED" ? "SETTLED_REJECTED" : "SETTLED_APPROVED", rollback_plan: "", payload: { decision: dec } });
+    };
+    const mkV = (id: string, dec: string, sum: string, x: Record<string, unknown> = {}) => ({ schema_version: 1, run_id: id, nonce: "11111111-1111-1111-1111-111111111111", gate: "release-qa", head_sha: "b".repeat(40), decision: dec, summary: sum, findings: [], safety_facts: [], ...x });
+
+    expect([compareSemver("0.1.0-canary.8", "0.1.0-canary.9") < 0, compareSemver("0.1.0-canary.9", "0.1.0-canary.10") < 0, compareSemver("0.1.0-canary.9", "0.1.0") < 0, compareSemver("0.1.0", "0.1.0") === 0, isValidReleaseTag("v0.1.0-canary.9"), isValidReleaseTag("v0.1.0; rm -rf /")]).toEqual([true, true, true, true, true, false]);
+
+    let rVer = "0.1.0-canary.6";
+    const iTags: string[] = [];
+    const fake = mkE("Gcp", {
+      listEnvRepos: () => [{ path: "/srv/gcp-repo", name: "gcp-repo" }],
+      fetchLatestTag: async () => ({ ok: true, tag: "v0.2.0" }),
+      installPairedEnvCli: async (e, t) => (iTags.push(`${e}:${t ?? ""}`), (rVer = (t ?? "").replace(/^v/, "")), okM),
+      runRemote: rr((a) => a[0] === "version" ? ver(rVer) : a[0] === "show"
+        ? okCli("show", { run: { run_id: a[1], repo: "owlgate", branch: "main", gate: "release-qa", decision: "APPROVED", status: "completed", head_sha: "1234567890abcdef", updated_at: "2026-12-06T16:40:00Z" }, events: [{ seq: 1, at: "2026-12-06T16:40:00Z", kind: "verdict_recorded", decision: "APPROVED", reason: "ok", evidence_ref: "src/app.ts:42", rollback_plan: "git revert 12345678" }], ...(a.includes("--open") ? { exportedPath: "/srv/gcp-repo/.owlgate/review/r-remote.owlgate" } : {}) })
+        : okCli(a[0] ?? "ok")),
+    }, { workspaces: [{ id: "ws-local", hostId: "local", path: "/local-repo" }] });
+    expect(await snap(fake, "env:Gcp")).toMatchObject({ cliVersion: "0.1.0-canary.6", cliUpdateAvailable: true });
+    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: "0.2.0", updateAvailable: true });
+    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: "v0.2.0" })).ok, iTags]).toEqual([false, true, ["Gcp:v0.2.0"]]);
+    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: "0.2.0", cliUpdateAvailable: false });
+    expect(await call(fake, "verdict.get", { hostId: "env:Gcp", runId: "r-remote" })).toMatchObject({ ok: true, detail: { runId: "r-remote", events: [{ evidenceRef: "src/app.ts:42" }] } });
+    expect(await vOpen(fake, "env:Gcp", "r-remote")).toMatchObject({ ok: false, error: expect.stringContaining("未打开对应") });
+    expect(fake.openedEditors).toHaveLength(0);
+
+    const lf = mkW({ fetchLatestTag: async () => ({ ok: true, tag: "v0.9.0" }), runLocal: verC9 });
+    const lc = await call(lf, "hosts.checkUpdate", { hostId: "local" });
+    expect(lc).toMatchObject({ ok: true, updateAvailable: true });
+    expect(lf.posted.at(-1)?.payload).toMatchObject({ cliUpdateAvailable: true, cliCanUpgrade: false });
+    expect(await inst(lf, "local", { versionTag: `v${lc.latestVersion}` })).toMatchObject({ ok: false, message: expect.stringContaining("更新插件") });
+
+    const repoShow = (repo: string, root: string) => (a: readonly string[]) =>
+      a[0] === "config" ? okCli("config", { repoSlug: repo, repoRoot: root }) : okCli("show", { run: { repo }, ...(a.includes("--open") ? { exportedPath: `${root}/.owlgate/review/${a[1]}.owlgate` } : {}) });
+    const spf = mkW({ runRemote: rr(repoShow("org/repo", "/repo")) }, { workspaces: [{ id: "ws-local", hostId: "local", path: "/repo" }, { id: "ws-ssh", hostId: "ssh:qa", path: "/repo" }] });
+    expect([(await vOpen(spf, "ssh:qa", "run")).ok, spf.openedEditors]).toEqual([true, [{ workspaceId: "ws-ssh", path: "/repo/.owlgate/review/run.owlgate" }]]);
+
+    const red = redactSecrets('ghp_1234567890abcdefghij1234567890 Bearer abcdefghijklmnopqrstuv\n{"Authorization":"Token jsonAuth99"}\nAuthorization: Negotiate negTok77\nX-API-Key: xhdrkey99\nCookie: a=1]2; sid="cksec77"; theme=light\nCookie: "q"; sid=ckQ99\nOWLGATE_FORGE_TOKEN=topsecret {"password":"json-pw-99","api_key":"k-secret-77"} https://alice:urlpw42@git.example.com/repo');
+    for (const s of ["ghp_1234567890", "abcdefghijklmnopqrstuv", "jsonAuth99", "negTok77", "xhdrkey99", "cksec77", "ckQ99", "topsecret", "json-pw-99", "k-secret-77", "urlpw42"]) expect(red).not.toContain(s);
+    expect([extractExecErrorDetail({ stdout: '{"ok":false,"error":{"message":"claude not logged in","code":"AUTH_REQUIRED"}}' }), extractExecErrorDetail({ stderr: "Error: token expired\nstack", message: "Command failed: orca" })]).toEqual(["claude not logged in (AUTH_REQUIRED)", "Error: token expired"]);
+
+    let failHL = false;
+    const pf = mkW({ discoverCliHosts: () => (failHL ? { hosts: [], error: "timeout" } : { hosts: [envH("Gcp")] }), listEnvRepos: () => [{ path: "/srv/app", name: "app" }], runRemote: rr(verC9) });
+    expect((await snap(pf, "env:Gcp")).hostId).toBe("env:Gcp");
+    const cg = await call(pf, "snapshot.cached", { hostId: "env:Gcp" });
+    expect([cg.snapshot?.hostId, cg.snapshot?.fromCache, hostsOf(cg).includes("env:Gcp")]).toEqual(["env:Gcp", true, true]);
+    failHL = true;
+    const at = await snap(pf, "env:Gcp");
+    expect([at.hostId, hostsOf(at).includes("env:Gcp")]).toEqual(["env:Gcp", true]);
+    await call(pf, "diagnostics.record", { level: "error", event: "models.list", hostId: "env:Gcp", detail: "tok ghp_1234567890abcdefghij1234567890" });
+    const dl = await call(pf, "diagnostics.list", { hostId: "env:Gcp" });
+    expect([dl.reportText.includes("[REDACTED_GH_TOKEN]"), dl.reportText.includes("ghp_1234567890")]).toEqual([true, false]);
+    await call(pf, "diagnostics.clear", {});
+    expect((await call(pf, "diagnostics.list", { hostId: "env:Gcp" })).entries).toHaveLength(0);
+
+    const rtf = mkE("A", { listEnvRepos: () => [{ path: "/repo", name: "repo" }], runRemote: rr(() => okCli("show", { exportedPath: "/repo/.owlgate/review/run-a.owlgate" })) }, { workspaces: [{ id: "ws-rt", hostId: "runtime:other", path: "/repo" }] });
+    expect((await vOpen(rtf, "env:A", "run-a")).ok).toBe(false);
+
+    const srf = mkW({ runLocal: verC9, runRemote: rr(verC9) });
+    await call(srf, "hosts.addSsh", { target: "qa-host" });
+    expect([(await call(srf, "hosts.removeSsh", { hostId: "direct-ssh:qa-host" })).ok, hostsOf(await snap(srf)).includes("direct-ssh:qa-host")]).toEqual([true, false]);
+
+    const ssf = mkW({ installSshCli: async () => okM, runRemote: rr((a) => ({ ok: false, output: null, cliMissing: true, error: `${a[0]}: Node >= 24 required` })) });
+    expect(await inst(ssf, "direct-ssh:old", { versionTag: "v0.1.0-canary.9" })).toMatchObject({ ok: false, message: expect.stringContaining("Node >= 24") });
+
+    const lcf = mkE("build", { listEnvRepos: () => [{ path: "/repo", name: "repo" }], runRemote: rr(repoShow("org/repo", "/repo")) }, { workspaces: [{ id: "ws-ssh", hostId: "ssh:build", path: "/repo" }, { id: "ws-env", hostId: "env:build", path: "/repo" }] });
+    expect([(await vOpen(lcf, "env:build", "run-b")).ok, lcf.openedEditors]).toEqual([true, [{ workspaceId: "ws-env", path: "/repo/.owlgate/review/run-b.owlgate" }]]);
+
+    let pp = true;
+    const upf = mkW({ discoverCliHosts: () => ({ hosts: pp ? [envH("OldBox")] : [] }), runLocal: verC9 });
+    expect(hostsOf(await snap(upf))).toContain("env:OldBox");
+    pp = false;
+    expect(hostsOf(await snap(upf, "local", { repoPath: "/bust" }))).not.toContain("env:OldBox");
+
+    let pr = true;
+    const ptf = mkW({ installSshCli: async () => ((pr = false), okM), runRemote: rr((a) => (pr ? verC9(a) : failR())) });
+    await call(ptf, "hosts.addSsh", { target: "tbox" });
+    expect(await inst(ptf, "direct-ssh:tbox", { reinstall: true })).toMatchObject({ ok: false, message: expect.stringContaining("无法验证 CLI") });
+
+    let cv = "0.1.0-canary.8", ic = 0;
+    const ndf = mkE("QaUp", { installPairedEnvCli: async (_e, t) => ((ic += 1), (cv = (t ?? "").replace(/^v/, "")), okM), runRemote: rr(verCli(() => cv)) });
+    const sbu = await snap(ndf, "env:QaUp");
+    expect(sbu.cliUpdateAvailable).toBe(true);
+    cv = "0.2.0";
+    expect([(await inst(ndf, "env:QaUp", { versionTag: `v${sbu.latestCliVersion}` })).ok, ic]).toEqual([true, 0]);
+    expect([isSshCliMissingError({ code: 127, stderr: "" }), isSshCliMissingError({ code: 1, stderr: "sh: owlgate: command not found" }), isSshCliMissingError({ code: 255, stderr: "Connection timed out" })]).toEqual([true, true, false]);
+
+    await withEnv("OWLGATE_STATE_DIR", async (d) => {
+      const lp = join(d, "ledger.sqlite"), l = new SqliteLedger(lp);
+      try {
+        seedRun(l, "qa-f4", "2026-12-06T00:00:00Z", "REJECTED");
+        seedRun(l, "qa-leg", "2026-12-06T00:00:00Z", "APPROVED");
+        l.appendEvent({ run_id: "qa-leg", at: "2026-12-06T00:00:10Z", phase: "retrying_fallback", kind: "state_changed", decision: "", reason: "retry", evidence_ref: "", result: "retrying", rollback_plan: "", payload: { gate: "release-qa", attempt: 2 } });
+      } finally { l.close(); }
+      mkdirSync(join(d, "runs", "qa-f4"), { recursive: true });
+      writeFileSync(join(d, "runs", "qa-f4", "verdict.json"), '{"summary":"junk"}', "utf8");
+      writeFileSync(join(d, "runs", "qa-f4", "final-verdict.json"), JSON.stringify(mkV("qa-f4", "REJECTED", "Blocking", { findings: [{ id: "F1", severity: "P1", category: "upgrade", title: "Risk", file: "src/worker.ts", line: 42, proof_type: "file_line_trace", trace: ["a"] }] })), "utf8");
+      expect((await runCli(["show", "qa-f4", "--json"], { cwd: d, ledgerPath: lp })).output.data?.["verdict"]).toMatchObject({ summary: "Blocking", findings: [{ id: "F1" }] });
+      mkdirSync(join(d, "runs", "qa-leg", "attempt-2"), { recursive: true });
+      writeFileSync(join(d, "runs", "qa-leg", "attempt-2", "verdict.json"), JSON.stringify(mkV("qa-leg", "APPROVED", "Attempt 2 won")), "utf8");
+      expect((await runCli(["show", "qa-leg", "--json"], { cwd: d, ledgerPath: lp })).output.data?.["verdict"]).toMatchObject({ summary: "Attempt 2 won" });
+    });
+
+    let pto = true, pver = "0.1.0-canary.10";
+    const tgf = mkW({ installSshCli: async (_h, t) => ((pver = (t ?? "").replace(/^v/, "")), okM), runRemote: rr((a) => (a[0] === "version" && pto ? ((pto = false), failR()) : verCli(() => pver)(a))) });
+    expect([await inst(tgf, "direct-ssh:qa", { versionTag: "v0.1.0-canary.9" }), pver]).toEqual([expect.objectContaining({ ok: false, message: expect.stringContaining("保留现有安装") }), "0.1.0-canary.10"]);
+
+    await withEnv("OWLGATE_CONFIG_DIR", async (d) => {
+      const lp = join(d, "ledger.sqlite"), l = new SqliteLedger(lp);
+      try {
+        seedRun(l, "esc-old-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN");
+        for (let i = 1; i <= 22; i += 1) seedRun(l, `done-${i}`, `2026-12-06T00:${String(i).padStart(2, "0")}:00Z`, "APPROVED");
+      } finally { l.close(); }
+      expect((((await runCli(["config", "show", "--no-models=true", "--json"], { cwd: d, ledgerPath: lp })).output.data?.["runs"] as Array<{ run_id: string }> | undefined) ?? []).some((x) => x.run_id === "esc-old-1")).toBe(true);
+    });
+
+    let rv = "1.0.0";
+    const rf = mkE("RaceBox", { runRemote: rr(verCli(() => rv)), installPairedEnvCli: async (_e, t) => { if (t === "v1.1.0") await new Promise((r) => setTimeout(r, 40)); rv = (t ?? "").replace(/^v/, ""); return okM; } });
+    const ri = (versionTag: string) => inst(rf, "env:RaceBox", { versionTag });
+    expect([(await Promise.all([ri("v1.1.0"), ri("v1.2.0")])).every((r) => r.ok), rv]).toEqual([true, "1.2.0"]);
+    expect([(await Promise.all([ri("v1.3.0"), ri("v1.1.0")])).every((r) => r.ok), rv]).toEqual([true, "1.3.0"]);
+
+    const r1 = (f: FO, hostId: string, detail: string) => call(f, "diagnostics.record", { hostId, level: "warn", event: "repo.doctor", detail }), dsf = mkW({});
+    await r1(dsf, "env:HostA", "host-A-marker");
+    await r1(dsf, "env:HostB", "host-B-marker");
+    const hbd = await call(dsf, "diagnostics.list", { hostId: "env:HostB" });
+    expect([hbd.reportText.includes("host-B-marker"), hbd.reportText.includes("host-A-marker")]).toEqual([true, false]);
+    await call(dsf, "diagnostics.clear", { hostId: "env:HostB" });
+    expect((await call(dsf, "diagnostics.list", { hostId: "env:HostA" })).reportText).toContain("host-A-marker");
+
+    let offOn = true;
+    const off = mkE("OffBox", { runRemote: rr((a) => (offOn ? verCli(() => "1.2.0")(a) : failR())), fetchLatestTag: async () => ({ ok: true, tag: "v1.2.0" }) });
+    await snap(off, "env:OffBox");
+    offOn = false;
+    const oc = await call(off, "hosts.checkUpdate", { hostId: "env:OffBox" });
+    expect([oc.ok, oc.currentVersion, oc.latestVersion, oc.updateAvailable, oc.message.includes("已是最新")]).toEqual([false, null, "1.2.0", false, false]);
+
+    if (process.platform !== "win32") {
+      await withEnv("OWLGATE_TMP_UNUSED", async (d) => {
+        const lines = encodeFrame(JSON.stringify(okCli("show", { run: { run_id: "qa-big" }, events: [], verdict: { summary: "L", findings: [{ id: "F1", severity: "P1", title: "Big", repro: { cmd: "node big.mjs", files: [{ path: "big.mjs", content: "x".repeat(28_000) }] } }] } }).output)).split("\n");
+        const ff = join(d, "f.json"), fo = join(d, "orca");
+        writeFileSync(ff, JSON.stringify(lines), "utf8");
+        writeFileSync(fo, `#!${process.execPath}\nconst fs=require("node:fs"),a=process.argv.slice(2),l=JSON.parse(fs.readFileSync(${JSON.stringify(ff)},"utf8")),J=x=>console.log(JSON.stringify({result:x}));if(a[0]=="worktree")J({worktrees:[{id:"w1",path:"/repo",repoName:"d",platform:"linux"}]});else if(a[1]=="create")J({terminal:{handle:"t1"}});else if(a[1]=="read"){const i=a.indexOf("--cursor"),c=i>=0?+a[i+1]:null,p=200;J({terminal:c===null?{tail:l.slice(-p),limited:true,oldestCursor:0,nextCursor:l.length,latestCursor:l.length}:{tail:l.slice(c,c+p),limited:c+p<l.length,oldestCursor:0,nextCursor:Math.min(l.length,c+p),latestCursor:l.length}});}else J({ok:true});\n`, { encoding: "utf8", mode: 0o755 });
+        const pRes = await runCliOnPairedEnv("PagedHost", ["show", "qa-big"], undefined, { orcaBin: fo, timeoutMs: 10_000, pollIntervalMs: 50 });
+        expect([pRes.ok, (pRes.output?.data?.["verdict"] as { findings?: Array<{ repro?: { cmd?: string } }> } | undefined)?.findings?.[0]?.repro?.cmd]).toEqual([true, "node big.mjs"]);
+      });
+    }
+
+    const repf = mkE("ReproBox", { runRemote: rr(() => okCli("show", { run: { run_id: "qa-r1", repo: "demo", gate: "release-qa", decision: "REJECTED", status: "completed", head_sha: "a".repeat(40), updated_at: "2026-12-06T00:00:00Z" }, events: [], verdict: { summary: "r", findings: [{ id: "F1", severity: "P1", title: "R", file: "src/a.ts", line: 10, trace: [], repro: { cmd: "node r.mjs", files: [{ path: "r.mjs", content: "console.log(1)" }], expect: { exit: "nonzero" } } }], safety_facts: [{ fact: "ok", proof_level: 3, ref: "npm run verify" }], follow_ups: [{ title: "fu", category: "docs", details: "d", file: "README.md", line: 5 }] } })) });
+    expect(await call(repf, "verdict.get", { hostId: "env:ReproBox", runId: "qa-r1" })).toMatchObject({ ok: true, detail: { findings: [{ reproCmd: "node r.mjs", reproExpect: "exit=nonzero", reproFiles: [{ path: "r.mjs", content: "console.log(1)" }] }], safetyFacts: [{ proofLevel: 3, ref: "npm run verify" }], followUps: [{ location: "README.md:5" }] } });
+
+    let liveVerR = "0.2.0";
+    const rTags: string[] = [], rFake = mkE("QaBox", { installPairedEnvCli: async (_e, t) => ((rTags.push(t ?? "")), okM), runRemote: rr(verCli(() => liveVerR)) });
+    expect([(await inst(rFake, "env:QaBox", { reinstall: true })).ok, rTags]).toEqual([true, ["v0.2.0"]]);
+    liveVerR = "";
+    expect(await inst(rFake, "env:QaBox", { reinstall: true })).toMatchObject({ ok: false, message: expect.stringContaining("保留现有安装") });
+
+    const ukf = createFakeOrca({ workspaces: [{ id: "ws-u", hostId: null, projectId: "p-r", path: "/repo" }] }), oc0 = ukf.api.host.call;
+    ukf.api.host.call = async (m, p) => (m === "project.list" ? Promise.reject(new Error("down")) : oc0(m, p));
+    bind(ukf, { runLocal: () => okCli("show", { exportedPath: "/repo/.owlgate/review/r.owlgate" }) });
+    expect((await vOpen(ukf, "local")).ok).toBe(false);
+
+    const me = await listModelsViaOrca(null, process.execPath);
+    expect([Boolean(me.error), me.error?.includes("Command failed")]).toEqual([true, false]);
+    const sp = `const o=e=>console.log(JSON.stringify({schema_version:1,ok:true,command:"version",protocol_version:1,data:{eof:e}})),t=setTimeout(()=>{o(false);process.exit(0);},400);process.stdin.on("end",()=>{clearTimeout(t);o(true);});process.stdin.resume();`;
+    expect(await runLocalCliAsync(["-e", sp, "--"], process.execPath)).toMatchObject({ ok: true, output: { data: { eof: true } } });
+
+    let tp = 0, op = 0;
+    const mkResp = (body: unknown, link?: string) => ({ ok: true, status: 200, headers: new Headers(link ? { link } : {}), json: async () => body } as unknown as Response);
+    expect(await fetchLatestReleaseTag((async () => (++tp === 1 ? mkResp([{ name: "owlgate/attest/1" }], '<https://api.github.com/repos/matrix7095/owlgate/tags?page=2>; rel="next"') : mkResp([{ name: "v1.2.3" }]))) as typeof fetch)).toEqual({ ok: true, tag: "v1.2.3" });
+    expect((await fetchLatestReleaseTag((async () => mkResp([{ name: `v1.0.${++op}` }], op < 11 ? `<https://api.github.com/repos/matrix7095/owlgate/tags?page=${op + 1}>; rel="next"` : undefined)) as typeof fetch)).ok).toBe(false);
+
+    let ordP = false, fc = true;
+    const cs = pwr(), ch = pwr(), of = mkW({ runLocal: async ([c]) => { if (c === "pause") ordP = true; if (c === "config" && fc) { fc = false; cs.resolve(); await ch.promise; } return c === "version" ? ver("0.1.0") : okCli(c ?? "ok", { paused: ordP }); } });
+    const op0 = snap(of);
+    await cs.promise;
+    const pp0 = call(of, "dispatch.pause", { hostId: "local", action: "pause" });
+    await new Promise((r) => setImmediate(r));
+    ch.resolve();
+    await Promise.all([op0, pp0]);
+    expect((await snap(of)).paused).toBe(true);
+
+    let bf = false;
+    const df = mkE("DropBox", { runRemote: rr((a) => (a[0] === "version" ? verC9(a) : bf ? failR("lost") : okCli(a[0] ?? "ok", { paused: true, presenceMode: "resting" }))) });
+    await snap(df, "env:DropBox");
+    bf = true;
+    expect(await snap(df, "env:DropBox", { repoPath: "/bust" })).toMatchObject({ paused: true, hosts: expect.arrayContaining([expect.objectContaining({ hostId: "env:DropBox", stale: true })]) });
+
+    let m11: "on" | "hold" | "off" = "on", hdc = 0;
+    const s11 = pwr(), r11 = pwr(), f11 = mkW({ discoverCliHosts: () => ((hdc += 1), { hosts: [] }), runLocal: async ([c]) => (c === "version" ? ver("0.1.0-canary.9") : c === "pause" ? okCli("pause") : m11 === "hold" && c === "config" ? (s11.resolve(), await r11.promise, okCli("config", { paused: true })) : m11 === "off" ? failR("off") : okCli(c ?? "ok", { paused: false })) }, { workspaces: [{ id: "w11", path: "/repo", hostId: "local" }] });
+    await snap(f11);
+    m11 = "hold";
+    const pa11 = call(f11, "dispatch.pause", { hostId: "local", action: "pause" });
+    await s11.promise;
+    m11 = "off";
+    expect((await snap(f11, "local", { repoPath: "/repo" })).hosts[0]?.stale).toBe(true);
+    r11.resolve();
+    await pa11;
+    expect(f11.posted.some((p) => !(p.payload as { hosts: Array<{ stale: boolean }> }).hosts[0]?.stale)).toBe(false);
+    const bfH = hdc;
+    await snap(f11, "local", { force: true });
+    expect(hdc).toBeGreaterThan(bfH);
+
+    expect(await snap(mkW({ runLocal: (a) => (a[0] === "version" ? verC9(a) : a[0] === "status" ? okCli("status", { paused: true, runs: [] }) : failR("cfg")) }))).toMatchObject({ configLoaded: false, paused: true });
+
+    let v12 = "0.1.0-canary.8", first13 = true;
+    const ev12: Record<string, () => Promise<void>> = {}, s13 = pwr(), r13 = pwr(), f12 = createFakeOrca({});
+    (f12.api as unknown as { events: { on: (k: string, fn: () => Promise<void>) => void } }).events = { on: (k, fn) => { ev12[k] = fn; } };
+    bind(f12, { discoverCliHosts: envD("RaceRepo"), listEnvRepos: async () => (first13 ? ((first13 = false), s13.resolve(), await r13.promise) : undefined, [{ path: "/A", name: "A" }, { path: "/B", name: "B" }]), runRemote: rr(verCli(() => v12)) });
+    const slowA = snap(f12, "env:RaceRepo", { repoPath: "/A", force: true });
+    await s13.promise;
+    expect((await snap(f12, "env:RaceRepo", { repoPath: "/B", force: true })).selectedRepo).toBe("/B");
+    r13.resolve();
+    await slowA;
+    await ev12["workspace.changed"]?.();
+    expect((f12.posted.at(-1)?.payload as { selectedRepo: string } | undefined)?.selectedRepo).toBe("/B");
+    v12 = "0.1.0-canary.9";
+    expect((await snap(f12, "env:RaceRepo", { force: true })).cliVersion).toBe("0.1.0-canary.9");
+
+    let p14 = false;
+    const s14 = pwr(), r14 = pwr(), f14 = createFakeOrca({}), hc14 = f14.api.host.call;
+    f14.api.host.call = async (m, a) => (p14 && m === "workspace.list" ? (s14.resolve(), await r14.promise, hc14(m, a)) : hc14(m, a));
+    bind(f14, { runLocal: ([c]) => (c === "pause" && (p14 = true), c === "version" ? ver("1.0.0") : okCli(c ?? "ok", { paused: p14 })) });
+    await snap(f14);
+    const act14 = call(f14, "dispatch.pause", { hostId: "local", action: "pause" });
+    await s14.promise;
+    const poll14 = snap(f14);
+    r14.resolve();
+    await Promise.all([act14, poll14]);
+    expect([(f14.posted.at(-1)?.payload as { paused?: boolean } | undefined)?.paused, (await snap(f14)).paused]).toEqual([true, true]);
+
+    let coldOff = false;
+    const f14Off = createFakeOrca({}), coldDeps: WD = { discoverCliHosts: envD("Cold"), runRemote: rr((a) => (coldOff ? failR("offline") : a[0] === "version" ? verC9(a) : okCli("config", { runs: [{ run_id: "r-old", repo: "d", gate: "release-qa", decision: "APPROVED", status: "completed", updated_at: "2026-12-05T00:00:00Z" }] }))) };
+    bind(f14Off, coldDeps);
+    expect((await snap(f14Off, "env:Cold")).recentRuns).toHaveLength(1);
+    coldOff = true;
+    bind(f14Off, coldDeps);
+    expect([(await snap(f14Off, "env:Cold")).recentRuns.length, (await call(f14Off, "snapshot.cached", { hostId: "env:Cold" })).snapshot?.recentRuns.length]).toEqual([1, 1]);
+
+    let firstV = true;
+    const vs15 = pwr(), vr15 = pwr(), fv15 = mkW({ runLocal: async ([c]) => (c === "version" ? (firstV ? ((firstV = false), vs15.resolve(), await vr15.promise, ver("1.0.0")) : ver("1.0.1")) : okCli(c ?? "ok")) });
+    const oldV = snap(fv15);
+    await vs15.promise;
+    expect((await snap(fv15, "local", { force: true })).cliVersion).toBe("1.0.1");
+    vr15.resolve();
+    await oldV;
+    expect((await snap(fv15, "local", { repoPath: "/other" })).cliVersion).toBe("1.0.1");
+
+    const openCalls16: string[][] = [], rootArg = (a: readonly string[]) => a[a.indexOf("--repo-root") + 1] ?? "";
+    const nestF = mkW({ runLocal: (a) => (a[0] === "show" && a.includes("--open") && openCalls16.push([...a]), a[0] === "config" ? okCli("config", rootArg(a) === "/repos/app" ? { repoSlug: "org/app", repoRoot: "/repos/app" } : { repoSlug: "org/other", repoRoot: rootArg(a) }) : okCli("show", { run: { repo: a[1] === "r-b" ? "org/repo-b" : "org/app" }, ...(a.includes("--open") ? { exportedPath: "/repos/app/.owlgate/review/r.owlgate" } : {}) })) }, { workspaces: [{ id: "parent", hostId: "local", path: "/repos" }, { id: "child", hostId: "local", path: "/repos/app" }] });
+    expect([(await vOpen(nestF, "local", "r-b")).ok, openCalls16.length]).toEqual([false, 0]);
+    expect([(await vOpen(nestF, "local", "r")).ok, nestF.openedEditors]).toEqual([true, [{ workspaceId: "child", path: "/repos/app/.owlgate/review/r.owlgate" }]]);
+
+    const localCalls16: string[] = [], f16 = createFakeOrca({});
+    f16.api.host.call = async () => Promise.reject(new Error("down"));
+    bind(f16, { runLocal: (a) => (localCalls16.push(a[0] ?? ""), verC9(a)), runRemote: rr(() => failR("offline")) });
+    expect([(await snap(f16, "runtime:saved")).hostId, localCalls16.length]).toEqual(["runtime:saved", 0]);
+
+    const dupCalls: string[][] = [], dupF = mkW({ runLocal: (a) => (a[0] === "show" && a.includes("--open") && dupCalls.push([...a]), a[0] === "config" ? okCli("config", { repoSlug: "team/app", repoRoot: rootArg(a) }) : okCli("show", { run: { repo: "team/app" } })) }, { workspaces: [{ id: "gh", hostId: "local", path: "/gh/app" }, { id: "gl", hostId: "local", path: "/gl/app" }] });
+    expect([(await vOpen(dupF, "local", "r-dup")).ok, dupCalls.length]).toEqual([false, 0]);
+
+    let failCustom = false;
+    const f17 = createFakeOrca({}), origGet17 = f17.api.storage.get;
+    f17.api.storage.get = async (k) => (k === "customSshHosts" && failCustom ? Promise.reject(new Error("io")) : origGet17(k));
+    bind(f17, { discoverCliHosts: () => ({ hosts: [], error: "Authorization: Bearer discSecret99" }), runLocal: verC9, runRemote: rr(verC9) });
+    const s17 = await snap(f17);
+    expect([s17.discoverySummary?.includes("discSecret99"), JSON.stringify(await origGet17("snapshot:local")).includes("discSecret99")]).toEqual([false, false]);
+    await call(f17, "hosts.addSsh", { target: "build" });
+    failCustom = true;
+    const s17b = await snap(f17, "direct-ssh:build", { force: true });
+    expect([s17b.hostId, hostsOf(s17b).includes("direct-ssh:build")]).toEqual(["direct-ssh:build", true]);
+  });
+});

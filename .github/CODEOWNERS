@@ -1,0 +1,23 @@
+# CODEOWNERS (Section 6.7)
+# Core invariants, contracts, policy, and attestation paths require 2 maintainer approvals
+# once multiple maintainers are configured in branch protection.
+/src/kernel/ @matrix7095
+/contracts/ @matrix7095
+/policy/l2-rules.yaml @matrix7095
+/docs/invariants.md @matrix7095
+/src/adapters/crypto/ @matrix7095
+
+# Server-side enforcement paths (2 maintainers)
+/src/adapters/forge/**/verify* @matrix7095
+/templates/hooks/pre-receive @matrix7095
+
+# Prompts & model defaults (1 maintainer + eval report)
+/prompts/ @matrix7095
+/src/extensions/model-providers/ @matrix7095
+
+# Extensions, adapters, apps, CI templates, plugin manifest (1 maintainer)
+/src/extensions/ @matrix7095
+/src/adapters/ @matrix7095
+/src/apps/ @matrix7095
+/templates/ci/ @matrix7095
+/orca-plugin.json @matrix7095

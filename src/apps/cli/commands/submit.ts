@@ -1,0 +1,637 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
+import { ensureRepoKey } from "../../../adapters/crypto/keys.js";
+import { detectForge } from "../../../adapters/forge/index.js";
+import { defaultLedgerPath, loadRepoConfig } from "../../../adapters/fs/config.js";
+import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
+import {
+  computePatchId,
+  computeWorktreeQuad,
+  getDiffStats,
+  getMergeBase,
+  parseRepoSlugFromUrl,
+  resolveCurrentBranch,
+  resolveDefaultBranch,
+  resolveOriginUrl,
+  resolveRepoRoot,
+  runGit,
+  runGitRaw,
+  writeAttestationTag,
+} from "../../../adapters/git/index.js";
+import { WorktreePool } from "../../../adapters/git/pool.js";
+import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
+import type { Verdict } from "../../../contracts/index.js";
+import { BUILTIN_PRESETS } from "../../../extensions/presets/index.js";
+import { issueAttestation } from "../../../kernel/attestation.js";
+import { classifyRisk } from "../../../kernel/classify.js";
+import { canInitiateGate } from "../../../kernel/events.js";
+import { inferModelFamily } from "../../../kernel/model-family.js";
+import { buildReviewScopeInstructions, type ReviewScopeMode } from "../../../kernel/prompts.js";
+import { selectReviewIntensity } from "../../../kernel/review-intensity.js";
+import { detectStagnation, evaluateSettlement } from "../../../kernel/settle.js";
+import { boolFlag, errorOutput, okOutput, stringFlag, rejectInjectionFlags, type ParsedArgs } from "../args.js";
+import type { CliRuntimeContext } from "./init-doctor.js";
+import {
+  fetchPrRef,
+  loadDefaultL2Rules,
+  postAttestPushAndRerun,
+  runEmpiricalReproForVerdict,
+  runPreflightCached,
+  verifyPriorReprosFixed,
+} from "./preflight.js";
+import {
+  loadFinalVerdict,
+  loadPackagedPrompt,
+  persistFinalVerdict,
+  runGateWithModelFallback,
+} from "./worker-runner.js";
+
+export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, allowVerdictInjection?: boolean) {
+  const injected = rejectInjectionFlags("submit", args, allowVerdictInjection);
+  if (injected) return injected;
+  const rec = canInitiateGate(process.env);
+  if (!rec.allowed) return errorOutput("submit", "RECURSIVE_GATE_BLOCKED", rec.reason, 1);
+
+  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const config = loadRepoConfig(repoRoot);
+  const preset = BUILTIN_PRESETS[config?.preset ?? "balanced-overnight"];
+  const defaultBranch = config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
+  const originUrl = resolveOriginUrl(repoRoot);
+  const repoSlug = parseRepoSlugFromUrl(originUrl, basename(repoRoot));
+  const forgeInfo = await detectForge({
+    ...(config ? { configuredType: config.forge.type } : {}),
+    remoteUrl: originUrl,
+  });
+
+  const prNumber = stringFlag(args.flags, "pr");
+  let quad = computeWorktreeQuad(repoRoot);
+  let branch = resolveCurrentBranch(repoRoot);
+  if (prNumber) {
+    const prHeadSha = fetchPrRef(repoRoot, prNumber, forgeInfo.type);
+    const prTreeSha = runGit(repoRoot, ["rev-parse", `${prHeadSha}^{tree}`]);
+    quad = { head_sha: prHeadSha, tree_sha: prTreeSha, status_hash: "pr-head", stash_hash: "pr-head" };
+    branch = `pr-${prNumber}`;
+  }
+
+  const baseSha = stringFlag(args.flags, "base") ?? getMergeBase(repoRoot, defaultBranch, quad.head_sha);
+  if (baseSha === quad.head_sha) {
+    return errorOutput("submit", "EMPTY_REVIEW_RANGE", `Base equals HEAD (default branch "${defaultBranch}"); set defaultBranch in .owlgate/config.json or fetch it.`, 1);
+  }
+  const patchId = computePatchId(repoRoot, baseSha, quad.head_sha);
+  const diffStats = getDiffStats(repoRoot, baseSha, quad.head_sha);
+  const risk = classifyRisk(
+    { changedPaths: diffStats.changedPaths, commands: [], changeTypes: [] },
+    loadDefaultL2Rules(repoRoot),
+    new PicomatchGlobMatcher(),
+  );
+
+  const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+  try {
+    if (ledger.getKv("paused") === "1") {
+      return errorOutput("submit", "GATE_PAUSED", "owlgate is paused; run `owlgate resume` first.", 1, "owlgate resume");
+    }
+
+    if (risk.tier === "L2") {
+      const runId = `qa-${randomUUID().slice(0, 8)}`;
+      const at = new Date().toISOString();
+      ledger.recordPreDispatchStop({
+        runId,
+        at,
+        repo: repoSlug,
+        branch,
+        baseSha,
+        headSha: quad.head_sha,
+        gate: "release-qa",
+        authorSessionId: stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown",
+        reason: `L2 rules matched: ${risk.matchedRuleIds.join(", ")}`,
+        result: "L2_REQUIRES_HUMAN",
+        extraPayload: { l2_rules: risk.matchedRuleIds },
+      });
+      return errorOutput(
+        "submit",
+        "L2_REQUIRES_HUMAN",
+        `Change matches L2 rules (${risk.matchedRuleIds.join(", ")}); a human must review and sign.`,
+        1,
+        `owlgate attest --manual --sha ${quad.head_sha} --reason <text>`,
+        { runId, headSha: quad.head_sha, l2Rules: risk.matchedRuleIds },
+      );
+    }
+
+    const prevApproved = ledger.findLatestApprovedRunByPatchId(repoSlug, patchId);
+    const intensity = selectReviewIntensity({
+      currentPatchId: patchId,
+      previousApprovedPatchId: prevApproved ? patchId : null,
+      docsOrCommentsOnly: diffStats.docsOrCommentsOnly,
+      hitsL2Rule: false,
+      changedLines: diffStats.nonTestChangedLines,
+      hasNewNonTestFiles: diffStats.hasNewNonTestFiles,
+      diffReviewMaxLines: config?.limits.diffReviewMaxLines ?? preset.limits.diffReviewMaxLines,
+    });
+
+    const signer = new NodeHmacSigner();
+    const { key: signingKey } = ensureRepoKey(repoSlug);
+    const runId = `qa-${randomUUID().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    const noPushTag = boolFlag(args.flags, "no-push-tag");
+
+    if (intensity === "reuse" && prevApproved) {
+      const issued = issueAttestation(
+        {
+          source: "reused",
+          repo: repoSlug,
+          head_sha: quad.head_sha,
+          tree_sha: quad.tree_sha,
+          patch_id: patchId,
+          base_sha: baseSha,
+          verdict: prevApproved.verdict,
+          run_id: runId,
+          ledger_seq: ledger.listEvents().length + 1,
+          issued_at: nowIso,
+          reused_from_run: prevApproved.run_id,
+          previousPatchId: patchId,
+        },
+        signingKey,
+        signer,
+      );
+      if (!issued.ok) return errorOutput("submit", issued.code, issued.reason, 1);
+      writeAttestationTag(repoRoot, quad.head_sha, issued.attestation);
+      const pushMeta = await postAttestPushAndRerun({
+        repoRoot,
+        repoSlug,
+        headSha: quad.head_sha,
+        ...(prNumber ? { prNumber } : {}),
+        noPushTag,
+        originUrl,
+        forgeType: forgeInfo.type,
+        baseUrl: forgeInfo.baseUrl,
+        apiBaseUrl: forgeInfo.apiBaseUrl,
+      });
+      ledger.appendEvent({
+        run_id: runId,
+        at: nowIso,
+        phase: "completed",
+        kind: "attestation_issued",
+        decision: prevApproved.verdict,
+        reason: `Reused verdict from ${prevApproved.run_id} (identical patch-id)`,
+        evidence_ref: issued.tagName,
+        result: "reused",
+        rollback_plan: `git revert ${quad.head_sha}`,
+        payload: { repo: repoSlug, patch_id: patchId, verdict: prevApproved.verdict, reused_from_run: prevApproved.run_id },
+      });
+      return okOutput("submit", {
+        runId,
+        intensity,
+        decision: prevApproved.verdict,
+        attested: true,
+        tagName: issued.tagName,
+        reusedFromRun: prevApproved.run_id,
+        ...pushMeta,
+      });
+    }
+
+    const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
+    const maxRounds = Math.min(config?.limits.maxQaRounds ?? preset.limits.maxQaRounds, maxExtendedRounds);
+    const isExtended = boolFlag(args.flags, "extended");
+    const roundCapError = (code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds: number) =>
+      code === "MAX_EXTENDED_ROUNDS_EXCEEDED"
+        ? errorOutput(
+            "submit",
+            "MAX_EXTENDED_ROUNDS_EXCEEDED",
+            `Branch reached ${prevRounds}/${maxExtendedRounds} extended release-qa rounds; stop looping and escalate to a human (or consult Oracle via \`owlgate decision\`).`,
+            1,
+            `owlgate attest --manual --sha ${quad.head_sha} --reason <text>`,
+            { prevRounds, maxRounds, maxExtendedRounds, headSha: quad.head_sha },
+          )
+        : errorOutput(
+            "submit",
+            "MAX_ROUNDS_EXCEEDED",
+            `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; invoke arbitration via \`owlgate dispute\`.`,
+            1,
+            "owlgate dispute",
+            { prevRounds, maxRounds, maxExtendedRounds },
+          );
+    const initialRounds = ledger.countRoundsForBranchBase(repoSlug, branch, baseSha);
+    if (initialRounds >= maxExtendedRounds) return roundCapError("MAX_EXTENDED_ROUNDS_EXCEEDED", initialRounds);
+    if (initialRounds >= maxRounds && !isExtended) return roundCapError("MAX_ROUNDS_EXCEEDED", initialRounds);
+
+    const preflight = runPreflightCached(
+      ledger,
+      repoRoot,
+      baseSha,
+      quad.head_sha,
+      quad.tree_sha,
+      config?.preflight.commands ?? [],
+    );
+    if (!preflight.passed) return errorOutput("submit", "PREFLIGHT_FAILED", preflight.summary, 1);
+
+    if (intensity === "skip_preflight_only") {
+      const issued = issueAttestation(
+        {
+          source: "settled",
+          repo: repoSlug,
+          head_sha: quad.head_sha,
+          tree_sha: quad.tree_sha,
+          patch_id: patchId,
+          base_sha: baseSha,
+          verdict: "APPROVED",
+          run_id: runId,
+          ledger_seq: ledger.listEvents().length + 1,
+          issued_at: nowIso,
+          settledRunApproved: true,
+        },
+        signingKey,
+        signer,
+      );
+      if (!issued.ok) return errorOutput("submit", issued.code, issued.reason, 1);
+      writeAttestationTag(repoRoot, quad.head_sha, issued.attestation);
+      const pushMeta = await postAttestPushAndRerun({
+        repoRoot,
+        repoSlug,
+        headSha: quad.head_sha,
+        ...(prNumber ? { prNumber } : {}),
+        noPushTag,
+        originUrl,
+        forgeType: forgeInfo.type,
+        baseUrl: forgeInfo.baseUrl,
+        apiBaseUrl: forgeInfo.apiBaseUrl,
+      });
+      ledger.appendEvent({
+        run_id: runId,
+        at: nowIso,
+        phase: "completed",
+        kind: "attestation_issued",
+        decision: "APPROVED",
+        reason: "Docs/comments only change passed preflight.",
+        evidence_ref: issued.tagName,
+        result: "attested",
+        rollback_plan: `git revert ${quad.head_sha}`,
+        payload: { repo: repoSlug, patch_id: patchId, verdict: "APPROVED" },
+      });
+      return okOutput("submit", { runId, intensity, decision: "APPROVED", attested: true, tagName: issued.tagName, ...pushMeta });
+    }
+
+    const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
+    const authorModel = stringFlag(args.flags, "author-model") ?? process.env["ORCA_AGENT_MODEL"];
+    const authorFamily = authorModel ? inferModelFamily(authorModel) : null;
+    const reviewerSession = stringFlag(args.flags, "reviewer-session") ?? `worker-${runId}`;
+
+    const verdictFile = stringFlag(args.flags, "verdict-file");
+    const branchHistory = ledger.listBranchReleaseQaHistory(repoSlug, branch, baseSha);
+    const priorRejectedRun = branchHistory.latestRejectedRun;
+    const priorVerdict = priorRejectedRun ? loadFinalVerdict(priorRejectedRun.run_id) : null;
+    const isDeltaEligible = Boolean(priorRejectedRun && priorVerdict);
+    const reviewScope: ReviewScopeMode = isDeltaEligible
+      ? initialRounds + 1 >= 3
+        ? "convergence"
+        : "delta"
+      : intensity === "diff_review"
+        ? "diff_review"
+        : "full";
+
+    let verifiedPriorReproIds: readonly string[] = [];
+    if (!verdictFile && isDeltaEligible && priorVerdict) {
+      const waivedSet = new Set(branchHistory.waivedFindingIds);
+      const effectivePriorBlockingIds = (
+        branchHistory.latestRejectedBlockingIds.length > 0
+          ? branchHistory.latestRejectedBlockingIds
+          : priorVerdict.findings
+              .filter((f) => f.resolved !== true && (f.severity === "P0" || f.severity === "P1"))
+              .map((f) => f.id)
+      ).filter((id) => {
+        if (!waivedSet.has(id)) return true;
+        const f = priorVerdict.findings.find((item) => item.id === id);
+        return Boolean(f && (f.severity === "P0" || (f.risk_flags?.length ?? 0) > 0));
+      });
+      const priorReproCheck = verifyPriorReprosFixed({
+        repoRoot,
+        headSha: quad.head_sha,
+        priorVerdict,
+        priorBlockingIds: effectivePriorBlockingIds,
+        config,
+      });
+      if (priorReproCheck.stillFailingIds.length > 0) {
+        return errorOutput(
+          "submit",
+          "PRIOR_REPRO_STILL_FAILS",
+          `Prior blocking repro(s) still fail on head (${priorReproCheck.stillFailingIds.join(", ")}); fix them locally before re-submitting.`,
+          1,
+          undefined,
+          { stillFailingIds: priorReproCheck.stillFailingIds, headSha: quad.head_sha, priorRunId: priorRejectedRun!.run_id },
+        );
+      }
+      verifiedPriorReproIds = priorReproCheck.fixedIds;
+    }
+
+    const reserved = ledger.reserveReleaseQaRound({
+      repo: repoSlug,
+      branch,
+      baseSha,
+      maxRounds,
+      maxExtendedRounds,
+      extended: isExtended,
+      event: {
+        run_id: runId,
+        at: nowIso,
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: `release-qa (${intensity}/${reviewScope})`,
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: {
+          repo: repoSlug,
+          branch,
+          base_sha: baseSha,
+          head_sha: quad.head_sha,
+          gate: "release-qa",
+          review_scope: reviewScope,
+          author_session_id: authorSession,
+        },
+      },
+    });
+    if (!reserved.ok) return roundCapError(reserved.code, reserved.prevRounds);
+
+    let nonce = stringFlag(args.flags, "nonce") ?? randomUUID();
+    let rawVerdict: unknown;
+    let workerMeta: { agent?: string; model?: string; family?: string; sameFamily?: boolean; durationMs?: number } = {};
+    const warnings: string[] = [];
+
+    if (verdictFile) {
+      const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
+      rawVerdict = { ...loaded, run_id: loaded["run_id"] ?? runId, nonce: loaded["nonce"] ?? nonce };
+    } else {
+      const charter = loadPackagedPrompt("release-qa.md");
+      const scopeInstructions = buildReviewScopeInstructions({
+        scope: reviewScope,
+        round: reserved.round,
+        ...(config?.preflight.commands.length ? { preflightSummary: preflight.summary } : {}),
+        ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
+        ...(verifiedPriorReproIds.length > 0 ? { verifiedPriorReproIds } : {}),
+      });
+      const extraInstructions = [charter, scopeInstructions].filter(Boolean).join("\n\n");
+
+      const untrustedSections: { readonly label: string; readonly content: string }[] = [];
+      if (isDeltaEligible && priorRejectedRun && priorVerdict) {
+        // Reconcile full details for all active blocking IDs, including status-only carry-overs from earlier rejected rounds.
+        const findingDetailsById = new Map<string, Verdict["findings"][number]>();
+        for (const r of branchHistory.rejectedRuns) {
+          const v = r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id);
+          if (!v) continue;
+          for (const f of v.findings) {
+            if (f.resolved !== true && (f.severity === "P0" || f.severity === "P1")) {
+              findingDetailsById.set(f.id, f);
+            }
+          }
+        }
+        const activeIds =
+          branchHistory.latestRejectedBlockingIds.length > 0
+            ? branchHistory.latestRejectedBlockingIds
+            : priorVerdict.findings
+                .filter((f) => f.resolved !== true && (f.severity === "P0" || f.severity === "P1"))
+                .map((f) => f.id);
+        const blockingFindings = activeIds.map((id) => {
+          const f = findingDetailsById.get(id);
+          if (f) {
+            return {
+              id: f.id,
+              severity: f.severity,
+              category: f.category,
+              title: f.title,
+              ...(f.file ? { file: f.file } : {}),
+              ...(f.line ? { line: f.line } : {}),
+              ...(f.covers ? { covers: f.covers } : {}),
+              ...(f.trace ? { trace: f.trace } : {}),
+            };
+          }
+          return {
+            id,
+            severity: "P0",
+            category: "prior_blocker",
+            title: "Unaddressed prior blocking finding carried from earlier round",
+          };
+        });
+        const priorSummary = {
+          prior_run_id: priorRejectedRun.run_id,
+          prior_head_sha: priorRejectedRun.head_sha,
+          blocking_findings: blockingFindings,
+        };
+        untrustedSections.push({ label: "prior_verdict", content: JSON.stringify(priorSummary, null, 2) });
+
+        let fixDiff = "";
+        try {
+          fixDiff = runGitRaw(repoRoot, ["diff", priorRejectedRun.head_sha, quad.head_sha]);
+        } catch {
+          fixDiff = "";
+        }
+        if (fixDiff.trim().length === 0) {
+          fixDiff = runGitRaw(repoRoot, ["diff", baseSha, quad.head_sha]);
+        }
+        const DELTA_DIFF_CAP = 24_000;
+        if (fixDiff.length > DELTA_DIFF_CAP) {
+          let stat = "";
+          try {
+            stat = runGitRaw(repoRoot, ["diff", "--stat", priorRejectedRun.head_sha, quad.head_sha]);
+          } catch {
+            stat = runGitRaw(repoRoot, ["diff", "--stat", baseSha, quad.head_sha]);
+          }
+          warnings.push(`Fix diff is ${fixDiff.length} chars; inlined --stat plus first ${DELTA_DIFF_CAP} chars.`);
+          untrustedSections.push({ label: "fix_diff", content: `${stat}\n${fixDiff.slice(0, DELTA_DIFF_CAP)}` });
+        } else {
+          untrustedSections.push({ label: "fix_diff", content: fixDiff });
+        }
+      } else {
+        const diffText = runGitRaw(repoRoot, ["diff", baseSha, quad.head_sha]);
+        const FULL_DIFF_CAP = 16_000;
+        if (diffText.length > FULL_DIFF_CAP) {
+          const stat = runGitRaw(repoRoot, ["diff", "--stat", baseSha, quad.head_sha]);
+          warnings.push(`Diff is ${diffText.length} chars; inlined --stat plus first ${FULL_DIFF_CAP} chars, read remaining files selectively from worktree.`);
+          untrustedSections.push({ label: "git_diff", content: `${stat}\n${diffText.slice(0, FULL_DIFF_CAP)}` });
+        } else {
+          untrustedSections.push({ label: "git_diff", content: diffText });
+        }
+      }
+
+      const pool = new WorktreePool(repoRoot);
+      const lease = pool.acquire({ sha: quad.head_sha });
+      try {
+        const expAgent = stringFlag(args.flags, "agent");
+        const expModel = stringFlag(args.flags, "model");
+        const expEffort = stringFlag(args.flags, "effort") as "low" | "medium" | "high" | "xhigh" | undefined;
+        const ran = await runGateWithModelFallback({
+          gate: "release-qa",
+          role: "reviewer",
+          runId,
+          headSha: quad.head_sha,
+          cwd: lease.path,
+          allowedDecisions: ["APPROVED", "REJECTED"],
+          untrustedSections,
+          extraInstructions,
+          config,
+          ledger,
+          authorFamily,
+          ...(expAgent ? { explicitAgent: expAgent } : {}),
+          ...(expModel ? { explicitModel: expModel } : {}),
+          ...(expEffort ? { explicitEffort: expEffort } : {}),
+          ...(!expEffort && reviewScope !== "full" ? { effortCap: "medium" as const } : {}),
+        });
+        warnings.push(...ran.warnings);
+        if (!ran.ok || !ran.verdict) {
+          return errorOutput("submit", "WORKER_FAILED", ran.error ?? "all model candidates failed", 1);
+        }
+        nonce = ran.nonce;
+        rawVerdict = ran.verdict;
+        workerMeta = {
+          agent: ran.agent,
+          model: ran.model,
+          family: ran.family,
+          sameFamily: ran.sameFamily,
+          durationMs: ran.durationMs,
+        };
+      } finally {
+        lease.release();
+      }
+    }
+
+    const empiricalChecks = runEmpiricalReproForVerdict({
+      repoRoot,
+      baseSha,
+      headSha: quad.head_sha,
+      rawVerdict,
+      config,
+    });
+
+    const settleToken = randomUUID();
+    if (!ledger.acquireSettleLease(runId, settleToken, new Date().toISOString())) {
+      return errorOutput("submit", "LEASE_CONFLICT", "Failed to acquire settlement lease.", 1);
+    }
+
+    const currentQuad = prNumber ? quad : computeWorktreeQuad(repoRoot);
+    const settled = evaluateSettlement({
+      run: ledger.getRun(runId)!,
+      expectedNonce: nonce,
+      lockedQuad: quad,
+      currentQuad,
+      settleToken,
+      verdict: rawVerdict,
+      reviewerSessionId: reviewerSession,
+      maxWaiveFollowUps: config?.limits.maxWaiveFollowUps ?? preset.limits.maxWaiveFollowUps,
+      minSafetyProofLevel: preset.minSafetyProofLevel,
+      empiricalChecks,
+      owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
+      ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
+    });
+    if (!settled.ok) return errorOutput("submit", settled.code, settled.reason, 1);
+    if (verdictFile) persistFinalVerdict(runId, rawVerdict);
+
+    const stagnated =
+      settled.effectiveDecision === "REJECTED" &&
+      detectStagnation([...branchHistory.rejectedBlockingCounts, settled.blockingFindingIds.length]);
+    if (stagnated) {
+      const firstId = settled.blockingFindingIds[0] ?? "F1";
+      warnings.push(
+        `Stagnation detected (blocking count did not decrease across consecutive rejections); run \`owlgate dispute ${runId} --finding ${firstId} --reason "<rebuttal>"\` before pushing another fix.`,
+      );
+    }
+
+    const settledAt = new Date().toISOString();
+    ledger.appendEvent({
+      run_id: runId,
+      at: settledAt,
+      phase: settled.effectiveDecision === "ESCALATE_HUMAN" ? "escalated" : "completed",
+      kind: "settled",
+      decision: settled.effectiveDecision ?? "",
+      reason: settled.reason,
+      evidence_ref: verdictFile ?? "",
+      result: settled.code,
+      rollback_plan: `git revert ${quad.head_sha}`,
+      payload: {
+        gate: "release-qa",
+        review_scope: reviewScope,
+        reviewer_session_id: reviewerSession,
+        decision: settled.effectiveDecision,
+        model_family: workerMeta.family ?? null,
+        duration_ms: workerMeta.durationMs ?? null,
+        blockingCount: settled.blockingFindingIds.length,
+        blockingFindingIds: settled.blockingFindingIds,
+        stagnated,
+        dropped: settled.dropped,
+        downgradedFollowUpIds: settled.downgradedFollowUpIds,
+      },
+    });
+
+    let tagName: string | null = null;
+    let pushMeta = { tagPushed: false, checkRerun: false };
+    if (
+      settled.canIssueAttestation &&
+      (settled.effectiveDecision === "APPROVED" || settled.effectiveDecision === "WAIVE_AND_MERGE")
+    ) {
+      const issued = issueAttestation(
+        {
+          source: "settled",
+          repo: repoSlug,
+          head_sha: quad.head_sha,
+          tree_sha: quad.tree_sha,
+          patch_id: patchId,
+          base_sha: baseSha,
+          verdict: settled.effectiveDecision,
+          run_id: runId,
+          ledger_seq: ledger.listEvents().length + 1,
+          issued_at: settledAt,
+          settledRunApproved: true,
+        },
+        signingKey,
+        signer,
+      );
+      if (!issued.ok) return errorOutput("submit", issued.code, issued.reason, 1);
+      tagName = writeAttestationTag(repoRoot, quad.head_sha, issued.attestation);
+      pushMeta = await postAttestPushAndRerun({
+        repoRoot,
+        repoSlug,
+        headSha: quad.head_sha,
+        ...(prNumber ? { prNumber } : {}),
+        noPushTag,
+        originUrl,
+        forgeType: forgeInfo.type,
+        baseUrl: forgeInfo.baseUrl,
+        apiBaseUrl: forgeInfo.apiBaseUrl,
+      });
+      ledger.appendEvent({
+        run_id: runId,
+        at: settledAt,
+        phase: "completed",
+        kind: "attestation_issued",
+        decision: settled.effectiveDecision,
+        reason: "Signed attestation tag written",
+        evidence_ref: tagName,
+        result: "attested",
+        rollback_plan: `git revert ${quad.head_sha}`,
+        payload: { repo: repoSlug, head_sha: quad.head_sha, patch_id: patchId, verdict: settled.effectiveDecision },
+      });
+    }
+
+    return okOutput(
+      "submit",
+      {
+        runId,
+        intensity,
+        reviewScope,
+        stagnated,
+        decision: settled.effectiveDecision,
+        attested: tagName !== null,
+        tagName,
+        ...pushMeta,
+        worker: workerMeta,
+        blockingFindingIds: settled.blockingFindingIds,
+        downgradedFollowUpIds: settled.downgradedFollowUpIds,
+        dropped: settled.dropped,
+        inconclusiveIds: settled.inconclusiveIds,
+      },
+      warnings,
+    );
+  } finally {
+    ledger.close();
+  }
+}

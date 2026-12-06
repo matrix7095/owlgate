@@ -1,0 +1,39 @@
+name: Quality Evals
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "prompts/**"
+      - "src/extensions/gates/**"
+      - "src/extensions/model-providers/**"
+      - "tests/evals/**"
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    name: Prompt & Gate Quality Evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify eval baseline and threshold scorer
+        run: npx vitest run tests/integration/m3-goals.test.ts

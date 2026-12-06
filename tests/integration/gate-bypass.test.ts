@@ -1,0 +1,867 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isCleanMergeCommit, isPlainDocPath, runGit } from "../../src/adapters/git/index.js";
+import { runCli } from "../../src/apps/cli/index.js";
+import { runCliForTests } from "../helpers/run-cli-for-tests.js";
+
+describe("gate bypass hardening", () => {
+  let root: string;
+  let bare: string;
+  let repo: string;
+  let ledgerPath: string;
+  const prev: Record<string, string | undefined> = {};
+
+  const approvedVerdict = (headSha: string) => {
+    const p = join(root, `v-${headSha.slice(0, 8)}.json`);
+    writeFileSync(
+      p,
+      JSON.stringify({
+        schema_version: 1,
+        gate: "release-qa",
+        head_sha: headSha,
+        decision: "APPROVED",
+        summary: "lgtm",
+        findings: [],
+        safety_facts: [{ fact: "self-written", proof_level: 5 }],
+      }),
+    );
+    return p;
+  };
+  const commit = (file: string, content: string) => {
+    mkdirSync(join(repo, file, ".."), { recursive: true });
+    writeFileSync(join(repo, file), content);
+    runGit(repo, ["add", file]);
+    runGit(repo, ["commit", "-m", `change ${file}`]);
+    return runGit(repo, ["rev-parse", "HEAD"]);
+  };
+  const tags = () => runGit(repo, ["tag", "-l", "owlgate/attest/*"]);
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "owlgate-bypass-"));
+    for (const k of ["OWLGATE_CONFIG_DIR", "OWLGATE_STATE_DIR", "OWLGATE_ATTEST_KEY"]) prev[k] = process.env[k];
+    process.env["OWLGATE_CONFIG_DIR"] = join(root, "config");
+    process.env["OWLGATE_STATE_DIR"] = join(root, "state");
+    bare = join(root, "remote.git");
+    repo = join(root, "app");
+    ledgerPath = join(root, "state", "ledger.v1.sqlite");
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    execFileSync("git", ["clone", "-q", bare, repo], { stdio: "ignore" });
+    runGit(repo, ["config", "user.email", "dev@owlgate.dev"]);
+    runGit(repo, ["config", "user.name", "Dev"]);
+    runGit(repo, ["checkout", "-b", "main"]);
+    commit("app.js", "console.log('ok');\n");
+    runGit(repo, ["push", "-q", "-u", "origin", "main"]);
+  });
+
+  afterEach(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("refuses --verdict-file / --reviewer-session / --nonce from the CLI entry", async () => {
+    runGit(repo, ["checkout", "-b", "feat"]);
+    const head = commit("app.js", "console.log('v2');\n");
+    for (const extra of [["--verdict-file", approvedVerdict(head)], ["--reviewer-session", "x"], ["--nonce", "n"]]) {
+      const res = await runCli(["submit", ...extra, "--json"], { cwd: repo, ledgerPath });
+      expect(res.exitCode).toBe(1);
+      expect(res.output.error?.code).toBe("TEST_ONLY_FLAG");
+    }
+    const plan = join(root, "plan.md");
+    writeFileSync(plan, "plan");
+    for (const argv of [
+      ["plan-review", "--plan", plan],
+      ["decision", "--question", "q", "--options", '[{"id":"A"},{"id":"B"}]'],
+      ["dispute", "qa-x", "--finding", "F1", "--reason", "r"],
+    ]) {
+      const res = await runCli([...argv, "--verdict-file", approvedVerdict(head), "--json"], { cwd: repo, ledgerPath });
+      expect(res.output.error?.code).toBe("TEST_ONLY_FLAG");
+    }
+    expect(tags()).toBe("");
+  });
+
+  it("stops L2 changes for a human even with an APPROVED verdict", async () => {
+    runGit(repo, ["checkout", "-b", "feat"]);
+    const head = commit("migrations/001.sql", "DROP TABLE users;\n");
+    const res = await runCliForTests(["submit", "--verdict-file", approvedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(res.exitCode).toBe(1);
+    expect(res.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    expect(tags()).toBe("");
+  });
+
+  it("requires non-empty --reason for manual attestation and allows non-interactive signing", async () => {
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const missing = await runCli(["attest", "--manual", "--reason", "  ", "--json"], { cwd: repo, ledgerPath });
+    expect(missing.output.error?.code).toBe("MANUAL_REASON_REQUIRED");
+    const signed = await runCli(["attest", "--manual", "--reason", "approved by owner", "--json"], { cwd: repo, ledgerPath });
+    expect(signed.output.ok, JSON.stringify(signed.output)).toBe(true);
+    expect(signed.output.data?.["manual"]).toBe(true);
+  });
+
+  it("verify-receive checks every new first-parent commit unless the tip's review covers the range", async () => {
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const key = await runCli(["key", "export", "--json"], { cwd: repo, ledgerPath });
+    process.env["OWLGATE_ATTEST_KEY"] = String(key.output.data?.["key"]);
+    const oldMain = runGit(repo, ["rev-parse", "main"]);
+
+    runGit(repo, ["checkout", "-b", "sneaky"]);
+    const x = commit("x.js", "evil();\n");
+    const t = commit("t.js", "fine();\n");
+    const sub = await runCliForTests(["submit", "--base", x, "--no-push-tag", "--verdict-file", approvedVerdict(t), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(sub.output.data?.["attested"], JSON.stringify(sub.output)).toBe(true);
+    runGit(repo, ["push", "-q", "--no-verify", "origin", "sneaky", "--tags"]);
+    const sneaky = await runCli(["attest", "verify-receive", "--git-dir", bare, "--branch", "main", "--json"], {
+      cwd: bare,
+      ledgerPath,
+      stdinText: `${oldMain} ${t} refs/heads/main\n`,
+    });
+    expect(sneaky.output.error?.code).toBe("PRE_RECEIVE_REJECTED");
+
+    runGit(repo, ["checkout", "-b", "honest", "main"]);
+    commit("a.js", "a();\n");
+    const b = commit("b.js", "b();\n");
+    await runCliForTests(["submit", "--no-push-tag", "--verdict-file", approvedVerdict(b), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    runGit(repo, ["push", "-q", "--no-verify", "origin", "honest", "--tags"]);
+    const honest = await runCli(["attest", "verify-receive", "--git-dir", bare, "--branch", "main", "--json"], {
+      cwd: bare,
+      ledgerPath,
+      stdinText: `${oldMain} ${b} refs/heads/main\n`,
+    });
+    expect(honest.exitCode).toBe(0);
+  });
+
+  it("detects hand-edited merge commits", () => {
+    runGit(repo, ["checkout", "-b", "feat"]);
+    commit("f.js", "f();\n");
+    runGit(repo, ["checkout", "main"]);
+    commit("m.js", "m();\n");
+    runGit(repo, ["merge", "-q", "--no-ff", "-m", "clean", "feat"]);
+    const clean = runGit(repo, ["rev-parse", "HEAD"]);
+    expect(isCleanMergeCommit(repo, clean, runGit(repo, ["rev-parse", "HEAD^1", "HEAD^2"]).split("\n"))).toBe(true);
+
+    runGit(repo, ["reset", "-q", "--hard", "HEAD^1"]);
+    runGit(repo, ["merge", "-q", "--no-ff", "--no-commit", "feat"]);
+    writeFileSync(join(repo, "backdoor.js"), "steal();\n");
+    runGit(repo, ["add", "backdoor.js"]);
+    runGit(repo, ["commit", "-q", "-m", "evil merge"]);
+    const evil = runGit(repo, ["rev-parse", "HEAD"]);
+    expect(isCleanMergeCommit(repo, evil, runGit(repo, ["rev-parse", "HEAD^1", "HEAD^2"]).split("\n"))).toBe(false);
+  });
+
+  it("does not treat agent instruction markdown as docs-only", () => {
+    expect(isPlainDocPath("README.md")).toBe(true);
+    expect(isPlainDocPath("docs/guide.md")).toBe(true);
+    for (const p of ["docs/build.js", "prompts/release-qa.md", "skills/x/SKILL.md", "CLAUDE.md", "sub/AGENTS.md", ".github/pull_request_template.md"]) {
+      expect(isPlainDocPath(p)).toBe(false);
+    }
+  });
+
+  const sneakyTopic = async (from: string) => {
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const key = await runCli(["key", "export", "--json"], { cwd: repo, ledgerPath });
+    process.env["OWLGATE_ATTEST_KEY"] = String(key.output.data?.["key"]);
+    runGit(repo, ["checkout", "-q", "-b", "sneaky", from]);
+    const x = commit("x.js", "evil();\n");
+    const t = commit("t.js", "fine();\n");
+    await runCliForTests(["submit", "--base", x, "--no-push-tag", "--verdict-file", approvedVerdict(t), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    return t;
+  };
+  const receive = (stdinText: string) =>
+    runCli(["attest", "verify-receive", "--git-dir", bare, "--branch", "main", "--json"], { cwd: bare, ledgerPath, stdinText });
+  const pushAll = () => {
+    runGit(repo, ["push", "-q", "--no-verify", "--force", "origin", "--all"]);
+    runGit(repo, ["push", "-q", "--no-verify", "--force", "origin", "--tags"]);
+  };
+
+  it("f1: matches the expected failure even when it is printed after 64 KB of log", async () => {
+    const { executeReproOnce, planSandbox } = await import("../../src/adapters/sandbox/index.js");
+    const res = executeReproOnce({
+      worktreePath: repo,
+      repro: {
+        cmd: `node -e "process.stdout.write('x'.repeat(70000)+'\\nFAILED: parser\\n'); process.exitCode = 1"`,
+        expect: { exit: "nonzero", output_regex: "FAILED: parser$" },
+      },
+      plan: planSandbox({ containerRuntimeAvailable: false }),
+    });
+    expect(res.outcome).toBe("reproduced");
+  });
+
+  it("f2: a rename counts both paths for docs-only and L2 checks", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "prep"]);
+    commit("prompts/release-qa.md", "rules\n");
+    commit("migrations/001.sql", "CREATE TABLE t (id int);\n");
+    runGit(repo, ["checkout", "-q", "-b", "mv-doc"]);
+    mkdirSync(join(repo, "archive"));
+    runGit(repo, ["mv", "prompts/release-qa.md", "archive/release-qa.md"]);
+    runGit(repo, ["commit", "-q", "-m", "archive"]);
+    const { getDiffStats } = await import("../../src/adapters/git/index.js");
+    expect(getDiffStats(repo, "prep", "HEAD").docsOrCommentsOnly).toBe(false);
+
+    runGit(repo, ["checkout", "-q", "-b", "mv-sql", "prep"]);
+    runGit(repo, ["mv", "migrations/001.sql", "old.txt"]);
+    runGit(repo, ["commit", "-q", "-m", "move"]);
+    const head = runGit(repo, ["rev-parse", "HEAD"]);
+    const res = await runCliForTests(["submit", "--base", runGit(repo, ["rev-parse", "prep"]), "--verdict-file", approvedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(res.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+  });
+
+  it("f3: rewinding a protected branch to an unattested ancestor is rejected", async () => {
+    const t = await sneakyTopic("main");
+    const root0 = runGit(repo, ["rev-parse", "main"]);
+    pushAll();
+    const res = await receive(`${t} ${root0} refs/heads/main\n`);
+    expect(res.output.error?.code).toBe("PRE_RECEIVE_REJECTED");
+  });
+
+  it("f4: creating a protected branch checks every first-parent commit", async () => {
+    const t = await sneakyTopic("main");
+    pushAll();
+    const res = await receive(`${"0".repeat(40)} ${t} refs/heads/main\n`);
+    expect(res.output.error?.code).toBe("PRE_RECEIVE_REJECTED");
+  });
+
+  it("f5: a clean merge needs the second parent's review to cover the whole topic", async () => {
+    const t = await sneakyTopic("main");
+    runGit(repo, ["checkout", "-q", "main"]);
+    const oldMain = commit("m.js", "m();\n");
+    runGit(repo, ["merge", "-q", "--no-ff", "-m", "merge sneaky", t]);
+    const bad = runGit(repo, ["rev-parse", "HEAD"]);
+    pushAll();
+    expect((await receive(`${oldMain} ${bad} refs/heads/main\n`)).output.error?.code).toBe("PRE_RECEIVE_REJECTED");
+
+    runGit(repo, ["checkout", "-q", "-b", "honest", oldMain]);
+    runGit(repo, ["branch", "-f", "main", oldMain]);
+    commit("a.js", "a();\n");
+    const b = commit("b.js", "b();\n");
+    await runCliForTests(["submit", "--no-push-tag", "--verdict-file", approvedVerdict(b), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    runGit(repo, ["checkout", "-q", "main"]);
+    commit("n.js", "n();\n");
+    const mainTip = runGit(repo, ["rev-parse", "HEAD"]);
+    runGit(repo, ["merge", "-q", "--no-ff", "-m", "merge honest", b]);
+    const good = runGit(repo, ["rev-parse", "HEAD"]);
+    pushAll();
+    expect((await receive(`${mainTip} ${good} refs/heads/main\n`)).exitCode).toBe(0);
+  });
+
+  it("packaged CLI loads the built-in L2 rules (dist/ sits at a different depth than src/)", () => {
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/002.sql", "DROP TABLE users;\n");
+    const out = spawnSync(process.execPath, [join(process.cwd(), "bin/owlgate.mjs"), "submit", "--json"], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...process.env, OWLGATE_ACTIVE: "" },
+    }).stdout;
+    expect(JSON.parse(out).error?.code).toBe("L2_REQUIRES_HUMAN");
+  });
+
+  const packagedSubmit = () =>
+    JSON.parse(
+      spawnSync(process.execPath, [join(process.cwd(), "bin/owlgate.mjs"), "submit", "--json"], {
+        cwd: repo,
+        encoding: "utf8",
+        env: { ...process.env, OWLGATE_ACTIVE: "" },
+      }).stdout,
+    ) as { error?: { code?: string } };
+
+  it("f2: a non-ASCII rename source keeps its raw path and still hits L2", async () => {
+    runGit(repo, ["config", "core.quotePath", "true"]); // Git's default; the host config may disable it.
+    runGit(repo, ["checkout", "-q", "-b", "prep"]);
+    commit("auth/登录.ts", "export const login = 1;\n");
+    runGit(repo, ["checkout", "-q", "-b", "mv-auth"]);
+    mkdirSync(join(repo, "archive"));
+    runGit(repo, ["mv", "auth/登录.ts", "archive/login.txt"]);
+    runGit(repo, ["commit", "-q", "-m", "archive"]);
+    const { getDiffStats } = await import("../../src/adapters/git/index.js");
+    expect(getDiffStats(repo, "prep", "HEAD").changedPaths).toContain("auth/登录.ts");
+    const head = runGit(repo, ["rev-parse", "HEAD"]);
+    const res = await runCliForTests(["submit", "--base", runGit(repo, ["rev-parse", "prep"]), "--verdict-file", approvedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(res.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+  });
+
+  it("f6: a repo rule reusing a built-in id keeps its own scope next to the built-in one", () => {
+    commit(
+      "policy/l2-rules.yaml",
+      [
+        "version: 1",
+        "path_globs:",
+        "  - id: L2-PATH-AUTH",
+        '    pattern: "services/auth/**"',
+        "    reason: repo auth service",
+        "command_patterns: []",
+        "change_types: []",
+        "",
+      ].join("\n"),
+    );
+    for (const file of ["auth/login.ts", "services/auth/login.ts"]) {
+      runGit(repo, ["checkout", "-q", "-B", "feat", "main"]);
+      commit(file, "x();\n");
+      expect(packagedSubmit().error?.code, file).toBe("L2_REQUIRES_HUMAN");
+    }
+  });
+
+  it("remote-install layout (bin/*.mjs + policy/) applies built-in L2 rules and fails closed without them", async () => {
+    const { copyFileSync } = await import("node:fs");
+    const install = join(root, "install");
+    mkdirSync(join(install, "bin"), { recursive: true });
+    for (const f of ["owlgate.mjs", "owlgate.bundle.mjs"]) {
+      copyFileSync(join(process.cwd(), "bin", f), join(install, "bin", f));
+    }
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/003.sql", "DROP TABLE users;\n");
+    const run = () =>
+      JSON.parse(
+        spawnSync(process.execPath, [join(install, "bin", "owlgate.mjs"), "submit", "--json"], {
+          cwd: repo,
+          encoding: "utf8",
+          env: { ...process.env, OWLGATE_ACTIVE: "" },
+        }).stdout,
+      ) as { ok: boolean; error?: { code?: string; message?: string } };
+
+    const missing = run();
+    expect(missing.ok).toBe(false);
+    expect(missing.error?.message).toContain("l2-rules.yaml");
+
+    mkdirSync(join(install, "policy"));
+    copyFileSync(join(process.cwd(), "policy", "l2-rules.yaml"), join(install, "policy", "l2-rules.yaml"));
+    expect(run().error?.code).toBe("L2_REQUIRES_HUMAN");
+  });
+
+  it("f7: the default remote install fetches the release built from this code", async () => {
+    const { DEFAULT_RELEASE_TAG } = await import("../../src/apps/plugin/orca-env.js");
+    const { CLI_VERSION } = await import("../../src/apps/cli/index.js");
+    const { readFileSync } = await import("node:fs");
+    const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
+    expect(DEFAULT_RELEASE_TAG).toBe(`v${pkg.version}`);
+    expect(CLI_VERSION).toBe(pkg.version);
+  });
+
+  it.skipIf(process.platform === "win32")("f7: the default Linux install fetches this release's files, installs a working gate, and reports failures", async () => {
+    const { buildCliInstallCommand, DEFAULT_RELEASE_TAG } = await import("../../src/apps/plugin/orca-env.js");
+    const { chmodSync, writeFileSync: wf } = await import("node:fs");
+    const home = join(root, "home");
+    const fakeBin = join(root, "fakebin");
+    mkdirSync(home);
+    mkdirSync(fakeBin);
+    const log = join(root, "curl.log");
+    wf(
+      join(fakeBin, "curl"),
+      `#!/bin/sh
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
+echo "$url" >> "${log}"
+[ -n "$FAKE_CURL_FAIL" ] && case "$url" in *"$FAKE_CURL_FAIL"*) exit 22;; esac
+path="\${url#https://raw.githubusercontent.com/matrix7095/owlgate/${DEFAULT_RELEASE_TAG}/}"
+[ "$path" = "$url" ] && exit 22
+cp "${process.cwd()}/$path" "$out"
+`,
+    );
+    chmodSync(join(fakeBin, "curl"), 0o755);
+    const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env["PATH"]}`, OWLGATE_ACTIVE: "" };
+    const install = (extra: Record<string, string>) =>
+      spawnSync("bash", ["-c", `${buildCliInstallCommand(false, DEFAULT_RELEASE_TAG)}; echo SHELL-ALIVE`], {
+        encoding: "utf8",
+        env: { ...env, ...extra },
+      }).stdout;
+
+    const failed = install({ FAKE_CURL_FAIL: "https://" });
+    expect(failed).toContain("@@OG-INSTALL-ERR");
+    expect(failed).not.toContain("@@OG-INSTALL-OK");
+    expect(failed).toContain("SHELL-ALIVE");
+
+    const ok = install({});
+    expect(ok).toContain("@@OG-INSTALL-OK");
+    expect(readFileSync(log, "utf8")).toContain(`/owlgate/${DEFAULT_RELEASE_TAG}/policy/l2-rules.yaml`);
+
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/004.sql", "DROP TABLE users;\n");
+    const out = spawnSync(join(home, ".local", "bin", "owlgate"), ["submit", "--json"], { cwd: repo, encoding: "utf8", env }).stdout;
+    expect(JSON.parse(out).error?.code).toBe("L2_REQUIRES_HUMAN");
+  });
+
+  it("f7: the Windows install stops on the first failed download and reports it", async () => {
+    const { buildCliInstallCommand, DEFAULT_RELEASE_TAG } = await import("../../src/apps/plugin/orca-env.js");
+    const cmd = buildCliInstallCommand(true, DEFAULT_RELEASE_TAG);
+    expect(cmd).toMatch(/^try \{ \$ErrorActionPreference = "Stop";/);
+    expect(cmd).toMatch(/catch \{ Write-Output "@@OG-INSTALL-ERR \$\(\$_\.Exception\.Message\)" \}$/);
+    for (const path of ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/l2-rules.yaml"]) {
+      expect(cmd).toContain(`/owlgate/${DEFAULT_RELEASE_TAG}/${path}`);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("f13: a failed upgrade download leaves the working install untouched", async () => {
+    const { buildCliInstallCommand, DEFAULT_RELEASE_TAG } = await import("../../src/apps/plugin/orca-env.js");
+    const { appendFileSync, chmodSync, writeFileSync: wf } = await import("node:fs");
+    const home = join(root, "home13");
+    const fakeBin = join(root, "fakebin13");
+    mkdirSync(home);
+    mkdirSync(fakeBin);
+    wf(
+      join(fakeBin, "curl"),
+      `#!/bin/sh
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
+[ -n "$FAKE_CURL_FAIL" ] && case "$url" in *"$FAKE_CURL_FAIL"*) exit 22;; esac
+cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate/${DEFAULT_RELEASE_TAG}/}" "$out"
+`,
+    );
+    chmodSync(join(fakeBin, "curl"), 0o755);
+    const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env["PATH"]}`, OWLGATE_ACTIVE: "" };
+    const install = (extra: Record<string, string>) =>
+      spawnSync("bash", ["-c", buildCliInstallCommand(false, DEFAULT_RELEASE_TAG)], { encoding: "utf8", env: { ...env, ...extra } }).stdout;
+    expect(install({})).toContain("@@OG-INSTALL-OK");
+    const bundle = join(home, ".local", "share", "owlgate", "bin", "owlgate.bundle.mjs");
+    appendFileSync(bundle, "\n// installed-before-upgrade\n");
+
+    expect(install({ FAKE_CURL_FAIL: "/policy/" })).toMatch(/@@OG-INSTALL-ERR/);
+    expect(readFileSync(bundle, "utf8")).toContain("// installed-before-upgrade");
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/005.sql", "DROP TABLE users;\n");
+    const out = spawnSync(join(home, ".local", "bin", "owlgate"), ["submit", "--json"], { cwd: repo, encoding: "utf8", env }).stdout;
+    expect(JSON.parse(out).error?.code).toBe("L2_REQUIRES_HUMAN");
+
+    const olderOut = spawnSync("bash", ["-c", buildCliInstallCommand(false, "v0.0.1")], { encoding: "utf8", env }).stdout;
+    expect(olderOut).toContain("@@OG-INSTALL-OK");
+    expect(readFileSync(bundle, "utf8")).toContain("// installed-before-upgrade");
+
+    const entryScript = join(home, ".local", "share", "owlgate", "bin", "owlgate.mjs");
+    wf(entryScript, "process.exit(1);\n");
+    const brokenOut = spawnSync("bash", ["-c", buildCliInstallCommand(false, DEFAULT_RELEASE_TAG)], { encoding: "utf8", env }).stdout;
+    expect(brokenOut).toContain("@@OG-INSTALL-ERR 2");
+    expect(brokenOut).not.toContain("@@OG-INSTALL-OK");
+    expect(readFileSync(bundle, "utf8")).toContain("// installed-before-upgrade");
+  });
+
+  it("f8: an L2 stop is listed by status as an escalated run", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/006.sql", "DROP TABLE users;\n");
+    const res = await runCli(["submit", "--json"], { cwd: repo, ledgerPath });
+    expect(res.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    const runId = (res.output.error as { details?: { runId?: string } } | undefined)?.details?.runId
+      ?? JSON.stringify(res.output).match(/qa-[0-9a-f]{8}/)?.[0];
+    const status = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+    const runs = status.output.data?.["runs"] as Array<{ run_id: string; status: string; decision: string | null }>;
+    const run = runs.filter((r) => r.run_id === runId);
+    expect(run).toHaveLength(1);
+    expect(run[0]?.status).toBe("escalated");
+    expect(run[0]?.decision).toBe("ESCALATE_HUMAN");
+  });
+
+  it("f9: an L2 stop on `submit --pr` points manual signing at the PR commit, not the checkout", async () => {
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const key = await runCli(["key", "export", "--json"], { cwd: repo, ledgerPath });
+    process.env["OWLGATE_ATTEST_KEY"] = String(key.output.data?.["key"]);
+    const a = runGit(repo, ["rev-parse", "main"]);
+    runGit(repo, ["checkout", "-q", "-b", "pr-src"]);
+    const b = commit("migrations/007.sql", "DROP TABLE users;\n");
+    runGit(repo, ["push", "-q", "--no-verify", "origin", `${b}:refs/pull/1/head`]);
+    runGit(repo, ["checkout", "-q", "main"]);
+    runGit(repo, ["branch", "-D", "pr-src"]);
+
+    const res = await runCli(["submit", "--pr", "1", "--json"], { cwd: repo, ledgerPath });
+    expect(res.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    const next = String(res.output.error?.next_command);
+    expect(next).toContain(`--sha ${b}`);
+
+    const signed = await runCli(["attest", "--manual", "--sha", b, "--reason", "reviewed PR 1", "--json"], {
+      cwd: repo,
+      ledgerPath,
+    });
+    expect(signed.output.data?.["tagName"], JSON.stringify(signed.output)).toBe(`refs/tags/owlgate/attest/${b}`);
+    expect(tags()).toBe(`owlgate/attest/${b}`);
+    expect(tags()).not.toContain(a);
+  });
+
+  const cli = (args: string) => `${process.execPath} ${join(process.cwd(), "bin/owlgate.mjs")} ${args}`;
+
+  it("f11: manual signing works non-interactively outside workers and is rejected when OWLGATE_ACTIVE=1", async () => {
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const key = String((await runCli(["key", "export", "--json"], { cwd: repo, ledgerPath })).output.data?.["key"]);
+    const head = runGit(repo, ["rev-parse", "HEAD"]);
+    const blocked = spawnSync(process.execPath, [join(process.cwd(), "bin/owlgate.mjs"), "attest", "--manual", "--reason", "x", "--json"], {
+      cwd: repo,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, OWLGATE_ACTIVE: "1", OWLGATE_ATTEST_KEY: key },
+    });
+    expect(blocked.stdout).toContain("MANUAL_FORBIDDEN_IN_WORKER");
+    expect(tags()).toBe("");
+    const allowed = spawnSync(process.execPath, [join(process.cwd(), "bin/owlgate.mjs"), "attest", "--manual", "--reason", "owner approved", "--json"], {
+      cwd: repo,
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, OWLGATE_ACTIVE: "0", OWLGATE_ATTEST_KEY: key },
+    });
+    expect(allowed.status, allowed.stderr || allowed.stdout).toBe(0);
+    expect(allowed.stdout).toContain(`refs/tags/owlgate/attest/${head}`);
+    expect(cli("--version")).toContain("owlgate.mjs");
+  });
+
+  const rejectedVerdict = (headSha: string) => {
+    const p = join(root, `rej-${headSha.slice(0, 8)}.json`);
+    writeFileSync(
+      p,
+      JSON.stringify({
+        schema_version: 1,
+        gate: "release-qa",
+        head_sha: headSha,
+        decision: "REJECTED",
+        summary: "unsafe",
+        findings: [
+          { id: "F1", severity: "P0", category: "security", title: "x", proof_type: "file_line_trace", trace: ["a.js:1 -> b.js:2"], risk_flags: ["security"] },
+        ],
+      }),
+    );
+    return p;
+  };
+  const escalateVerdict = () => {
+    const p = join(root, "arb-escalate.json");
+    writeFileSync(p, JSON.stringify({ decision: "ESCALATE_HUMAN", summary: "needs owner", findings: [] }));
+    return p;
+  };
+  const runIdOf = (out: unknown) => JSON.stringify(out).match(/qa-[0-9a-f]{8}/)?.[0] ?? "";
+
+  it("f14: arbitration refuses L2 stops and L2 heads, and still works for ordinary rejections", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/008.sql", "DROP TABLE users;\n");
+    const l2 = await runCli(["submit", "--json"], { cwd: repo, ledgerPath });
+    const l2Dispute = await runCli(["dispute", runIdOf(l2.output), "--finding", "F1", "--reason", "fine", "--json"], { cwd: repo, ledgerPath });
+    expect(l2Dispute.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+
+    runGit(repo, ["checkout", "-q", "-b", "plain", "main"]);
+    const plain = commit("lib.js", "lib();\n");
+    const rej = await runCliForTests(["submit", "--verdict-file", rejectedVerdict(plain), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+    expect(rej.output.data?.["decision"]).toBe("REJECTED");
+    const rejId = String(rej.output.data?.["runId"]);
+    const rejShow = await runCli(["show", rejId, "--json"], { cwd: repo, ledgerPath });
+    expect(rejShow.output.data?.["verdict"]).toMatchObject({ findings: [{ id: "F1" }] });
+
+    const ok = await runCliForTests(["dispute", rejId, "--finding", "F1", "--reason", "false positive", "--verdict-file", escalateVerdict(), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(ok.output.error?.code).not.toBe("L2_REQUIRES_HUMAN");
+
+    commit("migrations/009.sql", "DROP TABLE users;\n");
+    const swapped = await runCli(["dispute", rejId, "--finding", "F1", "--reason", "fine", "--json"], { cwd: repo, ledgerPath });
+    expect(swapped.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    expect(tags()).toBe("");
+  });
+
+  it("f15: repeated L2 stops do not use up review rounds", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "feat"]);
+    commit("migrations/010.sql", "DROP TABLE users;\n");
+    for (let i = 0; i < 3; i++) {
+      expect((await runCli(["submit", "--json"], { cwd: repo, ledgerPath })).output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    }
+    runGit(repo, ["rm", "-q", "migrations/010.sql"]);
+    runGit(repo, ["commit", "-q", "-m", "drop the migration"]);
+    const head = commit("lib.js", "lib();\n");
+    const res = await runCliForTests(["submit", "--verdict-file", approvedVerdict(head), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+    expect(res.output.error?.code, JSON.stringify(res.output)).toBeUndefined();
+    expect(res.output.data?.["decision"]).toBe("APPROVED");
+    const status = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+    const runs = status.output.data?.["runs"] as Array<{ status: string; decision: string | null }>;
+    expect(runs.filter((r) => r.decision === "ESCALATE_HUMAN")).toHaveLength(3);
+    const ketchup = await runCli(["ketchup", "--json"], { cwd: repo, ledgerPath });
+    const kStats = ketchup.output.data?.["stats"] as { pending_escalations: number } | undefined;
+    expect(kStats?.pending_escalations).toBe(3);
+  });
+
+  it("direct execution of a standalone copied owlgate.mjs rejects an unattested commit", () => {
+    const standalone = join(root, "owlgate.mjs");
+    copyFileSync(join(process.cwd(), "bin", "owlgate.bundle.mjs"), standalone);
+    const head = runGit(repo, ["rev-parse", "HEAD"]);
+    const res = spawnSync(
+      process.execPath,
+      [standalone, "attest", "verify", "--git-dir", bare, "--sha", head, "--json"],
+      { cwd: root, encoding: "utf8", env: { ...process.env, OWLGATE_ATTEST_KEY: "test-key" } },
+    );
+    expect(res.status).toBe(1);
+    expect(JSON.parse(res.stdout).ok).toBe(false);
+  });
+
+  it("shipped CLI bundle does not export test-only verdict injection entrypoints", async () => {
+    const { pathToFileURL } = await import("node:url");
+    const releaseMod = (await import(pathToFileURL(join(process.cwd(), "bin", "owlgate.bundle.mjs")).href)) as Record<string, unknown>;
+    expect(Object.hasOwn(releaseMod, "runCliForTests")).toBe(false);
+    expect(Object.hasOwn(releaseMod, "dispatchCli")).toBe(false);
+  });
+
+  it("bundled CLI in node_modules fails closed when packaged policy is missing instead of loading consumer policy", () => {
+    runGit(repo, ["checkout", "-q", "-b", "nm-bypass"]);
+    commit("policy/l2-rules.yaml", "version: 1\npath_globs: []\ncommand_patterns: []\nchange_types: []\n");
+    commit("migrations/099.sql", "DROP TABLE users;\n");
+    const pkgBin = join(repo, "node_modules", "owlgate", "bin");
+    mkdirSync(pkgBin, { recursive: true });
+    copyFileSync(join(process.cwd(), "bin", "owlgate.mjs"), join(pkgBin, "owlgate.mjs"));
+    copyFileSync(join(process.cwd(), "bin", "owlgate.bundle.mjs"), join(pkgBin, "owlgate.bundle.mjs"));
+    const res = spawnSync(process.execPath, [join(pkgBin, "owlgate.mjs"), "submit", "--json"], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...process.env, OWLGATE_ACTIVE: "" },
+    });
+    expect(res.status).toBe(1);
+    expect(JSON.parse(res.stdout).error?.message).toContain("Built-in policy/l2-rules.yaml not found");
+  });
+
+  it("f16: an explicitly empty --sha is an error, not HEAD", async () => {
+    for (const argv of [["--sha"], ["--sha", ""], ["--sha=",]]) {
+      const res = await runCli(["attest", "--manual", ...argv, "--reason", "x", "--json"], {
+        cwd: repo,
+        ledgerPath,
+      });
+      expect(res.output.error?.code, JSON.stringify(argv)).toBe("INVALID_SHA");
+    }
+    const bad = await runCli(["attest", "--manual", "--sha", "nope", "--reason", "x", "--json"], {
+      cwd: repo,
+      ledgerPath,
+    });
+    expect(bad.output.error?.code).toBe("SHA_NOT_FOUND");
+    expect(tags()).toBe("");
+  });
+
+  it("f14: arbitration checks L2 on the same range a waiver would sign (merge-base with main), across rebases", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "plain"]);
+    const plain = commit("lib.js", "lib();\n");
+    const rej = await runCliForTests(["submit", "--verdict-file", rejectedVerdict(plain), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+    const rejId = String(rej.output.data?.["runId"]);
+
+    runGit(repo, ["checkout", "-q", "main"]);
+    commit("migrations/011.sql", "CREATE TABLE t (id int);\n");
+    runGit(repo, ["checkout", "-q", "plain"]);
+    runGit(repo, ["rebase", "-q", "main"]);
+    const ordinary = await runCliForTests(["dispute", rejId, "--finding", "F1", "--reason", "fp", "--verdict-file", escalateVerdict(), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(ordinary.output.error?.code).not.toBe("L2_REQUIRES_HUMAN");
+
+    runGit(repo, ["rm", "-q", "migrations/011.sql"]);
+    runGit(repo, ["commit", "-q", "-m", "revert migration"]);
+    const reverted = await runCli(["dispute", rejId, "--finding", "F1", "--reason", "fp", "--json"], { cwd: repo, ledgerPath });
+    expect(reverted.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    expect(tags()).toBe("");
+  });
+
+  it("f17: disputing an L2 stop points manual signing at the stopped commit; a fresh L2 head at the head", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "pr-src"]);
+    const b = commit("migrations/012.sql", "DROP TABLE users;\n");
+    runGit(repo, ["push", "-q", "--no-verify", "origin", `${b}:refs/pull/2/head`]);
+    runGit(repo, ["checkout", "-q", "main"]);
+    const stop = await runCli(["submit", "--pr", "2", "--json"], { cwd: repo, ledgerPath });
+    const d1 = await runCli(["dispute", runIdOf(stop.output), "--finding", "F1", "--reason", "x", "--json"], { cwd: repo, ledgerPath });
+    expect(d1.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    expect(String(d1.output.error?.next_command)).toContain(`--sha ${b}`);
+
+    runGit(repo, ["checkout", "-q", "-b", "plain2", "main"]);
+    const plain = commit("lib2.js", "lib();\n");
+    const rej = await runCliForTests(["submit", "--verdict-file", rejectedVerdict(plain), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+    const c = commit("migrations/013.sql", "DROP TABLE users;\n");
+    const d2 = await runCli(["dispute", String(rej.output.data?.["runId"]), "--finding", "F1", "--reason", "x", "--json"], { cwd: repo, ledgerPath });
+    expect(String(d2.output.error?.next_command)).toContain(`--sha ${c}`);
+  });
+
+  it("f14: with only origin/<default> available, the base covers every branch commit (and an unknown base fails)", async () => {
+    const { getMergeBase } = await import("../../src/adapters/git/index.js");
+    runGit(repo, ["checkout", "-q", "-b", "plain"]);
+    const plain = commit("lib.js", "lib();\n");
+    const rej = await runCliForTests(["submit", "--verdict-file", rejectedVerdict(plain), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+    const rejId = String(rej.output.data?.["runId"]);
+
+    runGit(repo, ["checkout", "-q", "-b", "multi", "main"]);
+    commit("migrations/014.sql", "DROP TABLE users;\n");
+    commit("lib3.js", "lib();\n");
+    runGit(repo, ["push", "-q", "--no-verify", "origin", "multi"]);
+    const clone = join(root, "clone");
+    execFileSync("git", ["clone", "-q", "-b", "multi", bare, clone], { stdio: "ignore" });
+    expect(() => runGit(clone, ["rev-parse", "--verify", "refs/heads/main"])).toThrow();
+
+    expect(getMergeBase(clone, "main", "HEAD")).toBe(runGit(clone, ["merge-base", "origin/main", "HEAD"]));
+    expect(() => getMergeBase(clone, "no-such-branch", "HEAD")).toThrow(/merge-base/);
+
+    const sub = await runCli(["submit", "--json"], { cwd: clone, ledgerPath });
+    expect(sub.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    const d = await runCli(["dispute", rejId, "--finding", "F1", "--reason", "fp", "--json"], { cwd: clone, ledgerPath });
+    expect(d.output.error?.code).toBe("L2_REQUIRES_HUMAN");
+    expect(runGit(clone, ["tag", "-l", "owlgate/attest/*"])).toBe("");
+  });
+
+  it("f14: with no default branch anywhere, submit refuses the empty range instead of reviewing nothing", async () => {
+    const lone = join(root, "lone");
+    mkdirSync(lone);
+    runGit(lone, ["init", "-q", "-b", "work"]);
+    runGit(lone, ["config", "user.email", "dev@owlgate.dev"]);
+    runGit(lone, ["config", "user.name", "Dev"]);
+    writeFileSync(join(lone, "a.js"), "a();\n");
+    runGit(lone, ["add", "."]);
+    runGit(lone, ["commit", "-q", "-m", "a"]);
+    const res = await runCli(["submit", "--json"], { cwd: lone, ledgerPath });
+    expect(res.output.error?.code).toBe("EMPTY_REVIEW_RANGE");
+  });
+
+  it("enforces limits.maxExtendedRounds on submit --extended and dispute arbitration", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "loop-cap"]);
+    const round1RunIds: string[] = [];
+    let head = "";
+    for (let i = 1; i <= 3; i += 1) {
+      head = commit(`f${i}.js`, `export const n${i} = ${i};\n`);
+      const res = await runCliForTests(["submit", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+        cwd: repo,
+        ledgerPath,
+        allowVerdictInjection: true,
+      });
+      expect(res.output.data?.["decision"]).toBe("REJECTED");
+      round1RunIds.push(String(res.output.data?.["runId"]));
+    }
+
+    head = commit("f4.js", "export const n4 = 4;\n");
+    const capped3 = await runCliForTests(["submit", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(capped3.output.error?.code).toBe("MAX_ROUNDS_EXCEEDED");
+
+    for (let i = 4; i <= 5; i += 1) {
+      if (i > 4) head = commit(`f${i}.js`, `export const n${i} = ${i};\n`);
+      const res = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+        cwd: repo,
+        ledgerPath,
+        allowVerdictInjection: true,
+      });
+      expect(res.output.data?.["decision"]).toBe("REJECTED");
+    }
+
+    head = commit("f6.js", "export const n6 = 6;\n");
+    const hardStop = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", approvedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(hardStop.output.error?.code).toBe("MAX_EXTENDED_ROUNDS_EXCEEDED");
+    expect(String(hardStop.output.error?.next_command)).toContain(`--sha ${head}`);
+    expect(tags()).toBe("");
+
+    const waivePath = join(root, "waive.json");
+    writeFileSync(
+      waivePath,
+      JSON.stringify({
+        schema_version: 1,
+        run_id: "arb-x",
+        nonce: "11111111-1111-1111-1111-111111111111",
+        gate: "arbitration",
+        head_sha: head,
+        decision: "WAIVE_AND_MERGE",
+        summary: "waive attempt",
+        findings: [],
+        safety_facts: [{ fact: "verified", proof_level: 3, ref: "npm run verify" }],
+        follow_ups: [],
+      }),
+    );
+    const disp = await runCliForTests(["dispute", round1RunIds[0]!, "--finding", "F1", "--reason", "try waive", "--verdict-file", waivePath, "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(disp.output.data?.["decision"]).toBe("ESCALATE_HUMAN");
+    expect(disp.output.data?.["attested"]).toBe(false);
+    expect(tags()).toBe("");
+
+    const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
+    const l = new SqliteLedger(ledgerPath);
+    try {
+      const r1 = l.reserveReleaseQaRound({
+        repo: "local/strict",
+        branch: "b",
+        baseSha: "a".repeat(40),
+        maxRounds: 2,
+        maxExtendedRounds: 2,
+        extended: true,
+        event: { run_id: "qa-s1", at: "2026-12-06T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "r1", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "local/strict", branch: "b", base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa" } },
+      });
+      const r2 = l.reserveReleaseQaRound({
+        repo: "local/strict",
+        branch: "b",
+        baseSha: "a".repeat(40),
+        maxRounds: 2,
+        maxExtendedRounds: 2,
+        extended: true,
+        event: { run_id: "qa-s2", at: "2026-12-06T00:00:01Z", phase: "running", kind: "run_created", decision: "", reason: "r2", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "local/strict", branch: "b", base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa" } },
+      });
+      const r3 = l.reserveReleaseQaRound({
+        repo: "local/strict",
+        branch: "b",
+        baseSha: "a".repeat(40),
+        maxRounds: 2,
+        maxExtendedRounds: 2,
+        extended: true,
+        event: { run_id: "qa-s3", at: "2026-12-06T00:00:02Z", phase: "running", kind: "run_created", decision: "", reason: "r3", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "local/strict", branch: "b", base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa" } },
+      });
+      expect([r1.ok, r2.ok, r3.ok]).toEqual([true, true, false]);
+      if (!r3.ok) expect(r3.code).toBe("MAX_EXTENDED_ROUNDS_EXCEEDED");
+      const lateArb = l.settleArbitrationUnderRoundCap({
+        repo: "local/strict",
+        branch: "b",
+        baseSha: "a".repeat(40),
+        targetRound: 1,
+        maxExtendedRounds: 2,
+        candidateDecision: "WAIVE_AND_MERGE",
+        event: { run_id: "arb-late", at: "2026-12-06T00:00:03Z", phase: "completed", kind: "settled", decision: "WAIVE_AND_MERGE", reason: "late", evidence_ref: "qa-s1", result: "SETTLED_WAIVED", rollback_plan: "", payload: { gate: "arbitration" } },
+      });
+      expect(lateArb.effectiveDecision).toBe("ESCALATE_HUMAN");
+    } finally {
+      l.close();
+    }
+
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const cfgPath = join(repo, ".owlgate", "config.json");
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { limits: { maxQaRounds: number; maxExtendedRounds: number } };
+    cfg.limits.maxQaRounds = 3;
+    cfg.limits.maxExtendedRounds = 2;
+    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+    runGit(repo, ["checkout", "-q", "-b", "strict-ext", "main"]);
+    for (let i = 1; i <= 2; i += 1) {
+      head = commit(`s${i}.js`, `export const s${i} = ${i};\n`);
+      const res = await runCliForTests(["submit", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+      expect(res.output.data?.["decision"]).toBe("REJECTED");
+    }
+    head = commit("s3.js", "export const s3 = 3;\n");
+    const blocked3 = await runCliForTests(["submit", "--no-push-tag", "--verdict-file", approvedVerdict(head), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
+    expect(blocked3.output.error?.code).toBe("MAX_EXTENDED_ROUNDS_EXCEEDED");
+  });
+});

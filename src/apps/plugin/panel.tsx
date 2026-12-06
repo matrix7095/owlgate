@@ -1,0 +1,989 @@
+import {
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Grid, Heading, IconButton, Input,
+  KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Spinner, Stack, Switch, Tab, Tabs, Text,
+  type PanelContext,
+} from "orca";
+import type {
+  ChainEntryView,
+  CockpitSnapshot,
+  DiagnosticLogEntry,
+  DiagnosticsListResponse,
+  GateRole,
+  HostCheckUpdateResponse,
+  HostStatusView,
+  ModelOptionView,
+  ModelsListResponse,
+  RoleChainView,
+  SnapshotCachedResponse,
+  VerdictDetailView,
+  VerdictGetResponse,
+} from "./protocol.js";
+
+type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
+type PanelTab = "overview" | "history";
+type SettingsTab = "models" | "defense" | "system";
+interface ActionResult { readonly ok: boolean; readonly message?: string; readonly error?: string }
+interface VerdictViewState {
+  readonly runId: string;
+  readonly loading: boolean;
+  readonly detail: VerdictDetailView | null;
+  readonly error: string | null;
+}
+
+const DEFAULT_HOSTS: readonly HostStatusView[] = [
+  { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+];
+const activeTab = atom<string>("panelTab", "overview", { persist: "storage" });
+const settingsOpen = atom<boolean>(false);
+const settingsTab = atom<SettingsTab>("models");
+const selectedHost = atom<string>("host", "local", { persist: "storage" });
+const selectedRepo = atom<string>("");
+const snapshot = atom<CockpitSnapshot | null>(null);
+const knownHosts = atom<readonly HostStatusView[]>(DEFAULT_HOSTS);
+const hostPickerOpen = atom<boolean>(false);
+const loading = atom<boolean>(true);
+const refreshing = atom<boolean>(false);
+const pendingAction = atom<string | null>(null);
+const feedback = atom<{ tone: Tone; text: string } | null>(null);
+const confirmForge = atom<{ readonly hostId: string; readonly repoPath: string } | null>(null);
+const draftStart = atom<string>("23:00");
+const draftEnd = atom<string>("09:00");
+const EMPTY_ROLE: RoleChainView = { crossFamily: true, chain: [] };
+const NO_TOUCHED_ROLES: Record<GateRole, boolean> = { reviewer: false, oracle: false };
+const draftChains = atom<Record<GateRole, RoleChainView>>({ reviewer: EMPTY_ROLE, oracle: EMPTY_ROLE });
+const touchedRoles = atom<Record<GateRole, boolean>>(NO_TOUCHED_ROLES);
+const orcaModels = atom<readonly ModelOptionView[]>([]);
+const modelsState = atom<{ loading: boolean; error: string | null }>({ loading: false, error: null });
+const verdictState = atom<VerdictViewState | null>(null);
+const diagState = atom<{ hostId: string | null; loading: boolean; count: number; reportText: string }>({
+  hostId: null,
+  loading: false,
+  count: 0,
+  reportText: "",
+});
+const panelLogTail: DiagnosticLogEntry[] = [];
+
+const AGENTS = [
+  { value: "claude", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+];
+const EFFORTS = [
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "xhigh", label: "超高" },
+];
+const ROLES: readonly { role: GateRole; title: string }[] = [
+  { role: "reviewer", title: "Reviewer" },
+  { role: "oracle", title: "Oracle" },
+];
+const SNAPSHOT_TIMEOUT_MS = 90_000;
+const ACTION_TIMEOUT_MS = 90_000;
+
+export function mergeModelCatalogs(
+  fromOrca: readonly ModelOptionView[],
+  fromHost: readonly ModelOptionView[],
+): readonly ModelOptionView[] {
+  if (fromOrca.length === 0) return fromHost;
+  if (fromHost.length === 0) return fromOrca;
+  const orcaAgents = new Set(fromOrca.map((m) => m.agent));
+  return [...fromOrca, ...fromHost.filter((m) => !orcaAgents.has(m.agent))];
+}
+
+const normalizeTab = (raw: string): PanelTab => (raw === "history" ? "history" : "overview");
+const formatShortTime = (iso: string) => (!iso ? "—" : iso.length >= 16 ? `${iso.slice(5, 10)} ${iso.slice(11, 16)}` : iso);
+function decisionTone(d: string): Tone {
+  const u = d.toUpperCase();
+  return u === "APPROVED" || u.startsWith("DECIDE") || u === "PASS" ? "success" : u === "REJECTED" || u === "FAILED" || u === "DENY" ? "danger" : u === "ESCALATE_HUMAN" || u === "ESCALATED" ? "warning" : "neutral";
+}
+function decisionIcon(d: string): string {
+  const u = d.toUpperCase();
+  return u === "APPROVED" || u.startsWith("DECIDE") || u === "PASS" ? "check" : u === "REJECTED" || u === "FAILED" || u === "DENY" ? "error" : u === "ESCALATE_HUMAN" || u === "ESCALATED" ? "warning" : "file-text";
+}
+
+let snapshotReqSeq = 0;
+let snapshotReqHost: string | null = null;
+let modelsReqSeq = 0;
+let modelsReqHost: string | null = null;
+let verdictReqSeq = 0;
+let diagReqSeq = 0;
+let actionSeq = 0;
+const lastSnapSeqByHost = new Map<string, number>();
+
+// Keep panel.tsx free of relative runtime imports (Orca compiles panel as a standalone single file).
+// Parity with src/apps/plugin/diagnostics.ts is enforced by tests/unit/review-convergence.test.ts.
+const PANEL_SENSITIVE_KEY =
+  "(?:[\"'])?[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|AUTH[-_]?KEY|CREDENTIAL|COOKIE|SESSION[-_]?ID|AUTHORIZATION)[A-Za-z0-9_-]*(?:[\"'])?";
+const PANEL_KV_PREFIX = `${PANEL_SENSITIVE_KEY}\\s*[:=]\\s*`;
+const PANEL_LINE_HEADER =
+  "(?:Proxy-)?Authorization|(?:Set-)?Cookie|X-API-Key|X-Auth-Token|X-Access-Token";
+const PANEL_SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, "[REDACTED_GH_TOKEN]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_PAT]"],
+  [/\bglpat-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_GL_TOKEN]"],
+  [/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[REDACTED_API_KEY]"],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, "$1[REDACTED]$2"],
+  [new RegExp(`(${PANEL_KV_PREFIX})(["'])(?:\\\\.|(?!\\2)[^\\\\])*\\2`, "gi"), "$1$2[REDACTED]$2"],
+  [/(\b(?:Bearer|Basic|Digest|Negotiate|NTLM|Token|AWS4-HMAC-SHA256)\s+)[^\s"',;}\r\n]+/gi, "$1[REDACTED]"],
+  [new RegExp(`(\\b(?:${PANEL_LINE_HEADER})\\s*[:=]\\s*)(?:(?:["'])\\[REDACTED\\](?:["'])\\s*;[^\\r\\n]*|(?!["'])[^\\r\\n]+)`, "gi"), "$1[REDACTED]"],
+  [/([?&][A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id)[A-Za-z0-9_-]*=)[^&\s"'#]+/gi, "$1[REDACTED]"],
+  [new RegExp(`(${PANEL_KV_PREFIX})[^\\s"',;}\\]]+`, "gi"), "$1[REDACTED]"],
+];
+
+function applyPanelSecretPatterns(raw: string): string {
+  let out = raw;
+  for (const [re, rep] of PANEL_SECRET_PATTERNS) out = out.replace(re, rep);
+  return out;
+}
+
+export function redactPanelText(raw: string): string {
+  let text = raw;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const keyRe = /(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id|authorization)/i;
+      const scrub = (node: unknown, sensitive = false): unknown => {
+        if (Array.isArray(node)) return node.map((item) => scrub(item, sensitive));
+        if (node && typeof node === "object") {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+            const childSensitive = sensitive || keyRe.test(k);
+            out[k] = childSensitive && typeof v === "string" ? "[REDACTED]" : scrub(v, childSensitive);
+          }
+          return out;
+        }
+        if (typeof node === "string") return sensitive ? "[REDACTED]" : applyPanelSecretPatterns(node);
+        return node;
+      };
+      text = JSON.stringify(scrub(parsed));
+    } catch {
+    }
+  }
+  return applyPanelSecretPatterns(text).replace(/\s+/g, " ").trim();
+}
+
+function recordPanelLog(level: DiagnosticLogEntry["level"], event: string, detail: string, hostId?: string): void {
+  const safeDetail = redactPanelText(detail).slice(0, 600);
+  panelLogTail.push({ at: new Date().toISOString(), level, source: "panel", event, ...(hostId ? { hostId } : {}), detail: safeDetail });
+  if (panelLogTail.length > 40) panelLogTail.splice(0, panelLogTail.length - 40);
+  void plugin.request("diagnostics.record", { level, event, detail: safeDetail, ...(hostId ? { hostId } : {}) }).catch(() => {});
+}
+
+async function loadDiagnostics(): Promise<void> {
+  const seq = ++diagReqSeq;
+  const hostId = read(selectedHost);
+  const prev = read(diagState);
+  set(diagState, prev.hostId === hostId ? { ...prev, loading: true } : { hostId, loading: true, count: 0, reportText: "" });
+  try {
+    const res = await plugin.request<DiagnosticsListResponse>("diagnostics.list", { hostId }, { timeoutMs: 10_000 });
+    if (seq !== diagReqSeq || read(selectedHost) !== hostId) return;
+    if (res && typeof res.reportText === "string") {
+      set(diagState, { hostId, loading: false, count: Array.isArray(res.entries) ? res.entries.length : 0, reportText: res.reportText });
+      return;
+    }
+  } catch {}
+  if (seq === diagReqSeq && read(selectedHost) === hostId) set(diagState, { ...read(diagState), hostId, loading: false });
+}
+
+function buildFallbackDiagText(hostId: string, snap: CockpitSnapshot | null): string {
+  const scoped = panelLogTail.filter((e) => !e.hostId || e.hostId === hostId);
+  const header = ["=== OwlGate Diagnostics (panel fallback) ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${redactPanelText(hostId)} (CLI=${snap?.cliVersion ?? "unknown"})`, ...(snap?.discoverySummary ? [`Discovery: ${redactPanelText(snap.discoverySummary)}`] : []), "", `--- Panel Events (${scoped.length}) ---`];
+  const lines = scoped.map((e) => `${e.at} [${e.level.toUpperCase()}] [panel] ${e.event}${e.hostId ? ` (${redactPanelText(e.hostId)})` : ""}: ${redactPanelText(e.detail)}`);
+  return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
+}
+
+function applySnapshot(next: CockpitSnapshot): void {
+  const prevHost = read(selectedHost);
+  const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
+  const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
+  if (hostChanged && prevHost !== "local" && !prevHostPruned) return;
+  if (!next.fromCache && typeof next.seq === "number") {
+    if (next.seq < (lastSnapSeqByHost.get(next.hostId) ?? 0)) return;
+    lastSnapSeqByHost.set(next.hostId, next.seq);
+  }
+  set(snapshot, next);
+  if (next.hosts.length > 0) set(knownHosts, next.hosts);
+  set(loading, false);
+  if (hostChanged) {
+    set(selectedHost, next.hostId);
+    set(orcaModels, []);
+    set(modelsState, { loading: false, error: null });
+    set(touchedRoles, NO_TOUCHED_ROLES);
+    verdictReqSeq += 1;
+    set(verdictState, null);
+    set(diagState, { hostId: next.hostId, loading: false, count: 0, reportText: "" });
+  }
+  const prevForge = read(confirmForge);
+  if (prevForge && (prevForge.hostId !== next.hostId || prevForge.repoPath !== (next.selectedRepo ?? ""))) {
+    set(confirmForge, null);
+  }
+  set(selectedRepo, next.selectedRepo ?? "");
+  set(draftStart, next.overnightWindow.start);
+  set(draftEnd, next.overnightWindow.end);
+  const touched = read(touchedRoles);
+  const prevDrafts = read(draftChains);
+  set(draftChains, {
+    reviewer: touched.reviewer ? prevDrafts.reviewer : next.roleChains.reviewer,
+    oracle: touched.oracle ? prevDrafts.oracle : next.roleChains.oracle,
+  });
+  if (hostChanged) {
+    void loadModels();
+    void loadDiagnostics();
+  }
+}
+
+async function loadCachedSnapshot(hostId: string): Promise<void> {
+  try {
+    const cached = await plugin.request<SnapshotCachedResponse>("snapshot.cached", { hostId }, { timeoutMs: 5_000 });
+    if (!cached || typeof cached !== "object") return;
+    if (Array.isArray(cached.hosts) && cached.hosts.length > 0 && read(knownHosts).length <= 1) set(knownHosts, cached.hosts);
+    if (read(selectedHost) !== hostId) return;
+    if (Array.isArray(cached.models) && cached.models.length > 0 && read(orcaModels).length === 0) set(orcaModels, cached.models);
+    const cur = read(snapshot);
+    if ((!cur || cur.hostId !== hostId) && cached.snapshot?.hostId === hostId) applySnapshot({ ...cached.snapshot, fromCache: true });
+  } catch {}
+}
+
+async function refreshSnapshot(repoOverride?: string | null, force = false): Promise<void> {
+  const hostId = read(selectedHost);
+  if (!force && read(refreshing) && snapshotReqHost === hostId) return;
+  const seq = ++snapshotReqSeq;
+  snapshotReqHost = hostId;
+  set(refreshing, true);
+  try {
+    const repoPath = repoOverride !== undefined ? repoOverride : read(selectedRepo) || null;
+    const next = await plugin.request<CockpitSnapshot>(
+      "snapshot.get",
+      { hostId, repoPath, ...(force ? { force: true } : {}) },
+      { timeoutMs: SNAPSHOT_TIMEOUT_MS },
+    );
+    if (seq !== snapshotReqSeq || read(selectedHost) !== hostId) return;
+    applySnapshot(next);
+    void loadDiagnostics();
+  } catch (err) {
+    if (seq !== snapshotReqSeq || read(selectedHost) !== hostId) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    recordPanelLog("error", "snapshot.get", msg, hostId);
+    set(loading, false);
+    set(feedback, { tone: "danger", text: `刷新失败：${msg}` });
+    void loadDiagnostics();
+  } finally {
+    if (seq === snapshotReqSeq) set(refreshing, false);
+  }
+}
+
+async function loadModels(force = false): Promise<void> {
+  const hostId = read(selectedHost);
+  if (!force && read(modelsState).loading && modelsReqHost === hostId) return;
+  const seq = ++modelsReqSeq;
+  modelsReqHost = hostId;
+  set(modelsState, { loading: true, error: null });
+  try {
+    const res = await plugin.request<ModelsListResponse>("models.list", { hostId, force }, { timeoutMs: SNAPSHOT_TIMEOUT_MS });
+    if (seq !== modelsReqSeq || read(selectedHost) !== hostId) return;
+    if (res.source === "unsupported") set(orcaModels, []);
+    else if (res.error) set(orcaModels, mergeModelCatalogs(res.models, read(orcaModels)));
+    else set(orcaModels, res.models);
+    const errText = res.error ?? (res.ok || res.source === "unsupported" ? null : "未读到模型");
+    if (errText) {
+      recordPanelLog("warn", "models.list", errText, hostId);
+      void loadDiagnostics();
+    }
+    set(modelsState, { loading: false, error: errText });
+  } catch (err) {
+    if (seq !== modelsReqSeq || read(selectedHost) !== hostId) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    recordPanelLog("error", "models.list", msg, hostId);
+    set(modelsState, { loading: false, error: msg });
+    void loadDiagnostics();
+  }
+}
+
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(
+    plugin.on("snapshot.updated", (payload) => {
+      const next = payload as CockpitSnapshot;
+      if (next.hostId && next.hostId !== read(selectedHost)) return;
+      if (read(refreshing) && read(selectedRepo) && next.selectedRepo !== read(selectedRepo)) return;
+      applySnapshot(next);
+    }),
+  );
+  const timer = setInterval(() => {
+    if (read(ctx.visible) && !read(pendingAction)) void refreshSnapshot();
+  }, 30_000);
+  ctx.subscriptions.push({ dispose: () => clearInterval(timer) });
+  const initialHost = read(selectedHost);
+  void loadCachedSnapshot(initialHost);
+  void loadDiagnostics();
+  void refreshSnapshot();
+  void loadModels();
+}
+
+async function runAction(key: string, fn: () => Promise<ActionResult>, okText: string): Promise<boolean> {
+  const actionHost = read(selectedHost);
+  const seq = ++actionSeq;
+  set(pendingAction, key);
+  set(feedback, null);
+  try {
+    const res = await fn();
+    if (!res.ok) {
+      recordPanelLog("error", `action.${key}`, res.message ?? res.error ?? "操作失败", actionHost);
+    }
+    if (read(selectedHost) === actionHost) {
+      set(
+        feedback,
+        res.ok
+          ? { tone: "success", text: res.message ?? okText }
+          : { tone: "danger", text: res.message ?? res.error ?? "操作失败" },
+      );
+      void loadDiagnostics();
+    }
+    return res.ok;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    recordPanelLog("error", `action.${key}`, msg, actionHost);
+    if (read(selectedHost) === actionHost) {
+      set(feedback, { tone: "danger", text: msg });
+      void loadDiagnostics();
+    }
+    return false;
+  } finally {
+    if (seq === actionSeq && read(selectedHost) === actionHost) set(pendingAction, null);
+  }
+}
+
+function normalizeRoleChain(rc: RoleChainView): RoleChainView {
+  return {
+    crossFamily: rc.crossFamily,
+    chain: rc.chain.map((e) => ({ ...e, model: e.model.trim() })),
+  };
+}
+
+function editChain(role: GateRole, fn: (prev: RoleChainView) => RoleChainView): void {
+  const cur = read(snapshot);
+  const curRepo = read(selectedRepo);
+  if (
+    !cur ||
+    cur.fromCache ||
+    cur.hostId !== read(selectedHost) ||
+    cur.cliMissing ||
+    !cur.protocolCompatible ||
+    !cur.configLoaded ||
+    (curRepo && cur.selectedRepo !== curRepo)
+  ) {
+    return;
+  }
+  const all = read(draftChains);
+  const nextRole = fn(all[role]);
+  set(draftChains, { ...all, [role]: nextRole });
+  const isModified = JSON.stringify(normalizeRoleChain(nextRole)) !== JSON.stringify(cur.roleChains[role]);
+  set(touchedRoles, { ...read(touchedRoles), [role]: isModified });
+}
+
+const CARD = { direction: "column", gap: "xs", border: true, radius: "md", background: "card", padding: "sm" } as const;
+const SUBCARD = { direction: "column", gap: "xs", border: true, radius: "sm", background: "card", padding: "xs" } as const;
+const RB = { justify: "between", align: "center" } as const;
+const RA = { gap: "xs", align: "center" } as const;
+const BG = { size: "xs", variant: "ghost" } as const;
+const BS = { size: "xs", variant: "solid" } as const;
+const BO = { size: "xs", variant: "outline" } as const;
+const MX = { muted: true, size: "xs" } as const;
+
+function StepRow(props: { n: number; done: boolean; title: string; hint?: string; action?: unknown }) {
+  return (
+    <Row {...RB} gap="xs">
+      <Stack gap="none">
+        <Text size="xs">{props.done ? "✓" : `${props.n}.`} {props.title}</Text>
+        {props.hint ? <Text muted size="xs">{props.hint}</Text> : null}
+      </Stack>
+      {props.done ? <Badge tone="success">完成</Badge> : (props.action ?? null)}
+    </Row>
+  );
+}
+
+function CheckRow(props: { label: string; ok: boolean; badText?: string }) {
+  return (
+    <Row {...RB}>
+      <Text size="xs">{props.label}</Text>
+      <Badge tone={props.ok ? "success" : "warning"}>{props.ok ? "正常" : (props.badText ?? "缺失")}</Badge>
+    </Row>
+  );
+}
+
+function MetricTile(props: { label: string; value: string; tone?: Tone; mutedValue?: boolean }) {
+  return (
+    <Box direction="column" gap="none" border radius="md" background="card" padding="sm">
+      <Text muted size="xs">{props.label}</Text>
+      <Text size="md" weight="semibold" {...(props.tone ? { tone: props.tone } : {})} {...(props.mutedValue ? { muted: true } : {})}>{props.value}</Text>
+    </Box>
+  );
+}
+
+export default function Panel() {
+  const rawSnap = read(snapshot);
+  const tab = normalizeTab(read(activeTab));
+  const inSettings = read(settingsOpen);
+  const sTab = read(settingsTab);
+  const hostId = read(selectedHost);
+  const snap = rawSnap && rawSnap.hostId === hostId ? rawSnap : null;
+  const repoPath = read(selectedRepo);
+  const pending = read(pendingAction);
+  const isBusy = pending !== null;
+  const note = read(feedback);
+  const isLoading = read(loading) && !snap;
+  const pickerOpen = read(hostPickerOpen);
+  const chains = read(draftChains);
+  const verdictView = read(verdictState);
+
+  const hosts = snap?.hosts && snap.hosts.length > 0 ? snap.hosts : read(knownHosts);
+  const currentHost = hosts.find((host) => host.hostId === hostId);
+  const hostLabel = currentHost?.label ?? hostId;
+  const hostButtonLabel = currentHost ? (currentHost.hostId === "local" ? "本地" : currentHost.label) : hostId;
+  const repoOptions = (snap?.repos ?? []).map((r) => ({ value: r.path, label: r.name }));
+  const defense = snap?.defenseDetail;
+  const fromOrca = read(orcaModels);
+  const models = mergeModelCatalogs(fromOrca, snap?.availableModels ?? []);
+  const mState = read(modelsState);
+
+  const currentHostStale = Boolean(currentHost?.stale);
+  const cliOk = Boolean(snap && !snap.cliMissing && snap.protocolCompatible);
+  const staleOrCached = Boolean(snap?.fromCache) || currentHostStale;
+  const repoSynced = !repoPath || snap?.selectedRepo === repoPath;
+  const configOk = Boolean(cliOk && !staleOrCached && snap?.configLoaded && repoSynced);
+  const reviewerSet = (snap?.roleChains.reviewer.chain.length ?? 0) > 0;
+  const setupDone = cliOk && reviewerSet;
+  const targetCliVersion = snap?.latestCliVersion ?? snap?.pluginVersion ?? null;
+  const canUpgrade = Boolean(snap?.cliCanUpgrade ?? (hostId === "local" || hostId.startsWith("env:") || hostId.startsWith("direct-ssh:")));
+  const diag = read(diagState);
+
+  const status: { tone: Tone; text: string } = !snap
+    ? { tone: "warning", text: "连接中" }
+    : snap.fromCache
+      ? { tone: "accent", text: "同步中" }
+      : !cliOk
+        ? { tone: "danger", text: "未连接" }
+        : currentHostStale
+          ? { tone: "warning", text: currentHost?.lastSuccessIso ? `已离线 · ${formatShortTime(currentHost.lastSuccessIso)}` : "已离线" }
+          : snap.paused
+            ? { tone: "warning", text: "已暂停" }
+            : !snap.configLoaded
+              ? { tone: "warning", text: "配置未读" }
+              : snap.presenceMode === "resting"
+                ? { tone: "accent", text: "托管中" }
+                : { tone: "success", text: "运行中" };
+
+  const req = (method: string, payload: Record<string, unknown>) =>
+    plugin.request<ActionResult>(method, payload, { timeoutMs: ACTION_TIMEOUT_MS });
+  const label = (key: string, idle: string, busyText = "处理中…") => (pending === key ? busyText : idle);
+
+  const switchHost = async (next: string) => {
+    set(hostPickerOpen, false);
+    if (next === read(selectedHost) && read(snapshot)?.hostId === next && !read(snapshot)?.fromCache) return;
+    set(selectedHost, next);
+    set(snapshot, null);
+    set(selectedRepo, "");
+    set(pendingAction, null);
+    set(feedback, null);
+    set(confirmForge, null);
+    verdictReqSeq += 1;
+    set(verdictState, null);
+    set(touchedRoles, NO_TOUCHED_ROLES);
+    set(draftChains, { reviewer: EMPTY_ROLE, oracle: EMPTY_ROLE });
+    set(orcaModels, []);
+    set(modelsState, { loading: false, error: null });
+    set(diagState, { hostId: next, loading: true, count: 0, reportText: "" });
+    set(loading, true);
+    void loadCachedSnapshot(next);
+    void loadDiagnostics();
+    void loadModels();
+    await refreshSnapshot(null, true);
+  };
+
+  const exportDiagnostics = () => {
+    const exportHost = hostId, reportData = (diag.hostId === exportHost ? diag.reportText : "") || buildFallbackDiagText(exportHost, snap);
+    const suggestedName = `owlgate-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`;
+    if (!files || typeof files.saveAs !== "function") return set(feedback, { tone: "warning", text: "当前客户端不支持直接保存文件，请在「设置 → 系统」中复制。" });
+    void files.saveAs({ suggestedName, mimeType: "text/plain", data: reportData })
+      .then((res) => { if (res?.status === "saved" && read(selectedHost) === exportHost) set(feedback, { tone: "success", text: `已导出日志（${suggestedName}）` }); })
+      .catch((err) => { if (read(selectedHost) === exportHost) set(feedback, { tone: "danger", text: `导出失败：${err instanceof Error ? err.message : String(err)}` }); });
+  };
+
+  const installCli = (opts?: { readonly versionTag?: string; readonly reinstall?: boolean }) =>
+    void runAction("install", () => req("hosts.installCli", { hostId, ...(opts?.versionTag ? { versionTag: opts.versionTag } : {}), ...(opts?.reinstall ? { reinstall: true } : {}) }), opts?.versionTag ? `CLI 已更新至 ${opts.versionTag}` : "CLI 已就绪");
+
+  const checkUpdate = () =>
+    void runAction("check-update", async () => { const res = await plugin.request<HostCheckUpdateResponse>("hosts.checkUpdate", { hostId }, { timeoutMs: ACTION_TIMEOUT_MS }); return { ok: res.ok, message: res.message }; }, "检查完成");
+
+  const openVerdict = async (runId: string, switchToHistory = false) => {
+    const targetHost = hostId, seq = ++verdictReqSeq;
+    set(settingsOpen, false);
+    if (switchToHistory) set(activeTab, "history");
+    set(verdictState, { runId, loading: true, detail: null, error: null });
+    try {
+      const res = await plugin.request<VerdictGetResponse>("verdict.get", { hostId: targetHost, runId }, { timeoutMs: ACTION_TIMEOUT_MS });
+      if (seq !== verdictReqSeq || read(selectedHost) !== targetHost) return;
+      if (res.ok && res.detail) set(verdictState, { runId, loading: false, detail: res.detail, error: null });
+      else {
+        const errText = res.error ?? "读取裁决报告失败";
+        recordPanelLog("error", "verdict.get", `${runId}: ${errText}`, targetHost);
+        set(verdictState, { runId, loading: false, detail: null, error: errText });
+        void loadDiagnostics();
+      }
+    } catch (err) {
+      if (seq !== verdictReqSeq || read(selectedHost) !== targetHost) return;
+      const errText = err instanceof Error ? err.message : String(err);
+      recordPanelLog("error", "verdict.get", `${runId}: ${errText}`, targetHost);
+      set(verdictState, { runId, loading: false, detail: null, error: errText });
+      void loadDiagnostics();
+    }
+  };
+
+  const openVerdictInEditor = (runId: string) =>
+    void runAction("open-editor", () => req("verdict.open", { hostId, runId, repoPath: snap?.selectedRepo ?? null }), "已在编辑器打开");
+
+  const repoAction = (action: "init" | "doctor" | "forge-protect", okText: string, explicitRepo?: string) => {
+    const targetRepo = explicitRepo ?? repoPath;
+    if (!targetRepo) return set(feedback, { tone: "warning", text: "请先选择仓库" });
+    void runAction(action, () => req("repo.action", { hostId, repoPath: targetRepo, action }), okText);
+  };
+  const setPresence = (mode: "online" | "resting") =>
+    void runAction(
+      `presence-${mode}`,
+      () => req("presence.set", { hostId, mode, ...(mode === "resting" ? { duration: "8h" } : {}), requestId: `p-${Date.now()}` }),
+      mode === "resting" ? "已开启托管 (8h)" : "已切回在线",
+    );
+  const togglePause = () =>
+    void runAction("pause", () => req("dispatch.pause", { hostId, action: snap?.paused ? "resume" : "pause" }), snap?.paused ? "已恢复" : "已暂停");
+
+  const touched = read(touchedRoles);
+  const changedRoles = (): Partial<Record<GateRole, RoleChainView>> => {
+    if (!snap) return {};
+    const out: Partial<Record<GateRole, RoleChainView>> = {};
+    for (const r of ROLES) {
+      if (!touched[r.role]) continue;
+      const normalized = normalizeRoleChain(chains[r.role]);
+      if (JSON.stringify(normalized) !== JSON.stringify(snap.roleChains[r.role])) out[r.role] = normalized;
+    }
+    return out;
+  };
+  const dirtyRoles = configOk ? changedRoles() : {};
+  const chainsDirty = Object.keys(dirtyRoles).length > 0;
+  const chainsValid = ROLES.every((r) => !touched[r.role] || chains[r.role].chain.every((e) => e.agent && e.model.trim().length > 0));
+  const saveChains = async () => {
+    if (!snap || !configOk) return;
+    const rolesToSave = changedRoles();
+    const savedKeys = Object.keys(rolesToSave) as GateRole[];
+    if (savedKeys.length === 0) return;
+    const targetHost = hostId;
+    const activeRepo = snap.selectedRepo;
+    const ok = await runAction(
+      "models",
+      () => req("config.update", { hostId: targetHost, repoPath: activeRepo, roles: rolesToSave }),
+      "已保存",
+    );
+    if (ok && read(selectedHost) === targetHost) {
+      const nextTouched = { ...read(touchedRoles) };
+      for (const k of savedKeys) nextTouched[k] = false;
+      set(touchedRoles, nextTouched);
+    }
+  };
+  const windowDirty = Boolean(snap && configOk && (read(draftStart) !== snap.overnightWindow.start || read(draftEnd) !== snap.overnightWindow.end));
+
+  const defaultModel = (agent: string) => models.find((m) => m.agent === agent && !m.model.startsWith("group/"))?.model ?? models.find((m) => m.agent === agent)?.model ?? "";
+  const effortsFor = (agent: string, model: string, current?: ChainEntryView["effort"]) => {
+    const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
+    const filtered = allowed && allowed.length > 0 ? EFFORTS.filter((e) => allowed.includes(e.value as ChainEntryView["effort"])) : EFFORTS;
+    if (current && !filtered.some((e) => e.value === current)) {
+      const existing = EFFORTS.find((e) => e.value === current);
+      if (existing) return [existing, ...filtered];
+    }
+    return filtered;
+  };
+  const fitEffort = (agent: string, model: string, effort: ChainEntryView["effort"]): ChainEntryView["effort"] => {
+    const opts = effortsFor(agent, model).map((e) => e.value as ChainEntryView["effort"]);
+    if (opts.includes(effort)) return effort;
+    return opts.includes("high") ? "high" : (opts[opts.length - 1] ?? "medium");
+  };
+  const modelLabel = (m: ModelOptionView) => (m.label && m.label !== m.model ? `${m.label} · ${m.model}` : m.model);
+
+  const ChainEditor = (role: GateRole, title: string) => {
+    const rc = chains[role];
+    const setEntry = (i: number, patch: Partial<ChainEntryView>) =>
+      editChain(role, (p) => ({ ...p, chain: p.chain.map((e, j) => (j === i ? { ...e, ...patch } : e)) }));
+    const move = (i: number, d: -1 | 1) =>
+      editChain(role, (p) => {
+        const next = [...p.chain];
+        const [item] = next.splice(i, 1);
+        next.splice(i + d, 0, item!);
+        return { ...p, chain: next };
+      });
+    return (
+      <Box key={role} {...CARD}>
+        <Row {...RB}>
+          <Text size="sm" weight="semibold">{title}</Text>
+          <Badge>{rc.chain.length > 0 ? `${rc.chain.length} 项` : "自动"}</Badge>
+        </Row>
+        <Switch label="跨家族优先" checked={rc.crossFamily} disabled={!configOk || isBusy} onChange={(checked: boolean) => editChain(role, (p) => ({ ...p, crossFamily: checked }))} />
+        {rc.chain.map((e, i) => {
+          const catalogOpts = models.filter((m) => m.agent === e.agent).map((m) => ({ value: m.model, label: modelLabel(m) }));
+          const opts = e.model && !catalogOpts.some((o) => o.value === e.model) ? [{ value: e.model, label: `${e.model}（当前）` }, ...catalogOpts] : catalogOpts;
+          const manualInputFallback = catalogOpts.length === 0 && !mState.loading;
+          return (
+            <Stack key={`${role}-${i}`} gap="xs">
+              <Separator />
+              <Row {...RB}>
+                <Text muted size="xs">{i === 0 ? "#1 首选" : `#${i + 1} 备选`}</Text>
+                <Row gap="none" align="center">
+                  <Button size="xs" variant="ghost" disabled={!configOk || isBusy || i === 0} onPress={() => move(i, -1)}>↑</Button>
+                  <Button size="xs" variant="ghost" disabled={!configOk || isBusy || i === rc.chain.length - 1} onPress={() => move(i, 1)}>↓</Button>
+                  <IconButton icon="delete" label="删除" variant="ghost" size="xs" disabled={!configOk || isBusy} onPress={() => editChain(role, (p) => ({ ...p, chain: p.chain.filter((_, j) => j !== i) }))} />
+                </Row>
+              </Row>
+              <Row gap="xs">
+                <Select label="Agent" value={e.agent} disabled={!configOk || isBusy} options={AGENTS} onChange={(v: string) => { const m = defaultModel(v); setEntry(i, { agent: v, model: m, effort: fitEffort(v, m, e.effort) }); }} />
+                <Select label="强度" value={e.effort} disabled={!configOk || isBusy} options={effortsFor(e.agent, e.model, e.effort)} onChange={(v: string) => setEntry(i, { effort: v as ChainEntryView["effort"] })} />
+              </Row>
+              {manualInputFallback ? (
+                <Input label="模型 ID" value={e.model} placeholder="输入模型 ID（如 claude-opus-5-5）" disabled={!configOk || isBusy} onChange={(v: string) => setEntry(i, { model: v.trim(), effort: fitEffort(e.agent, v.trim(), e.effort) })} />
+              ) : (
+                <Select label="模型" value={e.model} placeholder={mState.loading ? "读取中…" : "选择模型"} disabled={!configOk || isBusy || opts.length === 0} options={opts} onChange={(v: string) => setEntry(i, { model: v, effort: fitEffort(e.agent, v, e.effort) })} />
+              )}
+            </Stack>
+          );
+        })}
+        <Button size="xs" variant="outline" icon="add" disabled={!configOk || isBusy} onPress={() => editChain(role, (p) => {
+          const last = p.chain[p.chain.length - 1];
+          const agent = last?.agent === "claude" ? "codex" : "claude";
+          const model = defaultModel(agent);
+          return { ...p, chain: [...p.chain, { agent, model, effort: fitEffort(agent, model, "high") }] };
+        })}>添加候选</Button>
+      </Box>
+    );
+  };
+
+  const renderVerdictDetail = (vv: VerdictViewState) => (
+    <Stack gap="sm">
+      <Row {...RB} gap="xs">
+        <Button {...BG} onPress={() => { verdictReqSeq += 1; set(verdictState, null); }}>← 返回</Button>
+        <Button {...BO} icon="open-external" disabled={isBusy} onPress={() => openVerdictInEditor(vv.runId)}>{label("open-editor", "编辑器打开", "打开中…")}</Button>
+      </Row>
+      {vv.loading ? (
+        <Row {...RA}><Spinner label="读取报告" labelHidden /><Text {...MX}>读取裁决详情…</Text></Row>
+      ) : vv.error ? (
+        <Callout tone="danger" title={redactPanelText(vv.error)}><Button {...BG} onPress={() => void openVerdict(vv.runId)}>重试</Button></Callout>
+      ) : vv.detail ? (
+        <Stack gap="sm">
+          <Box {...CARD}>
+            <Row {...RB} gap="xs">
+              <Text size="sm" weight="semibold" truncate>{vv.detail.repo} · {vv.detail.gate}</Text>
+              <Badge tone={decisionTone(vv.detail.decision)}>{vv.detail.decision}</Badge>
+            </Row>
+            <KeyValue items={[
+              { label: "Run", value: vv.detail.runId, code: true },
+              { label: "状态", value: vv.detail.status },
+              ...(vv.detail.branch ? [{ label: "分支", value: vv.detail.branch, code: true }] : []),
+              ...(vv.detail.headSha ? [{ label: "提交", value: vv.detail.headSha.slice(0, 8), code: true }] : []),
+              { label: "时间", value: formatShortTime(vv.detail.updatedAt) },
+            ]} />
+            {vv.detail.summary ? <Text size="xs">{vv.detail.summary}</Text> : null}
+          </Box>
+          {(vv.detail.findings?.length ?? 0) > 0 ? (
+            <Stack gap="xs">
+              <Text size="xs" weight="semibold">问题 ({vv.detail.findings.length})</Text>
+              {vv.detail.findings.map((f) => (
+                <Box key={f.id} {...SUBCARD} border="warning">
+                  <Row {...RB} gap="xs">
+                    <Text size="xs" weight="semibold">{f.id} · {f.title}</Text>
+                    <Badge tone={f.severity === "P0" || f.severity === "P1" ? "danger" : "warning"}>{f.severity}</Badge>
+                  </Row>
+                  {f.location ? <Code>{f.location}</Code> : null}
+                  {f.trace.map((line, idx) => <Text key={`${f.id}-t-${idx}`} {...MX}>{line}</Text>)}
+                  {f.reproCmd ? <Code>{f.reproCmd}</Code> : null}
+                  {f.reproExpect ? <Text {...MX}>预期：{f.reproExpect}</Text> : null}
+                  {f.reproFiles?.map((rf) => <Collapsible key={`${f.id}-rf-${rf.path}`} title={rf.path}><CodeView code={rf.content} maxHeight="sm" wrap /></Collapsible>)}
+                </Box>
+              ))}
+            </Stack>
+          ) : null}
+          {(vv.detail.safetyFacts?.length ?? 0) > 0 ? (
+            <Stack gap="xs">
+              <Text size="xs" weight="semibold">批准依据 ({vv.detail.safetyFacts!.length})</Text>
+              {vv.detail.safetyFacts!.map((sf, idx) => (
+                <Box key={`sf-${idx}`} {...SUBCARD}>
+                  <Row {...RB} gap="xs"><Text size="xs">{sf.fact}</Text><Badge tone="success">L{sf.proofLevel}</Badge></Row>
+                  {sf.ref ? <Code>{sf.ref}</Code> : null}
+                </Box>
+              ))}
+            </Stack>
+          ) : null}
+          {(vv.detail.followUps?.length ?? 0) > 0 ? (
+            <Stack gap="xs">
+              <Text size="xs" weight="semibold">后续事项 ({vv.detail.followUps!.length})</Text>
+              {vv.detail.followUps!.map((fu, idx) => (
+                <Box key={`fu-${idx}`} {...SUBCARD}>
+                  <Row {...RB} gap="xs"><Text size="xs" weight="semibold">{fu.title}</Text><Badge tone="neutral">{fu.category}</Badge></Row>
+                  {fu.location ? <Code>{fu.location}</Code> : null}
+                  {fu.details ? <Text {...MX}>{fu.details}</Text> : null}
+                </Box>
+              ))}
+            </Stack>
+          ) : null}
+          {vv.detail.events.length > 0 ? (
+            <Stack gap="xs">
+              {vv.detail.events.map((ev) => (
+                <Box key={ev.seq} {...SUBCARD}>
+                  <Row {...RB} gap="xs">
+                    <Row {...RA}>
+                      <Text size="xs" weight="semibold">#{ev.seq}</Text>
+                      {ev.decision ? <Badge tone={decisionTone(ev.decision)}>{ev.decision}</Badge> : null}
+                      {ev.kind ? <Text {...MX}>{ev.kind}</Text> : null}
+                    </Row>
+                    <Text {...MX}>{formatShortTime(ev.at)}</Text>
+                  </Row>
+                  {ev.reason ? <Text size="xs">{ev.reason}</Text> : null}
+                  {ev.evidenceRef ? <Code>{ev.evidenceRef}</Code> : null}
+                  {ev.rollbackPlan ? <Text {...MX}>回滚：{ev.rollbackPlan}</Text> : null}
+                </Box>
+              ))}
+            </Stack>
+          ) : <Text {...MX}>无事件明细</Text>}
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+
+  const renderSettings = () => (
+    <Stack gap="sm">
+      <Row {...RB} gap="xs">
+        <Row {...RA}><Button {...BG} onPress={() => set(settingsOpen, false)}>← 返回</Button><Text size="sm" weight="semibold">设置</Text></Row>
+        {chainsDirty || windowDirty ? <Badge tone="accent">未保存</Badge> : null}
+      </Row>
+      <Tabs label="设置项" value={sTab} onChange={(v: string) => { const nextTab = v as SettingsTab; set(settingsTab, nextTab); if (nextTab === "system") void loadDiagnostics(); }}>
+        <Tab value="models" icon="bot" label={chainsDirty ? "模型 ·" : "模型"}>
+          <Stack gap="sm">
+            <Row {...RB} gap="xs">
+              <Text {...MX}>{mState.loading ? "读取模型中…" : `${models.length} 个模型`}</Text>
+              <IconButton icon="refresh" label="刷新模型" tooltip="重新读取模型目录" {...BG} disabled={mState.loading} onPress={() => void loadModels(true)} />
+            </Row>
+            {mState.error ? <Callout tone="warning" title={models.length === 0 ? "未读到模型" : "部分模型未读全"}><Text size="xs">{redactPanelText(mState.error)}</Text></Callout> : null}
+            {!snap ? (isLoading ? null : <EmptyState icon="activity" title="配置读取失败" description="请点右上角刷新后重试" />) : !snap.configLoaded || !repoSynced ? (
+              <EmptyState icon="activity" title={!repoSynced && (read(loading) || read(refreshing)) ? "读取配置中…" : "配置读取失败"} {...(!repoSynced && (read(loading) || read(refreshing)) ? {} : { description: "请点右上角刷新后重试" })} />
+            ) : (
+              <Stack gap="sm">
+                {snap.fromCache ? <Text {...MX}>正在同步最新配置，完成后可保存…</Text> : null}
+                {ROLES.map((r) => ChainEditor(r.role, r.title))}
+              </Stack>
+            )}
+            <Row {...RA}>
+              <Button size="sm" variant="solid" disabled={isBusy || !configOk || !chainsDirty || !chainsValid} onPress={() => void saveChains()}>{label("models", "保存", "保存中…")}</Button>
+              {chainsDirty ? <Button size="sm" variant="ghost" disabled={isBusy} onPress={() => { set(touchedRoles, NO_TOUCHED_ROLES); if (snap) set(draftChains, { ...snap.roleChains }); }}>撤销</Button> : null}
+            </Row>
+            {!chainsValid ? <Text {...MX}>请先选择模型</Text> : null}
+          </Stack>
+        </Tab>
+        <Tab value="defense" icon="layers" label={windowDirty ? "防线 ·" : "防线"}>
+          <Stack gap="sm">
+            <Box {...CARD}>
+              <Row {...RB}><Text size="xs" weight="semibold">夜间自动托管</Text><Text {...MX}>{snap ? `${snap.overnightWindow.start}–${snap.overnightWindow.end}` : "—"}</Text></Row>
+              <Row gap="xs">
+                <Input label="开始" value={read(draftStart)} placeholder="23:00" disabled={isBusy || !configOk} onChange={(v: string) => set(draftStart, v)} />
+                <Input label="结束" value={read(draftEnd)} placeholder="09:00" disabled={isBusy || !configOk} onChange={(v: string) => set(draftEnd, v)} />
+              </Row>
+              <Row justify="end" gap="xs">
+                <Button {...BS} disabled={isBusy || !configOk || !windowDirty} onPress={() => { if (snap && configOk) void runAction("window", () => req("config.update", { hostId, repoPath: snap.selectedRepo, overnightStart: read(draftStart), overnightEnd: read(draftEnd) }), "已保存"); }}>{label("window", "保存时段", "保存中…")}</Button>
+              </Row>
+            </Box>
+            <Box {...CARD}>
+              <Text size="xs" weight="semibold">仓库防线</Text>
+              {repoOptions.length > 0 ? (
+                <Select label="仓库" value={repoPath} placeholder="选择仓库" options={repoOptions} onChange={(v: string) => { if (v === read(selectedRepo)) return; set(selectedRepo, v); set(confirmForge, null); set(touchedRoles, NO_TOUCHED_ROLES); void refreshSnapshot(v, true); }} />
+              ) : <Text {...MX}>无已打开仓库</Text>}
+              {repoPath ? (() => {
+                const activeDefense = repoSynced ? defense : undefined;
+                const repoReady = Boolean(cliOk && !staleOrCached && repoSynced && !read(refreshing));
+                const forgeReady = Boolean(repoReady && activeDefense?.forgeTokenPresent);
+                const forgeTarget = read(confirmForge);
+                const forgeConfirming = Boolean(forgeTarget && forgeTarget.hostId === hostId && forgeTarget.repoPath === repoPath && forgeReady);
+                const repoLabel = repoOptions.find((r) => r.value === repoPath)?.label ?? repoPath;
+                return (
+                  <Stack gap="xs">
+                    <CheckRow label="pre-push 钩子" ok={Boolean(activeDefense?.prePushHookInstalled)} />
+                    <CheckRow label="签名密钥" ok={Boolean(activeDefense?.keyExists && activeDefense.keyModeOk)} badText={activeDefense?.keyExists ? "权限过宽" : "缺失"} />
+                    <CheckRow label={`平台 Token (${activeDefense?.forgeType ?? "auto"})`} ok={Boolean(activeDefense?.forgeTokenPresent)} />
+                    <Separator />
+                    <Row gap="xs" wrap>
+                      <Button {...BO} disabled={isBusy || !repoReady} onPress={() => repoAction("init", "已安装")}>{label("init", "安装钩子", "安装中…")}</Button>
+                      <Button {...BG} disabled={isBusy || !repoReady} onPress={() => repoAction("doctor", "体检完成")}>{label("doctor", "体检")}</Button>
+                      {!forgeConfirming ? <Button {...BG} disabled={isBusy || !forgeReady} onPress={() => set(confirmForge, { hostId, repoPath })}>{label("forge-protect", "分支保护…")}</Button> : null}
+                    </Row>
+                    {forgeConfirming ? (
+                      <Stack gap="xs">
+                        <Text {...MX}>将修改远端分支保护（{repoLabel}）</Text>
+                        <Row gap="xs">
+                          <Button {...BS} tone="warning" disabled={isBusy || !forgeReady} onPress={() => { const t = read(confirmForge); set(confirmForge, null); if (t && t.hostId === hostId && t.repoPath === repoPath && forgeReady) repoAction("forge-protect", "分支保护已开启", t.repoPath); }}>确认开启</Button>
+                          <Button {...BG} onPress={() => set(confirmForge, null)}>取消</Button>
+                        </Row>
+                      </Stack>
+                    ) : null}
+                  </Stack>
+                );
+              })() : null}
+            </Box>
+          </Stack>
+        </Tab>
+        <Tab value="system" icon="terminal" label="系统">
+          <Stack gap="sm">
+            <Box {...CARD}>
+              <Row {...RB} gap="xs">
+                <Text size="xs" weight="semibold">CLI 版本</Text>
+                {snap?.cliMissing ? <Badge tone="danger">未安装</Badge> : snap?.cliVersion ? (
+                  <Row {...RA}><Text {...MX}>v{snap.cliVersion}</Text>{snap.cliUpdateAvailable && targetCliVersion ? <Badge tone="accent">→ v{targetCliVersion}</Badge> : null}</Row>
+                ) : <Text {...MX}>—</Text>}
+              </Row>
+              {snap?.localCliPath ? <Text {...MX}>{snap.localCliPath}</Text> : null}
+              {snap?.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Text {...MX}>本机 CLI 随插件打包，请在 Orca 插件管理中更新插件</Text> : null}
+              <Row gap="xs" wrap>
+                {snap?.cliMissing && canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || Boolean(snap?.fromCache)} onPress={() => installCli()}>{label("install", "安装 CLI", "安装中…")}</Button>
+                  : snap?.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || staleOrCached} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", `升级至 v${targetCliVersion}`, "升级中…")}</Button> : null}
+                <Button {...BO} disabled={isBusy} onPress={() => void checkUpdate()}>{label("check-update", "检查更新", "检查中…")}</Button>
+                {canUpgrade && snap && !snap.cliMissing ? <Button {...BG} icon="download" disabled={isBusy || staleOrCached} onPress={() => installCli({ reinstall: true })}>重装</Button> : null}
+              </Row>
+            </Box>
+            <Box {...CARD}>
+              <Row {...RB} gap="xs">
+                <Text size="xs" weight="semibold">排查日志</Text>
+                <Row gap="none" align="center">
+                  <Button {...BO} icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={exportDiagnostics}>导出</Button>
+                  <IconButton icon="refresh" label="刷新日志" {...BG} disabled={diag.loading} onPress={() => void loadDiagnostics()} />
+                  <IconButton icon="delete" label="清空日志" {...BG} disabled={diag.count === 0} onPress={() => { for (let i = panelLogTail.length - 1; i >= 0; i -= 1) { if (!panelLogTail[i]!.hostId || panelLogTail[i]!.hostId === hostId) panelLogTail.splice(i, 1); } void plugin.request("diagnostics.clear", { hostId }).then(() => void loadDiagnostics()); }} />
+                </Row>
+              </Row>
+              {snap?.discoverySummary ? <Text {...MX}>{redactPanelText(snap.discoverySummary)}</Text> : null}
+              <CodeView code={(diag.hostId === hostId ? diag.reportText : "") || buildFallbackDiagText(hostId, snap)} language="log" maxHeight="md" wrap />
+            </Box>
+          </Stack>
+        </Tab>
+      </Tabs>
+    </Stack>
+  );
+
+  const renderMain = () => (
+    <Tabs label="视图" value={tab} onChange={(v: string) => { set(hostPickerOpen, false); set(activeTab, v); }}>
+      <Tab value="overview" icon="activity" label={snap && snap.pendingEscalations.length > 0 ? `总览 · ${snap.pendingEscalations.length}` : "总览"}>
+        <Stack gap="sm">
+          {snap && cliOk && currentHostStale && !snap.fromCache ? (
+            <Callout tone="warning" title={currentHost?.lastSuccessIso ? `连接中断 · 上次同步 ${formatShortTime(currentHost.lastSuccessIso)}` : "连接中断"}>
+              {currentHost?.errorMessage ? redactPanelText(currentHost.errorMessage) : "当前显示缓存状态，重连成功后恢复操作。"}
+            </Callout>
+          ) : null}
+          {snap && snap.pendingEscalations.length > 0 ? (
+            <Box {...CARD} border="warning">
+              <Row {...RB}><Text size="xs" weight="semibold">待决定</Text><Badge tone="danger">{snap.pendingEscalations.length}</Badge></Row>
+              <List label="待决定">{snap.pendingEscalations.map((esc) => <ListItem key={esc.id} title={`${esc.repo} · ${esc.tier}`} description={esc.summary} icon="warning" onPress={() => void openVerdict(esc.runId, true)} />)}</List>
+            </Box>
+          ) : null}
+          {snap && snap.activeRuns.length > 0 ? (
+            <Box {...CARD}>
+              <Row {...RB}><Text size="xs" weight="semibold">运行中</Text><Badge tone="accent">{snap.activeRuns.length}</Badge></Row>
+              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${run.role} · ${run.gateLabel}`} description={run.agentModel} icon="activity" onPress={() => void req("jump.open", { terminalId: run.terminalId, workspaceId: run.workspaceId })} />)}</List>
+            </Box>
+          ) : null}
+          {snap && cliOk ? (
+            <Grid columns={2} gap="xs">
+              <MetricTile label="7d 首轮通过" value={`${Math.round(snap.firstRoundPassRate7d * 100)}%`} tone={snap.firstRoundPassRate7d >= 0.8 ? "success" : "neutral"} />
+              <MetricTile label="已合入 PR" value={String(snap.ketchupBanner.mergedPrs)} />
+              <MetricTile label="代理决策" value={String(snap.ketchupBanner.delegatedDecisions)} />
+              <MetricTile label="未审查合入" value={String(snap.unauditedMergedCount)} {...(snap.unauditedMergedCount > 0 ? { tone: "warning" as Tone } : { mutedValue: true })} />
+            </Grid>
+          ) : null}
+          {snap && cliOk && snap.recentRuns.length > 0 ? (
+            <Box {...CARD}>
+              <Row {...RB}><Text size="xs" weight="semibold">最近记录</Text><Button {...BG} onPress={() => set(activeTab, "history")}>全部</Button></Row>
+              <List label="最近记录预览">{snap.recentRuns.slice(0, 3).map((run) => <ListItem key={run.runId} title={`${run.repo} · ${run.gate}`} description={`${run.decision} · ${formatShortTime(run.updatedAt)}`} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
+            </Box>
+          ) : null}
+        </Stack>
+      </Tab>
+      <Tab value="history" icon="file-text" label="记录">
+        <Stack gap="sm">
+          {verdictView ? renderVerdictDetail(verdictView) : snap && snap.recentRuns.length > 0 ? (
+            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={`${run.repo} · ${run.gate}`} description={`${run.decision} · ${formatShortTime(run.updatedAt)}`} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
+          ) : <EmptyState icon="book" title="暂无记录" />}
+        </Stack>
+      </Tab>
+    </Tabs>
+  );
+
+  return (
+    <Stack gap="sm">
+      <Row {...RB} gap="xs">
+        <Row {...RA}>
+          <Heading level={2}>OwlGate</Heading>
+          <Badge tone={status.tone}>{status.text}</Badge>
+        </Row>
+        <Row gap="none" align="center">
+          <Button size="xs" variant={pickerOpen ? "outline" : "ghost"} tone={currentHost?.stale ? "warning" : "neutral"} icon="database" tooltip={`主机：${hostLabel}`} onPress={() => set(hostPickerOpen, !pickerOpen)}>
+            {hostButtonLabel}
+          </Button>
+          <IconButton icon="refresh" label="刷新" tooltip="刷新" {...BG} disabled={isBusy || read(refreshing)} onPress={() => void refreshSnapshot(undefined, true)} />
+        </Row>
+      </Row>
+
+      {pickerOpen ? (
+        <Box {...CARD} padding="xs">
+          <Row {...RB}><Text {...MX} weight="medium">主机</Text><IconButton icon="close" label="关闭主机列表" {...BG} onPress={() => set(hostPickerOpen, false)} /></Row>
+          <List label="主机">{hosts.map((host) => <ListItem key={host.hostId} title={host.stale ? `${host.label}（离线）` : host.label} current={host.hostId === hostId} {...(host.hostId === hostId ? { icon: "check" } : {})} onPress={() => void switchHost(host.hostId)} />)}</List>
+        </Box>
+      ) : null}
+      {note ? (
+        <Callout tone={note.tone} title={redactPanelText(note.text)}>
+          <Row {...RA}>
+            {note.tone === "danger" || note.tone === "warning" ? <Button {...BG} icon="download" onPress={exportDiagnostics}>导出日志</Button> : null}
+            <Button {...BG} onPress={() => set(feedback, null)}>关闭</Button>
+          </Row>
+        </Callout>
+      ) : null}
+      {isLoading ? <Row {...RA}><Spinner label="连接中" labelHidden /><Text {...MX}>连接 {hostLabel}…</Text></Row> : null}
+      {snap && !setupDone && !inSettings ? (
+        <Box {...CARD}>
+          <Text size="xs" weight="semibold">初始化</Text>
+          <StepRow n={1} done={cliOk} title="安装 CLI" {...(!cliOk ? { hint: redactPanelText(snap.protocolNotice ?? "未检测到 owlgate") } : {})} action={<Button {...BS} disabled={isBusy || Boolean(snap.fromCache)} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button>} />
+          <StepRow n={2} done={reviewerSet} title="配置审查模型" action={<Button {...BS} disabled={!cliOk} onPress={() => { set(settingsTab, "models"); set(settingsOpen, true); }}>去配置</Button>} />
+        </Box>
+      ) : null}
+      {inSettings ? renderSettings() : renderMain()}
+      <Separator />
+      <Row {...RB} gap="xs">
+        <Row {...RA}>
+          {snap?.cliMissing ? (
+            <Row {...RA}>
+              <Badge tone="danger">CLI 未安装</Badge>
+              {canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || Boolean(snap?.fromCache)} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button> : null}
+            </Row>
+          ) : snap?.cliVersion ? (
+            <Row {...RA}>
+              <Text {...MX}>v{snap.cliVersion}</Text>
+              {snap.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || staleOrCached} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", "升级", "升级中…")}</Button>
+                : snap.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Badge tone="accent">有新版</Badge> : null}
+            </Row>
+          ) : <Text {...MX}>{snap ? "CLI —" : "…"}</Text>}
+        </Row>
+        <Row {...RA}>
+          {snap && cliOk ? (
+            <Row gap="none" align="center">
+              {!snap.configLoaded ? <Button {...BG} disabled tooltip="配置读取失败，无法确认托管状态">托管未知</Button>
+                : snap.presenceMode === "resting" ? <Button {...BS} tone="accent" tooltip={`托管中（夜间 ${snap.overnightWindow.start}–${snap.overnightWindow.end}），点击切回在线`} disabled={isBusy || staleOrCached} onPress={() => setPresence("online")}>{label("presence-online", "托管中")}</Button>
+                : <Button {...BO} tooltip={`开启 8 小时托管（夜间 ${snap.overnightWindow.start}–${snap.overnightWindow.end}）`} disabled={isBusy || staleOrCached} onPress={() => setPresence("resting")}>{label("presence-resting", "托管 8h")}</Button>}
+              <IconButton icon={snap.paused ? "play" : "pause"} label={snap.paused ? "恢复派发" : "暂停派发"} tooltip={snap.paused ? "恢复派发" : "暂停派发"} variant={snap.paused ? "solid" : "ghost"} tone={snap.paused ? "warning" : "neutral"} size="xs" disabled={isBusy || staleOrCached} onPress={togglePause} />
+            </Row>
+          ) : null}
+          <IconButton icon="settings" label="设置" tooltip={inSettings ? "返回主界面" : "设置"} variant={inSettings ? "solid" : "ghost"} tone={chainsDirty || windowDirty ? "accent" : "neutral"} size="xs" onPress={() => { const nextOpen = !inSettings; set(hostPickerOpen, false); set(settingsOpen, nextOpen); if (nextOpen && read(settingsTab) === "system") void loadDiagnostics(); }} />
+        </Row>
+      </Row>
+    </Stack>
+  );
+}

@@ -1,0 +1,15 @@
+{
+  "id": "fa963c24-0310-4617-8172-cb4618f87d1c",
+  "ok": true,
+  "result": {
+    "agents": [
+      { "id": "claude", "name": "Claude", "default": false },
+      { "id": "codex", "name": "Codex", "default": false },
+      { "id": "opencode", "name": "OpenCode", "default": false },
+      { "id": "antigravity", "name": "Antigravity", "default": true }
+    ]
+  },
+  "_meta": {
+    "runtimeId": "95767bec-502e-436b-8837-b8bf78a4478f"
+  }
+}

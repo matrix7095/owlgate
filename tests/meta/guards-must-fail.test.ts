@@ -1,0 +1,163 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { analyzeArchitecture } from "../../tools/arch-check.js";
+import { checkDependenciesPolicy } from "../../tools/check-deps.js";
+import { checkInlineExceptions } from "../../tools/check-exceptions.js";
+import { checkInvariantSync } from "../../tools/check-invariants.js";
+import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
+import { checkRulesTable } from "../../tools/check-rules.js";
+import { diffSchemas } from "../../tools/check-schema-compat.js";
+import { findExternalImports } from "../../tools/generate-contracts.js";
+
+describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
+  it("arch-check fails when kernel imports adapters or calls Date.now / Math.random / process.env", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-arch-"));
+    try {
+      mkdirSync(join(dir, "kernel"), { recursive: true });
+      mkdirSync(join(dir, "adapters"), { recursive: true });
+      writeFileSync(join(dir, "adapters", "io.ts"), "export const x = 1;\n", "utf8");
+      writeFileSync(
+        join(dir, "kernel", "bad.ts"),
+        [
+          'import { readFileSync } from "node:fs";',
+          'import { x } from "../adapters/io.js";',
+          "export function bad() {",
+          "  return readFileSync && x && Date.now() + Math.random() + Number(process.env.FOO);",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const report = analyzeArchitecture(dir);
+      expect(report.violations.length).toBeGreaterThanOrEqual(5);
+      expect(report.violations.some((v) => v.rule === "layering")).toBe(true);
+      expect(report.violations.some((v) => v.message.includes("Date.now"))).toBe(true);
+      expect(report.violations.some((v) => v.message.includes("Math.random"))).toBe(true);
+      expect(report.violations.some((v) => v.message.includes("process.env"))).toBe(true);
+      expect(report.violations.some((v) => v.message.includes("node:fs"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checkInvariantSync fails when an invariant test file is deleted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-inv-"));
+    try {
+      const docPath = join(dir, "invariants.md");
+      const testsDir = join(dir, "invariants");
+      mkdirSync(testsDir, { recursive: true });
+      writeFileSync(
+        docPath,
+        "| `INV-01` | Rule 1 |\n| `INV-02` | Rule 2 |\n",
+        "utf8",
+      );
+      writeFileSync(join(testsDir, "INV-01.test.ts"), "", "utf8");
+      const res = checkInvariantSync(docPath, testsDir);
+      expect(res.ok).toBe(false);
+      expect(res.missingTests).toEqual(["INV-02"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checkRulesTable fails when enforcer file is missing or non-Layer-5 uses '无'", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-rules-"));
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: {} }), "utf8");
+      writeFileSync(join(dir, "tsconfig.json"), "{}", "utf8");
+      const rulesDoc = join(dir, "rules.md");
+      writeFileSync(
+        rulesDoc,
+        [
+          "| ID | 层级 | 规则 | 执行者 |",
+          "|---|---|---|---|",
+          "| `R-01` | 3 | Missing file rule | `tools/does-not-exist.ts` |",
+          "| `R-02` | 2 | Bad layer without enforcer | `无` |",
+        ].join("\n"),
+        "utf8",
+      );
+      const res = checkRulesTable(rulesDoc, dir);
+      expect(res.ok).toBe(false);
+      expect(res.errors.length).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checkInlineExceptions fails on missing expiry, expired date, or exceeded ratchet", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-exc-"));
+    try {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(
+        join(dir, "src", "bad.ts"),
+        [
+          "// owlgate-allow(R-01): missing expiry",
+          "// owlgate-allow(R-02): expired; expires=2025-01-01; approved-by=matrix7095",
+          "// owlgate-allow(R-03): exceeds baseline; expires=2028-01-01; approved-by=matrix7095",
+        ].join("\n"),
+        "utf8",
+      );
+      const res = checkInlineExceptions({
+        roots: [join(dir, "src")],
+        repoRoot: dir,
+        baselineCounts: {},
+        todayIsoDate: "2026-12-06",
+      });
+      expect(res.ok).toBe(false);
+      expect(res.errors.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("diffSchemas detects deleted properties, narrowed enums, and new required fields", () => {
+    const prev = {
+      type: "object",
+      required: ["a"],
+      properties: {
+        a: { type: "string", enum: ["x", "y"] },
+        b: { type: "number" },
+      },
+    };
+    const next = {
+      type: "object",
+      required: ["a", "c"],
+      properties: {
+        a: { type: "string", enum: ["x"] },
+        c: { type: "string" },
+      },
+    };
+    const breaking = diffSchemas("sample.schema.json", prev, next);
+    expect(breaking.length).toBe(3);
+  });
+
+  it("findExternalImports fails if generated validator imports any runtime package", () => {
+    const imports = findExternalImports('import equal from "ajv/dist/runtime/equal.js";\n');
+    expect(imports).toEqual(["ajv/dist/runtime/equal.js"]);
+  });
+
+  it("checkDependenciesPolicy fails when runtime deps > 3 or postinstall is present", () => {
+    const res = checkDependenciesPolicy(
+      {
+        dependencies: { a: "1.0.0", b: "1.0.0", c: "1.0.0", d: "^1.0.0" },
+        scripts: { postinstall: "node hack.js" },
+      },
+      "`a` `b` `c` `d`",
+    );
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.includes("exceeds allowlist limit"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("postinstall"))).toBe(true);
+  });
+
+  it("evaluatePrGovernance fails when ADR checkbox is checked without docs/adr/ change", () => {
+    const res = evaluatePrGovernance({
+      prBody: "- [x] ADR-REQUIRED: Added new seam",
+      changedFiles: ["src/kernel/seams.ts", ".changeset/new-seam.md"],
+      addedAndDeletedLines: 120,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors[0]).toContain("docs/adr/");
+  });
+});

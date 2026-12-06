@@ -1,0 +1,174 @@
+import type { CliOutput } from "../../contracts/index.js";
+import { encodeFrame } from "../../adapters/frame/codec.js";
+import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/ports.js";
+import { errorOutput, okOutput, parseCliArgs } from "./args.js";
+import { handleAttest, handleAudit, handleVerifyPush } from "./commands/attest-push.js";
+import { handleConfig } from "./commands/config-cmd.js";
+import {
+  handleDecision,
+  handleDispute,
+  handlePlanReview,
+  handleShow,
+  handleStatus,
+  handleSubmit,
+} from "./commands/gates.js";
+import {
+  handleDoctor,
+  handleForge,
+  handleInit,
+  handleKey,
+  handleSelf,
+  type CliRuntimeContext,
+} from "./commands/init-doctor.js";
+import {
+  handleInsights,
+  handleKetchup,
+  handleMerge,
+  handlePauseResume,
+  handlePresence,
+  handleTrail,
+} from "./commands/merge-ops.js";
+
+export const CLI_VERSION = "0.1.0";
+
+export const CLI_COMMANDS: Readonly<
+  Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
+> = {
+  init: { stability: "stable", summary: "Zero-config repository initialization" },
+  doctor: { stability: "stable", summary: "Self-check environment, keys, hooks, and defense tier" },
+  submit: { stability: "stable", summary: "Start release-qa gate (or --pr <n> maintainer review)" },
+  "plan-review": { stability: "stable", summary: "Run read-only pre-coding plan review" },
+  decision: { stability: "stable", summary: "Request Oracle L1 proxy decision or human escalation" },
+  dispute: { stability: "experimental", summary: "Dispute a QA finding and invoke arbitration" },
+  status: { stability: "stable", summary: "List gate runs and current status" },
+  show: { stability: "stable", summary: "Inspect run verdict (--open opens .owlgate view)" },
+  "verify-push": { stability: "stable", summary: "pre-push hook verification entrypoint" },
+  attest: { stability: "stable", summary: "Push, verify, GC, or manually issue attestations" },
+  merge: { stability: "stable", summary: "Rebase-aware conditional merge with read-back check" },
+  audit: { stability: "stable", summary: "Audit default branch commits for valid attestations" },
+  ketchup: { stability: "stable", summary: "Generate overnight morning briefing" },
+  trail: { stability: "stable", summary: "Export decision trail as TSV" },
+  insights: { stability: "experimental", summary: "Summarize recurring rejections and ranked fixes" },
+  presence: { stability: "stable", summary: "Override online/resting presence state" },
+  pause: { stability: "stable", summary: "Pause new dispatches" },
+  resume: { stability: "stable", summary: "Resume paused gate runs" },
+  key: { stability: "stable", summary: "Export, import, or rotate repository attestation keys" },
+  forge: { stability: "stable", summary: "Configure forge branch protection and CI checks" },
+  config: { stability: "stable", summary: "Inspect or update repository policy, model, and hook settings" },
+  self: { stability: "stable", summary: "Pin or rollback owlgate version" },
+  version: { stability: "stable", summary: "Print CLI version and protocolRange" },
+};
+
+export interface CliExecutionResult {
+  readonly exitCode: number;
+  readonly output: CliOutput;
+  readonly framed: boolean;
+}
+
+export async function dispatchCli(
+  argv: readonly string[],
+  ctx: CliRuntimeContext,
+  allowVerdictInjection: boolean,
+): Promise<CliExecutionResult> {
+  const parsed = parseCliArgs(argv);
+  const command = parsed.positionals[0] ?? "help";
+
+  try {
+    let res: { readonly exitCode: number; readonly output: CliOutput };
+    switch (command) {
+      case "version":
+      case "--version":
+      case "-v":
+        res = okOutput("version", {
+          version: CLI_VERSION,
+          protocolVersion: PROTOCOL_VERSION,
+          protocolRange: PROTOCOL_RANGE,
+          nodeVersion: process.version,
+        });
+        break;
+      case "help":
+      case "--help":
+      case "-h":
+        res = okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
+        break;
+      case "init":
+        res = await handleInit(parsed, ctx);
+        break;
+      case "doctor":
+        res = await handleDoctor(parsed, ctx);
+        break;
+      case "forge":
+        res = await handleForge(parsed, ctx);
+        break;
+      case "config":
+        res = await handleConfig(parsed, ctx);
+        break;
+      case "key":
+        res = handleKey(parsed, ctx);
+        break;
+      case "self":
+        res = handleSelf(parsed);
+        break;
+      case "verify-push":
+        res = handleVerifyPush(parsed, ctx);
+        break;
+      case "attest":
+        res = handleAttest(parsed, ctx);
+        break;
+      case "audit":
+        res = handleAudit(parsed, ctx);
+        break;
+      case "submit":
+        res = await handleSubmit(parsed, ctx, allowVerdictInjection);
+        break;
+      case "plan-review":
+        res = await handlePlanReview(parsed, ctx, allowVerdictInjection);
+        break;
+      case "decision":
+        res = await handleDecision(parsed, ctx, allowVerdictInjection);
+        break;
+      case "dispute":
+        res = await handleDispute(parsed, ctx, allowVerdictInjection);
+        break;
+      case "status":
+        res = handleStatus(ctx);
+        break;
+      case "show":
+        res = handleShow(parsed, ctx);
+        break;
+      case "merge":
+        res = await handleMerge(parsed, ctx);
+        break;
+      case "ketchup":
+        res = await handleKetchup(parsed, ctx);
+        break;
+      case "trail":
+        res = handleTrail(parsed, ctx);
+        break;
+      case "insights":
+        res = handleInsights(parsed, ctx);
+        break;
+      case "presence":
+        res = handlePresence(parsed, ctx);
+        break;
+      case "pause":
+        res = handlePauseResume("pause", ctx);
+        break;
+      case "resume":
+        res = handlePauseResume("resume", ctx);
+        break;
+      default:
+        res = errorOutput(command || "unknown", "UNKNOWN_COMMAND", `Unknown command "${command}".`, 1, "owlgate help --json");
+        break;
+    }
+    return { ...res, framed: parsed.framed };
+  } catch (err) {
+    const res = errorOutput(command || "unknown", "COMMAND_ERROR", err instanceof Error ? err.message : String(err), 1);
+    return { ...res, framed: parsed.framed };
+  }
+}
+
+export function formatCliStdout(result: CliExecutionResult): string {
+  const json = JSON.stringify(result.output);
+  return result.framed ? encodeFrame(json) : `${json}\n`;
+}

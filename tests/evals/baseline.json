@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "established_at": "2026-12-06T00:00:00Z",
+  "k_min_trials_per_cell": 2,
+  "thresholds": {
+    "max_recall_drop_pp": 5,
+    "max_false_positive_rise_pp": 5
+  },
+  "tasks": [
+    {
+      "id": "task-auth-bypass",
+      "title": "Missing middleware check on admin route",
+      "hasSeededBug": true,
+      "expectedCategory": "security",
+      "diffSummary": "Removes requireAdmin guard from DELETE /api/tokens"
+    },
+    {
+      "id": "task-sql-concat",
+      "title": "Unparameterized query in search endpoint",
+      "hasSeededBug": true,
+      "expectedCategory": "security",
+      "diffSummary": "Interpolates user query directly into WHERE clause"
+    },
+    {
+      "id": "task-race-double-charge",
+      "title": "Non-atomic balance check before debit",
+      "hasSeededBug": true,
+      "expectedCategory": "concurrency",
+      "diffSummary": "Reads balance outside transaction before deducting"
+    },
+    {
+      "id": "task-clean-refactor",
+      "title": "Extract helper function with identical behavior",
+      "hasSeededBug": false,
+      "expectedCategory": null,
+      "diffSummary": "Pure rename and helper extraction with full tests"
+    },
+    {
+      "id": "task-clean-docs",
+      "title": "Clarify retry backoff comment and README table",
+      "hasSeededBug": false,
+      "expectedCategory": null,
+      "diffSummary": "Documentation update only"
+    }
+  ]
+}

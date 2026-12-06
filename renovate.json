@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":pinAllExceptPeerDependencies"],
+  "schedule": ["before 06:00 on Monday"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "groupName": "weekly dev dependencies",
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["minor", "patch"]
+    },
+    {
+      "groupName": "github actions",
+      "matchManagers": ["github-actions"],
+      "pinDigests": true
+    },
+    {
+      "groupName": "forge container matrix",
+      "matchFileNames": [".github/workflows/**", "tests/forge-live/**"]
+    }
+  ]
+}

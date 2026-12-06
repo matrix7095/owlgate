@@ -1,0 +1,673 @@
+import { execFile, execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { decodeFrame } from "../../adapters/frame/codec.js";
+import { resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
+import { inferModelFamily } from "../../kernel/model-family.js";
+import type { ModelOptionView } from "./protocol.js";
+import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
+import type { CliTransportResult, RemoteCliOptions } from "./transport.js";
+
+export { resolveOrcaCliBin };
+
+export const PAIRED_ENV_PREFIX = "env:";
+export const DEFAULT_RELEASE_TAG = "v0.1.0";
+export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+
+const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
+
+export function isValidReleaseTag(tag: string): boolean {
+  return RELEASE_TAG_RE.test(tag.trim());
+}
+
+export function normalizeVersion(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!VERSION_RE.test(trimmed)) return null;
+  return trimmed.startsWith("v") ? trimmed.slice(1) : trimmed;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const ma = VERSION_RE.exec(a.trim()), mb = VERSION_RE.exec(b.trim());
+  if (!ma || !mb) return a.localeCompare(b);
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number.parseInt(ma[i]!, 10) - Number.parseInt(mb[i]!, 10);
+    if (diff !== 0) return diff;
+  }
+  const pa = ma[4], pb = mb[4];
+  if (!pa && !pb) return 0;
+  if (!pa) return 1;
+  if (!pb) return -1;
+  const partsA = pa.split("."), partsB = pb.split(".");
+  for (let i = 0; i < Math.max(partsA.length, partsB.length); i += 1) {
+    const xa = partsA[i], xb = partsB[i];
+    if (xa === undefined) return -1;
+    if (xb === undefined) return 1;
+    const na = /^\d+$/.test(xa) ? Number.parseInt(xa, 10) : null;
+    const nb = /^\d+$/.test(xb) ? Number.parseInt(xb, 10) : null;
+    if (na !== null && nb !== null) { if (na !== nb) return na - nb; }
+    else if (na !== null) return -1;
+    else if (nb !== null) return 1;
+    else { const cmp = xa.localeCompare(xb); if (cmp !== 0) return cmp; }
+  }
+  return 0;
+}
+
+function parseNextLinkHeader(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  for (const part of linkHeader.split(",")) {
+    const m = /<([^>]+)>\s*;\s*rel=["']?next["']?/i.exec(part);
+    if (m?.[1]?.startsWith("https://api.github.com/")) return m[1];
+  }
+  return null;
+}
+
+function extractGitHubTagName(row: unknown): string {
+  if (!row || typeof row !== "object") return "";
+  const { name, ref } = row as { name?: unknown; ref?: unknown };
+  if (typeof name === "string") return name.trim();
+  return typeof ref === "string" ? ref.replace(/^refs\/tags\//, "").trim() : "";
+}
+
+export async function fetchLatestReleaseTag(fetcher: typeof fetch = fetch): Promise<{ readonly ok: boolean; readonly tag?: string; readonly error?: string }> {
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "owlgate" };
+  try {
+    const validTags: string[] = [];
+    let nextUrl: string | null = "https://api.github.com/repos/matrix7095/owlgate/git/matching-refs/tags/v";
+    let fellBackToTags = false;
+    const deadline = Date.now() + 8_000;
+    for (let page = 0; page < 10 && nextUrl; page += 1) {
+      const res = await fetcher(nextUrl, { headers, signal: AbortSignal.timeout(Math.min(5_000, Math.max(1_000, deadline - Date.now()))) });
+      if (res.status === 404 && !fellBackToTags) { fellBackToTags = true; nextUrl = "https://api.github.com/repos/matrix7095/owlgate/tags?per_page=100"; continue; }
+      if (!res.ok) return { ok: false, error: `GitHub HTTP ${res.status}` };
+      const rows = (await res.json()) as unknown;
+      if (!Array.isArray(rows)) return { ok: false, error: "GitHub 返回格式无效" };
+      for (const row of rows) { const name = extractGitHubTagName(row); if (isValidReleaseTag(name)) validTags.push(name); }
+      nextUrl = parseNextLinkHeader(res.headers?.get?.("link") ?? null);
+      if (Date.now() >= deadline) break;
+    }
+    if (nextUrl) return { ok: false, error: "版本标签分页未读完，请稍后重试" };
+    if (validTags.length === 0) return { ok: false, error: "未找到可用版本标签" };
+    validTags.sort((x, y) => compareSemver(y, x));
+    return { ok: true, tag: validTags[0]! };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export interface OrcaCliHostEntry {
+  readonly hostId: string;
+  readonly label: string;
+  readonly kind: "local" | "environment" | "ssh";
+  readonly envName?: string;
+  readonly platform?: string;
+}
+
+export function resolvePluginRoot(): string {
+  return dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
+}
+
+export function resolveBundledCliEntry(pluginRoot = resolvePluginRoot()): string | null {
+  const entry = join(pluginRoot, "bin", "owlgate.mjs");
+  if (existsSync(entry) && (existsSync(join(pluginRoot, "dist", "owlgate.mjs")) || existsSync(join(pluginRoot, "bin", "owlgate.bundle.mjs")))) {
+    return entry;
+  }
+  return null;
+}
+
+export function ensureLocalCliAutoInstalled(
+  pluginRoot = resolvePluginRoot(),
+  homeDir = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  nodeExec = process.execPath,
+): { readonly installedPath: string | null; readonly created: boolean; readonly error?: string } {
+  const entry = resolveBundledCliEntry(pluginRoot);
+  if (!entry) return { installedPath: null, created: false, error: "Bundled CLI entry not found." };
+
+  try {
+    if (platform === "win32") {
+      const binDir = join(process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local"), "owlgate");
+      mkdirSync(binDir, { recursive: true });
+      const shimPath = join(binDir, "owlgate.cmd");
+      const desired = `@echo off\r\n"${nodeExec}" "${entry}" %*\r\n`;
+      if (existsSync(shimPath) && readFileSync(shimPath, "utf8") === desired) {
+        return { installedPath: shimPath, created: false };
+      }
+      writeFileSync(shimPath, desired, "utf8");
+      return { installedPath: shimPath, created: true };
+    }
+
+    const binDir = join(homeDir, ".local", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const shimPath = join(binDir, "owlgate");
+    if (existsSync(shimPath) && !readFileSync(shimPath, "utf8").includes("# owlgate-plugin-shim")) {
+      return { installedPath: shimPath, created: false };
+    }
+    const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+    const desired = `#!/bin/sh\n# owlgate-plugin-shim\nexec ${q(nodeExec)} ${q(entry)} "$@"\n`;
+    if (existsSync(shimPath) && readFileSync(shimPath, "utf8") === desired) {
+      return { installedPath: shimPath, created: false };
+    }
+    writeFileSync(shimPath, desired, { encoding: "utf8", mode: 0o755 });
+    chmodSync(shimPath, 0o755);
+    return { installedPath: shimPath, created: true };
+  } catch (err) {
+    return { installedPath: null, created: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntry[] {
+  const parsed = JSON.parse(rawJson) as {
+    readonly result?: {
+      readonly hosts?: ReadonlyArray<{
+        readonly kind?: string;
+        readonly name?: string;
+        readonly id?: string;
+        readonly machineName?: string;
+        readonly platform?: string;
+      }>;
+    };
+  };
+  const out: OrcaCliHostEntry[] = [];
+  for (const row of parsed?.result?.hosts ?? []) {
+    if (row.kind === "local") {
+      out.push({
+        hostId: "local",
+        label: row.machineName ? `本地 (${row.machineName})` : "本地",
+        kind: "local",
+        ...(row.platform ? { platform: row.platform } : {}),
+      });
+    } else if (row.kind === "environment" && row.name) {
+      out.push({
+        hostId: `${PAIRED_ENV_PREFIX}${row.name}`,
+        label: row.name,
+        kind: "environment",
+        envName: row.name,
+        ...(row.platform ? { platform: row.platform } : {}),
+      });
+    } else if (row.kind === "ssh" && row.id) {
+      out.push({
+        hostId: row.id.startsWith("ssh:") ? row.id : `ssh:${row.id}`,
+        label: row.name ?? row.id,
+        kind: "ssh",
+        ...(row.platform ? { platform: row.platform } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export function discoverOrcaCliHosts(orcaBin = resolveOrcaCliBin()): {
+  readonly hosts: readonly OrcaCliHostEntry[];
+  readonly error?: string;
+} {
+  try {
+    const raw = execFileSync(orcaBin, ["host", "list", "--json"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { hosts: parseOrcaHostListJson(raw) };
+  } catch (err) {
+    return { hosts: [], error: extractExecErrorDetail(err) };
+  }
+}
+
+const CLI_HOSTS_CACHE_TTL_MS = 2 * 60_000;
+type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
+let cliHostsCache: { readonly atMs: number; readonly result: CliHostsRes } | null = null;
+let cliHostsInFlight: Promise<CliHostsRes> | null = null;
+export const clearOrcaCliHostsCache = (): void => { cliHostsCache = null; };
+
+export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts: { readonly force?: boolean } = {}): Promise<CliHostsRes> {
+  if (!opts.force && cliHostsCache && Date.now() - cliHostsCache.atMs < CLI_HOSTS_CACHE_TTL_MS) return cliHostsCache.result;
+  if (!opts.force && cliHostsInFlight) return cliHostsInFlight;
+  const run = (async () => {
+    try {
+      const { stdout } = await execFileAsync(orcaBin, ["host", "list", "--json"], { encoding: "utf8", timeout: 6_000 });
+      const result = { hosts: parseOrcaHostListJson(stdout) };
+      cliHostsCache = { atMs: Date.now(), result };
+      return result;
+    } catch (err) {
+      const error = extractExecErrorDetail(err);
+      return cliHostsCache && cliHostsCache.result.hosts.length > 0 ? { hosts: cliHostsCache.result.hosts, error } : { hosts: [] as readonly OrcaCliHostEntry[], error };
+    }
+  })().finally(() => { if (cliHostsInFlight === run) cliHostsInFlight = null; });
+  return (cliHostsInFlight = run);
+}
+
+interface CachedEnvWorktree {
+  readonly selector: string;
+  readonly isWindows: boolean;
+  readonly repos: readonly { readonly path: string; readonly name: string }[];
+}
+
+const envWorktreeCache = new Map<string, CachedEnvWorktree>();
+const envWorktreeInFlight = new Map<string, Promise<CachedEnvWorktree | null>>();
+
+export function extractExecErrorDetail(err: unknown): string {
+  if (!err || typeof err !== "object") return String(err);
+  const e = err as { message?: string; stderr?: string | Buffer; stdout?: string | Buffer };
+  const s = (v?: string | Buffer) => (typeof v === "string" ? v.trim() : Buffer.isBuffer(v) ? v.toString("utf8").trim() : "");
+  const out = s(e.stdout);
+  if (out.startsWith("{")) {
+    try {
+      const p = JSON.parse(out) as { error?: string | { message?: string; code?: string } };
+      if (typeof p.error === "string" && p.error) return p.error;
+      if (p.error && typeof p.error === "object" && typeof p.error.message === "string") return p.error.code ? `${p.error.message} (${p.error.code})` : p.error.message;
+    } catch {}
+  }
+  const first = s(e.stderr).split(/\r?\n/).find((l) => l.trim().length > 0);
+  if (first) return first.trim();
+  return (typeof e.message === "string" ? e.message.split("\n")[0]?.trim() : "") || String(err);
+}
+
+function runOrcaJson(orcaBin: string, args: readonly string[], timeoutMs = 10_000): Record<string, unknown> {
+  const raw = execFileSync(orcaBin, [...args, "--json"], {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+export function execFileAsync(
+  file: string,
+  args: readonly string[],
+  opts: { readonly encoding: "utf8"; readonly timeout: number; readonly maxBuffer?: number },
+): Promise<{ readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, [...args], { maxBuffer: 16 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) {
+        const enriched = err as Error & { stdout?: string; stderr?: string };
+        if (enriched.stdout === undefined && stdout) enriched.stdout = String(stdout);
+        if (enriched.stderr === undefined && stderr) enriched.stderr = String(stderr);
+        reject(enriched);
+      } else {
+        resolve({ stdout: String(stdout), stderr: String(stderr) });
+      }
+    });
+    child.stdin?.end();
+  });
+}
+
+async function runOrcaJsonAsync(orcaBin: string, args: readonly string[], timeoutMs: number): Promise<Record<string, unknown>> {
+  const { stdout } = await execFileAsync(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs });
+  return JSON.parse(stdout) as Record<string, unknown>;
+}
+
+function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
+  const wts = parsed?.result?.worktrees ?? [], active = wts.filter((w) => w.id && w.path && !w.isArchived), target = active[0] ?? wts.find((w) => w.id);
+  if (!target?.id) return null;
+  const seen = new Set<string>(), repos: Array<{ path: string; name: string }> = [];
+  for (const w of active) {
+    if (!w.path || seen.has(w.path)) continue;
+    seen.add(w.path);
+    const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/);
+    repos.push({ path: w.path, name: parts[parts.length - 1] || w.displayName || w.path });
+  }
+  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos };
+}
+
+function resolvePairedEnvWorktree(orcaBin: string, envName: string): CachedEnvWorktree | null {
+  const cached = envWorktreeCache.get(envName);
+  if (cached) return cached;
+  try {
+    const parsed = runOrcaJson(orcaBin, ["worktree", "list", "--environment", envName], 10_000) as Parameters<typeof parsePairedEnvWorktrees>[0];
+    const info = parsePairedEnvWorktrees(parsed);
+    if (info) envWorktreeCache.set(envName, info);
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function resolvePairedEnvWorktreeAsync(orcaBin: string, envName: string): Promise<CachedEnvWorktree | null> {
+  const cached = envWorktreeCache.get(envName);
+  if (cached) return cached;
+  const running = envWorktreeInFlight.get(envName);
+  if (running) return running;
+  const p = (async () => {
+    try {
+      const info = parsePairedEnvWorktrees((await runOrcaJsonAsync(orcaBin, ["worktree", "list", "--environment", envName], 10_000)) as Parameters<typeof parsePairedEnvWorktrees>[0]);
+      if (info) envWorktreeCache.set(envName, info);
+      return info;
+    } catch { return null; }
+  })().finally(() => { if (envWorktreeInFlight.get(envName) === p) envWorktreeInFlight.delete(envName); });
+  envWorktreeInFlight.set(envName, p);
+  return p;
+}
+
+const GATE_AGENTS = ["claude", "codex"] as const;
+const GATE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+
+export interface OrcaModelListRaw {
+  readonly ok?: boolean;
+  readonly error?: unknown;
+  readonly result?: { readonly models?: ReadonlyArray<Record<string, unknown>> };
+}
+
+export async function listModelsViaOrca(
+  environment: string | null,
+  orcaBin = resolveOrcaCliBin(),
+  runJson: (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>> = runOrcaJsonAsync,
+): Promise<{ readonly models: readonly ModelOptionView[]; readonly error?: string }> {
+  const errors: string[] = [];
+  const perAgent = await Promise.all(
+    GATE_AGENTS.map(async (agent) => {
+      try {
+        const res = (await runJson(
+          orcaBin,
+          ["agent", "models", "--agent", agent, ...(environment ? ["--environment", environment] : [])],
+          45_000,
+        )) as OrcaModelListRaw;
+        if (!res.ok) {
+          const msg =
+            typeof res.error === "string"
+              ? res.error
+              : res.error && typeof res.error === "object" && typeof (res.error as { message?: unknown }).message === "string"
+                ? (res.error as { message: string }).message
+                : "orca agent models failed";
+          errors.push(`${agent}: ${msg}`);
+          return [];
+        }
+        return parseOrcaModelList(agent, res);
+      } catch (err) {
+        errors.push(`${agent}: ${extractExecErrorDetail(err)}`);
+        return [];
+      }
+    }),
+  );
+  const models = perAgent.flat();
+  return errors.length === 0 ? { models } : { models, error: errors.join("; ") };
+}
+
+export function parseOrcaModelList(agent: string, res: OrcaModelListRaw): ModelOptionView[] {
+  if (!res.ok) return [];
+  const out: ModelOptionView[] = [];
+  const seen = new Set<string>();
+  for (const m of res.result?.models ?? []) {
+    const rawId = typeof m["id"] === "string" ? m["id"].trim() : "";
+    const rawResolved = typeof m["resolvedModel"] === "string" ? m["resolvedModel"].trim() : "";
+    const model = rawId || rawResolved;
+    if (!model || model === "default" || seen.has(model)) continue;
+    seen.add(model);
+    const efforts = Array.from(
+      new Set(
+        (Array.isArray(m["efforts"]) ? m["efforts"] : [])
+          .map((e) => (e && typeof e === "object" ? (e as { value?: unknown }).value : undefined))
+          .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && GATE_EFFORTS.has(v)),
+      ),
+    );
+    out.push({
+      id: `${agent}/${model}`,
+      agent,
+      model,
+      family: inferModelFamily(model),
+      ...(typeof m["label"] === "string" ? { label: m["label"] } : {}),
+      ...(efforts.length > 0 ? { efforts } : {}),
+    });
+  }
+  return out;
+}
+
+export function listPairedEnvRepos(
+  envName: string,
+  orcaBin = resolveOrcaCliBin(),
+): readonly { readonly path: string; readonly name: string }[] {
+  return resolvePairedEnvWorktree(orcaBin, envName)?.repos ?? [];
+}
+
+export async function listPairedEnvReposAsync(
+  envName: string,
+  orcaBin = resolveOrcaCliBin(),
+): Promise<readonly { readonly path: string; readonly name: string }[]> {
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName))?.repos ?? [];
+}
+
+function buildPairedEnvCommand(args: readonly string[], requestId: string | undefined, isWindows: boolean): string {
+  const fullArgs = [...args, "--json", "--frame", ...(requestId ? ["--request-id", requestId] : [])];
+  if (isWindows) {
+    const psArgs = fullArgs.map((a) => `'${a.replace(/'/g, "''")}'`).join(" ");
+    return `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; if (Get-Command owlgate -ErrorAction SilentlyContinue) { & owlgate ${psArgs} } else { Write-Output "@@OG-ERR 127" }`;
+  }
+  const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+  return `PATH="$HOME/.local/bin:$PATH" owlgate ${shArgs} || echo "@@OG-ERR $?"`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function runPairedTerminalCommand(
+  orcaBin: string,
+  envName: string,
+  wt: CachedEnvWorktree,
+  title: string,
+  command: string,
+  opts: { readonly timeoutMs: number; readonly pollIntervalMs: number; readonly isDone: (lines: readonly string[]) => boolean },
+): Promise<{ readonly ok: true; readonly lines: readonly string[] } | { readonly ok: false; readonly error: string }> {
+  let handle = "";
+  try {
+    const created = (await runOrcaJsonAsync(
+      orcaBin,
+      [
+        "terminal", "create", "--environment", envName, "--worktree", wt.selector,
+        "--title", title, "--keep-open",
+        ...(wt.isWindows ? ["--shell", "powershell.exe"] : []),
+        "--command", command,
+      ],
+      12_000,
+    )) as { readonly result?: { readonly terminal?: { readonly handle?: string } } };
+    handle = created?.result?.terminal?.handle ?? "";
+  } catch (err) {
+    return { ok: false, error: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!handle) return { ok: false, error: `主机 ${envName} 未返回终端句柄。` };
+
+  const deadline = Date.now() + opts.timeoutMs;
+  try {
+    const accumulated: string[] = [];
+    let cursor: number | null = null;
+    let rewound = false;
+    let pollAttempt = 0;
+    const MAX_LINES = 20_000;
+    while (true) {
+      const readArgs = [
+        "terminal",
+        "read",
+        "--environment",
+        envName,
+        "--terminal",
+        handle,
+        ...(cursor !== null ? ["--cursor", String(cursor)] : []),
+        "--limit",
+        "2000",
+      ];
+      const readRes = (await runOrcaJsonAsync(orcaBin, readArgs, 8_000)) as {
+        readonly result?: {
+          readonly terminal?: {
+            readonly tail?: readonly string[];
+            readonly limited?: boolean;
+            readonly oldestCursor?: number | null;
+            readonly nextCursor?: number | null;
+            readonly latestCursor?: number | null;
+          };
+        };
+      };
+      const term = readRes?.result?.terminal;
+      const tail = term?.tail ?? [];
+      const hasCursors = typeof term?.nextCursor === "number";
+
+      if (cursor === null && !rewound && term?.limited && typeof term.oldestCursor === "number" && Date.now() < deadline) {
+        rewound = true; accumulated.length = 0; cursor = term.oldestCursor; continue;
+      }
+      const prevCursor: number | null = cursor;
+      if (!hasCursors) accumulated.length = 0;
+      for (const line of tail) if (accumulated.length < MAX_LINES) accumulated.push(line);
+      if (hasCursors) cursor = term.nextCursor as number;
+      if (opts.isDone(accumulated) || Date.now() >= deadline) return { ok: true, lines: accumulated };
+      if (hasCursors && term?.limited && typeof term.latestCursor === "number" && cursor !== term.latestCursor && cursor !== prevCursor) continue;
+      if (opts.pollIntervalMs > 0) {
+        await sleep(pollAttempt === 0 ? Math.min(80, opts.pollIntervalMs) : pollAttempt === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs);
+        pollAttempt += 1;
+      } else return { ok: true, lines: accumulated };
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    try {
+      await runOrcaJsonAsync(orcaBin, ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"], 6_000);
+    } catch {
+    }
+  }
+}
+
+export async function runCliOnPairedEnv(
+  envName: string,
+  args: readonly string[],
+  requestId?: string,
+  opts: RemoteCliOptions & { readonly orcaBin?: string } = {},
+): Promise<CliTransportResult> {
+  const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+  const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
+  if (!wt) return { ok: false, output: null, stale: true, error: `主机 ${envName} 上未找到可用工作区或未连通。` };
+
+  const run = await runPairedTerminalCommand(
+    orcaBin, envName, wt, "[owlgate · sync]",
+    buildPairedEnvCommand(args, requestId, wt.isWindows),
+    {
+      timeoutMs: opts.timeoutMs ?? 15_000,
+      pollIntervalMs: opts.pollIntervalMs ?? 250,
+      isDone: (lines) => lines.some((l) => l.trim().startsWith("@@OG-END ") || /^@@OG-ERR\b/.test(l.trim())),
+    },
+  );
+  if (!run.ok) return { ok: false, output: null, stale: true, error: run.error };
+
+  const errLine = run.lines.find((l) => /^@@OG-ERR\b/.test(l.trim()));
+  if (errLine && !run.lines.some((l) => l.trim().startsWith("@@OG-END "))) {
+    const missing = /\b127\b/.test(errLine) || run.lines.some((l) => /command not found|not recognized/i.test(l));
+    return {
+      ok: false,
+      output: null,
+      stale: true,
+      ...(missing ? { cliMissing: true } : {}),
+      error: missing ? `主机 ${envName} 尚未安装 owlgate CLI。` : `远端执行失败 (${errLine.trim()})`,
+    };
+  }
+
+  try {
+    const decoded = decodeFrame(run.lines.join("\n"));
+    const checked = validateCliOutput(JSON.parse(decoded.payload) as unknown);
+    if (!checked.ok) return { ok: false, output: null, stale: true, error: "远端 JSON 未通过 schema 校验。" };
+    return { ok: checked.value.ok, output: checked.value as CliOutput };
+  } catch (err) {
+    return { ok: false, output: null, stale: true, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export const INSTALL_OK = "@@OG-INSTALL-OK";
+export const INSTALL_ERR = /^@@OG-INSTALL-ERR\b/;
+
+const VERSION_GUARD_EXIT = {
+  INSTALL: 0,
+  SKIP_NEWER_INSTALLED: 1,
+  PROBE_FAILED: 2,
+} as const;
+
+const INSTALL_VERSION_GUARD_JS =
+  'const {execFileSync}=require("node:child_process");' +
+  'const p=s=>{const m=String(s||"").trim().replace(/^v/i,"").match(/^(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?/);return m?[+m[1],+m[2],+m[3],m[4]?m[4].split("."):[]]:null};' +
+  'const cmp=(a,b)=>{for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]-b[i];const x=a[3],y=b[3];if(!x.length&&!y.length)return 0;if(!x.length)return 1;if(!y.length)return -1;for(let i=0;i<Math.max(x.length,y.length);i++){if(i>=x.length)return -1;if(i>=y.length)return 1;const nx=/^\\d+$/.test(x[i]),ny=/^\\d+$/.test(y[i]);if(nx&&ny&&+x[i]!==+y[i])return +x[i]-+y[i];if(nx!==ny)return nx?-1:1;if(x[i]!==y[i])return x[i]<y[i]?-1:1}return 0};' +
+  `try{const out=JSON.parse(execFileSync(process.execPath,[process.argv[1],"version","--json"],{encoding:"utf8",timeout:10000}));const cur=p(out?.data?.version),tgt=p(process.argv[2]);if(!cur||!tgt)process.exit(${VERSION_GUARD_EXIT.PROBE_FAILED});if(cmp(cur,tgt)>0)process.exit(${VERSION_GUARD_EXIT.SKIP_NEWER_INSTALLED});process.exit(${VERSION_GUARD_EXIT.INSTALL})}catch{process.exit(${VERSION_GUARD_EXIT.PROBE_FAILED})}`;
+
+export function buildCliInstallCommand(isWindows: boolean, versionTag: string): string {
+  const raw = `https://raw.githubusercontent.com/matrix7095/owlgate/${versionTag}`;
+  if (isWindows) {
+    return (
+      `try { $ErrorActionPreference = "Stop"; ` +
+      `$nodeMaj = [int](node -p "process.versions.node.split('.')[0]"); if ($nodeMaj -lt 24) { throw "Node >= 24 required (found $nodeMaj)" }; ` +
+      `$r = "$env:LOCALAPPDATA\\owlgate"; $d = "$r\\bin"; $s = "$r\\.staging-$PID-$(Get-Random)"; ` +
+      `New-Item -ItemType Directory -Force -Path $r | Out-Null; ` +
+      `$lk = $null; for ($i = 0; $i -lt 120; $i++) { try { $lk = [System.IO.File]::Open("$r\\.install.lock", 'OpenOrCreate', 'ReadWrite', 'None'); break } catch { Start-Sleep -Milliseconds 250 } }; ` +
+      `if (-not $lk) { throw "Another install is in progress" }; ` +
+      `try { ` +
+      `$rc = ${VERSION_GUARD_EXIT.INSTALL}; ` +
+      `if (Test-Path "$d\\owlgate.mjs") { & node -e '${INSTALL_VERSION_GUARD_JS}' "$d\\owlgate.mjs" "${versionTag}"; $rc = $LASTEXITCODE }; ` +
+      `if ($rc -eq ${VERSION_GUARD_EXIT.PROBE_FAILED}) { throw "Failed to verify existing CLI version before overwrite" }; ` +
+      `if ($rc -eq ${VERSION_GUARD_EXIT.INSTALL}) { ` +
+      `Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $s; ` +
+      `New-Item -ItemType Directory -Force -Path $s, $d, "$r\\policy" | Out-Null; ` +
+      `Invoke-WebRequest -UseBasicParsing "${raw}/bin/owlgate.mjs" -OutFile "$s\\owlgate.mjs"; ` +
+      `Invoke-WebRequest -UseBasicParsing "${raw}/bin/owlgate.bundle.mjs" -OutFile "$s\\owlgate.bundle.mjs"; ` +
+      `Invoke-WebRequest -UseBasicParsing "${raw}/policy/l2-rules.yaml" -OutFile "$s\\l2-rules.yaml"; ` +
+      `Move-Item -Force "$s\\l2-rules.yaml" "$r\\policy\\l2-rules.yaml"; ` +
+      `Move-Item -Force "$s\\owlgate.bundle.mjs" "$d\\owlgate.bundle.mjs"; ` +
+      `Move-Item -Force "$s\\owlgate.mjs" "$d\\owlgate.mjs"; ` +
+      `Set-Content -Path "$r\\owlgate.cmd" -Value "@echo off\`r\`nnode \`"$d\\owlgate.mjs\`" %*\`r\`n" ` +
+      `} ` +
+      `} finally { if ($lk) { $lk.Close() }; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $s }; ` +
+      `Write-Output "${INSTALL_OK}" } catch { Write-Output "@@OG-INSTALL-ERR $($_.Exception.Message)" }`
+    );
+  }
+  return (
+    `( R="$HOME/.local/share/owlgate"; D="$R/bin"; S="$R/.staging.$$.$RANDOM"; L="$R/.install.lock"; GOT_LOCK=0; ` +
+    `trap 'rm -rf "$S"; [ "$GOT_LOCK" = 1 ] && rm -rf "$L"' EXIT; ` +
+    `NODE_BIN=""; for cand in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do ` +
+    `[ -n "$cand" ] && [ -x "$cand" ] && "$cand" -e 'process.exit(Number(process.versions.node.split(".")[0])>=24?0:1)' 2>/dev/null && { NODE_BIN="$cand"; break; }; done; ` +
+    `[ -n "$NODE_BIN" ] || exit 1; ` +
+    `mkdir -p "$R" || exit 1; ` +
+    `i=0; while ! mkdir "$L" 2>/dev/null; do i=$((i+1)); [ "$i" -ge 120 ] && exit 75; ` +
+    `"$NODE_BIN" -e 'const fs=require("node:fs");try{if(Date.now()-fs.statSync(process.argv[1]).mtimeMs>180000)fs.rmSync(process.argv[1],{recursive:true,force:true})}catch{}' "$L" 2>/dev/null; ` +
+    `sleep 0.25; done; GOT_LOCK=1; ` +
+    `RC=${VERSION_GUARD_EXIT.INSTALL}; if [ -f "$D/owlgate.mjs" ]; then "$NODE_BIN" -e '${INSTALL_VERSION_GUARD_JS}' "$D/owlgate.mjs" "${versionTag}"; RC=$?; fi; ` +
+    `if [ "$RC" -eq ${VERSION_GUARD_EXIT.PROBE_FAILED} ]; then exit ${VERSION_GUARD_EXIT.PROBE_FAILED}; fi; ` +
+    `if [ "$RC" -eq ${VERSION_GUARD_EXIT.INSTALL} ]; then ` +
+    `mkdir -p "$S" "$D" "$R/policy" "$HOME/.local/bin" && ` +
+    `curl -fsSL "${raw}/bin/owlgate.mjs" -o "$S/owlgate.mjs" && ` +
+    `curl -fsSL "${raw}/bin/owlgate.bundle.mjs" -o "$S/owlgate.bundle.mjs" && ` +
+    `curl -fsSL "${raw}/policy/l2-rules.yaml" -o "$S/l2-rules.yaml" && ` +
+    `mv -f "$S/l2-rules.yaml" "$R/policy/l2-rules.yaml" && ` +
+    `mv -f "$S/owlgate.bundle.mjs" "$D/owlgate.bundle.mjs" && ` +
+    `mv -f "$S/owlgate.mjs" "$D/owlgate.mjs" && chmod +x "$D/owlgate.mjs" && ` +
+    `rm -f "$HOME/.local/bin/owlgate" && ` +
+    `printf '#!/bin/sh\\nexec "%s" "%s/owlgate.mjs" "$@"\\n' "$NODE_BIN" "$D" > "$HOME/.local/bin/owlgate" && ` +
+    `chmod +x "$HOME/.local/bin/owlgate"; ` +
+    `fi ) && echo "${INSTALL_OK}" || echo "@@OG-INSTALL-ERR $?"`
+  );
+}
+
+export async function installCliOnPairedEnv(
+  envName: string,
+  versionTag = DEFAULT_RELEASE_TAG,
+  opts: { readonly orcaBin?: string; readonly timeoutMs?: number } = {},
+): Promise<{ readonly ok: boolean; readonly message: string }> {
+  if (!isValidReleaseTag(versionTag)) {
+    return { ok: false, message: `版本标签无效：${versionTag}` };
+  }
+  const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+  const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
+  if (!wt) return { ok: false, message: `主机 ${envName} 上未找到可用工作区。` };
+
+  const cmd = buildCliInstallCommand(wt.isWindows, versionTag);
+  const run = await runPairedTerminalCommand(orcaBin, envName, wt, "[owlgate · install]", cmd, {
+    timeoutMs: opts.timeoutMs ?? 60_000,
+    pollIntervalMs: 400,
+    isDone: (lines) => lines.some((l) => l.trim() === INSTALL_OK || INSTALL_ERR.test(l.trim())),
+  });
+  if (run.ok && run.lines.some((l) => l.trim() === INSTALL_OK)) {
+    return { ok: true, message: `${envName} CLI 已更新至 ${versionTag}` };
+  }
+  const errLine = run.ok ? run.lines.find((l) => INSTALL_ERR.test(l.trim())) : undefined;
+  return {
+    ok: false,
+    message: errLine
+      ? `${envName} 安装失败：${errLine.trim()}`
+      : run.ok
+        ? `${envName} 安装超时，请检查网络与 Node >= 24。`
+        : run.error,
+  };
+}

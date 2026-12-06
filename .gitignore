@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+reports/
+.stryker-tmp/
+.owlgate/
+*.sqlite-wal
+*.sqlite-shm
+*.log
+.DS_Store

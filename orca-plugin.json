@@ -1,0 +1,61 @@
+{
+  "manifestVersion": 2,
+  "id": "owlgate",
+  "publisher": "matrix7095",
+  "name": "OwlGate",
+  "version": "0.1.0",
+  "description": "Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot cockpit for Orca.",
+  "author": {
+    "name": "matrix7095",
+    "url": "https://github.com/matrix7095"
+  },
+  "repository": "https://github.com/matrix7095/owlgate",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.290"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/apps/plugin/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "owlgate",
+        "title": "OwlGate",
+        "icon": "blocks",
+        "entry": "src/apps/plugin/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "owlgate-verdict",
+        "title": "OwlGate Verdict",
+        "extensions": [".owlgate"],
+        "entry": "src/apps/plugin/verdict-editor.ts",
+        "frame": "isolated"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.before",
+        "onError": "pass"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.changed" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" },
+    { "kind": "agent:read" },
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" }
+  ]
+}
