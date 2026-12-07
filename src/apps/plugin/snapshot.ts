@@ -1,3 +1,4 @@
+import { evaluateEscalations, type EscalationCandidateRun, type EscalationSupersedeReason } from "../../kernel/escalations.js";
 import type { DefenseTier } from "../../kernel/ports.js";
 import type {
   AfkPrerequisitesView,
@@ -127,16 +128,38 @@ export function buildLiveSnapshot(input: {
       ...(typeof r["branch"] === "string" && r["branch"] ? { branch: r["branch"] } : {}),
       repo: String(r["repo"] ?? ""),
     }));
-  const pendingEscalations: PendingEscalationView[] = runs
-    .filter((r) => r["status"] === "escalated" || r["decision"] === "ESCALATE_HUMAN")
-    .map((r) => ({
-      id: String(r["run_id"] ?? ""),
-      repo: String(r["repo"] ?? "repo"),
-      tier: "L2" as const,
-      summary: `Needs human decision (${String(r["gate"] ?? "gate")})`,
-      runId: String(r["run_id"] ?? ""),
-      orchestrationTaskId: null,
-    }));
+  const candidateRuns: EscalationCandidateRun[] = runs.map((r) => ({
+    run_id: String(r["run_id"] ?? ""),
+    repo: String(r["repo"] ?? ""),
+    branch: typeof r["branch"] === "string" ? r["branch"] : "",
+    head_sha: typeof r["head_sha"] === "string" ? r["head_sha"] : "",
+    gate: String(r["gate"] ?? "release-qa"),
+    status: String(r["status"] ?? "unknown"),
+    decision: typeof r["decision"] === "string" ? r["decision"] : null,
+    updated_at: String(r["updated_at"] ?? ""),
+    ...(typeof r["created_at"] === "string" ? { created_at: r["created_at"] } : {}),
+    ...(typeof r["created_seq"] === "number" ? { created_seq: r["created_seq"] } : {}),
+    ...(typeof r["author_session_id"] === "string" ? { author_session_id: r["author_session_id"] } : {}),
+    ...(r["superseded"] === true ? { superseded: true } : {}),
+    ...(typeof r["superseded_reason"] === "string" ? { superseded_reason: r["superseded_reason"] as EscalationSupersedeReason } : {}),
+    ...(typeof r["escalation_reason"] === "string" ? { escalation_reason: r["escalation_reason"] } : {}),
+  }));
+  const escalationEval = evaluateEscalations(candidateRuns);
+  const pendingEscalations: PendingEscalationView[] = escalationEval.active.map((e) => ({
+    id: e.runId,
+    repo: e.repo,
+    tier: e.tier,
+    summary: e.reason,
+    runId: e.runId,
+    orchestrationTaskId: null,
+    ...(e.branch ? { branch: e.branch } : {}),
+    ...(e.headSha ? { headSha: e.headSha } : {}),
+    gate: e.gate,
+    ...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
+    ...(e.authorSessionId ? { authorSessionId: e.authorSessionId } : {}),
+    workspaceId: null,
+    terminalId: null,
+  }));
   const recentRuns: RecentRunView[] = [...runs]
     .sort((a, b) => String(b["updated_at"] ?? "").localeCompare(String(a["updated_at"] ?? "")))
     .slice(0, 12)
@@ -190,7 +213,7 @@ export function buildLiveSnapshot(input: {
     ketchupBanner: {
       mergedPrs: ketObj.mergedPrs ?? 0,
       delegatedDecisions: ketObj.delegatedDecisions ?? 0,
-      pendingEscalations: ketObj.pendingEscalations ?? pendingEscalations.length,
+      pendingEscalations: runs.length > 0 ? pendingEscalations.length : (ketObj.pendingEscalations ?? pendingEscalations.length),
     },
     pendingEscalations,
     activeRuns,
@@ -211,19 +234,48 @@ export interface OrcaAgentView { readonly terminalId: string | null; readonly ag
 
 export interface OrcaRunContext {
   /** Orca workspaces on the snapshot's host. */
-  readonly workspaces: readonly { readonly id: string; readonly path: string; readonly branch?: string | null; readonly project?: string | null }[];
+  readonly workspaces: readonly {
+    readonly id: string;
+    readonly path: string;
+    readonly branch?: string | null;
+    readonly project?: string | null;
+    readonly repoSlug?: string | null;
+  }[];
   readonly agentsByWorkspace: ReadonlyMap<string, readonly OrcaAgentView[]>;
   readonly sessions: readonly { readonly workspaceId: string | null; readonly createdAt: number | null; readonly updatedAt: number; readonly messageCount: number; readonly totalTokens: number }[];
 }
 
-/** The one Orca workspace a run belongs to: same branch, narrowed by repo name when several share the branch. */
+/** The one Orca workspace a run belongs to: same branch, verified against repo identity when repo is known. */
 export function matchRunWorkspace(ctx: OrcaRunContext, repo: string, branch: string | undefined): string | null {
   if (!branch) return null;
   const sameBranch = ctx.workspaces.filter((w) => w.branch === branch);
-  if (sameBranch.length <= 1) return sameBranch[0]?.id ?? null;
-  const name = repo.split("/").pop()!.toLowerCase();
-  const named = sameBranch.filter((w) => (w.project ?? "").toLowerCase() === name || w.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()!.toLowerCase() === name);
+  if (sameBranch.length === 0) return null;
+  const name = repo.trim() ? repo.split("/").pop()!.toLowerCase() : "";
+  if (!name) return sameBranch.length === 1 ? sameBranch[0]!.id : null;
+  const named = sameBranch.filter((w) => {
+    const project = (w.project ?? "").trim().toLowerCase();
+    if (project) return project === name;
+    const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).map((p) => p.toLowerCase());
+    return parts.at(-1) === name || parts.at(-2) === name;
+  });
   return named.length === 1 ? named[0]!.id : null;
+}
+
+/** Strict repo+branch match for interactive escalation handoff: requires verified owner/repo identity, never local folder names. */
+export function matchEscalationWorkspace(ctx: OrcaRunContext, repo: string, branch: string | undefined): string | null {
+  if (!branch || branch === "HEAD") return null;
+  const sameBranch = ctx.workspaces.filter((w) => w.branch === branch);
+  if (sameBranch.length === 0) return null;
+  const slug = repo.trim().toLowerCase();
+  if (!slug) return null;
+  if (!slug.includes("/")) return matchRunWorkspace(ctx, repo, branch);
+  const verified = sameBranch.filter((w) => {
+    const wsSlug = (w.repoSlug ?? "").trim().toLowerCase();
+    if (wsSlug) return wsSlug === slug;
+    const project = (w.project ?? "").trim().toLowerCase();
+    return project.includes("/") && project === slug;
+  });
+  return verified.length === 1 ? verified[0]!.id : null;
 }
 
 /** Fill what only Orca knows: the coding agent behind an active run, and the coding sessions' usage behind a finished one. */
@@ -247,5 +299,17 @@ export function attachOrcaContext(snap: CockpitSnapshot, ctx: OrcaRunContext): C
       authorSessions: sessions.length,
     };
   });
-  return { ...snap, activeRuns, recentRuns };
+  const pendingEscalations = snap.pendingEscalations.map((esc) => {
+    const wsId = matchEscalationWorkspace(ctx, esc.repo, esc.branch);
+    if (!wsId) return { ...esc, workspaceId: null, terminalId: null };
+    const agents = ctx.agentsByWorkspace.get(wsId) ?? [];
+    // Only bind a terminal when unambiguous (single agent in the verified repo workspace); otherwise open the workspace safely.
+    const agent = agents.length === 1 ? agents[0] : undefined;
+    return {
+      ...esc,
+      workspaceId: wsId,
+      ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : { terminalId: null }),
+    };
+  });
+  return { ...snap, activeRuns, pendingEscalations, recentRuns };
 }

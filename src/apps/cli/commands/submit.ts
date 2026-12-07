@@ -178,7 +178,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         evidence_ref: issued.tagName,
         result: "reused",
         rollback_plan: `git revert ${quad.head_sha}`,
-        payload: { repo: repoSlug, patch_id: patchId, verdict: prevApproved.verdict, reused_from_run: prevApproved.run_id },
+        payload: { repo: repoSlug, head_sha: quad.head_sha, patch_id: patchId, verdict: prevApproved.verdict, reused_from_run: prevApproved.run_id },
       });
       return okOutput("submit", {
         runId,
@@ -267,7 +267,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         evidence_ref: issued.tagName,
         result: "attested",
         rollback_plan: `git revert ${quad.head_sha}`,
-        payload: { repo: repoSlug, patch_id: patchId, verdict: "APPROVED" },
+        payload: { repo: repoSlug, head_sha: quad.head_sha, patch_id: patchId, verdict: "APPROVED" },
       });
       return okOutput("submit", { runId, intensity, decision: "APPROVED", attested: true, tagName: issued.tagName, ...pushMeta });
     }

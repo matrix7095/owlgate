@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { readRepoKeys } from "../../../adapters/crypto/keys.js";
 import { createForgeAdapter, detectForge, resolveForgeToken } from "../../../adapters/forge/index.js";
@@ -34,6 +36,52 @@ export {
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function forgePrBranch(candidate: string | null | undefined): string {
+  const b = typeof candidate === "string" ? candidate.trim() : "";
+  return !b || b === "HEAD" ? "" : b;
+}
+
+function realPrBranch(candidate: string | null | undefined, prRef?: string): string {
+  const b = forgePrBranch(candidate);
+  if (!b) return "";
+  if (prRef && b.toLowerCase() === `pr-${prRef.toLowerCase()}`) return "";
+  if (!prRef && /^pr-\d+$/i.test(b)) return "";
+  return b;
+}
+
+function resolveMergeSourceBranch(
+  prHeadBranch: string | undefined,
+  tagRunId: string | undefined,
+  ledger: SqliteLedger,
+  repoRoot: string,
+  expectedHeadSha: string,
+  defaultBranch: string,
+  prRef: string,
+): { readonly branch: string; readonly fromForge: boolean } {
+  // Authoritative PR source branch from the forge (valid even if literally named pr-42).
+  const fromForge = forgePrBranch(prHeadBranch);
+  if (fromForge) return { branch: fromForge, fromForge: true };
+  if (tagRunId) {
+    const fromRun = realPrBranch(ledger.getRun(tagRunId)?.branch, prRef);
+    if (fromRun) return { branch: fromRun, fromForge: false };
+  }
+  try {
+    const localBranch = realPrBranch(resolveCurrentBranch(repoRoot), prRef);
+    if (!localBranch || localBranch === defaultBranch) return { branch: "", fromForge: false };
+    if (existsSync(join(repoRoot, ".git"))) {
+      const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
+      if (expectedHeadSha && localHead !== expectedHeadSha) return { branch: "", fromForge: false };
+    }
+    return { branch: localBranch, fromForge: false };
+  } catch {
+    return { branch: "", fromForge: false };
+  }
+}
+
+function newMergeRunId(prRef: string): string {
+  return `merge-${prRef}-${randomUUID().slice(0, 8)}`;
 }
 
 export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
@@ -73,10 +121,15 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
 
   if (stackRaw) {
     const refs = stackRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const prByRef = new Map<string, { readonly headBranch?: string; readonly tagRunId?: string }>();
     const items = [];
     for (const ref of refs) {
       const pr = await adapter.getPullRequest(ref);
       const tag = pr ? readAttestationTag(repoRoot, pr.headSha) : null;
+      prByRef.set(ref, {
+        ...(pr?.headBranch ? { headBranch: pr.headBranch } : {}),
+        ...(tag?.attestation.run_id ? { tagRunId: tag.attestation.run_id } : {}),
+      });
       const attested = Boolean(
         pr &&
           tag &&
@@ -101,19 +154,55 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
     const plan = selectStackMergePrefix(items);
     const mergedRefs: string[] = [];
     if (!boolFlag(args.flags, "dry-run")) {
-      for (const item of plan.mergeable) {
-        const sub = await adapter.mergePullRequest({
-          prRef: item.prRef,
-          expectedHeadSha: item.headSha,
-          strategy: "squash",
-        });
-        if (!sub.submitted) break;
-        const rb = await adapter.getPullRequest(item.prRef);
-        if (rb && isMergeConfirmedComplete({ merged: rb.merged, targetBranch: rb.baseBranch, defaultBranch, queuedOnly: sub.queued })) {
-          mergedRefs.push(item.prRef);
-        } else {
-          break;
+      const stackLedger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+      try {
+        for (const item of plan.mergeable) {
+          const sub = await adapter.mergePullRequest({
+            prRef: item.prRef,
+            expectedHeadSha: item.headSha,
+            strategy: "squash",
+          });
+          if (!sub.submitted) break;
+          const rb = await adapter.getPullRequest(item.prRef);
+          if (rb && isMergeConfirmedComplete({ merged: rb.merged, targetBranch: rb.baseBranch, defaultBranch, queuedOnly: sub.queued })) {
+            mergedRefs.push(item.prRef);
+            const mergedAt = new Date().toISOString();
+            const meta = prByRef.get(item.prRef);
+            const mergedBranchInfo = resolveMergeSourceBranch(
+              rb.headBranch ?? meta?.headBranch,
+              meta?.tagRunId,
+              stackLedger,
+              repoRoot,
+              item.headSha,
+              defaultBranch,
+              item.prRef,
+            );
+            stackLedger.setKv(`merge:${item.prRef}`, JSON.stringify({ headSha: item.headSha, mergedAt }));
+            stackLedger.appendEvent({
+              run_id: newMergeRunId(item.prRef),
+              at: mergedAt,
+              phase: "completed",
+              kind: "settled",
+              decision: "MERGED",
+              reason: `PR #${item.prRef} confirmed merged into ${defaultBranch}`,
+              evidence_ref: `pr:${item.prRef}`,
+              result: "merged_confirmed",
+              rollback_plan: `Revert the squash commit for PR #${item.prRef} on ${defaultBranch} (git revert <squash_commit_sha>)`,
+              payload: {
+                prRef: item.prRef,
+                repo: repoSlug,
+                ...(mergedBranchInfo.branch ? { branch: mergedBranchInfo.branch } : {}),
+                ...(mergedBranchInfo.fromForge ? { branch_from_forge: true } : {}),
+                head_sha: item.headSha,
+                targetBranch: defaultBranch,
+              },
+            });
+          } else {
+            break;
+          }
         }
+      } finally {
+        stackLedger.close();
       }
     }
     return okOutput("merge", {
@@ -161,8 +250,17 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
 
     if (prep.action === "stop_unattested" || prep.action === "escalate_human") {
       if (prep.action === "escalate_human") {
+        const mergeBranchInfo = resolveMergeSourceBranch(
+          pr.headBranch,
+          tag?.attestation.run_id,
+          ledger,
+          repoRoot,
+          pr.headSha,
+          defaultBranch,
+          prRef!,
+        );
         ledger.appendEvent({
-          run_id: `merge-${prRef}`,
+          run_id: newMergeRunId(prRef!),
           at: new Date().toISOString(),
           phase: "escalated",
           kind: "escalated",
@@ -171,7 +269,15 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
           evidence_ref: `pr:${prRef}`,
           result: "rebase_limit_reached",
           rollback_plan: "",
-          payload: { prRef, rebaseCount: rebaseCount + 1 },
+          payload: {
+            gate: "merge",
+            repo: repoSlug,
+            ...(mergeBranchInfo.branch ? { branch: mergeBranchInfo.branch } : {}),
+            ...(mergeBranchInfo.fromForge ? { branch_from_forge: true } : {}),
+            head_sha: pr.headSha,
+            prRef,
+            rebaseCount: rebaseCount + 1,
+          },
         });
       }
       return errorOutput("merge", prep.action.toUpperCase(), prep.reason, 1);
@@ -259,9 +365,18 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
     }
 
     const mergedAt = new Date().toISOString();
+    const mergedBranchInfo = resolveMergeSourceBranch(
+      pr.headBranch,
+      tag?.attestation.run_id,
+      ledger,
+      repoRoot,
+      pr.headSha,
+      defaultBranch,
+      prRef!,
+    );
     ledger.setKv(`merge:${prRef}`, JSON.stringify({ headSha: pr.headSha, mergedAt }));
     ledger.appendEvent({
-      run_id: `merge-${prRef}`,
+      run_id: newMergeRunId(prRef!),
       at: mergedAt,
       phase: "completed",
       kind: "settled",
@@ -269,8 +384,15 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
       reason: `PR #${prRef} confirmed merged into ${defaultBranch}`,
       evidence_ref: `pr:${prRef}`,
       result: "merged_confirmed",
-      rollback_plan: `git revert -m 1 ${pr.headSha}`,
-      payload: { prRef, head_sha: pr.headSha, targetBranch: defaultBranch },
+      rollback_plan: `Revert the squash commit for PR #${prRef} on ${defaultBranch} (git revert <squash_commit_sha>)`,
+      payload: {
+        prRef,
+        repo: repoSlug,
+        ...(mergedBranchInfo.branch ? { branch: mergedBranchInfo.branch } : {}),
+        ...(mergedBranchInfo.fromForge ? { branch_from_forge: true } : {}),
+        head_sha: pr.headSha,
+        targetBranch: defaultBranch,
+      },
     });
 
     const createdFollowUps: string[] = [];
