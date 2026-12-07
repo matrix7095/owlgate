@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { basename } from "node:path";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { ensureRepoKey } from "../../../adapters/crypto/keys.js";
@@ -21,7 +22,7 @@ import {
   writeAttestationTag,
 } from "../../../adapters/git/index.js";
 import { WorktreePool } from "../../../adapters/git/pool.js";
-import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
+import { SqliteLedger, type ReleaseQaRoundCapBlockCode } from "../../../adapters/sqlite/ledger.js";
 import type { Verdict } from "../../../contracts/index.js";
 import { BUILTIN_PRESETS } from "../../../extensions/presets/index.js";
 import { issueAttestation } from "../../../kernel/attestation.js";
@@ -88,6 +89,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
   );
 
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+  let recordSubmitFailure: ((result: string, reason: string) => void) | null = null;
   try {
     if (ledger.getKv("paused") === "1") {
       return errorOutput("submit", "GATE_PAUSED", "owlgate is paused; run `owlgate resume` first.", 1, "owlgate resume");
@@ -195,7 +197,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
     const maxRounds = Math.min(config?.limits.maxQaRounds ?? preset.limits.maxQaRounds, maxExtendedRounds);
     const isExtended = boolFlag(args.flags, "extended");
     const roundCapError = (
-      code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED" | "EXTENSION_REQUIRES_ARBITRATION",
+      code: ReleaseQaRoundCapBlockCode,
       prevRounds: number,
     ) =>
       code === "MAX_EXTENDED_ROUNDS_EXCEEDED"
@@ -207,34 +209,47 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
             `owlgate attest --manual --sha ${quad.head_sha} --reason <text>`,
             { prevRounds, maxRounds, maxExtendedRounds, headSha: quad.head_sha },
           )
-        : code === "EXTENSION_REQUIRES_ARBITRATION"
+        : code === "ROUND_IN_PROGRESS"
           ? errorOutput(
               "submit",
-              "EXTENSION_REQUIRES_ARBITRATION",
-              `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; \`--extended\` requires a prior arbitration \`EXTEND\` verdict for round ${prevRounds} via \`owlgate dispute\`.`,
+              "ROUND_IN_PROGRESS",
+              `Release-QA round ${prevRounds} is still in progress; wait for it to finish before submitting an extended round.`,
               1,
-              "owlgate dispute",
+              "owlgate status",
               { prevRounds, maxRounds, maxExtendedRounds },
             )
-          : errorOutput(
-              "submit",
-              "MAX_ROUNDS_EXCEEDED",
-              `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; invoke arbitration via \`owlgate dispute\`.`,
-              1,
-              "owlgate dispute",
-              { prevRounds, maxRounds, maxExtendedRounds },
-            );
-    const initialRounds = ledger.countRoundsForBranchBase(repoSlug, branch, baseSha);
-    if (initialRounds >= maxExtendedRounds) return roundCapError("MAX_EXTENDED_ROUNDS_EXCEEDED", initialRounds);
-    if (initialRounds >= maxRounds) {
-      if (!isExtended) return roundCapError("MAX_ROUNDS_EXCEEDED", initialRounds);
-      if (
-        ledger.hasRejectedRoundAt(repoSlug, branch, baseSha, initialRounds) &&
-        !ledger.hasApprovedExtensionForRound(repoSlug, branch, baseSha, initialRounds)
-      ) {
-        return roundCapError("EXTENSION_REQUIRES_ARBITRATION", initialRounds);
-      }
-    }
+          : code === "EXTENSION_REQUIRES_ARBITRATION"
+            ? errorOutput(
+                "submit",
+                "EXTENSION_REQUIRES_ARBITRATION",
+                `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; \`--extended\` requires a prior arbitration \`EXTEND\` verdict for round ${prevRounds} via \`owlgate dispute\`.`,
+                1,
+                "owlgate dispute",
+                { prevRounds, maxRounds, maxExtendedRounds },
+              )
+            : errorOutput(
+                "submit",
+                "MAX_ROUNDS_EXCEEDED",
+                `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; invoke arbitration via \`owlgate dispute\`.`,
+                1,
+                "owlgate dispute",
+                { prevRounds, maxRounds, maxExtendedRounds },
+              );
+    const activeRoundStaleMs = Math.max(
+      (config?.limits.defaultTimeoutMinutes ?? preset.limits.defaultTimeoutMinutes) * 60_000 * 2,
+      120_000,
+    );
+    const initialCap = ledger.checkReleaseQaRoundCap({
+      repo: repoSlug,
+      branch,
+      baseSha,
+      maxRounds,
+      maxExtendedRounds,
+      extended: isExtended,
+      staleAfterMs: activeRoundStaleMs,
+    });
+    if (!initialCap.ok) return roundCapError(initialCap.code, initialCap.prevRounds);
+    const initialRounds = initialCap.prevRounds;
 
     const preflight = runPreflightCached(
       ledger,
@@ -351,9 +366,10 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       maxRounds,
       maxExtendedRounds,
       extended: isExtended,
+      staleAfterMs: activeRoundStaleMs,
       event: {
         run_id: runId,
-        at: nowIso,
+        at: new Date().toISOString(),
         phase: "running",
         kind: "run_created",
         decision: "",
@@ -369,10 +385,37 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
           gate: "release-qa",
           review_scope: reviewScope,
           author_session_id: authorSession,
+          owner_pid: process.pid,
+          owner_host: hostname(),
         },
       },
     });
     if (!reserved.ok) return roundCapError(reserved.code, reserved.prevRounds);
+
+    let submitFinalized = false;
+    recordSubmitFailure = (result: string, reason: string) => {
+      if (submitFinalized) return;
+      submitFinalized = true;
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason,
+        evidence_ref: verdictFile ?? "",
+        result,
+        rollback_plan: "",
+        payload: {
+          repo: repoSlug,
+          branch,
+          base_sha: baseSha,
+          head_sha: quad.head_sha,
+          gate: "release-qa",
+          round: reserved.round,
+        },
+      });
+    };
 
     let nonce = stringFlag(args.flags, "nonce") ?? randomUUID();
     let rawVerdict: unknown;
@@ -499,7 +542,9 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         });
         warnings.push(...ran.warnings);
         if (!ran.ok || !ran.verdict) {
-          return errorOutput("submit", "WORKER_FAILED", ran.error ?? "all model candidates failed", 1);
+          const errMsg = ran.error ?? "all model candidates failed";
+          recordSubmitFailure("WORKER_FAILED", errMsg);
+          return errorOutput("submit", "WORKER_FAILED", errMsg, 1);
         }
         nonce = ran.nonce;
         rawVerdict = ran.verdict;
@@ -526,6 +571,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
 
     const settleToken = randomUUID();
     if (!ledger.acquireSettleLease(runId, settleToken, new Date().toISOString())) {
+      submitFinalized = true;
       return errorOutput("submit", "LEASE_CONFLICT", "Failed to acquire settlement lease.", 1);
     }
 
@@ -544,7 +590,10 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
       ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
     });
-    if (!settled.ok) return errorOutput("submit", settled.code, settled.reason, 1);
+    if (!settled.ok) {
+      recordSubmitFailure(settled.code, settled.reason);
+      return errorOutput("submit", settled.code, settled.reason, 1);
+    }
     if (verdictFile) persistFinalVerdict(runId, rawVerdict);
 
     const stagnated =
@@ -569,6 +618,9 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       result: settled.code,
       rollback_plan: `git revert ${quad.head_sha}`,
       payload: {
+        repo: repoSlug,
+        patch_id: patchId,
+        can_issue_attestation: settled.canIssueAttestation,
         gate: "release-qa",
         review_scope: reviewScope,
         reviewer_session_id: reviewerSession,
@@ -584,6 +636,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         downgradedFollowUpIds: settled.downgradedFollowUpIds,
       },
     });
+    submitFinalized = true;
 
     let tagName: string | null = null;
     let pushMeta = { tagPushed: false, checkRerun: false };
@@ -654,6 +707,13 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       },
       warnings,
     );
+  } catch (err) {
+    try {
+      recordSubmitFailure?.("UNEXPECTED_ERROR", err instanceof Error ? err.message : String(err));
+    } catch {
+      // Preserve the original failure when ledger persistence also fails.
+    }
+    throw err;
   } finally {
     ledger.close();
   }

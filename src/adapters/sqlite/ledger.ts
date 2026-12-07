@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PRE_DISPATCH_ROUND, projectRunsFromEvents } from "../../kernel/events.js";
@@ -8,6 +9,25 @@ import {
   ensureLedgerMigrated,
   type MigrationCheckResult,
 } from "./migrations.js";
+
+export type ReleaseQaRoundCapBlockCode =
+  | "MAX_ROUNDS_EXCEEDED"
+  | "MAX_EXTENDED_ROUNDS_EXCEEDED"
+  | "ROUND_IN_PROGRESS"
+  | "EXTENSION_REQUIRES_ARBITRATION";
+
+export const DEFAULT_ACTIVE_ROUND_STALE_MS = 60 * 60 * 1000;
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EPERM";
+  }
+}
 
 export class SqliteLedger implements Store {
   readonly db: DatabaseSync;
@@ -279,16 +299,143 @@ export class SqliteLedger implements Store {
     return Number(row?.n ?? 0);
   }
 
-  hasRejectedRoundAt(repo: string, branch: string, baseSha: string, round: number): boolean {
-    const row = this.db
+  private inspectRoundAt(
+    repo: string,
+    branch: string,
+    baseSha: string,
+    round: number,
+    options?: { readonly nowMs?: number; readonly staleAfterMs?: number },
+  ): {
+    readonly total: number;
+    readonly hasActive: boolean;
+    readonly abandonedRunIds: readonly string[];
+    readonly allRecoverableWithoutArbitration: boolean;
+  } {
+    const nowMs = options?.nowMs ?? Date.now();
+    const staleAfterMs = options?.staleAfterMs ?? DEFAULT_ACTIVE_ROUND_STALE_MS;
+    const rows = this.db
       .prepare(
-        `SELECT 1 AS ok FROM runs
-         WHERE repo = ? AND branch = ? AND base_sha = ?
-           AND gate = 'release-qa' AND round = ? AND decision = 'REJECTED'
-         LIMIT 1`,
+        `SELECT
+           r.run_id,
+           r.status,
+           r.decision,
+           r.updated_at,
+           (SELECT e.payload_json FROM events e
+            WHERE e.run_id = r.run_id AND e.kind = 'run_created'
+            ORDER BY e.seq ASC LIMIT 1) AS created_payload_json,
+           EXISTS (
+             SELECT 1 FROM events e
+             WHERE e.kind = 'attestation_issued'
+               AND (
+                 e.run_id = r.run_id
+                 OR json_extract(e.payload_json, '$.reused_from_run') = r.run_id
+               )
+           ) AS has_attestation
+         FROM runs r
+         WHERE r.repo = ? AND r.branch = ? AND r.base_sha = ?
+           AND r.gate = 'release-qa' AND r.round = ?`,
       )
-      .get(repo, branch, baseSha, round) as { ok?: number } | undefined;
-    return row?.ok === 1;
+      .all(repo, branch, baseSha, round) as Array<{
+      run_id: string;
+      status: string;
+      decision: string | null;
+      updated_at: string;
+      created_payload_json: string | null;
+      has_attestation: number;
+    }>;
+
+    const currentHost = hostname();
+    let hasActive = false;
+    const abandonedRunIds: string[] = [];
+    let recoverableCount = 0;
+
+    for (const row of rows) {
+      const hasDecision = typeof row.decision === "string" && row.decision.length > 0;
+      if (row.status === "failed" && !hasDecision) {
+        recoverableCount += 1;
+        continue;
+      }
+      if (
+        row.status === "completed" &&
+        (row.decision === "APPROVED" || row.decision === "WAIVE_AND_MERGE") &&
+        Number(row.has_attestation) === 0
+      ) {
+        recoverableCount += 1;
+        continue;
+      }
+      if (row.status !== "completed" && row.status !== "escalated" && row.status !== "failed") {
+        let isDeadLocalOwner = false;
+        if (row.created_payload_json) {
+          try {
+            const payload = JSON.parse(row.created_payload_json) as Record<string, unknown>;
+            const ownerPid = typeof payload["owner_pid"] === "number" ? payload["owner_pid"] : null;
+            const ownerHost = typeof payload["owner_host"] === "string" ? payload["owner_host"] : null;
+            if (ownerPid !== null && ownerHost === currentHost && !isProcessAlive(ownerPid)) {
+              isDeadLocalOwner = true;
+            }
+          } catch {
+            // Ignore malformed JSON; fall back to stale timestamp check.
+          }
+        }
+        const updatedAtMs = Date.parse(row.updated_at);
+        const isStale = Number.isFinite(updatedAtMs) && nowMs - updatedAtMs >= staleAfterMs;
+        if (isDeadLocalOwner || isStale) {
+          abandonedRunIds.push(row.run_id);
+          recoverableCount += 1;
+        } else {
+          hasActive = true;
+        }
+      }
+    }
+
+    return {
+      total: rows.length,
+      hasActive,
+      abandonedRunIds,
+      allRecoverableWithoutArbitration: rows.length > 0 && recoverableCount === rows.length,
+    };
+  }
+
+  checkReleaseQaRoundCap(input: {
+    readonly repo: string;
+    readonly branch: string;
+    readonly baseSha: string;
+    readonly maxRounds: number;
+    readonly maxExtendedRounds: number;
+    readonly extended: boolean;
+    readonly nowMs?: number;
+    readonly staleAfterMs?: number;
+  }):
+    | { readonly ok: true; readonly prevRounds: number; readonly abandonedRunIds: readonly string[] }
+    | {
+        readonly ok: false;
+        readonly code: ReleaseQaRoundCapBlockCode;
+        readonly prevRounds: number;
+      } {
+    const prevRounds = this.countRoundsForBranchBase(input.repo, input.branch, input.baseSha);
+    if (prevRounds >= input.maxExtendedRounds) {
+      return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
+    }
+    if (prevRounds >= input.maxRounds) {
+      if (!input.extended) {
+        return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+      }
+      const roundState = this.inspectRoundAt(input.repo, input.branch, input.baseSha, prevRounds, {
+        ...(input.nowMs !== undefined ? { nowMs: input.nowMs } : {}),
+        ...(input.staleAfterMs !== undefined ? { staleAfterMs: input.staleAfterMs } : {}),
+      });
+      if (roundState.hasActive) {
+        return { ok: false, code: "ROUND_IN_PROGRESS", prevRounds };
+      }
+      if (
+        !roundState.allRecoverableWithoutArbitration &&
+        !this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)
+      ) {
+        return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
+      }
+      return { ok: true, prevRounds, abandonedRunIds: roundState.abandonedRunIds };
+    }
+    return { ok: true, prevRounds, abandonedRunIds: [] };
   }
 
   hasApprovedExtensionForRound(repo: string, branch: string, baseSha: string, minRound: number): boolean {
@@ -323,34 +470,45 @@ export class SqliteLedger implements Store {
     readonly maxRounds: number;
     readonly maxExtendedRounds: number;
     readonly extended: boolean;
+    readonly nowMs?: number;
+    readonly staleAfterMs?: number;
     readonly event: Omit<LedgerEvent, "seq">;
   }):
     | { readonly ok: true; readonly round: number; readonly event: LedgerEvent }
     | {
         readonly ok: false;
-        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED" | "EXTENSION_REQUIRES_ARBITRATION";
+        readonly code: ReleaseQaRoundCapBlockCode;
         readonly prevRounds: number;
       } {
     return this.withImmediateTransaction((rollback) => {
-      const prevRounds = this.countRoundsForBranchBase(input.repo, input.branch, input.baseSha);
-      if (prevRounds >= input.maxExtendedRounds) {
+      const cap = this.checkReleaseQaRoundCap(input);
+      if (!cap.ok) {
         rollback();
-        return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
+        return cap;
       }
-      if (prevRounds >= input.maxRounds) {
-        if (!input.extended) {
-          rollback();
-          return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
-        }
-        if (
-          this.hasRejectedRoundAt(input.repo, input.branch, input.baseSha, prevRounds) &&
-          !this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)
-        ) {
-          rollback();
-          return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
+      if (cap.abandonedRunIds.length > 0) {
+        const abandonedAt = new Date(input.nowMs ?? Date.now()).toISOString();
+        const markAbandoned = this.db.prepare(
+          `INSERT INTO events
+            (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+           VALUES (?, ?, 'failed', 'failed', '', ?, '', 'ABANDONED_RUN', '', ?)`,
+        );
+        for (const abandonedRunId of cap.abandonedRunIds) {
+          markAbandoned.run(
+            abandonedRunId,
+            abandonedAt,
+            "Marked failed after owner process exited or reservation exceeded stale timeout.",
+            JSON.stringify({
+              repo: input.repo,
+              branch: input.branch,
+              base_sha: input.baseSha,
+              gate: "release-qa",
+              round: cap.prevRounds,
+            }),
+          );
         }
       }
-      const round = prevRounds + 1;
+      const round = cap.prevRounds + 1;
       const payload = { ...input.event.payload, round };
       const info = this.db
         .prepare(
@@ -561,6 +719,19 @@ export class SqliteLedger implements Store {
         return {
           run_id: ev.run_id,
           verdict: ev.payload["verdict"],
+        };
+      }
+      if (
+        ev.kind === "settled" &&
+        ev.payload["gate"] === "release-qa" &&
+        ev.payload["repo"] === repo &&
+        ev.payload["patch_id"] === patchId &&
+        ev.payload["can_issue_attestation"] !== false &&
+        (ev.decision === "APPROVED" || ev.decision === "WAIVE_AND_MERGE")
+      ) {
+        return {
+          run_id: ev.run_id,
+          verdict: ev.decision,
         };
       }
     }
