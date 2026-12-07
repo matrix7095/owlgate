@@ -5,7 +5,7 @@ import YAML from "yaml";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PINNED_SHA_USES_RE = /^[^@\s]+@[0-9a-f]{40}$/;
-const NPM_RUN_SEGMENT_RE = /\bnpm\s+(?:run|run-script)\s+([^\n;&|]+)/g;
+const NPM_RUN_SEGMENT_RE = /\bnpm\s+(?:run|run-script)\s+([^\n;&|)`]+)/g;
 const NPM_VALUE_FLAGS = new Set(["-w", "--workspace", "--prefix", "-C", "--loglevel"]);
 const NODE_TOOLS_RE = /\bnode(?:\s+--[A-Za-z0-9-]+(?:\s+[A-Za-z0-9._-]+)?)*\s+(tools\/[A-Za-z0-9._/-]+\.[cm]?[jt]s)\b/g;
 

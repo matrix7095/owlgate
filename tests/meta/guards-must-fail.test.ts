@@ -179,6 +179,8 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
           "      - uses: actions/checkout@v7",
           "      - uses: actions/setup-node@1234bad",
           "      - run: npm run missing-script",
+          "      - run: VERSION=$(npm run print-versoin)",
+          "      - run: echo \"version=$(npm run print-versoin)\"",
           "      - run: node --import tsx tools/missing-tool.ts",
           "      - run: echo ${{ github.event.pull_request.title }}",
         ].join("\n"),
@@ -189,6 +191,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.errors.some((e) => e.includes("actions/checkout@v7"))).toBe(true);
       expect(res.errors.some((e) => e.includes("actions/setup-node@1234bad"))).toBe(true);
       expect(res.errors.some((e) => e.includes("missing-script"))).toBe(true);
+      expect(res.errors.filter((e) => e.includes("print-versoin"))).toHaveLength(2);
       expect(res.errors.some((e) => e.includes("tools/missing-tool.ts"))).toBe(true);
       expect(res.errors.some((e) => e.includes("untrusted GitHub event expression"))).toBe(true);
     } finally {
