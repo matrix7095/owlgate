@@ -566,6 +566,38 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     });
     expect(okFalse.error).toContain("codex: codex unavailable");
 
+    const dynamicAgents: string[] = [];
+    const dynamic = await listModelsViaOrca(null, "orca", async (_bin, args) => {
+      if (args[0] === "agent" && args[1] === "installed") {
+        return {
+          ok: true,
+          result: {
+            agents: [
+              { id: "claude", name: "Claude" },
+              { id: "antigravity", name: "Antigravity" },
+              { id: "opencode", name: "OpenCode" },
+              { id: "unsupported-xyz", name: "Other" },
+            ],
+          },
+        };
+      }
+      const ag = args[3]!;
+      dynamicAgents.push(ag);
+      return {
+        ok: true,
+        result: {
+          models: [{ id: ag === "antigravity" ? "gemini-4-neon" : ag === "opencode" ? "magpie/codex/gpt-6-astra" : "claude-opus-5-5" }],
+        },
+      };
+    });
+    expect(dynamicAgents).toEqual(["claude", "antigravity", "opencode"]);
+    expect(dynamic.error).toBeUndefined();
+    expect(dynamic.models.map((m) => `${m.agent}:${m.family}`)).toEqual([
+      "claude:claude",
+      "antigravity:gemini",
+      "opencode:openai",
+    ]);
+
     const fake = createFakeOrca({});
     let attempts = 0;
     const activate = createPluginWorker({
@@ -646,6 +678,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       Grid: stubEl("Grid"),
       Heading: stubEl("Heading"),
       IconButton: stubEl("IconButton"),
+      Image: stubEl("Image"),
       Input: stubEl("Input"),
       KeyValue: stubEl("KeyValue"),
       List: stubEl("List"),
@@ -653,6 +686,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       Row: stubEl("Row"),
       Select: stubEl("Select"),
       Separator: stubEl("Separator"),
+      Slider: stubEl("Slider"),
       Spinner: stubEl("Spinner"),
       Stack: stubEl("Stack"),
       Switch: stubEl("Switch"),
@@ -719,6 +753,19 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       { value: "group/oracle", label: "Oracle" },
     ]);
     expect(modelSelectOptions([], "custom-model")).toEqual([{ value: "custom-model", label: "custom-model（当前）" }]);
+    const filterModelsForPicker = modObj.exports["filterModelsForPicker"] as (
+      all: ReadonlyArray<{ id: string; agent: string; model: string; family: string; label?: string }>,
+      activeAgent: string,
+      query: string,
+    ) => ReadonlyArray<{ id: string; agent: string; model: string }>;
+    const catalogMulti = [
+      { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", label: "Opus 5.5" },
+      { id: "antigravity/gemini-4-neon", agent: "antigravity", model: "gemini-4-neon", family: "gemini", label: "Gemini 4 Neon" },
+      { id: "opencode/magpie/codex/gpt-6-astra", agent: "opencode", model: "magpie/codex/gpt-6-astra", family: "openai", label: "GPT-6 Astra" },
+    ];
+    expect(filterModelsForPicker(catalogMulti, "antigravity", "").map((m) => m.id)).toEqual(["antigravity/gemini-4-neon"]);
+    expect(filterModelsForPicker(catalogMulti, "claude", "neon").map((m) => m.id)).toEqual(["antigravity/gemini-4-neon"]);
+    expect(filterModelsForPicker(catalogMulti, "claude", "opencode").map((m) => m.id)).toEqual(["opencode/magpie/codex/gpt-6-astra"]);
 
     const findNodes = (node: unknown, pred: (n: FakeNode) => boolean, out: FakeNode[] = []): FakeNode[] => {
       if (!node || typeof node !== "object") return out;
@@ -848,11 +895,22 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
 
     const treeAfter = Panel();
     expect(hostSelect().props["value"]).toBe("env:Paired");
-    const modelSelects = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Select && String(n.props["label"]).endsWith("模型"));
-    const optionValues = ((modelSelects[0]?.props["options"] as Array<{ value: string }>) ?? []).map((o) => o.value);
-    expect(optionValues).toContain("codex-on-host");
-    expect(optionValues).not.toContain("local-only");
-    const warnings = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Callout && n.props["tone"] === "warning");
+    // Candidate row collapses to a single trigger button with local agent icon; clicking opens the unified inline picker.
+    const triggerBtn = findNodes(
+      treeAfter,
+      (n) => n.type === fakeOrcaUi.Button && String(n.props["tooltip"] ?? "").includes("点击展开模型选择器"),
+    )[0]!;
+    expect(triggerBtn).toBeDefined();
+    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image && n.props["src"] === "assets/agents/codex.png").length).toBeGreaterThan(0);
+    (triggerBtn.props["onPress"] as () => void)();
+    const treeExpanded = Panel();
+    const modelLists = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.List && String(n.props["label"]).endsWith("模型"));
+    const listedTitles = findNodes(modelLists[0], (n) => n.type === fakeOrcaUi.ListItem).map((li) => String(li.props["title"]));
+    expect(listedTitles).toContain("codex-on-host");
+    expect(listedTitles).not.toContain("local-only");
+    const effortSliders = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.Slider && String(n.props["label"]).endsWith("强度"));
+    expect(effortSliders).toHaveLength(1);
+    const warnings = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.Callout && n.props["tone"] === "warning");
     expect(warnings.some((w) => String(w.props["title"]).includes("未读全"))).toBe(true);
 
     const configUpdates: unknown[] = [];
