@@ -8,6 +8,16 @@ Read `CONTRIBUTING.md` for the engineering rules. This file adds the release wor
 2. `bin/owlgate.bundle.mjs` is generated. On a conflict, do not edit it by hand: run `npm run build` on the merged source and stage the result.
 3. Run `npm run verify` and fix every failure before you open or update the pull request.
 
+## After a panel or UI change
+
+Look at the panel as Orca draws it before you call the change done:
+
+1. Load the branch as a development plugin in a desktop Orca (`orca plugin dev load <dir>`). A headless `orca serve` cannot draw panels.
+2. On Windows, run `tools/panel-shots.ps1` in the desktop session. It shoots each view in the dark and light themes at 360 and 480 px, with Orca's window minimized for the moment, then restores the window. Elsewhere, run `orca plugin shot <key> --panel owlgate --theme <t> --width <w>` with the window hidden.
+3. Read every PNG, compare it with the shots from before the change, and show the user the before and after.
+
+Orca 1.4.29x ends a multi-step `--act` on the panel's first view, so views more than one press away (the Defense and System tabs, an open model picker) still need a unit test on the rendered tree.
+
 ## After the pull request is merged
 
 Publish a release by default; the owner asked for this on 2026-12-07. Skip it only when the merge changes nothing users get (docs, tests or CI only) or the owner says not to.
