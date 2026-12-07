@@ -33,9 +33,18 @@ export function inferModelFamily(modelId: string): string {
   if (segments.length === 0 || segments.includes("group")) {
     return "unknown";
   }
-  // Check leaf model segment first so proxy prefixes like "magpie/codex/gpt-6-astra" resolve to the underlying family.
+  // Check leaf model segment (and dot-separated sub-tokens such as "us.anthropic.claude-...") first so regional/proxy prefixes resolve to the underlying family.
   for (let i = segments.length - 1; i >= 0; i -= 1) {
     const seg = segments[i]!;
+    const subTokens = seg.split(".").filter(Boolean);
+    for (let j = subTokens.length - 1; j >= 0; j -= 1) {
+      const tok = subTokens[j]!;
+      for (const entry of FAMILY_PREFIXES) {
+        if (tok.startsWith(entry.prefix)) {
+          return entry.family;
+        }
+      }
+    }
     for (const entry of FAMILY_PREFIXES) {
       if (seg.startsWith(entry.prefix)) {
         return entry.family;

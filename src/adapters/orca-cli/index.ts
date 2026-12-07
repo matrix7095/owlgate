@@ -86,7 +86,7 @@ export function parseAgentModels(
   const entries: ModelCatalogEntry[] = [];
   for (const m of parsed.result.models) {
     const id = m.id ?? m.resolvedModel;
-    if (!id || id.startsWith("group/") || id === "default") continue;
+    if (!id || id === "default" || id.split("/").includes("group")) continue;
     entries.push({
       agent: agentId,
       model: id,

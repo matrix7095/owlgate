@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_AGENT_TEMPLATES, parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
+import { BUILTIN_AGENT_TEMPLATES, extractJsonObject, parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
 import { capEffort } from "../../src/apps/cli/commands/worker-runner.js";
 import { attachOrcaContext, buildLiveSnapshot, matchRunWorkspace } from "../../src/apps/plugin/snapshot.js";
 
@@ -16,6 +16,22 @@ describe("run usage", () => {
     expect(parseTokenUsage(opencode, "")).toBe(305);
     expect(parseTokenUsage("done", "tokens used\n12,345\n")).toBe(12345);
     expect(parseTokenUsage("no usage here", "")).toBeNull();
+  });
+
+  it("extracts the final verdict JSON from multi-step OpenCode NDJSON and commentary braces", () => {
+    const text = (t: string) => JSON.stringify({ type: "text", part: { text: t } });
+    const stream = [
+      text(`Draft:\n\`\`\`json\n${JSON.stringify({ summary: "intermediate" })}\n\`\`\``),
+      text(JSON.stringify({ summary: "final" })),
+      JSON.stringify({ type: "step_finish" }),
+    ].join("\n");
+    expect((extractJsonObject(stream) as { summary?: string } | null)?.summary).toBe("final");
+
+    const unfenced = [
+      text("Note: brace {example} in prose"),
+      text(`Done:\n${JSON.stringify({ summary: "final-unfenced" })}`),
+    ].join("\n");
+    expect((extractJsonObject(unfenced) as { summary?: string } | null)?.summary).toBe("final-unfenced");
   });
 
   it("carries branch, model, tokens and duration into recent runs", () => {
@@ -77,20 +93,24 @@ describe("default reasoning effort", () => {
     expect(claude.buildArgs({ model: "opus", prompt: "" })).not.toContain("--effort");
     expect(codex.buildArgs({ model: "gpt-6.2-sol", prompt: "" }).join(" ")).not.toContain("model_reasoning_effort");
     expect(claude.buildArgs({ model: "opus", effort: "high", prompt: "" })).toContain("high");
-    const agyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "" });
+    const agyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "review this change" });
     expect(agy.binary).toBe("agy");
     expect(agyArgs).toContain("--mode");
     expect(agyArgs).toContain("plan");
-    expect(agyArgs.slice(-2)).toEqual(["-p", "-"]);
+    expect(agyArgs).toContain("--sandbox");
+    expect(agyArgs).toContain("--settings");
+    expect(agyArgs.slice(-2)).toEqual(["--print", "review this change"]);
     expect(agyArgs).not.toContain("--effort");
-    expect(agy.buildArgs({ model: "gemini-4-neon", effort: "high", prompt: "" })).toContain("--effort");
+    expect(agy.buildArgs({ model: "gemini-4-neon", effort: "high", prompt: "hi" })).toContain("--effort");
     const ocDefault = opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", prompt: "" });
     expect(opencode.binary).toBe("opencode");
     expect(ocDefault).toContain("--standalone");
     expect(ocDefault).toContain("plan");
     expect(ocDefault).toContain("magpie/codex/gpt-6-astra");
     expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#high");
-    expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra#low", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#low");
+    // Effort cap / explicit effort must override any existing inline #variant suffix.
+    expect(opencode.buildArgs({ model: "openai/gpt-6.1-sol#xhigh", effort: capEffort(undefined, "medium"), prompt: "" }).at(-1)).toBe("openai/gpt-6.1-sol#medium");
+    expect(opencode.buildArgs({ model: "openai/gpt-4.1", prompt: "" }).at(-1)).toBe("openai/gpt-4.1");
   });
 
   it("pins the cap when a capped run has no explicit effort", () => {

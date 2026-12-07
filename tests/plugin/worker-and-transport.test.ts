@@ -647,6 +647,15 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       "opencode:openai",
     ]);
 
+    const emptyInstalledCalls: string[] = [];
+    const emptyInstalled = await listModelsViaOrca(null, "orca", async (_bin, args) => {
+      emptyInstalledCalls.push(args.join(" "));
+      return { ok: true, result: { agents: [{ id: "unsupported-only", name: "Other" }] } };
+    });
+    expect(emptyInstalled.models).toEqual([]);
+    expect(emptyInstalled.error).toBeUndefined();
+    expect(emptyInstalledCalls).toEqual(["agent installed"]);
+
     const fake = createFakeOrca({});
     let attempts = 0;
     const activate = createPluginWorker({
