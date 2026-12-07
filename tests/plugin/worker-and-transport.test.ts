@@ -2123,7 +2123,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     for (const s of subs4) s.dispose();
 
     // Round 3 regressions: F2 (pipe-qualified keys), F3 (unresolved sibling blocks unique match), F4 (terminal event during startup), F5 (null startup preserves manual override), F7 (ORCA_USER_DATA_PATH), F8 (duplicate env names stay distinct), F9 (pairing rename on focused workspace), F10 (confirmed local stays local on ENOENT), F11 (recent cache hit updates activeHostId)
-    expect(orcaEnvironmentsFile("linux", { ORCA_USER_DATA_PATH: "/profiles/work" }, "/user")).toBe("/profiles/work/orca-environments.json");
+    expect(orcaEnvironmentsFile("linux", { ORCA_USER_DATA_PATH: "/profiles/work" }, "/user")).toBe(join("/profiles/work", "orca-environments.json"));
 
     const r3Events: Record<string, (p?: unknown) => Promise<void>> = {};
     const r3Pairs = [
