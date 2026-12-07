@@ -13,7 +13,7 @@ import {
   DEFAULT_RELEASE_TAG,
   execFileAsync,
   forgetSshAliasForPairedEnv,
-  knownSshAliasForPairedEnv,
+  sshAliasForPairedEnv,
   INSTALL_ERR,
   INSTALL_OK,
   isValidReleaseTag,
@@ -274,7 +274,8 @@ export type SpawnLike = (cmd: string, args: readonly string[]) => ChildProcessWi
 /** One long-lived `ssh target owlgate serve`: each request then costs one round trip instead of a connect and a Node start. */
 export class SshServeChannel {
   private readonly child: ChildProcessWithoutNullStreams;
-  private readonly pending = new Map<string, { readonly resolve: (r: CliTransportResult) => void; readonly timer: NodeJS.Timeout }>();
+  // The server answers one request at a time, in order; only the oldest request's deadline is running.
+  private readonly pending = new Map<string, { readonly resolve: (r: CliTransportResult) => void; readonly timeoutMs: number; timer: NodeJS.Timeout | null }>();
   private readonly ready: Promise<boolean>;
   private settleReady!: (ok: boolean) => void;
   private buf = "";
@@ -288,6 +289,7 @@ export class SshServeChannel {
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
     this.child.stderr.resume();
+    this.child.stdin.on("error", () => this.close());
     this.child.on("error", () => this.close());
     this.child.on("close", () => this.close());
     const connectTimer = setTimeout(() => this.close(), SERVE_CONNECT_TIMEOUT_MS);
@@ -300,11 +302,23 @@ export class SshServeChannel {
     this.touch();
     const id = String(++this.seq);
     return new Promise((resolve) => {
-      // A timed-out command would keep the sequential server busy; drop the channel so the next call starts clean.
-      const timer = setTimeout(() => { this.pending.delete(id); resolve({ ok: false, output: null, stale: true, error: `SSH serve timeout after ${timeoutMs}ms` }); this.close(); }, timeoutMs);
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve, timeoutMs, timer: null });
+      this.startHeadTimer();
       this.child.stdin.write(`${JSON.stringify({ id, args })}\n`);
     });
+  }
+
+  /** Requests behind the oldest one have not started yet, so their deadlines start when they reach the front. */
+  private startHeadTimer(): void {
+    const head = this.pending.entries().next().value;
+    if (!head || head[1].timer) return;
+    const [id, entry] = head;
+    // The server is stuck on this command and cannot reach the ones queued behind it: drop the channel.
+    entry.timer = setTimeout(() => {
+      this.pending.delete(id);
+      entry.resolve({ ok: false, output: null, stale: true, error: `SSH serve timeout after ${entry.timeoutMs}ms` });
+      this.close();
+    }, entry.timeoutMs);
   }
 
   close(): void {
@@ -312,7 +326,7 @@ export class SshServeChannel {
     this.closed = true;
     this.settleReady(false);
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    for (const { resolve, timer } of this.pending.values()) { clearTimeout(timer); resolve({ ok: false, output: null, stale: true, error: `SSH connection to ${this.target} closed.` }); }
+    for (const { resolve, timer } of this.pending.values()) { if (timer) clearTimeout(timer); resolve({ ok: false, output: null, stale: true, error: `SSH connection to ${this.target} closed.` }); }
     this.pending.clear();
     try { this.child.kill(); } catch {}
   }
@@ -341,7 +355,8 @@ export class SshServeChannel {
     const entry = typeof msg.id === "string" ? this.pending.get(msg.id) : undefined;
     if (!entry) return;
     this.pending.delete(msg.id as string);
-    clearTimeout(entry.timer);
+    if (entry.timer) clearTimeout(entry.timer);
+    this.startHeadTimer();
     if (typeof msg.error === "string") { entry.resolve({ ok: false, output: null, stale: true, error: msg.error }); return; }
     const checked = validateCliOutput(msg.output);
     entry.resolve(checked.ok ? { ok: checked.value.ok, output: checked.value } : { ok: false, output: null, stale: true, error: "Remote SSH JSON failed schema validation." });
@@ -463,7 +478,7 @@ export async function runRemoteCliViaOrca(
   if (hostId.startsWith(PAIRED_ENV_PREFIX)) {
     const envName = hostId.slice(PAIRED_ENV_PREFIX.length);
     // A paired server that is also an ~/.ssh/config host gets the one-round-trip channel; Orca's terminal path stays the fallback.
-    const alias = knownSshAliasForPairedEnv(envName);
+    const alias = await sshAliasForPairedEnv(envName);
     const fast = alias ? await trySshServe(alias, args, requestId, opts) : null;
     if (fast) { note(`SSH 长连接 · ${alias}（按配对地址自动匹配）`); return fast; }
     const res = await runCliOnPairedEnv(envName, args, requestId, opts);

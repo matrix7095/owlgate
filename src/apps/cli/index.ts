@@ -63,6 +63,8 @@ export async function serveCli(
 export async function runCliMain(): Promise<void> {
   if (process.argv[2] === "serve") {
     await serveCli(process.stdin, (l) => process.stdout.write(l));
+    // process.exit drops what a slow reader has not taken yet; exit once stdout has flushed.
+    await new Promise<void>((done) => process.stdout.write("", () => done()));
     process.exit(0);
   }
   const stdinText = readOptionalStdin();

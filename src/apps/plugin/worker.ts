@@ -453,9 +453,14 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   ): Promise<CockpitSnapshot> {
     const startedAt = Date.now();
     const nowIso = new Date().toISOString();
-    // `orca host list` costs ~0.5s; a forced refresh uses the cached list and renews it for the next one.
-    const cliHostsPromise = getCliHosts(false);
-    if (forceHosts) void cliHostsPromise.then(() => getCliHosts(true)).catch(() => {});
+    // `orca host list` costs ~0.5s; a forced refresh uses the cached list and renews it for the next one,
+    // unless the cached list lacks the requested host (a server paired since), which only a fresh list can show.
+    const cliHostsPromise = getCliHosts(false).then(async (cached) => {
+      if (!forceHosts) return cached;
+      if (requestedHostId !== "local" && !cached.hosts.some((h) => h.hostId === requestedHostId)) return await getCliHosts(true);
+      void getCliHosts(true).catch(() => {});
+      return cached;
+    });
     const [discovered, cliHostsRes, customTargets, cachedHosts] = await Promise.all([
       discoverOrcaHosts(orca),
       cliHostsPromise,

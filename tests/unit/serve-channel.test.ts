@@ -53,6 +53,28 @@ describe("SshServeChannel", () => {
     expect(ch.closed).toBe(true);
   });
 
+  it("starts a queued request's deadline only when the requests ahead of it are answered", async () => {
+    const f = fakeSsh();
+    const ch = new SshServeChannel("me@host", () => f.child);
+    f.reply({ ready: true });
+    const action = ch.request(["pause"], 500), poll = ch.request(["status"], 30);
+    await new Promise((r) => setTimeout(r, 60));
+    f.reply({ id: "1", output: okVersion });
+    expect(await action).toMatchObject({ ok: true });
+    expect(ch.closed).toBe(false);
+    expect(await poll).toMatchObject({ ok: false, error: expect.stringContaining("timeout") });
+  });
+
+  it("closes instead of crashing when the SSH input pipe breaks", async () => {
+    const f = fakeSsh();
+    const ch = new SshServeChannel("me@host", () => f.child);
+    f.reply({ ready: true });
+    const p = ch.request(["status"], 5_000);
+    await new Promise((r) => setTimeout(r, 10));
+    f.child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    expect(await p).toMatchObject({ ok: false, error: expect.stringContaining("closed") });
+  });
+
   it("fails pending requests when the connection drops and closes itself on a timeout", async () => {
     const f = fakeSsh();
     const ch = new SshServeChannel("me@host", () => f.child);
@@ -83,7 +105,7 @@ describe("sshEnv", () => {
 
 describe("paired server to SSH alias", () => {
   it("lists only concrete Host aliases", () => {
-    const cfg = "Host gcp-dev\n  HostName 100.122.70.39\nHost nas synology 10.10.10.100\nHost *\n  User x\nHost=web-1 !bad dev?\n  host-ish line\n";
+    const cfg = "Host gcp-dev\n  HostName 100.122.70.39\nHost nas synology 10.10.10.100 # retired.example\n# Host commented\nHost *\n  User x\nHost=web-1 !bad dev?\n  host-ish line\n";
     expect(parseSshConfigAliases(cfg)).toEqual(["gcp-dev", "nas", "synology", "10.10.10.100", "web-1"]);
   });
 

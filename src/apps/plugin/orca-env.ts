@@ -338,7 +338,7 @@ const SSH_ALIAS_RE = /^[A-Za-z0-9_][A-Za-z0-9._@-]*$/;
 export function parseSshConfigAliases(text: string): string[] {
   const out = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*Host(?:\s+|\s*=\s*)(.+)$/i.exec(line);
+    const m = /^\s*Host(?:\s+|\s*=\s*)(.+)$/i.exec(line.replace(/#.*/, ""));
     for (const alias of m ? m[1]!.trim().split(/\s+/) : []) if (SSH_ALIAS_RE.test(alias)) out.add(alias);
   }
   return [...out];
@@ -393,46 +393,68 @@ async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
   return typeof id === "string" && id !== "local" ? id : null;
 }
 
-const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
-const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly alias: string | null }>();
+type PairedEnvTarget = { readonly host: string; readonly runtimeId: string };
 
-export function forgetSshAliasForPairedEnv(envName: string): string | null {
-  const alias = sshAliasCache.get(envName)?.alias ?? null;
-  sshAliasCache.delete(envName);
-  return alias;
+// Re-read the pairing this often, so a name re-paired to another server stops using the old alias.
+const ENV_TARGET_MAX_AGE_MS = 10_000;
+const envTargetCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget | null }>();
+const envTargetInFlight = new Map<string, Promise<PairedEnvTarget | null>>();
+
+function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<PairedEnvTarget | null> {
+  const hit = envTargetCache.get(envName);
+  if (hit && Date.now() - hit.atMs < ENV_TARGET_MAX_AGE_MS) return Promise.resolve(hit.target);
+  const running = envTargetInFlight.get(envName);
+  if (running) return running;
+  const p = runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)
+    .then((listed) => pairedEnvTarget((listed as { result?: { environments?: unknown } }).result?.environments, envName))
+    .catch(() => null)
+    .then((target) => { envTargetCache.set(envName, { atMs: Date.now(), target }); return target; })
+    .finally(() => { if (envTargetInFlight.get(envName) === p) envTargetInFlight.delete(envName); });
+  envTargetInFlight.set(envName, p);
+  return p;
 }
 
+const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
+const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
-/** An `~/.ssh/config` alias proven to reach paired environment `envName` as the account running it, or null. */
-export function findSshAliasForPairedEnv(envName: string, orcaBin = resolveOrcaCliBin()): Promise<string | null> {
-  const hit = sshAliasCache.get(envName);
-  if (hit && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return Promise.resolve(hit.alias);
+function lookupSshAlias(envName: string, target: PairedEnvTarget): Promise<string | null> {
   const running = sshAliasInFlight.get(envName);
   if (running) return running;
   const p = (async () => {
     let alias: string | null = null;
     try {
-      const listed = (await runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)) as { result?: { environments?: unknown } };
-      const target = pairedEnvTarget(listed.result?.environments, envName);
-      const config = target ? readFileSync(join(homedir(), ".ssh", "config"), "utf8") : "";
-      if (target) alias = await pickSshAliasForPairedEnv(target, parseSshConfigAliases(config), sshConfigHostName, sshOrcaRuntimeId);
+      alias = await pickSshAliasForPairedEnv(target, parseSshConfigAliases(readFileSync(join(homedir(), ".ssh", "config"), "utf8")), sshConfigHostName, sshOrcaRuntimeId);
     } catch {
       alias = null;
     }
-    sshAliasCache.set(envName, { atMs: Date.now(), alias });
+    sshAliasCache.set(envName, { atMs: Date.now(), target, alias });
     return alias;
   })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
   sshAliasInFlight.set(envName, p);
   return p;
 }
 
-/** The alias known now. A missing or expired answer is looked up in the background, so no command waits for the SSH probes. */
-export function knownSshAliasForPairedEnv(envName: string): string | null {
+/**
+ * An `~/.ssh/config` alias proven to reach paired environment `envName`'s current pairing as the account running it.
+ * null while none is proven; a missing, expired or outdated answer is then looked up in the background, so no command waits for SSH probes.
+ */
+export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrcaCliBin()): Promise<string | null> {
+  const target = await currentPairedEnvTarget(envName, orcaBin);
+  if (!target) return null;
   const hit = sshAliasCache.get(envName);
-  if (!hit || Date.now() - hit.atMs >= (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) void findSshAliasForPairedEnv(envName);
-  return hit?.alias ?? null;
+  const current = hit && hit.target.runtimeId === target.runtimeId && hit.target.host === target.host;
+  if (current && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return hit.alias;
+  void lookupSshAlias(envName, target);
+  return null;
+}
+
+export function forgetSshAliasForPairedEnv(envName: string): string | null {
+  const alias = sshAliasCache.get(envName)?.alias ?? null;
+  sshAliasCache.delete(envName);
+  envTargetCache.delete(envName);
+  return alias;
 }
 
 function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
