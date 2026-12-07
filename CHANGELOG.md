@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2026-12-07)
+
+### Minor Changes
+
+- 4eefc13: feat(kernel,cli,plugin): coalesce active escalations per branch, add `owlgate dismiss`, and route pending decisions back to the main session
+
 ## 0.2.1 (2026-12-07)
 
 ### Patch Changes
