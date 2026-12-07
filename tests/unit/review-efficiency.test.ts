@@ -78,7 +78,7 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
     expect(packed.excludedGenerated).toEqual(["bin/owlgate.bundle.mjs"]);
     expect(packed.gitattributesChanged).toBe(false);
     expect(packed.truncated).toBe(false);
-    expect(packed.content).toContain("Excluded linguist-generated file(s)");
+    expect(packed.content).toContain("Excluded 1 linguist-generated file(s)");
     expect(packed.content).not.toContain("x".repeat(200));
 
     const srcIdx = packed.content.indexOf("diff --git a/src/core.ts");
@@ -523,6 +523,165 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
       else process.env["OWLGATE_STATE_DIR"] = prevState;
       if (prevCfg === undefined) delete process.env["OWLGATE_CONFIG_DIR"];
       else process.env["OWLGATE_CONFIG_DIR"] = prevCfg;
+    }
+  });
+
+  it("supports root [attr] macros, literal POSIX/bracket filenames, and bounded generated-file headers (F4/F5/F6)", () => {
+    const { repo, commit } = initGitRepo();
+    mkdirSync(join(repo, "sub"), { recursive: true });
+    mkdirSync(join(repo, "generated"), { recursive: true });
+    writeFileSync(
+      join(repo, ".gitattributes"),
+      "[attr]handwritten -linguist-generated\n*.ts linguist-generated\nmanual.ts handwritten\n",
+    );
+    writeFileSync(join(repo, "sub", ".gitattributes"), "keep.ts handwritten\n");
+    writeFileSync(join(repo, "manual.ts"), "export const m = 1;\n");
+    writeFileSync(join(repo, "sub", "keep.ts"), "export const k = 1;\n");
+    writeFileSync(join(repo, "sub", "auto.ts"), "export const a = 1;\n");
+    const baseSha = commit("chore: base with macro attributes");
+
+    // F4: root and nested macro rules must restore handwritten files to visibility.
+    writeFileSync(join(repo, "manual.ts"), "export const m = 2;\n");
+    writeFileSync(join(repo, "sub", "keep.ts"), "export const k = 2;\n");
+    writeFileSync(join(repo, "sub", "auto.ts"), "export const a = 2;\n");
+    // F5: literal POSIX `:(draft).ts` and bracketed `[id].ts` filenames must not fail or match siblings.
+    writeFileSync(join(repo, ":(draft).ts"), "export const draft = true;\n");
+    writeFileSync(join(repo, "sub", "[id].ts"), "export const route = 1;\n");
+    // F6: many generated files must never cause content.length to exceed maxChars.
+    for (let i = 0; i < 60; i++) {
+      writeFileSync(join(repo, "generated", `Component${i}.ts`), `export const c${i} = ${i};\n`);
+    }
+    const headSha = commit("feat: macro, literal path, and many generated files");
+
+    const genSet = listBaseLinguistGeneratedPaths(repo, baseSha, [
+      "manual.ts",
+      "sub/keep.ts",
+      "sub/auto.ts",
+    ]);
+    expect(genSet.has("manual.ts")).toBe(false);
+    expect(genSet.has("sub/keep.ts")).toBe(false);
+    expect(genSet.has("sub/auto.ts")).toBe(true);
+
+    const packed = buildPrioritizedReviewDiff({
+      repoRoot: repo,
+      baseSha,
+      fromSha: baseSha,
+      toSha: headSha,
+      maxChars: 2_000,
+    });
+    expect(packed.content.length).toBeLessThanOrEqual(2_000);
+    expect(packed.truncated).toBe(true);
+    expect(packed.content).toContain("manual.ts");
+    expect(packed.content).toContain("sub/keep.ts");
+    expect(packed.content).toContain(":(draft).ts");
+    expect(packed.content).toContain("(+");
+  });
+
+  it("ignores discarded or downgraded replacement findings in reconcilePriorFindings (F1)", () => {
+    const r1ProtectedP0 = makeApprovedVerdict({
+      decision: "REJECTED",
+      findings: [
+        {
+          id: "F1",
+          severity: "P0",
+          category: "security",
+          title: "Protected static P0",
+          proof_type: "file_line_trace",
+          trace: ["src/auth.ts:10"],
+          risk_flags: ["security"],
+        },
+      ],
+    });
+    const r2DroppedRepro = makeApprovedVerdict({
+      decision: "REJECTED",
+      findings: [
+        {
+          id: "F1",
+          severity: "P1",
+          category: "bug",
+          title: "Dropped replacement repro",
+          proof_type: "command_output",
+          repro: { cmd: "true", expect: { exit: 1 } },
+        },
+      ],
+      prior_finding_statuses: [{ id: "F1", status: "NOT_ADDRESSED" }],
+    });
+    const afterDropped = reconcilePriorFindings([
+      { verdict: r1ProtectedP0 },
+      { verdict: r2DroppedRepro, droppedIds: new Set(["F1"]), blockingIds: new Set(["F1"]) },
+    ]);
+    expect(afterDropped.get("F1")?.severity).toBe("P0");
+    expect(afterDropped.get("F1")?.risk_flags).toEqual(["security"]);
+    expect(afterDropped.get("F1")?.repro).toBeUndefined();
+
+    const r2DowngradedStatic = makeApprovedVerdict({
+      decision: "REJECTED",
+      findings: [
+        {
+          id: "F1",
+          severity: "P1",
+          category: "bug",
+          title: "Downgraded non-risk trace",
+          proof_type: "file_line_trace",
+          trace: ["src/auth.ts:10"],
+        },
+      ],
+      prior_finding_statuses: [{ id: "F1", status: "NOT_ADDRESSED" }],
+    });
+    const afterDowngraded = reconcilePriorFindings([
+      { verdict: r1ProtectedP0 },
+      { verdict: r2DowngradedStatic, blockingIds: new Set(["F1"]) },
+    ]);
+    expect(afterDowngraded.get("F1")?.severity).toBe("P0");
+    expect(afterDowngraded.get("F1")?.risk_flags).toEqual(["security"]);
+  });
+
+  it("ignores sibling-checkout WAIVE_AND_MERGE arbitration when head_sha differs (F3)", () => {
+    const dir = mkTemp("owlgate-arb-head-");
+    const ledger = new SqliteLedger(join(dir, "ledger.sqlite"));
+    try {
+      const base = "a".repeat(40);
+      const disputedHead = "b".repeat(40);
+      const siblingHead = "c".repeat(40);
+      ledger.appendEvent({
+        run_id: "qa-orig",
+        at: "2026-12-07T00:01:00Z",
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "release-qa",
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: "o/r", branch: "feat", base_sha: base, head_sha: disputedHead, gate: "release-qa", round: 1 },
+      });
+      ledger.appendEvent({
+        run_id: "qa-orig",
+        at: "2026-12-07T00:01:30Z",
+        phase: "completed",
+        kind: "settled",
+        decision: "REJECTED",
+        reason: "rejected",
+        evidence_ref: "",
+        result: "SETTLED_REJECTED",
+        rollback_plan: "",
+        payload: { repo: "o/r", gate: "release-qa", decision: "REJECTED", blockingFindingIds: ["F1"] },
+      });
+      ledger.appendEvent({
+        run_id: "arb-sibling",
+        at: "2026-12-07T00:02:00Z",
+        phase: "completed",
+        kind: "settled",
+        decision: "WAIVE_AND_MERGE",
+        reason: "waived sibling",
+        evidence_ref: "",
+        result: "SETTLED_WAIVE_AND_MERGE",
+        rollback_plan: "",
+        payload: { repo: "o/r", gate: "arbitration", disputed_run_id: "qa-orig", head_sha: siblingHead, waived_finding_ids: ["F1"] },
+      });
+      expect(ledger.listBranchReleaseQaHistory("o/r", "feat", base).latestRejectedRun?.run_id).toBe("qa-orig");
+    } finally {
+      ledger.close();
     }
   });
 });

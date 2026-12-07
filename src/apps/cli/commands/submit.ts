@@ -51,19 +51,54 @@ import {
   runGateWithModelFallback,
 } from "./worker-runner.js";
 
+export interface PriorVerdictRoundEntry {
+  readonly verdict: Verdict | null;
+  readonly droppedIds?: ReadonlySet<string>;
+  readonly downgradedIds?: ReadonlySet<string>;
+  readonly blockingIds?: ReadonlySet<string>;
+}
+
 export function reconcilePriorFindings(
-  verdictsChronological: readonly (Verdict | null)[],
+  roundsChronological: readonly (Verdict | PriorVerdictRoundEntry | null)[],
 ): Map<string, Verdict["findings"][number]> {
   const byId = new Map<string, Verdict["findings"][number]>();
-  for (const v of verdictsChronological) {
+  for (const entry of roundsChronological) {
+    if (!entry) continue;
+    const isWrapped = "verdict" in entry;
+    const v = isWrapped ? entry.verdict : entry;
+    const droppedIds = isWrapped ? entry.droppedIds : undefined;
+    const downgradedIds = isWrapped ? entry.downgradedIds : undefined;
     if (!v) continue;
     for (const f of v.findings) {
+      // Never let evidence that settlement discarded (dropped) or downgraded overwrite an active prior finding (F1).
+      if (droppedIds?.has(f.id) || downgradedIds?.has(f.id)) {
+        continue;
+      }
       if (f.resolved === true) {
         byId.delete(f.id);
       } else if (f.severity === "P0" || f.severity === "P1") {
-        // Replace verbatim: status-only carry-overs retain the prior entry (with its repro), while a newer
-        // finding entry replaces it without inheriting an older repro onto independent P0/static evidence (F2).
-        byId.set(f.id, f);
+        const prev = byId.get(f.id);
+        // A P1 static trace without repro cannot independently establish a blocker; when an earlier finding already
+        // exists for this ID, ignore the non-blocking trace so it cannot strip prior severity, risk_flags, or repro (F1).
+        const isNonBlockingStaticTrace =
+          f.proof_type === "file_line_trace" &&
+          !f.repro &&
+          !(f.severity === "P0" && (f.risk_flags?.length ?? 0) > 0);
+        if (prev && isNonBlockingStaticTrace) {
+          continue;
+        }
+        // Status-only carry-overs retain the prior entry (with its repro), while a newer surviving finding replaces
+        // it verbatim so an older repro cannot clear newer independent P0/static evidence.
+        if (prev && (prev.severity === "P0" || (prev.risk_flags?.length ?? 0) > 0)) {
+          const mergedRiskFlags = [...new Set([...(prev.risk_flags ?? []), ...(f.risk_flags ?? [])])];
+          byId.set(f.id, {
+            ...f,
+            severity: prev.severity === "P0" ? "P0" : f.severity,
+            ...(mergedRiskFlags.length > 0 ? { risk_flags: mergedRiskFlags } : {}),
+          });
+        } else {
+          byId.set(f.id, f);
+        }
       }
     }
   }
@@ -348,9 +383,13 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
     const priorFindingDetailsById =
       isDeltaEligible && priorRejectedRun && priorVerdict
         ? reconcilePriorFindings(
-            branchHistory.rejectedRuns.map((r) =>
-              r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id),
-            ),
+            branchHistory.rejectedRuns.map((r) => {
+              const meta = branchHistory.rejectedSettlementMetaByRun.get(r.run_id);
+              return {
+                verdict: r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id),
+                ...(meta ? { droppedIds: meta.droppedIds, downgradedIds: meta.downgradedIds, blockingIds: meta.blockingIds } : {}),
+              };
+            }),
           )
         : new Map<string, Verdict["findings"][number]>();
 
@@ -374,6 +413,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       ).filter((id) => !waivedSet.has(id));
       const priorReproCheck = verifyPriorReprosFixed({
         repoRoot,
+        baseSha,
         headSha: quad.head_sha,
         priorVerdict,
         priorFindings: [...priorFindingDetailsById.values()],

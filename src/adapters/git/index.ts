@@ -573,10 +573,23 @@ export function classifyReviewDiffTier(relPath: string): 0 | 1 | 2 | 3 {
   return 1;
 }
 
-function parseGitattributesLine(line: string): { readonly pattern: string; readonly generated: boolean } | null {
+type ParsedAttrLine =
+  | { readonly kind: "macro"; readonly name: string; readonly tokens: readonly string[] }
+  | { readonly kind: "rule"; readonly pattern: string; readonly tokens: readonly string[] };
+
+function parseGitattributesRawLine(line: string): ParsedAttrLine | null {
   const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!") || trimmed.startsWith("[attr]")) {
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!")) {
     return null;
+  }
+  if (trimmed.startsWith("[attr]")) {
+    const body = trimmed.slice("[attr]".length);
+    const ws = /\s/.exec(body);
+    if (!ws || ws.index <= 0) return null;
+    const name = body.slice(0, ws.index);
+    const rest = body.slice(ws.index).trim();
+    if (!name || !rest) return null;
+    return { kind: "macro", name, tokens: rest.split(/\s+/).filter(Boolean) };
   }
   let pattern = "";
   let rest = "";
@@ -606,19 +619,63 @@ function parseGitattributesLine(line: string): { readonly pattern: string; reado
     rest = trimmed.slice(ws.index).trim();
   }
   if (!pattern || !rest) return null;
+  return { kind: "rule", pattern, tokens: rest.split(/\s+/).filter(Boolean) };
+}
+
+function invertAttrToken(token: string): string {
+  if (token.startsWith("!")) return token;
+  if (token.startsWith("-")) return token.slice(1);
+  const eqIdx = token.indexOf("=");
+  if (eqIdx > 0) {
+    const name = token.slice(0, eqIdx);
+    const val = token.slice(eqIdx + 1);
+    return val === "false" ? name : `-${name}`;
+  }
+  return `-${token}`;
+}
+
+function unsetAttrToken(token: string): string {
+  const stripped = token.replace(/^[-!]/, "");
+  const eqIdx = stripped.indexOf("=");
+  const name = eqIdx > 0 ? stripped.slice(0, eqIdx) : stripped;
+  return `!${name}`;
+}
+
+function resolveLinguistGeneratedFromTokens(
+  tokens: readonly string[],
+  macros: ReadonlyMap<string, readonly string[]>,
+  visited: ReadonlySet<string> = new Set(),
+): boolean | null {
   let generated: boolean | null = null;
-  for (const token of rest.split(/\s+/)) {
+  for (const token of tokens) {
     if (token === "linguist-generated" || token === "linguist-generated=true") {
       generated = true;
-    } else if (
+      continue;
+    }
+    if (
       token === "-linguist-generated" ||
       token === "!linguist-generated" ||
       token === "linguist-generated=false"
     ) {
       generated = false;
+      continue;
     }
+    const mode = token.startsWith("-") ? "invert" : token.startsWith("!") ? "unset" : "direct";
+    const macroName = mode === "direct" ? token : token.slice(1);
+    const expansion = macros.get(macroName);
+    if (!expansion || visited.has(macroName)) continue;
+    const nextVisited = new Set(visited);
+    nextVisited.add(macroName);
+    const expandedTokens =
+      mode === "invert"
+        ? expansion.map(invertAttrToken)
+        : mode === "unset"
+          ? expansion.map(unsetAttrToken)
+          : expansion;
+    const nested = resolveLinguistGeneratedFromTokens(expandedTokens, macros, nextVisited);
+    if (nested !== null) generated = nested;
   }
-  return generated === null ? null : { pattern, generated };
+  return generated;
 }
 
 export function listBaseLinguistGeneratedPaths(
@@ -637,17 +694,28 @@ export function listBaseLinguistGeneratedPaths(
       .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
     if (attrFiles.length === 0) return new Set();
 
+    const macros = new Map<string, readonly string[]>();
     const state = new Map<string, boolean>();
     const normalizedPaths = paths.map((p) => ({ raw: p, norm: p.replace(/\\/g, "/") }));
     for (const attrFile of attrFiles) {
       const content = readGitFileAtRef(repoRoot, baseSha, attrFile);
       if (content === null) continue;
-      const dirPrefix = attrFile === ".gitattributes" ? "" : attrFile.slice(0, -".gitattributes".length);
+      const isRootAttr = attrFile === ".gitattributes";
+      const dirPrefix = isRootAttr ? "" : attrFile.slice(0, -".gitattributes".length);
       for (const line of content.split(/\r?\n/)) {
-        const rule = parseGitattributesLine(line);
-        if (!rule) continue;
-        const hasSlash = rule.pattern.includes("/");
-        const pat = rule.pattern.startsWith("/") ? rule.pattern.slice(1) : rule.pattern;
+        const parsed = parseGitattributesRawLine(line);
+        if (!parsed) continue;
+        if (parsed.kind === "macro") {
+          // Per gitattributes(5), [attr] macro definitions are valid only in the top-level .gitattributes.
+          if (isRootAttr) {
+            macros.set(parsed.name, parsed.tokens);
+          }
+          continue;
+        }
+        const generated = resolveLinguistGeneratedFromTokens(parsed.tokens, macros);
+        if (generated === null) continue;
+        const hasSlash = parsed.pattern.includes("/");
+        const pat = parsed.pattern.startsWith("/") ? parsed.pattern.slice(1) : parsed.pattern;
         if (!pat) continue;
         const matcher = picomatch(pat, { dot: true });
         for (const item of normalizedPaths) {
@@ -655,7 +723,7 @@ export function listBaseLinguistGeneratedPaths(
           const rel = dirPrefix ? item.norm.slice(dirPrefix.length) : item.norm;
           const target = hasSlash ? rel : basename(rel);
           if (matcher(target)) {
-            state.set(item.raw, rule.generated);
+            state.set(item.raw, generated);
           }
         }
       }
@@ -682,10 +750,28 @@ function diffPathsInChunks(
   const CHUNK_SIZE = 100;
   for (let i = 0; i < paths.length; i += CHUNK_SIZE) {
     const slice = paths.slice(i, i + CHUNK_SIZE);
-    const part = runGitRaw(repoRoot, ["diff", fromSha, toSha, "--", ...slice]);
+    // --literal-pathspecs prevents POSIX filenames like `:(draft).ts` or `[id].ts` from triggering Git pathspec magic/globs (F5).
+    const part = runGitRaw(repoRoot, ["--literal-pathspecs", "diff", fromSha, toSha, "--", ...slice]);
     if (part.length > 0) chunks.push(part);
   }
   return chunks.join("");
+}
+
+function formatBoundedExcludedList(excluded: readonly string[], baseSha: string, maxChars: number): string {
+  const MAX_LISTED = 20;
+  const prefix = `Excluded ${excluded.length} linguist-generated file(s) from inline diff (resolved from base ${baseSha.slice(0, 12)}): `;
+  const shown: string[] = [];
+  let used = prefix.length;
+  for (const p of excluded.slice(0, MAX_LISTED)) {
+    const sep = shown.length > 0 ? ", " : "";
+    if (shown.length > 0 && used + sep.length + p.length + 48 > maxChars) break;
+    shown.push(p);
+    used += sep.length + p.length;
+  }
+  const omitted = excluded.length - shown.length;
+  const suffix = omitted > 0 ? `, ... (+${omitted} more).` : ".";
+  const line = `${prefix}${shown.join(", ")}${suffix}`;
+  return line.length > maxChars ? `${line.slice(0, Math.max(0, maxChars - 3))}...` : line;
 }
 
 export function buildPrioritizedReviewDiff(input: {
@@ -726,13 +812,24 @@ export function buildPrioritizedReviewDiff(input: {
     if (part.length > 0) bodyParts.push(part);
   }
   const body = bodyParts.join("");
-  const totalChars = body.length;
-  const truncated = totalChars > input.maxChars;
 
+  const headerBudget = Math.min(4_000, Math.floor(input.maxChars * 0.25));
   const headerLines: string[] = [];
-  if (truncated || excludedGenerated.length > 0 || gitattributesChanged) {
+  let headerClipped = false;
+  if (body.length > input.maxChars || excludedGenerated.length > 0 || gitattributesChanged) {
     const stat = runGitRaw(input.repoRoot, ["diff", "--stat", input.fromSha, input.toSha]).trim();
-    if (stat) headerLines.push(stat);
+    if (stat) {
+      const statBudget = Math.max(256, Math.floor(headerBudget * 0.6));
+      if (stat.length > statBudget) {
+        const lines = stat.split("\n");
+        const summaryLine = lines[lines.length - 1] ?? "";
+        const headBudget = Math.max(0, statBudget - summaryLine.length - 32);
+        headerLines.push(`${stat.slice(0, headBudget).trimEnd()}\n... (--stat truncated)\n${summaryLine}`);
+        headerClipped = true;
+      } else {
+        headerLines.push(stat);
+      }
+    }
   }
   if (gitattributesChanged) {
     headerLines.push(
@@ -740,14 +837,35 @@ export function buildPrioritizedReviewDiff(input: {
     );
   }
   if (excludedGenerated.length > 0) {
-    headerLines.push(
-      `Excluded linguist-generated file(s) from inline diff (resolved from base ${input.baseSha.slice(0, 12)}): ${excludedGenerated.join(", ")}.`,
+    const excludedLine = formatBoundedExcludedList(
+      excludedGenerated,
+      input.baseSha,
+      Math.max(200, Math.floor(headerBudget * 0.4)),
     );
+    if (excludedGenerated.length > 20 || excludedLine.includes("(+")) {
+      headerClipped = true;
+    }
+    headerLines.push(excludedLine);
   }
 
-  const clippedBody = truncated ? body.slice(0, input.maxChars) : body;
-  const content = headerLines.length > 0 ? `${headerLines.join("\n")}\n\n${clippedBody}` : clippedBody;
-  return { content, truncated, totalChars, excludedGenerated, gitattributesChanged };
+  let headerText = headerLines.join("\n");
+  if (headerText.length > input.maxChars) {
+    headerText = headerText.slice(0, input.maxChars);
+    headerClipped = true;
+  }
+  const sep = headerText.length > 0 && body.length > 0 ? "\n\n" : "";
+  const bodyBudget = Math.max(0, input.maxChars - headerText.length - sep.length);
+  const bodyTruncated = body.length > bodyBudget;
+  const clippedBody = bodyTruncated ? body.slice(0, bodyBudget) : body;
+  const content = headerText.length > 0 ? `${headerText}${sep}${clippedBody}` : clippedBody;
+  const totalChars = headerText.length + sep.length + body.length;
+  return {
+    content,
+    truncated: bodyTruncated || headerClipped,
+    totalChars,
+    excludedGenerated,
+    gitattributesChanged,
+  };
 }
 
 export function readCommitIntentSummary(
