@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import type { ModelCatalogEntry } from "../../kernel/seams.js";
+import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 
 export const MIN_ORCA_VERSION = "1.4.290";
 
@@ -181,4 +182,50 @@ export function createOrcaTerminalWorker(input: {
   } catch {
     return { ok: false, terminalId: null };
   }
+}
+
+export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent[] {
+  let parsed: {
+    ok?: boolean;
+    result?: {
+      agents?: Array<{
+        agent?: unknown;
+        model?: unknown;
+        state?: unknown;
+        paneKey?: unknown;
+        title?: unknown;
+        orcaSessionId?: unknown;
+        sessionId?: unknown;
+      }>;
+    };
+  };
+  try {
+    parsed = JSON.parse(jsonRaw) as typeof parsed;
+  } catch {
+    return [];
+  }
+  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+  const out: OrcaWorktreeAgent[] = [];
+  for (const a of parsed.result.agents) {
+    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
+    out.push({
+      agent: a.agent,
+      ...(typeof a.model === "string" ? { model: a.model } : {}),
+      ...(typeof a.state === "string" ? { state: a.state } : {}),
+      ...(typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {}),
+      ...(typeof a.title === "string" ? { title: a.title } : {}),
+      ...(typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {}),
+      ...(typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}),
+    });
+  }
+  return out;
+}
+
+export function listOrcaWorktreeAgents(
+  worktree = "current",
+  execFn: OrcaExecFn = defaultOrcaExec,
+): readonly OrcaWorktreeAgent[] {
+  const raw = execFn(["agent", "list", "--worktree", worktree, "--json"]);
+  if (!raw) return [];
+  return parseWorktreeAgents(raw);
 }

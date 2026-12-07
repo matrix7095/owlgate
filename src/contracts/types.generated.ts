@@ -167,6 +167,58 @@ export interface SelectedModel {
   family?: string;
 }
 
+// Source: contracts/schemas/policy.schema.json
+export type PolicyRule = ConditionalPolicyRule | DefaultPolicyRule;
+
+export interface OwlGatePolicy {
+  version: 1;
+  enforce?: boolean;
+  roles: {
+    oracle: RoleCandidate[];
+    reviewer: RoleCandidate[];
+  };
+  review?: {
+    reviewer_family?: "prefer_cross" | "require_cross" | "any";
+    arbitrate_after?: number;
+    max_rounds?: number;
+    rotate_after_rounds?: number;
+    rotate_after_tokens?: number;
+    timeout_minutes?: number;
+  };
+  /**
+   * @minItems 1
+   */
+  rules: [PolicyRule, ...PolicyRule[]];
+}
+export interface RoleCandidate {
+  agent: string;
+  model: string;
+  effort?: "low" | "medium" | "high" | "xhigh";
+}
+export interface ConditionalPolicyRule {
+  when: RuleCondition;
+  then: RuleAction;
+}
+export interface RuleCondition {
+  /**
+   * @minItems 1
+   */
+  paths?: [string, ...string[]];
+  only?: boolean;
+  lines_changed?: string;
+  risk?: "L0" | "L1" | "L2";
+  event?: "push" | "pr_create" | "pr_merge" | "manual";
+}
+export interface RuleAction {
+  action: "review" | "skip" | "human";
+  effort?: "low" | "medium" | "high" | "xhigh";
+  model?: string;
+}
+export interface DefaultPolicyRule {
+  default: null | true;
+  then: RuleAction;
+}
+
 // Source: contracts/schemas/verdict.schema.json
 export type RiskFlag = "security" | "data_loss" | "irreversible";
 

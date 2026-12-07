@@ -29,6 +29,7 @@ import {
   handlePresence,
   handleTrail,
 } from "./commands/merge-ops.js";
+import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 
 export const CLI_VERSION = "0.4.3";
 
@@ -57,6 +58,8 @@ export const CLI_COMMANDS: Readonly<
   key: { stability: "stable", summary: "Export, import, or rotate repository attestation keys" },
   forge: { stability: "stable", summary: "Configure forge branch protection and CI checks" },
   config: { stability: "stable", summary: "Inspect or update repository policy, model, and hook settings" },
+  policy: { stability: "stable", summary: "Dry-run v1 policy engine against current changes (`policy test`)" },
+  why: { stability: "stable", summary: "Explain which policy rule matched and why a model was chosen" },
   self: { stability: "stable", summary: "Pin or rollback owlgate version" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
@@ -105,6 +108,12 @@ export async function dispatchCli(
         break;
       case "config":
         res = await handleConfig(parsed, ctx);
+        break;
+      case "policy":
+        res = await handlePolicy(parsed, ctx);
+        break;
+      case "why":
+        res = await handleWhy(parsed, ctx);
         break;
       case "key":
         res = handleKey(parsed, ctx);

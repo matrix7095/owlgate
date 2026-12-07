@@ -1,0 +1,396 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CliOutput } from "../../../contracts/index.js";
+import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
+import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
+import {
+  getMergeBase,
+  resolveDefaultBranch,
+  resolveDefaultTargetRef,
+  resolveRepoRoot,
+  runGitRaw,
+} from "../../../adapters/git/index.js";
+import {
+  discoverOrcaModelCatalog,
+  listOrcaWorktreeAgents,
+} from "../../../adapters/orca-cli/index.js";
+import {
+  decide,
+  inferAuthorFamily,
+  totalLinesChanged,
+  type AvailableModel,
+  type ChangedFileStat,
+  type PolicyDecision,
+  type PolicyEvent,
+} from "../../../kernel/policy.js";
+import { assessRisk } from "../../../kernel/risk.js";
+import type { OrcaWorktreeAgent } from "../../../ports/orca.js";
+import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import type { CliRuntimeContext } from "./init-doctor.js";
+
+const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
+
+function parseNumstatZ(raw: string): ChangedFileStat[] {
+  const tokens = raw.split("\0");
+  const out: ChangedFileStat[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const parts = entry.split("\t");
+    if (parts.length < 3) continue;
+    const addedRaw = parts[0] ?? "0";
+    const deletedRaw = parts[1] ?? "0";
+    const pathPart = parts.slice(2).join("\t");
+    const added = addedRaw === "-" ? 0 : Number.parseInt(addedRaw, 10) || 0;
+    const deleted = deletedRaw === "-" ? 0 : Number.parseInt(deletedRaw, 10) || 0;
+    if (pathPart === "") {
+      // Rename/copy with -z: "\0<old>\0<new>"
+      const oldPath = tokens[i + 1];
+      const newPath = tokens[i + 2];
+      i += 2;
+      const target = newPath || oldPath;
+      if (target) {
+        out.push({ path: target, added, deleted });
+      }
+    } else {
+      out.push({ path: pathPart, added, deleted });
+    }
+  }
+  return out;
+}
+
+function countFileLines(filePath: string): number {
+  try {
+    const buf = readFileSync(filePath);
+    if (buf.length === 0) return 0;
+    let count = 1;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 0) return 0; // binary
+      if (buf[i] === 0x0a) count += 1;
+    }
+    return buf[buf.length - 1] === 0x0a ? count - 1 : count;
+  } catch {
+    return 0;
+  }
+}
+
+export function collectChangedFileStats(repoRoot: string): readonly ChangedFileStat[] {
+  const statusRaw = runGitRaw(repoRoot, ["status", "--porcelain"]).trim();
+  if (statusRaw.length > 0) {
+    const byPath = new Map<string, { added: number; deleted: number }>();
+    let trackedRaw = "";
+    try {
+      trackedRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "HEAD"]);
+    } catch {
+      try {
+        trackedRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "--cached"]);
+      } catch {
+        trackedRaw = "";
+      }
+    }
+    for (const stat of parseNumstatZ(trackedRaw)) {
+      const prev = byPath.get(stat.path);
+      byPath.set(stat.path, {
+        added: (prev?.added ?? 0) + stat.added,
+        deleted: (prev?.deleted ?? 0) + stat.deleted,
+      });
+    }
+
+    try {
+      const untrackedRaw = runGitRaw(repoRoot, [
+        "ls-files",
+        "-z",
+        "--others",
+        "--exclude-standard",
+      ]);
+      for (const relPath of untrackedRaw.split("\0").filter(Boolean)) {
+        if (!byPath.has(relPath)) {
+          byPath.set(relPath, { added: countFileLines(join(repoRoot, relPath)), deleted: 0 });
+        }
+      }
+    } catch {
+    }
+
+    return Array.from(byPath.entries()).map(([path, stats]) => ({
+      path,
+      added: stats.added,
+      deleted: stats.deleted,
+    }));
+  }
+
+  try {
+    const defaultBranch = resolveDefaultBranch(repoRoot);
+    const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+    const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
+    const diffRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
+    return parseNumstatZ(diffRaw);
+  } catch {
+    return [];
+  }
+}
+
+async function resolveAvailableModels(ctx: CliRuntimeContext): Promise<readonly AvailableModel[]> {
+  if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
+    try {
+      const agents = await ctx.orca.listInstalledAgents();
+      const out: AvailableModel[] = [];
+      for (const agent of agents) {
+        const models = await ctx.orca.listModels(agent.id);
+        for (const m of models) {
+          out.push({ agent: m.agent, model: m.model, family: m.family });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  try {
+    return discoverOrcaModelCatalog().map((entry) => ({
+      agent: entry.agent,
+      model: entry.model,
+      family: entry.family,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function resolveAuthor(
+  ctx: CliRuntimeContext,
+): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
+  let agents: readonly OrcaWorktreeAgent[] = [];
+  if (ctx.orca?.listAgents) {
+    try {
+      agents = await ctx.orca.listAgents("current");
+    } catch {
+      agents = [];
+    }
+  } else {
+    try {
+      agents = listOrcaWorktreeAgents("current");
+    } catch {
+      agents = [];
+    }
+  }
+
+  if (agents.length === 0) {
+    return { authorAgent: null, authorFamily: null };
+  }
+
+  const callerPane = process.env["ORCA_PANE_KEY"]?.trim();
+  const matched =
+    (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
+    agents.find((a) => a.state === "working") ??
+    agents[0];
+
+  const authorAgent = matched?.agent ?? null;
+  const authorFamily = inferAuthorFamily(authorAgent, matched?.model ?? null);
+  return { authorAgent, authorFamily };
+}
+
+function decisionToPayloadFields(decision: PolicyDecision): Record<string, unknown> {
+  if (decision.action === "review" || decision.action === "arbitrate") {
+    return {
+      action: decision.action,
+      role: decision.role,
+      ruleIndex: decision.action === "review" ? decision.ruleIndex : null,
+      reason: decision.reason,
+      agent: decision.pick.agent,
+      model: decision.pick.model,
+      effort: decision.pick.effort,
+      family: decision.pick.family,
+      crossFamily: decision.pick.crossFamily,
+      ...(decision.action === "review" ? { reuseSession: decision.reuseSession } : {}),
+    };
+  }
+  if (decision.action === "no_model") {
+    return { action: decision.action, role: decision.role, ruleIndex: decision.ruleIndex ?? null, reason: decision.reason };
+  }
+  return { action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason };
+}
+
+function buildHumanSummary(data: Record<string, unknown>): string {
+  const action = typeof data["action"] === "string" ? data["action"] : "unknown";
+  const ruleIndex = typeof data["ruleIndex"] === "number" ? `#${data["ruleIndex"]}` : "无";
+  const reason = typeof data["reason"] === "string" ? data["reason"] : "";
+  const agent = typeof data["agent"] === "string" ? data["agent"] : null;
+  const model = typeof data["model"] === "string" ? data["model"] : null;
+  const effort = typeof data["effort"] === "string" ? data["effort"] : null;
+  const family = typeof data["family"] === "string" ? data["family"] : null;
+  const cf = data["crossFamily"];
+  const parts: string[] = [`决策: ${action}（规则 ${ruleIndex}）`];
+  if (agent && model) {
+    const famLabel = cf === true ? "跨家族" : cf === false ? "同家族" : "家族未定";
+    parts.push(`模型: ${agent}/${model}${effort ? ` (${effort})` : ""}${family ? ` [${family}, ${famLabel}]` : ""}`);
+  }
+  if (reason) parts.push(`原因: ${reason}`);
+  return parts.join(" | ");
+}
+
+async function evaluatePolicyForRepo(
+  event: PolicyEvent,
+  ctx: CliRuntimeContext,
+  commandName: string,
+): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const repoRoot = resolveRepoRoot(ctx.cwd);
+  const loaded = loadPolicy(repoRoot);
+  if (!loaded.ok) {
+    return errorOutput(commandName, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, {
+      path: loaded.path,
+      source: loaded.source,
+      issues: loaded.issues,
+    });
+  }
+
+  const changedFiles = collectChangedFileStats(repoRoot);
+  const glob = new PicomatchGlobMatcher();
+  const l2Rules = loadBundledL2Rules(repoRoot);
+  const riskAssessment = assessRisk(
+    { changedPaths: changedFiles.map((f) => f.path) },
+    l2Rules,
+    glob,
+  );
+  const available = await resolveAvailableModels(ctx);
+  const { authorAgent, authorFamily } = await resolveAuthor(ctx);
+
+  const decision = decide(
+    loaded.policy,
+    {
+      event,
+      changedFiles,
+      risk: riskAssessment.tier,
+      authorAgent,
+      authorFamily,
+      available,
+      reviewState: null,
+    },
+    glob,
+  );
+
+  const data: Record<string, unknown> = {
+    policySource: loaded.source,
+    policyPath: loaded.path,
+    enforce: loaded.policy.enforce ?? true,
+    event,
+    risk: riskAssessment.tier,
+    riskRuleIds: riskAssessment.matchedRuleIds,
+    changedFilesCount: changedFiles.length,
+    totalLinesChanged: totalLinesChanged(changedFiles),
+    changedFiles: changedFiles.map((f) => f.path),
+    authorAgent,
+    authorFamily,
+    ...decisionToPayloadFields(decision),
+  };
+
+  return okOutput(commandName, data);
+}
+
+function parseEventFlag(args: ParsedArgs): PolicyEvent | null {
+  const raw = stringFlag(args.flags, "event") ?? "manual";
+  return VALID_POLICY_EVENTS.has(raw as PolicyEvent) ? (raw as PolicyEvent) : null;
+}
+
+export async function handlePolicy(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const sub = args.positionals[1];
+  if (sub !== "test") {
+    return errorOutput(
+      "policy",
+      "INVALID_SUBCOMMAND",
+      `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--json]`,
+      2,
+      "owlgate policy test --json",
+    );
+  }
+
+  const event = parseEventFlag(args);
+  if (!event) {
+    return errorOutput(
+      "policy test",
+      "INVALID_EVENT",
+      `Invalid --event "${stringFlag(args.flags, "event") ?? ""}". Expected one of: push, pr_create, pr_merge, manual.`,
+      2,
+    );
+  }
+
+  return evaluatePolicyForRepo(event, ctx, "policy test");
+}
+
+function extractPolicyTestPayload(stdinText: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdinText);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj["data"] && typeof obj["data"] === "object" && !Array.isArray(obj["data"])) {
+    const data = obj["data"] as Record<string, unknown>;
+    if (typeof data["action"] === "string" && typeof data["reason"] === "string") {
+      return data;
+    }
+  }
+  if (typeof obj["action"] === "string" && typeof obj["reason"] === "string") {
+    return obj;
+  }
+  return null;
+}
+
+export async function handleWhy(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const target = args.positionals[1];
+  const stdin = ctx.stdinText?.trim();
+  if (stdin) {
+    const payload = extractPolicyTestPayload(stdin);
+    if (!payload) {
+      return errorOutput(
+        "why",
+        "INVALID_POLICY_TEST_INPUT",
+        "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.",
+        2,
+      );
+    }
+    return okOutput("why", {
+      source: "policy_test_stdin",
+      ...payload,
+      summary: buildHumanSummary(payload),
+    });
+  }
+
+  const event = parseEventFlag(args);
+  if (!event) {
+    return errorOutput(
+      "why",
+      "INVALID_EVENT",
+      `Invalid --event "${stringFlag(args.flags, "event") ?? ""}". Expected one of: push, pr_create, pr_merge, manual.`,
+      2,
+    );
+  }
+
+  const evaluated = await evaluatePolicyForRepo(event, ctx, "why");
+  if (evaluated.exitCode !== 0 || !evaluated.output.data) {
+    return evaluated;
+  }
+
+  const data = evaluated.output.data;
+  const warnings = target
+    ? [`Phase 2 \`why\` explains current \`policy test\` output; stored lookup for "${target}" lands in Phase 3.`]
+    : undefined;
+
+  return okOutput(
+    "why",
+    {
+      source: "policy_test",
+      ...(target ? { requestedRef: target } : {}),
+      ...data,
+      summary: buildHumanSummary(data),
+    },
+    warnings,
+  );
+}

@@ -39,12 +39,16 @@ import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import { createOrcaCatalogModelProvider } from "../../../extensions/model-providers/index.js";
 import { computeProbedDefenseTier } from "../../../kernel/defense.js";
 import { evaluateAfkPrerequisites } from "../../../kernel/presence.js";
+import type { OrcaPort } from "../../../ports/orca.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 
 export interface CliRuntimeContext {
   readonly cwd: string;
   readonly ledgerPath?: string;
   readonly stdinText?: string;
+  readonly orca?: Partial<
+    Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listAgents">
+  >;
 }
 
 export interface CliTestHarnessContext extends CliRuntimeContext {

@@ -1,7 +1,7 @@
 // AUTO-GENERATED FROM contracts/schemas/*.schema.json
 // DO NOT EDIT BY HAND. Run `npm run contracts:generate` instead.
 
-import type { Attestation, CliOutput, OwlGateConfig, FrameMetadata, KetchupBrief, ModelSelection, Verdict } from "./types.generated.js";
+import type { Attestation, CliOutput, OwlGateConfig, FrameMetadata, KetchupBrief, ModelSelection, OwlGatePolicy, Verdict } from "./types.generated.js";
 
 export interface RawValidationError {
   instancePath: string;
@@ -22,4 +22,5 @@ export declare const validateOwlGateConfig: RawValidator<OwlGateConfig>;
 export declare const validateFrameMetadata: RawValidator<FrameMetadata>;
 export declare const validateKetchupBrief: RawValidator<KetchupBrief>;
 export declare const validateModelSelection: RawValidator<ModelSelection>;
+export declare const validateOwlGatePolicy: RawValidator<OwlGatePolicy>;
 export declare const validateVerdict: RawValidator<Verdict>;

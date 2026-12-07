@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { fstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,8 +20,24 @@ export async function runCli(
   return dispatchCli(argv, ctx, false);
 }
 
-function readOptionalStdin(): string | undefined {
+const STDIN_COMMANDS = new Set(["why", "verify-push", "check-push"]);
+
+async function readOptionalStdin(command?: string): Promise<string | undefined> {
   if (process.stdin.isTTY) return undefined;
+  if (command && STDIN_COMMANDS.has(command)) {
+    try {
+      const st = fstatSync(0);
+      if (st.isFIFO() || st.isFile()) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of process.stdin) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+        }
+        return Buffer.concat(chunks).toString("utf8");
+      }
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return readFileSync(0, "utf8");
   } catch {
@@ -67,7 +83,7 @@ export async function runCliMain(): Promise<void> {
     await new Promise<void>((done) => process.stdout.write("", () => done()));
     process.exit(0);
   }
-  const stdinText = readOptionalStdin();
+  const stdinText = await readOptionalStdin(process.argv[2]);
   const res = await runCli(process.argv.slice(2), {
     cwd: process.cwd(),
     ...(stdinText !== undefined ? { stdinText } : {}),
