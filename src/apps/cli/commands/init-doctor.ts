@@ -45,10 +45,11 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 export interface CliRuntimeContext {
   readonly cwd: string;
   readonly ledgerPath?: string;
+  readonly v1DbPath?: string;
+  readonly stateDir?: string;
+  readonly pollIntervalMs?: number;
   readonly stdinText?: string;
-  readonly orca?: Partial<
-    Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listAgents">
-  >;
+  readonly orca?: Partial<OrcaPort>;
 }
 
 export interface CliTestHarnessContext extends CliRuntimeContext {

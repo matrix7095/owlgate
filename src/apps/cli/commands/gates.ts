@@ -13,6 +13,7 @@ import {
   resolveRepoRoot,
 } from "../../../adapters/git/index.js";
 import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { validateVerdict, type Verdict } from "../../../contracts/index.js";
 import { classifyRisk } from "../../../kernel/classify.js";
 import { evaluateEscalations } from "../../../kernel/escalations.js";
@@ -507,7 +508,18 @@ export function handleStatus(ctx: CliRuntimeContext) {
       }));
     const allStatusRuns = [...enrichedRuns, ...standaloneActive];
     const paused = ledger.getKv("paused") === "1";
-    return okOutput("status", { paused, count: allStatusRuns.length, runs: allStatusRuns });
+    let v1Cases: readonly unknown[] = [];
+    try {
+      const v1Store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+      try {
+        v1Cases = v1Store.listCases({ limit: 50 });
+      } finally {
+        v1Store.close();
+      }
+    } catch {
+      v1Cases = [];
+    }
+    return okOutput("status", { paused, count: allStatusRuns.length, runs: allStatusRuns, v1Cases });
   } finally {
     ledger.close();
   }

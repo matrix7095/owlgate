@@ -12,6 +12,8 @@ export * from "./ports.js";
 export * from "./presence.js";
 export * from "./prompts.js";
 export * from "./review-intensity.js";
+export * from "./review-loop.js";
 export * from "./risk.js";
+export * from "./roles.js";
 export * from "./seams.js";
 export * from "./settle.js";

@@ -1,0 +1,713 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CliOutput, ReviewerConclusion } from "../../../contracts/index.js";
+import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
+import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
+import {
+  parseRepoSlugFromUrl,
+  resolveCurrentBranch,
+  resolveOriginUrl,
+  resolvePrimaryRepoName,
+  resolveRepoRoot,
+  runGit,
+  runGitRaw,
+} from "../../../adapters/git/index.js";
+import { deriveRetryRequestUUID, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
+import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import {
+  decide,
+  inferAuthorFamily,
+  resolveReviewConfig,
+  type AvailableModel,
+} from "../../../kernel/policy.js";
+import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import { assessRisk } from "../../../kernel/risk.js";
+import {
+  buildReviewerSpec,
+  formatFindingsForDisplay,
+  validateReviewerConclusionSemantics,
+} from "../../../kernel/roles.js";
+import type { OrcaPort } from "../../../ports/orca.js";
+import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
+import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import type { CliRuntimeContext } from "./init-doctor.js";
+import {
+  collectRangeChangedFiles,
+  isWorktreeTampered,
+  loadReviewerPromptTemplate,
+  pollWorkerUntilDone,
+  resolveReviewBaseSha,
+  resolveSessionIdForTerminal,
+  SKIP_ESCAPE_COMMAND,
+  withSkipFooter,
+} from "./review-helpers.js";
+
+export interface ReviewCommandResult {
+  readonly exitCode: number;
+  readonly output: CliOutput;
+  readonly plainText?: string;
+}
+
+function failReview(
+  code: string,
+  message: string,
+  exitCode: number,
+  details?: Record<string, unknown>,
+  extraLines: readonly string[] = [],
+): ReviewCommandResult {
+  const err = errorOutput("review", code, message, exitCode, SKIP_ESCAPE_COMMAND, details);
+  return {
+    ...err,
+    plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines]),
+  };
+}
+
+function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): {
+  readonly orca: OrcaPort;
+  readonly isFake: boolean;
+} {
+  if (ctx.orca) {
+    const fallback = new OrcaCliPort({ defaultCwd: repoRoot });
+    const partial = ctx.orca;
+    const orca: OrcaPort = {
+      version: () => (partial.version ? partial.version() : fallback.version()),
+      listInstalledAgents: (env) =>
+        partial.listInstalledAgents ? partial.listInstalledAgents(env) : fallback.listInstalledAgents(env),
+      listModels: (agent, env) =>
+        partial.listModels ? partial.listModels(agent, env) : fallback.listModels(agent, env),
+      listAgents: (wt) => (partial.listAgents ? partial.listAgents(wt) : fallback.listAgents(wt)),
+      workerStart: (req) =>
+        partial.workerStart ? partial.workerStart(req) : fallback.workerStart(req),
+      workerRead: (req) => (partial.workerRead ? partial.workerRead(req) : fallback.workerRead(req)),
+      sendMessage: (req) =>
+        partial.sendMessage ? partial.sendMessage(req) : fallback.sendMessage(req),
+      readInbox: (t) => (partial.readInbox ? partial.readInbox(t) : fallback.readInbox(t)),
+      replyMessage: (req) =>
+        partial.replyMessage ? partial.replyMessage(req) : fallback.replyMessage(req),
+      showTerminal: (t) =>
+        partial.showTerminal ? partial.showTerminal(t) : fallback.showTerminal(t),
+      closeTerminal: (t, opts) =>
+        partial.closeTerminal ? partial.closeTerminal(t, opts) : fallback.closeTerminal(t, opts),
+    };
+    return { orca, isFake: true };
+  }
+  return { orca: new OrcaCliPort({ defaultCwd: repoRoot }), isFake: false };
+}
+
+function persistFindingsFromConclusion(
+  store: SqliteV1Store,
+  caseId: string,
+  round: number,
+  conclusion: ReviewerConclusion,
+): void {
+  for (const resolvedId of conclusion.resolved_prior_ids) {
+    const prev = store.getFinding(caseId, resolvedId);
+    if (prev) {
+      store.upsertFinding({ ...prev, lastRound: round, status: "resolved" });
+    }
+  }
+  for (const f of conclusion.findings) {
+    const prev = store.getFinding(caseId, f.id);
+    store.upsertFinding({
+      caseId,
+      findingId: f.id,
+      firstRound: prev?.firstRound ?? round,
+      lastRound: round,
+      severity: f.severity,
+      file: f.file,
+      line: f.line,
+      claim: f.claim,
+      status: "open",
+      dispute: prev?.dispute ?? null,
+      rulingReason: prev?.rulingReason ?? null,
+    });
+  }
+}
+
+export async function handleReview(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): Promise<ReviewCommandResult> {
+  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
+  const branch = resolveCurrentBranch(repoRoot);
+  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+  const { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
+
+  try {
+    // Step 0: --skip --reason <text>
+    if (boolFlag(args.flags, "skip")) {
+      const reason = stringFlag(args.flags, "reason")?.trim();
+      if (!reason) {
+        return failReview(
+          "SKIP_REASON_REQUIRED",
+          "`owlgate review --skip` requires non-empty `--reason <text>`.",
+          2,
+        );
+      }
+      const headSha = runGit(repoRoot, ["rev-parse", "HEAD"]);
+      const now = new Date().toISOString();
+      const existing = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+      const caseId = existing?.caseId ?? `rev-${randomUUID().slice(0, 8)}`;
+      const nextRound = (existing?.round ?? 0) + 1;
+      const prevRounds = existing ? store.listRounds(existing.caseId) : [];
+      const prevHandle = prevRounds[prevRounds.length - 1]?.terminalHandle ?? null;
+
+      store.upsertCase({
+        caseId,
+        role: "reviewer",
+        kind: "review",
+        repo,
+        branch,
+        worktreePath: repoRoot,
+        status: "skipped",
+        round: nextRound,
+        baseSha: existing?.baseSha ?? null,
+        lastReviewedSha: headSha,
+        planPath: existing?.planPath ?? null,
+        planHash: existing?.planHash ?? null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      });
+      store.upsertRound({
+        caseId,
+        round: nextRound,
+        headSha,
+        trigger: "manual",
+        ruleIndex: null,
+        reason: `用户跳过：${reason}`,
+        agent: null,
+        model: null,
+        effort: null,
+        family: null,
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: null,
+        result: JSON.stringify({ skipped: true, reason }),
+        startedAt: now,
+        endedAt: now,
+      });
+      if (prevHandle) {
+        await orca.closeTerminal(prevHandle, { tab: true }).catch(() => {});
+      }
+      const ok = okOutput("review", {
+        caseId,
+        status: "skipped",
+        headSha,
+        description: `用户跳过：${reason}`,
+      });
+      return { ...ok, plainText: `owlgate review: 用户跳过：${reason} (${caseId}, ${headSha.slice(0, 7)})\n` };
+    }
+
+    // Step 1: Precondition checks
+    const porcelain = runGitRaw(repoRoot, ["status", "--porcelain"]).trim();
+    if (porcelain.length > 0) {
+      return failReview(
+        "DIRTY_WORKTREE",
+        "Working tree is not clean. Commit or stash changes before running `owlgate review`.",
+        2,
+      );
+    }
+    const headSha = runGit(repoRoot, ["rev-parse", "HEAD"]);
+    const baseSha = resolveReviewBaseSha(repoRoot, headSha, stringFlag(args.flags, "base"));
+    if (!baseSha) {
+      return failReview(
+        "BASE_UNRESOLVABLE",
+        "Cannot determine base commit for diff. Push or pass `--base <ref>`.",
+        2,
+      );
+    }
+
+    const loadedPolicy = loadPolicy(repoRoot);
+    if (!loadedPolicy.ok) {
+      return failReview("POLICY_CONFIG_ERROR", loadedPolicy.error, 2, {
+        path: loadedPolicy.path,
+        issues: loadedPolicy.issues,
+      });
+    }
+    const policy = loadedPolicy.policy;
+    const reviewCfg = resolveReviewConfig(policy);
+    const timeoutRaw = stringFlag(args.flags, "timeout");
+    const timeoutMinutes = timeoutRaw ? Number.parseFloat(timeoutRaw) : reviewCfg.timeout_minutes;
+    if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
+      return failReview("INVALID_TIMEOUT", `Invalid --timeout "${timeoutRaw ?? ""}".`, 2);
+    }
+
+    // Step 2 & 3: Policy decision
+    const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
+    const glob = new PicomatchGlobMatcher();
+    const l2Rules = loadBundledL2Rules(repoRoot);
+    const riskAssessment = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+
+    const installed = await orca.listInstalledAgents();
+    const available: AvailableModel[] = [];
+    for (const a of installed) {
+      const models = await orca.listModels(a.id);
+      for (const m of models) {
+        available.push({ agent: m.agent, model: m.model, family: m.family });
+      }
+    }
+    const wtAgents = await orca.listAgents("current");
+    const callerPane = process.env["ORCA_PANE_KEY"]?.trim();
+    const activeAuthor =
+      (callerPane ? wtAgents.find((a) => a.paneKey === callerPane) : undefined) ??
+      wtAgents.find((a) => a.state === "working") ??
+      wtAgents[0];
+    const authorAgent = activeAuthor?.agent ?? null;
+    const authorFamily = inferAuthorFamily(authorAgent, activeAuthor?.model ?? null);
+
+    const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+    const reusableCase = latestBranchCase?.status === "block" ? latestBranchCase : null;
+    const prevRounds = reusableCase ? store.listRounds(reusableCase.caseId) : [];
+    const lastRound = prevRounds[prevRounds.length - 1] ?? null;
+    const prevTerminalHandle = lastRound?.terminalHandle ?? null;
+    const prevRunId = lastRound?.orcaRunId ?? undefined;
+    const termInfo = prevTerminalHandle ? await orca.showTerminal(prevTerminalHandle) : null;
+    const reviewerAlive = termInfo !== null && termInfo.status !== "closed";
+
+    const decision = decide(
+      policy,
+      {
+        event: "manual",
+        changedFiles,
+        risk: riskAssessment.tier,
+        authorAgent,
+        authorFamily,
+        available,
+        reviewState: reusableCase
+          ? { round: reusableCase.round, reviewerAlive, totalTokens: null }
+          : null,
+      },
+      glob,
+    );
+
+    const now = new Date().toISOString();
+    const caseId = reusableCase?.caseId ?? `rev-${randomUUID().slice(0, 8)}`;
+
+    if (decision.action === "skip") {
+      const roundNum = (reusableCase?.round ?? 0) + 1;
+      store.upsertCase({
+        caseId, role: "reviewer", kind: "review", repo, branch, worktreePath: repoRoot,
+        status: "skipped", round: roundNum, baseSha, lastReviewedSha: headSha,
+        planPath: reusableCase?.planPath ?? null, planHash: reusableCase?.planHash ?? null,
+        createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
+      });
+      store.upsertRound({
+        caseId, round: roundNum, headSha, trigger: "manual", ruleIndex: decision.ruleIndex,
+        reason: `策略跳过：${decision.reason}`, agent: null, model: null, effort: null, family: null,
+        orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
+        sessionId: null, result: JSON.stringify({ skipped: true, policySkip: true }),
+        startedAt: now, endedAt: now,
+      });
+      const ok = okOutput("review", { caseId, status: "skipped", headSha, reason: decision.reason });
+      return { ...ok, plainText: `owlgate review: 策略跳过：${decision.reason}\n` };
+    }
+
+    if (decision.action === "human") {
+      const roundNum = (reusableCase?.round ?? 0) + 1;
+      store.upsertCase({
+        caseId, role: "reviewer", kind: "review", repo, branch, worktreePath: repoRoot,
+        status: "human", round: roundNum, baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
+        planPath: reusableCase?.planPath ?? null, planHash: reusableCase?.planHash ?? null,
+        createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
+      });
+      store.upsertRound({
+        caseId, round: roundNum, headSha, trigger: "manual", ruleIndex: decision.ruleIndex,
+        reason: decision.reason, agent: null, model: null, effort: null, family: null,
+        orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
+        sessionId: null, result: null, startedAt: now, endedAt: now,
+      });
+      return failReview("ESCALATE_HUMAN", `Requires human review: ${decision.reason}`, 3, {
+        caseId, ruleIndex: decision.ruleIndex, risk: riskAssessment.tier,
+      });
+    }
+
+    if (decision.action === "no_model" || decision.action !== "review") {
+      return failReview("NO_AVAILABLE_MODEL", decision.reason, 4, {
+        role: decision.role,
+      });
+    }
+
+    const fromTerminal = stringFlag(args.flags, "from") ?? process.env["ORCA_TERMINAL_HANDLE"]?.trim();
+    if (!isFake && !fromTerminal) {
+      return failReview(
+        "NO_ORCA_TERMINAL",
+        "Must run inside an Orca terminal (ORCA_TERMINAL_HANDLE) or pass `--from <terminal_handle>`.",
+        2,
+      );
+    }
+
+    // Step 4 & 5: Prepare review-loop state, spec, and dispatch
+    const openFindings = reusableCase ? store.listFindings(reusableCase.caseId, "open") : [];
+    const approvedPlan = store.findLatestCase({
+      role: "oracle",
+      kind: "plan",
+      repo,
+      branch,
+      status: "approve",
+    });
+
+    let loopState: ReviewState = {
+      caseId,
+      repo,
+      branch,
+      worktreePath: repoRoot,
+      round: reusableCase?.round ?? 0,
+      lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
+      lastVerdict: reusableCase ? "BLOCK" : null,
+      openFindings: openFindings.map((f) => ({
+        id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim, status: f.status,
+      })),
+      reviewer: prevTerminalHandle
+        ? {
+            agent: lastRound?.agent ?? decision.pick.agent,
+            model: lastRound?.model ?? decision.pick.model,
+            family: lastRound?.family ?? decision.pick.family,
+            terminalHandle: prevTerminalHandle,
+            sessionId: lastRound?.sessionId ?? null,
+            dispatchId: lastRound?.orcaDispatchId ?? null,
+          }
+        : null,
+      arbitrations: 0,
+    };
+    const loopCfg = {
+      arbitrateAfter: reviewCfg.arbitrate_after,
+      maxRounds: reviewCfg.max_rounds,
+      rotateAfterRounds: reviewCfg.rotate_after_rounds,
+      rotateAfterTokens: reviewCfg.rotate_after_tokens,
+    };
+
+    const startStep = stepReviewLoop(
+      loopState,
+      { type: "start_round", headSha, reviewerAlive, totalTokens: null },
+      loopCfg,
+    );
+    loopState = startStep.nextState;
+    const round = loopState.round;
+
+    if (startStep.action.kind === "dispatch_new" && startStep.action.closePreviousTerminal) {
+      await orca.closeTerminal(startStep.action.closePreviousTerminal, { tab: true }).catch(() => {});
+    }
+
+    const stateDir = ctx.stateDir ?? defaultV1StateDir();
+    const roundDir = join(stateDir, "cases", caseId, `round-${round}`);
+    mkdirSync(roundDir, { recursive: true });
+    const specPath = join(roundDir, "spec.md");
+    const conclusionPath = join(roundDir, "conclusion.json");
+    const template = loadReviewerPromptTemplate(repoRoot);
+    const incrementalDiff =
+      reusableCase?.lastReviewedSha && reusableCase.lastReviewedSha !== headSha
+        ? runGitRaw(repoRoot, ["diff", reusableCase.lastReviewedSha, headSha])
+        : null;
+
+    const caseBaseRecord: CaseRecord = {
+      caseId,
+      role: "reviewer",
+      kind: "review",
+      repo,
+      branch,
+      worktreePath: repoRoot,
+      status: "running",
+      round,
+      baseSha,
+      lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
+      planPath: approvedPlan?.planPath ?? reusableCase?.planPath ?? null,
+      planHash: approvedPlan?.planHash ?? reusableCase?.planHash ?? null,
+      createdAt: reusableCase?.createdAt ?? now,
+      updatedAt: now,
+    };
+    store.upsertCase(caseBaseRecord);
+
+    let activeTerminal: string | null =
+      startStep.action.kind === "dispatch_reuse" ? startStep.action.terminalHandle : null;
+    let activeRunId: string | undefined =
+      startStep.action.kind === "dispatch_reuse" ? prevRunId : undefined;
+    let lastDispatchId: string | null = null;
+    let lastTaskId: string | null = null;
+    let sessionId: string | null = lastRound?.sessionId ?? null;
+    let retryCount = 0;
+    let retryErrors: readonly string[] | undefined;
+
+    while (true) {
+      if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
+      const specText = buildReviewerSpec({
+        template,
+        caseId,
+        round,
+        baseSha,
+        headSha,
+        changedFiles: changedFiles.map((f) => f.path),
+        conclusionPath,
+        approvedPlanPath: caseBaseRecord.planPath,
+        priorFindings: openFindings.map((f) => ({
+          id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
+        })),
+        incrementalDiff,
+        ...(retryErrors ? { retryErrors } : {}),
+      });
+      writeFileSync(specPath, specText, "utf8");
+
+      const retrySeed = retryCount === 0 ? `${caseId}:${round}` : `${caseId}:${round}:retry${retryCount}`;
+      const startRes = await orca.workerStart({
+        specPath,
+        agent: decision.pick.agent,
+        ...(activeTerminal
+          ? { terminal: activeTerminal }
+          : { worktree: "current", model: decision.pick.model, effort: decision.pick.effort }),
+        ...(activeRunId ? { runId: activeRunId } : {}),
+        retryRequestId: deriveRetryRequestUUID(retrySeed),
+        keepOpen: true,
+        ...(fromTerminal ? { fromTerminal } : {}),
+        cwd: repoRoot,
+      });
+
+      const accepted =
+        (startRes.status === "ready" || startRes.recoverableStartUnknown) &&
+        Boolean(startRes.dispatchId) &&
+        Boolean(startRes.terminal);
+      if (!accepted || !startRes.dispatchId || !startRes.terminal) {
+        store.upsertCase({ ...caseBaseRecord, status: "error", updatedAt: new Date().toISOString() });
+        return failReview(
+          "ORCA_DISPATCH_FAILED",
+          startRes.errorMessage ?? `Failed to start reviewer worker (${startRes.notes.join("; ")})`,
+          10,
+          { caseId, round, notes: startRes.notes },
+        );
+      }
+
+      activeTerminal = startRes.terminal;
+      activeRunId = startRes.runId ?? activeRunId;
+      lastDispatchId = startRes.dispatchId;
+      lastTaskId = startRes.taskId ?? null;
+      sessionId = (await resolveSessionIdForTerminal(orca, activeTerminal)) ?? sessionId;
+
+      const roundRecord: RoundRecord = {
+        caseId,
+        round,
+        headSha,
+        trigger: "manual",
+        ruleIndex: decision.ruleIndex,
+        reason: decision.reason,
+        agent: decision.pick.agent,
+        model: decision.pick.model,
+        effort: decision.pick.effort,
+        family: decision.pick.family,
+        orcaRunId: activeRunId ?? null,
+        orcaTaskId: lastTaskId,
+        orcaDispatchId: lastDispatchId,
+        terminalHandle: activeTerminal,
+        sessionId,
+        result: null,
+        startedAt: now,
+        endedAt: null,
+      };
+      store.upsertRound(roundRecord);
+
+      // Step 6: Poll until worker finishes or tamper/timeout/question
+      const poll = await pollWorkerUntilDone({
+        orca,
+        dispatchId: lastDispatchId,
+        runId: activeRunId,
+        repoRoot,
+        headSha,
+        timeoutMs: Math.round(timeoutMinutes * 60_000),
+        pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
+      });
+
+      // Step 7: Post-review tamper verification
+      if (poll.kind === "tampered" || isWorktreeTampered(repoRoot, headSha)) {
+        const tamperedStep = stepReviewLoop(loopState, { type: "tampered" }, loopCfg);
+        const endIso = new Date().toISOString();
+        store.upsertCase({ ...caseBaseRecord, status: "tampered", updatedAt: endIso });
+        store.upsertRound({ ...roundRecord, endedAt: endIso, reason: `${decision.reason} [tampered]` });
+        if (tamperedStep.action.kind === "tampered" && tamperedStep.action.closeTerminal) {
+          await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+        }
+        return failReview(
+          "WORKTREE_TAMPERED",
+          "Working tree or HEAD changed during review; round voided.",
+          5,
+          { caseId, round, headSha },
+        );
+      }
+
+      if (poll.kind === "timeout") {
+        const endIso = new Date().toISOString();
+        store.upsertCase({ ...caseBaseRecord, status: "error", updatedAt: endIso });
+        store.upsertRound({ ...roundRecord, endedAt: endIso });
+        await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+        return failReview("REVIEW_TIMEOUT", `Reviewer timed out after ${timeoutMinutes}m.`, 10, {
+          caseId, round, dispatchId: lastDispatchId,
+        });
+      }
+
+      if (poll.kind === "question") {
+        const endIso = new Date().toISOString();
+        store.upsertCase({ ...caseBaseRecord, status: "human", updatedAt: endIso });
+        store.upsertRound({ ...roundRecord, endedAt: endIso });
+        return failReview(
+          "REVIEWER_QUESTION",
+          `Reviewer asked a question requiring human input: ${poll.questionBody ?? ""}`,
+          3,
+          { caseId, round, dispatchId: lastDispatchId, runId: activeRunId },
+        );
+      }
+
+      // Step 8: Read & validate conclusion JSON (retry once if missing/invalid)
+      let parsedConclusion: unknown = null;
+      let parseErrors: string[] = [];
+      if (!existsSync(conclusionPath)) {
+        parseErrors = [`conclusion file missing at ${conclusionPath}`];
+      } else {
+        try {
+          parsedConclusion = JSON.parse(readFileSync(conclusionPath, "utf8"));
+        } catch (err) {
+          parseErrors = [`conclusion file is not valid JSON: ${err instanceof Error ? err.message : String(err)}`];
+        }
+      }
+
+      const validated =
+        parseErrors.length === 0
+          ? validateReviewerConclusionSemantics(parsedConclusion, headSha)
+          : ({ ok: false, errors: parseErrors } as const);
+
+      if (!validated.ok) {
+        const invalidStep = stepReviewLoop(
+          loopState,
+          { type: "conclusion_invalid", retryCount, errors: validated.errors },
+          loopCfg,
+        );
+        if (invalidStep.action.kind === "retry_same_round") {
+          retryCount += 1;
+          retryErrors = validated.errors;
+          continue;
+        }
+        const endIso = new Date().toISOString();
+        store.upsertCase({ ...caseBaseRecord, status: "human", updatedAt: endIso });
+        store.upsertRound({ ...roundRecord, endedAt: endIso });
+        await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+        return failReview(
+          "INVALID_CONCLUSION",
+          `Reviewer conclusion invalid after retry: ${validated.errors.join("; ")}`,
+          3,
+          { caseId, round, errors: validated.errors },
+        );
+      }
+
+      // Step 9, 10, 11: Apply valid conclusion & persist
+      const conclusion = validated.conclusion;
+      const endIso = new Date().toISOString();
+      const verdictStep = stepReviewLoop(
+        loopState,
+        {
+          type: "conclusion_valid",
+          conclusion,
+          reviewer: {
+            agent: decision.pick.agent,
+            model: decision.pick.model,
+            family: decision.pick.family,
+            terminalHandle: activeTerminal,
+            sessionId,
+            dispatchId: lastDispatchId,
+          },
+        },
+        loopCfg,
+      );
+      persistFindingsFromConclusion(store, caseId, round, conclusion);
+      store.upsertRound({
+        ...roundRecord,
+        result: JSON.stringify(conclusion),
+        endedAt: endIso,
+      });
+
+      if (verdictStep.action.kind === "pass") {
+        store.upsertCase({
+          ...caseBaseRecord,
+          status: "pass",
+          lastReviewedSha: headSha,
+          updatedAt: endIso,
+        });
+        if (verdictStep.action.closeTerminal) {
+          await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+        }
+        const ok = okOutput("review", {
+          caseId,
+          round,
+          verdict: "PASS",
+          headSha,
+          summary: conclusion.summary,
+          findings: conclusion.findings,
+          resolvedPriorIds: conclusion.resolved_prior_ids,
+          agent: decision.pick.agent,
+          model: decision.pick.model,
+          family: decision.pick.family,
+          crossFamily: decision.pick.crossFamily,
+          terminalHandle: activeTerminal,
+          reusedSession: startStep.action.kind === "dispatch_reuse",
+        });
+        return {
+          ...ok,
+          plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}\n`,
+        };
+      }
+
+      if (verdictStep.action.kind === "escalate_human") {
+        store.upsertCase({
+          ...caseBaseRecord,
+          status: "human",
+          lastReviewedSha: headSha,
+          updatedAt: endIso,
+        });
+        if (verdictStep.action.closeTerminal) {
+          await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+        }
+        return failReview(
+          "MAX_ROUNDS_REACHED",
+          verdictStep.action.reason,
+          3,
+          { caseId, round, verdict: "BLOCK", findings: conclusion.findings },
+          [conclusion.summary, formatFindingsForDisplay(conclusion.findings)],
+        );
+      }
+
+      // BLOCK (or trigger_arbitration — Phase 5 wires Oracle auto-arbitration)
+      store.upsertCase({
+        ...caseBaseRecord,
+        status: "block",
+        lastReviewedSha: headSha,
+        updatedAt: endIso,
+      });
+      const blockPayload = okOutput("review", {
+        caseId,
+        round,
+        verdict: "BLOCK",
+        headSha,
+        summary: conclusion.summary,
+        findings: conclusion.findings,
+        resolvedPriorIds: conclusion.resolved_prior_ids,
+        agent: decision.pick.agent,
+        model: decision.pick.model,
+        family: decision.pick.family,
+        crossFamily: decision.pick.crossFamily,
+        terminalHandle: activeTerminal,
+        reusedSession: startStep.action.kind === "dispatch_reuse",
+        arbitrationPending: verdictStep.action.kind === "trigger_arbitration",
+        skipCommand: SKIP_ESCAPE_COMMAND,
+      });
+      return {
+        exitCode: 1,
+        output: blockPayload.output,
+        plainText: withSkipFooter([
+          `owlgate review: BLOCK (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})`,
+          conclusion.summary,
+          formatFindingsForDisplay(conclusion.findings),
+        ]),
+      };
+    }
+  } finally {
+    store.close();
+  }
+}

@@ -30,6 +30,7 @@ import {
   handleTrail,
 } from "./commands/merge-ops.js";
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
+import { handleReview } from "./commands/review-cmd.js";
 
 export const CLI_VERSION = "0.4.3";
 
@@ -38,6 +39,7 @@ export const CLI_COMMANDS: Readonly<
 > = {
   init: { stability: "stable", summary: "Zero-config repository initialization" },
   doctor: { stability: "stable", summary: "Self-check environment, keys, hooks, and defense tier" },
+  review: { stability: "stable", summary: "Run v1 Reviewer on current commit via Orca orchestration" },
   submit: { stability: "stable", summary: "Start release-qa gate (or --pr <n> maintainer review)" },
   "plan-review": { stability: "stable", summary: "Run read-only pre-coding plan review" },
   decision: { stability: "stable", summary: "Request Oracle L1 proxy decision or human escalation" },
@@ -68,6 +70,7 @@ export interface CliExecutionResult {
   readonly exitCode: number;
   readonly output: CliOutput;
   readonly framed: boolean;
+  readonly plainText?: string;
 }
 
 export async function dispatchCli(
@@ -79,7 +82,7 @@ export async function dispatchCli(
   const command = parsed.positionals[0] ?? "help";
 
   try {
-    let res: { readonly exitCode: number; readonly output: CliOutput };
+    let res: { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string };
     switch (command) {
       case "version":
       case "--version":
@@ -114,6 +117,9 @@ export async function dispatchCli(
         break;
       case "why":
         res = await handleWhy(parsed, ctx);
+        break;
+      case "review":
+        res = await handleReview(parsed, ctx);
         break;
       case "key":
         res = handleKey(parsed, ctx);
@@ -176,14 +182,37 @@ export async function dispatchCli(
         res = errorOutput(command || "unknown", "UNKNOWN_COMMAND", `Unknown command "${command}".`, 1, "owlgate help --json");
         break;
     }
-    return { ...res, framed: parsed.framed };
+    return {
+      exitCode: res.exitCode,
+      output: res.output,
+      framed: parsed.framed,
+      ...(!parsed.json && !parsed.framed && res.plainText ? { plainText: res.plainText } : {}),
+    };
   } catch (err) {
-    const res = errorOutput(command || "unknown", "COMMAND_ERROR", err instanceof Error ? err.message : String(err), 1);
-    return { ...res, framed: parsed.framed };
+    const msg = err instanceof Error ? err.message : String(err);
+    const isReview = command === "review";
+    const res = errorOutput(
+      command || "unknown",
+      "COMMAND_ERROR",
+      msg,
+      isReview ? 10 : 1,
+      isReview ? 'owlgate review --skip --reason "<原因>"' : undefined,
+    );
+    return {
+      exitCode: res.exitCode,
+      output: res.output,
+      framed: parsed.framed,
+      ...(isReview && !parsed.json && !parsed.framed
+        ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<原因>"\n` }
+        : {}),
+    };
   }
 }
 
 export function formatCliStdout(result: CliExecutionResult): string {
+  if (!result.framed && result.plainText !== undefined) {
+    return result.plainText;
+  }
   const json = JSON.stringify(result.output);
   return result.framed ? encodeFrame(json) : `${json}\n`;
 }

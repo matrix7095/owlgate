@@ -14,6 +14,7 @@ import {
   discoverOrcaModelCatalog,
   listOrcaWorktreeAgents,
 } from "../../../adapters/orca-cli/index.js";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
   inferAuthorFamily,
@@ -361,6 +362,40 @@ export async function handleWhy(
       ...payload,
       summary: buildHumanSummary(payload),
     });
+  }
+
+  if (target) {
+    const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+    try {
+      const found = store.findByShaOrCaseId(target);
+      if (found) {
+        const { caseRecord, round } = found;
+        const payload: Record<string, unknown> = {
+          source: "store",
+          caseId: caseRecord.caseId,
+          role: caseRecord.role,
+          kind: caseRecord.kind,
+          repo: caseRecord.repo,
+          branch: caseRecord.branch,
+          status: caseRecord.status,
+          round: round?.round ?? caseRecord.round,
+          headSha: round?.headSha ?? caseRecord.lastReviewedSha,
+          action: caseRecord.status,
+          ruleIndex: round?.ruleIndex ?? null,
+          reason: round?.reason ?? "",
+          ...(round?.agent ? { agent: round.agent } : {}),
+          ...(round?.model ? { model: round.model } : {}),
+          ...(round?.effort ? { effort: round.effort } : {}),
+          ...(round?.family ? { family: round.family } : {}),
+        };
+        return okOutput("why", {
+          ...payload,
+          summary: buildHumanSummary(payload),
+        });
+      }
+    } finally {
+      store.close();
+    }
   }
 
   const event = parseEventFlag(args);

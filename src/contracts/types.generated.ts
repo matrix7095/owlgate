@@ -219,6 +219,25 @@ export interface DefaultPolicyRule {
   then: RuleAction;
 }
 
+// Source: contracts/schemas/reviewer-conclusion.schema.json
+export interface ReviewerConclusion {
+  verdict: "PASS" | "BLOCK";
+  head_sha: string;
+  summary: string;
+  findings: ReviewerFinding[];
+  resolved_prior_ids: string[];
+}
+export interface ReviewerFinding {
+  id: string;
+  severity: "blocker" | "major" | "minor";
+  file: string | null;
+  line: number | null;
+  claim: string;
+  evidence: string;
+  repro: string | null;
+  prior_id: string | null;
+}
+
 // Source: contracts/schemas/verdict.schema.json
 export type RiskFlag = "security" | "data_loss" | "irreversible";
 
