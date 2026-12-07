@@ -3,11 +3,14 @@ name: Release
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
   pull-requests: write
+  actions: read
   id-token: write
 
 concurrency:
@@ -16,8 +19,8 @@ concurrency:
 
 jobs:
   release:
-    name: Build Bundle & Changesets Release
-    if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' }}
+    name: Build Bundle & Rolling Release PR
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ENABLE_RELEASE_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -25,9 +28,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        uses: actions/setup-node@8fccf151e3ba805825da76410c181273ba90b1 # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -37,16 +41,37 @@ jobs:
           npm ci --no-audit --no-fund
           npm run verify
 
-      - name: Generate SHA256 for single-file offline CI bundle
-        run: |
-          VERSION="$(node -p "require('./package.json').version")"
-          cp dist/owlgate.mjs "dist/owlgate-${VERSION}.mjs"
-          sha256sum "dist/owlgate-${VERSION}.mjs" > "dist/owlgate-${VERSION}.mjs.sha256"
-
-      - name: Create Release Pull Request or Publish
+      - name: Update Rolling Release PR or Publish GitHub Release
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          publish: npm publish --provenance
+          version: npm run version-packages && npm run verify
+          publish: npm run release:publish-github
+          title: "chore(release): Version Packages"
+          commit: "chore(release): version packages"
+          createGithubReleases: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+
+  auto-merge-release:
+    name: Auto-Merge Rolling Release PR After Quiet Window
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.ENABLE_RELEASE_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/release-window.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba805825da76410c181273ba90b1 # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Evaluate Quiet Window & Merge
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          RELEASE_QUIET_MINUTES: ${{ vars.RELEASE_QUIET_MINUTES || '20' }}
+        run: node tools/release-window.ts

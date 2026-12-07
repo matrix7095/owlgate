@@ -53,7 +53,11 @@
     "check:pr-governance": "node --import tsx tools/check-pr-governance.ts",
     "verify": "npm run contracts:check && npm run check:deps && npm run typecheck && npm run check:invariants && npm run check:rules && npm run check:exceptions && npm run check:schema-compat && npm run check:tla && npm run build && npm run test",
     "mutation": "stryker run",
-    "changeset": "changeset"
+    "changeset": "changeset",
+    "version:sync": "node --import tsx tools/sync-version.ts",
+    "version-packages": "changeset version && npm run version:sync",
+    "release:publish-github": "node --import tsx tools/publish-github-release.ts",
+    "release:auto-merge": "node tools/release-window.ts"
   },
   "dependencies": {
     "canonicalize": "5.1.0",
