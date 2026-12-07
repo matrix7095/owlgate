@@ -76,6 +76,9 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
     if (!existing) {
       continue;
     }
+    if (ev.result === "escalation_dismissed") {
+      continue;
+    }
     if (ev.kind === "lease_acquired") {
       runs.set(ev.run_id, {
         ...existing,

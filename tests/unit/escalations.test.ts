@@ -186,6 +186,48 @@ describe("evaluateEscalations read model", () => {
     const arbEsc = makeRun({ run_id: "arb-esc", repo: "org/r", branch: "fix", head_sha: sha, gate: "arbitration", status: "escalated", decision: "ESCALATE_HUMAN", created_seq: 5, updated_at: "2026-12-07T03:12:00Z" });
     expect(evaluateEscalations([arbQa, arbEsc]).active.map((e) => e.runId)).toEqual(["arb-esc"]);
   });
+
+  it("handles colliding legacy merge IDs, detached HEAD checkouts, strict merge branch matching, and standalone DECIDE retries (R2 F1/F3/F4/F6)", () => {
+    const sha1 = "1".repeat(40);
+    const sha2 = "2".repeat(40);
+    // R2 F1: colliding legacy merge-7 across two repos stays distinct; earlier dismissal does not suppress a later escalation.
+    const colliding = evaluateEscalations([], [
+      { seq: 1, at: "2026-12-07T01:00:00Z", run_id: "merge-7", kind: "escalated", payload: { repo: "a/project", branch: "work", head_sha: sha1, gate: "merge", prRef: "7" } },
+      { seq: 2, at: "2026-12-07T01:01:00Z", run_id: "merge-7", kind: "escalated", payload: { repo: "b/project", branch: "work", head_sha: sha2, gate: "merge", prRef: "7" } },
+    ]);
+    expect(colliding.active.map((x) => x.repo).sort()).toEqual(["a/project", "b/project"]);
+
+    // R2 F3: detached HEAD checkouts are never coalesced as one branch named HEAD.
+    const detached = evaluateEscalations([], [
+      { seq: 1, at: "2026-12-07T01:00:00Z", run_id: "dec-1", kind: "escalated", payload: { repo: "org/app", gate: "decision", branch: "HEAD", head_sha: sha1 } },
+      { seq: 2, at: "2026-12-07T01:01:00Z", run_id: "dec-2", kind: "escalated", payload: { repo: "org/app", gate: "decision", branch: "HEAD", head_sha: sha2 } },
+    ]);
+    expect(detached.active.map((x) => x.runId).sort()).toEqual(["dec-1", "dec-2"]);
+
+    // R2 F4: merge without a real branch does not clear unrelated sibling branches sharing the SHA; real source branch clears both real branch and pr-<n>.
+    const topic = makeRun({ run_id: "d-topic", repo: "org/app", branch: "topic", head_sha: sha1, gate: "decision", updated_at: "2026-12-07T01:00:00Z" });
+    const sibling = makeRun({ run_id: "d-sibling", repo: "org/app", branch: "other", head_sha: sha1, gate: "decision", updated_at: "2026-12-07T01:00:00Z" });
+    const prRun = makeRun({ run_id: "d-pr", repo: "org/app", branch: "pr-7", head_sha: sha1, gate: "release-qa", updated_at: "2026-12-07T01:00:00Z" });
+    expect(
+      evaluateEscalations([sibling], [
+        { seq: 2, at: "2026-12-07T01:05:00Z", run_id: "merge-7", kind: "settled", result: "merged_confirmed", payload: { prRef: "7", repo: "org/app", head_sha: sha1 } },
+      ]).active.map((x) => x.runId),
+    ).toEqual(["d-sibling"]);
+    expect(
+      evaluateEscalations([topic, prRun, sibling], [
+        { seq: 2, at: "2026-12-07T01:05:00Z", run_id: "merge-7", kind: "settled", result: "merged_confirmed", payload: { prRef: "7", repo: "org/app", branch: "topic", head_sha: sha1 } },
+      ]).active.map((x) => x.runId),
+    ).toEqual(["d-sibling"]);
+
+    // R2 F6: standalone DECIDE retry supersedes earlier standalone decision escalation.
+    const decPayload = { repo: "org/app", branch: "work", head_sha: sha1, gate: "decision", question: "Which option?" };
+    expect(
+      evaluateEscalations([], [
+        { seq: 1, at: "2026-12-07T01:00:00Z", run_id: "d1", kind: "escalated", decision: "ESCALATE_HUMAN", payload: decPayload },
+        { seq: 2, at: "2026-12-07T01:01:00Z", run_id: "d2", kind: "settled", phase: "completed", decision: "DECIDE B", result: "delegated", payload: { ...decPayload, option_id: "B" } },
+      ]).active,
+    ).toEqual([]);
+  });
 });
 
 describe("owlgate dismiss CLI and config show projection", () => {
@@ -314,6 +356,8 @@ describe("owlgate dismiss CLI and config show projection", () => {
       const currentRuns = verifyLedger.listRuns();
       const rebuiltRuns = verifyLedger.rebuildRuns();
       expect(rebuiltRuns).toEqual(currentRuns);
+      // R2 F2: dismissal preserves original escalated status and updated_at so completion metrics are never polluted.
+      expect(verifyLedger.getRun("qa-esc-1")).toMatchObject({ status: "escalated", updated_at: "2026-12-07T03:02:00.000Z" });
     } finally {
       verifyLedger.close();
     }
@@ -381,7 +425,7 @@ describe("plugin escalation context, jump fallback, and dismiss handler", () => 
     });
 
     const enriched = attachOrcaContext(snap, {
-      workspaces: [{ id: "ws-stuck", path: "/repo/stuck", branch: "feat/stuck", project: "owlgate" }],
+      workspaces: [{ id: "ws-stuck", path: "/repo/stuck", branch: "feat/stuck", project: "owlgate", repoSlug: "matrix7095/owlgate" }],
       agentsByWorkspace: new Map([["ws-stuck", [{ terminalId: "term-stuck", agent: "claude", state: "working" }]]]),
       sessions: [],
     });
@@ -392,7 +436,7 @@ describe("plugin escalation context, jump fallback, and dismiss handler", () => 
       authorState: "working",
     });
 
-    // F3: never match a workspace belonging to another repo on the same branch, and never pick an arbitrary terminal when multiple agents exist.
+    // F3 & R2 F8: never match another repo or same-named fork without verified owner/repo identity, and never pick an arbitrary terminal when multiple agents exist.
     const wrongRepo = attachOrcaContext(snap, {
       workspaces: [{ id: "wrong", path: "/two/unrelated", branch: "feat/stuck", project: "unrelated" }],
       agentsByWorkspace: new Map([["wrong", [{ terminalId: "unrelated-terminal", agent: "claude", state: "working" }]]]),
@@ -400,8 +444,15 @@ describe("plugin escalation context, jump fallback, and dismiss handler", () => 
     });
     expect(wrongRepo.pendingEscalations[0]).toMatchObject({ workspaceId: null, terminalId: null });
 
+    const forkRepo = attachOrcaContext(snap, {
+      workspaces: [{ id: "fork", path: "/repos/someone-else/owlgate", branch: "feat/stuck", project: "owlgate" }],
+      agentsByWorkspace: new Map([["fork", [{ terminalId: "fork-terminal", agent: "codex", state: "working" }]]]),
+      sessions: [],
+    });
+    expect(forkRepo.pendingEscalations[0]).toMatchObject({ workspaceId: null, terminalId: null });
+
     const multiAgent = attachOrcaContext(snap, {
-      workspaces: [{ id: "ws-stuck", path: "/repo/stuck", branch: "feat/stuck", project: "owlgate" }],
+      workspaces: [{ id: "ws-stuck", path: "/repo/stuck", branch: "feat/stuck", project: "owlgate", repoSlug: "matrix7095/owlgate" }],
       agentsByWorkspace: new Map([["ws-stuck", [
         { terminalId: "term-a", agent: "claude", state: "working" },
         { terminalId: "term-b", agent: "codex", state: "idle" },

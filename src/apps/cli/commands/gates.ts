@@ -145,7 +145,8 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
   const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
   const branch = (() => {
     try {
-      return resolveCurrentBranch(repoRoot);
+      const b = resolveCurrentBranch(repoRoot);
+      return b === "HEAD" ? "" : b;
     } catch {
       return "";
     }
@@ -166,6 +167,8 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         return "";
       }
     })();
+    const ruleSummary = risk.reasons.join("; ");
+    const combinedReason = ruleSummary ? `${question} — ${ruleSummary}` : question;
     const l2Ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
     try {
       l2Ledger.appendEvent({
@@ -174,7 +177,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         phase: "escalated",
         kind: "escalated",
         decision: "ESCALATE_HUMAN",
-        reason: risk.reasons.join("; ") || question,
+        reason: combinedReason,
         evidence_ref: "",
         result: "l2_requires_human",
         rollback_plan: "",
@@ -185,6 +188,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
           branch,
           head_sha: headSha,
           question,
+          options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
           reasons: risk.reasons,
         },
       });
@@ -223,6 +227,28 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
     const quad = computeWorktreeQuad(repoRoot);
     const runId = `dec-${randomUUID().slice(0, 8)}`;
+    const dispatchedAt = new Date().toISOString();
+    ledger.appendEvent({
+      run_id: runId,
+      at: dispatchedAt,
+      phase: "running",
+      kind: "run_created",
+      decision: "",
+      reason: question,
+      evidence_ref: "",
+      result: "dispatched",
+      rollback_plan: "",
+      payload: {
+        repo: repoSlug,
+        branch,
+        base_sha: "",
+        head_sha: quad.head_sha,
+        gate: "decision",
+        round: 1,
+        question,
+        options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
+      },
+    });
     let verdict: Verdict;
     let modelFamily: string | null = null;
     let usage: Record<string, unknown> = {};
@@ -291,7 +317,18 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         evidence_ref: verdictFile ?? "",
         result: "delegated",
         rollback_plan: verdict.rollback_plan,
-        payload: { gate: "decision", question, option_id: verdict.option_id, presence, model_family: modelFamily, ...usage },
+        payload: {
+          gate: "decision",
+          repo: repoSlug,
+          branch,
+          head_sha: quad.head_sha,
+          question,
+          option_id: verdict.option_id,
+          decision: `DECIDE ${verdict.option_id}`,
+          presence,
+          model_family: modelFamily,
+          ...usage,
+        },
       });
       return okOutput("decision", {
         runId,
@@ -311,7 +348,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       phase: "escalated",
       kind: "escalated",
       decision: "ESCALATE_HUMAN",
-      reason: verdict.summary,
+      reason: verdict.summary.includes(question) ? verdict.summary : `${question} — ${verdict.summary}`,
       evidence_ref: verdictFile ?? "",
       result: "escalated",
       rollback_plan: "",
@@ -321,6 +358,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         branch,
         head_sha: quad.head_sha,
         question,
+        options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
         presence,
         model_family: modelFamily,
         ...usage,

@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { readRepoKeys } from "../../../adapters/crypto/keys.js";
 import { createForgeAdapter, detectForge, resolveForgeToken } from "../../../adapters/forge/index.js";
@@ -34,6 +36,43 @@ export {
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function realPrBranch(candidate: string | null | undefined): string {
+  const b = typeof candidate === "string" ? candidate.trim() : "";
+  if (!b || b === "HEAD" || /^pr-\d+$/i.test(b)) return "";
+  return b;
+}
+
+function resolveMergeSourceBranch(
+  prHeadBranch: string | undefined,
+  tagRunId: string | undefined,
+  ledger: SqliteLedger,
+  repoRoot: string,
+  expectedHeadSha: string,
+  defaultBranch: string,
+): string {
+  const fromForge = realPrBranch(prHeadBranch);
+  if (fromForge) return fromForge;
+  if (tagRunId) {
+    const fromRun = realPrBranch(ledger.getRun(tagRunId)?.branch);
+    if (fromRun) return fromRun;
+  }
+  try {
+    const localBranch = realPrBranch(resolveCurrentBranch(repoRoot));
+    if (!localBranch || localBranch === defaultBranch) return "";
+    if (existsSync(join(repoRoot, ".git"))) {
+      const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
+      if (expectedHeadSha && localHead !== expectedHeadSha) return "";
+    }
+    return localBranch;
+  } catch {
+    return "";
+  }
+}
+
+function newMergeRunId(prRef: string): string {
+  return `merge-${prRef}-${randomUUID().slice(0, 8)}`;
 }
 
 export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
@@ -73,10 +112,15 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
 
   if (stackRaw) {
     const refs = stackRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const prByRef = new Map<string, { readonly headBranch?: string; readonly tagRunId?: string }>();
     const items = [];
     for (const ref of refs) {
       const pr = await adapter.getPullRequest(ref);
       const tag = pr ? readAttestationTag(repoRoot, pr.headSha) : null;
+      prByRef.set(ref, {
+        ...(pr?.headBranch ? { headBranch: pr.headBranch } : {}),
+        ...(tag?.attestation.run_id ? { tagRunId: tag.attestation.run_id } : {}),
+      });
       const attested = Boolean(
         pr &&
           tag &&
@@ -101,19 +145,53 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
     const plan = selectStackMergePrefix(items);
     const mergedRefs: string[] = [];
     if (!boolFlag(args.flags, "dry-run")) {
-      for (const item of plan.mergeable) {
-        const sub = await adapter.mergePullRequest({
-          prRef: item.prRef,
-          expectedHeadSha: item.headSha,
-          strategy: "squash",
-        });
-        if (!sub.submitted) break;
-        const rb = await adapter.getPullRequest(item.prRef);
-        if (rb && isMergeConfirmedComplete({ merged: rb.merged, targetBranch: rb.baseBranch, defaultBranch, queuedOnly: sub.queued })) {
-          mergedRefs.push(item.prRef);
-        } else {
-          break;
+      const stackLedger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+      try {
+        for (const item of plan.mergeable) {
+          const sub = await adapter.mergePullRequest({
+            prRef: item.prRef,
+            expectedHeadSha: item.headSha,
+            strategy: "squash",
+          });
+          if (!sub.submitted) break;
+          const rb = await adapter.getPullRequest(item.prRef);
+          if (rb && isMergeConfirmedComplete({ merged: rb.merged, targetBranch: rb.baseBranch, defaultBranch, queuedOnly: sub.queued })) {
+            mergedRefs.push(item.prRef);
+            const mergedAt = new Date().toISOString();
+            const meta = prByRef.get(item.prRef);
+            const mergedBranch = resolveMergeSourceBranch(
+              rb.headBranch ?? meta?.headBranch,
+              meta?.tagRunId,
+              stackLedger,
+              repoRoot,
+              item.headSha,
+              defaultBranch,
+            );
+            stackLedger.setKv(`merge:${item.prRef}`, JSON.stringify({ headSha: item.headSha, mergedAt }));
+            stackLedger.appendEvent({
+              run_id: newMergeRunId(item.prRef),
+              at: mergedAt,
+              phase: "completed",
+              kind: "settled",
+              decision: "MERGED",
+              reason: `PR #${item.prRef} confirmed merged into ${defaultBranch}`,
+              evidence_ref: `pr:${item.prRef}`,
+              result: "merged_confirmed",
+              rollback_plan: `git revert -m 1 ${item.headSha}`,
+              payload: {
+                prRef: item.prRef,
+                repo: repoSlug,
+                ...(mergedBranch ? { branch: mergedBranch } : {}),
+                head_sha: item.headSha,
+                targetBranch: defaultBranch,
+              },
+            });
+          } else {
+            break;
+          }
         }
+      } finally {
+        stackLedger.close();
       }
     }
     return okOutput("merge", {
@@ -161,17 +239,16 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
 
     if (prep.action === "stop_unattested" || prep.action === "escalate_human") {
       if (prep.action === "escalate_human") {
-        const mergeBranch =
-          (tag ? ledger.getRun(tag.attestation.run_id)?.branch : undefined) ??
-          (() => {
-            try {
-              return resolveCurrentBranch(repoRoot);
-            } catch {
-              return "";
-            }
-          })();
+        const mergeBranch = resolveMergeSourceBranch(
+          pr.headBranch,
+          tag?.attestation.run_id,
+          ledger,
+          repoRoot,
+          pr.headSha,
+          defaultBranch,
+        );
         ledger.appendEvent({
-          run_id: `merge-${prRef}`,
+          run_id: newMergeRunId(prRef!),
           at: new Date().toISOString(),
           phase: "escalated",
           kind: "escalated",
@@ -275,10 +352,17 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
     }
 
     const mergedAt = new Date().toISOString();
-    const mergedBranch = tag ? ledger.getRun(tag.attestation.run_id)?.branch : undefined;
+    const mergedBranch = resolveMergeSourceBranch(
+      pr.headBranch,
+      tag?.attestation.run_id,
+      ledger,
+      repoRoot,
+      pr.headSha,
+      defaultBranch,
+    );
     ledger.setKv(`merge:${prRef}`, JSON.stringify({ headSha: pr.headSha, mergedAt }));
     ledger.appendEvent({
-      run_id: `merge-${prRef}`,
+      run_id: newMergeRunId(prRef!),
       at: mergedAt,
       phase: "completed",
       kind: "settled",

@@ -56,9 +56,23 @@ export interface EscalationEvaluation {
 }
 
 const ATTEST_TAG_SHA_RE = /^refs\/tags\/owlgate\/attest\/([0-9a-f]{7,64})$/i;
+const SYNTHETIC_PR_BRANCH_RE = /^pr-\d+$/i;
 
 function nonEmpty(value: string | null | undefined): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** Detached checkouts report literal "HEAD"; treat it as branchless so unrelated commits never coalesce. */
+function normalizeBranch(value: string | null | undefined): string {
+  const trimmed = nonEmpty(value);
+  return trimmed === "HEAD" ? "" : trimmed;
+}
+
+function formatEscalationReason(reason: string, question: string): string {
+  if (question && reason) {
+    return reason.includes(question) ? reason : `${question} — ${reason}`;
+  }
+  return question || reason;
 }
 
 function effectiveRunDecision(
@@ -126,18 +140,20 @@ function runSupersedesEscalation(
   createdAtByRun: ReadonlyMap<string, string>,
   settledDecisionByRun: ReadonlyMap<string, string>,
 ): boolean {
-  if (other.run_id === esc.run_id) return false;
+  if (other.run_id === esc.run_id && nonEmpty(other.repo) === nonEmpty(esc.repo)) return false;
   if (!isSettledRun(other, settledDecisionByRun)) return false;
-  const escBranch = nonEmpty(esc.branch);
+  const escBranch = normalizeBranch(esc.branch);
   if (!escBranch) return false;
-  if (nonEmpty(other.repo) !== nonEmpty(esc.repo) || nonEmpty(other.branch) !== escBranch) return false;
+  if (nonEmpty(other.repo) !== nonEmpty(esc.repo) || normalizeBranch(other.branch) !== escBranch) return false;
   if (!isStrictlyNewerRun(other, esc, createdSeqByRun, createdAtByRun)) return false;
 
   // Coalesce to at most one active escalation per (repo, branch): any newer settled escalation supersedes older ones.
   if (isEscalatedRun(other, settledDecisionByRun)) return true;
   if (other.gate === esc.gate) return true;
   const otherDecision = effectiveRunDecision(other, settledDecisionByRun);
-  if (otherDecision === "APPROVED" || otherDecision === "WAIVE_AND_MERGE") return true;
+  if (otherDecision === "APPROVED" || otherDecision === "WAIVE_AND_MERGE" || otherDecision?.startsWith("DECIDE")) {
+    return true;
+  }
   const otherSha = nonEmpty(other.head_sha);
   const escSha = nonEmpty(esc.head_sha);
   return Boolean(otherSha && escSha && otherSha !== escSha);
@@ -153,9 +169,16 @@ export function evaluateEscalations(
   const latestSeqByRun = new Map<string, number>();
   const reasonByRunId = new Map<string, string>();
   const settledDecisionByRun = new Map<string, string>();
-  const dismissedRunIds = new Set<string>();
+  const dismissedByRun = new Map<string, { readonly seq?: number; readonly at: string }>();
   const attestations: Array<{ readonly repo: string; readonly headSha: string; readonly seq?: number; readonly at: string }> = [];
-  const merges: Array<{ readonly repo: string; readonly branch: string; readonly headSha: string; readonly seq?: number; readonly at: string }> = [];
+  const merges: Array<{
+    readonly repo: string;
+    readonly branch: string;
+    readonly prRef: string;
+    readonly headSha: string;
+    readonly seq?: number;
+    readonly at: string;
+  }> = [];
 
   const existingRunIds = new Set<string>();
   for (const run of runs) {
@@ -166,7 +189,7 @@ export function evaluateEscalations(
     if (reason) reasonByRunId.set(run.run_id, reason);
   }
 
-  const standaloneEscalations = new Map<string, EscalationCandidateRun>();
+  const standaloneRuns = new Map<string, EscalationCandidateRun>();
 
   for (const ev of events) {
     if (ev.seq !== undefined) {
@@ -181,14 +204,22 @@ export function evaluateEscalations(
       createdAtByRun.set(ev.run_id, ev.at);
     }
     if (ev.result === "escalation_dismissed") {
-      dismissedRunIds.add(ev.run_id);
+      const prev = dismissedByRun.get(ev.run_id);
+      if (
+        !prev ||
+        (ev.seq !== undefined && prev.seq !== undefined ? ev.seq >= prev.seq : ev.at >= prev.at)
+      ) {
+        dismissedByRun.set(ev.run_id, { ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
+      }
     }
     if (ev.kind === "settled") {
       const dec = nonEmpty(typeof ev.payload?.["decision"] === "string" ? ev.payload["decision"] : "") || nonEmpty(ev.decision);
       if (dec) settledDecisionByRun.set(ev.run_id, dec);
     }
-    if ((ev.kind === "settled" || ev.kind === "escalated") && nonEmpty(ev.reason)) {
-      reasonByRunId.set(ev.run_id, nonEmpty(ev.reason));
+    if (ev.kind === "settled" || ev.kind === "escalated") {
+      const question = nonEmpty(typeof ev.payload?.["question"] === "string" ? ev.payload["question"] : "");
+      const combined = formatEscalationReason(nonEmpty(ev.reason), question);
+      if (combined) reasonByRunId.set(ev.run_id, combined);
     }
     if (ev.kind === "attestation_issued") {
       const repo = nonEmpty(typeof ev.payload?.["repo"] === "string" ? ev.payload["repo"] : "");
@@ -199,54 +230,75 @@ export function evaluateEscalations(
     }
     if (ev.result === "merged_confirmed") {
       const repo = nonEmpty(typeof ev.payload?.["repo"] === "string" ? ev.payload["repo"] : "");
-      const branch = nonEmpty(typeof ev.payload?.["branch"] === "string" ? ev.payload["branch"] : "");
+      const branch = normalizeBranch(typeof ev.payload?.["branch"] === "string" ? ev.payload["branch"] : "");
+      const prRef = nonEmpty(typeof ev.payload?.["prRef"] === "string" ? ev.payload["prRef"] : "");
       const headSha = nonEmpty(typeof ev.payload?.["head_sha"] === "string" ? ev.payload["head_sha"] : "");
-      if (repo && (headSha || branch)) {
-        merges.push({ repo, branch, headSha, ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
+      if (repo && (branch || prRef || headSha)) {
+        merges.push({ repo, branch, prRef, headSha, ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
       }
     }
-    // Synthesize standalone escalations recorded without a prior run_created event (Oracle decision, L2 stop, merge rebase limit).
-    if (
-      !existingRunIds.has(ev.run_id) &&
-      ev.result !== "escalation_dismissed" &&
-      (ev.kind === "escalated" || ev.phase === "escalated" || ev.decision === "ESCALATE_HUMAN")
-    ) {
-      const gate =
-        nonEmpty(typeof ev.payload?.["gate"] === "string" ? ev.payload["gate"] : "") ||
-        (ev.run_id.startsWith("merge-") ? "merge" : "decision");
-      const reason =
-        nonEmpty(ev.reason) ||
-        nonEmpty(typeof ev.payload?.["question"] === "string" ? ev.payload["question"] : "") ||
-        `Needs human decision (${gate})`;
-      reasonByRunId.set(ev.run_id, reason);
-      standaloneEscalations.set(ev.run_id, {
-        run_id: ev.run_id,
-        repo: nonEmpty(typeof ev.payload?.["repo"] === "string" ? ev.payload["repo"] : ""),
-        branch: nonEmpty(typeof ev.payload?.["branch"] === "string" ? ev.payload["branch"] : ""),
-        head_sha: nonEmpty(typeof ev.payload?.["head_sha"] === "string" ? ev.payload["head_sha"] : ""),
-        gate,
-        status: "escalated",
-        decision: "ESCALATE_HUMAN",
-        updated_at: ev.at,
-        created_at: createdAtByRun.get(ev.run_id) ?? ev.at,
-        ...(createdSeqByRun.has(ev.run_id) ? { created_seq: createdSeqByRun.get(ev.run_id)! } : {}),
-      });
+    // Synthesize standalone run records for escalated or settled gate events recorded without run_created (decision, L2 stop, merge).
+    if (!existingRunIds.has(ev.run_id) && ev.result !== "escalation_dismissed") {
+      const isEscEv = ev.kind === "escalated" || ev.phase === "escalated" || ev.decision === "ESCALATE_HUMAN";
+      const isSettledGateEv =
+        ev.kind === "settled" &&
+        ev.result !== "merged_confirmed" &&
+        Boolean(nonEmpty(typeof ev.payload?.["gate"] === "string" ? ev.payload["gate"] : ""));
+      if (isEscEv || isSettledGateEv) {
+        const repo = nonEmpty(typeof ev.payload?.["repo"] === "string" ? ev.payload["repo"] : "");
+        const branch = normalizeBranch(typeof ev.payload?.["branch"] === "string" ? ev.payload["branch"] : "");
+        const headSha = nonEmpty(typeof ev.payload?.["head_sha"] === "string" ? ev.payload["head_sha"] : "");
+        const gate =
+          nonEmpty(typeof ev.payload?.["gate"] === "string" ? ev.payload["gate"] : "") ||
+          (ev.run_id.startsWith("merge-") ? "merge" : "decision");
+        const dec =
+          nonEmpty(typeof ev.payload?.["decision"] === "string" ? ev.payload["decision"] : "") ||
+          nonEmpty(ev.decision) ||
+          (isEscEv ? "ESCALATE_HUMAN" : "");
+        const question = nonEmpty(typeof ev.payload?.["question"] === "string" ? ev.payload["question"] : "");
+        const reason = formatEscalationReason(nonEmpty(ev.reason), question) || `Needs human decision (${gate})`;
+        if (isEscEv) reasonByRunId.set(ev.run_id, reason);
+        // Key by (run_id, repo) so legacy colliding IDs like merge-7 across repos stay distinct.
+        const key = `${ev.run_id}\0${repo}`;
+        standaloneRuns.set(key, {
+          run_id: ev.run_id,
+          repo,
+          branch,
+          head_sha: headSha,
+          gate,
+          status: isEscEv ? "escalated" : "completed",
+          decision: dec || null,
+          updated_at: ev.at,
+          created_at: ev.at,
+          ...(ev.seq !== undefined ? { created_seq: ev.seq } : {}),
+          ...(isEscEv ? { escalation_reason: reason } : {}),
+        });
+      }
     }
   }
 
-  const allCandidates: readonly EscalationCandidateRun[] = [...runs, ...standaloneEscalations.values()];
+  const allCandidates: readonly EscalationCandidateRun[] = [...runs, ...standaloneRuns.values()];
   const supersededByRunId = new Map<string, EscalationSupersedeReason>();
   const active: ActiveEscalationProjection[] = [];
 
   for (const run of allCandidates) {
     if (!isEscalatedRun(run, settledDecisionByRun)) continue;
-    const escSeq = latestSeqByRun.get(run.run_id) ?? run.created_seq;
+    const escSeq = run.created_seq ?? latestSeqByRun.get(run.run_id);
     const escCreatedAt = run.created_at ?? createdAtByRun.get(run.run_id) ?? run.updated_at;
     const escRepo = nonEmpty(run.repo);
-    const escBranch = nonEmpty(run.branch);
+    const escBranch = normalizeBranch(run.branch);
     const escSha = nonEmpty(run.head_sha);
 
-    if (dismissedRunIds.has(run.run_id) || run.superseded_reason === "dismissed") {
+    const dismissal = dismissedByRun.get(run.run_id);
+    const dismissedThisEpisode =
+      run.superseded_reason === "dismissed" ||
+      Boolean(
+        dismissal &&
+          (dismissal.seq !== undefined && escSeq !== undefined
+            ? dismissal.seq >= escSeq
+            : dismissal.at >= escCreatedAt),
+      );
+    if (dismissedThisEpisode) {
       supersededByRunId.set(run.run_id, "dismissed");
       continue;
     }
@@ -257,11 +309,18 @@ export function evaluateEscalations(
 
     const merged = merges.some((m) => {
       if (!escRepo || m.repo !== escRepo) return false;
-      if (m.branch) {
-        if (!escBranch || m.branch !== escBranch) return false;
-      } else if (!escSha || !m.headSha || m.headSha !== escSha) {
-        return false;
+      const mIsSyntheticPr = Boolean(m.branch && SYNTHETIC_PR_BRANCH_RE.test(m.branch));
+      const mHasRealBranch = Boolean(m.branch && !mIsSyntheticPr);
+      const prAlias = m.prRef ? `pr-${m.prRef}` : "";
+      let matchesBranch = false;
+      if (mHasRealBranch) {
+        matchesBranch = Boolean(escBranch && (m.branch === escBranch || (prAlias && escBranch === prAlias)));
+      } else if (escBranch) {
+        matchesBranch = Boolean(prAlias && escBranch === prAlias);
+      } else {
+        matchesBranch = Boolean(escSha && m.headSha && m.headSha === escSha);
       }
+      if (!matchesBranch) return false;
       return m.seq !== undefined && escSeq !== undefined ? m.seq >= escSeq : m.at >= escCreatedAt;
     });
     if (merged) {
@@ -298,7 +357,7 @@ export function evaluateEscalations(
       headSha: escSha,
       gate,
       tier: gate === "arbitration" ? "ARBITRATION" : "L2",
-      reason: reasonByRunId.get(run.run_id) ?? `Needs human decision (${gate})`,
+      reason: nonEmpty(run.escalation_reason) || reasonByRunId.get(run.run_id) || `Needs human decision (${gate})`,
       updatedAt: run.updated_at,
       ...(createdAt ? { createdAt } : {}),
       ...(createdSeq !== undefined ? { createdSeq } : {}),

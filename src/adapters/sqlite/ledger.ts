@@ -563,7 +563,15 @@ export class SqliteLedger implements Store {
       if (!isEscalated) {
         return { ok: false, code: "NOT_ESCALATED" };
       }
-      if (events.some((ev) => ev.result === "escalation_dismissed")) {
+      const lastEscalatedSeq = events.reduce(
+        (max, ev) =>
+          ev.result !== "escalation_dismissed" &&
+          (ev.kind === "escalated" || ev.phase === "escalated" || ev.decision === "ESCALATE_HUMAN")
+            ? Math.max(max, ev.seq)
+            : max,
+        -1,
+      );
+      if (events.some((ev) => ev.result === "escalation_dismissed" && ev.seq >= lastEscalatedSeq)) {
         return { ok: true, alreadyDismissed: true };
       }
       this.db
@@ -575,7 +583,7 @@ export class SqliteLedger implements Store {
         .run(
           runId,
           at,
-          "completed",
+          run?.status ?? "escalated",
           "state_changed",
           "",
           reason,

@@ -6,6 +6,7 @@ import {
   buildKetchupBrief,
   formatDecisionTrailTsv,
 } from "../../../kernel/analytics.js";
+import { evaluateEscalations } from "../../../kernel/escalations.js";
 import { parseDurationMs } from "../../../kernel/presence.js";
 import { wrapUntrustedData } from "../../../kernel/prompts.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -20,27 +21,23 @@ export async function handleKetchup(args: ParsedArgs, ctx: CliRuntimeContext) {
     const windowStart = new Date(now.getTime() - 10 * 3_600_000).toISOString();
     const windowEnd = now.toISOString();
 
-    const dismissedRunIds = new Set(events.filter((e) => e.result === "escalation_dismissed").map((e) => e.run_id));
-    const escalated = events.filter(
-      (e) =>
-        e.result !== "escalation_dismissed" &&
-        !dismissedRunIds.has(e.run_id) &&
-        (e.phase === "escalated" || e.decision === "ESCALATE_HUMAN"),
-    );
+    const runs = ledger.listRuns();
+    const escalationEval = evaluateEscalations(runs, events);
+    const activeEscalations = escalationEval.active;
     const delegated = events.filter((e) => e.result === "delegated");
     const mergedPrs = events.filter((e) => e.result === "merged_confirmed");
     const manual = events.filter((e) => e.payload["manual"] === true);
     const unauditedCount = Number.parseInt(ledger.getKv("audit:latest_unaudited") ?? "0", 10);
 
     const actionItems = [
-      ...escalated.map((e) => ({
-        id: `esc-${e.seq}`,
-        call: `审阅升级事项 ${e.run_id}`,
+      ...activeEscalations.map((e) => ({
+        id: `esc-${e.runId}`,
+        call: `审阅升级事项 ${e.runId}`,
         pick: "核对风险并决定是否放行",
         changes_for_users: e.reason || "涉及 L2 或仲裁升级",
-        evidence: e.evidence_ref || `event#${e.seq}`,
+        evidence: e.createdSeq !== undefined ? `event#${e.createdSeq}` : e.runId,
         risk: "高风险或未收敛，需要人工拍板",
-        link: `owlgate show ${e.run_id}`,
+        link: `owlgate show ${e.runId}`,
       })),
       ...manual.map((e) => ({
         id: `manual-${e.seq}`,
@@ -106,11 +103,11 @@ export async function handleKetchup(args: ParsedArgs, ctx: CliRuntimeContext) {
       stats: {
         merged_prs: mergedPrs.length,
         delegated_decisions: delegated.length,
-        pending_escalations: escalated.length,
+        pending_escalations: activeEscalations.length,
         unaudited_commits: unauditedCount,
       },
       actionItems,
-      whatHappenedRaw: `昨晚合入 ${mergedPrs.length} 个 PR，代理 ${delegated.length} 项决策，升级 ${escalated.length} 项。`,
+      whatHappenedRaw: `昨晚合入 ${mergedPrs.length} 个 PR，代理 ${delegated.length} 项决策，升级 ${activeEscalations.length} 项。`,
       crossFamilyReviewerFamily,
       focusHighlights,
     });

@@ -234,7 +234,13 @@ export interface OrcaAgentView { readonly terminalId: string | null; readonly ag
 
 export interface OrcaRunContext {
   /** Orca workspaces on the snapshot's host. */
-  readonly workspaces: readonly { readonly id: string; readonly path: string; readonly branch?: string | null; readonly project?: string | null }[];
+  readonly workspaces: readonly {
+    readonly id: string;
+    readonly path: string;
+    readonly branch?: string | null;
+    readonly project?: string | null;
+    readonly repoSlug?: string | null;
+  }[];
   readonly agentsByWorkspace: ReadonlyMap<string, readonly OrcaAgentView[]>;
   readonly sessions: readonly { readonly workspaceId: string | null; readonly createdAt: number | null; readonly updatedAt: number; readonly messageCount: number; readonly totalTokens: number }[];
 }
@@ -253,6 +259,26 @@ export function matchRunWorkspace(ctx: OrcaRunContext, repo: string, branch: str
     return parts.at(-1) === name || parts.at(-2) === name;
   });
   return named.length === 1 ? named[0]!.id : null;
+}
+
+/** Strict repo+branch match for interactive escalation handoff: never bind a fork or same-named repo by basename alone. */
+export function matchEscalationWorkspace(ctx: OrcaRunContext, repo: string, branch: string | undefined): string | null {
+  if (!branch || branch === "HEAD") return null;
+  const sameBranch = ctx.workspaces.filter((w) => w.branch === branch);
+  if (sameBranch.length === 0) return null;
+  const slug = repo.trim().toLowerCase();
+  if (!slug) return null;
+  if (!slug.includes("/")) return matchRunWorkspace(ctx, repo, branch);
+  const [owner, name] = slug.split("/");
+  const verified = sameBranch.filter((w) => {
+    const wsSlug = (w.repoSlug ?? "").trim().toLowerCase();
+    if (wsSlug) return wsSlug === slug;
+    const project = (w.project ?? "").trim().toLowerCase();
+    if (project.includes("/")) return project === slug;
+    const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).map((p) => p.toLowerCase());
+    return parts.length >= 2 && parts.at(-2) === owner && parts.at(-1) === name;
+  });
+  return verified.length === 1 ? verified[0]!.id : null;
 }
 
 /** Fill what only Orca knows: the coding agent behind an active run, and the coding sessions' usage behind a finished one. */
@@ -277,10 +303,10 @@ export function attachOrcaContext(snap: CockpitSnapshot, ctx: OrcaRunContext): C
     };
   });
   const pendingEscalations = snap.pendingEscalations.map((esc) => {
-    const wsId = matchRunWorkspace(ctx, esc.repo, esc.branch);
-    if (!wsId) return esc;
+    const wsId = matchEscalationWorkspace(ctx, esc.repo, esc.branch);
+    if (!wsId) return { ...esc, workspaceId: null, terminalId: null };
     const agents = ctx.agentsByWorkspace.get(wsId) ?? [];
-    // Only bind a terminal when unambiguous (single agent in the workspace); otherwise open the workspace safely.
+    // Only bind a terminal when unambiguous (single agent in the verified repo workspace); otherwise open the workspace safely.
     const agent = agents.length === 1 ? agents[0] : undefined;
     return {
       ...esc,

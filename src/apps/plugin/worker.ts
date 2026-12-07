@@ -52,7 +52,7 @@ import {
   PLUGIN_VERSION,
   type OrcaCliHostEntry,
 } from "./orca-env.js";
-import { attachOrcaContext, buildLiveSnapshot, buildStaleSnapshot, matchRunWorkspace, type OrcaAgentView, type OrcaRunContext } from "./snapshot.js";
+import { attachOrcaContext, buildLiveSnapshot, buildStaleSnapshot, matchEscalationWorkspace, matchRunWorkspace, type OrcaAgentView, type OrcaRunContext } from "./snapshot.js";
 import {
   DIRECT_SSH_PREFIX,
   discoverOrcaHosts,
@@ -129,7 +129,9 @@ function parseVerdictDetail(runId: string, data: Rec): VerdictDetailView {
   const arr = (o: Rec | null | undefined, k: string): Rec[] => (o && Array.isArray(o[k]) ? (o[k] as Rec[]) : []);
   const loc = (o: Rec) => { const f = str(o, "file"); return f ? (typeof o["line"] === "number" ? `${f}:${o["line"]}` : f) : undefined; };
   const rawRun = (data["run"] as Rec | null | undefined) ?? {}, rawV = (data["verdict"] as Rec | null | undefined) ?? null;
-  const events: VerdictEventView[] = arr(data, "events").map((ev, i) => ({
+  const rawEvents = arr(data, "events");
+  const firstPayload = [...rawEvents].reverse().map((ev) => (ev["payload"] && typeof ev["payload"] === "object" ? (ev["payload"] as Rec) : null)).find((p) => Boolean(p)) ?? null;
+  const events: VerdictEventView[] = rawEvents.map((ev, i) => ({
     seq: typeof ev["seq"] === "number" ? ev["seq"] : i + 1, at: typeof ev["at"] === "string" ? ev["at"] : "",
     ...opt("phase", str(ev, "phase")), ...opt("kind", str(ev, "kind")), ...opt("decision", str(ev, "decision")),
     ...opt("reason", str(ev, "reason")), ...opt("evidenceRef", str(ev, "evidence_ref")),
@@ -146,13 +148,38 @@ function parseVerdictDetail(runId: string, data: Rec): VerdictDetailView {
   const safetyFacts = arr(rawV, "safety_facts").filter((sf) => Boolean(str(sf, "fact"))).map((sf) => ({ fact: str(sf, "fact")!, proofLevel: typeof sf["proof_level"] === "number" ? sf["proof_level"] : 1, ...opt("ref", str(sf, "ref")) }));
   const followUps = arr(rawV, "follow_ups").filter((fu) => Boolean(str(fu, "title"))).map((fu) => ({ title: str(fu, "title")!, category: str(fu, "category") ?? "follow-up", details: str(fu, "details") ?? "", ...opt("location", loc(fu)) }));
   const round = typeof rawRun["round"] === "number" ? rawRun["round"] : undefined;
+  const fallbackQuestion = str(firstPayload, "question");
+  const fallbackOptions = arr(firstPayload, "options")
+    .map((o) => {
+      const id = str(o, "id");
+      const lbl = str(o, "label");
+      return id ? (lbl ? `${id} (${lbl})` : id) : "";
+    })
+    .filter(Boolean);
+  const lastEventReason = [...events].reverse().find((e) => Boolean(e.reason))?.reason;
+  const fallbackSummary = (() => {
+    const parts: string[] = [];
+    if (fallbackQuestion) parts.push(fallbackQuestion);
+    if (fallbackOptions.length > 0) parts.push(`选项：${fallbackOptions.join(" / ")}`);
+    if (lastEventReason && !parts.some((p) => p.includes(lastEventReason)) && (!fallbackQuestion || !lastEventReason.includes(fallbackQuestion))) {
+      parts.push(lastEventReason);
+    } else if (!fallbackQuestion && lastEventReason) {
+      parts.push(lastEventReason);
+    }
+    return parts.length > 0 ? parts.join(" · ") : undefined;
+  })();
+  const summary = str(rawV, "summary") ?? fallbackSummary;
   return {
-    runId: str(rawRun, "run_id") ?? runId, repo: str(rawRun, "repo") ?? "repo", ...opt("branch", str(rawRun, "branch")),
-    gate: str(rawRun, "gate") ?? "gate", ...(round !== undefined ? { round } : {}),
+    runId: str(rawRun, "run_id") ?? runId,
+    repo: str(rawRun, "repo") ?? str(firstPayload, "repo") ?? "repo",
+    ...opt("branch", str(rawRun, "branch") ?? str(firstPayload, "branch")),
+    gate: str(rawRun, "gate") ?? str(firstPayload, "gate") ?? "gate",
+    ...(round !== undefined ? { round } : {}),
     decision: str(rawRun, "decision") ?? [...events].reverse().find((e) => e.decision)?.decision ?? str(rawRun, "status") ?? "unknown",
-    status: str(rawRun, "status") ?? "unknown", headSha: typeof rawRun["head_sha"] === "string" ? rawRun["head_sha"] : "",
+    status: str(rawRun, "status") ?? [...events].reverse().find((e) => e.phase)?.phase ?? "unknown",
+    headSha: typeof rawRun["head_sha"] === "string" ? rawRun["head_sha"] : (str(firstPayload, "head_sha") ?? ""),
     updatedAt: typeof rawRun["updated_at"] === "string" ? rawRun["updated_at"] : (events.at(-1)?.at ?? ""),
-    ...opt("summary", str(rawV, "summary")), findings, ...(safetyFacts.length ? { safetyFacts } : {}), ...(followUps.length ? { followUps } : {}), events,
+    ...opt("summary", summary), findings, ...(safetyFacts.length ? { safetyFacts } : {}), ...(followUps.length ? { followUps } : {}), events,
   };
 }
 
@@ -257,14 +284,20 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   }
 
   async function withOrcaContext(orca: OrcaWorkerApi, snap: CockpitSnapshot, discovered: Awaited<ReturnType<typeof discoverOrcaHosts>>): Promise<CockpitSnapshot> {
-    const workspaces = discovered.workspaces.filter((w) => Boolean(w.path) && workspaceMatchesHost(snap.hostId, w));
+    const normPath = (p: string) => p.replace(/[\\/]+$/, "");
+    const selPath = snap.selectedRepo ? normPath(snap.selectedRepo) : null;
+    const workspaces = discovered.workspaces
+      .filter((w) => Boolean(w.path) && workspaceMatchesHost(snap.hostId, w))
+      .map((w) => ({
+        ...w,
+        ...(selPath && snap.repoSlug && normPath(w.path) === selPath ? { repoSlug: snap.repoSlug } : {}),
+      }));
     if (workspaces.length === 0) return snap;
     const base: OrcaRunContext = { workspaces, agentsByWorkspace: new Map(), sessions: [] };
-    const activeWs = [...new Set(
-      [...snap.activeRuns, ...snap.pendingEscalations]
-        .map((r) => matchRunWorkspace(base, r.repo ?? "", r.branch))
-        .filter((id): id is string => Boolean(id)),
-    )];
+    const activeWs = [...new Set([
+      ...snap.activeRuns.map((r) => matchRunWorkspace(base, r.repo ?? "", r.branch)),
+      ...snap.pendingEscalations.map((e) => matchEscalationWorkspace(base, e.repo, e.branch)),
+    ].filter((id): id is string => Boolean(id)))];
     const [sessions, agentLists] = await Promise.all([
       listAgentSessions(orca),
       Promise.all(activeWs.map(async (workspaceId): Promise<readonly [string, readonly OrcaAgentView[]]> => {
