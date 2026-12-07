@@ -119,10 +119,65 @@ function buildOfflineReleaseAssets(root: string, version: string): { readonly bu
   return { bundlePath: versionedBundle, shaPath };
 }
 
+function getGitIdentityArgs(cwd: string): readonly string[] {
+  const readConfig = (key: string): string => {
+    try {
+      return execFileSync("git", ["config", "--get", key], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return "";
+    }
+  };
+  const args: string[] = [];
+  if (!readConfig("user.name")) {
+    args.push("-c", "user.name=github-actions[bot]");
+  }
+  if (!readConfig("user.email")) {
+    args.push("-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com");
+  }
+  return args;
+}
+
+function isNpmVersionPublished(pkgName: string, version: string, cwd: string): boolean {
+  try {
+    const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+    const out = execFileSync(npmBin, ["view", `${pkgName}@${version}`, "version"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      shell: process.platform === "win32",
+    }).trim();
+    return out === version;
+  } catch {
+    return false;
+  }
+}
+
+function publishToNpmIfConfigured(pkgName: string, version: string, cwd: string): void {
+  if (!process.env["NPM_TOKEN"]?.trim()) {
+    console.log("NPM_TOKEN not set; skipping npm publish (GitHub Release published).");
+    return;
+  }
+  if (isNpmVersionPublished(pkgName, version, cwd)) {
+    console.log(`npm package ${pkgName}@${version} is already published; skipping.`);
+    return;
+  }
+  const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+  execFileSync(npmBin, ["publish", "--provenance"], {
+    cwd,
+    stdio: "inherit",
+    shell: process.platform === "win32",
+  });
+}
+
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (isMain) {
   const root = process.cwd();
-  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version?: string };
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: string; version?: string };
+  const pkgName = typeof pkg.name === "string" && pkg.name.trim() ? pkg.name.trim() : "owlgate";
   const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
   if (!version) throw new Error("Missing package.json version.");
   const tag = `v${version}`;
@@ -135,6 +190,14 @@ if (isMain) {
     const tagCommit = fetchAndResolveRemoteTagCommit(tag, root);
     verifyCommittedBundle("FETCH_HEAD", version, root);
     if (releaseState === "published") {
+      if (process.env["NPM_TOKEN"]?.trim() && !isNpmVersionPublished(pkgName, version, root)) {
+        if (tagCommit !== headCommit) {
+          throw new Error(`Remote tag ${tag} points to ${tagCommit}, which does not match HEAD ${headCommit} for npm retry.`);
+        }
+        buildOfflineReleaseAssets(root, version);
+        publishToNpmIfConfigured(pkgName, version, root);
+        process.exit(0);
+      }
       console.log(`Tag ${tag} (${tagCommit}) and GitHub release already published with verified bundle; skipping.`);
       process.exit(0);
     }
@@ -144,7 +207,8 @@ if (isMain) {
   } else {
     assertCleanReleaseFiles(root);
     verifyCommittedBundle("HEAD", version, root);
-    execFileSync("git", ["tag", "-a", tag, "HEAD", "-m", tag], { cwd: root, stdio: "inherit" });
+    const identityArgs = getGitIdentityArgs(root);
+    execFileSync("git", [...identityArgs, "tag", "-a", tag, "HEAD", "-m", tag], { cwd: root, stdio: "inherit" });
     execFileSync("git", ["push", "origin", tag], { cwd: root, stdio: "inherit" });
   }
 
@@ -182,16 +246,6 @@ if (isMain) {
     );
   }
 
-  if (process.env["NPM_TOKEN"]?.trim()) {
-    const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
-    execFileSync(npmBin, ["publish", "--provenance"], {
-      cwd: root,
-      stdio: "inherit",
-      shell: process.platform === "win32",
-    });
-  } else {
-    console.log("NPM_TOKEN not set; skipping npm publish (GitHub Release published).");
-  }
-
+  publishToNpmIfConfigured(pkgName, version, root);
   console.log(`Published GitHub release ${tag}.`);
 }

@@ -33,16 +33,22 @@ export interface QuietWindowInput {
   readonly latestReleaseRunUpdatedAt: string | null;
   readonly quietMinutes: number;
   readonly nowMs: number;
-  readonly requiredCheckPrefixes?: readonly string[];
+  readonly requiredChecks?: readonly string[];
 }
 
 export type QuietWindowDecision =
   | { readonly shouldMerge: true; readonly reason: string; readonly prNumber: number; readonly headRefOid: string }
   | { readonly shouldMerge: false; readonly code: string; readonly reason: string };
 
-export const DEFAULT_REQUIRED_CHECK_PREFIXES: readonly string[] = [
-  "Verify (ubuntu-latest",
+export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
+  "Verify (ubuntu-latest · Node 24)",
+  "Verify (ubuntu-latest · Node 26)",
+  "Verify (macos-latest · Node 24)",
+  "Verify (macos-latest · Node 26)",
+  "Verify (windows-latest · Node 24)",
+  "Verify (windows-latest · Node 26)",
   "Formal Verification (TLA+ / TLC)",
+  "PR Governance (ADR & Changeset)",
 ];
 
 const FAILING_STATES = new Set([
@@ -181,13 +187,14 @@ export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDe
     };
   }
 
-  const requiredPrefixes = input.requiredCheckPrefixes ?? DEFAULT_REQUIRED_CHECK_PREFIXES;
-  for (const prefix of requiredPrefixes) {
-    if (!passedCheckNames.some((name) => name.startsWith(prefix))) {
+  const requiredChecks = input.requiredChecks ?? DEFAULT_REQUIRED_CHECKS;
+  const passedSet = new Set(passedCheckNames);
+  for (const required of requiredChecks) {
+    if (!passedSet.has(required)) {
       return {
         shouldMerge: false,
         code: "MISSING_REQUIRED_CHECK",
-        reason: `Required CI check matching "${prefix}" has not passed on Release PR #${input.pr.number}.`,
+        reason: `Required CI check "${required}" has not passed on Release PR #${input.pr.number}.`,
       };
     }
   }

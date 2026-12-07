@@ -9,6 +9,7 @@ import {
   isPrereleaseVersion,
 } from "../../tools/publish-github-release.js";
 import {
+  DEFAULT_REQUIRED_CHECKS,
   evaluateQuietWindowMerge,
   type QuietWindowInput,
   type ReleasePullRequestInfo,
@@ -34,10 +35,11 @@ function makeBasePr(overrides: Partial<ReleasePullRequestInfo> = {}): ReleasePul
     isDraft: false,
     isCrossRepository: false,
     headRepositoryFullName: "matrix7095/owlgate",
-    statusCheckRollup: [
-      { name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "SUCCESS" },
-      { name: "Formal Verification (TLA+ / TLC)", status: "COMPLETED", conclusion: "SUCCESS" },
-    ],
+    statusCheckRollup: DEFAULT_REQUIRED_CHECKS.map((name) => ({
+      name,
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+    })),
     ...overrides,
   };
 }
@@ -170,7 +172,10 @@ describe("evaluateQuietWindowMerge", () => {
       evaluateQuietWindowMerge(
         makeBaseInput({
           pr: makeBasePr({
-            statusCheckRollup: [{ name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "SUCCESS" }],
+            statusCheckRollup: [
+              { name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "SUCCESS" },
+              { name: "Formal Verification (TLA+ / TLC)", status: "COMPLETED", conclusion: "SUCCESS" },
+            ],
           }),
         }),
       ),
@@ -258,5 +263,18 @@ describe("release workflow wiring", () => {
     expect(releaseYml).not.toMatch(/^\s+version:/m);
     expect(releaseYml).not.toMatch(/^\s+publish:/m);
     expect(releaseYml).not.toContain("schedule:");
+
+    const osRaw = ciYml.match(/os:\s*\[([^\]]+)\]/)?.[1];
+    const nodeRaw = ciYml.match(/node:\s*\[([^\]]+)\]/)?.[1];
+    expect(osRaw).toBeDefined();
+    expect(nodeRaw).toBeDefined();
+    const osList = (osRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
+    const nodeList = (nodeRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
+    const expectedCiChecks = [
+      ...osList.flatMap((os) => nodeList.map((node) => `Verify (${os} · Node ${node})`)),
+      "Formal Verification (TLA+ / TLC)",
+      "PR Governance (ADR & Changeset)",
+    ];
+    expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);
   });
 });
