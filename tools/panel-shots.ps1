@@ -15,7 +15,8 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 $log = "$Out\run.log"
-# Never clear $Out: earlier shots (the "before" set) must survive. Each run gets its own folder by default.
+# Each run writes into a new or empty folder (its own one by default), so earlier shots such as the "before" set are never touched.
+if ((Test-Path $Out) -and (Get-ChildItem -Force $Out | Select-Object -First 1)) { Write-Error "$Out is not empty; pass a new -Out folder"; exit 2 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type @'
 using System; using System.Runtime.InteropServices;
