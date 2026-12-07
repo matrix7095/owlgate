@@ -9,6 +9,7 @@ import {
   resolveRepoForgePort,
 } from "../../../adapters/forge/status-port.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
+import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadPolicy } from "../../../adapters/fs/policy.js";
 import {
   parseRepoSlugFromUrl,
@@ -372,7 +373,7 @@ export async function runOracleArbitration(input: {
     kind: "arbitrate",
     repo: reviewCase.repo,
     branch: reviewCase.branch,
-    worktreePath: input.repoRoot,
+    worktreePath: normalizeWorktreePath(input.repoRoot),
     status: "running",
     round: 1,
     baseSha: reviewCase.baseSha,
@@ -458,7 +459,7 @@ export async function runOracleArbitration(input: {
     caseId: reviewCase.caseId,
     repo: reviewCase.repo,
     branch: reviewCase.branch ?? "",
-    worktreePath: reviewCase.worktreePath,
+    worktreePath: normalizeWorktreePath(reviewCase.worktreePath),
     round: reviewCase.round,
     lastReviewedSha: reviewCase.lastReviewedSha,
     lastVerdict: "BLOCK",
@@ -663,7 +664,7 @@ export async function handleOracle(
         kind: "plan",
         repo,
         branch,
-        worktreePath: repoRoot,
+        worktreePath: normalizeWorktreePath(repoRoot),
         status: "running",
         round: 1,
         baseSha: null,
@@ -783,7 +784,7 @@ export async function handleOracle(
         kind: "decide",
         repo,
         branch,
-        worktreePath: repoRoot,
+        worktreePath: normalizeWorktreePath(repoRoot),
         status: "running",
         round: 1,
         baseSha: null,

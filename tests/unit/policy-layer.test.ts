@@ -543,7 +543,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       const errRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
       expect(errRes.exitCode).toBe(2);
       expect(errRes.output.ok).toBe(false);
-      expect(errRes.output.error?.message).toContain(".owlgate/policy.yaml");
+      expect(errRes.output.error?.message).toMatch(/\.owlgate[\\/]policy\.yaml/);
       expect(errRes.output.error?.message).toContain("/rules/0/when/lines_changed");
     } finally {
       rmSync(repo, { recursive: true, force: true });

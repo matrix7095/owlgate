@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
+import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, resolvePolicyForHook } from "../../adapters/fs/policy.js";
 import {
   parseRepoSlugFromUrl,
@@ -77,7 +78,11 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       try {
         const latest =
           store.findLatestCase({ role: "reviewer", kind: "review", repo, branch }) ??
-          store.findLatestCase({ role: "reviewer", kind: "review", worktreePath: repoRoot });
+          store.findLatestCase({
+            role: "reviewer",
+            kind: "review",
+            worktreePath: normalizeWorktreePath(repoRoot),
+          });
         if (
           latest &&
           latest.lastReviewedSha === headSha &&

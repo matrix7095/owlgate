@@ -8,6 +8,7 @@ import {
   resolveRepoForgePort,
 } from "../../../adapters/forge/status-port.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
+import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import {
   parseRepoSlugFromUrl,
@@ -193,6 +194,7 @@ export async function handleReview(
     return failReview("RECURSIVE_GATE_BLOCKED", gateCheck.reason, 2);
   }
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const worktreePath = normalizeWorktreePath(repoRoot);
   const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const branch = resolveCurrentBranch(repoRoot);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
@@ -224,7 +226,7 @@ export async function handleReview(
         kind: "review",
         repo,
         branch,
-        worktreePath: repoRoot,
+        worktreePath,
         status: "skipped",
         round: nextRound,
         baseSha: existing?.baseSha ?? null,
@@ -370,7 +372,7 @@ export async function handleReview(
     if (decision.action === "skip") {
       const roundNum = (reusableCase?.round ?? 0) + 1;
       store.upsertCase({
-        caseId, role: "reviewer", kind: "review", repo, branch, worktreePath: repoRoot,
+        caseId, role: "reviewer", kind: "review", repo, branch, worktreePath,
         status: "skipped", round: roundNum, baseSha, lastReviewedSha: headSha,
         planPath: reusableCase?.planPath ?? null, planHash: reusableCase?.planHash ?? null,
         createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
@@ -393,7 +395,7 @@ export async function handleReview(
     if (decision.action === "human") {
       const roundNum = (reusableCase?.round ?? 0) + 1;
       store.upsertCase({
-        caseId, role: "reviewer", kind: "review", repo, branch, worktreePath: repoRoot,
+        caseId, role: "reviewer", kind: "review", repo, branch, worktreePath,
         status: "human", round: roundNum, baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
         planPath: reusableCase?.planPath ?? null, planHash: reusableCase?.planHash ?? null,
         createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
@@ -444,7 +446,7 @@ export async function handleReview(
       caseId,
       repo,
       branch,
-      worktreePath: repoRoot,
+      worktreePath,
       round: reusableCase?.round ?? 0,
       lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
       lastVerdict: reusableCase ? "BLOCK" : null,
@@ -499,7 +501,7 @@ export async function handleReview(
       kind: "review",
       repo,
       branch,
-      worktreePath: repoRoot,
+      worktreePath,
       status: "running",
       round,
       baseSha,

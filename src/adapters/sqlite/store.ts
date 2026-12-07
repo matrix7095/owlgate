@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { normalizeWorktreePath } from "../fs/path.js";
 import type {
   CaseFilter,
   CaseKind,
@@ -191,7 +192,7 @@ export class SqliteV1Store implements StorePort {
         record.kind,
         record.repo,
         record.branch,
-        record.worktreePath,
+        normalizeWorktreePath(record.worktreePath),
         record.status,
         record.round,
         record.baseSha,
@@ -236,7 +237,7 @@ export class SqliteV1Store implements StorePort {
     }
     if (filter.worktreePath) {
       clauses.push("worktree_path = ?");
-      params.push(filter.worktreePath);
+      params.push(normalizeWorktreePath(filter.worktreePath));
     }
     if (filter.status) {
       clauses.push("status = ?");

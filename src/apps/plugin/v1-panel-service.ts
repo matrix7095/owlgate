@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
+import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { discoverOrcaModelCatalog, listOrcaWorktreeAgents } from "../../adapters/orca-cli/index.js";
@@ -181,14 +182,14 @@ export function matchOrcaSession(
   }
   if (!query.agent || !query.worktreePath) return null;
   const targetAgent = query.agent.toLowerCase();
-  const targetPath = query.worktreePath.replace(/[\\/]+$/, "");
+  const targetPath = normalizeWorktreePath(query.worktreePath);
   const startedMs = query.startedAt ? Date.parse(query.startedAt) : Number.NaN;
 
   let best: OrcaSessionSummary | null = null;
   let bestDelta = 5 * 60_000;
   for (const s of sessions) {
     if (s.agent.toLowerCase() !== targetAgent) continue;
-    const wsMatches = !s.workspaceId || s.workspaceId.endsWith(targetPath);
+    const wsMatches = !s.workspaceId || workspaceIdMatchesPath(s.workspaceId, targetPath);
     if (!wsMatches) continue;
     const ts = s.createdAt ?? s.updatedAt;
     if (Number.isNaN(startedMs) || ts === undefined) {
@@ -406,11 +407,20 @@ export async function buildV1PanelSnapshot(
   }
 }
 
+function workspaceIdMatchesPath(workspaceId: string, normalizedTarget: string): boolean {
+  const sep = workspaceId.indexOf("::");
+  const candidate = sep !== -1 ? workspaceId.slice(sep + 2) : workspaceId;
+  return (
+    normalizeWorktreePath(candidate) === normalizedTarget ||
+    normalizeWorktreePath(workspaceId).endsWith(normalizedTarget)
+  );
+}
+
 async function resolveWorkspaceIdByPath(
   orca: OrcaWorkerApi,
   worktreePath: string,
 ): Promise<string | null> {
-  const target = worktreePath.replace(/[\\/]+$/, "");
+  const target = normalizeWorktreePath(worktreePath);
   if (!target) return null;
   try {
     const listed = (await orca.host.call("workspace.list", {})) as {
@@ -419,9 +429,9 @@ async function resolveWorkspaceIdByPath(
     const list = listed?.workspaces ?? [];
     for (const w of list) {
       if (!w?.id) continue;
-      const wp = w.path ? w.path.replace(/[\\/]+$/, "") : "";
+      const wp = w.path ? normalizeWorktreePath(w.path) : "";
       if (wp && wp === target) return w.id;
-      if (w.id.endsWith(`::${target}`) || w.id === target) return w.id;
+      if (workspaceIdMatchesPath(w.id, target)) return w.id;
     }
   } catch {
   }

@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -61,7 +61,7 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
           caseId: "rev-101",
           role: "reviewer",
           kind: "review",
-          repo: `local/${dir.split("/").pop() ?? "repo"}`,
+          repo: `local/${basename(dir)}`,
           branch: "feat/demo",
           worktreePath: dir,
           status: "skipped",
@@ -97,7 +97,7 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
           caseId: "dec-202",
           role: "oracle",
           kind: "decide",
-          repo: `local/${dir.split("/").pop() ?? "repo"}`,
+          repo: `local/${basename(dir)}`,
           branch: "feat/demo",
           worktreePath: dir,
           status: "decided",
