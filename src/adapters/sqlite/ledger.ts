@@ -764,6 +764,68 @@ export class SqliteLedger implements Store {
     };
   }
 
+  findLatestApprovedHeadForBranchBase(
+    repo: string,
+    branch: string,
+    baseSha: string,
+  ): {
+    readonly runId: string;
+    readonly headSha: string;
+    readonly verdict: "APPROVED" | "WAIVE_AND_MERGE";
+  } | null {
+    const runs = this.listRuns()
+      .filter((r) => r.repo === repo && r.branch === branch && r.base_sha === baseSha && r.gate === "release-qa" && r.round > PRE_DISPATCH_ROUND)
+      .sort((a, b) => a.round - b.round);
+    if (runs.length === 0) return null;
+
+    const qaRunById = new Map<string, RunRecord>();
+    for (const r of runs) qaRunById.set(r.run_id, r);
+
+    const events = this.listEvents();
+    const settledApprovedByRunId = new Map<string, "APPROVED" | "WAIVE_AND_MERGE">();
+    const waivedQaByRunId = new Map<string, "WAIVE_AND_MERGE">();
+
+    for (const ev of events) {
+      if (ev.kind !== "settled") continue;
+      if (
+        ev.payload["gate"] === "release-qa" &&
+        qaRunById.has(ev.run_id) &&
+        ev.payload["can_issue_attestation"] !== false &&
+        (ev.decision === "APPROVED" || ev.decision === "WAIVE_AND_MERGE")
+      ) {
+        settledApprovedByRunId.set(ev.run_id, ev.decision);
+      }
+      if (
+        ev.payload["gate"] === "arbitration" &&
+        ev.decision === "WAIVE_AND_MERGE" &&
+        ev.payload["can_issue_attestation"] !== false
+      ) {
+        const disputedId = typeof ev.payload["disputed_run_id"] === "string" ? ev.payload["disputed_run_id"] : null;
+        if (disputedId === null) continue;
+        const disputedRun = qaRunById.get(disputedId);
+        if (!disputedRun) continue;
+        const evRepo = typeof ev.payload["repo"] === "string" ? ev.payload["repo"] : null;
+        const evHead = typeof ev.payload["head_sha"] === "string" ? ev.payload["head_sha"] : null;
+        if (evRepo !== null && evRepo !== repo) continue;
+        if (evHead !== null && evHead !== disputedRun.head_sha) continue;
+        waivedQaByRunId.set(disputedRun.run_id, "WAIVE_AND_MERGE");
+      }
+    }
+
+    let best: { readonly runId: string; readonly headSha: string; readonly verdict: "APPROVED" | "WAIVE_AND_MERGE" } | null = null;
+    for (const r of runs) {
+      const settledVerdict = settledApprovedByRunId.get(r.run_id);
+      if (settledVerdict) {
+        best = { runId: r.run_id, headSha: r.head_sha, verdict: settledVerdict };
+      } else if (waivedQaByRunId.has(r.run_id)) {
+        best = { runId: r.run_id, headSha: r.head_sha, verdict: "WAIVE_AND_MERGE" };
+      } else if (r.decision === "REJECTED") {
+        best = null;
+      }
+    }
+    return best;
+  }
+
   findLatestApprovedRunByPatchId(repo: string, patchId: string): {
     readonly run_id: string;
     readonly verdict: "APPROVED" | "WAIVE_AND_MERGE";

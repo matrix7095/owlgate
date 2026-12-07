@@ -21,3 +21,4 @@ Per Section 6.11 (P13/P14), every project rule carries its fix layer (1 = Archit
 | `R-14` | 4 | Released SQLite ledger fixtures migrate forward without event loss (`INV-08`, `INV-10`) and obey expand-contract `min_writer` | `tests/migration/migration.test.ts` |
 | `R-15` | 4 | Every new guard ships with a failing negative-sample test proving the guard catches violations | `tests/meta/guards-must-fail.test.ts` |
 | `R-16` | 5 | Architectural trade-offs, seam additions, and threat-model judgments are documented in ADRs | `无` |
+| `R-17` | 3 | GitHub workflows pin 40-hex action SHAs, reference existing npm/tool scripts, and avoid `run:` event interpolation | `tools/check-workflows.ts, npm:check:workflows` |
