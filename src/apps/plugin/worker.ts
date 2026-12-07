@@ -7,6 +7,7 @@ import type {
   DiagnosticsListRequest,
   DiagnosticsListResponse,
   DiagnosticsRecordRequest,
+  EscalationDismissRequest,
   HostCheckUpdateRequest,
   HostCheckUpdateResponse,
   HostInstallCliRequest,
@@ -259,7 +260,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     const workspaces = discovered.workspaces.filter((w) => Boolean(w.path) && workspaceMatchesHost(snap.hostId, w));
     if (workspaces.length === 0) return snap;
     const base: OrcaRunContext = { workspaces, agentsByWorkspace: new Map(), sessions: [] };
-    const activeWs = [...new Set(snap.activeRuns.map((r) => matchRunWorkspace(base, r.repo ?? "", r.branch)).filter((id): id is string => Boolean(id)))];
+    const activeWs = [...new Set(
+      [...snap.activeRuns, ...snap.pendingEscalations]
+        .map((r) => matchRunWorkspace(base, r.repo ?? "", r.branch))
+        .filter((id): id is string => Boolean(id)),
+    )];
     const [sessions, agentLists] = await Promise.all([
       listAgentSessions(orca),
       Promise.all(activeWs.map(async (workspaceId): Promise<readonly [string, readonly OrcaAgentView[]]> => {
@@ -887,19 +892,38 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     });
 
     orca.panels.handle<JumpRequest, { ok: boolean }>("jump.open", async (req) => {
-      try {
-        if (req.terminalId) {
+      if (req.terminalId) {
+        try {
           await orca.host.call("terminal.focus", { terminalId: req.terminalId });
           return { ok: true };
+        } catch {
+          // Terminal may have closed since the snapshot; fall back to opening the workspace.
         }
-        if (req.workspaceId) {
+      }
+      if (req.workspaceId) {
+        try {
           await orca.host.call("workspace.open", { workspaceId: req.workspaceId });
           return { ok: true };
+        } catch {
+          return { ok: false };
         }
-      } catch {
-        return { ok: false };
       }
       return { ok: false };
+    });
+
+    orca.panels.handle<EscalationDismissRequest, { ok: boolean; error?: string }>("escalation.dismiss", async (req) => {
+      if (!req?.runId) return { ok: false, error: "缺少 runId" };
+      const t0 = Date.now();
+      const args = ["dismiss", req.runId, ...(req.reason ? ["--reason", req.reason] : [])];
+      const res = await callHostCli(orca, req.hostId, args, undefined, { timeoutMs: ACTION_TIMEOUT_MS });
+      if (!res.ok) {
+        const err = res.output?.error?.message ?? res.error ?? "标记已处理失败";
+        logDiag(orca, { level: "error", event: "escalation.dismiss", hostId: req.hostId, durationMs: Date.now() - t0, detail: `${req.runId}: ${err}` });
+        return { ok: false, error: err };
+      }
+      logDiag(orca, { level: "info", event: "escalation.dismiss", hostId: req.hostId, durationMs: Date.now() - t0, detail: `ok ${req.runId}` });
+      void refreshAfterAction(orca, req.hostId, req.repoPath);
+      return { ok: true };
     });
 
     orca.panels.handle<VerdictGetRequest, VerdictGetResponse>("verdict.get", async (req) => {

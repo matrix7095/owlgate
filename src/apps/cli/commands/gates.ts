@@ -296,6 +296,43 @@ export function handleStatus(ctx: CliRuntimeContext) {
   }
 }
 
+export function handleDismiss(args: ParsedArgs, ctx: CliRuntimeContext) {
+  const initiation = canInitiateGate(process.env);
+  if (!initiation.allowed) {
+    return errorOutput("dismiss", "RECURSIVE_GATE_BLOCKED", initiation.reason, 1);
+  }
+  const runId = args.positionals[1];
+  if (!runId) return errorOutput("dismiss", "MISSING_RUN_ID", "Usage: owlgate dismiss <run_id> [--reason <text>]", 1);
+  const reason = stringFlag(args.flags, "reason")?.trim() || "Dismissed by operator";
+  const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+  try {
+    const run = ledger.getRun(runId);
+    if (!run) return errorOutput("dismiss", "RUN_NOT_FOUND", `Run ${runId} not found.`, 1);
+    if (run.status !== "escalated" && run.decision !== "ESCALATE_HUMAN") {
+      return errorOutput("dismiss", "NOT_ESCALATED", `Run ${runId} is not an escalated run.`, 1);
+    }
+    const existing = ledger.listEvents(runId);
+    if (existing.some((ev) => ev.result === "escalation_dismissed")) {
+      return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: true });
+    }
+    ledger.appendEvent({
+      run_id: runId,
+      at: new Date().toISOString(),
+      phase: run.status,
+      kind: "state_changed",
+      decision: "",
+      reason,
+      evidence_ref: "",
+      result: "escalation_dismissed",
+      rollback_plan: "",
+      payload: { dismissed: true },
+    });
+    return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: false });
+  } finally {
+    ledger.close();
+  }
+}
+
 export function handleShow(args: ParsedArgs, ctx: CliRuntimeContext) {
   const runId = args.positionals[1];
   if (!runId) return errorOutput("show", "MISSING_RUN_ID", "Usage: owlgate show <run_id> [--open]", 1);

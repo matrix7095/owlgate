@@ -14,6 +14,7 @@ import type {
   HostStatusView,
   ModelOptionView,
   ModelsListResponse,
+  PendingEscalationView,
   RecentRunView,
   RoleChainView,
   SnapshotCachedResponse,
@@ -648,6 +649,27 @@ export default function Panel() {
   const openVerdictInEditor = (runId: string) =>
     void runAction("open-editor", () => req("verdict.open", { hostId, runId, repoPath: snap?.selectedRepo ?? null }), "已在编辑器打开");
 
+  const jumpToEscalation = (esc: PendingEscalationView) =>
+    void runAction(
+      `jump-${esc.runId}`,
+      () => req("jump.open", { terminalId: esc.terminalId ?? null, workspaceId: esc.workspaceId ?? null }),
+      "已跳转到主会话",
+    );
+
+  const dismissEscalation = (runId: string) =>
+    void runAction(
+      `dismiss-${runId}`,
+      async () => {
+        const res = await req("escalation.dismiss", { hostId, runId, repoPath: snap?.selectedRepo ?? null });
+        if (res.ok && read(verdictState)?.runId === runId) {
+          verdictReqSeq += 1;
+          set(verdictState, null);
+        }
+        return res;
+      },
+      "已标记处理",
+    );
+
   const repoAction = (action: "init" | "doctor" | "forge-protect", okText: string, explicitRepo?: string) => {
     const targetRepo = explicitRepo ?? repoPath;
     if (!targetRepo) return set(feedback, { tone: "warning", text: "请先选择仓库" });
@@ -949,6 +971,7 @@ export default function Panel() {
 
   const renderVerdictDetail = (vv: VerdictViewState) => {
     const run = snap?.recentRuns.find((r) => r.runId === vv.runId);
+    const activeEsc = snap?.pendingEscalations.find((e) => e.runId === vv.runId);
     const tokens = formatTokens(run?.tokens);
     const authorTokens = formatTokens(run?.authorTokens);
     const canOpen = Boolean(vv.detail && snap?.repoSlug && vv.detail.repo.toLowerCase() === snap.repoSlug.toLowerCase());
@@ -959,6 +982,18 @@ export default function Panel() {
         {/* Only offered when the selected workspace is this run's repo; otherwise the in-panel detail is the whole story. */}
         {canOpen ? <IconButton icon="open-external" label="在编辑器打开" tooltip="在编辑器打开完整报告" {...BG} disabled={isBusy} onPress={() => openVerdictInEditor(vv.runId)} /> : null}
       </Row>
+      {activeEsc ? (
+        <Row {...RA} wrap>
+          {activeEsc.terminalId || activeEsc.workspaceId ? (
+            <Button {...BS} tone="accent" disabled={isBusy} onPress={() => jumpToEscalation(activeEsc)}>
+              {label(`jump-${activeEsc.runId}`, "回到主会话", "跳转中…")}
+            </Button>
+          ) : null}
+          <Button {...BO} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(activeEsc.runId)}>
+            {label(`dismiss-${activeEsc.runId}`, "标记已处理", "处理中…")}
+          </Button>
+        </Row>
+      ) : null}
       {vv.loading ? (
         <Row {...RA}><Spinner label="读取报告" labelHidden /><Text {...MX}>读取裁决详情…</Text></Row>
       ) : vv.error ? (
@@ -1181,7 +1216,34 @@ export default function Panel() {
           {snap && snap.pendingEscalations.length > 0 ? (
             <Box {...CARD} border="warning">
               <Row {...RB}><Text size="xs" weight="semibold">待决定</Text><Badge tone="danger">{snap.pendingEscalations.length}</Badge></Row>
-              <List label="待决定">{snap.pendingEscalations.map((esc) => <ListItem key={esc.id} title={`${repoName(esc.repo)} · ${esc.tier}`} description={esc.summary} icon="warning" onPress={() => void openVerdict(esc.runId, true)} />)}</List>
+              <Stack gap="xs">
+                {snap.pendingEscalations.map((esc) => {
+                  const meta = [esc.gate ? gateLabel(esc.gate) : null, esc.headSha ? esc.headSha.slice(0, 8) : null, esc.updatedAt ? formatShortTime(esc.updatedAt) : null].filter(Boolean).join(" · ");
+                  return (
+                    <Collapsible
+                      key={esc.id}
+                      title={`${repoName(esc.repo)} · ${esc.branch ? esc.branch : esc.tier}`}
+                      description={`${esc.tier} · ${esc.summary}`}
+                    >
+                      <Stack gap="xs">
+                        <Text size="xs">{esc.summary}</Text>
+                        {meta ? <Text {...MX}>{meta}</Text> : null}
+                        <Row {...RA} wrap>
+                          {esc.terminalId || esc.workspaceId ? (
+                            <Button {...BS} tone="accent" disabled={isBusy} onPress={() => jumpToEscalation(esc)}>
+                              {label(`jump-${esc.runId}`, "回到主会话", "跳转中…")}
+                            </Button>
+                          ) : null}
+                          <Button {...BO} disabled={isBusy} onPress={() => void openVerdict(esc.runId, true)}>查看详情</Button>
+                          <Button {...BG} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(esc.runId)}>
+                            {label(`dismiss-${esc.runId}`, "标记已处理", "处理中…")}
+                          </Button>
+                        </Row>
+                      </Stack>
+                    </Collapsible>
+                  );
+                })}
+              </Stack>
             </Box>
           ) : null}
           {snap && snap.activeRuns.length > 0 ? (

@@ -24,6 +24,7 @@ import { discoverOrcaModelCatalog } from "../../../adapters/orca-cli/index.js";
 import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import type { OwlGateConfig } from "../../../contracts/index.js";
 import { evaluateAfkPrerequisites } from "../../../kernel/presence.js";
+import { evaluateEscalations } from "../../../kernel/escalations.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
 
@@ -152,13 +153,15 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       const unauditedMergedCount = Number.parseInt(ledger.getKv("audit:latest_unaudited") ?? "0", 10) || 0;
       const mergedPrs = allEvents.filter((e) => e.result === "merged_confirmed").length;
       const delegatedDecisions = allEvents.filter((e) => e.result === "delegated").length;
-      const pendingEscalations = allRuns.filter(
-        (r) => r.status === "escalated" || r.decision === "ESCALATE_HUMAN",
-      ).length;
+      const escalationEval = evaluateEscalations(allRuns, allEvents);
+      const pendingEscalations = escalationEval.active.length;
 
       const sortedRuns = [...allRuns].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       const priorityRuns = sortedRuns.filter(
-        (r) => r.status === "running" || r.status === "settling" || r.status === "escalated" || r.decision === "ESCALATE_HUMAN",
+        (r) =>
+          r.status === "running" ||
+          r.status === "settling" ||
+          ((r.status === "escalated" || r.decision === "ESCALATE_HUMAN") && !escalationEval.supersededByRunId.has(r.run_id)),
       );
       const priorityIds = new Set(priorityRuns.map((r) => r.run_id));
       const recentOther = sortedRuns.filter((r) => !priorityIds.has(r.run_id)).slice(0, 20);
@@ -171,9 +174,15 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       const visibleRuns = [...priorityRuns, ...recentOther].map((r) => {
         const p = settledByRun.get(r.run_id) ?? {};
         const pick = (k: string, t: "string" | "number") => (typeof p[k] === t ? { [k]: p[k] } : {});
+        const supersededReason = escalationEval.supersededByRunId.get(r.run_id);
+        const escalationReason = escalationEval.reasonByRunId.get(r.run_id);
         return {
           ...r,
           ...(createdAtByRun.has(r.run_id) ? { created_at: createdAtByRun.get(r.run_id) } : {}),
+          ...(supersededReason ? { superseded: true, superseded_reason: supersededReason } : {}),
+          ...(escalationReason && (r.status === "escalated" || r.decision === "ESCALATE_HUMAN")
+            ? { escalation_reason: escalationReason }
+            : {}),
           ...pick("agent", "string"),
           ...pick("model", "string"),
           ...pick("model_family", "string"),

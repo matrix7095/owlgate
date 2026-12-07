@@ -46,6 +46,14 @@ export interface PendingEscalationView {
   readonly summary: string;
   readonly runId: string;
   readonly orchestrationTaskId: string | null;
+  readonly branch?: string;
+  readonly headSha?: string;
+  readonly gate?: string;
+  readonly updatedAt?: string;
+  readonly workspaceId?: string | null;
+  readonly terminalId?: string | null;
+  readonly authorAgent?: string;
+  readonly authorState?: string;
 }
 
 export interface HostStatusView {
@@ -227,6 +235,13 @@ export interface RepoActionRequest {
 export interface JumpRequest {
   readonly terminalId?: string | null;
   readonly workspaceId?: string | null;
+}
+
+export interface EscalationDismissRequest {
+  readonly hostId: string;
+  readonly runId: string;
+  readonly repoPath?: string | null;
+  readonly reason?: string;
 }
 
 export interface VerdictOpenRequest {

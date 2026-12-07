@@ -27,7 +27,7 @@ export default defineCheck({
   idle: { requests: requests(snap()) },
   needs_you: {
     requests: requests(snap({
-      pendingEscalations: [{ id: "r-42", repo: "matrix7095/owlgate", tier: "L2", summary: "Needs human decision (release-qa)", runId: "r-42", orchestrationTaskId: null }],
+      pendingEscalations: [{ id: "r-42", repo: "matrix7095/owlgate", tier: "L2", summary: "Needs human decision (release-qa)", runId: "r-42", orchestrationTaskId: null, branch: "feat/x", headSha: "abcdef12", gate: "release-qa", workspaceId: "ws-1", terminalId: "term-1" }],
       activeRuns: [{ runId: "r-43", role: "Reviewer", gateLabel: "release-qa R1", agentModel: "auto", crossVendor: true, elapsedSec: 95, terminalId: null, workspaceId: null, repo: "matrix7095/owlgate", branch: "feat/x" }],
     })),
   },

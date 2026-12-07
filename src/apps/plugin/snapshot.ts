@@ -1,3 +1,4 @@
+import { evaluateEscalations, type EscalationCandidateRun, type EscalationSupersedeReason } from "../../kernel/escalations.js";
 import type { DefenseTier } from "../../kernel/ports.js";
 import type {
   AfkPrerequisitesView,
@@ -127,16 +128,35 @@ export function buildLiveSnapshot(input: {
       ...(typeof r["branch"] === "string" && r["branch"] ? { branch: r["branch"] } : {}),
       repo: String(r["repo"] ?? ""),
     }));
-  const pendingEscalations: PendingEscalationView[] = runs
-    .filter((r) => r["status"] === "escalated" || r["decision"] === "ESCALATE_HUMAN")
-    .map((r) => ({
-      id: String(r["run_id"] ?? ""),
-      repo: String(r["repo"] ?? "repo"),
-      tier: "L2" as const,
-      summary: `Needs human decision (${String(r["gate"] ?? "gate")})`,
-      runId: String(r["run_id"] ?? ""),
-      orchestrationTaskId: null,
-    }));
+  const candidateRuns: EscalationCandidateRun[] = runs.map((r) => ({
+    run_id: String(r["run_id"] ?? ""),
+    repo: String(r["repo"] ?? ""),
+    branch: typeof r["branch"] === "string" ? r["branch"] : "",
+    head_sha: typeof r["head_sha"] === "string" ? r["head_sha"] : "",
+    gate: String(r["gate"] ?? "release-qa"),
+    status: String(r["status"] ?? "unknown"),
+    decision: typeof r["decision"] === "string" ? r["decision"] : null,
+    updated_at: String(r["updated_at"] ?? ""),
+    ...(typeof r["created_at"] === "string" ? { created_at: r["created_at"] } : {}),
+    ...(r["superseded"] === true ? { superseded: true } : {}),
+    ...(typeof r["superseded_reason"] === "string" ? { superseded_reason: r["superseded_reason"] as EscalationSupersedeReason } : {}),
+    ...(typeof r["escalation_reason"] === "string" ? { escalation_reason: r["escalation_reason"] } : {}),
+  }));
+  const escalationEval = evaluateEscalations(candidateRuns);
+  const pendingEscalations: PendingEscalationView[] = escalationEval.active.map((e) => ({
+    id: e.runId,
+    repo: e.repo,
+    tier: e.tier,
+    summary: e.reason,
+    runId: e.runId,
+    orchestrationTaskId: null,
+    ...(e.branch ? { branch: e.branch } : {}),
+    ...(e.headSha ? { headSha: e.headSha } : {}),
+    gate: e.gate,
+    ...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
+    workspaceId: null,
+    terminalId: null,
+  }));
   const recentRuns: RecentRunView[] = [...runs]
     .sort((a, b) => String(b["updated_at"] ?? "").localeCompare(String(a["updated_at"] ?? "")))
     .slice(0, 12)
@@ -190,7 +210,7 @@ export function buildLiveSnapshot(input: {
     ketchupBanner: {
       mergedPrs: ketObj.mergedPrs ?? 0,
       delegatedDecisions: ketObj.delegatedDecisions ?? 0,
-      pendingEscalations: ketObj.pendingEscalations ?? pendingEscalations.length,
+      pendingEscalations: runs.length > 0 ? pendingEscalations.length : (ketObj.pendingEscalations ?? pendingEscalations.length),
     },
     pendingEscalations,
     activeRuns,
@@ -247,5 +267,16 @@ export function attachOrcaContext(snap: CockpitSnapshot, ctx: OrcaRunContext): C
       authorSessions: sessions.length,
     };
   });
-  return { ...snap, activeRuns, recentRuns };
+  const pendingEscalations = snap.pendingEscalations.map((esc) => {
+    const wsId = matchRunWorkspace(ctx, esc.repo, esc.branch);
+    if (!wsId) return esc;
+    const agents = ctx.agentsByWorkspace.get(wsId) ?? [];
+    const agent = agents.find((a) => a.state === "working") ?? agents[0];
+    return {
+      ...esc,
+      workspaceId: wsId,
+      ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : {}),
+    };
+  });
+  return { ...snap, activeRuns, pendingEscalations, recentRuns };
 }
