@@ -517,8 +517,10 @@ export function pairedEnvSshNote(envName: string): string {
   const hit = sshAliasCache.get(envName);
   if (!hit) return "未配置 SSH，或配对信息不可读";
   if (hit.alias) return `已找到 SSH 主机 ${hit.alias}，下一次请求起改走 SSH`;
-  const base = hit.checked === 0 ? "本机没有可用的 SSH 主机" : `检查了 ${hit.checked} 个 SSH 主机，没有能以同一账号登录这台 Orca 服务器的`;
-  return hit.skipped > 0 ? `${base}；另有 ${hit.skipped} 个 Orca SSH 主机的名字不能直接给 ssh 用，可在 ~/.ssh/config 为它加一个 Host` : base;
+  const skipped = hit.skipped > 0 ? `${hit.skipped} 个 Orca SSH 主机的名字不能直接给 ssh 用，可在 ~/.ssh/config 为它加一个 Host` : "";
+  if (hit.checked === 0) return skipped || "本机没有可用的 SSH 主机";
+  const base = `检查了 ${hit.checked} 个 SSH 主机，没有能以同一账号登录这台 Orca 服务器的`;
+  return skipped ? `${base}；另有 ${skipped}` : base;
 }
 
 export function forgetSshAliasForPairedEnv(envName: string): string | null {
