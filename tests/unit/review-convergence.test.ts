@@ -203,10 +203,13 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
       ocIso.cleanup();
     }
 
-    // F3 + F4 + F10: OPENCODE_DB override recreates full empty schema (including session table for bootstrap), copies only credential rows, and persists rotated credentials back on cleanup.
+    // F3 + F4 + F10: OPENCODE_DB override recreates full empty schema (including FK order account_state before account, plus session table for bootstrap), copies only credential rows, and persists rotated credentials back on cleanup.
     const customDbDir = mkTemp("orca-oc-db-");
     const customDbPath = join(customDbDir, "custom.db");
     const hostDb = new DatabaseSync(customDbPath);
+    hostDb.exec("PRAGMA foreign_keys = OFF;");
+    hostDb.exec("CREATE TABLE account_state (id INTEGER PRIMARY KEY, active_account_id TEXT REFERENCES account(id)); INSERT INTO account_state VALUES (1, 'a1');");
+    hostDb.exec("CREATE TABLE account (id TEXT PRIMARY KEY); INSERT INTO account VALUES ('a1');");
     hostDb.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, secret TEXT); INSERT INTO credential VALUES ('c1', 'tok');");
     hostDb.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT); INSERT INTO session VALUES ('s1', 'private');");
     hostDb.close();
@@ -236,7 +239,7 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
   });
 
   it("refuses Antigravity review before spawning when checkout contains untrusted workspace hooks or manifests (F1/F3)", async () => {
-    for (const rel of [join(".agents", "hooks.json"), join("_agents", "hooks.json"), join(".gemini", "hooks.json"), "antigravity-plugin.json"]) {
+    for (const rel of [join(".agents", "hooks.json"), join(".agents", "plugins.json"), join("_agents", "hooks.json"), join(".gemini", "hooks.json"), "antigravity-plugin.json"]) {
       const repo = mkTemp("orca-agy-hook-repo-");
       const runDir = mkTemp("orca-agy-hook-run-");
       mkdirSync(join(repo, ".git"), { recursive: true });

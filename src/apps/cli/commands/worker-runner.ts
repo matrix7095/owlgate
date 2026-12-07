@@ -200,6 +200,8 @@ export function resolveEffectiveEffort(input: {
   if (input.agent === "opencode") {
     const hashIdx = input.model.indexOf("#");
     const inlineRaw = hashIdx > 0 ? input.model.slice(hashIdx + 1).trim().toLowerCase() : "";
+    // On uncapped runs with no separately configured effort, preserve inline variants such as #max or #ultra verbatim.
+    if (!input.configuredEffort && !input.effortCap) return undefined;
     const inlineEffort =
       inlineRaw === "low" || inlineRaw === "medium" || inlineRaw === "high" || inlineRaw === "xhigh"
         ? inlineRaw
@@ -207,8 +209,6 @@ export function resolveEffectiveEffort(input: {
           ? "xhigh"
           : undefined;
     const baseEffort = input.configuredEffort ?? inlineEffort;
-    // OpenCode rejects unknown #variant suffixes; never synthesize a cap variant onto a plain model with no configured/inline variant,
-    // while still capping any explicit or unrecognized higher inline variant (such as #max or #ultra) down to effortCap.
     if (!baseEffort) {
       return inlineRaw && input.effortCap ? input.effortCap : undefined;
     }

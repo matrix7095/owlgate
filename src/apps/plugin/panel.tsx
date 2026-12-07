@@ -691,16 +691,24 @@ export default function Panel() {
 
   const agentModels = (agent: string) => models.filter((m) => m.agent === agent);
   const defaultModel = (agent: string) => sortModels(agentModels(agent))[0]?.model ?? "";
-  const effortOptions = (agent: string, model: string, current?: Effort) => {
-    const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    const listed = allowed !== undefined ? EFFORTS.filter((e) => allowed.includes(e.value as Effort)) : EFFORTS;
-    const extra = current && !listed.some((e) => e.value === current) ? EFFORTS.filter((e) => e.value === current) : [];
-    return [{ value: DEFAULT_EFFORT, label: "默认" }, ...extra, ...listed];
+  const effortOptions = (agent: string, model: string, _current?: Effort) => {
+    const entryMeta = models.find((m) => m.agent === agent && m.model === model);
+    const allowed = entryMeta?.efforts;
+    // OpenCode rejects unknown #variant suffixes; only offer variants explicitly advertised by discovery.
+    const listed =
+      allowed !== undefined
+        ? EFFORTS.filter((e) => allowed.includes(e.value as Effort))
+        : agent === "opencode"
+          ? []
+          : EFFORTS;
+    return [{ value: DEFAULT_EFFORT, label: "默认" }, ...listed];
   };
   // Keep the chosen effort only if the new model supports it; otherwise fall back to the agent's default.
   const keepEffort = (agent: string, model: string, effort?: Effort): Effort | undefined => {
     const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    return effort && (allowed === undefined || allowed.includes(effort)) ? effort : undefined;
+    if (!effort) return undefined;
+    if (allowed !== undefined) return allowed.includes(effort) ? effort : undefined;
+    return agent === "opencode" ? undefined : effort;
   };
   const entry = (agent: string, model: string, effort?: Effort): ChainEntryView => ({ agent, model, ...(effort ? { effort } : {}) });
 

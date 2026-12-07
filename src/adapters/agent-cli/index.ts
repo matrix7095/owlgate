@@ -54,6 +54,7 @@ const ANTIGRAVITY_CUSTOMIZATION_FILES: readonly string[] = [
   "settings.local.json",
   "hooks",
   "plugins",
+  "plugins.json",
   "plugin.json",
   "mcp.json",
   "mcp_config.json",
@@ -295,9 +296,12 @@ const DEFAULT_WORKER_ENV_KEYS: readonly string[] = [
   "PATHEXT",
 ];
 
+const ALLOWED_ENVELOPE_STATUSES = new Set(["SUCCESS", "OK", "COMPLETED"]);
+
 function isEnvelopeError(obj: Record<string, unknown>): boolean {
-  const status = typeof obj["status"] === "string" ? obj["status"].toUpperCase() : "";
-  return status === "ERROR" || obj["is_error"] === true || obj["type"] === "error";
+  const status = typeof obj["status"] === "string" ? obj["status"].trim().toUpperCase() : "";
+  if (status && !ALLOWED_ENVELOPE_STATUSES.has(status)) return true;
+  return obj["is_error"] === true || obj["type"] === "error";
 }
 
 export function extractJsonObject(text: string): unknown | null {
@@ -611,10 +615,13 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBac
     if (tableSchemas.length === 0) return;
     const allowedRows = new Set<string>(OPENCODE_CREDENTIAL_TABLES);
     dstDb = new DatabaseSync(dstDbPath);
-    // Recreate full empty table schema (including session/session_v2) so OpenCode V2 bootstrap accepts the DB,
-    // while copying rows ONLY for credential/account/migration tables.
+    // Recreate ALL empty tables first with foreign_keys OFF so schema ordering (e.g. account_state before account)
+    // never interrupts staging before session/session_v2 tables exist; then copy ONLY credential/account/migration rows.
+    dstDb.exec("PRAGMA foreign_keys = OFF;");
     for (const t of tableSchemas) {
       dstDb.exec(t.sql);
+    }
+    for (const t of tableSchemas) {
       if (!allowedRows.has(t.name)) continue;
       const rows = srcDb.prepare(`SELECT * FROM "${t.name}"`).all() as Array<Record<string, unknown>>;
       if (rows.length === 0) continue;
@@ -629,9 +636,12 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBac
     for (const idx of schemaEntries.filter((e) => e.type === "index")) {
       try { dstDb.exec(idx.sql); } catch {}
     }
+    dstDb.exec("PRAGMA foreign_keys = ON;");
     preSnap = snapshotSqliteTables(dstDb, OPENCODE_MUTABLE_CRED_TABLES);
   } catch {
     preSnap = null;
+    try { dstDb?.close(); dstDb = null; } catch {}
+    try { rmSync(dstDbPath, { force: true }); } catch {}
   } finally {
     try { dstDb?.close(); } catch {}
     try { srcDb?.close(); } catch {}
@@ -649,12 +659,14 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBac
         const changedTables = OPENCODE_MUTABLE_CRED_TABLES.filter((t) => afterSnap.has(t) && afterSnap.get(t) !== beforeSnap.get(t));
         if (changedTables.length === 0) return;
         hostDb = new DatabaseSync(srcDbPath);
-        const currentHostSnap = snapshotSqliteTables(hostDb, changedTables);
-        for (const t of changedTables) {
-          if (currentHostSnap.get(t) !== beforeSnap.get(t)) continue;
-          const rows = workerDb.prepare(`SELECT * FROM "${t}"`).all() as Array<Record<string, unknown>>;
-          hostDb.exec("BEGIN");
-          try {
+        // Acquire the write lock BEFORE reading host state so a concurrent host commit cannot be overwritten.
+        hostDb.exec("BEGIN IMMEDIATE");
+        try {
+          const currentHostSnap = snapshotSqliteTables(hostDb, changedTables);
+          hostDb.exec("PRAGMA foreign_keys = OFF;");
+          for (const t of changedTables) {
+            if (currentHostSnap.get(t) !== beforeSnap.get(t)) continue;
+            const rows = workerDb.prepare(`SELECT * FROM "${t}"`).all() as Array<Record<string, unknown>>;
             hostDb.exec(`DELETE FROM "${t}"`);
             if (rows.length > 0) {
               const cols = Object.keys(rows[0]!);
@@ -663,10 +675,11 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBac
               const insert = hostDb.prepare(`INSERT INTO "${t}" (${colList}) VALUES (${placeholders})`);
               for (const row of rows) insert.run(...cols.map((c) => (row[c] ?? null) as never));
             }
-            hostDb.exec("COMMIT");
-          } catch {
-            try { hostDb.exec("ROLLBACK"); } catch {}
           }
+          hostDb.exec("PRAGMA foreign_keys = ON;");
+          hostDb.exec("COMMIT");
+        } catch {
+          try { hostDb.exec("ROLLBACK"); } catch {}
         }
       } catch {
       } finally {
@@ -925,9 +938,12 @@ export async function dispatchWorkerProcess(
   input: DispatchWorkerInput,
 ): Promise<DispatchWorkerResult> {
   mkdirSync(input.runDir, { recursive: true, mode: 0o700 });
+  // Keep prompt & schema in a dedicated input subdirectory separate from worker-home so --add-dir never grants read access to staged credentials (F12).
+  const inputDir = join(input.runDir, "input");
+  mkdirSync(inputDir, { recursive: true, mode: 0o700 });
   const verdictPath = join(input.runDir, "verdict.json");
-  const schemaPath = join(input.runDir, "verdict.schema.json");
-  const promptPath = join(input.runDir, "prompt.txt");
+  const schemaPath = join(inputDir, "verdict.schema.json");
+  const promptPath = join(inputDir, "prompt.txt");
   const logPath = join(input.runDir, "worker.log");
 
   writeFileSync(schemaPath, input.schemaJson, { encoding: "utf8", mode: 0o600 });

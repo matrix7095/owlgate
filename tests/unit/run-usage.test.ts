@@ -57,6 +57,9 @@ describe("run usage", () => {
     ].join("\n");
     expect(extractJsonObject(withdrawnStream)).toBeNull();
     expect(extractJsonObject(JSON.stringify({ status: "ERROR", structured_output: { decision: "APPROVED" } }))).toBeNull();
+    expect(extractJsonObject(JSON.stringify({ status: "CANCELED", structured_output: { decision: "APPROVED" } }))).toBeNull();
+    expect(extractJsonObject(JSON.stringify({ status: "INTERRUPTED", response: '{"decision":"APPROVED"}' }))).toBeNull();
+    expect(extractJsonObject(JSON.stringify({ status: "SUCCESS", response: '{"decision":"APPROVED"}' }))).toEqual({ decision: "APPROVED" });
   });
 
   it("carries branch, model, tokens and duration into recent runs", () => {
@@ -146,10 +149,11 @@ describe("default reasoning effort", () => {
     expect(bigAgyArgs.at(-1)).toContain("/review/prompt.txt");
     expect(Buffer.byteLength(bigAgyArgs.at(-1)!, "utf8")).toBeLessThan(1024);
     expect(findUntrustedAntigravityWorkspaceConfigs(process.cwd())).toEqual([]);
-    // F6 + F7: OpenCode delta caps do not synthesize a variant onto plain models, while capping #xhigh, #max, and #ultra.
+    // F6 + F7 + F10: OpenCode delta caps do not synthesize a variant onto plain models, cap #xhigh/#max when capped, and preserve #max when uncapped.
     expect(resolveEffectiveEffort({ agent: "opencode", model: "openai/gpt-4.1", effortCap: "medium" })).toBeUndefined();
     expect(resolveEffectiveEffort({ agent: "opencode", model: "openai/gpt-6.1-sol#xhigh", effortCap: "medium" })).toBe("medium");
     expect(resolveEffectiveEffort({ agent: "opencode", model: "magpie/codex/gpt-6-astra#max", effortCap: "medium" })).toBe("medium");
+    expect(resolveEffectiveEffort({ agent: "opencode", model: "magpie/codex/gpt-6-astra#max" })).toBeUndefined();
     expect(resolveEffectiveEffort({ agent: "opencode", model: "magpie/codex/gpt-6-astra", configuredEffort: "high", effortCap: "medium" })).toBe("medium");
   });
 

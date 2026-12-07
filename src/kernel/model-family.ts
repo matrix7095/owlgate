@@ -45,27 +45,24 @@ export function inferModelFamily(modelId: string): string {
   if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) {
     return "unknown";
   }
-  // Check leaf model segment (and dot-separated sub-tokens such as "us.anthropic.claude-...") first so regional/proxy prefixes resolve to the underlying family.
-  for (let i = segments.length - 1; i >= 0; i -= 1) {
-    const seg = segments[i]!;
-    const subTokens = seg.split(".").filter(Boolean);
-    for (let j = subTokens.length - 1; j >= 0; j -= 1) {
-      const tok = subTokens[j]!;
-      for (const entry of FAMILY_PREFIXES) {
-        if (tok.startsWith(entry.prefix)) {
-          return entry.family;
-        }
-      }
-    }
+  // Match ONLY the leaf model segment (and its dot-separated sub-tokens such as "us.anthropic.claude-...") so transport/provider prefixes like "openai-compatible/production" cannot fabricate a family for an opaque deployment.
+  const leaf = segments[segments.length - 1]!;
+  const subTokens = leaf.split(".").filter(Boolean);
+  for (let j = subTokens.length - 1; j >= 0; j -= 1) {
+    const tok = subTokens[j]!;
     for (const entry of FAMILY_PREFIXES) {
-      if (seg.startsWith(entry.prefix)) {
+      if (tok.startsWith(entry.prefix)) {
         return entry.family;
       }
     }
   }
-  // Multi-segment provider/router IDs whose model did not match a known family cannot prove vendor independence.
+  for (const entry of FAMILY_PREFIXES) {
+    if (leaf.startsWith(entry.prefix)) {
+      return entry.family;
+    }
+  }
+  // Multi-segment provider/router IDs whose leaf model did not match a known family cannot prove vendor independence.
   if (segments.length > 1) return "unknown";
-  const leaf = segments[segments.length - 1]!;
   const firstToken = leaf.split(/[-:_]/)[0];
   return firstToken && firstToken.length > 0 && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
 }
