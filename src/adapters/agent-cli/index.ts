@@ -659,11 +659,12 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBac
         const changedTables = OPENCODE_MUTABLE_CRED_TABLES.filter((t) => afterSnap.has(t) && afterSnap.get(t) !== beforeSnap.get(t));
         if (changedTables.length === 0) return;
         hostDb = new DatabaseSync(srcDbPath);
-        // Acquire the write lock BEFORE reading host state so a concurrent host commit cannot be overwritten.
+        // SQLite ignores PRAGMA foreign_keys changes inside an active transaction, so disable FKs BEFORE BEGIN IMMEDIATE
+        // to prevent DELETE FROM account from firing ON DELETE SET NULL on account_state.active_account_id (F13).
+        hostDb.exec("PRAGMA foreign_keys = OFF;");
         hostDb.exec("BEGIN IMMEDIATE");
         try {
           const currentHostSnap = snapshotSqliteTables(hostDb, changedTables);
-          hostDb.exec("PRAGMA foreign_keys = OFF;");
           for (const t of changedTables) {
             if (currentHostSnap.get(t) !== beforeSnap.get(t)) continue;
             const rows = workerDb.prepare(`SELECT * FROM "${t}"`).all() as Array<Record<string, unknown>>;
@@ -676,10 +677,11 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBac
               for (const row of rows) insert.run(...cols.map((c) => (row[c] ?? null) as never));
             }
           }
-          hostDb.exec("PRAGMA foreign_keys = ON;");
           hostDb.exec("COMMIT");
         } catch {
           try { hostDb.exec("ROLLBACK"); } catch {}
+        } finally {
+          try { hostDb.exec("PRAGMA foreign_keys = ON;"); } catch {}
         }
       } catch {
       } finally {

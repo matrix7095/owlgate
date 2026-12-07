@@ -203,13 +203,13 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
       ocIso.cleanup();
     }
 
-    // F3 + F4 + F10: OPENCODE_DB override recreates full empty schema (including FK order account_state before account, plus session table for bootstrap), copies only credential rows, and persists rotated credentials back on cleanup.
+    // F3 + F4 + F10 + F13: OPENCODE_DB override recreates full empty schema (including FK order account_state before account with ON DELETE SET NULL, plus session table for bootstrap), copies only credential rows, and persists rotated tokens without clearing active_account_id.
     const customDbDir = mkTemp("orca-oc-db-");
     const customDbPath = join(customDbDir, "custom.db");
     const hostDb = new DatabaseSync(customDbPath);
     hostDb.exec("PRAGMA foreign_keys = OFF;");
-    hostDb.exec("CREATE TABLE account_state (id INTEGER PRIMARY KEY, active_account_id TEXT REFERENCES account(id)); INSERT INTO account_state VALUES (1, 'a1');");
-    hostDb.exec("CREATE TABLE account (id TEXT PRIMARY KEY); INSERT INTO account VALUES ('a1');");
+    hostDb.exec("CREATE TABLE account_state (id INTEGER PRIMARY KEY, active_account_id TEXT REFERENCES account(id) ON DELETE SET NULL); INSERT INTO account_state VALUES (1, 'a1');");
+    hostDb.exec("CREATE TABLE account (id TEXT PRIMARY KEY, access_token TEXT); INSERT INTO account VALUES ('a1', 'old');");
     hostDb.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, secret TEXT); INSERT INTO credential VALUES ('c1', 'tok');");
     hostDb.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT); INSERT INTO session VALUES ('s1', 'private');");
     hostDb.close();
@@ -224,8 +224,9 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
       expect(tables).toContain("session");
       expect(isoDb.prepare("SELECT * FROM session").all()).toEqual([]);
       expect(isoDb.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok" }]);
-      // Simulate OAuth refresh rotation inside worker DB.
+      // Simulate OAuth refresh rotation inside worker DB on both credential and account tables.
       isoDb.exec("UPDATE credential SET secret = 'tok-rotated' WHERE id = 'c1'");
+      isoDb.exec("UPDATE account SET access_token = 'new' WHERE id = 'a1'");
       isoDb.close();
     } finally {
       ocDbIso.cleanup();
@@ -234,6 +235,9 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
     }
     const hostDbAfter = new DatabaseSync(customDbPath, { readOnly: true });
     expect(hostDbAfter.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok-rotated" }]);
+    expect(hostDbAfter.prepare("SELECT active_account_id, access_token FROM account_state CROSS JOIN account").all()).toEqual([
+      { active_account_id: "a1", access_token: "new" },
+    ]);
     expect(hostDbAfter.prepare("SELECT id, title FROM session").all()).toEqual([{ id: "s1", title: "private" }]);
     hostDbAfter.close();
   });
