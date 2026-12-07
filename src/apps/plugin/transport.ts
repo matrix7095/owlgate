@@ -13,6 +13,7 @@ import {
   DEFAULT_RELEASE_TAG,
   execFileAsync,
   forgetSshAliasForPairedEnv,
+  pairedEnvSshNote,
   sshAliasForPairedEnv,
   INSTALL_ERR,
   INSTALL_OK,
@@ -482,7 +483,7 @@ export async function runRemoteCliViaOrca(
     const fast = alias ? await trySshServe(alias, args, requestId, opts) : null;
     if (fast) { note(`SSH 长连接 · ${alias}（按配对地址自动匹配）`); return fast; }
     const res = await runCliOnPairedEnv(envName, args, requestId, opts);
-    note(alias ? `Orca 配对终端（SSH ${alias} 暂不可用，5 分钟后重试）` : "Orca 配对终端（~/.ssh/config 里没有能以同一账号登录这台 Orca 服务器的主机，或仍在查找）");
+    note(`Orca 配对终端 · ${alias ? `SSH ${alias} 暂不可用，5 分钟后重试` : pairedEnvSshNote(envName)}`);
     return res;
   }
   if (hostId.startsWith(DIRECT_SSH_PREFIX)) {

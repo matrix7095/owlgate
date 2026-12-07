@@ -953,13 +953,13 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
 
     const treeAfter = Panel();
     expect(hostSelect().props["value"]).toBe("env:Paired");
-    // Candidate row collapses to a single trigger button with local agent icon; clicking opens the unified inline picker.
+    // Candidate row collapses to a single trigger button naming the agent; clicking opens the unified inline picker.
     const triggerBtn = findNodes(
       treeAfter,
-      (n) => n.type === fakeOrcaUi.Button && String(n.props["tooltip"] ?? "").includes("点击展开模型选择器"),
+      (n) => n.type === fakeOrcaUi.Button && String(n.props["tooltip"] ?? "").includes("展开模型选择器"),
     )[0]!;
     expect(triggerBtn).toBeDefined();
-    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image && n.props["src"] === "assets/agents/codex.png").length).toBeGreaterThan(0);
+    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image)).toHaveLength(0);
     (triggerBtn.props["onPress"] as () => void)();
     const treeExpanded = Panel();
     const modelLists = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.List && String(n.props["label"]).endsWith("模型"));

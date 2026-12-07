@@ -1,5 +1,5 @@
 import {
-  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Heading, IconButton, Image, Input,
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Heading, IconButton, Input,
   KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Slider, Spinner, Stack, Switch, Tab, Tabs, Text,
   type PanelContext,
 } from "orca";
@@ -73,12 +73,6 @@ const AGENTS = [
   { value: "antigravity", label: "Antigravity" },
   { value: "opencode", label: "OpenCode" },
 ];
-const AGENT_ICONS: Readonly<Record<string, string>> = {
-  claude: "assets/agents/claude.png",
-  codex: "assets/agents/codex.png",
-  antigravity: "assets/agents/antigravity.png",
-  opencode: "assets/agents/opencode.png",
-};
 const EFFORTS = [
   { value: "low", label: "低" },
   { value: "medium", label: "中" },
@@ -800,22 +794,21 @@ export default function Panel() {
           const filtered = isOpen ? filterModelsForPicker(models, tabAgent, curQuery) : [];
           const levels = effortOptions(e.agent, e.model, e.effort);
           const effortIdx = Math.max(0, levels.findIndex((lv) => lv.value === (e.effort ?? DEFAULT_EFFORT)));
-          const iconSrc = AGENT_ICONS[e.agent];
           const hasCurrentInList = filtered.some((m) => m.agent === e.agent && m.model === e.model);
           return (
             <Stack key={`${role}-${i}`} gap="xs">
               <Row gap="xs" align="center">
                 <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
-                {iconSrc ? <Image src={iconSrc} alt={AGENT_LABELS[e.agent] ?? e.agent} size="xs" fit="contain" rounded /> : null}
                 <Box grow minWidth={0}>
                   <Button
                     size="xs"
                     variant={isOpen ? "solid" : "outline"}
-                    tooltip={`${n}：点击展开模型选择器`}
+                    icon={isOpen ? "collapse" : "expand"}
+                    tooltip={`${n}：${isOpen ? "收起" : "展开"}模型选择器`}
                     disabled={locked}
                     onPress={() => togglePicker(i, e)}
                   >
-                    {`${candidateSummary(e, models)} ${isOpen ? "▴" : "▾"}`}
+                    {candidateSummary(e, models)}
                   </Button>
                 </Box>
                 <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
@@ -840,20 +833,17 @@ export default function Panel() {
                   </Row>
                   <Row gap="xs" wrap align="center">
                     {orderedAgents.map((ag) => {
-                      const agIcon = AGENT_ICONS[ag];
                       const active = !q && tabAgent === ag;
                       return (
-                        <Row key={ag} gap="xs" align="center">
-                          {agIcon ? <Image src={agIcon} alt={AGENT_LABELS[ag] ?? ag} size="xs" fit="contain" rounded /> : null}
-                          <Button
-                            size="xs"
-                            variant={active ? "solid" : "ghost"}
-                            disabled={locked}
-                            onPress={() => { set(pickerAgent, ag); set(pickerQuery, ""); }}
-                          >
-                            {AGENT_LABELS[ag] ?? ag}
-                          </Button>
-                        </Row>
+                        <Button
+                          key={ag}
+                          size="xs"
+                          variant={active ? "solid" : "ghost"}
+                          disabled={locked}
+                          onPress={() => { set(pickerAgent, ag); set(pickerQuery, ""); }}
+                        >
+                          {AGENT_LABELS[ag] ?? ag}
+                        </Button>
                       );
                     })}
                   </Row>
@@ -1093,10 +1083,12 @@ export default function Panel() {
                 {ROLES.flatMap((r, idx) => [...(idx > 0 ? [<Separator key={`sep-${r.role}`} />] : []), ChainEditor(r.role, r.title)])}
               </Stack>
             )}
-            <Row {...RA}>
-              <Button {...BS} disabled={isBusy || !configOk || !chainsDirty || !chainsValid} onPress={() => void saveChains()}>{label("models", "保存", "保存中…")}</Button>
-              {chainsDirty ? <Button {...BG} disabled={isBusy} onPress={() => { set(touchedRoles, NO_TOUCHED_ROLES); if (snap) set(draftChains, { ...snap.roleChains }); }}>撤销</Button> : null}
-            </Row>
+            {chainsDirty || pending === "models" ? (
+              <Row {...RA}>
+                <Button {...BS} tone="accent" disabled={isBusy || !configOk || !chainsValid} onPress={() => void saveChains()}>{label("models", "保存", "保存中…")}</Button>
+                <Button {...BG} disabled={isBusy} onPress={() => { set(touchedRoles, NO_TOUCHED_ROLES); if (snap) set(draftChains, { ...snap.roleChains }); }}>撤销</Button>
+              </Row>
+            ) : null}
             {!chainsValid ? <Text {...MX} tone="warning">每个候选都需要选择模型</Text> : null}
           </Stack>
         </Tab>

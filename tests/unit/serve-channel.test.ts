@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { serveCli } from "../../src/apps/cli/index.js";
-import { clipboardCommands, pairedEnvTarget, parseSshConfigAliases, pickSshAliasForPairedEnv } from "../../src/apps/plugin/orca-env.js";
+import { clipboardCommands, pairedEnvTarget, parseSshConfigAliases, pickSshAliasForPairedEnv, sameHostAddress } from "../../src/apps/plugin/orca-env.js";
 import { SshServeChannel, sshEnv } from "../../src/apps/plugin/transport.js";
 
 function fakeSsh() {
@@ -129,6 +129,16 @@ describe("paired server to SSH alias", () => {
     expect(await pickSshAliasForPairedEnv(target, ["other-account"], hostOf, runtimeOf)).toBeNull();
     const unreachable = async () => { throw new Error("ssh failed"); };
     expect(await pickSshAliasForPairedEnv(target, ["paired-account"], hostOf, unreachable)).toBeNull();
+  });
+});
+
+describe("sameHostAddress", () => {
+  const dns: Record<string, string[]> = { "box.tailnet.ts.net": ["100.122.70.39"], "100.122.70.39": ["100.122.70.39"], "other.example": ["10.0.0.1"] };
+  const resolve = async (n: string) => dns[n] ?? [n];
+  it("matches a DNS name in one place and its IP in the other, and nothing else", async () => {
+    expect(await sameHostAddress("box.tailnet.ts.net", "100.122.70.39", resolve)).toBe(true);
+    expect(await sameHostAddress("BOX.example", "box.example", resolve)).toBe(true);
+    expect(await sameHostAddress("other.example", "100.122.70.39", resolve)).toBe(false);
   });
 });
 
