@@ -1,8 +1,8 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decodeFrame } from "../../adapters/frame/codec.js";
 import { resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
@@ -333,9 +333,11 @@ export async function copyToSystemClipboard(text: string, platform: NodeJS.Platf
 }
 
 const SSH_ALIAS_RE = /^[A-Za-z0-9_][A-Za-z0-9._@-]*$/;
+const MAX_SSH_INCLUDE_DEPTH = 4;
+const MAX_SSH_INCLUDE_FILES = 32;
+const MAX_FALLBACK_SSH_PROBES = 8;
 
 /** Concrete `Host` aliases of an ssh config; patterns (`*`, `?`, `!`) name no single host. */
-// shortcut: `Include`d files are not followed; follow them if people keep hosts there.
 export function parseSshConfigAliases(text: string): string[] {
   const out = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
@@ -345,37 +347,154 @@ export function parseSshConfigAliases(text: string): string[] {
   return [...out];
 }
 
-/** Address and runtime id of a paired environment's preferred WebSocket endpoint; null when loopback, unknown or without a runtime id. */
-export function pairedEnvTarget(envs: unknown, envName: string): { readonly host: string; readonly runtimeId: string } | null {
-  const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
-  const env = list.find((e) => e["name"] === envName || e["id"] === envName);
-  const runtimeId = typeof env?.["runtimeId"] === "string" ? env["runtimeId"] : "";
-  const endpoints = Array.isArray(env?.["endpoints"]) ? (env["endpoints"] as Array<Record<string, unknown>>) : [];
-  const ep = endpoints.find((e) => e["id"] === env?.["preferredEndpointId"]) ?? endpoints[0];
+/** `Include` patterns declared in an ssh config file. */
+export function parseSshConfigIncludes(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*Include(?:\s+|\s*=\s*)(.+)$/i.exec(line.replace(/#.*/, ""));
+    if (!m) continue;
+    const raw = m[1]!.trim();
+    const parts = raw.match(/"[^"]+"|\S+/g) ?? [];
+    for (const part of parts) {
+      const cleaned = part.replace(/^"|"$/g, "").trim();
+      if (cleaned) out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+function expandSshIncludePattern(pattern: string, sshDir: string, homeDir: string): string[] {
+  const expanded = pattern.startsWith("~/") || pattern.startsWith("~\\")
+    ? join(homeDir, pattern.slice(2))
+    : isAbsolute(pattern)
+      ? pattern
+      : resolve(sshDir, pattern);
+  if (!/[*?]/.test(expanded)) return existsSync(expanded) ? [expanded] : [];
+  const dir = dirname(expanded);
+  const base = expanded.slice(dir.length).replace(/^[\\/]+/, "");
+  if (/[*?]/.test(dir) || !existsSync(dir)) return [];
+  const re = new RegExp(`^${base.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
   try {
-    const host = new URL(String(ep?.["endpoint"] ?? "")).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return !runtimeId || !host || host === "localhost" || host === "::1" || host.startsWith("127.") ? null : { host, runtimeId };
+    return readdirSync(dir)
+      .filter((name) => re.test(name))
+      .sort()
+      .map((name) => join(dir, name));
   } catch {
-    return null;
+    return [];
   }
 }
 
+/** Reads concrete `Host` aliases from `~/.ssh/config` and any `Include`d files. */
+export function readSshConfigAliasesFromFile(configPath: string, sshDir = dirname(configPath), homeDir = homedir()): string[] {
+  const out = new Set<string>();
+  const visited = new Set<string>();
+  const walk = (filePath: string, depth: number): void => {
+    if (depth > MAX_SSH_INCLUDE_DEPTH || visited.size >= MAX_SSH_INCLUDE_FILES) return;
+    let key = filePath;
+    try { key = realpathSync(filePath); } catch {}
+    if (visited.has(key)) return;
+    visited.add(key);
+    let text: string;
+    try { text = readFileSync(filePath, "utf8"); } catch { return; }
+    for (const alias of parseSshConfigAliases(text)) out.add(alias);
+    for (const pattern of parseSshConfigIncludes(text)) {
+      for (const target of expandSshIncludePattern(pattern, sshDir, homeDir)) walk(target, depth + 1);
+    }
+  };
+  walk(configPath, 0);
+  return [...out];
+}
+
+function isLoopbackHost(host: string): boolean {
+  return !host || host === "localhost" || host === "::1" || host.startsWith("127.");
+}
+
+/** Addresses and runtime id of a paired environment's endpoints (preferred first); null when loopback-only, unknown or without a runtime id. */
+export function pairedEnvTarget(envs: unknown, envName: string): { readonly host: string; readonly hosts: readonly string[]; readonly runtimeId: string } | null {
+  const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
+  const env = list.find((e) => e["name"] === envName || e["id"] === envName);
+  const runtimeId = typeof env?.["runtimeId"] === "string" ? env["runtimeId"] : "";
+  if (!runtimeId) return null;
+  const endpoints = Array.isArray(env?.["endpoints"]) ? (env["endpoints"] as Array<Record<string, unknown>>) : [];
+  const preferredId = env?.["preferredEndpointId"];
+  const ordered = [
+    ...endpoints.filter((e) => e["id"] === preferredId),
+    ...endpoints.filter((e) => e["id"] !== preferredId),
+  ];
+  const hosts: string[] = [];
+  for (const ep of ordered) {
+    try {
+      const h = new URL(String(ep?.["endpoint"] ?? "")).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (!isLoopbackHost(h) && !hosts.includes(h)) hosts.push(h);
+    } catch {}
+  }
+  return hosts.length > 0 ? { host: hosts[0]!, hosts, runtimeId } : null;
+}
+
+function normalizeHostToken(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 /**
- * The first alias that reaches the paired server's address AND whose account runs that same Orca runtime.
- * The address alone is not enough: an alias can log in as another account, whose CLI state is not this server's.
+ * The first alias whose account runs that same Orca runtime (verified by `runtimeId`).
+ * Checks address-matching aliases first, then aliases matching `envName`, then up to `maxFallbackProbes` remaining aliases
+ * so multi-homed / Tailscale / DDNS / ProxyJump / relay pairings still resolve without trusting address alone.
  */
 export async function pickSshAliasForPairedEnv(
-  target: { readonly host: string; readonly runtimeId: string },
+  target: { readonly host: string; readonly hosts?: readonly string[]; readonly runtimeId: string; readonly envName?: string },
   aliases: readonly string[],
   resolveHostName: (alias: string) => Promise<string | null>,
   readRuntimeId: (alias: string) => Promise<string | null>,
   sameHost: (hostName: string, host: string) => Promise<boolean> = async (a, b) => a.toLowerCase() === b,
+  opts: { readonly maxFallbackProbes?: number; readonly onAttempt?: (alias: string, detail: string) => void } = {},
 ): Promise<string | null> {
+  const targetHosts = target.hosts && target.hosts.length > 0 ? target.hosts : [target.host];
   const names = await Promise.all(aliases.map((a) => resolveHostName(a).catch(() => null)));
-  const matches = await Promise.all(names.map((n) => (n ? sameHost(n, target.host).catch(() => false) : false)));
-  for (const [i, alias] of aliases.entries()) {
-    if (!matches[i]) continue;
-    if ((await readRuntimeId(alias).catch(() => null)) === target.runtimeId) return alias;
+  const matches = await Promise.all(
+    names.map(async (n) => {
+      if (!n) return false;
+      for (const th of targetHosts) {
+        if (await sameHost(n, th).catch(() => false)) return true;
+      }
+      return false;
+    }),
+  );
+
+  const probe = async (alias: string): Promise<boolean> => {
+    try {
+      const id = await readRuntimeId(alias);
+      if (id === target.runtimeId) return true;
+      opts.onAttempt?.(alias, id ? `rt=${id.slice(0, 8)}!=${target.runtimeId.slice(0, 8)}` : "no-orca");
+      return false;
+    } catch (err) {
+      const msg = extractExecErrorDetail(err).slice(0, 60);
+      opts.onAttempt?.(alias, msg || "ssh-err");
+      return false;
+    }
+  };
+
+  const probed = new Set<string>();
+  const tier1 = aliases.filter((_, i) => matches[i]);
+  for (const alias of tier1) {
+    probed.add(alias);
+    if (await probe(alias)) return alias;
+  }
+
+  const normEnv = target.envName ? normalizeHostToken(target.envName) : "";
+  const tier2 = normEnv
+    ? aliases.filter((a) => !probed.has(a) && normalizeHostToken(a) === normEnv)
+    : [];
+  for (const alias of tier2) {
+    probed.add(alias);
+    if (await probe(alias)) return alias;
+  }
+
+  const maxFallback = opts.maxFallbackProbes ?? MAX_FALLBACK_SSH_PROBES;
+  const tier3 = aliases.filter((a) => !probed.has(a)).slice(0, Math.max(0, maxFallback));
+  if (tier3.length > 0) {
+    const results = await Promise.all(tier3.map(async (alias) => ((await probe(alias)) ? alias : null)));
+    const winner = results.find((a): a is string => a !== null);
+    if (winner) return winner;
   }
   return null;
 }
@@ -417,29 +536,40 @@ async function orcaSshHostNames(orcaBin: string): Promise<{ readonly names: stri
 }
 
 function readSshConfigAliases(): string[] {
-  try {
-    return parseSshConfigAliases(readFileSync(join(homedir(), ".ssh", "config"), "utf8"));
-  } catch {
-    return [];
-  }
+  const sshDir = join(homedir(), ".ssh");
+  return readSshConfigAliasesFromFile(join(sshDir, "config"), sshDir, homedir());
 }
 
 // Where Orca puts its CLI for the account that runs it; a non-interactive SSH shell has none of these on PATH.
-const REMOTE_ORCA_STATUS = `PATH="$HOME/.config/orca/cli/bin:$HOME/Library/Application Support/orca/cli/bin:$HOME/.local/bin:$PATH"; orca status --json </dev/null 2>/dev/null`;
-const WINDOWS_REMOTE_ORCA_STATUS = `cmd /d /c "set PATH=%LOCALAPPDATA%\\Programs\\orca\\resources\\bin;%PATH%&& orca status --json <nul 2>nul"`;
+const REMOTE_ORCA_STATUS = `PATH="$HOME/.config/orca/cli/bin:$HOME/Library/Application Support/orca/cli/bin:$HOME/.local/bin:$LOCALAPPDATA/Programs/orca/resources/bin:$PATH"; orca status --json </dev/null 2>/dev/null`;
+const WINDOWS_REMOTE_ORCA_STATUS = `cmd /d /c "set PATH=%LOCALAPPDATA%\\Programs\\orca\\resources\\bin;%APPDATA%\\orca\\cli\\bin;%PATH%&& orca status --json <nul 2>nul"`;
 
 function parseOrcaRuntimeIdJson(stdout: string): string | null {
-  const parsed = JSON.parse(stdout) as { _meta?: { runtimeId?: unknown }; result?: { runtime?: { runtimeId?: unknown } } };
-  const id = parsed.result?.runtime?.runtimeId ?? parsed._meta?.runtimeId;
-  return typeof id === "string" && id !== "local" ? id : null;
+  const trimmed = stdout.trim();
+  const candidates: string[] = [];
+  if (trimmed.startsWith("{")) candidates.push(trimmed);
+  const first = trimmed.indexOf("{");
+  const last = trimmed.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    const sliced = trimmed.slice(first, last + 1);
+    if (sliced !== trimmed) candidates.push(sliced);
+  }
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw) as { _meta?: { runtimeId?: unknown }; result?: { runtime?: { runtimeId?: unknown } } };
+      const id = parsed.result?.runtime?.runtimeId ?? parsed._meta?.runtimeId;
+      if (typeof id === "string" && id !== "local") return id;
+    } catch {}
+  }
+  return null;
 }
 
 const sshAliasIsWindows = new Map<string, boolean>();
 
 async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
-  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", alias];
+  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias];
   try {
-    const { stdout } = await execFileAsync("ssh", [...sshArgs, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+    const { stdout } = await execFileAsync("ssh", [...sshArgs, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 12_000, env: sshEnv() });
     const id = parseOrcaRuntimeIdJson(stdout);
     if (id) { sshAliasIsWindows.set(alias, false); return id; }
   } catch (err) {
@@ -448,13 +578,13 @@ async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
     // Exit 255 or timeout means SSH itself failed to connect/auth; retrying with a Windows shell command cannot help.
     if (code === 255 || code === "255" || killed) throw err;
   }
-  const { stdout } = await execFileAsync("ssh", [...sshArgs, WINDOWS_REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+  const { stdout } = await execFileAsync("ssh", [...sshArgs, WINDOWS_REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 12_000, env: sshEnv() });
   const id = parseOrcaRuntimeIdJson(stdout);
   if (id) sshAliasIsWindows.set(alias, true);
   return id;
 }
 
-type PairedEnvTarget = { readonly host: string; readonly runtimeId: string };
+type PairedEnvTarget = { readonly host: string; readonly hosts: readonly string[]; readonly runtimeId: string };
 
 /** Where Orca keeps its paired servers; it rewrites the file whenever a pairing changes. */
 export function orcaEnvironmentsFile(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
@@ -495,7 +625,7 @@ function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<Paire
 
 const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
 const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number }>();
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
 function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: string): Promise<string | null> {
@@ -505,12 +635,21 @@ function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: strin
     let alias: string | null = null;
     const orcaHosts = await orcaSshHostNames(orcaBin);
     const candidates = [...new Set([...readSshConfigAliases(), ...orcaHosts.names])];
+    const attempts: string[] = [];
     try {
-      alias = await pickSshAliasForPairedEnv(target, candidates, sshConfigHostName, sshOrcaRuntimeId, sameHostAddress);
+      alias = await pickSshAliasForPairedEnv(
+        { ...target, envName },
+        candidates,
+        sshConfigHostName,
+        sshOrcaRuntimeId,
+        sameHostAddress,
+        { onAttempt: (a, d) => { if (attempts.length < 4) attempts.push(`${a}: ${d}`); } },
+      );
     } catch {
       alias = null;
     }
-    sshAliasCache.set(envName, { atMs: Date.now(), target, alias, isWindows: alias ? sshAliasIsWindows.get(alias) === true : false, checked: candidates.length, skipped: orcaHosts.skipped });
+    const detail = attempts.length > 0 ? attempts.join("; ") : "";
+    sshAliasCache.set(envName, { atMs: Date.now(), target, alias, isWindows: alias ? sshAliasIsWindows.get(alias) === true : false, checked: candidates.length, skipped: orcaHosts.skipped, detail });
     return alias;
   })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
   sshAliasInFlight.set(envName, p);
@@ -540,7 +679,8 @@ export function pairedEnvSshNote(envName: string): string {
   const skipped = hit.skipped > 0 ? `${hit.skipped} 个 Orca SSH 主机的名字不能直接给 ssh 用，可在 ~/.ssh/config 为它加一个 Host` : "";
   if (hit.checked === 0) return skipped || "本机没有可用的 SSH 主机";
   const base = `检查了 ${hit.checked} 个 SSH 主机，没有能以同一账号登录这台 Orca 服务器的`;
-  return skipped ? `${base}；另有 ${skipped}` : base;
+  const detail = hit.detail ? `（${hit.detail}）` : "";
+  return skipped ? `${base}${detail}；另有 ${skipped}` : `${base}${detail}`;
 }
 
 export function pairedEnvSshIsWindows(envName: string): boolean {
@@ -711,7 +851,8 @@ export async function listPairedEnvReposAsync(
 export function buildPairedEnvCommand(args: readonly string[], requestId: string | undefined, isWindows: boolean): string {
   const fullArgs = [...args, "--json", "--frame", ...(requestId ? ["--request-id", requestId] : [])];
   if (isWindows) {
-    const psArgs = fullArgs.map((a) => `'${a.replace(/'/g, "''")}'`).join(" ");
+    // Windows PowerShell 5.1 strips unescaped double quotes when calling native executables / .cmd shims.
+    const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(" ");
     return `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; $env:ELECTRON_RUN_AS_NODE="1"; if (Get-Command owlgate -ErrorAction SilentlyContinue) { & owlgate ${psArgs}; if ($LASTEXITCODE -ne 0) { Write-Output "@@OG-ERR $LASTEXITCODE" } } else { Write-Output "@@OG-ERR 127" }`;
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");

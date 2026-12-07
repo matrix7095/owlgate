@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-const state = { runtime: "rt-A", stamp: 1 as number | null, calls: [] as string[], windowsSsh: false };
+const state = { runtime: "rt-A", stamp: 1 as number | null, calls: [] as string[], windowsSsh: false, motd: false };
 
 vi.mock("node:fs", async (orig) => {
   const real = await orig<typeof import("node:fs")>();
@@ -27,14 +27,14 @@ vi.mock("node:child_process", async (orig) => {
     else if (state.windowsSsh && !args[args.length - 1]?.startsWith("cmd /d /c")) {
       queueMicrotask(() => cb(Object.assign(new Error("pwsh syntax error"), { code: 1 }), "", "syntax error"));
       return { stdin: { end() {} } };
-    } else out = JSON.stringify({ result: { runtime: { runtimeId: "rt-A" } } });
+    } else out = `${state.motd ? "Welcome to WinNas\n" : ""}${JSON.stringify({ result: { runtime: { runtimeId: "rt-A" } } })}`;
     queueMicrotask(() => cb(null, out, ""));
     return { stdin: { end() {} } };
   };
   return { ...real, execFile };
 });
 
-const { pairedEnvSshIsWindows, pairedEnvSshNote, sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
+const { forgetSshAliasForPairedEnv, pairedEnvSshIsWindows, pairedEnvSshNote, sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const lists = () => state.calls.filter((c) => c.startsWith("orca environment")).length;
 
@@ -55,7 +55,7 @@ describe("sshAliasForPairedEnv", () => {
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
     await settle();
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
-    expect(pairedEnvSshNote("srv")).toMatch(/检查了 1 个 SSH 主机.*另有 1 个 Orca SSH 主机/);
+    expect(pairedEnvSshNote("srv")).toMatch(/检查了 1 个 SSH 主机.*box: rt=rt-A!=rt-B.*另有 1 个 Orca SSH 主机/);
   });
 
   it("re-reads the pairing on every lookup when Orca's environments file cannot be found", async () => {
@@ -76,5 +76,16 @@ describe("sshAliasForPairedEnv", () => {
     expect(pairedEnvSshIsWindows("srv")).toBe(true);
     expect(state.calls.some((c) => c.includes("cmd /d /c") && c.includes("orca status --json"))).toBe(true);
     state.windowsSsh = false;
+  });
+
+  it("tolerates MOTD/profile output before JSON when reading remote Orca runtimeId", async () => {
+    forgetSshAliasForPairedEnv("srv");
+    state.runtime = "rt-A";
+    state.stamp = 4;
+    state.motd = true;
+    expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
+    await settle();
+    expect(await sshAliasForPairedEnv("srv", "orca")).toBe("box");
+    state.motd = false;
   });
 });

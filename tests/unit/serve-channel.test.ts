@@ -1,9 +1,21 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { serveCli } from "../../src/apps/cli/index.js";
-import { buildPairedEnvCommand, clipboardCommands, pairedEnvTarget, parseSshConfigAliases, pickSshAliasForPairedEnv, sameHostAddress } from "../../src/apps/plugin/orca-env.js";
+import {
+  buildPairedEnvCommand,
+  clipboardCommands,
+  pairedEnvTarget,
+  parseSshConfigAliases,
+  parseSshConfigIncludes,
+  pickSshAliasForPairedEnv,
+  readSshConfigAliasesFromFile,
+  sameHostAddress,
+} from "../../src/apps/plugin/orca-env.js";
 import { SshServeChannel, sshEnv, sshServeCommand } from "../../src/apps/plugin/transport.js";
 
 function fakeSsh() {
@@ -104,6 +116,10 @@ describe("SshServeChannel", () => {
     const psCmd = buildPairedEnvCommand(["status"], "req-1", true);
     expect(psCmd).toContain('$env:ELECTRON_RUN_AS_NODE="1"');
     expect(psCmd).toContain('Write-Output "@@OG-ERR $LASTEXITCODE"');
+
+    const rolesJson = JSON.stringify({ reviewer: { agent: "codex", model: "gpt-5.4", effort: "high" } });
+    const psConfigCmd = buildPairedEnvCommand(["config", "set", "--roles-json", rolesJson], "req-2", true);
+    expect(psConfigCmd).toContain(`'{\\"reviewer\\":{\\"agent\\":\\"codex\\",\\"model\\":\\"gpt-5.4\\",\\"effort\\":\\"high\\"}}'`);
   });
 });
 
@@ -123,19 +139,32 @@ describe("paired server to SSH alias", () => {
     expect(parseSshConfigAliases(cfg)).toEqual(["gcp-dev", "nas", "synology", "10.10.10.100", "web-1"]);
   });
 
-  it("reads the preferred endpoint and runtime id, and skips loopback, unknown or id-less environments", () => {
+  it("follows Include directives in ssh config files without looping", () => {
+    expect(parseSshConfigIncludes('Include config.d/* "~/.ssh/extra.conf" # note\nHost a\n')).toEqual(["config.d/*", "~/.ssh/extra.conf"]);
+    const dir = mkdtempSync(join(tmpdir(), "og-ssh-inc-"));
+    try {
+      mkdirSync(join(dir, "config.d"));
+      writeFileSync(join(dir, "config"), "Include config.d/*.conf\nHost top\n");
+      writeFileSync(join(dir, "config.d", "win.conf"), "Include ../config\nHost winnas\n");
+      expect(readSshConfigAliasesFromFile(join(dir, "config"), dir, dir)).toEqual(["top", "winnas"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads all non-loopback endpoints (preferred first) and runtime id, and skips loopback, unknown or id-less environments", () => {
     const envs = [{ id: "e1", name: "box", runtimeId: "rt-1", preferredEndpointId: "b", endpoints: [{ id: "a", endpoint: "ws://10.0.0.1:1" }, { id: "b", endpoint: "ws://100.122.70.39:6768" }] },
       { id: "e2", name: "tunnel", runtimeId: "rt-2", endpoints: [{ id: "a", endpoint: "ws://127.0.0.1:6768" }] },
       { id: "e3", name: "noid", endpoints: [{ id: "a", endpoint: "ws://10.0.0.3:6768" }] }];
-    expect(pairedEnvTarget(envs, "box")).toEqual({ host: "100.122.70.39", runtimeId: "rt-1" });
-    expect(pairedEnvTarget(envs, "e1")).toEqual({ host: "100.122.70.39", runtimeId: "rt-1" });
+    expect(pairedEnvTarget(envs, "box")).toEqual({ host: "100.122.70.39", hosts: ["100.122.70.39", "10.0.0.1"], runtimeId: "rt-1" });
+    expect(pairedEnvTarget(envs, "e1")).toEqual({ host: "100.122.70.39", hosts: ["100.122.70.39", "10.0.0.1"], runtimeId: "rt-1" });
     expect(pairedEnvTarget(envs, "tunnel")).toBeNull();
     expect(pairedEnvTarget(envs, "noid")).toBeNull();
     expect(pairedEnvTarget(envs, "missing")).toBeNull();
     expect(pairedEnvTarget(null, "box")).toBeNull();
   });
 
-  it("picks only an alias at that address whose account runs the same Orca runtime", async () => {
+  it("picks an alias matching address first, then envName or fallback runtimeId when IP/relay differs", async () => {
     const target = { host: "host.example", runtimeId: "rt-paired" };
     const hostOf = async (a: string) => { if (a === "broken") throw new Error("bad config"); return a === "nas" ? "10.10.10.100" : "host.example"; };
     const runtimeOf = async (a: string) => ({ "other-account": "rt-other", "paired-account": "rt-paired" } as Record<string, string>)[a] ?? null;
@@ -143,6 +172,30 @@ describe("paired server to SSH alias", () => {
     expect(await pickSshAliasForPairedEnv(target, ["other-account"], hostOf, runtimeOf)).toBeNull();
     const unreachable = async () => { throw new Error("ssh failed"); };
     expect(await pickSshAliasForPairedEnv(target, ["paired-account"], hostOf, unreachable)).toBeNull();
+
+    // Multi-homed / relay scenario: Orca paired via relay/Tailscale, SSH config uses LAN IP 10.10.10.200
+    const probed: string[] = [];
+    const relayTarget = { host: "relay.orca.example", hosts: ["relay.orca.example"], runtimeId: "rt-win", envName: "WinNas" };
+    const lanHostOf = async (a: string) => (a === "winnas" ? "10.10.10.200" : "10.10.10.100");
+    const winRuntimeOf = async (a: string) => { probed.push(a); return a === "winnas" ? "rt-win" : "rt-other"; };
+    expect(await pickSshAliasForPairedEnv(relayTarget, ["nas", "winnas"], lanHostOf, winRuntimeOf)).toBe("winnas");
+    // Name-matched Tier 2 probes winnas before falling back to unrelated aliases.
+    expect(probed).toEqual(["winnas"]);
+
+    // Arbitrary alias name with different IP still matches via Tier 3 runtimeId fallback.
+    const attempts: string[] = [];
+    const customTarget = { host: "100.122.70.50", hosts: ["100.122.70.50"], runtimeId: "rt-win", envName: "WinNas" };
+    expect(
+      await pickSshAliasForPairedEnv(
+        customTarget,
+        ["nas", "home-pc"],
+        async () => "10.10.10.200",
+        async (a) => (a === "home-pc" ? "rt-win" : "rt-other"),
+        undefined,
+        { onAttempt: (a, d) => attempts.push(`${a}:${d}`) },
+      ),
+    ).toBe("home-pc");
+    expect(attempts).toContain("nas:rt=rt-other!=rt-win");
   });
 });
 
