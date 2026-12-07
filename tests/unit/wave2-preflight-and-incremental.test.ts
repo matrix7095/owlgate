@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createDefaultConfig, loadRepoConfig, saveRepoConfig } from "../../src/adapters/fs/config.js";
 import { getMergeBase, resolvePrimaryWorktreeRoot, runGit } from "../../src/adapters/git/index.js";
 import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
+import { runPreflightCached } from "../../src/apps/cli/commands/preflight.js";
 import { isIncrementalNonProdOnly } from "../../src/apps/cli/commands/submit.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { runCliForTests } from "../helpers/run-cli-for-tests.js";
@@ -368,5 +369,48 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
     );
     const flagRes = checkWorkflows(dir);
     expect(flagRes.ok, flagRes.errors.join("\n")).toBe(true);
+  });
+
+  it("retries failed preflight runs instead of poisoning cache and preserves error tail", () => {
+    const dir = mkTemp("owlgate-preflight-retry-");
+    const ledgerPath = join(dir, "ledger.sqlite");
+    const marker = join(dir, "pass.flag");
+    writeFileSync(
+      join(dir, "check.mjs"),
+      [
+        'import { existsSync } from "node:fs";',
+        `if (!existsSync(${JSON.stringify(marker)})) {`,
+        '  process.stderr.write("hint: noise ".repeat(80) + "\\nACTUAL_STDERR_CAUSE\\n");',
+        '  process.stdout.write("log line ".repeat(100) + "\\nACTUAL_STDOUT_CAUSE\\n");',
+        "  process.exit(1);",
+        "}",
+        'process.stdout.write("ok\\n");',
+      ].join("\n"),
+      "utf8",
+    );
+    const ledger = new SqliteLedger(ledgerPath);
+    try {
+      const base = "1".repeat(40);
+      const head = "2".repeat(40);
+      const tree = "3".repeat(40);
+      const r1 = runPreflightCached(ledger, dir, base, head, tree, ["node check.mjs"]);
+      expect(r1.passed).toBe(false);
+      expect(r1.cached).toBe(false);
+      expect(r1.summary).toContain("ACTUAL_STDERR_CAUSE");
+      expect(r1.summary).toContain("ACTUAL_STDOUT_CAUSE");
+
+      // Transient failure resolved: next call must re-run (not return stale cached failure) and cache the pass.
+      writeFileSync(marker, "1", "utf8");
+      const r2 = runPreflightCached(ledger, dir, base, head, tree, ["node check.mjs"]);
+      expect(r2.passed).toBe(true);
+      expect(r2.cached).toBe(false);
+
+      // Once passed, subsequent call for the same immutable tree reuses cache.
+      const r3 = runPreflightCached(ledger, dir, base, head, tree, ["node check.mjs"]);
+      expect(r3.passed).toBe(true);
+      expect(r3.cached).toBe(true);
+    } finally {
+      ledger.close();
+    }
   });
 });
