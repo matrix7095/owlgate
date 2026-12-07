@@ -13,6 +13,7 @@ import {
   DEFAULT_RELEASE_TAG,
   execFileAsync,
   forgetSshAliasForPairedEnv,
+  pairedEnvSshIsWindows,
   pairedEnvSshNote,
   sshAliasForPairedEnv,
   INSTALL_ERR,
@@ -267,8 +268,13 @@ export function isSshCliMissingError(err: unknown): boolean {
 
 // Asks the remote CLI whether it has `serve` without touching stdin, which an older CLI would block on.
 const SERVE_COMMAND = `PATH="$HOME/.local/bin:$PATH"; owlgate version --json </dev/null 2>/dev/null | grep -q '"serve"' && exec owlgate serve; echo '{"serve":false}'`;
+const WINDOWS_SERVE_COMMAND = `cmd /d /c "set PATH=%LOCALAPPDATA%\\owlgate;%PATH%&& set ELECTRON_RUN_AS_NODE=1&& owlgate version --json <nul 2>nul | findstr /C:serve >nul && owlgate serve"`;
 const SERVE_CONNECT_TIMEOUT_MS = 20_000;
 const SERVE_IDLE_CLOSE_MS = 10 * 60_000;
+
+export function sshServeCommand(isWindows: boolean): string {
+  return isWindows ? WINDOWS_SERVE_COMMAND : SERVE_COMMAND;
+}
 
 export type SpawnLike = (cmd: string, args: readonly string[]) => ChildProcessWithoutNullStreams;
 
@@ -284,9 +290,13 @@ export class SshServeChannel {
   private idleTimer: NodeJS.Timeout | null = null;
   closed = false;
 
-  constructor(readonly target: string, spawnFn: SpawnLike = (c, a) => spawn(c, [...a], { stdio: ["pipe", "pipe", "pipe"], env: sshEnv() })) {
+  constructor(
+    readonly target: string,
+    spawnFn: SpawnLike = (c, a) => spawn(c, [...a], { stdio: ["pipe", "pipe", "pipe"], env: sshEnv() }),
+    isWindows = false,
+  ) {
     this.ready = new Promise((r) => { this.settleReady = r; });
-    this.child = spawnFn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", this.target, SERVE_COMMAND]);
+    this.child = spawnFn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", this.target, sshServeCommand(isWindows)]);
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
     this.child.stderr.resume();
@@ -382,10 +392,10 @@ export function resetDirectSshChannel(sshTarget: string): void {
 }
 
 /** null: no `serve` channel to this target right now; the caller picks a slower path. */
-async function trySshServe(sshTarget: string, args: readonly string[], requestId: string | undefined, opts: RemoteCliOptions): Promise<CliTransportResult | null> {
+async function trySshServe(sshTarget: string, args: readonly string[], requestId: string | undefined, opts: RemoteCliOptions, isWindows = false): Promise<CliTransportResult | null> {
   if (!isValidSshTarget(sshTarget) || Date.now() < (sshServeRetryAt.get(sshTarget) ?? 0)) return null;
   let channel = sshChannels.get(sshTarget);
-  if (!channel || channel.closed) sshChannels.set(sshTarget, (channel = new SshServeChannel(sshTarget)));
+  if (!channel || channel.closed) sshChannels.set(sshTarget, (channel = new SshServeChannel(sshTarget, undefined, isWindows)));
   const res = await channel.request([...args, ...(requestId ? ["--request-id", requestId] : [])], opts.timeoutMs ?? 20_000);
   if (res) return res;
   if (sshChannels.get(sshTarget) === channel) sshChannels.delete(sshTarget);
@@ -480,7 +490,7 @@ export async function runRemoteCliViaOrca(
     const envName = hostId.slice(PAIRED_ENV_PREFIX.length);
     // A paired server that is also an ~/.ssh/config host gets the one-round-trip channel; Orca's terminal path stays the fallback.
     const alias = await sshAliasForPairedEnv(envName);
-    const fast = alias ? await trySshServe(alias, args, requestId, opts) : null;
+    const fast = alias ? await trySshServe(alias, args, requestId, opts, pairedEnvSshIsWindows(envName)) : null;
     if (fast) { note(`SSH 长连接 · ${alias}（按配对地址自动匹配）`); return fast; }
     const res = await runCliOnPairedEnv(envName, args, requestId, opts);
     note(`Orca 配对终端 · ${alias ? `SSH ${alias} 暂不可用，5 分钟后重试` : pairedEnvSshNote(envName)}`);

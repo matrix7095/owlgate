@@ -133,7 +133,7 @@ export function ensureLocalCliAutoInstalled(
       const binDir = join(process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local"), "owlgate");
       mkdirSync(binDir, { recursive: true });
       const shimPath = join(binDir, "owlgate.cmd");
-      const desired = `@echo off\r\n"${nodeExec}" "${entry}" %*\r\n`;
+      const desired = `@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${nodeExec}" "${entry}" %*\r\n`;
       if (existsSync(shimPath) && readFileSync(shimPath, "utf8") === desired) {
         return { installedPath: shimPath, created: false };
       }
@@ -148,7 +148,7 @@ export function ensureLocalCliAutoInstalled(
       return { installedPath: shimPath, created: false };
     }
     const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-    const desired = `#!/bin/sh\n# owlgate-plugin-shim\nexec ${q(nodeExec)} ${q(entry)} "$@"\n`;
+    const desired = `#!/bin/sh\n# owlgate-plugin-shim\nELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"\n`;
     if (existsSync(shimPath) && readFileSync(shimPath, "utf8") === desired) {
       return { installedPath: shimPath, created: false };
     }
@@ -426,12 +426,32 @@ function readSshConfigAliases(): string[] {
 
 // Where Orca puts its CLI for the account that runs it; a non-interactive SSH shell has none of these on PATH.
 const REMOTE_ORCA_STATUS = `PATH="$HOME/.config/orca/cli/bin:$HOME/Library/Application Support/orca/cli/bin:$HOME/.local/bin:$PATH"; orca status --json </dev/null 2>/dev/null`;
+const WINDOWS_REMOTE_ORCA_STATUS = `cmd /d /c "set PATH=%LOCALAPPDATA%\\Programs\\orca\\resources\\bin;%PATH%&& orca status --json <nul 2>nul"`;
 
-async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
-  const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", alias, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+function parseOrcaRuntimeIdJson(stdout: string): string | null {
   const parsed = JSON.parse(stdout) as { _meta?: { runtimeId?: unknown }; result?: { runtime?: { runtimeId?: unknown } } };
   const id = parsed.result?.runtime?.runtimeId ?? parsed._meta?.runtimeId;
   return typeof id === "string" && id !== "local" ? id : null;
+}
+
+const sshAliasIsWindows = new Map<string, boolean>();
+
+async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
+  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", alias];
+  try {
+    const { stdout } = await execFileAsync("ssh", [...sshArgs, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+    const id = parseOrcaRuntimeIdJson(stdout);
+    if (id) { sshAliasIsWindows.set(alias, false); return id; }
+  } catch (err) {
+    const code = (err as { code?: unknown; killed?: boolean })?.code;
+    const killed = (err as { killed?: boolean })?.killed === true;
+    // Exit 255 or timeout means SSH itself failed to connect/auth; retrying with a Windows shell command cannot help.
+    if (code === 255 || code === "255" || killed) throw err;
+  }
+  const { stdout } = await execFileAsync("ssh", [...sshArgs, WINDOWS_REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+  const id = parseOrcaRuntimeIdJson(stdout);
+  if (id) sshAliasIsWindows.set(alias, true);
+  return id;
 }
 
 type PairedEnvTarget = { readonly host: string; readonly runtimeId: string };
@@ -475,7 +495,7 @@ function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<Paire
 
 const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
 const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null; readonly checked: number; readonly skipped: number }>();
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
 function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: string): Promise<string | null> {
@@ -490,7 +510,7 @@ function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: strin
     } catch {
       alias = null;
     }
-    sshAliasCache.set(envName, { atMs: Date.now(), target, alias, checked: candidates.length, skipped: orcaHosts.skipped });
+    sshAliasCache.set(envName, { atMs: Date.now(), target, alias, isWindows: alias ? sshAliasIsWindows.get(alias) === true : false, checked: candidates.length, skipped: orcaHosts.skipped });
     return alias;
   })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
   sshAliasInFlight.set(envName, p);
@@ -521,6 +541,10 @@ export function pairedEnvSshNote(envName: string): string {
   if (hit.checked === 0) return skipped || "本机没有可用的 SSH 主机";
   const base = `检查了 ${hit.checked} 个 SSH 主机，没有能以同一账号登录这台 Orca 服务器的`;
   return skipped ? `${base}；另有 ${skipped}` : base;
+}
+
+export function pairedEnvSshIsWindows(envName: string): boolean {
+  return sshAliasCache.get(envName)?.isWindows === true;
 }
 
 export function forgetSshAliasForPairedEnv(envName: string): string | null {
@@ -684,11 +708,11 @@ export async function listPairedEnvReposAsync(
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName))?.repos ?? [];
 }
 
-function buildPairedEnvCommand(args: readonly string[], requestId: string | undefined, isWindows: boolean): string {
+export function buildPairedEnvCommand(args: readonly string[], requestId: string | undefined, isWindows: boolean): string {
   const fullArgs = [...args, "--json", "--frame", ...(requestId ? ["--request-id", requestId] : [])];
   if (isWindows) {
     const psArgs = fullArgs.map((a) => `'${a.replace(/'/g, "''")}'`).join(" ");
-    return `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; if (Get-Command owlgate -ErrorAction SilentlyContinue) { & owlgate ${psArgs} } else { Write-Output "@@OG-ERR 127" }`;
+    return `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; $env:ELECTRON_RUN_AS_NODE="1"; if (Get-Command owlgate -ErrorAction SilentlyContinue) { & owlgate ${psArgs}; if ($LASTEXITCODE -ne 0) { Write-Output "@@OG-ERR $LASTEXITCODE" } } else { Write-Output "@@OG-ERR 127" }`;
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return `PATH="$HOME/.local/bin:$PATH" owlgate ${shArgs} || echo "@@OG-ERR $?"`;

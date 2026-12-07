@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { serveCli } from "../../src/apps/cli/index.js";
-import { clipboardCommands, pairedEnvTarget, parseSshConfigAliases, pickSshAliasForPairedEnv, sameHostAddress } from "../../src/apps/plugin/orca-env.js";
-import { SshServeChannel, sshEnv } from "../../src/apps/plugin/transport.js";
+import { buildPairedEnvCommand, clipboardCommands, pairedEnvTarget, parseSshConfigAliases, pickSshAliasForPairedEnv, sameHostAddress } from "../../src/apps/plugin/orca-env.js";
+import { SshServeChannel, sshEnv, sshServeCommand } from "../../src/apps/plugin/transport.js";
 
 function fakeSsh() {
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
@@ -90,6 +90,20 @@ describe("SshServeChannel", () => {
     await new Promise((r) => setTimeout(r, 10));
     g.child.emit("close");
     expect(await pending).toMatchObject({ ok: false, error: expect.stringContaining("closed") });
+  });
+
+  it("uses a cmd/findstr serve command when targeting a Windows SSH host", () => {
+    const f = fakeSsh();
+    let spawnedCmd = "";
+    const ch = new SshServeChannel("me@winnas", (_c, a) => { spawnedCmd = a[a.length - 1] ?? ""; return f.child; }, true);
+    expect(spawnedCmd).toBe(sshServeCommand(true));
+    expect(spawnedCmd).toContain("cmd /d /c");
+    expect(spawnedCmd).toContain("ELECTRON_RUN_AS_NODE=1");
+    ch.close();
+
+    const psCmd = buildPairedEnvCommand(["status"], "req-1", true);
+    expect(psCmd).toContain('$env:ELECTRON_RUN_AS_NODE="1"');
+    expect(psCmd).toContain('Write-Output "@@OG-ERR $LASTEXITCODE"');
   });
 });
 

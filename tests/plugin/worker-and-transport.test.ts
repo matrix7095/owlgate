@@ -224,12 +224,25 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     ]);
 
     const tmpHome = mkdtempSync(join(tmpdir(), "owlgate-autoinstall-"));
+    const prevLocalAppData = process.env["LOCALAPPDATA"];
+    process.env["LOCALAPPDATA"] = join(tmpHome, "AppData", "Local");
     try {
       const installed = ensureLocalCliAutoInstalled(process.cwd(), tmpHome, "linux", "/usr/bin/node");
       expect(installed.installedPath).toBe(join(tmpHome, ".local", "bin", "owlgate"));
       expect(installed.created).toBe(true);
-      expect(readFileSync(installed.installedPath!, "utf8")).toContain("# owlgate-plugin-shim");
+      const unixShim = readFileSync(installed.installedPath!, "utf8");
+      expect(unixShim).toContain("# owlgate-plugin-shim");
+      expect(unixShim).toContain("ELECTRON_RUN_AS_NODE=1 exec ");
+
+      const winInstalled = ensureLocalCliAutoInstalled(process.cwd(), tmpHome, "win32", "C:\\Program Files\\orca\\Orca.exe");
+      expect(winInstalled.installedPath).toBe(join(tmpHome, "AppData", "Local", "owlgate", "owlgate.cmd"));
+      expect(winInstalled.created).toBe(true);
+      const winShim = readFileSync(winInstalled.installedPath!, "utf8");
+      expect(winShim).toContain('set "ELECTRON_RUN_AS_NODE=1"');
+      expect(winShim).toContain("setlocal");
     } finally {
+      if (prevLocalAppData === undefined) delete process.env["LOCALAPPDATA"];
+      else process.env["LOCALAPPDATA"] = prevLocalAppData;
       rmSync(tmpHome, { recursive: true, force: true });
     }
   });

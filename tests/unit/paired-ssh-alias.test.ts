@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-const state = { runtime: "rt-A", stamp: 1 as number | null, calls: [] as string[] };
+const state = { runtime: "rt-A", stamp: 1 as number | null, calls: [] as string[], windowsSsh: false };
 
 vi.mock("node:fs", async (orig) => {
   const real = await orig<typeof import("node:fs")>();
@@ -24,14 +24,17 @@ vi.mock("node:child_process", async (orig) => {
     if (args[0] === "environment") out = JSON.stringify({ result: { environments: [{ name: "srv", runtimeId: state.runtime, endpoints: [{ id: "w", endpoint: "ws://10.0.0.9:6768" }] }] } });
     else if (args[0] === "host") out = JSON.stringify({ result: { hosts: [{ kind: "ssh", id: "t1", name: "Build box" }] } });
     else if (args[0] === "-G") out = "hostname 10.0.0.9\nuser me\n";
-    else out = JSON.stringify({ result: { runtime: { runtimeId: "rt-A" } } });
+    else if (state.windowsSsh && !args[args.length - 1]?.startsWith("cmd /d /c")) {
+      queueMicrotask(() => cb(Object.assign(new Error("pwsh syntax error"), { code: 1 }), "", "syntax error"));
+      return { stdin: { end() {} } };
+    } else out = JSON.stringify({ result: { runtime: { runtimeId: "rt-A" } } });
     queueMicrotask(() => cb(null, out, ""));
     return { stdin: { end() {} } };
   };
   return { ...real, execFile };
 });
 
-const { pairedEnvSshNote, sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
+const { pairedEnvSshIsWindows, pairedEnvSshNote, sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const lists = () => state.calls.filter((c) => c.startsWith("orca environment")).length;
 
@@ -61,5 +64,17 @@ describe("sshAliasForPairedEnv", () => {
     await sshAliasForPairedEnv("srv", "orca");
     await sshAliasForPairedEnv("srv", "orca");
     expect(lists()).toBe(before + 2);
+  });
+
+  it("falls back to Windows cmd probe when the remote SSH shell rejects POSIX syntax", async () => {
+    state.windowsSsh = true;
+    state.runtime = "rt-A";
+    state.stamp = 3;
+    expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
+    await settle();
+    expect(await sshAliasForPairedEnv("srv", "orca")).toBe("box");
+    expect(pairedEnvSshIsWindows("srv")).toBe(true);
+    expect(state.calls.some((c) => c.includes("cmd /d /c") && c.includes("orca status --json"))).toBe(true);
+    state.windowsSsh = false;
   });
 });
