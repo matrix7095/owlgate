@@ -784,6 +784,19 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
       return p;
     };
 
+    // F2: disputing an older round (round 1) must not unlock round 4.
+    const oldRoundDispute = await runCliForTests(
+      ["dispute", round1RunIds[0]!, "--finding", "F1", "--reason", "extend from r1", "--verdict-file", writeExtendVerdict(head, "old-r1"), "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(oldRoundDispute.output.data?.["decision"]).toBe("EXTEND");
+    const stillBlockedAfterOldDispute = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(stillBlockedAfterOldDispute.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
+
     let lastRejectedRunId = round1RunIds[2]!;
     for (let i = 4; i <= 5; i += 1) {
       if (i > 4) {
@@ -1000,6 +1013,15 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     expect(visibleRuns.some((r) => r.run_id === planRunId && r.decision === "APPROVED")).toBe(true);
     expect((cfgShow.output.data?.["ketchup"] as { pendingEscalations?: number } | undefined)?.pendingEscalations).toBeGreaterThanOrEqual(1);
 
+    // F1: dispute must reject non-release-qa targets (plan-review and decision).
+    const disputePlan = await runCli(["dispute", planRunId, "--finding", "F1", "--reason", "try waive", "--json"], { cwd: repo, ledgerPath });
+    expect(disputePlan.exitCode).toBe(1);
+    expect(disputePlan.output.error?.code).toBe("INVALID_DISPUTE_TARGET");
+    const disputeDec = await runCli(["dispute", decRunId, "--finding", "F1", "--reason", "try waive", "--json"], { cwd: repo, ledgerPath });
+    expect(disputeDec.exitCode).toBe(1);
+    expect(disputeDec.output.error?.code).toBe("INVALID_DISPUTE_TARGET");
+
+    // F4: reopening a pre-upgrade ledger whose runs.decision was materialized NULL heals on open (INV-10).
     const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
     const ledger = new SqliteLedger(ledgerPath);
     try {
@@ -1027,10 +1049,17 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
         rollback_plan: "",
         payload: { gate: "arbitration" },
       });
-      expect(ledger.getRun("arb-legacy-1")?.decision).toBe("WAIVE_AND_MERGE");
-      expect(ledger.rebuildRuns()).toEqual(ledger.listRuns());
+      // Simulate v0.2.0 materialized NULL in runs before closing and reopening.
+      ledger.db.prepare("UPDATE runs SET decision = NULL WHERE run_id = ?").run("arb-legacy-1");
     } finally {
       ledger.close();
+    }
+    const reopened = new SqliteLedger(ledgerPath);
+    try {
+      expect(reopened.getRun("arb-legacy-1")?.decision).toBe("WAIVE_AND_MERGE");
+      expect(reopened.rebuildRuns()).toEqual(reopened.listRuns());
+    } finally {
+      reopened.close();
     }
   });
 });

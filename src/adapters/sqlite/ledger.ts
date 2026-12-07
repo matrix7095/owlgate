@@ -20,6 +20,24 @@ export class SqliteLedger implements Store {
     }
     this.db = new DatabaseSync(dbPath);
     this.migrationState = ensureLedgerMigrated(this.db, dbPath, binaryVersion);
+    if (!this.migrationState.readOnly) {
+      const stale = this.db
+        .prepare(
+          `SELECT 1 AS stale FROM runs r
+           WHERE r.decision IS NULL
+             AND EXISTS (
+               SELECT 1 FROM events e
+               WHERE e.run_id = r.run_id
+                 AND e.kind IN ('settled', 'escalated')
+                 AND e.decision <> ''
+             )
+           LIMIT 1`,
+        )
+        .get() as { stale?: number } | undefined;
+      if (stale?.stale === 1) {
+        this.rebuildRuns();
+      }
+    }
   }
 
   private assertWritable(): void {
