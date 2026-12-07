@@ -13,7 +13,7 @@ import type { CliTransportResult, RemoteCliOptions } from "./transport.js";
 export { resolveOrcaCliBin };
 
 export const PAIRED_ENV_PREFIX = "env:";
-export const DEFAULT_RELEASE_TAG = "v0.1.2";
+export const DEFAULT_RELEASE_TAG = "v0.2.0";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
