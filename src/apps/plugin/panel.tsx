@@ -4,6 +4,7 @@ import {
   type PanelContext,
 } from "orca";
 import type {
+  ActiveRunView,
   ChainEntryView,
   CockpitSnapshot,
   DiagnosticLogEntry,
@@ -13,6 +14,7 @@ import type {
   HostStatusView,
   ModelOptionView,
   ModelsListResponse,
+  RecentRunView,
   RoleChainView,
   SnapshotCachedResponse,
   VerdictDetailView,
@@ -40,7 +42,6 @@ const selectedHost = atom<string>("host", "local", { persist: "storage" });
 const selectedRepo = atom<string>("");
 const snapshot = atom<CockpitSnapshot | null>(null);
 const knownHosts = atom<readonly HostStatusView[]>(DEFAULT_HOSTS);
-const hostPickerOpen = atom<boolean>(false);
 const loading = atom<boolean>(true);
 const refreshing = atom<boolean>(false);
 const pendingAction = atom<string | null>(null);
@@ -92,6 +93,34 @@ export function mergeModelCatalogs(
 
 const normalizeTab = (raw: string): PanelTab => (raw === "history" ? "history" : "overview");
 const formatShortTime = (iso: string) => (!iso ? "—" : iso.length >= 16 ? `${iso.slice(5, 10)} ${iso.slice(11, 16)}` : iso);
+const GATE_LABELS: Record<string, string> = { "release-qa": "发布审查", "plan-review": "方案审查", decision: "决策", arbitration: "仲裁" };
+const DECISION_LABELS: Record<string, string> = {
+  APPROVED: "通过", PASS: "通过", REJECTED: "驳回", DENY: "拒绝", FAILED: "失败", ESCALATE_HUMAN: "待人工", ESCALATED: "待人工",
+  WAIVE_AND_MERGE: "豁免合入", RUNNING: "运行中", SETTLING: "结算中", COMPLETED: "完成", PENDING: "排队中",
+};
+export const gateLabel = (g: string) => GATE_LABELS[g] ?? g;
+export const decisionLabel = (d: string) => (d.toUpperCase().startsWith("DECIDE") ? "已决策" : (DECISION_LABELS[d.toUpperCase()] ?? d));
+export const formatTokens = (n?: number) => (n === undefined ? null : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+export function formatDuration(ms?: number): string | null {
+  if (ms === undefined) return null;
+  const sec = Math.round(ms / 1000);
+  return sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+}
+/** One-line summary of what a user scans a run for: outcome, branch, model, cost, time. */
+export function runSummaryLine(run: RecentRunView): string {
+  const tokens = formatTokens(run.tokens);
+  return [decisionLabel(run.decision), run.branch, run.model, tokens ? `${tokens} tok` : null, formatDuration(run.durationMs), formatShortTime(run.updatedAt)]
+    .filter(Boolean)
+    .join(" · ");
+}
+const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const AGENT_STATE_LABELS: Record<string, string> = { working: "工作中", blocked: "等待处理", waiting: "等待处理", done: "已完成" };
+/** Active run line: branch, the coding agent Orca sees there, and how long the run has been going. */
+export function activeRunLine(run: ActiveRunView): string {
+  const author = run.authorAgent ? `${AGENT_LABELS[run.authorAgent] ?? run.authorAgent} ${AGENT_STATE_LABELS[run.authorState ?? ""] ?? run.authorState ?? ""}`.trim() : null;
+  return [run.branch, author, run.elapsedSec > 0 ? `已运行 ${formatDuration(run.elapsedSec * 1000)}` : null].filter(Boolean).join(" · ") || "审查中";
+}
+const MODEL_SEP = "::";
 function decisionTone(d: string): Tone {
   const u = d.toUpperCase();
   return u === "APPROVED" || u.startsWith("DECIDE") || u === "PASS" ? "success" : u === "REJECTED" || u === "FAILED" || u === "DENY" ? "danger" : u === "ESCALATE_HUMAN" || u === "ESCALATED" ? "warning" : "neutral";
@@ -435,7 +464,6 @@ export default function Panel() {
   const isBusy = pending !== null;
   const note = read(feedback);
   const isLoading = read(loading) && !snap;
-  const pickerOpen = read(hostPickerOpen);
   const chains = read(draftChains);
   const verdictView = read(verdictState);
 
@@ -481,7 +509,6 @@ export default function Panel() {
   const label = (key: string, idle: string, busyText = "处理中…") => (pending === key ? busyText : idle);
 
   const switchHost = async (next: string) => {
-    set(hostPickerOpen, false);
     if (next === read(selectedHost) && read(snapshot)?.hostId === next && !read(snapshot)?.fromCache) return;
     set(selectedHost, next);
     set(snapshot, null);
@@ -500,7 +527,8 @@ export default function Panel() {
     void loadCachedSnapshot(next);
     void loadDiagnostics();
     void loadModels();
-    await refreshSnapshot(null, true);
+    // Not forced: reuse the worker's host list, CLI version and recent-snapshot caches; the cached snapshot paints first.
+    await refreshSnapshot(null);
   };
 
   const exportDiagnostics = () => {
@@ -612,64 +640,85 @@ export default function Panel() {
 
   const ChainEditor = (role: GateRole, title: string) => {
     const rc = chains[role];
+    const locked = !configOk || isBusy;
     const setEntry = (i: number, patch: Partial<ChainEntryView>) =>
       editChain(role, (p) => ({ ...p, chain: p.chain.map((e, j) => (j === i ? { ...e, ...patch } : e)) }));
-    const move = (i: number, d: -1 | 1) =>
+    const moveUp = (i: number) =>
       editChain(role, (p) => {
         const next = [...p.chain];
-        const [item] = next.splice(i, 1);
-        next.splice(i + d, 0, item!);
+        [next[i - 1], next[i]] = [next[i]!, next[i - 1]!];
         return { ...p, chain: next };
       });
+    // Agent and model share one dropdown (agent › model), so each candidate fits on one line with its effort.
+    const pairOptions = models.map((m) => ({ value: `${m.agent}${MODEL_SEP}${m.model}`, label: `${AGENT_LABELS[m.agent] ?? m.agent} › ${modelLabel(m)}` }));
+    const catalogEmpty = models.length === 0 && !mState.loading;
     return (
-      <Box key={role} {...CARD}>
-        <Row {...RB}>
-          <Text size="sm" weight="semibold">{title}</Text>
-          <Badge>{rc.chain.length > 0 ? `${rc.chain.length} 项` : "自动"}</Badge>
+      <Stack key={role} gap="xs">
+        <Row {...RB} gap="xs">
+          <Row {...RA}>
+            <Text size="xs" weight="semibold">{title}</Text>
+            <Text {...MX}>{rc.chain.length > 0 ? `${rc.chain.length} 个候选` : "自动选择"}</Text>
+          </Row>
+          <Switch label="跨家族优先" checked={rc.crossFamily} disabled={locked} onChange={(checked: boolean) => editChain(role, (p) => ({ ...p, crossFamily: checked }))} />
         </Row>
-        <Switch label="跨家族优先" checked={rc.crossFamily} disabled={!configOk || isBusy} onChange={(checked: boolean) => editChain(role, (p) => ({ ...p, crossFamily: checked }))} />
         {rc.chain.map((e, i) => {
-          const catalogOpts = models.filter((m) => m.agent === e.agent).map((m) => ({ value: m.model, label: modelLabel(m) }));
-          const opts = e.model && !catalogOpts.some((o) => o.value === e.model) ? [{ value: e.model, label: `${e.model}（当前）` }, ...catalogOpts] : catalogOpts;
-          const manualInputFallback = catalogOpts.length === 0 && !mState.loading;
+          const value = `${e.agent}${MODEL_SEP}${e.model}`;
+          const opts = e.model && !pairOptions.some((o) => o.value === value) ? [{ value, label: `${AGENT_LABELS[e.agent] ?? e.agent} › ${e.model}（当前）` }, ...pairOptions] : pairOptions;
+          const effortSelect = (
+            <Box width={72} shrink={false}>
+              <Select label={`${title} 候选 ${i + 1} 强度`} labelHidden value={e.effort} disabled={locked} options={effortsFor(e.agent, e.model, e.effort)} onChange={(v: string) => setEntry(i, { effort: v as ChainEntryView["effort"] })} />
+            </Box>
+          );
           return (
-            <Stack key={`${role}-${i}`} gap="xs">
-              <Separator />
-              <Row {...RB}>
-                <Text muted size="xs">{i === 0 ? "#1 首选" : `#${i + 1} 备选`}</Text>
-                <Row gap="none" align="center">
-                  <Button size="xs" variant="ghost" disabled={!configOk || isBusy || i === 0} onPress={() => move(i, -1)}>↑</Button>
-                  <Button size="xs" variant="ghost" disabled={!configOk || isBusy || i === rc.chain.length - 1} onPress={() => move(i, 1)}>↓</Button>
-                  <IconButton icon="delete" label="删除" variant="ghost" size="xs" disabled={!configOk || isBusy} onPress={() => editChain(role, (p) => ({ ...p, chain: p.chain.filter((_, j) => j !== i) }))} />
-                </Row>
-              </Row>
-              <Row gap="xs">
-                <Select label="Agent" value={e.agent} disabled={!configOk || isBusy} options={AGENTS} onChange={(v: string) => { const m = defaultModel(v); setEntry(i, { agent: v, model: m, effort: fitEffort(v, m, e.effort) }); }} />
-                <Select label="强度" value={e.effort} disabled={!configOk || isBusy} options={effortsFor(e.agent, e.model, e.effort)} onChange={(v: string) => setEntry(i, { effort: v as ChainEntryView["effort"] })} />
-              </Row>
-              {manualInputFallback ? (
-                <Input label="模型 ID" value={e.model} placeholder="输入模型 ID（如 claude-opus-5-5）" disabled={!configOk || isBusy} onChange={(v: string) => setEntry(i, { model: v.trim(), effort: fitEffort(e.agent, v.trim(), e.effort) })} />
+            <Row key={`${role}-${i}`} gap="xs" align="center">
+              <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
+              {catalogEmpty ? (
+                [
+                  <Box key="agent" width={88} shrink={false}>
+                    <Select label={`${title} 候选 ${i + 1} Agent`} labelHidden value={e.agent} disabled={locked} options={AGENTS} onChange={(v: string) => setEntry(i, { agent: v, effort: fitEffort(v, e.model, e.effort) })} />
+                  </Box>,
+                  <Box key="model" grow minWidth={0}>
+                    <Input label={`${title} 候选 ${i + 1} 模型 ID`} labelHidden value={e.model} placeholder="模型 ID" disabled={locked} onChange={(v: string) => setEntry(i, { model: v.trim(), effort: fitEffort(e.agent, v.trim(), e.effort) })} />
+                  </Box>,
+                ]
               ) : (
-                <Select label="模型" value={e.model} placeholder={mState.loading ? "读取中…" : "选择模型"} disabled={!configOk || isBusy || opts.length === 0} options={opts} onChange={(v: string) => setEntry(i, { model: v, effort: fitEffort(e.agent, v, e.effort) })} />
+                <Box grow minWidth={0}>
+                  <Select label={`${title} 候选 ${i + 1} 模型`} labelHidden value={e.model ? value : ""} placeholder={mState.loading ? "读取模型中…" : "选择模型"} disabled={locked || opts.length === 0} options={opts} onChange={(v: string) => {
+                    const cut = v.indexOf(MODEL_SEP);
+                    const agent = v.slice(0, cut), model = v.slice(cut + MODEL_SEP.length);
+                    setEntry(i, { agent, model, effort: fitEffort(agent, model, e.effort) });
+                  }} />
+                </Box>
               )}
-            </Stack>
+              {effortSelect}
+              <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
+              <IconButton icon="delete" label="删除" tooltip="删除候选" {...BG} disabled={locked} onPress={() => editChain(role, (p) => ({ ...p, chain: p.chain.filter((_, j) => j !== i) }))} />
+            </Row>
           );
         })}
-        <Button size="xs" variant="outline" icon="add" disabled={!configOk || isBusy} onPress={() => editChain(role, (p) => {
-          const last = p.chain[p.chain.length - 1];
-          const agent = last?.agent === "claude" ? "codex" : "claude";
-          const model = defaultModel(agent);
-          return { ...p, chain: [...p.chain, { agent, model, effort: fitEffort(agent, model, "high") }] };
-        })}>添加候选</Button>
-      </Box>
+        <Row>
+          <Button {...BG} icon="add" disabled={locked} onPress={() => editChain(role, (p) => {
+            const last = p.chain[p.chain.length - 1];
+            const agent = last?.agent === "claude" ? "codex" : "claude";
+            const model = defaultModel(agent);
+            return { ...p, chain: [...p.chain, { agent, model, effort: fitEffort(agent, model, "high") }] };
+          })}>添加候选</Button>
+        </Row>
+      </Stack>
     );
   };
 
-  const renderVerdictDetail = (vv: VerdictViewState) => (
+  const renderVerdictDetail = (vv: VerdictViewState) => {
+    const run = snap?.recentRuns.find((r) => r.runId === vv.runId);
+    const tokens = formatTokens(run?.tokens);
+    const authorTokens = formatTokens(run?.authorTokens);
+    const canOpen = Boolean(vv.detail && snap?.repoSlug && vv.detail.repo.toLowerCase() === snap.repoSlug.toLowerCase());
+    return (
     <Stack gap="sm">
       <Row {...RB} gap="xs">
-        <Button {...BG} onPress={() => { verdictReqSeq += 1; set(verdictState, null); }}>← 返回</Button>
-        <Button {...BO} icon="open-external" disabled={isBusy} onPress={() => openVerdictInEditor(vv.runId)}>{label("open-editor", "编辑器打开", "打开中…")}</Button>
+        <Button {...BG} onPress={() => { verdictReqSeq += 1; set(verdictState, null); }}>← 记录</Button>
+        {/* Only offered when the selected workspace is this run's repo; otherwise the in-panel detail is the whole story. */}
+        {canOpen ? <IconButton icon="open-external" label="在编辑器打开" tooltip="在编辑器打开完整报告" {...BG} disabled={isBusy} onPress={() => openVerdictInEditor(vv.runId)} /> : null}
       </Row>
       {vv.loading ? (
         <Row {...RA}><Spinner label="读取报告" labelHidden /><Text {...MX}>读取裁决详情…</Text></Row>
@@ -679,17 +728,24 @@ export default function Panel() {
         <Stack gap="sm">
           <Box {...CARD}>
             <Row {...RB} gap="xs">
-              <Text size="sm" weight="semibold" truncate>{vv.detail.repo} · {vv.detail.gate}</Text>
-              <Badge tone={decisionTone(vv.detail.decision)}>{vv.detail.decision}</Badge>
+              <Text size="sm" weight="semibold" truncate>{vv.detail.repo} · {gateLabel(vv.detail.gate)}</Text>
+              <Badge tone={decisionTone(vv.detail.decision)}>{decisionLabel(vv.detail.decision)}</Badge>
             </Row>
+            {vv.detail.summary ? <Text size="xs">{vv.detail.summary}</Text> : null}
             <KeyValue items={[
-              { label: "Run", value: vv.detail.runId, code: true },
-              { label: "状态", value: vv.detail.status },
+              { label: "状态", value: decisionLabel(vv.detail.status) },
+              ...(run?.model ? [{ label: "模型", value: run.agent ? `${AGENT_LABELS[run.agent] ?? run.agent} · ${run.model}` : run.model }] : []),
+              ...(tokens ? [{ label: "审查消耗", value: `${tokens} tokens` }] : []),
+              ...(authorTokens ? [{ label: "开发消耗", value: `${authorTokens} tokens · ${run!.authorMessages ?? 0} 条消息 · ${run!.authorSessions ?? 0} 个会话` }] : []),
+              ...(run?.durationMs !== undefined ? [{ label: "耗时", value: formatDuration(run.durationMs)! }] : []),
+              ...(run?.findings !== undefined ? [{ label: "阻塞问题", value: String(run.findings) }] : []),
               ...(vv.detail.branch ? [{ label: "分支", value: vv.detail.branch, code: true }] : []),
               ...(vv.detail.headSha ? [{ label: "提交", value: vv.detail.headSha.slice(0, 8), code: true }] : []),
-              { label: "时间", value: formatShortTime(vv.detail.updatedAt) },
+              ...(run?.round !== undefined ? [{ label: "轮次", value: `第 ${run.round} 轮` }] : []),
+              ...(run?.startedAt ? [{ label: "开始", value: formatShortTime(run.startedAt) }] : []),
+              { label: "更新", value: formatShortTime(vv.detail.updatedAt) },
+              { label: "Run", value: vv.detail.runId, code: true },
             ]} />
-            {vv.detail.summary ? <Text size="xs">{vv.detail.summary}</Text> : null}
           </Box>
           {(vv.detail.findings?.length ?? 0) > 0 ? (
             <Stack gap="xs">
@@ -733,13 +789,14 @@ export default function Panel() {
             </Stack>
           ) : null}
           {vv.detail.events.length > 0 ? (
-            <Stack gap="xs">
+            <Collapsible title={`过程 (${vv.detail.events.length})`}>
+              <Stack gap="xs">
               {vv.detail.events.map((ev) => (
                 <Box key={ev.seq} {...SUBCARD}>
                   <Row {...RB} gap="xs">
                     <Row {...RA}>
                       <Text size="xs" weight="semibold">#{ev.seq}</Text>
-                      {ev.decision ? <Badge tone={decisionTone(ev.decision)}>{ev.decision}</Badge> : null}
+                      {ev.decision ? <Badge tone={decisionTone(ev.decision)}>{decisionLabel(ev.decision)}</Badge> : null}
                       {ev.kind ? <Text {...MX}>{ev.kind}</Text> : null}
                     </Row>
                     <Text {...MX}>{formatShortTime(ev.at)}</Text>
@@ -749,21 +806,23 @@ export default function Panel() {
                   {ev.rollbackPlan ? <Text {...MX}>回滚：{ev.rollbackPlan}</Text> : null}
                 </Box>
               ))}
-            </Stack>
+              </Stack>
+            </Collapsible>
           ) : <Text {...MX}>无事件明细</Text>}
         </Stack>
       ) : null}
     </Stack>
-  );
+    );
+  };
 
   const renderSettings = () => (
     <Stack gap="sm">
       <Row {...RB} gap="xs">
-        <Row {...RA}><Button {...BG} onPress={() => set(settingsOpen, false)}>← 返回</Button><Text size="sm" weight="semibold">设置</Text></Row>
+        <Button {...BG} onPress={() => set(settingsOpen, false)}>← 设置</Button>
         {chainsDirty || windowDirty ? <Badge tone="accent">未保存</Badge> : null}
       </Row>
       <Tabs label="设置项" value={sTab} onChange={(v: string) => { const nextTab = v as SettingsTab; set(settingsTab, nextTab); if (nextTab === "system") void loadDiagnostics(); }}>
-        <Tab value="models" icon="bot" label={chainsDirty ? "模型 ·" : "模型"}>
+        <Tab value="models" icon="bot" label={chainsDirty ? "模型 •" : "模型"}>
           <Stack gap="sm">
             <Row {...RB} gap="xs">
               <Text {...MX}>{mState.loading ? "读取模型中…" : `${models.length} 个模型`}</Text>
@@ -775,17 +834,17 @@ export default function Panel() {
             ) : (
               <Stack gap="sm">
                 {snap.fromCache ? <Text {...MX}>正在同步最新配置，完成后可保存…</Text> : null}
-                {ROLES.map((r) => ChainEditor(r.role, r.title))}
+                {ROLES.flatMap((r, idx) => [...(idx > 0 ? [<Separator key={`sep-${r.role}`} />] : []), ChainEditor(r.role, r.title)])}
               </Stack>
             )}
             <Row {...RA}>
-              <Button size="sm" variant="solid" disabled={isBusy || !configOk || !chainsDirty || !chainsValid} onPress={() => void saveChains()}>{label("models", "保存", "保存中…")}</Button>
-              {chainsDirty ? <Button size="sm" variant="ghost" disabled={isBusy} onPress={() => { set(touchedRoles, NO_TOUCHED_ROLES); if (snap) set(draftChains, { ...snap.roleChains }); }}>撤销</Button> : null}
+              <Button {...BS} disabled={isBusy || !configOk || !chainsDirty || !chainsValid} onPress={() => void saveChains()}>{label("models", "保存", "保存中…")}</Button>
+              {chainsDirty ? <Button {...BG} disabled={isBusy} onPress={() => { set(touchedRoles, NO_TOUCHED_ROLES); if (snap) set(draftChains, { ...snap.roleChains }); }}>撤销</Button> : null}
             </Row>
-            {!chainsValid ? <Text {...MX}>请先选择模型</Text> : null}
+            {!chainsValid ? <Text {...MX} tone="warning">每个候选都需要选择模型</Text> : null}
           </Stack>
         </Tab>
-        <Tab value="defense" icon="layers" label={windowDirty ? "防线 ·" : "防线"}>
+        <Tab value="defense" icon="layers" label={windowDirty ? "防线 •" : "防线"}>
           <Stack gap="sm">
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">夜间自动托管</Text><Text {...MX}>{snap ? `${snap.overnightWindow.start}–${snap.overnightWindow.end}` : "—"}</Text></Row>
@@ -838,13 +897,11 @@ export default function Panel() {
         <Tab value="system" icon="terminal" label="系统">
           <Stack gap="sm">
             <Box {...CARD}>
-              <Row {...RB} gap="xs">
-                <Text size="xs" weight="semibold">CLI 版本</Text>
-                {snap?.cliMissing ? <Badge tone="danger">未安装</Badge> : snap?.cliVersion ? (
-                  <Row {...RA}><Text {...MX}>v{snap.cliVersion}</Text>{snap.cliUpdateAvailable && targetCliVersion ? <Badge tone="accent">→ v{targetCliVersion}</Badge> : null}</Row>
-                ) : <Text {...MX}>—</Text>}
-              </Row>
-              {snap?.localCliPath ? <Text {...MX}>{snap.localCliPath}</Text> : null}
+              <KeyValue items={[
+                { label: "插件", value: `v${snap?.pluginVersion ?? "—"}` },
+                { label: "CLI", value: snap?.cliMissing ? "未安装" : snap?.cliVersion ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}` : "—" },
+                ...(snap?.localCliPath ? [{ label: "路径", value: snap.localCliPath, code: true }] : []),
+              ]} />
               {snap?.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Text {...MX}>本机 CLI 随插件打包，请在 Orca 插件管理中更新插件</Text> : null}
               <Row gap="xs" wrap>
                 {snap?.cliMissing && canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || Boolean(snap?.fromCache)} onPress={() => installCli()}>{label("install", "安装 CLI", "安装中…")}</Button>
@@ -853,18 +910,17 @@ export default function Panel() {
                 {canUpgrade && snap && !snap.cliMissing ? <Button {...BG} icon="download" disabled={isBusy || staleOrCached} onPress={() => installCli({ reinstall: true })}>重装</Button> : null}
               </Row>
             </Box>
-            <Box {...CARD}>
-              <Row {...RB} gap="xs">
-                <Text size="xs" weight="semibold">排查日志</Text>
-                <Row gap="none" align="center">
+            <Collapsible title="排查日志" description={diag.count > 0 ? `${diag.count} 条` : "暂无记录"}>
+              <Stack gap="xs">
+                <Row gap="xs" align="center">
                   <Button {...BO} icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={exportDiagnostics}>导出</Button>
                   <IconButton icon="refresh" label="刷新日志" {...BG} disabled={diag.loading} onPress={() => void loadDiagnostics()} />
                   <IconButton icon="delete" label="清空日志" {...BG} disabled={diag.count === 0} onPress={() => { for (let i = panelLogTail.length - 1; i >= 0; i -= 1) { if (!panelLogTail[i]!.hostId || panelLogTail[i]!.hostId === hostId) panelLogTail.splice(i, 1); } void plugin.request("diagnostics.clear", { hostId }).then(() => void loadDiagnostics()); }} />
                 </Row>
-              </Row>
-              {snap?.discoverySummary ? <Text {...MX}>{redactPanelText(snap.discoverySummary)}</Text> : null}
-              <CodeView code={(diag.hostId === hostId ? diag.reportText : "") || buildFallbackDiagText(hostId, snap)} language="log" maxHeight="md" wrap />
-            </Box>
+                {snap?.discoverySummary ? <Text {...MX}>{redactPanelText(snap.discoverySummary)}</Text> : null}
+                <CodeView code={(diag.hostId === hostId ? diag.reportText : "") || buildFallbackDiagText(hostId, snap)} language="log" maxHeight="md" wrap />
+              </Stack>
+            </Collapsible>
           </Stack>
         </Tab>
       </Tabs>
@@ -872,7 +928,7 @@ export default function Panel() {
   );
 
   const renderMain = () => (
-    <Tabs label="视图" value={tab} onChange={(v: string) => { set(hostPickerOpen, false); set(activeTab, v); }}>
+    <Tabs label="视图" value={tab} onChange={(v: string) => set(activeTab, v)}>
       <Tab value="overview" icon="activity" label={snap && snap.pendingEscalations.length > 0 ? `总览 · ${snap.pendingEscalations.length}` : "总览"}>
         <Stack gap="sm">
           {snap && cliOk && currentHostStale && !snap.fromCache ? (
@@ -889,7 +945,7 @@ export default function Panel() {
           {snap && snap.activeRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">运行中</Text><Badge tone="accent">{snap.activeRuns.length}</Badge></Row>
-              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${run.role} · ${run.gateLabel}`} description={run.agentModel} icon="activity" onPress={() => void req("jump.open", { terminalId: run.terminalId, workspaceId: run.workspaceId })} />)}</List>
+              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${run.repo ? `${run.repo.split("/").pop()} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" disabled={!run.terminalId && !run.workspaceId} onPress={() => void req("jump.open", { terminalId: run.terminalId, workspaceId: run.workspaceId })} />)}</List>
             </Box>
           ) : null}
           {snap && cliOk ? (
@@ -903,7 +959,7 @@ export default function Panel() {
           {snap && cliOk && snap.recentRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">最近记录</Text><Button {...BG} onPress={() => set(activeTab, "history")}>全部</Button></Row>
-              <List label="最近记录预览">{snap.recentRuns.slice(0, 3).map((run) => <ListItem key={run.runId} title={`${run.repo} · ${run.gate}`} description={`${run.decision} · ${formatShortTime(run.updatedAt)}`} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
+              <List label="最近记录预览">{snap.recentRuns.slice(0, 3).map((run) => <ListItem key={run.runId} title={`${run.repo} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
             </Box>
           ) : null}
         </Stack>
@@ -911,34 +967,29 @@ export default function Panel() {
       <Tab value="history" icon="file-text" label="记录">
         <Stack gap="sm">
           {verdictView ? renderVerdictDetail(verdictView) : snap && snap.recentRuns.length > 0 ? (
-            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={`${run.repo} · ${run.gate}`} description={`${run.decision} · ${formatShortTime(run.updatedAt)}`} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
+            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={`${run.repo} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
           ) : <EmptyState icon="book" title="暂无记录" />}
         </Stack>
       </Tab>
     </Tabs>
   );
 
+  const hostOptions = hosts.map((h) => ({ value: h.hostId, label: h.stale ? `${h.hostId === "local" ? "本地" : h.label}（离线）` : h.hostId === "local" ? "本地" : h.label }));
   return (
-    <Stack gap="sm">
+    // minHeight 100% + a growing body keeps versions and controls pinned to the panel bottom.
+    <Box direction="column" gap="sm" minHeight="100%">
       <Row {...RB} gap="xs">
         <Row {...RA}>
-          <Heading level={2}>OwlGate</Heading>
+          <Heading level={3}>OwlGate</Heading>
           <Badge tone={status.tone}>{status.text}</Badge>
         </Row>
         <Row gap="none" align="center">
-          <Button size="xs" variant={pickerOpen ? "outline" : "ghost"} tone={currentHost?.stale ? "warning" : "neutral"} icon="database" tooltip={`主机：${hostLabel}`} onPress={() => set(hostPickerOpen, !pickerOpen)}>
-            {hostButtonLabel}
-          </Button>
+          <Box maxWidth={140}>
+            <Select label="主机" labelHidden value={hostId} options={hostOptions.some((o) => o.value === hostId) ? hostOptions : [{ value: hostId, label: hostButtonLabel }, ...hostOptions]} onChange={(v: string) => void switchHost(v)} />
+          </Box>
           <IconButton icon="refresh" label="刷新" tooltip="刷新" {...BG} disabled={isBusy || read(refreshing)} onPress={() => void refreshSnapshot(undefined, true)} />
         </Row>
       </Row>
-
-      {pickerOpen ? (
-        <Box {...CARD} padding="xs">
-          <Row {...RB}><Text {...MX} weight="medium">主机</Text><IconButton icon="close" label="关闭主机列表" {...BG} onPress={() => set(hostPickerOpen, false)} /></Row>
-          <List label="主机">{hosts.map((host) => <ListItem key={host.hostId} title={host.stale ? `${host.label}（离线）` : host.label} current={host.hostId === hostId} {...(host.hostId === hostId ? { icon: "check" } : {})} onPress={() => void switchHost(host.hostId)} />)}</List>
-        </Box>
-      ) : null}
       {note ? (
         <Callout tone={note.tone} title={redactPanelText(note.text)}>
           <Row {...RA}>
@@ -955,10 +1006,11 @@ export default function Panel() {
           <StepRow n={2} done={reviewerSet} title="配置审查模型" action={<Button {...BS} disabled={!cliOk} onPress={() => { set(settingsTab, "models"); set(settingsOpen, true); }}>去配置</Button>} />
         </Box>
       ) : null}
-      {inSettings ? renderSettings() : renderMain()}
+      <Box direction="column" gap="sm" grow>{inSettings ? renderSettings() : renderMain()}</Box>
       <Separator />
-      <Row {...RB} gap="xs">
+      <Row {...RB} gap="xs" wrap>
         <Row {...RA}>
+          <Text {...MX}>插件 v{snap?.pluginVersion ?? "—"}</Text>
           {snap?.cliMissing ? (
             <Row {...RA}>
               <Badge tone="danger">CLI 未安装</Badge>
@@ -966,7 +1018,7 @@ export default function Panel() {
             </Row>
           ) : snap?.cliVersion ? (
             <Row {...RA}>
-              <Text {...MX}>v{snap.cliVersion}</Text>
+              <Text {...MX}>CLI v{snap.cliVersion}</Text>
               {snap.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || staleOrCached} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", "升级", "升级中…")}</Button>
                 : snap.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Badge tone="accent">有新版</Badge> : null}
             </Row>
@@ -981,9 +1033,9 @@ export default function Panel() {
               <IconButton icon={snap.paused ? "play" : "pause"} label={snap.paused ? "恢复派发" : "暂停派发"} tooltip={snap.paused ? "恢复派发" : "暂停派发"} variant={snap.paused ? "solid" : "ghost"} tone={snap.paused ? "warning" : "neutral"} size="xs" disabled={isBusy || staleOrCached} onPress={togglePause} />
             </Row>
           ) : null}
-          <IconButton icon="settings" label="设置" tooltip={inSettings ? "返回主界面" : "设置"} variant={inSettings ? "solid" : "ghost"} tone={chainsDirty || windowDirty ? "accent" : "neutral"} size="xs" onPress={() => { const nextOpen = !inSettings; set(hostPickerOpen, false); set(settingsOpen, nextOpen); if (nextOpen && read(settingsTab) === "system") void loadDiagnostics(); }} />
+          <IconButton icon="settings" label="设置" tooltip={inSettings ? "返回主界面" : "设置"} variant={inSettings ? "solid" : "ghost"} tone={chainsDirty || windowDirty ? "accent" : "neutral"} size="xs" onPress={() => { const nextOpen = !inSettings; set(settingsOpen, nextOpen); if (nextOpen && read(settingsTab) === "system") void loadDiagnostics(); }} />
         </Row>
       </Row>
-    </Stack>
+    </Box>
   );
 }

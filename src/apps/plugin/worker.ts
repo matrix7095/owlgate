@@ -49,7 +49,7 @@ import {
   PLUGIN_VERSION,
   type OrcaCliHostEntry,
 } from "./orca-env.js";
-import { buildLiveSnapshot, buildStaleSnapshot } from "./snapshot.js";
+import { attachOrcaContext, buildLiveSnapshot, buildStaleSnapshot, matchRunWorkspace, type OrcaAgentView, type OrcaRunContext } from "./snapshot.js";
 import {
   DIRECT_SSH_PREFIX,
   discoverOrcaHosts,
@@ -71,6 +71,7 @@ const DIAG_LOGS_KEY = "diagnostics:logs";
 const VERSION_CACHE_TTL_MS = 5 * 60_000;
 const LOCAL_SNAPSHOT_REUSE_MS = 5_000;
 const REMOTE_SNAPSHOT_REUSE_MS = 15_000;
+const SESSIONS_CACHE_TTL_MS = 60_000;
 const EVENT_REFRESH_MIN_GAP_MS = 20_000;
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 const MODEL_DISK_CACHE_TTL_MS = 30 * 60_000;
@@ -206,6 +207,42 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   const installQueueByHost = new Map<string, Promise<unknown>>();
   const selectedRepoByHost = new Map<string, string>();
   const diagBuffer = new DiagnosticRingBuffer(150);
+  let sessionsCache: { readonly atMs: number; readonly sessions: OrcaRunContext["sessions"] } | null = null;
+
+  /** Agent Session History is per computer and needs `history:read`; without it, author usage just stays empty. */
+  async function listAgentSessions(orca: OrcaWorkerApi): Promise<OrcaRunContext["sessions"]> {
+    if (sessionsCache && Date.now() - sessionsCache.atMs < SESSIONS_CACHE_TTL_MS) return sessionsCache.sessions;
+    if (orca.host.has && !orca.host.has("agent.listSessions")) return [];
+    try {
+      const res = (await orca.host.call("agent.listSessions", { limit: 200 })) as { sessions?: OrcaRunContext["sessions"] } | null;
+      const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
+      sessionsCache = { atMs: Date.now(), sessions };
+      return sessions;
+    } catch (err) {
+      logDiag(orca, { level: "warn", event: "agent.listSessions", detail: err instanceof Error ? err.message : String(err) });
+      sessionsCache = { atMs: Date.now(), sessions: [] };
+      return [];
+    }
+  }
+
+  async function withOrcaContext(orca: OrcaWorkerApi, snap: CockpitSnapshot, discovered: Awaited<ReturnType<typeof discoverOrcaHosts>>): Promise<CockpitSnapshot> {
+    const workspaces = discovered.workspaces.filter((w) => Boolean(w.path) && workspaceMatchesHost(snap.hostId, w));
+    if (workspaces.length === 0) return snap;
+    const base: OrcaRunContext = { workspaces, agentsByWorkspace: new Map(), sessions: [] };
+    const activeWs = [...new Set(snap.activeRuns.map((r) => matchRunWorkspace(base, r.repo ?? "", r.branch)).filter((id): id is string => Boolean(id)))];
+    const [sessions, agentLists] = await Promise.all([
+      listAgentSessions(orca),
+      Promise.all(activeWs.map(async (workspaceId): Promise<readonly [string, readonly OrcaAgentView[]]> => {
+        try {
+          const res = (await orca.host.call("agents.list", { workspaceId })) as { agents?: readonly OrcaAgentView[] } | null;
+          return [workspaceId, Array.isArray(res?.agents) ? res.agents : []];
+        } catch {
+          return [workspaceId, []];
+        }
+      })),
+    ]);
+    return attachOrcaContext(snap, { ...base, sessions, agentsByWorkspace: new Map(agentLists) });
+  }
 
   function serializeHostInstall<T>(hostId: string, task: () => Promise<T>): Promise<T> {
     const next = (installQueueByHost.get(hostId) ?? Promise.resolve()).catch(() => undefined).then(task);
@@ -528,12 +565,13 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     if (isLatestSeq(seq, hostId)) void orca.storage.set(KNOWN_HOSTS_KEY, hosts).catch(() => {});
 
     const configLoaded = Boolean(cfgRes.ok && cfgRes.output?.data);
-    const snapshot = buildLiveSnapshot({
+    const liveSnapshot = buildLiveSnapshot({
       hostId, hosts, repos, selectedRepo: pickedRepo, configLoaded, compatible, protocolNotice,
       configShowData: (configLoaded ? cfgRes.output!.data : fallbackPaused !== undefined ? { paused: fallbackPaused } : {}) as Record<string, unknown>, fallbackRuns,
       cliVersion, pluginVersion: PLUGIN_VERSION, latestCliVersion: targetCliVersion, cliUpdateAvailable, cliCanUpgrade,
       localCliPath, discoverySummary, refreshedAt: nowIso,
     });
+    const snapshot = await withOrcaContext(orca, liveSnapshot, discovered);
     if (isLatestSeq(seq, hostId)) lastSnapshotByHost.set(hostId, snapshot);
     logDiag(orca, { level: "info", event: "snapshot.get", hostId, durationMs: Date.now() - startedAt, detail: `ok cli=${cliVersion ?? "unknown"} repos=${repos.length} configLoaded=${String(configLoaded)}` });
     return snapshot;
@@ -852,6 +890,8 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         const slug = typeof cfg.output?.data?.["repoSlug"] === "string" ? cfg.output.data["repoSlug"].trim() : "";
         const root = (typeof cfg.output?.data?.["repoRoot"] === "string" ? cfg.output.data["repoRoot"].trim() : "") || w.path;
         if (slug.toLowerCase() === runRepo.toLowerCase() && isPathInside(w.path, root)) matchedRoots.add(norm(root));
+        // Worktrees of one repo share its slug: the selected one is a verified, unambiguous choice.
+        if (pref && norm(w.path) === norm(pref) && matchedRoots.size === 1) break;
       }
       if (matchedRoots.size > 1 || (matchedRoots.size === 1 && hadUnverified)) { logOpen("warn", `${req.runId}: ambiguous repo ${runRepo}`); return { ok: false, error: `当前打开了多个同名或未核验仓库，无法确认裁决归属（${runRepo}），请在面板内查看` }; }
       const verifiedRoot = matchedRoots.size === 1 ? [...matchedRoots][0]! : null;

@@ -356,7 +356,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
 
     let nonce = stringFlag(args.flags, "nonce") ?? randomUUID();
     let rawVerdict: unknown;
-    let workerMeta: { agent?: string; model?: string; family?: string; sameFamily?: boolean; durationMs?: number } = {};
+    let workerMeta: { agent?: string; model?: string; family?: string; sameFamily?: boolean; durationMs?: number; tokens?: number | null } = {};
     const warnings: string[] = [];
 
     if (verdictFile) {
@@ -489,6 +489,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
           family: ran.family,
           sameFamily: ran.sameFamily,
           durationMs: ran.durationMs,
+          tokens: ran.tokens,
         };
       } finally {
         lease.release();
@@ -554,6 +555,8 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         decision: settled.effectiveDecision,
         model_family: workerMeta.family ?? null,
         duration_ms: workerMeta.durationMs ?? null,
+        ...(workerMeta.agent ? { agent: workerMeta.agent, model: workerMeta.model ?? null } : {}),
+        ...(typeof workerMeta.tokens === "number" ? { tokens: workerMeta.tokens } : {}),
         blockingCount: settled.blockingFindingIds.length,
         blockingFindingIds: settled.blockingFindingIds,
         stagnated,

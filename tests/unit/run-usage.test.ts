@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
+import { attachOrcaContext, buildLiveSnapshot, matchRunWorkspace } from "../../src/apps/plugin/snapshot.js";
+
+describe("run usage", () => {
+  it("parses token totals from Claude JSON and Codex output", () => {
+    const claude = JSON.stringify({ result: "{}", usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 5, cache_creation_input_tokens: 0 } });
+    expect(parseTokenUsage(claude, "")).toBe(125);
+    expect(parseTokenUsage("done", "tokens used\n12,345\n")).toBe(12345);
+    expect(parseTokenUsage("no usage here", "")).toBeNull();
+  });
+
+  it("carries branch, model, tokens and duration into recent runs", () => {
+    const snap = buildLiveSnapshot({
+      hostId: "local", hosts: [], repos: [], selectedRepo: null, compatible: true, protocolNotice: null, fallbackRuns: [],
+      localCliPath: null, discoverySummary: "", refreshedAt: "",
+      configShowData: {
+        runs: [{ run_id: "r1", repo: "owlgate", gate: "release-qa", decision: "APPROVED", status: "completed", updated_at: "2026-12-06T10:00:00Z", branch: "feat", round: 2, agent: "claude", model: "claude-opus-5-5", tokens: 4200, duration_ms: 65_000, findings: 0 }],
+      },
+    });
+    expect(snap.recentRuns[0]).toMatchObject({ branch: "feat", round: 2, agent: "claude", model: "claude-opus-5-5", tokens: 4200, durationMs: 65_000, findings: 0 });
+  });
+});
+
+describe("Orca run context", () => {
+  const base = buildLiveSnapshot({
+    hostId: "local", hosts: [], repos: [], selectedRepo: null, compatible: true, protocolNotice: null, fallbackRuns: [],
+    localCliPath: null, discoverySummary: "", refreshedAt: "2026-12-06T10:10:00Z",
+    configShowData: {
+      runs: [
+        { run_id: "a1", repo: "me/owlgate", gate: "release-qa", status: "running", updated_at: "2026-12-06T10:05:00Z", created_at: "2026-12-06T10:00:00Z", branch: "feat-x" },
+        { run_id: "d1", repo: "me/owlgate", gate: "release-qa", decision: "APPROVED", status: "completed", updated_at: "2026-12-06T09:00:00Z", branch: "main" },
+      ],
+    },
+  });
+  const ctx = {
+    workspaces: [
+      { id: "w1", path: "/wt/feat-x", branch: "feat-x", project: "owlgate" },
+      { id: "w2", path: "/src/owlgate", branch: "main", project: "owlgate" },
+      { id: "w3", path: "/src/other", branch: "main", project: "other" },
+    ],
+    agentsByWorkspace: new Map([["w1", [{ terminalId: "t9", agent: "claude", state: "working" }]]]),
+    sessions: [
+      { workspaceId: "w2", createdAt: Date.parse("2026-12-06T08:00:00Z"), updatedAt: 0, messageCount: 10, totalTokens: 3000 },
+      { workspaceId: "w2", createdAt: Date.parse("2026-12-06T09:30:00Z"), updatedAt: 0, messageCount: 4, totalTokens: 999 },
+      { workspaceId: "w3", createdAt: Date.parse("2026-12-06T08:00:00Z"), updatedAt: 0, messageCount: 1, totalTokens: 50 },
+    ],
+  };
+
+  it("needs a repo-name match when several workspaces share a branch", () => {
+    expect(matchRunWorkspace(ctx, "me/owlgate", "main")).toBe("w2");
+    expect(matchRunWorkspace(ctx, "me/unknown", "main")).toBeNull();
+    expect(matchRunWorkspace(ctx, "me/owlgate", undefined)).toBeNull();
+  });
+
+  it("links active runs to the coding agent and sums only sessions before the verdict", () => {
+    const snap = attachOrcaContext(base, ctx);
+    expect(snap.activeRuns[0]).toMatchObject({ workspaceId: "w1", terminalId: "t9", authorAgent: "claude", authorState: "working", elapsedSec: 600 });
+    expect(snap.recentRuns.find((r) => r.runId === "d1")).toMatchObject({ authorTokens: 3000, authorMessages: 10, authorSessions: 1 });
+  });
+});

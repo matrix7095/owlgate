@@ -53,6 +53,7 @@
     { "kind": "terminal:send" },
     { "kind": "terminal:read" },
     { "kind": "agent:read" },
+    { "kind": "history:read" },
     { "kind": "storage:own" },
     { "kind": "secrets:own" },
     { "kind": "settings:own" },

@@ -162,7 +162,26 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       );
       const priorityIds = new Set(priorityRuns.map((r) => r.run_id));
       const recentOther = sortedRuns.filter((r) => !priorityIds.has(r.run_id)).slice(0, 20);
-      const visibleRuns = [...priorityRuns, ...recentOther];
+      const settledByRun = new Map<string, Record<string, unknown>>();
+      const createdAtByRun = new Map<string, string>();
+      for (const e of allEvents) {
+        if (e.kind === "settled") settledByRun.set(e.run_id, e.payload);
+        if (e.kind === "run_created" && !createdAtByRun.has(e.run_id)) createdAtByRun.set(e.run_id, e.at);
+      }
+      const visibleRuns = [...priorityRuns, ...recentOther].map((r) => {
+        const p = settledByRun.get(r.run_id) ?? {};
+        const pick = (k: string, t: "string" | "number") => (typeof p[k] === t ? { [k]: p[k] } : {});
+        return {
+          ...r,
+          ...(createdAtByRun.has(r.run_id) ? { created_at: createdAtByRun.get(r.run_id) } : {}),
+          ...pick("agent", "string"),
+          ...pick("model", "string"),
+          ...pick("model_family", "string"),
+          ...pick("tokens", "number"),
+          ...pick("duration_ms", "number"),
+          ...(typeof p["blockingCount"] === "number" ? { findings: p["blockingCount"] } : typeof p["findingsCount"] === "number" ? { findings: p["findingsCount"] } : {}),
+        };
+      });
 
       return okOutput("config", {
         repoRoot,

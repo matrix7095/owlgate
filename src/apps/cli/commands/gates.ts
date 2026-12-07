@@ -18,7 +18,7 @@ import { resolvePresence, type PresenceOverride } from "../../../kernel/presence
 import { boolFlag, errorOutput, okOutput, stringFlag, rejectInjectionFlags, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
 import { loadDefaultL2Rules } from "./preflight.js";
-import { persistFinalVerdict, runGateWithModelFallback } from "./worker-runner.js";
+import { persistFinalVerdict, runGateWithModelFallback, workerUsagePayload } from "./worker-runner.js";
 
 export { handleDispute } from "./dispute.js";
 export { handleSubmit } from "./submit.js";
@@ -43,6 +43,7 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
   try {
     let verdict: Verdict;
     let modelFamily: string | null = null;
+    let usage: Record<string, unknown> = {};
     const verdictFile = stringFlag(args.flags, "verdict-file");
     if (verdictFile) {
       const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
@@ -85,6 +86,7 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
       }
       verdict = ran.verdict;
       modelFamily = ran.family;
+      usage = workerUsagePayload(ran);
     }
 
     if (verdictFile) persistFinalVerdict(runId, verdict);
@@ -104,6 +106,7 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
         gate: "plan-review",
         planFile,
         model_family: modelFamily,
+        ...usage,
         findingsCount: verdict.findings.length,
       },
     });
@@ -178,6 +181,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
     const runId = `dec-${randomUUID().slice(0, 8)}`;
     let verdict: Verdict;
     let modelFamily: string | null = null;
+    let usage: Record<string, unknown> = {};
     const verdictFile = stringFlag(args.flags, "verdict-file");
 
     if (verdictFile) {
@@ -220,6 +224,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       }
       verdict = ran.verdict;
       modelFamily = ran.family;
+      usage = workerUsagePayload(ran);
     }
 
     if (verdict.decision === "DECIDE") {
@@ -242,7 +247,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         evidence_ref: verdictFile ?? "",
         result: "delegated",
         rollback_plan: verdict.rollback_plan,
-        payload: { gate: "decision", question, option_id: verdict.option_id, presence, model_family: modelFamily },
+        payload: { gate: "decision", question, option_id: verdict.option_id, presence, model_family: modelFamily, ...usage },
       });
       return okOutput("decision", {
         runId,
@@ -266,7 +271,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       evidence_ref: verdictFile ?? "",
       result: "escalated",
       rollback_plan: "",
-      payload: { gate: "decision", question, presence, model_family: modelFamily },
+      payload: { gate: "decision", question, presence, model_family: modelFamily, ...usage },
     });
     return okOutput("decision", {
       runId,

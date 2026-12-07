@@ -88,6 +88,23 @@ export interface DispatchWorkerResult {
   readonly durationMs: number;
   readonly stalled: boolean;
   readonly error?: string;
+  /** Total tokens the agent CLI reported for this attempt, when it reports usage. */
+  readonly tokens?: number;
+}
+
+/** Best-effort token total: Claude `--output-format json` carries `usage`; Codex prints "tokens used N". */
+export function parseTokenUsage(stdout: string, stderr: string): number | null {
+  try {
+    const usage = (JSON.parse(stdout.trim()) as { usage?: Record<string, unknown> }).usage;
+    if (usage && typeof usage === "object") {
+      const keys = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
+      const total = keys.reduce((sum, k) => sum + (typeof usage[k] === "number" ? (usage[k] as number) : 0), 0);
+      if (total > 0) return total;
+    }
+  } catch {}
+  const m = /tokens used[:\s]*([\d,]+)/i.exec(`${stderr}\n${stdout}`);
+  const n = m ? Number(m[1]!.replace(/,/g, "")) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 const DEFAULT_WORKER_ENV_KEYS: readonly string[] = [
@@ -326,7 +343,9 @@ export async function dispatchWorkerProcess(
   let lastSideEffectAt = startedAt;
   let lastVerdictMtime = existsSync(verdictPath) ? statSync(verdictPath).mtimeMs : 0;
 
-  return new Promise<DispatchWorkerResult>((resolvePromise) => {
+  return new Promise<DispatchWorkerResult>((resolveRaw) => {
+    let usageTokens: number | null = null;
+    const resolvePromise = (r: DispatchWorkerResult): void => resolveRaw(usageTokens === null ? r : { ...r, tokens: usageTokens });
     let child;
     try {
       child = spawn(template.binary, [...args], {
@@ -361,6 +380,7 @@ export async function dispatchWorkerProcess(
       clearTimeout(hardTimer);
       isolatedHome.cleanup();
       const durationMs = Date.now() - startedAt;
+      usageTokens = parseTokenUsage(stdoutBuf, stderrBuf);
       writeFileSync(logPath, `${stdoutBuf}\n${stderrBuf}`, "utf8");
 
       if (errMsg) {
