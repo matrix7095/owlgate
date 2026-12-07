@@ -3608,13 +3608,294 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
   validate17.errors = vErrors;
   return errors === 0;
 }
-var validateOwlGatePolicy = validate18;
-var schema22 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
-var schema23 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } };
-var schema27 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
-var schema28 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
+var validateOracleConclusion = validate18;
+var schema22 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/oracle-conclusion.schema.json", "title": "OracleConclusion", "type": "object", "additionalProperties": false, "required": ["kind", "result"], "properties": { "kind": { "type": "string", "enum": ["plan", "decide", "arbitrate"] }, "result": { "type": "string", "enum": ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, "option_id": { "type": ["string", "null"] }, "rollback_plan": { "type": ["string", "null"] }, "points": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "rulings": { "type": "array", "items": { "$ref": "#/definitions/OracleRuling" } } }, "definitions": { "OracleRuling": { "type": "object", "additionalProperties": false, "required": ["finding_id", "ruling", "reason"], "properties": { "finding_id": { "type": "string", "minLength": 1 }, "ruling": { "type": "string", "enum": ["upheld", "overruled"] }, "reason": { "type": "string", "minLength": 1 } } } } };
+var schema23 = { "type": "object", "additionalProperties": false, "required": ["finding_id", "ruling", "reason"], "properties": { "finding_id": { "type": "string", "minLength": 1 }, "ruling": { "type": "string", "enum": ["upheld", "overruled"] }, "reason": { "type": "string", "minLength": 1 } } };
+function validate18(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  ;
+  let vErrors = null;
+  let errors = 0;
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.kind === void 0) {
+      const err0 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "kind" }, message: "must have required property 'kind'" };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.result === void 0) {
+      const err1 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "result" }, message: "must have required property 'result'" };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "kind" || key0 === "result" || key0 === "option_id" || key0 === "rollback_plan" || key0 === "points" || key0 === "rulings")) {
+        const err2 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        if (vErrors === null) {
+          vErrors = [err2];
+        } else {
+          vErrors.push(err2);
+        }
+        errors++;
+      }
+    }
+    if (data.kind !== void 0) {
+      let data0 = data.kind;
+      if (typeof data0 !== "string") {
+        const err3 = { instancePath: instancePath + "/kind", schemaPath: "#/properties/kind/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        if (vErrors === null) {
+          vErrors = [err3];
+        } else {
+          vErrors.push(err3);
+        }
+        errors++;
+      }
+      if (!(data0 === "plan" || data0 === "decide" || data0 === "arbitrate")) {
+        const err4 = { instancePath: instancePath + "/kind", schemaPath: "#/properties/kind/enum", keyword: "enum", params: { allowedValues: schema22.properties.kind.enum }, message: "must be equal to one of the allowed values" };
+        if (vErrors === null) {
+          vErrors = [err4];
+        } else {
+          vErrors.push(err4);
+        }
+        errors++;
+      }
+    }
+    if (data.result !== void 0) {
+      let data1 = data.result;
+      if (typeof data1 !== "string") {
+        const err5 = { instancePath: instancePath + "/result", schemaPath: "#/properties/result/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        if (vErrors === null) {
+          vErrors = [err5];
+        } else {
+          vErrors.push(err5);
+        }
+        errors++;
+      }
+      if (!(data1 === "APPROVE" || data1 === "REVISE" || data1 === "DECIDE" || data1 === "ESCALATE_HUMAN" || data1 === "RULED")) {
+        const err6 = { instancePath: instancePath + "/result", schemaPath: "#/properties/result/enum", keyword: "enum", params: { allowedValues: schema22.properties.result.enum }, message: "must be equal to one of the allowed values" };
+        if (vErrors === null) {
+          vErrors = [err6];
+        } else {
+          vErrors.push(err6);
+        }
+        errors++;
+      }
+    }
+    if (data.option_id !== void 0) {
+      let data2 = data.option_id;
+      if (typeof data2 !== "string" && data2 !== null) {
+        const err7 = { instancePath: instancePath + "/option_id", schemaPath: "#/properties/option_id/type", keyword: "type", params: { type: schema22.properties.option_id.type }, message: "must be string,null" };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+    }
+    if (data.rollback_plan !== void 0) {
+      let data3 = data.rollback_plan;
+      if (typeof data3 !== "string" && data3 !== null) {
+        const err8 = { instancePath: instancePath + "/rollback_plan", schemaPath: "#/properties/rollback_plan/type", keyword: "type", params: { type: schema22.properties.rollback_plan.type }, message: "must be string,null" };
+        if (vErrors === null) {
+          vErrors = [err8];
+        } else {
+          vErrors.push(err8);
+        }
+        errors++;
+      }
+    }
+    if (data.points !== void 0) {
+      let data4 = data.points;
+      if (Array.isArray(data4)) {
+        const len0 = data4.length;
+        for (let i0 = 0; i0 < len0; i0++) {
+          let data5 = data4[i0];
+          if (typeof data5 === "string") {
+            if (func3(data5) < 1) {
+              const err9 = { instancePath: instancePath + "/points/" + i0, schemaPath: "#/properties/points/items/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+              if (vErrors === null) {
+                vErrors = [err9];
+              } else {
+                vErrors.push(err9);
+              }
+              errors++;
+            }
+          } else {
+            const err10 = { instancePath: instancePath + "/points/" + i0, schemaPath: "#/properties/points/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err10];
+            } else {
+              vErrors.push(err10);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err11 = { instancePath: instancePath + "/points", schemaPath: "#/properties/points/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        if (vErrors === null) {
+          vErrors = [err11];
+        } else {
+          vErrors.push(err11);
+        }
+        errors++;
+      }
+    }
+    if (data.rulings !== void 0) {
+      let data6 = data.rulings;
+      if (Array.isArray(data6)) {
+        const len1 = data6.length;
+        for (let i1 = 0; i1 < len1; i1++) {
+          let data7 = data6[i1];
+          if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
+            if (data7.finding_id === void 0) {
+              const err12 = { instancePath: instancePath + "/rulings/" + i1, schemaPath: "#/definitions/OracleRuling/required", keyword: "required", params: { missingProperty: "finding_id" }, message: "must have required property 'finding_id'" };
+              if (vErrors === null) {
+                vErrors = [err12];
+              } else {
+                vErrors.push(err12);
+              }
+              errors++;
+            }
+            if (data7.ruling === void 0) {
+              const err13 = { instancePath: instancePath + "/rulings/" + i1, schemaPath: "#/definitions/OracleRuling/required", keyword: "required", params: { missingProperty: "ruling" }, message: "must have required property 'ruling'" };
+              if (vErrors === null) {
+                vErrors = [err13];
+              } else {
+                vErrors.push(err13);
+              }
+              errors++;
+            }
+            if (data7.reason === void 0) {
+              const err14 = { instancePath: instancePath + "/rulings/" + i1, schemaPath: "#/definitions/OracleRuling/required", keyword: "required", params: { missingProperty: "reason" }, message: "must have required property 'reason'" };
+              if (vErrors === null) {
+                vErrors = [err14];
+              } else {
+                vErrors.push(err14);
+              }
+              errors++;
+            }
+            for (const key1 in data7) {
+              if (!(key1 === "finding_id" || key1 === "ruling" || key1 === "reason")) {
+                const err15 = { instancePath: instancePath + "/rulings/" + i1, schemaPath: "#/definitions/OracleRuling/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+                if (vErrors === null) {
+                  vErrors = [err15];
+                } else {
+                  vErrors.push(err15);
+                }
+                errors++;
+              }
+            }
+            if (data7.finding_id !== void 0) {
+              let data8 = data7.finding_id;
+              if (typeof data8 === "string") {
+                if (func3(data8) < 1) {
+                  const err16 = { instancePath: instancePath + "/rulings/" + i1 + "/finding_id", schemaPath: "#/definitions/OracleRuling/properties/finding_id/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err16];
+                  } else {
+                    vErrors.push(err16);
+                  }
+                  errors++;
+                }
+              } else {
+                const err17 = { instancePath: instancePath + "/rulings/" + i1 + "/finding_id", schemaPath: "#/definitions/OracleRuling/properties/finding_id/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err17];
+                } else {
+                  vErrors.push(err17);
+                }
+                errors++;
+              }
+            }
+            if (data7.ruling !== void 0) {
+              let data9 = data7.ruling;
+              if (typeof data9 !== "string") {
+                const err18 = { instancePath: instancePath + "/rulings/" + i1 + "/ruling", schemaPath: "#/definitions/OracleRuling/properties/ruling/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err18];
+                } else {
+                  vErrors.push(err18);
+                }
+                errors++;
+              }
+              if (!(data9 === "upheld" || data9 === "overruled")) {
+                const err19 = { instancePath: instancePath + "/rulings/" + i1 + "/ruling", schemaPath: "#/definitions/OracleRuling/properties/ruling/enum", keyword: "enum", params: { allowedValues: schema23.properties.ruling.enum }, message: "must be equal to one of the allowed values" };
+                if (vErrors === null) {
+                  vErrors = [err19];
+                } else {
+                  vErrors.push(err19);
+                }
+                errors++;
+              }
+            }
+            if (data7.reason !== void 0) {
+              let data10 = data7.reason;
+              if (typeof data10 === "string") {
+                if (func3(data10) < 1) {
+                  const err20 = { instancePath: instancePath + "/rulings/" + i1 + "/reason", schemaPath: "#/definitions/OracleRuling/properties/reason/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err20];
+                  } else {
+                    vErrors.push(err20);
+                  }
+                  errors++;
+                }
+              } else {
+                const err21 = { instancePath: instancePath + "/rulings/" + i1 + "/reason", schemaPath: "#/definitions/OracleRuling/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err21];
+                } else {
+                  vErrors.push(err21);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err22 = { instancePath: instancePath + "/rulings/" + i1, schemaPath: "#/definitions/OracleRuling/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            if (vErrors === null) {
+              vErrors = [err22];
+            } else {
+              vErrors.push(err22);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err23 = { instancePath: instancePath + "/rulings", schemaPath: "#/properties/rulings/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        if (vErrors === null) {
+          vErrors = [err23];
+        } else {
+          vErrors.push(err23);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err24 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    if (vErrors === null) {
+      vErrors = [err24];
+    } else {
+      vErrors.push(err24);
+    }
+    errors++;
+  }
+  validate18.errors = vErrors;
+  return errors === 0;
+}
+var validateOwlGatePolicy = validate19;
+var schema24 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
+var schema25 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } };
+var schema29 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
+var schema30 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
 var pattern13 = new RegExp("^(>=|<=|==|>|<)\\s*\\d+$", "u");
-function validate20(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate21(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -3776,7 +4057,7 @@ function validate20(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
-            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema27.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema29.properties.risk.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err14];
             } else {
@@ -3797,7 +4078,7 @@ function validate20(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
-            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema27.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema29.properties.event.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err16];
             } else {
@@ -3851,7 +4132,7 @@ function validate20(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
-            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema28.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema30.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err21];
             } else {
@@ -3872,7 +4153,7 @@ function validate20(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema28.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema30.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err23];
             } else {
@@ -3922,11 +4203,11 @@ function validate20(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate20.errors = vErrors;
+  validate21.errors = vErrors;
   return errors === 0;
 }
-var schema29 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
-function validate22(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema31 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
+function validate23(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -3962,7 +4243,7 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.default !== void 0) {
       let data0 = data.default;
       if (!(data0 === null || data0 === true)) {
-        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema29.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema31.properties.default.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err3];
         } else {
@@ -4006,7 +4287,7 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
-            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema28.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema30.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -4027,7 +4308,7 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
-            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema28.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema30.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -4077,18 +4358,18 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate22.errors = vErrors;
+  validate23.errors = vErrors;
   return errors === 0;
 }
-function validate19(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate20(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
   let valid0 = false;
   let passing0 = null;
   const _errs1 = errors;
-  if (!validate20(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
+  if (!validate21(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate21.errors : vErrors.concat(validate21.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs1 === errors;
@@ -4097,8 +4378,8 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
     passing0 = 0;
   }
   const _errs2 = errors;
-  if (!validate22(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate22.errors : vErrors.concat(validate22.errors);
+  if (!validate23(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs2 === errors;
@@ -4129,10 +4410,10 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
       }
     }
   }
-  validate19.errors = vErrors;
+  validate20.errors = vErrors;
   return errors === 0;
 }
-function validate18(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate19(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   ;
   let vErrors = null;
   let errors = 0;
@@ -4321,7 +4602,7 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                   if (!(data7 === "low" || data7 === "medium" || data7 === "high" || data7 === "xhigh")) {
-                    const err17 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema23.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    const err17 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema25.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                     if (vErrors === null) {
                       vErrors = [err17];
                     } else {
@@ -4442,7 +4723,7 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                   if (!(data12 === "low" || data12 === "medium" || data12 === "high" || data12 === "xhigh")) {
-                    const err28 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema23.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    const err28 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema25.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                     if (vErrors === null) {
                       vErrors = [err28];
                     } else {
@@ -4507,7 +4788,7 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data14 === "prefer_cross" || data14 === "require_cross" || data14 === "any")) {
-            const err34 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema22.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
+            const err34 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema24.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err34];
             } else {
@@ -4655,8 +4936,8 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
         }
         const len2 = data20.length;
         for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate19(data20[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data20, parentDataProperty: i2, rootData })) {
-            vErrors = vErrors === null ? validate19.errors : vErrors.concat(validate19.errors);
+          if (!validate20(data20[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data20, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
             errors = vErrors.length;
           }
         }
@@ -4679,14 +4960,14 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate18.errors = vErrors;
+  validate19.errors = vErrors;
   return errors === 0;
 }
-var validateReviewerConclusion = validate25;
-var schema31 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/reviewer-conclusion.schema.json", "title": "ReviewerConclusion", "type": "object", "additionalProperties": false, "required": ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], "properties": { "verdict": { "type": "string", "enum": ["PASS", "BLOCK"] }, "head_sha": { "type": "string", "minLength": 7, "maxLength": 40, "pattern": "^[0-9a-fA-F]{7,40}$" }, "summary": { "type": "string", "minLength": 1 }, "findings": { "type": "array", "items": { "$ref": "#/definitions/ReviewerFinding" } }, "resolved_prior_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } } }, "definitions": { "ReviewerFinding": { "type": "object", "additionalProperties": false, "required": ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], "properties": { "id": { "type": "string", "minLength": 1 }, "severity": { "type": "string", "enum": ["blocker", "major", "minor"] }, "file": { "type": ["string", "null"] }, "line": { "type": ["integer", "null"], "minimum": 1 }, "claim": { "type": "string", "minLength": 1 }, "evidence": { "type": "string", "minLength": 1 }, "repro": { "type": ["string", "null"] }, "prior_id": { "type": ["string", "null"] } } } } };
-var schema32 = { "type": "object", "additionalProperties": false, "required": ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], "properties": { "id": { "type": "string", "minLength": 1 }, "severity": { "type": "string", "enum": ["blocker", "major", "minor"] }, "file": { "type": ["string", "null"] }, "line": { "type": ["integer", "null"], "minimum": 1 }, "claim": { "type": "string", "minLength": 1 }, "evidence": { "type": "string", "minLength": 1 }, "repro": { "type": ["string", "null"] }, "prior_id": { "type": ["string", "null"] } } };
+var validateReviewerConclusion = validate26;
+var schema33 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/reviewer-conclusion.schema.json", "title": "ReviewerConclusion", "type": "object", "additionalProperties": false, "required": ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], "properties": { "verdict": { "type": "string", "enum": ["PASS", "BLOCK"] }, "head_sha": { "type": "string", "minLength": 7, "maxLength": 40, "pattern": "^[0-9a-fA-F]{7,40}$" }, "summary": { "type": "string", "minLength": 1 }, "findings": { "type": "array", "items": { "$ref": "#/definitions/ReviewerFinding" } }, "resolved_prior_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } } }, "definitions": { "ReviewerFinding": { "type": "object", "additionalProperties": false, "required": ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], "properties": { "id": { "type": "string", "minLength": 1 }, "severity": { "type": "string", "enum": ["blocker", "major", "minor"] }, "file": { "type": ["string", "null"] }, "line": { "type": ["integer", "null"], "minimum": 1 }, "claim": { "type": "string", "minLength": 1 }, "evidence": { "type": "string", "minLength": 1 }, "repro": { "type": ["string", "null"] }, "prior_id": { "type": ["string", "null"] } } } } };
+var schema34 = { "type": "object", "additionalProperties": false, "required": ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], "properties": { "id": { "type": "string", "minLength": 1 }, "severity": { "type": "string", "enum": ["blocker", "major", "minor"] }, "file": { "type": ["string", "null"] }, "line": { "type": ["integer", "null"], "minimum": 1 }, "claim": { "type": "string", "minLength": 1 }, "evidence": { "type": "string", "minLength": 1 }, "repro": { "type": ["string", "null"] }, "prior_id": { "type": ["string", "null"] } } };
 var pattern14 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
-function validate25(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate26(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   ;
   let vErrors = null;
   let errors = 0;
@@ -4759,7 +5040,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
       if (!(data0 === "PASS" || data0 === "BLOCK")) {
-        const err7 = { instancePath: instancePath + "/verdict", schemaPath: "#/properties/verdict/enum", keyword: "enum", params: { allowedValues: schema31.properties.verdict.enum }, message: "must be equal to one of the allowed values" };
+        const err7 = { instancePath: instancePath + "/verdict", schemaPath: "#/properties/verdict/enum", keyword: "enum", params: { allowedValues: schema33.properties.verdict.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err7];
         } else {
@@ -4954,7 +5235,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
               if (!(data6 === "blocker" || data6 === "major" || data6 === "minor")) {
-                const err26 = { instancePath: instancePath + "/findings/" + i0 + "/severity", schemaPath: "#/definitions/ReviewerFinding/properties/severity/enum", keyword: "enum", params: { allowedValues: schema32.properties.severity.enum }, message: "must be equal to one of the allowed values" };
+                const err26 = { instancePath: instancePath + "/findings/" + i0 + "/severity", schemaPath: "#/definitions/ReviewerFinding/properties/severity/enum", keyword: "enum", params: { allowedValues: schema34.properties.severity.enum }, message: "must be equal to one of the allowed values" };
                 if (vErrors === null) {
                   vErrors = [err26];
                 } else {
@@ -4966,7 +5247,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             if (data4.file !== void 0) {
               let data7 = data4.file;
               if (typeof data7 !== "string" && data7 !== null) {
-                const err27 = { instancePath: instancePath + "/findings/" + i0 + "/file", schemaPath: "#/definitions/ReviewerFinding/properties/file/type", keyword: "type", params: { type: schema32.properties.file.type }, message: "must be string,null" };
+                const err27 = { instancePath: instancePath + "/findings/" + i0 + "/file", schemaPath: "#/definitions/ReviewerFinding/properties/file/type", keyword: "type", params: { type: schema34.properties.file.type }, message: "must be string,null" };
                 if (vErrors === null) {
                   vErrors = [err27];
                 } else {
@@ -4978,7 +5259,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             if (data4.line !== void 0) {
               let data8 = data4.line;
               if (!(typeof data8 == "number" && (!(data8 % 1) && !isNaN(data8)) && isFinite(data8)) && data8 !== null) {
-                const err28 = { instancePath: instancePath + "/findings/" + i0 + "/line", schemaPath: "#/definitions/ReviewerFinding/properties/line/type", keyword: "type", params: { type: schema32.properties.line.type }, message: "must be integer,null" };
+                const err28 = { instancePath: instancePath + "/findings/" + i0 + "/line", schemaPath: "#/definitions/ReviewerFinding/properties/line/type", keyword: "type", params: { type: schema34.properties.line.type }, message: "must be integer,null" };
                 if (vErrors === null) {
                   vErrors = [err28];
                 } else {
@@ -5045,7 +5326,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             if (data4.repro !== void 0) {
               let data11 = data4.repro;
               if (typeof data11 !== "string" && data11 !== null) {
-                const err34 = { instancePath: instancePath + "/findings/" + i0 + "/repro", schemaPath: "#/definitions/ReviewerFinding/properties/repro/type", keyword: "type", params: { type: schema32.properties.repro.type }, message: "must be string,null" };
+                const err34 = { instancePath: instancePath + "/findings/" + i0 + "/repro", schemaPath: "#/definitions/ReviewerFinding/properties/repro/type", keyword: "type", params: { type: schema34.properties.repro.type }, message: "must be string,null" };
                 if (vErrors === null) {
                   vErrors = [err34];
                 } else {
@@ -5057,7 +5338,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             if (data4.prior_id !== void 0) {
               let data12 = data4.prior_id;
               if (typeof data12 !== "string" && data12 !== null) {
-                const err35 = { instancePath: instancePath + "/findings/" + i0 + "/prior_id", schemaPath: "#/definitions/ReviewerFinding/properties/prior_id/type", keyword: "type", params: { type: schema32.properties.prior_id.type }, message: "must be string,null" };
+                const err35 = { instancePath: instancePath + "/findings/" + i0 + "/prior_id", schemaPath: "#/definitions/ReviewerFinding/properties/prior_id/type", keyword: "type", params: { type: schema34.properties.prior_id.type }, message: "must be string,null" };
                 if (vErrors === null) {
                   vErrors = [err35];
                 } else {
@@ -5131,18 +5412,18 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate25.errors = vErrors;
+  validate26.errors = vErrors;
   return errors === 0;
 }
-var validateVerdict = validate26;
-var schema33 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/verdict.schema.json", "title": "Verdict", "type": "object", "additionalProperties": false, "required": ["schema_version", "run_id", "nonce", "gate", "head_sha", "decision", "summary", "findings"], "properties": { "schema_version": { "const": 1 }, "run_id": { "type": "string", "minLength": 1 }, "nonce": { "type": "string", "minLength": 1 }, "gate": { "type": "string", "enum": ["plan-review", "decision", "release-qa", "arbitration"] }, "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" }, "decision": { "type": "string", "enum": ["APPROVED", "REJECTED", "DECIDE", "WAIVE_AND_MERGE", "EXTEND", "ESCALATE_HUMAN"] }, "summary": { "type": "string", "minLength": 1 }, "findings": { "type": "array", "items": { "$ref": "#/definitions/VerdictFinding" } }, "safety_facts": { "type": "array", "items": { "$ref": "#/definitions/SafetyFact" } }, "follow_ups": { "type": "array", "items": { "$ref": "#/definitions/FollowUp" } }, "option_id": { "type": "string", "minLength": 1 }, "rollback_plan": { "type": "string", "minLength": 1 }, "same_family": { "type": "boolean" }, "risk_flags": { "type": "array", "items": { "$ref": "#/definitions/RiskFlag" }, "uniqueItems": true }, "review_scope": { "type": "string", "enum": ["full", "diff_review", "delta", "convergence"] }, "prior_finding_statuses": { "type": "array", "items": { "$ref": "#/definitions/PriorFindingStatus" } }, "waived_finding_ids": { "type": "array", "items": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "uniqueItems": true } }, "definitions": { "PriorFindingStatus": { "type": "object", "additionalProperties": false, "required": ["id", "status"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "status": { "type": "string", "enum": ["ADDRESSED", "NOT_ADDRESSED"] }, "note": { "type": "string", "minLength": 1 } } }, "RiskFlag": { "type": "string", "enum": ["security", "data_loss", "irreversible"] }, "ReproFile": { "type": "object", "additionalProperties": false, "required": ["path", "content"], "properties": { "path": { "type": "string", "minLength": 1 }, "content": { "type": "string" } } }, "ReproExpect": { "type": "object", "additionalProperties": false, "required": ["exit"], "properties": { "exit": { "oneOf": [{ "const": "nonzero" }, { "type": "integer", "minimum": 0, "maximum": 255 }] }, "output_regex": { "type": "string", "minLength": 1 } } }, "ReproSpec": { "type": "object", "additionalProperties": false, "required": ["cmd", "expect"], "properties": { "cmd": { "type": "string", "minLength": 1 }, "files": { "type": "array", "items": { "$ref": "#/definitions/ReproFile" } }, "expect": { "$ref": "#/definitions/ReproExpect" } } }, "VerdictFinding": { "type": "object", "additionalProperties": false, "required": ["id", "severity", "category", "title", "proof_type"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "severity": { "type": "string", "enum": ["P0", "P1", "P2"] }, "category": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1 }, "file": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 }, "proof_type": { "type": "string", "enum": ["command_output", "failing_test", "file_line_trace"] }, "repro": { "$ref": "#/definitions/ReproSpec" }, "trace": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "risk_flags": { "type": "array", "items": { "$ref": "#/definitions/RiskFlag" }, "uniqueItems": true }, "resolved": { "type": "boolean" }, "covers": { "type": "string", "minLength": 1 } } }, "SafetyFact": { "type": "object", "additionalProperties": false, "required": ["fact", "proof_level"], "properties": { "fact": { "type": "string", "minLength": 1 }, "proof_level": { "type": "integer", "enum": [1, 2, 3, 4, 5] }, "ref": { "type": "string", "minLength": 1 } } }, "FollowUp": { "type": "object", "additionalProperties": false, "required": ["title", "category", "details"], "properties": { "title": { "type": "string", "minLength": 1 }, "category": { "type": "string", "minLength": 1 }, "details": { "type": "string", "minLength": 1 }, "file": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 } } } } };
-var schema39 = { "type": "object", "additionalProperties": false, "required": ["fact", "proof_level"], "properties": { "fact": { "type": "string", "minLength": 1 }, "proof_level": { "type": "integer", "enum": [1, 2, 3, 4, 5] }, "ref": { "type": "string", "minLength": 1 } } };
-var schema38 = { "type": "string", "enum": ["security", "data_loss", "irreversible"] };
-var schema42 = { "type": "object", "additionalProperties": false, "required": ["id", "status"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "status": { "type": "string", "enum": ["ADDRESSED", "NOT_ADDRESSED"] }, "note": { "type": "string", "minLength": 1 } } };
+var validateVerdict = validate27;
+var schema35 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/verdict.schema.json", "title": "Verdict", "type": "object", "additionalProperties": false, "required": ["schema_version", "run_id", "nonce", "gate", "head_sha", "decision", "summary", "findings"], "properties": { "schema_version": { "const": 1 }, "run_id": { "type": "string", "minLength": 1 }, "nonce": { "type": "string", "minLength": 1 }, "gate": { "type": "string", "enum": ["plan-review", "decision", "release-qa", "arbitration"] }, "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" }, "decision": { "type": "string", "enum": ["APPROVED", "REJECTED", "DECIDE", "WAIVE_AND_MERGE", "EXTEND", "ESCALATE_HUMAN"] }, "summary": { "type": "string", "minLength": 1 }, "findings": { "type": "array", "items": { "$ref": "#/definitions/VerdictFinding" } }, "safety_facts": { "type": "array", "items": { "$ref": "#/definitions/SafetyFact" } }, "follow_ups": { "type": "array", "items": { "$ref": "#/definitions/FollowUp" } }, "option_id": { "type": "string", "minLength": 1 }, "rollback_plan": { "type": "string", "minLength": 1 }, "same_family": { "type": "boolean" }, "risk_flags": { "type": "array", "items": { "$ref": "#/definitions/RiskFlag" }, "uniqueItems": true }, "review_scope": { "type": "string", "enum": ["full", "diff_review", "delta", "convergence"] }, "prior_finding_statuses": { "type": "array", "items": { "$ref": "#/definitions/PriorFindingStatus" } }, "waived_finding_ids": { "type": "array", "items": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "uniqueItems": true } }, "definitions": { "PriorFindingStatus": { "type": "object", "additionalProperties": false, "required": ["id", "status"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "status": { "type": "string", "enum": ["ADDRESSED", "NOT_ADDRESSED"] }, "note": { "type": "string", "minLength": 1 } } }, "RiskFlag": { "type": "string", "enum": ["security", "data_loss", "irreversible"] }, "ReproFile": { "type": "object", "additionalProperties": false, "required": ["path", "content"], "properties": { "path": { "type": "string", "minLength": 1 }, "content": { "type": "string" } } }, "ReproExpect": { "type": "object", "additionalProperties": false, "required": ["exit"], "properties": { "exit": { "oneOf": [{ "const": "nonzero" }, { "type": "integer", "minimum": 0, "maximum": 255 }] }, "output_regex": { "type": "string", "minLength": 1 } } }, "ReproSpec": { "type": "object", "additionalProperties": false, "required": ["cmd", "expect"], "properties": { "cmd": { "type": "string", "minLength": 1 }, "files": { "type": "array", "items": { "$ref": "#/definitions/ReproFile" } }, "expect": { "$ref": "#/definitions/ReproExpect" } } }, "VerdictFinding": { "type": "object", "additionalProperties": false, "required": ["id", "severity", "category", "title", "proof_type"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "severity": { "type": "string", "enum": ["P0", "P1", "P2"] }, "category": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1 }, "file": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 }, "proof_type": { "type": "string", "enum": ["command_output", "failing_test", "file_line_trace"] }, "repro": { "$ref": "#/definitions/ReproSpec" }, "trace": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "risk_flags": { "type": "array", "items": { "$ref": "#/definitions/RiskFlag" }, "uniqueItems": true }, "resolved": { "type": "boolean" }, "covers": { "type": "string", "minLength": 1 } } }, "SafetyFact": { "type": "object", "additionalProperties": false, "required": ["fact", "proof_level"], "properties": { "fact": { "type": "string", "minLength": 1 }, "proof_level": { "type": "integer", "enum": [1, 2, 3, 4, 5] }, "ref": { "type": "string", "minLength": 1 } } }, "FollowUp": { "type": "object", "additionalProperties": false, "required": ["title", "category", "details"], "properties": { "title": { "type": "string", "minLength": 1 }, "category": { "type": "string", "minLength": 1 }, "details": { "type": "string", "minLength": 1 }, "file": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 } } } } };
+var schema41 = { "type": "object", "additionalProperties": false, "required": ["fact", "proof_level"], "properties": { "fact": { "type": "string", "minLength": 1 }, "proof_level": { "type": "integer", "enum": [1, 2, 3, 4, 5] }, "ref": { "type": "string", "minLength": 1 } } };
+var schema40 = { "type": "string", "enum": ["security", "data_loss", "irreversible"] };
+var schema44 = { "type": "object", "additionalProperties": false, "required": ["id", "status"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "status": { "type": "string", "enum": ["ADDRESSED", "NOT_ADDRESSED"] }, "note": { "type": "string", "minLength": 1 } } };
 var func0 = require_equal().default;
 var pattern16 = new RegExp("^F[1-9][0-9]*$", "u");
-var schema34 = { "type": "object", "additionalProperties": false, "required": ["id", "severity", "category", "title", "proof_type"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "severity": { "type": "string", "enum": ["P0", "P1", "P2"] }, "category": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1 }, "file": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 }, "proof_type": { "type": "string", "enum": ["command_output", "failing_test", "file_line_trace"] }, "repro": { "$ref": "#/definitions/ReproSpec" }, "trace": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "risk_flags": { "type": "array", "items": { "$ref": "#/definitions/RiskFlag" }, "uniqueItems": true }, "resolved": { "type": "boolean" }, "covers": { "type": "string", "minLength": 1 } } };
-function validate28(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema36 = { "type": "object", "additionalProperties": false, "required": ["id", "severity", "category", "title", "proof_type"], "properties": { "id": { "type": "string", "pattern": "^F[1-9][0-9]*$" }, "severity": { "type": "string", "enum": ["P0", "P1", "P2"] }, "category": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1 }, "file": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 }, "proof_type": { "type": "string", "enum": ["command_output", "failing_test", "file_line_trace"] }, "repro": { "$ref": "#/definitions/ReproSpec" }, "trace": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "risk_flags": { "type": "array", "items": { "$ref": "#/definitions/RiskFlag" }, "uniqueItems": true }, "resolved": { "type": "boolean" }, "covers": { "type": "string", "minLength": 1 } } };
+function validate29(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -5429,10 +5710,10 @@ function validate28(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate28.errors = vErrors;
+  validate29.errors = vErrors;
   return errors === 0;
 }
-function validate27(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate28(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -5482,7 +5763,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema34.properties, key0)) {
+      if (!func2.call(schema36.properties, key0)) {
         const err5 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err5];
@@ -5526,7 +5807,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
       if (!(data1 === "P0" || data1 === "P1" || data1 === "P2")) {
-        const err9 = { instancePath: instancePath + "/severity", schemaPath: "#/properties/severity/enum", keyword: "enum", params: { allowedValues: schema34.properties.severity.enum }, message: "must be equal to one of the allowed values" };
+        const err9 = { instancePath: instancePath + "/severity", schemaPath: "#/properties/severity/enum", keyword: "enum", params: { allowedValues: schema36.properties.severity.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err9];
         } else {
@@ -5636,7 +5917,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
       if (!(data6 === "command_output" || data6 === "failing_test" || data6 === "file_line_trace")) {
-        const err19 = { instancePath: instancePath + "/proof_type", schemaPath: "#/properties/proof_type/enum", keyword: "enum", params: { allowedValues: schema34.properties.proof_type.enum }, message: "must be equal to one of the allowed values" };
+        const err19 = { instancePath: instancePath + "/proof_type", schemaPath: "#/properties/proof_type/enum", keyword: "enum", params: { allowedValues: schema36.properties.proof_type.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err19];
         } else {
@@ -5646,8 +5927,8 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
       }
     }
     if (data.repro !== void 0) {
-      if (!validate28(data.repro, { instancePath: instancePath + "/repro", parentData: data, parentDataProperty: "repro", rootData })) {
-        vErrors = vErrors === null ? validate28.errors : vErrors.concat(validate28.errors);
+      if (!validate29(data.repro, { instancePath: instancePath + "/repro", parentData: data, parentDataProperty: "repro", rootData })) {
+        vErrors = vErrors === null ? validate29.errors : vErrors.concat(validate29.errors);
         errors = vErrors.length;
       }
     }
@@ -5703,7 +5984,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data11 === "security" || data11 === "data_loss" || data11 === "irreversible")) {
-            const err24 = { instancePath: instancePath + "/risk_flags/" + i1, schemaPath: "#/definitions/RiskFlag/enum", keyword: "enum", params: { allowedValues: schema38.enum }, message: "must be equal to one of the allowed values" };
+            const err24 = { instancePath: instancePath + "/risk_flags/" + i1, schemaPath: "#/definitions/RiskFlag/enum", keyword: "enum", params: { allowedValues: schema40.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err24];
             } else {
@@ -5782,10 +6063,10 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate27.errors = vErrors;
+  validate28.errors = vErrors;
   return errors === 0;
 }
-function validate26(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate27(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   ;
   let vErrors = null;
   let errors = 0;
@@ -5863,7 +6144,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema33.properties, key0)) {
+      if (!func2.call(schema35.properties, key0)) {
         const err8 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err8];
@@ -5940,7 +6221,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
       if (!(data3 === "plan-review" || data3 === "decision" || data3 === "release-qa" || data3 === "arbitration")) {
-        const err15 = { instancePath: instancePath + "/gate", schemaPath: "#/properties/gate/enum", keyword: "enum", params: { allowedValues: schema33.properties.gate.enum }, message: "must be equal to one of the allowed values" };
+        const err15 = { instancePath: instancePath + "/gate", schemaPath: "#/properties/gate/enum", keyword: "enum", params: { allowedValues: schema35.properties.gate.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err15];
         } else {
@@ -5983,7 +6264,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
       if (!(data5 === "APPROVED" || data5 === "REJECTED" || data5 === "DECIDE" || data5 === "WAIVE_AND_MERGE" || data5 === "EXTEND" || data5 === "ESCALATE_HUMAN")) {
-        const err19 = { instancePath: instancePath + "/decision", schemaPath: "#/properties/decision/enum", keyword: "enum", params: { allowedValues: schema33.properties.decision.enum }, message: "must be equal to one of the allowed values" };
+        const err19 = { instancePath: instancePath + "/decision", schemaPath: "#/properties/decision/enum", keyword: "enum", params: { allowedValues: schema35.properties.decision.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err19];
         } else {
@@ -6019,8 +6300,8 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
       if (Array.isArray(data7)) {
         const len0 = data7.length;
         for (let i0 = 0; i0 < len0; i0++) {
-          if (!validate27(data7[i0], { instancePath: instancePath + "/findings/" + i0, parentData: data7, parentDataProperty: i0, rootData })) {
-            vErrors = vErrors === null ? validate27.errors : vErrors.concat(validate27.errors);
+          if (!validate28(data7[i0], { instancePath: instancePath + "/findings/" + i0, parentData: data7, parentDataProperty: i0, rootData })) {
+            vErrors = vErrors === null ? validate28.errors : vErrors.concat(validate28.errors);
             errors = vErrors.length;
           }
         }
@@ -6104,7 +6385,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
               if (!(data12 === 1 || data12 === 2 || data12 === 3 || data12 === 4 || data12 === 5)) {
-                const err29 = { instancePath: instancePath + "/safety_facts/" + i1 + "/proof_level", schemaPath: "#/definitions/SafetyFact/properties/proof_level/enum", keyword: "enum", params: { allowedValues: schema39.properties.proof_level.enum }, message: "must be equal to one of the allowed values" };
+                const err29 = { instancePath: instancePath + "/safety_facts/" + i1 + "/proof_level", schemaPath: "#/definitions/SafetyFact/properties/proof_level/enum", keyword: "enum", params: { allowedValues: schema41.properties.proof_level.enum }, message: "must be equal to one of the allowed values" };
                 if (vErrors === null) {
                   vErrors = [err29];
                 } else {
@@ -6402,7 +6683,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data25 === "security" || data25 === "data_loss" || data25 === "irreversible")) {
-            const err56 = { instancePath: instancePath + "/risk_flags/" + i3, schemaPath: "#/definitions/RiskFlag/enum", keyword: "enum", params: { allowedValues: schema38.enum }, message: "must be equal to one of the allowed values" };
+            const err56 = { instancePath: instancePath + "/risk_flags/" + i3, schemaPath: "#/definitions/RiskFlag/enum", keyword: "enum", params: { allowedValues: schema40.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err56];
             } else {
@@ -6451,7 +6732,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
       if (!(data26 === "full" || data26 === "diff_review" || data26 === "delta" || data26 === "convergence")) {
-        const err60 = { instancePath: instancePath + "/review_scope", schemaPath: "#/properties/review_scope/enum", keyword: "enum", params: { allowedValues: schema33.properties.review_scope.enum }, message: "must be equal to one of the allowed values" };
+        const err60 = { instancePath: instancePath + "/review_scope", schemaPath: "#/properties/review_scope/enum", keyword: "enum", params: { allowedValues: schema35.properties.review_scope.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err60];
         } else {
@@ -6530,7 +6811,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
               if (!(data30 === "ADDRESSED" || data30 === "NOT_ADDRESSED")) {
-                const err67 = { instancePath: instancePath + "/prior_finding_statuses/" + i5 + "/status", schemaPath: "#/definitions/PriorFindingStatus/properties/status/enum", keyword: "enum", params: { allowedValues: schema42.properties.status.enum }, message: "must be equal to one of the allowed values" };
+                const err67 = { instancePath: instancePath + "/prior_finding_statuses/" + i5 + "/status", schemaPath: "#/definitions/PriorFindingStatus/properties/status/enum", keyword: "enum", params: { allowedValues: schema44.properties.status.enum }, message: "must be equal to one of the allowed values" };
                 if (vErrors === null) {
                   vErrors = [err67];
                 } else {
@@ -6649,7 +6930,7 @@ function validate26(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate26.errors = vErrors;
+  validate27.errors = vErrors;
   return errors === 0;
 }
 export {
@@ -6658,6 +6939,7 @@ export {
   validateFrameMetadata,
   validateKetchupBrief,
   validateModelSelection,
+  validateOracleConclusion,
   validateOwlGateConfig,
   validateOwlGatePolicy,
   validateReviewerConclusion,

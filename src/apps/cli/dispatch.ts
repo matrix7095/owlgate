@@ -8,7 +8,6 @@ import { handleConfig } from "./commands/config-cmd.js";
 import {
   handleDecision,
   handleDismiss,
-  handleDispute,
   handlePlanReview,
   handleShow,
   handleStatus,
@@ -24,10 +23,14 @@ import {
   handleInsights,
   handleKetchup,
   handleMerge,
-  handlePauseResume,
-  handlePresence,
   handleTrail,
 } from "./commands/merge-ops.js";
+import {
+  handleOracle,
+  handleV1Dispute,
+  handleV1PauseResume,
+  handleV1Presence,
+} from "./commands/oracle-cmd.js";
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
 
@@ -39,6 +42,7 @@ export const CLI_COMMANDS: Readonly<
   init: { stability: "stable", summary: "Zero-config repository initialization" },
   doctor: { stability: "stable", summary: "Self-check environment, keys, hooks, and defense tier" },
   review: { stability: "stable", summary: "Run v1 Reviewer on current commit via Orca orchestration" },
+  oracle: { stability: "stable", summary: "Run Oracle plan review, L1 decide, or dispute arbitration" },
   submit: { stability: "stable", summary: "Start release-qa gate (or --pr <n> maintainer review)" },
   "plan-review": { stability: "stable", summary: "Run read-only pre-coding plan review" },
   decision: { stability: "stable", summary: "Request Oracle L1 proxy decision or human escalation" },
@@ -121,6 +125,9 @@ export async function dispatchCli(
       case "review":
         res = await handleReview(parsed, ctx);
         break;
+      case "oracle":
+        res = await handleOracle(parsed, ctx);
+        break;
       case "key":
         res = handleKey(parsed, ctx);
         break;
@@ -149,7 +156,7 @@ export async function dispatchCli(
         res = await handleDecision(parsed, ctx, allowVerdictInjection);
         break;
       case "dispute":
-        res = await handleDispute(parsed, ctx, allowVerdictInjection);
+        res = await handleV1Dispute(parsed, ctx);
         break;
       case "status":
         res = handleStatus(ctx);
@@ -173,13 +180,13 @@ export async function dispatchCli(
         res = handleInsights(parsed, ctx);
         break;
       case "presence":
-        res = handlePresence(parsed, ctx);
+        res = handleV1Presence(parsed, ctx);
         break;
       case "pause":
-        res = handlePauseResume("pause", ctx);
+        res = handleV1PauseResume("pause", ctx);
         break;
       case "resume":
-        res = handlePauseResume("resume", ctx);
+        res = handleV1PauseResume("resume", ctx);
         break;
       default:
         res = errorOutput(command || "unknown", "UNKNOWN_COMMAND", `Unknown command "${command}".`, 1, "owlgate help --json");

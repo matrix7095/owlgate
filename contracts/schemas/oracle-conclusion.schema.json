@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://owlgate.dev/schemas/oracle-conclusion.schema.json",
+  "title": "OracleConclusion",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "result"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["plan", "decide", "arbitrate"]
+    },
+    "result": {
+      "type": "string",
+      "enum": ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"]
+    },
+    "option_id": {
+      "type": ["string", "null"]
+    },
+    "rollback_plan": {
+      "type": ["string", "null"]
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rulings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/OracleRuling"
+      }
+    }
+  },
+  "definitions": {
+    "OracleRuling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finding_id", "ruling", "reason"],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ruling": {
+          "type": "string",
+          "enum": ["upheld", "overruled"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

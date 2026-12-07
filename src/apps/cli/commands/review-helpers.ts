@@ -124,16 +124,18 @@ export async function pollWorkerUntilDone(input: {
   readonly runId: string | undefined;
   readonly repoRoot: string;
   readonly headSha: string;
+  readonly checkTamper?: boolean;
   readonly timeoutMs: number;
   readonly pollIntervalMs: number;
 }): Promise<PollWorkerOutcome> {
+  const enforceTamper = input.checkTamper !== false;
   const deadline = Date.now() + input.timeoutMs;
   while (Date.now() <= deadline) {
-    if (isWorktreeTampered(input.repoRoot, input.headSha)) {
+    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) {
       return { kind: "tampered" };
     }
     const read = await input.orca.workerRead({ dispatchId: input.dispatchId });
-    if (isWorktreeTampered(input.repoRoot, input.headSha)) {
+    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) {
       return { kind: "tampered" };
     }
     if (isWorkerSettled(read)) {

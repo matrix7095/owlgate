@@ -174,6 +174,8 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
   return `${lines.join("\n")}\n`;
 }
 
+export * from "./oracle-roles.js";
+
 export function formatFindingsForDisplay(findings: readonly ReviewerFinding[]): string {
   if (findings.length === 0) return "No findings.";
   return findings

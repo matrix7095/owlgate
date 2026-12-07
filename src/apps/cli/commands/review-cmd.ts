@@ -38,6 +38,7 @@ import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
+import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   collectRangeChangedFiles,
   isWorktreeTampered,
@@ -265,6 +266,13 @@ export async function handleReview(
     }
 
     // Step 1: Precondition checks
+    if (store.getSetting("paused") === "1") {
+      return failReview(
+        "PAUSED",
+        "owlgate dispatches are paused; run `owlgate resume` or use `--skip`.",
+        2,
+      );
+    }
     const porcelain = runGitRaw(repoRoot, ["status", "--porcelain"]).trim();
     if (porcelain.length > 0) {
       return failReview(
@@ -764,13 +772,76 @@ export async function handleReview(
         );
       }
 
-      // BLOCK (or trigger_arbitration — Phase 5 wires Oracle auto-arbitration)
+      // Auto-arbitrate when BLOCK reaches arbitrate_after (and arbitrations < 2)
       store.upsertCase({
         ...caseBaseRecord,
         status: "block",
         lastReviewedSha: headSha,
         updatedAt: endIso,
       });
+
+      if (verdictStep.action.kind === "trigger_arbitration") {
+        const arb = await runOracleArbitration({
+          reviewCaseId: caseId,
+          repoRoot,
+          trigger: "auto_arbitrate",
+          store,
+          orca,
+          forge,
+          isFakeOrca: isFake,
+          fromTerminal,
+          stateDir,
+          timeoutMinutes,
+          ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
+        });
+        if (arb.outcome === "pass_by_arbitration") {
+          const okArb = okOutput("review", {
+            caseId,
+            round,
+            verdict: "PASS",
+            overruledByOracle: true,
+            oracleCaseId: arb.oracleCaseId,
+            rulings: arb.rulings,
+            headSha,
+            summary: arb.message,
+          });
+          return {
+            ...okArb,
+            plainText: `owlgate review: PASS (${arb.message})\n`,
+          };
+        }
+        if (arb.outcome === "escalate_human") {
+          return failReview(
+            "ARBITRATION_ESCALATE_HUMAN",
+            arb.message,
+            3,
+            { caseId, round, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings },
+            [conclusion.summary, formatFindingsForDisplay(conclusion.findings)],
+          );
+        }
+        const arbBlock = okOutput("review", {
+          caseId,
+          round,
+          verdict: "BLOCK",
+          headSha,
+          summary: conclusion.summary,
+          findings: conclusion.findings,
+          oracleCaseId: arb.oracleCaseId,
+          arbitrationOutcome: arb.outcome,
+          rulings: arb.rulings,
+          skipCommand: SKIP_ESCAPE_COMMAND,
+        });
+        return {
+          exitCode: arb.exitCode === 0 ? 1 : arb.exitCode,
+          output: arbBlock.output,
+          plainText: withSkipFooter([
+            `owlgate review: BLOCK after Oracle arbitration (${arb.oracleCaseId})`,
+            arb.message,
+            formatFindingsForDisplay(conclusion.findings),
+          ]),
+        };
+      }
+
       const forgeStatus = await writeCommitStatusSafe(
         forge,
         headSha,
@@ -791,7 +862,7 @@ export async function handleReview(
         crossFamily: decision.pick.crossFamily,
         terminalHandle: activeTerminal,
         reusedSession: startStep.action.kind === "dispatch_reuse",
-        arbitrationPending: verdictStep.action.kind === "trigger_arbitration",
+        arbitrationPending: false,
         forgeStatus,
         skipCommand: SKIP_ESCAPE_COMMAND,
       });

@@ -167,6 +167,21 @@ export interface SelectedModel {
   family?: string;
 }
 
+// Source: contracts/schemas/oracle-conclusion.schema.json
+export interface OracleConclusion {
+  kind: "plan" | "decide" | "arbitrate";
+  result: "APPROVE" | "REVISE" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
+  option_id?: string | null;
+  rollback_plan?: string | null;
+  points?: string[];
+  rulings?: OracleRuling[];
+}
+export interface OracleRuling {
+  finding_id: string;
+  ruling: "upheld" | "overruled";
+  reason: string;
+}
+
 // Source: contracts/schemas/policy.schema.json
 export type PolicyRule = ConditionalPolicyRule | DefaultPolicyRule;
 
