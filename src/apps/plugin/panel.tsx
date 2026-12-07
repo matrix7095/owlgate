@@ -40,14 +40,14 @@ const noticeAtom = atom<{ readonly tone: Tone; readonly text: string } | null>(n
 const normalizeTab = (raw: string): PanelTab =>
   raw === "oracle" ? "oracle" : raw === "policy" ? "policy" : "reviewer";
 
-export function formatTokens(tokens: number | null | undefined): string {
+function formatTokens(tokens: number | null | undefined): string {
   if (tokens === null || tokens === undefined || !Number.isFinite(tokens)) return "— tokens";
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M tokens`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k tokens`;
   return `${Math.round(tokens)} tokens`;
 }
 
-export function reviewerSubtitle(row: ReviewerRowView): string {
+function reviewerSubtitle(row: ReviewerRowView): string {
   const parts = [`第 ${row.round} 轮`];
   if (row.arbitrated) parts.push("已仲裁");
   if (row.sameFamily) parts.push("同家族");
@@ -56,7 +56,7 @@ export function reviewerSubtitle(row: ReviewerRowView): string {
   return parts.join(" · ");
 }
 
-export function oracleSubtitle(row: OracleRowView): string {
+function oracleSubtitle(row: OracleRowView): string {
   return `${row.conclusion} · ${row.modelLabel} · ${formatTokens(row.totalTokens)}`;
 }
 

@@ -34,7 +34,7 @@ export interface PushRefUpdate {
   readonly remoteSha: string;
 }
 
-export function parsePrePushStdin(stdinText: string | undefined): readonly PushRefUpdate[] {
+function parsePrePushStdin(stdinText: string | undefined): readonly PushRefUpdate[] {
   if (!stdinText) return [];
   const out: PushRefUpdate[] = [];
   for (const rawLine of stdinText.split(/\r?\n/)) {

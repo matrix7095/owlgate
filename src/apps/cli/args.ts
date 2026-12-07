@@ -50,24 +50,6 @@ export function stringFlag(flags: ReadonlyMap<string, string | boolean>, name: s
   return typeof val === "string" ? val : undefined;
 }
 
-const INJECTION_FLAGS = ["verdict-file", "reviewer-session", "nonce"] as const;
-
-export function rejectInjectionFlags(
-  command: string,
-  args: ParsedArgs,
-  allowVerdictInjection: boolean | undefined,
-): { readonly exitCode: number; readonly output: CliOutput } | null {
-  if (allowVerdictInjection) return null;
-  const used = INJECTION_FLAGS.filter((f) => args.flags.has(f));
-  if (used.length === 0) return null;
-  return errorOutput(
-    command,
-    "TEST_ONLY_FLAG",
-    `--${used.join(", --")} is only available to in-process tests; verdicts must come from a dispatched worker.`,
-    1,
-  );
-}
-
 export function boolFlag(flags: ReadonlyMap<string, string | boolean>, name: string): boolean {
   return flags.get(name) === true || flags.get(name) === "true";
 }

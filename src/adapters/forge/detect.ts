@@ -89,7 +89,7 @@ export async function detectForge(input: {
   };
 }
 
-export function apiBaseFor(type: DetectedForgeType, baseUrl: string | null): string | null {
+function apiBaseFor(type: DetectedForgeType, baseUrl: string | null): string | null {
   if (!baseUrl) return null;
   const clean = trimTrailingSlash(baseUrl);
   if (type === "github") {

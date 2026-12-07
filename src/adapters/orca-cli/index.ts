@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -62,7 +62,7 @@ export interface OrcaExecFn {
   (args: readonly string[]): string | null;
 }
 
-export function defaultOrcaExec(args: readonly string[]): string | null {
+function defaultOrcaExec(args: readonly string[]): string | null {
   const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 10_000 });
   if (res.status !== 0 || !res.stdout) return null;
   return res.stdout.trim();
@@ -132,57 +132,6 @@ export function discoverOrcaModelCatalog(
     catalog.push(...parseAgentModels(agent.id, modelsRaw));
   }
   return catalog;
-}
-
-export function mergeWorktreeBadgeComment(existingComment: string, badge: string): string {
-  const stripped = existingComment.replace(/^\[owlgate:[^\]]*\]\s*/u, "").trim();
-  const prefix = `[owlgate: ${badge}]`;
-  return stripped.length > 0 ? `${prefix} ${stripped}` : prefix;
-}
-
-export function updateWorktreeBadge(
-  worktreeSelector: string,
-  existingComment: string,
-  badge: string,
-): boolean {
-  const nextComment = mergeWorktreeBadgeComment(existingComment, badge);
-  try {
-    execFileSync(resolveOrcaCliBin(), ["worktree", "set", "--worktree", worktreeSelector, "--comment", nextComment], {
-      stdio: "ignore",
-      timeout: 5_000,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function createOrcaTerminalWorker(input: {
-  readonly worktreeSelector: string;
-  readonly title: string;
-  readonly command: string;
-}): { readonly ok: boolean; readonly terminalId: string | null } {
-  try {
-    const out = execFileSync(
-      resolveOrcaCliBin(),
-      [
-        "terminal",
-        "create",
-        "--worktree",
-        input.worktreeSelector,
-        "--title",
-        input.title,
-        "--command",
-        input.command,
-        "--json",
-      ],
-      { encoding: "utf8", timeout: 10_000 },
-    );
-    const parsed = JSON.parse(out) as { ok?: boolean; result?: { id?: string } };
-    return { ok: Boolean(parsed.ok), terminalId: parsed.result?.id ?? null };
-  } catch {
-    return { ok: false, terminalId: null };
-  }
 }
 
 export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent[] {

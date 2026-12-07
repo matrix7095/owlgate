@@ -103,7 +103,7 @@ export function loadReviewerPromptTemplate(repoRoot: string): string {
 const SETTLED_WORKER_STATES = new Set(["succeeded", "failed", "completed", "stopped", "lost"]);
 const SETTLED_DISPATCH_STATES = new Set(["completed", "failed", "closed"]);
 
-export function isWorkerSettled(read: OrcaWorkerReadResult): boolean {
+function isWorkerSettled(read: OrcaWorkerReadResult): boolean {
   if (!read.ok) return false;
   if (read.outcome === "succeeded" || read.outcome === "failed") return true;
   if (read.workerState && SETTLED_WORKER_STATES.has(read.workerState)) return true;

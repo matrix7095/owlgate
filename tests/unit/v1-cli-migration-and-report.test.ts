@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { REMOVED_COMMAND_HINTS, runCli } from "../../src/apps/cli/index.js";
+import { REMOVED_COMMAND_HINTS, runCli, runCliMain } from "../../src/apps/cli/index.js";
 
 const ALL_15_REMOVED_COMMANDS = [
   "submit",
@@ -26,6 +26,7 @@ const ALL_15_REMOVED_COMMANDS = [
 
 describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () => {
   it("rejects all 15 removed v0 commands with 未知命令 and exact v1 replacement hint (no aliases)", async () => {
+    expect(typeof runCliMain).toBe("function");
     expect(Object.keys(REMOVED_COMMAND_HINTS).sort()).toEqual([...ALL_15_REMOVED_COMMANDS].sort());
 
     for (const cmd of ALL_15_REMOVED_COMMANDS) {

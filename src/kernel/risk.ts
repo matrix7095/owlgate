@@ -80,7 +80,7 @@ function hasL2HumanGuardRule(policy: OwlGatePolicy): boolean {
   );
 }
 
-export function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] {
+function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) {
     reasons.push("gate-relaxation: L2 rules removed or weakened");

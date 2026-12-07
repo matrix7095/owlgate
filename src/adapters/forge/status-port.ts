@@ -436,7 +436,7 @@ export class GenericGitForgePort implements ForgePort {
   }
 }
 
-export function createForgePort(input: {
+function createForgePort(input: {
   readonly kind: ForgeKind;
   readonly repo?: string;
   readonly apiBaseUrl?: string | null;

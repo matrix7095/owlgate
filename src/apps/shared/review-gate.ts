@@ -41,7 +41,7 @@ export interface ReviewGateResult {
   readonly elapsedMs: number;
 }
 
-export function formatReviewDenyMessage(headSha: string): string {
+function formatReviewDenyMessage(headSha: string): string {
   const sha7 = headSha.slice(0, 7);
   return `owlgate: HEAD ${sha7} 还没有通过 Reviewer。运行 \`owlgate review\` 审查；如需跳过，运行 \`owlgate review --skip --reason "<原因>"\`。`;
 }

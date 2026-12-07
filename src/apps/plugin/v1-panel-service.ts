@@ -158,7 +158,7 @@ function normalizeSessions(raw: unknown): OrcaSessionSummary[] {
   return out;
 }
 
-export async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaSessionSummary[]> {
+async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaSessionSummary[]> {
   try {
     const raw = await orca.host.call("agent.listSessions", { limit: 200 });
     return normalizeSessions(raw);
@@ -167,7 +167,7 @@ export async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonl
   }
 }
 
-export function matchOrcaSession(
+function matchOrcaSession(
   sessions: readonly OrcaSessionSummary[],
   query: {
     readonly sessionId?: string | null;
@@ -228,7 +228,7 @@ function formatRuleThen(rule: Record<string, unknown>): string {
   return parts.join(" ");
 }
 
-export function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
+function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
   if (!repoRoot) {
     return {
       source: "default",
