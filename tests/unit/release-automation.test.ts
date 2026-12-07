@@ -263,6 +263,9 @@ describe("release workflow wiring", () => {
     expect(releaseYml).not.toMatch(/^\s+version:/m);
     expect(releaseYml).not.toMatch(/^\s+publish:/m);
     expect(releaseYml).not.toContain("schedule:");
+    expect(autoMergeYml).toContain("workflow_run:");
+    expect(autoMergeYml).toContain("changeset-release/main");
+    expect(autoMergeYml).toContain("wait-quiet-window:");
 
     const osRaw = ciYml.match(/os:\s*\[([^\]]+)\]/)?.[1];
     const nodeRaw = ciYml.match(/node:\s*\[([^\]]+)\]/)?.[1];
