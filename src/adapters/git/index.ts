@@ -316,6 +316,35 @@ export function isCommitAncestor(repoRoot: string, ancestorRef: string, descenda
   }
 }
 
+export function resolveDefaultTargetRef(repoRoot: string, targetRef: string): string {
+  if (targetRef.includes("/")) return targetRef;
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  const shortRemoteRef = `origin/${targetRef}`;
+  let localSha: string | null = null;
+  let remoteSha: string | null = null;
+  try {
+    localSha = runGit(repoRoot, ["rev-parse", "--verify", `refs/heads/${targetRef}^{commit}`]);
+  } catch {
+    try {
+      localSha = runGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`]);
+    } catch {
+    }
+  }
+  try {
+    remoteSha = runGit(repoRoot, ["rev-parse", "--verify", `${remoteRef}^{commit}`]);
+  } catch {
+  }
+  if (localSha && remoteSha) {
+    if (localSha === remoteSha) return targetRef;
+    if (isCommitAncestor(repoRoot, localSha, remoteSha)) return shortRemoteRef;
+    if (isCommitAncestor(repoRoot, remoteSha, localSha)) return targetRef;
+    // When local and origin default branches have diverged, prefer origin so PRs align with the remote target.
+    return shortRemoteRef;
+  }
+  if (remoteSha) return shortRemoteRef;
+  return targetRef;
+}
+
 export function getMergeBase(repoRoot: string, targetRef: string, headRef = "HEAD"): string {
   if (targetRef.includes("/")) {
     try {

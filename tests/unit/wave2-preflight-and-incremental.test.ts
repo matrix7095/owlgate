@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDefaultConfig, loadRepoConfig, saveRepoConfig } from "../../src/adapters/fs/config.js";
 import { getMergeBase, resolvePrimaryWorktreeRoot, runGit } from "../../src/adapters/git/index.js";
+import { inspectMainBranchDivergence } from "../../src/adapters/git/merge-exec.js";
 import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
 import { runPreflightCached } from "../../src/apps/cli/commands/preflight.js";
 import { isIncrementalNonProdOnly } from "../../src/apps/cli/commands/submit.js";
+import { planMergePreparation } from "../../src/kernel/merge.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { runCliForTests } from "../helpers/run-cli-for-tests.js";
 import { makeApprovedVerdict } from "../invariants/_helpers.js";
@@ -412,5 +414,107 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
     } finally {
       ledger.close();
     }
+  });
+
+  it("keeps inspectMainBranchDivergence targetRef and mergeBase consistent when fetch fails and local main lags origin/main", () => {
+    const bare = mkTemp("owlgate-div-bare-");
+    runGit(bare, ["init", "--bare", "-b", "main"]);
+
+    const { repo: upstream, commit: commitUp } = initGitRepo("owlgate-div-up-");
+    runGit(upstream, ["remote", "add", "origin", bare]);
+    mkdirSync(join(upstream, "src"), { recursive: true });
+    writeFileSync(join(upstream, "src", "app.ts"), "export const v = 1;\n", "utf8");
+    writeFileSync(join(upstream, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }), "utf8");
+    const c1 = commitUp("chore: base");
+    runGit(upstream, ["push", "-u", "origin", "main"]);
+
+    const work = mkTemp("owlgate-div-work-");
+    runGit(work, ["clone", bare, "."]);
+    runGit(work, ["config", "user.email", "test@example.com"]);
+    runGit(work, ["config", "user.name", "Test User"]);
+
+    // Advance origin/main with both a source edit and a package manifest edit while local main stays at c1.
+    writeFileSync(join(upstream, "src", "app.ts"), "export const v = 2;\n", "utf8");
+    writeFileSync(join(upstream, "package.json"), JSON.stringify({ name: "demo", version: "1.1.0" }), "utf8");
+    const c2 = commitUp("chore: upstream release");
+    runGit(upstream, ["push", "origin", "main"]);
+
+    // Fetch once so cached origin/main is at c2, then break origin remote so subsequent fetches fail.
+    runGit(work, ["fetch", "origin", "main"]);
+    runGit(work, ["remote", "set-url", "origin", join(mkTemp("owlgate-missing-remote-"), "nonexistent.git")]);
+    expect(runGit(work, ["rev-parse", "main"])).toBe(c1);
+    expect(runGit(work, ["rev-parse", "origin/main"])).toBe(c2);
+
+    // Case 1: PR branched from cached origin/main edits the upstream source file again -> no spurious rebase.
+    runGit(work, ["checkout", "-b", "feat/edit-app", "origin/main"]);
+    writeFileSync(join(work, "src", "app.ts"), "export const v = 3;\n", "utf8");
+    runGit(work, ["add", "-A"]);
+    runGit(work, ["commit", "-m", "feat: edit app"]);
+    const prSameFile = runGit(work, ["rev-parse", "HEAD"]);
+
+    const div1 = inspectMainBranchDivergence(work, "main", prSameFile);
+    expect(div1.targetRef).toBe("origin/main");
+    expect(div1.mergeBase).toBe(c2);
+    expect(div1.mainTouchedFiles).toEqual([]);
+    expect(div1.prTouchedFiles).toEqual(["src/app.ts"]);
+    expect(
+      planMergePreparation({
+        hasValidAttestation: true,
+        rebaseCount: 0,
+        hasMergeConflict: div1.hasMergeConflict,
+        prTouchedFiles: div1.prTouchedFiles,
+        mainTouchedFiles: div1.mainTouchedFiles,
+        lockfilesBothChanged: div1.lockfilesBothChanged,
+        mainChangedCallersOrDeps: div1.mainChangedCallersOrDeps,
+      }).action,
+    ).toBe("merge_direct");
+
+    // Case 2: PR branched from cached origin/main edits a disjoint file -> no spurious merged-tree preflight.
+    runGit(work, ["checkout", "-b", "feat/disjoint", "origin/main"]);
+    writeFileSync(join(work, "src", "other.ts"), "export const other = true;\n", "utf8");
+    runGit(work, ["add", "-A"]);
+    runGit(work, ["commit", "-m", "feat: disjoint edit"]);
+    const prDisjoint = runGit(work, ["rev-parse", "HEAD"]);
+
+    const div2 = inspectMainBranchDivergence(work, "main", prDisjoint);
+    expect(div2.targetRef).toBe("origin/main");
+    expect(div2.mergeBase).toBe(c2);
+    expect(div2.mainTouchedFiles).toEqual([]);
+    expect(div2.mainChangedCallersOrDeps).toBe(false);
+    expect(
+      planMergePreparation({
+        hasValidAttestation: true,
+        rebaseCount: 0,
+        hasMergeConflict: div2.hasMergeConflict,
+        prTouchedFiles: div2.prTouchedFiles,
+        mainTouchedFiles: div2.mainTouchedFiles,
+        lockfilesBothChanged: div2.lockfilesBothChanged,
+        mainChangedCallersOrDeps: div2.mainChangedCallersOrDeps,
+      }).action,
+    ).toBe("merge_direct");
+
+    // Case 3: PR still based on stale local main touching src/app.ts must still detect real overlap against cached origin/main.
+    runGit(work, ["checkout", "-b", "feat/stale-base", "main"]);
+    writeFileSync(join(work, "src", "app.ts"), "export const v = 99;\n", "utf8");
+    runGit(work, ["add", "-A"]);
+    runGit(work, ["commit", "-m", "feat: stale base edit"]);
+    const prStale = runGit(work, ["rev-parse", "HEAD"]);
+
+    const div3 = inspectMainBranchDivergence(work, "main", prStale);
+    expect(div3.targetRef).toBe("origin/main");
+    expect(div3.mergeBase).toBe(c1);
+    expect(div3.mainTouchedFiles).toContain("src/app.ts");
+    expect(div3.mainTouchedFiles).toContain("package.json");
+    expect(
+      planMergePreparation({
+        hasValidAttestation: true,
+        rebaseCount: 0,
+        hasMergeConflict: div3.hasMergeConflict,
+        prTouchedFiles: div3.prTouchedFiles,
+        mainTouchedFiles: div3.mainTouchedFiles,
+        lockfilesBothChanged: div3.lockfilesBothChanged,
+        mainChangedCallersOrDeps: div3.mainChangedCallersOrDeps,
+      }).action,
+    ).toBe("rebase_and_rereview");
   });
 });
