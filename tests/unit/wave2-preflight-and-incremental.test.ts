@@ -56,7 +56,7 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
     try {
       const resolvedPrimary = resolvePrimaryWorktreeRoot(wtDir);
       expect(resolvedPrimary).not.toBeNull();
-      expect(realpathSync(resolvedPrimary!)).toBe(realpathSync(repo));
+      expect(realpathSync.native(resolvedPrimary!)).toBe(realpathSync.native(repo));
       const inherited = loadRepoConfig(wtDir);
       expect(inherited?.preflight.commands).toEqual(["npm run verify"]);
 
