@@ -1,5 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { lookup } from "node:dns/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -368,10 +369,12 @@ export async function pickSshAliasForPairedEnv(
   aliases: readonly string[],
   resolveHostName: (alias: string) => Promise<string | null>,
   readRuntimeId: (alias: string) => Promise<string | null>,
+  sameHost: (hostName: string, host: string) => Promise<boolean> = async (a, b) => a.toLowerCase() === b,
 ): Promise<string | null> {
   const names = await Promise.all(aliases.map((a) => resolveHostName(a).catch(() => null)));
+  const matches = await Promise.all(names.map((n) => (n ? sameHost(n, target.host).catch(() => false) : false)));
   for (const [i, alias] of aliases.entries()) {
-    if (names[i]?.toLowerCase() !== target.host) continue;
+    if (!matches[i]) continue;
     if ((await readRuntimeId(alias).catch(() => null)) === target.runtimeId) return alias;
   }
   return null;
@@ -381,6 +384,44 @@ async function sshConfigHostName(alias: string): Promise<string | null> {
   // `ssh -G` only prints the resolved config; it does not connect.
   const { stdout } = await execFileAsync("ssh", ["-G", alias], { encoding: "utf8", timeout: 5_000, env: sshEnv() });
   return /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? null;
+}
+
+async function resolveAddresses(name: string): Promise<string[]> {
+  try {
+    return (await lookup(name, { all: true })).map((a) => a.address);
+  } catch {
+    return [name.toLowerCase()];
+  }
+}
+
+/** Same machine when the names match or resolve to a shared address (a DNS name in one place, its IP in the other). */
+export async function sameHostAddress(hostName: string, host: string, resolve: (name: string) => Promise<string[]> = resolveAddresses): Promise<boolean> {
+  if (hostName.toLowerCase() === host) return true;
+  const [a, b] = await Promise.all([resolve(hostName), resolve(host)]);
+  return a.some((x) => b.includes(x));
+}
+
+/**
+ * SSH hosts this Orca knows, by the names `orca host list` shows; ssh resolves each through ~/.ssh/config or as a host name.
+ * The list gives no address or account, so a name ssh cannot take (a label with spaces) is only counted as skipped.
+ */
+async function orcaSshHostNames(orcaBin: string): Promise<{ readonly names: string[]; readonly skipped: number }> {
+  try {
+    const listed = (await runOrcaJsonAsync(orcaBin, ["host", "list"], 10_000)) as { result?: { hosts?: Array<{ kind?: unknown; name?: unknown }> } };
+    const ssh = (listed.result?.hosts ?? []).filter((h) => h.kind === "ssh" && typeof h.name === "string").map((h) => h.name as string);
+    const names = ssh.filter((n) => SSH_ALIAS_RE.test(n));
+    return { names, skipped: ssh.length - names.length };
+  } catch {
+    return { names: [], skipped: 0 };
+  }
+}
+
+function readSshConfigAliases(): string[] {
+  try {
+    return parseSshConfigAliases(readFileSync(join(homedir(), ".ssh", "config"), "utf8"));
+  } catch {
+    return [];
+  }
 }
 
 // Where Orca puts its CLI for the account that runs it; a non-interactive SSH shell has none of these on PATH.
@@ -434,20 +475,22 @@ function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<Paire
 
 const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
 const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null }>();
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null; readonly checked: number; readonly skipped: number }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
-function lookupSshAlias(envName: string, target: PairedEnvTarget): Promise<string | null> {
+function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: string): Promise<string | null> {
   const running = sshAliasInFlight.get(envName);
   if (running) return running;
   const p = (async () => {
     let alias: string | null = null;
+    const orcaHosts = await orcaSshHostNames(orcaBin);
+    const candidates = [...new Set([...readSshConfigAliases(), ...orcaHosts.names])];
     try {
-      alias = await pickSshAliasForPairedEnv(target, parseSshConfigAliases(readFileSync(join(homedir(), ".ssh", "config"), "utf8")), sshConfigHostName, sshOrcaRuntimeId);
+      alias = await pickSshAliasForPairedEnv(target, candidates, sshConfigHostName, sshOrcaRuntimeId, sameHostAddress);
     } catch {
       alias = null;
     }
-    sshAliasCache.set(envName, { atMs: Date.now(), target, alias });
+    sshAliasCache.set(envName, { atMs: Date.now(), target, alias, checked: candidates.length, skipped: orcaHosts.skipped });
     return alias;
   })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
   sshAliasInFlight.set(envName, p);
@@ -464,8 +507,20 @@ export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrc
   const hit = sshAliasCache.get(envName);
   const current = hit && hit.target.runtimeId === target.runtimeId && hit.target.host === target.host;
   if (current && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return hit.alias;
-  void lookupSshAlias(envName, target);
+  void lookupSshAlias(envName, target, orcaBin);
   return null;
+}
+
+/** Why a paired environment has no SSH alias yet, for Settings → System. */
+export function pairedEnvSshNote(envName: string): string {
+  if (sshAliasInFlight.has(envName)) return "正在查找可用的 SSH 主机";
+  const hit = sshAliasCache.get(envName);
+  if (!hit) return "未配置 SSH，或配对信息不可读";
+  if (hit.alias) return `已找到 SSH 主机 ${hit.alias}，下一次请求起改走 SSH`;
+  const skipped = hit.skipped > 0 ? `${hit.skipped} 个 Orca SSH 主机的名字不能直接给 ssh 用，可在 ~/.ssh/config 为它加一个 Host` : "";
+  if (hit.checked === 0) return skipped || "本机没有可用的 SSH 主机";
+  const base = `检查了 ${hit.checked} 个 SSH 主机，没有能以同一账号登录这台 Orca 服务器的`;
+  return skipped ? `${base}；另有 ${skipped}` : base;
 }
 
 export function forgetSshAliasForPairedEnv(envName: string): string | null {
