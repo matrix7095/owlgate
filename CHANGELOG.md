@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-07)
+
+### Minor Changes
+
+- a730d0e: feat(plugin,cli): faster remote hosts. `owlgate serve` keeps one SSH session open per host, and a paired Orca server whose address matches an `~/.ssh/config` host uses it automatically (about 0.5s instead of 5-7s per refresh). Actions return before the follow-up refresh. Settings → System shows how the host is reached, and the diagnostics log gains a Copy button. Fixes Windows workers that could not find `orca.exe` or start `ssh` (missing `PROGRAMDATA`).
+- cf6e8b1: feat(cockpit,agent-cli): unified Bot-style model picker with local agent icons, plus Antigravity (`agy`) and OpenCode gate execution and dynamic Orca agent discovery
+
 ## 0.1.2 (2026-12-07)
 
 ### Patch Changes
