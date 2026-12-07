@@ -1,8 +1,12 @@
 name: Release Auto-Merge
 
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [changeset-release/main]
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -11,14 +15,47 @@ permissions:
   actions: read
   id-token: write
 
-concurrency:
-  group: release-auto-merge-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
+  wait-quiet-window:
+    name: Wait for Quiet Window (Event-Driven)
+    if: >-
+      vars.ENABLE_RELEASE_PUBLISH == 'true' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'changeset-release/main'
+    concurrency:
+      group: release-auto-merge-wait-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - name: Sleep Remaining Quiet Window
+        env:
+          RELEASE_QUIET_MINUTES: ${{ vars.RELEASE_QUIET_MINUTES || '20' }}
+          RUN_CREATED_AT: ${{ github.event.workflow_run.created_at }}
+        run: |
+          node -e '
+            const quietMin = Math.max(0, Number.parseInt(process.env.RELEASE_QUIET_MINUTES || "20", 10) || 20);
+            const createdMs = Date.parse(process.env.RUN_CREATED_AT || "");
+            const elapsedSec = Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000)) : 0;
+            const remainingSec = Math.min(3600, Math.max(0, quietMin * 60 + 20 - elapsedSec));
+            console.log(`Quiet window: ${quietMin}m; elapsed since CI start: ${elapsedSec}s; sleeping ${remainingSec}s.`);
+            if (remainingSec > 0) setTimeout(() => {}, remainingSec * 1000);
+          '
+
   auto-merge-release:
     name: Auto-Merge Rolling Release PR After Quiet Window
-    if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' && github.ref == 'refs/heads/main' }}
+    needs: [wait-quiet-window]
+    if: >-
+      always() &&
+      vars.ENABLE_RELEASE_PUBLISH == 'true' &&
+      github.ref == 'refs/heads/main' &&
+      (needs.wait-quiet-window.result == 'success' || needs.wait-quiet-window.result == 'skipped') &&
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'changeset-release/main'))
+    concurrency:
+      group: release-auto-merge-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -50,6 +87,9 @@ jobs:
     name: Publish After Default-Token Merge
     needs: auto-merge-release
     if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' && github.ref == 'refs/heads/main' && needs.auto-merge-release.outputs.merged == 'true' && needs.auto-merge-release.outputs.has_release_pat != 'true' }}
+    concurrency:
+      group: release-auto-merge-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
