@@ -7,12 +7,14 @@ import {
   computeWorktreeQuad,
   listTrackedFiles,
   parseRepoSlugFromUrl,
+  resolveCurrentBranch,
   resolveOriginUrl,
   resolveRepoRoot,
 } from "../../../adapters/git/index.js";
 import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import { validateVerdict, type Verdict } from "../../../contracts/index.js";
 import { classifyRisk } from "../../../kernel/classify.js";
+import { evaluateEscalations } from "../../../kernel/escalations.js";
 import { canInitiateGate } from "../../../kernel/events.js";
 import { resolvePresence, type PresenceOverride } from "../../../kernel/presence.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, rejectInjectionFlags, type ParsedArgs } from "../args.js";
@@ -140,6 +142,14 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const branch = (() => {
+    try {
+      return resolveCurrentBranch(repoRoot);
+    } catch {
+      return "";
+    }
+  })();
   const changedPaths = (stringFlag(args.flags, "paths") ?? "").split(",").filter(Boolean);
   const risk = classifyRisk(
     { changedPaths, commands: [], changeTypes: [] },
@@ -148,7 +158,41 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
   );
 
   if (!risk.autoDecisionAllowed) {
+    const runId = `dec-${randomUUID().slice(0, 8)}`;
+    const headSha = (() => {
+      try {
+        return computeWorktreeQuad(repoRoot).head_sha;
+      } catch {
+        return "";
+      }
+    })();
+    const l2Ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+    try {
+      l2Ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "escalated",
+        kind: "escalated",
+        decision: "ESCALATE_HUMAN",
+        reason: risk.reasons.join("; ") || question,
+        evidence_ref: "",
+        result: "l2_requires_human",
+        rollback_plan: "",
+        payload: {
+          gate: "decision",
+          tier: "L2",
+          repo: repoSlug,
+          branch,
+          head_sha: headSha,
+          question,
+          reasons: risk.reasons,
+        },
+      });
+    } finally {
+      l2Ledger.close();
+    }
     return okOutput("decision", {
+      runId,
       decision: "ESCALATE_HUMAN",
       tier: "L2",
       reasons: risk.reasons,
@@ -271,7 +315,16 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       evidence_ref: verdictFile ?? "",
       result: "escalated",
       rollback_plan: "",
-      payload: { gate: "decision", question, presence, model_family: modelFamily, ...usage },
+      payload: {
+        gate: "decision",
+        repo: repoSlug,
+        branch,
+        head_sha: quad.head_sha,
+        question,
+        presence,
+        model_family: modelFamily,
+        ...usage,
+      },
     });
     return okOutput("decision", {
       runId,
@@ -289,8 +342,51 @@ export function handleStatus(ctx: CliRuntimeContext) {
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
   try {
     const runs = ledger.listRuns();
+    const events = ledger.listEvents();
+    const escalationEval = evaluateEscalations(runs, events);
+    const createdAtByRun = new Map<string, string>();
+    for (const ev of events) {
+      if (ev.kind === "run_created" && !createdAtByRun.has(ev.run_id)) createdAtByRun.set(ev.run_id, ev.at);
+    }
+    const existingIds = new Set(runs.map((r) => r.run_id));
+    const enrichedRuns = runs.map((r) => {
+      const supersededReason = escalationEval.supersededByRunId.get(r.run_id);
+      const escalationReason = escalationEval.reasonByRunId.get(r.run_id);
+      const createdSeq = escalationEval.createdSeqByRunId.get(r.run_id);
+      return {
+        ...r,
+        ...(createdAtByRun.has(r.run_id) ? { created_at: createdAtByRun.get(r.run_id) } : {}),
+        ...(createdSeq !== undefined ? { created_seq: createdSeq } : {}),
+        ...(supersededReason ? { superseded: true, superseded_reason: supersededReason } : {}),
+        ...(escalationReason && (r.status === "escalated" || r.decision === "ESCALATE_HUMAN")
+          ? { escalation_reason: escalationReason }
+          : {}),
+      };
+    });
+    const standaloneActive = escalationEval.active
+      .filter((e) => !existingIds.has(e.runId))
+      .map((e) => ({
+        run_id: e.runId,
+        repo: e.repo,
+        branch: e.branch,
+        base_sha: "",
+        head_sha: e.headSha,
+        gate: e.gate,
+        round: 1,
+        status: "escalated",
+        author_session_id: e.authorSessionId ?? "unknown",
+        reviewer_session_id: null,
+        decision: "ESCALATE_HUMAN",
+        settle_token: null,
+        settled_at: e.updatedAt,
+        updated_at: e.updatedAt,
+        ...(e.createdAt ? { created_at: e.createdAt } : {}),
+        ...(e.createdSeq !== undefined ? { created_seq: e.createdSeq } : {}),
+        escalation_reason: e.reason,
+      }));
+    const allStatusRuns = [...enrichedRuns, ...standaloneActive];
     const paused = ledger.getKv("paused") === "1";
-    return okOutput("status", { paused, count: runs.length, runs });
+    return okOutput("status", { paused, count: allStatusRuns.length, runs: allStatusRuns });
   } finally {
     ledger.close();
   }
@@ -306,28 +402,13 @@ export function handleDismiss(args: ParsedArgs, ctx: CliRuntimeContext) {
   const reason = stringFlag(args.flags, "reason")?.trim() || "Dismissed by operator";
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
   try {
-    const run = ledger.getRun(runId);
-    if (!run) return errorOutput("dismiss", "RUN_NOT_FOUND", `Run ${runId} not found.`, 1);
-    if (run.status !== "escalated" && run.decision !== "ESCALATE_HUMAN") {
-      return errorOutput("dismiss", "NOT_ESCALATED", `Run ${runId} is not an escalated run.`, 1);
+    const res = ledger.dismissEscalation(runId, reason, new Date().toISOString());
+    if (!res.ok) {
+      return res.code === "RUN_NOT_FOUND"
+        ? errorOutput("dismiss", "RUN_NOT_FOUND", `Run ${runId} not found.`, 1)
+        : errorOutput("dismiss", "NOT_ESCALATED", `Run ${runId} is not an escalated run.`, 1);
     }
-    const existing = ledger.listEvents(runId);
-    if (existing.some((ev) => ev.result === "escalation_dismissed")) {
-      return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: true });
-    }
-    ledger.appendEvent({
-      run_id: runId,
-      at: new Date().toISOString(),
-      phase: run.status,
-      kind: "state_changed",
-      decision: "",
-      reason,
-      evidence_ref: "",
-      result: "escalation_dismissed",
-      rollback_plan: "",
-      payload: { dismissed: true },
-    });
-    return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: false });
+    return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: res.alreadyDismissed });
   } finally {
     ledger.close();
   }

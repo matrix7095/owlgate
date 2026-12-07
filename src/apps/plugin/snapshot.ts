@@ -138,6 +138,8 @@ export function buildLiveSnapshot(input: {
     decision: typeof r["decision"] === "string" ? r["decision"] : null,
     updated_at: String(r["updated_at"] ?? ""),
     ...(typeof r["created_at"] === "string" ? { created_at: r["created_at"] } : {}),
+    ...(typeof r["created_seq"] === "number" ? { created_seq: r["created_seq"] } : {}),
+    ...(typeof r["author_session_id"] === "string" ? { author_session_id: r["author_session_id"] } : {}),
     ...(r["superseded"] === true ? { superseded: true } : {}),
     ...(typeof r["superseded_reason"] === "string" ? { superseded_reason: r["superseded_reason"] as EscalationSupersedeReason } : {}),
     ...(typeof r["escalation_reason"] === "string" ? { escalation_reason: r["escalation_reason"] } : {}),
@@ -154,6 +156,7 @@ export function buildLiveSnapshot(input: {
     ...(e.headSha ? { headSha: e.headSha } : {}),
     gate: e.gate,
     ...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
+    ...(e.authorSessionId ? { authorSessionId: e.authorSessionId } : {}),
     workspaceId: null,
     terminalId: null,
   }));
@@ -236,13 +239,19 @@ export interface OrcaRunContext {
   readonly sessions: readonly { readonly workspaceId: string | null; readonly createdAt: number | null; readonly updatedAt: number; readonly messageCount: number; readonly totalTokens: number }[];
 }
 
-/** The one Orca workspace a run belongs to: same branch, narrowed by repo name when several share the branch. */
+/** The one Orca workspace a run belongs to: same branch, verified against repo identity when repo is known. */
 export function matchRunWorkspace(ctx: OrcaRunContext, repo: string, branch: string | undefined): string | null {
   if (!branch) return null;
   const sameBranch = ctx.workspaces.filter((w) => w.branch === branch);
-  if (sameBranch.length <= 1) return sameBranch[0]?.id ?? null;
-  const name = repo.split("/").pop()!.toLowerCase();
-  const named = sameBranch.filter((w) => (w.project ?? "").toLowerCase() === name || w.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()!.toLowerCase() === name);
+  if (sameBranch.length === 0) return null;
+  const name = repo.trim() ? repo.split("/").pop()!.toLowerCase() : "";
+  if (!name) return sameBranch.length === 1 ? sameBranch[0]!.id : null;
+  const named = sameBranch.filter((w) => {
+    const project = (w.project ?? "").trim().toLowerCase();
+    if (project) return project === name;
+    const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).map((p) => p.toLowerCase());
+    return parts.at(-1) === name || parts.at(-2) === name;
+  });
   return named.length === 1 ? named[0]!.id : null;
 }
 
@@ -271,11 +280,12 @@ export function attachOrcaContext(snap: CockpitSnapshot, ctx: OrcaRunContext): C
     const wsId = matchRunWorkspace(ctx, esc.repo, esc.branch);
     if (!wsId) return esc;
     const agents = ctx.agentsByWorkspace.get(wsId) ?? [];
-    const agent = agents.find((a) => a.state === "working") ?? agents[0];
+    // Only bind a terminal when unambiguous (single agent in the workspace); otherwise open the workspace safely.
+    const agent = agents.length === 1 ? agents[0] : undefined;
     return {
       ...esc,
       workspaceId: wsId,
-      ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : {}),
+      ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : { terminalId: null }),
     };
   });
   return { ...snap, activeRuns, pendingEscalations, recentRuns };

@@ -84,6 +84,17 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
         updated_at: ev.at,
       });
     } else if (ev.kind === "settled") {
+      const VALID_VERDICT_DECISIONS = new Set([
+        "APPROVED",
+        "REJECTED",
+        "DECIDE",
+        "WAIVE_AND_MERGE",
+        "EXTEND",
+        "ESCALATE_HUMAN",
+      ]);
+      const payloadDecision = typeof ev.payload["decision"] === "string" ? ev.payload["decision"] : "";
+      const eventDecision = VALID_VERDICT_DECISIONS.has(ev.decision) ? ev.decision : "";
+      const resolvedDecision = payloadDecision || eventDecision;
       runs.set(ev.run_id, {
         ...existing,
         status: ev.phase,
@@ -91,10 +102,7 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
           typeof ev.payload["reviewer_session_id"] === "string"
             ? ev.payload["reviewer_session_id"]
             : existing.reviewer_session_id,
-        decision:
-          typeof ev.payload["decision"] === "string"
-            ? (ev.payload["decision"] as RunRecord["decision"])
-            : existing.decision,
+        decision: resolvedDecision ? (resolvedDecision as RunRecord["decision"]) : existing.decision,
         settled_at: ev.at,
         updated_at: ev.at,
       });

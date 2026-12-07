@@ -917,7 +917,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       const args = ["dismiss", req.runId, ...(req.reason ? ["--reason", req.reason] : [])];
       const res = await callHostCli(orca, req.hostId, args, undefined, { timeoutMs: ACTION_TIMEOUT_MS });
       if (!res.ok) {
-        const err = res.output?.error?.message ?? res.error ?? "标记已处理失败";
+        const isUnknownCmd = res.output?.error?.code === "UNKNOWN_COMMAND";
+        const err = isUnknownCmd
+          ? "远程主机 CLI 版本较旧，不支持标记处理，请先在底部升级 CLI"
+          : (res.output?.error?.message ?? res.error ?? "标记已处理失败");
         logDiag(orca, { level: "error", event: "escalation.dismiss", hostId: req.hostId, durationMs: Date.now() - t0, detail: `${req.runId}: ${err}` });
         return { ok: false, error: err };
       }

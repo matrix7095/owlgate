@@ -20,7 +20,13 @@ export async function handleKetchup(args: ParsedArgs, ctx: CliRuntimeContext) {
     const windowStart = new Date(now.getTime() - 10 * 3_600_000).toISOString();
     const windowEnd = now.toISOString();
 
-    const escalated = events.filter((e) => e.phase === "escalated" || e.decision === "ESCALATE_HUMAN");
+    const dismissedRunIds = new Set(events.filter((e) => e.result === "escalation_dismissed").map((e) => e.run_id));
+    const escalated = events.filter(
+      (e) =>
+        e.result !== "escalation_dismissed" &&
+        !dismissedRunIds.has(e.run_id) &&
+        (e.phase === "escalated" || e.decision === "ESCALATE_HUMAN"),
+    );
     const delegated = events.filter((e) => e.result === "delegated");
     const mergedPrs = events.filter((e) => e.result === "merged_confirmed");
     const manual = events.filter((e) => e.payload["manual"] === true);

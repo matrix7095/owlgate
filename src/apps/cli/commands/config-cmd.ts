@@ -171,26 +171,53 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
         if (e.kind === "settled") settledByRun.set(e.run_id, e.payload);
         if (e.kind === "run_created" && !createdAtByRun.has(e.run_id)) createdAtByRun.set(e.run_id, e.at);
       }
-      const visibleRuns = [...priorityRuns, ...recentOther].map((r) => {
-        const p = settledByRun.get(r.run_id) ?? {};
-        const pick = (k: string, t: "string" | "number") => (typeof p[k] === t ? { [k]: p[k] } : {});
-        const supersededReason = escalationEval.supersededByRunId.get(r.run_id);
-        const escalationReason = escalationEval.reasonByRunId.get(r.run_id);
-        return {
-          ...r,
-          ...(createdAtByRun.has(r.run_id) ? { created_at: createdAtByRun.get(r.run_id) } : {}),
-          ...(supersededReason ? { superseded: true, superseded_reason: supersededReason } : {}),
-          ...(escalationReason && (r.status === "escalated" || r.decision === "ESCALATE_HUMAN")
-            ? { escalation_reason: escalationReason }
-            : {}),
-          ...pick("agent", "string"),
-          ...pick("model", "string"),
-          ...pick("model_family", "string"),
-          ...pick("tokens", "number"),
-          ...pick("duration_ms", "number"),
-          ...(typeof p["blockingCount"] === "number" ? { findings: p["blockingCount"] } : typeof p["findingsCount"] === "number" ? { findings: p["findingsCount"] } : {}),
-        };
-      });
+      const existingRunIds = new Set(allRuns.map((r) => r.run_id));
+      const standaloneEscalationRuns = escalationEval.active
+        .filter((e) => !existingRunIds.has(e.runId))
+        .map((e) => ({
+          run_id: e.runId,
+          repo: e.repo,
+          branch: e.branch,
+          base_sha: "",
+          head_sha: e.headSha,
+          gate: e.gate,
+          round: 1,
+          status: "escalated",
+          author_session_id: e.authorSessionId ?? "unknown",
+          reviewer_session_id: null,
+          decision: "ESCALATE_HUMAN",
+          settle_token: null,
+          settled_at: e.updatedAt,
+          updated_at: e.updatedAt,
+          ...(e.createdAt ? { created_at: e.createdAt } : {}),
+          ...(e.createdSeq !== undefined ? { created_seq: e.createdSeq } : {}),
+          escalation_reason: e.reason,
+        }));
+      const visibleRuns = [
+        ...standaloneEscalationRuns,
+        ...[...priorityRuns, ...recentOther].map((r) => {
+          const p = settledByRun.get(r.run_id) ?? {};
+          const pick = (k: string, t: "string" | "number") => (typeof p[k] === t ? { [k]: p[k] } : {});
+          const supersededReason = escalationEval.supersededByRunId.get(r.run_id);
+          const escalationReason = escalationEval.reasonByRunId.get(r.run_id);
+          const createdSeq = escalationEval.createdSeqByRunId.get(r.run_id);
+          return {
+            ...r,
+            ...(createdAtByRun.has(r.run_id) ? { created_at: createdAtByRun.get(r.run_id) } : {}),
+            ...(createdSeq !== undefined ? { created_seq: createdSeq } : {}),
+            ...(supersededReason ? { superseded: true, superseded_reason: supersededReason } : {}),
+            ...(escalationReason && (r.status === "escalated" || r.decision === "ESCALATE_HUMAN")
+              ? { escalation_reason: escalationReason }
+              : {}),
+            ...pick("agent", "string"),
+            ...pick("model", "string"),
+            ...pick("model_family", "string"),
+            ...pick("tokens", "number"),
+            ...pick("duration_ms", "number"),
+            ...(typeof p["blockingCount"] === "number" ? { findings: p["blockingCount"] } : typeof p["findingsCount"] === "number" ? { findings: p["findingsCount"] } : {}),
+          };
+        }),
+      ];
 
       return okOutput("config", {
         repoRoot,

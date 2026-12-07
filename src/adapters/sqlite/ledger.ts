@@ -542,6 +542,53 @@ export class SqliteLedger implements Store {
     };
   }
 
+  dismissEscalation(
+    runId: string,
+    reason: string,
+    at: string,
+  ):
+    | { readonly ok: true; readonly alreadyDismissed: boolean }
+    | { readonly ok: false; readonly code: "RUN_NOT_FOUND" | "NOT_ESCALATED" } {
+    this.assertWritable();
+    return this.withImmediateTransaction(() => {
+      const run = this.getRun(runId);
+      const events = this.listEvents(runId);
+      if (!run && events.length === 0) {
+        return { ok: false, code: "RUN_NOT_FOUND" };
+      }
+      const isEscalated =
+        run?.status === "escalated" ||
+        run?.decision === "ESCALATE_HUMAN" ||
+        events.some((ev) => ev.kind === "escalated" || ev.phase === "escalated" || ev.decision === "ESCALATE_HUMAN");
+      if (!isEscalated) {
+        return { ok: false, code: "NOT_ESCALATED" };
+      }
+      if (events.some((ev) => ev.result === "escalation_dismissed")) {
+        return { ok: true, alreadyDismissed: true };
+      }
+      this.db
+        .prepare(
+          `INSERT INTO events
+            (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          runId,
+          at,
+          "completed",
+          "state_changed",
+          "",
+          reason,
+          "",
+          "escalation_dismissed",
+          "",
+          JSON.stringify({ dismissed: true }),
+        );
+      this.syncRunsTable();
+      return { ok: true, alreadyDismissed: false };
+    });
+  }
+
   close(): void {
     this.db.close();
   }

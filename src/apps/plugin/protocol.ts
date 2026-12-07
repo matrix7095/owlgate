@@ -52,6 +52,7 @@ export interface PendingEscalationView {
   readonly updatedAt?: string;
   readonly workspaceId?: string | null;
   readonly terminalId?: string | null;
+  readonly authorSessionId?: string;
   readonly authorAgent?: string;
   readonly authorState?: string;
 }

@@ -91,7 +91,7 @@ describe("evaluateEscalations read model", () => {
 
     const events: EscalationResolutionEvent[] = [
       { seq: 1, run_id: "qa-merged", at: "2026-12-07T03:00:00Z", kind: "settled", reason: "merged later" },
-      { seq: 2, run_id: "merge-1", at: "2026-12-07T03:05:00Z", kind: "settled", result: "merged_confirmed", payload: { head_sha: "sha-m" } },
+      { seq: 2, run_id: "merge-1", at: "2026-12-07T03:05:00Z", kind: "settled", result: "merged_confirmed", payload: { repo: "matrix7095/owlgate", branch: "feat/a", head_sha: "sha-m" } },
       { seq: 3, run_id: "qa-att", at: "2026-12-07T03:00:00Z", kind: "settled", reason: "attested later" },
       { seq: 4, run_id: "qa-att-manual", at: "2026-12-07T03:06:00Z", kind: "attestation_issued", payload: { repo: "matrix7095/owlgate", head_sha: "sha-a" } },
       { seq: 5, run_id: "qa-dis", at: "2026-12-07T03:00:00Z", kind: "settled", reason: "abandoned branch" },
@@ -103,7 +103,7 @@ describe("evaluateEscalations read model", () => {
     expect(res.supersededByRunId.get("qa-merged")).toBe("superseded_by_merge");
     expect(res.supersededByRunId.get("qa-att")).toBe("superseded_by_attestation");
     expect(res.supersededByRunId.get("qa-dis")).toBe("dismissed");
-    expect(res.active).toEqual([
+    expect(res.active).toMatchObject([
       {
         runId: "arb-live",
         repo: "matrix7095/owlgate",
@@ -113,6 +113,7 @@ describe("evaluateEscalations read model", () => {
         tier: "ARBITRATION",
         reason: "P0 unresolved",
         updatedAt: "2026-12-07T03:00:00.000Z",
+        createdSeq: 7,
       },
     ]);
   });
@@ -133,6 +134,57 @@ describe("evaluateEscalations read model", () => {
 
     const res = evaluateEscalations([decEsc, sameShaReject, branchlessA, branchlessB]);
     expect(res.active.map((e) => e.runId)).toEqual(["b-2", "b-1", "dec-1"]);
+  });
+
+  it("enforces F1/F2/F6/F7/F8/F9 invariants on merges, standalone escalations, fast-path attestations, waivers, unsettled retries, and branch coalescing", () => {
+    const sha = "a".repeat(40);
+    // F1: merge in another repo/branch or without repo identity must NOT clear a fork escalation sharing the same SHA.
+    const forkEsc = makeRun({ run_id: "q-fork", repo: "fork/project", branch: "fix", head_sha: sha });
+    expect(
+      evaluateEscalations([forkEsc], [
+        { seq: 2, run_id: "merge-7", at: "2026-12-07T04:00:00Z", kind: "settled", result: "merged_confirmed", payload: { repo: "upstream/project", branch: "other", head_sha: sha } },
+        { seq: 3, run_id: "merge-8", at: "2026-12-07T04:01:00Z", kind: "settled", result: "merged_confirmed", payload: { head_sha: sha } },
+      ]).active.map((e) => e.runId),
+    ).toEqual(["q-fork"]);
+
+    // F2: standalone escalated event (without run_created) enters active escalations.
+    const standaloneEv: EscalationResolutionEvent = {
+      seq: 1,
+      run_id: "dec-standalone",
+      at: "2026-12-07T03:00:00Z",
+      phase: "escalated",
+      kind: "escalated",
+      decision: "ESCALATE_HUMAN",
+      result: "escalated",
+      reason: "Review needed",
+      payload: { gate: "decision", repo: "org/r", branch: "feat/x", head_sha: sha },
+    };
+    expect(evaluateEscalations([], [standaloneEv]).active).toMatchObject([{ runId: "dec-standalone", reason: "Review needed" }]);
+
+    // F6: fast-path attestation with SHA only in evidence_ref tag clears escalation.
+    const fastAttEsc = makeRun({ run_id: "q-fast", repo: "org/r", branch: "fix", head_sha: sha });
+    expect(
+      evaluateEscalations([fastAttEsc], [
+        { seq: 2, run_id: "reuse", at: "2026-12-07T04:00:00Z", kind: "attestation_issued", result: "reused", evidence_ref: `refs/tags/owlgate/attest/${sha}`, payload: { repo: "org/r", patch_id: "p", verdict: "APPROVED" } },
+      ]).supersededByRunId.get("q-fast"),
+    ).toBe("superseded_by_attestation");
+
+    // F7: arbitration waiver recorded in event decision column supersedes disputed head.
+    const arbQa = makeRun({ run_id: "q-arb", repo: "org/r", branch: "fix", head_sha: sha, created_seq: 1 });
+    const arbRun = makeRun({ run_id: "arb-1", repo: "org/r", branch: "fix", head_sha: sha, gate: "arbitration", status: "completed", decision: null, created_seq: 3, updated_at: "2026-12-07T03:05:00Z" });
+    expect(
+      evaluateEscalations([arbQa, arbRun], [
+        { seq: 4, run_id: "arb-1", at: "2026-12-07T03:05:00Z", phase: "completed", kind: "settled", decision: "WAIVE_AND_MERGE", payload: { gate: "arbitration" } },
+      ]).active,
+    ).toEqual([]);
+
+    // F8: unsettled running retry must NOT hide an unresolved escalation.
+    const runningRetry = makeRun({ run_id: "q-retry", repo: "org/r", branch: "fix", head_sha: sha, status: "running", decision: null, updated_at: "2026-12-07T03:10:00Z" });
+    expect(evaluateEscalations([arbQa, runningRetry]).active.map((e) => e.runId)).toEqual(["q-arb"]);
+
+    // F9: two escalated gates on one (repo, branch) coalesce to the newest single pending card.
+    const arbEsc = makeRun({ run_id: "arb-esc", repo: "org/r", branch: "fix", head_sha: sha, gate: "arbitration", status: "escalated", decision: "ESCALATE_HUMAN", created_seq: 5, updated_at: "2026-12-07T03:12:00Z" });
+    expect(evaluateEscalations([arbQa, arbEsc]).active.map((e) => e.runId)).toEqual(["arb-esc"]);
   });
 });
 
@@ -224,6 +276,39 @@ describe("owlgate dismiss CLI and config show projection", () => {
     const afterCfg = await runCli(["config", "show", "--no-models=true", "--json"], { cwd: dir, ledgerPath });
     expect((afterCfg.output.data?.["ketchup"] as { pendingEscalations: number }).pendingEscalations).toBe(0);
 
+    // F4: status fallback preserves dismissal metadata; F5: morning brief excludes dismissed escalation.
+    const statusRes = await runCli(["status", "--json"], { cwd: dir, ledgerPath });
+    const statusRuns = statusRes.output.data?.["runs"] as Array<{ run_id: string; superseded?: boolean; superseded_reason?: string }>;
+    expect(statusRuns.find((r) => r.run_id === "qa-esc-1")).toMatchObject({ superseded: true, superseded_reason: "dismissed" });
+
+    const ketchupRes = await runCli(["ketchup", "--json"], { cwd: dir, ledgerPath });
+    expect((ketchupRes.output.data?.["stats"] as { pending_escalations: number }).pending_escalations).toBe(0);
+
+    // F2: standalone decision escalation without run_created can be surfaced and dismissed.
+    const standaloneLedger = new SqliteLedger(ledgerPath);
+    try {
+      standaloneLedger.appendEvent({
+        run_id: "dec-solo-1",
+        at: "2026-12-07T03:10:00.000Z",
+        phase: "escalated",
+        kind: "escalated",
+        decision: "ESCALATE_HUMAN",
+        reason: "Needs operator choice",
+        evidence_ref: "",
+        result: "escalated",
+        rollback_plan: "",
+        payload: { gate: "decision", repo: "matrix7095/owlgate", branch: "feat/solo", head_sha: "head3" },
+      });
+    } finally {
+      standaloneLedger.close();
+    }
+    const soloCfg = await runCli(["config", "show", "--no-models=true", "--json"], { cwd: dir, ledgerPath });
+    expect((soloCfg.output.data?.["ketchup"] as { pendingEscalations: number }).pendingEscalations).toBe(1);
+    const soloDismiss = await runCli(["dismiss", "dec-solo-1", "--json"], { cwd: dir, ledgerPath });
+    expect(soloDismiss.exitCode).toBe(0);
+    const soloAfter = await runCli(["config", "show", "--no-models=true", "--json"], { cwd: dir, ledgerPath });
+    expect((soloAfter.output.data?.["ketchup"] as { pendingEscalations: number }).pendingEscalations).toBe(0);
+
     const verifyLedger = new SqliteLedger(ledgerPath);
     try {
       const currentRuns = verifyLedger.listRuns();
@@ -306,6 +391,24 @@ describe("plugin escalation context, jump fallback, and dismiss handler", () => 
       authorAgent: "claude",
       authorState: "working",
     });
+
+    // F3: never match a workspace belonging to another repo on the same branch, and never pick an arbitrary terminal when multiple agents exist.
+    const wrongRepo = attachOrcaContext(snap, {
+      workspaces: [{ id: "wrong", path: "/two/unrelated", branch: "feat/stuck", project: "unrelated" }],
+      agentsByWorkspace: new Map([["wrong", [{ terminalId: "unrelated-terminal", agent: "claude", state: "working" }]]]),
+      sessions: [],
+    });
+    expect(wrongRepo.pendingEscalations[0]).toMatchObject({ workspaceId: null, terminalId: null });
+
+    const multiAgent = attachOrcaContext(snap, {
+      workspaces: [{ id: "ws-stuck", path: "/repo/stuck", branch: "feat/stuck", project: "owlgate" }],
+      agentsByWorkspace: new Map([["ws-stuck", [
+        { terminalId: "term-a", agent: "claude", state: "working" },
+        { terminalId: "term-b", agent: "codex", state: "idle" },
+      ]]]),
+      sessions: [],
+    });
+    expect(multiAgent.pendingEscalations[0]).toMatchObject({ workspaceId: "ws-stuck", terminalId: null });
   });
 
   it("falls back to workspace.open when terminal.focus fails and wires escalation.dismiss to CLI", async () => {

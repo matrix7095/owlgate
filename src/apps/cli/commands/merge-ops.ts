@@ -161,6 +161,15 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
 
     if (prep.action === "stop_unattested" || prep.action === "escalate_human") {
       if (prep.action === "escalate_human") {
+        const mergeBranch =
+          (tag ? ledger.getRun(tag.attestation.run_id)?.branch : undefined) ??
+          (() => {
+            try {
+              return resolveCurrentBranch(repoRoot);
+            } catch {
+              return "";
+            }
+          })();
         ledger.appendEvent({
           run_id: `merge-${prRef}`,
           at: new Date().toISOString(),
@@ -171,7 +180,14 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
           evidence_ref: `pr:${prRef}`,
           result: "rebase_limit_reached",
           rollback_plan: "",
-          payload: { prRef, rebaseCount: rebaseCount + 1 },
+          payload: {
+            gate: "merge",
+            repo: repoSlug,
+            ...(mergeBranch ? { branch: mergeBranch } : {}),
+            head_sha: pr.headSha,
+            prRef,
+            rebaseCount: rebaseCount + 1,
+          },
         });
       }
       return errorOutput("merge", prep.action.toUpperCase(), prep.reason, 1);
@@ -259,6 +275,7 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
     }
 
     const mergedAt = new Date().toISOString();
+    const mergedBranch = tag ? ledger.getRun(tag.attestation.run_id)?.branch : undefined;
     ledger.setKv(`merge:${prRef}`, JSON.stringify({ headSha: pr.headSha, mergedAt }));
     ledger.appendEvent({
       run_id: `merge-${prRef}`,
@@ -270,7 +287,13 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
       evidence_ref: `pr:${prRef}`,
       result: "merged_confirmed",
       rollback_plan: `git revert -m 1 ${pr.headSha}`,
-      payload: { prRef, head_sha: pr.headSha, targetBranch: defaultBranch },
+      payload: {
+        prRef,
+        repo: repoSlug,
+        ...(mergedBranch ? { branch: mergedBranch } : {}),
+        head_sha: pr.headSha,
+        targetBranch: defaultBranch,
+      },
     });
 
     const createdFollowUps: string[] = [];
