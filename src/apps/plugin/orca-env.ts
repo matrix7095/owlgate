@@ -227,22 +227,28 @@ export function discoverOrcaCliHosts(orcaBin = resolveOrcaCliBin()): {
 
 const CLI_HOSTS_CACHE_TTL_MS = 2 * 60_000;
 type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
-let cliHostsCache: { readonly atMs: number; readonly result: CliHostsRes } | null = null;
+let cliHostsCache: { readonly atMs: number; readonly stamp: string | null; readonly result: CliHostsRes } | null = null;
 let cliHostsInFlight: Promise<CliHostsRes> | null = null;
 export const clearOrcaCliHostsCache = (): void => { cliHostsCache = null; pairedEnvsCache = null; };
 
 export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts: { readonly force?: boolean } = {}): Promise<CliHostsRes> {
-  if (!opts.force && cliHostsCache && Date.now() - cliHostsCache.atMs < CLI_HOSTS_CACHE_TTL_MS) return cliHostsCache.result;
+  const stamp = environmentsFileStamp();
+  const stampMatches = cliHostsCache !== null && (stamp === null ? cliHostsCache.stamp === null : cliHostsCache.stamp === stamp);
+  if (!opts.force && cliHostsCache && stampMatches && Date.now() - cliHostsCache.atMs < CLI_HOSTS_CACHE_TTL_MS) return cliHostsCache.result;
   if (!opts.force && cliHostsInFlight) return cliHostsInFlight;
   const run = (async () => {
     try {
       const { stdout } = await execFileAsync(orcaBin, ["host", "list", "--json"], { encoding: "utf8", timeout: 6_000 });
       const result = { hosts: parseOrcaHostListJson(stdout) };
-      cliHostsCache = { atMs: Date.now(), result };
+      cliHostsCache = { atMs: Date.now(), stamp, result };
       return result;
     } catch (err) {
       const error = extractExecErrorDetail(err);
-      return cliHostsCache && cliHostsCache.result.hosts.length > 0 ? { hosts: cliHostsCache.result.hosts, error } : { hosts: [] as readonly OrcaCliHostEntry[], error };
+      if (cliHostsCache && stamp !== null && cliHostsCache.stamp === stamp && cliHostsCache.result.hosts.length > 0) {
+        return { hosts: cliHostsCache.result.hosts, error };
+      }
+      cliHostsCache = null;
+      return { hosts: [] as readonly OrcaCliHostEntry[], error };
     }
   })().finally(() => { if (cliHostsInFlight === run) cliHostsInFlight = null; });
   return (cliHostsInFlight = run);
@@ -252,20 +258,10 @@ interface CachedEnvWorktree {
   readonly selector: string;
   readonly isWindows: boolean;
   readonly repos: readonly { readonly path: string; readonly name: string }[];
-  readonly worktreeIds: readonly string[];
 }
 
 const envWorktreeCache = new Map<string, CachedEnvWorktree>();
 const envWorktreeInFlight = new Map<string, Promise<CachedEnvWorktree | null>>();
-
-/** Checks already-cached paired environment worktree lists without spawning any subprocess. */
-export function findCachedPairedEnvForWorkspace(workspaceId: string): string | null {
-  if (!workspaceId) return null;
-  for (const [envName, cached] of envWorktreeCache.entries()) {
-    if (cached.worktreeIds.includes(workspaceId)) return envName;
-  }
-  return null;
-}
 
 export function extractExecErrorDetail(err: unknown): string {
   if (!err || typeof err !== "object") return String(err);
@@ -649,7 +645,7 @@ export async function listPairedEnvironmentsAsync(
     return pairedEnvsCache.envs;
   }
   if (!opts.force && pairedEnvsInFlight) return pairedEnvsInFlight;
-  const run = runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)
+  const run = runOrcaJsonAsync(orcaBin, ["environment", "list"], 6_000)
     .then((listed) => {
       const envs = parsePairedEnvironments((listed as { result?: { environments?: unknown } }).result?.environments);
       pairedEnvsCache = { stamp, envs };
@@ -763,8 +759,7 @@ function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktree
     const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/);
     repos.push({ path: w.path, name: parts[parts.length - 1] || w.displayName || w.path });
   }
-  const worktreeIds = wts.map((w) => w.id).filter((id): id is string => typeof id === "string" && id.length > 0);
-  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos, worktreeIds };
+  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos };
 }
 
 function resolvePairedEnvWorktree(orcaBin: string, envName: string): CachedEnvWorktree | null {
