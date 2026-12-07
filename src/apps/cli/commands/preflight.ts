@@ -77,8 +77,10 @@ export function runEmpiricalReproForVerdict(input: {
 
 export function verifyPriorReprosFixed(input: {
   readonly repoRoot: string;
+  readonly baseSha?: string;
   readonly headSha: string;
   readonly priorVerdict: Verdict;
+  readonly priorFindings?: readonly Verdict["findings"][number][];
   readonly priorBlockingIds?: readonly string[];
   readonly config: OwlGateConfig | null;
 }): {
@@ -90,7 +92,8 @@ export function verifyPriorReprosFixed(input: {
   if (filterSet !== null && filterSet.size === 0) {
     return { stillFailingIds: [], fixedIds: [], inconclusiveIds: [] };
   }
-  const targets = input.priorVerdict.findings.filter(
+  const sourceFindings = input.priorFindings ?? input.priorVerdict.findings;
+  const targets = sourceFindings.filter(
     (f) =>
       f.resolved !== true &&
       (f.severity === "P0" || f.severity === "P1") &&
@@ -106,6 +109,24 @@ export function verifyPriorReprosFixed(input: {
     ...(input.config?.setup?.command ? { setupCommand: input.config.setup.command } : {}),
     ...(input.config?.setup?.keep ? { keepDirs: input.config.setup.keep } : {}),
   });
+  let baseWt: ReturnType<WorktreePool["acquire"]> | null = null;
+  const getBaseWt = () => {
+    if (!input.baseSha) return null;
+    if (!baseWt) {
+      baseWt = pool.acquire({
+        sha: input.baseSha,
+        ...(input.config?.setup?.command ? { setupCommand: input.config.setup.command } : {}),
+        ...(input.config?.setup?.keep ? { keepDirs: input.config.setup.keep } : {}),
+      });
+    }
+    return baseWt;
+  };
+  const releaseBaseWt = () => {
+    if (baseWt) {
+      baseWt.release();
+      baseWt = null;
+    }
+  };
   const runtime = detectContainerRuntime();
   const plan = planSandbox({
     ...(input.config?.sandbox?.image ? { image: input.config.sandbox.image } : {}),
@@ -116,23 +137,67 @@ export function verifyPriorReprosFixed(input: {
   const stillFailingIds: string[] = [];
   const fixedIds: string[] = [];
   const inconclusiveIds: string[] = [];
+  const SHELL_OR_CONTAINER_ERROR_EXITS = new Set([125, 126, 127]);
   try {
     for (const f of targets) {
-      const res = executeReproOnce({
+      // Run twice on head to catch intermittent regressions (matching verifyFindingEmpirically, F2).
+      const run1 = executeReproOnce({
         worktreePath: headWt.path,
         repro: f.repro!,
         plan,
         ...(input.config?.setup?.env ? { allowedEnvKeys: input.config.setup.env } : {}),
       });
-      if (res.outcome === "reproduced") stillFailingIds.push(f.id);
-      else if (res.outcome === "not_reproduced" && res.exitCode === 0) {
-        // Only a clean exit-0 run that does not reproduce the defect certifies a fix; container/shell errors (125/126/127) stay inconclusive.
-        fixedIds.push(f.id);
-      } else {
-        inconclusiveIds.push(f.id);
+      if (run1.outcome === "reproduced") {
+        stillFailingIds.push(f.id);
+        continue;
       }
+      if (run1.outcome !== "not_reproduced") {
+        inconclusiveIds.push(f.id);
+        continue;
+      }
+      const run2 = executeReproOnce({
+        worktreePath: headWt.path,
+        repro: f.repro!,
+        plan,
+        ...(input.config?.setup?.env ? { allowedEnvKeys: input.config.setup.env } : {}),
+      });
+      if (run2.outcome === "reproduced") {
+        stillFailingIds.push(f.id);
+        continue;
+      }
+      if (run2.outcome !== "not_reproduced" || run1.exitCode !== run2.exitCode) {
+        inconclusiveIds.push(f.id);
+        continue;
+      }
+      if (run1.exitCode === 0) {
+        fixedIds.push(f.id);
+        continue;
+      }
+      // For positive-match probes (expect.exit === 0, e.g. `git grep -q`), a healthy base and fixed head both exit non-zero;
+      // verify head matches base's clean non-reproducing exit code before certifying fixed (F2).
+      if (
+        f.repro!.expect.exit === 0 &&
+        run1.exitCode !== null &&
+        !SHELL_OR_CONTAINER_ERROR_EXITS.has(run1.exitCode)
+      ) {
+        const bwt = getBaseWt();
+        if (bwt) {
+          const baseRun = executeReproOnce({
+            worktreePath: bwt.path,
+            repro: f.repro!,
+            plan,
+            ...(input.config?.setup?.env ? { allowedEnvKeys: input.config.setup.env } : {}),
+          });
+          if (baseRun.outcome === "not_reproduced" && baseRun.exitCode === run1.exitCode) {
+            fixedIds.push(f.id);
+            continue;
+          }
+        }
+      }
+      inconclusiveIds.push(f.id);
     }
   } finally {
+    releaseBaseWt();
     headWt.release();
   }
   return { stillFailingIds, fixedIds, inconclusiveIds };

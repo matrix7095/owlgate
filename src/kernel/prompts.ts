@@ -31,6 +31,7 @@ export interface ReviewScopePromptInput {
   readonly preflightSummary?: string;
   readonly waivedFindingIds?: readonly string[];
   readonly verifiedPriorReproIds?: readonly string[];
+  readonly inconclusivePriorReproIds?: readonly string[];
 }
 
 export function buildReviewScopeInstructions(input: ReviewScopePromptInput): string {
@@ -44,24 +45,29 @@ export function buildReviewScopeInstructions(input: ReviewScopePromptInput): str
     );
   } else if (input.scope === "delta") {
     lines.push(
-      `REVIEW SCOPE (DELTA, Round ${input.round}): Verify EVERY prior blocking finding from \`prior_verdict\` against \`fix_diff\` and current files.`,
-      "Block ONLY on (a) an unaddressed prior blocking finding, or (b) a provable defect newly introduced by `fix_diff` and its direct callers. Do NOT raise new findings on code unchanged since the previous round.",
+      `REVIEW SCOPE (DELTA, Round ${input.round}): Verify EVERY prior blocking finding from \`prior_verdict\` against \`fix_diff\`, \`fix_report\` (if provided), and current files.`,
+      "Block ONLY on (a) an unaddressed prior blocking finding, or (b) a provable defect newly introduced by `fix_diff` and its direct callers. Place unrelated observations on unchanged code in non-blocking `follow_ups`.",
       "Freeze each prior finding's `covers` class verbatim; do NOT expand `covers` in later rounds. Record each prior blocking ID in `prior_finding_statuses` as `ADDRESSED` or `NOT_ADDRESSED`.",
     );
   } else if (input.scope === "convergence") {
     lines.push(
       `REVIEW SCOPE (FINAL CONVERGENCE, Round ${input.round}): Block ONLY on (1) an unaddressed prior blocking finding whose original repro/covers defect is still broken, or (2) a crash, security leak, data-loss/corruption bug, or core happy-path breakage newly introduced by \`fix_diff\`.`,
-      "If the original finding is fixed and verified, do NOT keep it open for a newly conceived synthetic edge case; record rare edge cases as non-blocking `follow_ups`.",
+      "If the original finding is fixed and verified, do NOT keep it open for a newly conceived synthetic edge case; record rare edge cases or out-of-scope observations as non-blocking `follow_ups`.",
       "Record each prior blocking ID in `prior_finding_statuses` as `ADDRESSED` or `NOT_ADDRESSED`.",
     );
   } else {
     lines.push(
-      `REVIEW SCOPE (FULL, Round ${input.round}): List EVERY provable blocking issue in this round grouped by root cause, with a \`covers\` input-class description on each P0/P1 finding. Later rounds freeze unchanged code.`,
+      `REVIEW SCOPE (FULL, Round ${input.round}): Evaluate defects against \`change_intent\` (when provided). List EVERY provable blocking issue in this round grouped by root cause, with a bounded \`covers\` list (2-4 concrete testable failure cases) on each P0/P1 finding. Later rounds freeze unchanged code.`,
     );
   }
   if (input.verifiedPriorReproIds && input.verifiedPriorReproIds.length > 0) {
     lines.push(
-      `Kernel already re-executed and confirmed FIXED (no longer reproducing on head) for prior repro finding(s): ${input.verifiedPriorReproIds.join(", ")}.`,
+      `Kernel already re-executed and confirmed FIXED (no longer reproducing on head) for prior repro finding(s): ${input.verifiedPriorReproIds.join(", ")}. Marking any of these \`NOT_ADDRESSED\` without a new reproduced \`repro\` (or P0 with \`risk_flags\`) will be downgraded to a non-blocking follow-up.`,
+    );
+  }
+  if (input.inconclusivePriorReproIds && input.inconclusivePriorReproIds.length > 0) {
+    lines.push(
+      `Kernel could NOT cleanly verify prior repro finding(s) on head (timeout or non-zero error): ${input.inconclusivePriorReproIds.join(", ")}. Inspect these carefully and include a runnable \`repro\` if still broken.`,
     );
   }
   if (input.waivedFindingIds && input.waivedFindingIds.length > 0) {

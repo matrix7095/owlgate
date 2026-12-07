@@ -651,17 +651,58 @@ export class SqliteLedger implements Store {
     readonly latestRejectedBlockingIds: readonly string[];
     readonly rejectedBlockingCounts: readonly number[];
     readonly waivedFindingIds: readonly string[];
+    readonly rejectedSettlementMetaByRun: ReadonlyMap<
+      string,
+      {
+        readonly droppedIds: ReadonlySet<string>;
+        readonly downgradedIds: ReadonlySet<string>;
+        readonly blockingIds: ReadonlySet<string>;
+      }
+    >;
   } {
     const runs = this.listRuns()
       .filter((r) => r.repo === repo && r.branch === branch && r.base_sha === baseSha && r.gate === "release-qa" && r.round > PRE_DISPATCH_ROUND)
       .sort((a, b) => a.round - b.round);
-    const runIds = new Set(runs.map((r) => r.run_id));
     const events = this.listEvents();
+    const qaRunById = new Map<string, RunRecord>();
+    let lastApprovedRound = 0;
+    for (const r of runs) {
+      qaRunById.set(r.run_id, r);
+      if (r.decision === "APPROVED" || r.decision === "WAIVE_AND_MERGE") {
+        lastApprovedRound = Math.max(lastApprovedRound, r.round);
+      }
+    }
+    // A WAIVE_AND_MERGE arbitration settles on its own arbitration run linked via disputed_run_id;
+    // require matching repo and reviewed head_sha (when recorded) so a sibling checkout cannot clear this branch's history (F3).
+    for (const ev of events) {
+      if (ev.kind !== "settled") continue;
+      if (ev.payload["gate"] === "arbitration" && ev.decision === "WAIVE_AND_MERGE") {
+        const disputedId = typeof ev.payload["disputed_run_id"] === "string" ? ev.payload["disputed_run_id"] : null;
+        if (disputedId === null) continue;
+        const disputedRun = qaRunById.get(disputedId);
+        if (!disputedRun) continue;
+        const evRepo = typeof ev.payload["repo"] === "string" ? ev.payload["repo"] : null;
+        const evHead = typeof ev.payload["head_sha"] === "string" ? ev.payload["head_sha"] : null;
+        if (evRepo !== null && evRepo !== repo) continue;
+        if (evHead !== null && evHead !== disputedRun.head_sha) continue;
+        lastApprovedRound = Math.max(lastApprovedRound, disputedRun.round);
+      }
+    }
+    const activeCycleRuns = runs.filter((r) => r.round > lastApprovedRound);
+    const runIds = new Set(activeCycleRuns.map((r) => r.run_id));
     const blockingIdsByRun = new Map<string, readonly string[]>();
     const blockingCountByRun = new Map<string, number>();
+    const rejectedSettlementMetaByRun = new Map<
+      string,
+      {
+        readonly droppedIds: ReadonlySet<string>;
+        readonly downgradedIds: ReadonlySet<string>;
+        readonly blockingIds: ReadonlySet<string>;
+      }
+    >();
     const waived = new Set<string>();
 
-    const rejectedRuns = runs.filter((r) => r.decision === "REJECTED");
+    const rejectedRuns = activeCycleRuns.filter((r) => r.decision === "REJECTED");
     const latestRejectedRun = rejectedRuns.length > 0 ? rejectedRuns[rejectedRuns.length - 1]! : null;
     const latestRejectedRunId = latestRejectedRun?.run_id ?? null;
 
@@ -671,9 +712,28 @@ export class SqliteLedger implements Store {
         const ids = Array.isArray(ev.payload["blockingFindingIds"])
           ? (ev.payload["blockingFindingIds"] as unknown[]).filter((x): x is string => typeof x === "string")
           : [];
+        const droppedIds = new Set<string>();
+        if (Array.isArray(ev.payload["dropped"])) {
+          for (const d of ev.payload["dropped"] as unknown[]) {
+            if (typeof d === "string") droppedIds.add(d);
+            else if (typeof d === "object" && d !== null && typeof (d as Record<string, unknown>)["findingId"] === "string") {
+              droppedIds.add(String((d as Record<string, unknown>)["findingId"]));
+            }
+          }
+        }
+        const downgradedIds = new Set<string>(
+          Array.isArray(ev.payload["downgradedFollowUpIds"])
+            ? (ev.payload["downgradedFollowUpIds"] as unknown[]).filter((x): x is string => typeof x === "string")
+            : [],
+        );
         const cnt = typeof ev.payload["blockingCount"] === "number" ? ev.payload["blockingCount"] : Math.max(1, ids.length);
         blockingIdsByRun.set(ev.run_id, ids);
         blockingCountByRun.set(ev.run_id, cnt);
+        rejectedSettlementMetaByRun.set(ev.run_id, {
+          droppedIds,
+          downgradedIds,
+          blockingIds: new Set(ids),
+        });
       }
       // Scope waivers strictly to EXTEND/WAIVE_AND_MERGE arbitrations targeting the latest rejected run.
       if (
@@ -700,6 +760,7 @@ export class SqliteLedger implements Store {
       latestRejectedBlockingIds,
       rejectedBlockingCounts,
       waivedFindingIds: [...waived],
+      rejectedSettlementMetaByRun,
     };
   }
 

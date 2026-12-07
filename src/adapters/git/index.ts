@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import picomatch from "picomatch";
 import type { Attestation } from "../../contracts/index.js";
 import { ATTESTATION_TAG_PREFIX, attestationTagForSha } from "../../kernel/attestation.js";
 import type { WorktreeQuad } from "../../kernel/ports.js";
@@ -559,6 +560,317 @@ const AGENT_INSTRUCTION_FILE = /(^|\/)(CLAUDE|AGENTS|GEMINI|SKILL)\.md$/i;
 
 export function isPlainDocPath(path: string): boolean {
   return /\.(md|txt|rst)$/i.test(path) && !AGENT_INSTRUCTION_DIR.test(path) && !AGENT_INSTRUCTION_FILE.test(path);
+}
+
+const LOCKFILE_OR_CHANGELOG_RE = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|CHANGELOG\.md)$|^\.changeset\//i;
+const GITATTRIBUTES_RE = /(^|\/)\.gitattributes$/i;
+
+export function classifyReviewDiffTier(relPath: string): 0 | 1 | 2 | 3 {
+  const norm = relPath.replace(/\\/g, "/");
+  if (GITATTRIBUTES_RE.test(norm)) return 0;
+  if (TEST_FILE_RE.test(norm)) return 2;
+  if (isPlainDocPath(norm) || LOCKFILE_OR_CHANGELOG_RE.test(norm)) return 3;
+  return 1;
+}
+
+type ParsedAttrLine =
+  | { readonly kind: "macro"; readonly name: string; readonly tokens: readonly string[] }
+  | { readonly kind: "rule"; readonly pattern: string; readonly tokens: readonly string[] };
+
+function parseGitattributesRawLine(line: string): ParsedAttrLine | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!")) {
+    return null;
+  }
+  if (trimmed.startsWith("[attr]")) {
+    const body = trimmed.slice("[attr]".length);
+    const ws = /\s/.exec(body);
+    if (!ws || ws.index <= 0) return null;
+    const name = body.slice(0, ws.index);
+    const rest = body.slice(ws.index).trim();
+    if (!name || !rest) return null;
+    return { kind: "macro", name, tokens: rest.split(/\s+/).filter(Boolean) };
+  }
+  let pattern = "";
+  let rest = "";
+  if (trimmed.startsWith('"')) {
+    let i = 1;
+    let unescaped = "";
+    while (i < trimmed.length) {
+      const ch = trimmed[i]!;
+      if (ch === "\\" && i + 1 < trimmed.length) {
+        unescaped += trimmed[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        i += 1;
+        break;
+      }
+      unescaped += ch;
+      i += 1;
+    }
+    pattern = unescaped;
+    rest = trimmed.slice(i).trim();
+  } else {
+    const ws = /\s/.exec(trimmed);
+    if (!ws || ws.index <= 0) return null;
+    pattern = trimmed.slice(0, ws.index);
+    rest = trimmed.slice(ws.index).trim();
+  }
+  if (!pattern || !rest) return null;
+  return { kind: "rule", pattern, tokens: rest.split(/\s+/).filter(Boolean) };
+}
+
+function resolveLinguistGeneratedFromTokens(
+  tokens: readonly string[],
+  macros: ReadonlyMap<string, readonly string[]>,
+  visited: ReadonlySet<string> = new Set(),
+): boolean | null {
+  let generated: boolean | null = null;
+  for (const token of tokens) {
+    if (token === "linguist-generated" || token === "linguist-generated=true") {
+      generated = true;
+      continue;
+    }
+    if (
+      token === "-linguist-generated" ||
+      token === "!linguist-generated" ||
+      token === "linguist-generated=false"
+    ) {
+      generated = false;
+      continue;
+    }
+    // Per gitattributes(5), only positive macro references expand; -macro and !macro affect only the macro attribute itself (F7).
+    if (token.startsWith("-") || token.startsWith("!")) continue;
+    const expansion = macros.get(token);
+    if (!expansion || visited.has(token)) continue;
+    const nextVisited = new Set(visited);
+    nextVisited.add(token);
+    const nested = resolveLinguistGeneratedFromTokens(expansion, macros, nextVisited);
+    if (nested !== null) generated = nested;
+  }
+  return generated;
+}
+
+export function listBaseLinguistGeneratedPaths(
+  repoRoot: string,
+  baseSha: string,
+  paths: readonly string[],
+): ReadonlySet<string> {
+  if (paths.length === 0) return new Set();
+  try {
+    // Read committed .gitattributes strictly from baseSha's Git tree so neither head working tree
+    // nor host/repo-local info/attributes or global core.attributesFile can influence review visibility.
+    const treeOut = runGitRaw(repoRoot, ["ls-tree", "-r", "-z", "--name-only", baseSha]);
+    const attrFiles = treeOut
+      .split("\0")
+      .filter((p) => p === ".gitattributes" || p.endsWith("/.gitattributes"))
+      .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+    if (attrFiles.length === 0) return new Set();
+
+    const parsedFiles = attrFiles
+      .map((attrFile) => {
+        const content = readGitFileAtRef(repoRoot, baseSha, attrFile);
+        if (content === null) return null;
+        const lines = content
+          .split(/\r?\n/)
+          .map(parseGitattributesRawLine)
+          .filter((x): x is ParsedAttrLine => x !== null);
+        return { attrFile, isRootAttr: attrFile === ".gitattributes", lines };
+      })
+      .filter((x): x is { attrFile: string; isRootAttr: boolean; lines: ParsedAttrLine[] } => x !== null);
+
+    // Pass 1: collect all top-level [attr] macro definitions before evaluating any rules (supports forward references, F4).
+    const macros = new Map<string, readonly string[]>();
+    for (const file of parsedFiles) {
+      if (!file.isRootAttr) continue;
+      for (const parsed of file.lines) {
+        if (parsed.kind === "macro") {
+          macros.set(parsed.name, parsed.tokens);
+        }
+      }
+    }
+
+    // Pass 2: evaluate attribute rules from shallowest to deepest .gitattributes.
+    const state = new Map<string, boolean>();
+    const normalizedPaths = paths.map((p) => ({ raw: p, norm: p.replace(/\\/g, "/") }));
+    for (const file of parsedFiles) {
+      const dirPrefix = file.isRootAttr ? "" : file.attrFile.slice(0, -".gitattributes".length);
+      for (const parsed of file.lines) {
+        if (parsed.kind !== "rule") continue;
+        const generated = resolveLinguistGeneratedFromTokens(parsed.tokens, macros);
+        if (generated === null) continue;
+        const hasSlash = parsed.pattern.includes("/");
+        const pat = parsed.pattern.startsWith("/") ? parsed.pattern.slice(1) : parsed.pattern;
+        if (!pat) continue;
+        const matcher = picomatch(pat, { dot: true });
+        for (const item of normalizedPaths) {
+          if (dirPrefix && !item.norm.startsWith(dirPrefix)) continue;
+          const rel = dirPrefix ? item.norm.slice(dirPrefix.length) : item.norm;
+          const target = hasSlash ? rel : basename(rel);
+          if (matcher(target)) {
+            state.set(item.raw, generated);
+          }
+        }
+      }
+    }
+    const generated = new Set<string>();
+    for (const [p, isGen] of state) {
+      if (isGen) generated.add(p);
+    }
+    return generated;
+  } catch {
+    // Fail closed toward reviewer visibility when base tree lookup fails.
+    return new Set();
+  }
+}
+
+function diffPathsInChunks(
+  repoRoot: string,
+  fromSha: string,
+  toSha: string,
+  paths: readonly string[],
+): string {
+  if (paths.length === 0) return "";
+  const chunks: string[] = [];
+  const CHUNK_SIZE = 100;
+  for (let i = 0; i < paths.length; i += CHUNK_SIZE) {
+    const slice = paths.slice(i, i + CHUNK_SIZE);
+    // --literal-pathspecs prevents POSIX filenames like `:(draft).ts` or `[id].ts` from triggering Git pathspec magic/globs (F5).
+    const part = runGitRaw(repoRoot, ["--literal-pathspecs", "diff", fromSha, toSha, "--", ...slice]);
+    if (part.length > 0) chunks.push(part);
+  }
+  return chunks.join("");
+}
+
+function formatBoundedExcludedList(excluded: readonly string[], baseSha: string, maxChars: number): string {
+  const MAX_LISTED = 20;
+  const prefix = `Excluded ${excluded.length} linguist-generated file(s) from inline diff (resolved from base ${baseSha.slice(0, 12)}): `;
+  const shown: string[] = [];
+  let used = prefix.length;
+  for (const p of excluded.slice(0, MAX_LISTED)) {
+    const sep = shown.length > 0 ? ", " : "";
+    if (shown.length > 0 && used + sep.length + p.length + 48 > maxChars) break;
+    shown.push(p);
+    used += sep.length + p.length;
+  }
+  const omitted = excluded.length - shown.length;
+  const suffix = omitted > 0 ? `, ... (+${omitted} more).` : ".";
+  const line = `${prefix}${shown.join(", ")}${suffix}`;
+  return line.length > maxChars ? `${line.slice(0, Math.max(0, maxChars - 3))}...` : line;
+}
+
+export function buildPrioritizedReviewDiff(input: {
+  readonly repoRoot: string;
+  readonly baseSha: string;
+  readonly fromSha: string;
+  readonly toSha: string;
+  readonly maxChars: number;
+}): {
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly totalChars: number;
+  readonly excludedGenerated: readonly string[];
+  readonly gitattributesChanged: boolean;
+} {
+  const rawNames = runGitRaw(input.repoRoot, ["diff", "-z", "--no-renames", "--name-only", input.fromSha, input.toSha]);
+  const changedPaths = [...new Set(rawNames.split("\0").filter(Boolean))];
+  if (changedPaths.length === 0) {
+    return { content: "", truncated: false, totalChars: 0, excludedGenerated: [], gitattributesChanged: false };
+  }
+
+  const gitattributesChanged = changedPaths.some((p) => GITATTRIBUTES_RE.test(p.replace(/\\/g, "/")));
+  const generatedSet = listBaseLinguistGeneratedPaths(input.repoRoot, input.baseSha, changedPaths);
+  const excludedGenerated: string[] = [];
+  const tierBuckets: [string[], string[], string[], string[]] = [[], [], [], []];
+  for (const p of changedPaths) {
+    if (generatedSet.has(p) && !GITATTRIBUTES_RE.test(p.replace(/\\/g, "/"))) {
+      excludedGenerated.push(p);
+    } else {
+      tierBuckets[classifyReviewDiffTier(p)].push(p);
+    }
+  }
+
+  const bodyParts: string[] = [];
+  for (const bucket of tierBuckets) {
+    if (bucket.length === 0) continue;
+    const part = diffPathsInChunks(input.repoRoot, input.fromSha, input.toSha, bucket);
+    if (part.length > 0) bodyParts.push(part);
+  }
+  const body = bodyParts.join("");
+
+  const headerBudget = Math.min(4_000, Math.floor(input.maxChars * 0.25));
+  const headerLines: string[] = [];
+  let headerClipped = false;
+  if (body.length > input.maxChars || excludedGenerated.length > 0 || gitattributesChanged) {
+    const stat = runGitRaw(input.repoRoot, ["diff", "--stat", input.fromSha, input.toSha]).trim();
+    if (stat) {
+      const statBudget = Math.max(256, Math.floor(headerBudget * 0.6));
+      if (stat.length > statBudget) {
+        const lines = stat.split("\n");
+        const summaryLine = lines[lines.length - 1] ?? "";
+        const headBudget = Math.max(0, statBudget - summaryLine.length - 32);
+        headerLines.push(`${stat.slice(0, headBudget).trimEnd()}\n... (--stat truncated)\n${summaryLine}`);
+        headerClipped = true;
+      } else {
+        headerLines.push(stat);
+      }
+    }
+  }
+  if (gitattributesChanged) {
+    headerLines.push(
+      `Note: .gitattributes changed in this diff; linguist-generated exclusions were resolved strictly from trusted base ${input.baseSha.slice(0, 12)}.`,
+    );
+  }
+  if (excludedGenerated.length > 0) {
+    const excludedLine = formatBoundedExcludedList(
+      excludedGenerated,
+      input.baseSha,
+      Math.max(200, Math.floor(headerBudget * 0.4)),
+    );
+    if (excludedGenerated.length > 20 || excludedLine.includes("(+")) {
+      headerClipped = true;
+    }
+    headerLines.push(excludedLine);
+  }
+
+  let headerText = headerLines.join("\n");
+  if (headerText.length > input.maxChars) {
+    headerText = headerText.slice(0, input.maxChars);
+    headerClipped = true;
+  }
+  const sep = headerText.length > 0 && body.length > 0 ? "\n\n" : "";
+  const bodyBudget = Math.max(0, input.maxChars - headerText.length - sep.length);
+  const bodyTruncated = body.length > bodyBudget;
+  const clippedBody = bodyTruncated ? body.slice(0, bodyBudget) : body;
+  const content = headerText.length > 0 ? `${headerText}${sep}${clippedBody}` : clippedBody;
+  const totalChars = headerText.length + sep.length + body.length;
+  return {
+    content,
+    truncated: bodyTruncated || headerClipped,
+    totalChars,
+    excludedGenerated,
+    gitattributesChanged,
+  };
+}
+
+export function readCommitIntentSummary(
+  repoRoot: string,
+  baseSha: string,
+  headSha: string,
+  maxChars = 4_000,
+): string {
+  try {
+    let raw = runGitRaw(repoRoot, ["log", "--no-merges", "--format=- %s%n%b", `${baseSha}..${headSha}`]).trim();
+    if (!raw) {
+      raw = runGitRaw(repoRoot, ["log", "--format=- %s%n%b", `${baseSha}..${headSha}`]).trim();
+    }
+    const normalized = raw.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    return normalized.length > maxChars ? `${normalized.slice(0, maxChars)}\n...` : normalized;
+  } catch {
+    return "";
+  }
 }
 
 export function listTrackedFiles(repoRoot: string): ReadonlySet<string> {

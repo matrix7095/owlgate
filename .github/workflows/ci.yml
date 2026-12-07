@@ -48,8 +48,8 @@ jobs:
           OWLGATE_SCHEMA_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: npm run verify
 
-      - name: Ensure generated contracts are clean
-        run: git diff --exit-code src/contracts/
+      - name: Ensure generated contracts and bundle are clean
+        run: git diff --exit-code src/contracts/ bin/owlgate.bundle.mjs
 
   verify-tla:
     name: Formal Verification (TLA+ / TLC)

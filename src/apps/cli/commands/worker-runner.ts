@@ -248,20 +248,24 @@ export function loadPackagedPrompt(fileName: string): string | null {
   }
 }
 
+export function finalVerdictPath(runId: string): string | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(runId)) return null;
+  return join(defaultStateDir(), "runs", runId, "final-verdict.json");
+}
+
 export function persistFinalVerdict(runId: string, verdict: unknown): void {
-  if (!/^[A-Za-z0-9._-]+$/.test(runId)) return;
+  const filePath = finalVerdictPath(runId);
+  if (!filePath) return;
   try {
-    const runDir = join(defaultStateDir(), "runs", runId);
-    mkdirSync(runDir, { recursive: true });
-    writeFileSync(join(runDir, "final-verdict.json"), `${JSON.stringify(verdict, null, 2)}\n`, "utf8");
+    mkdirSync(join(defaultStateDir(), "runs", runId), { recursive: true });
+    writeFileSync(filePath, `${JSON.stringify(verdict, null, 2)}\n`, "utf8");
   } catch {
   }
 }
 
 export function loadFinalVerdict(runId: string): Verdict | null {
-  if (!/^[A-Za-z0-9._-]+$/.test(runId)) return null;
-  const filePath = join(defaultStateDir(), "runs", runId, "final-verdict.json");
-  if (!existsSync(filePath)) return null;
+  const filePath = finalVerdictPath(runId);
+  if (!filePath || !existsSync(filePath)) return null;
   try {
     const raw = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
     const checked = validateVerdict(raw);
