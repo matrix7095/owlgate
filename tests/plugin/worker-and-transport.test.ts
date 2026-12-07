@@ -16,6 +16,7 @@ import {
   fetchLatestReleaseTag,
   isValidReleaseTag,
   listModelsViaOrca,
+  orcaEnvironmentsFile,
   parseOrcaHostListJson,
   parseOrcaModelList,
   parsePairedEnvironments,
@@ -2120,5 +2121,88 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(p4.hostSelect().props["value"]).toBe("ssh:B");
     expect(requestedSnapshotPayloads.find((p) => p.hostId === "ssh:B")).toEqual({ hostId: "ssh:B", repoPath: null });
     for (const s of subs4) s.dispose();
+
+    // Round 3 regressions: F2 (pipe-qualified keys), F3 (unresolved sibling blocks unique match), F4 (terminal event during startup), F5 (null startup preserves manual override), F7 (ORCA_USER_DATA_PATH), F8 (duplicate env names stay distinct), F9 (pairing rename on focused workspace), F10 (confirmed local stays local on ENOENT), F11 (recent cache hit updates activeHostId)
+    expect(orcaEnvironmentsFile("linux", { ORCA_USER_DATA_PATH: "/profiles/work" }, "/user")).toBe("/profiles/work/orca-environments.json");
+
+    const r3Events: Record<string, (p?: unknown) => Promise<void>> = {};
+    const r3Pairs = [
+      { id: "dup-1", name: "Dup", runtimeId: "rt-dup-1" },
+      { id: "dup-2", name: "Dup", runtimeId: "rt-dup-2" },
+      { id: "ren-1", name: "Build", runtimeId: "rt-ren-1" },
+      { id: "ren-2", name: "Other", runtimeId: "rt-ren-2" },
+    ];
+    let r3ReadCtx: () => Promise<OrcaWorkspaceContext | null> | OrcaWorkspaceContext | null = () => ({ workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [] });
+    const r3Workspaces: OrcaWorkspaceInfo[] = [
+      { id: "repo::/work", hostId: "ssh:a", path: "/work" },
+      { id: "local::w", hostId: "local", path: "/a/app", branch: "main", name: "app" },
+      { id: "other::w", hostId: null, projectId: "omitted", path: "/b/app", branch: "main", name: "app" },
+      { id: "ws-dup-1", hostId: "runtime:dup-1", path: "/dup1" },
+      { id: "ws-dup-2", hostId: "runtime:dup-2", path: "/dup2" },
+      { id: "ws-ren", hostId: "runtime:ren-1", path: "/ren" },
+      { id: "ws-local-only", hostId: "local", path: "/local-only" },
+    ];
+    const r3Fake = createFakeOrca({ workspaces: r3Workspaces });
+    const origR3Call = r3Fake.api.host.call;
+    r3Fake.api.host.call = async (m, p) => {
+      if (m === "workspace.readContext") return r3ReadCtx();
+      if (m === "project.list") return { projects: [], truncated: true };
+      return origR3Call(m, p);
+    };
+    (r3Fake.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = { on: (ev, fn) => { r3Events[ev] = fn; } };
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: r3Pairs.map((p) => ({ kind: "environment" as const, envId: p.id, envName: p.name, hostId: `env:${p.name}`, label: p.name })) }),
+      listPairedEnvironments: () => r3Pairs,
+      listEnvRepos: () => [],
+      runLocal: () => ({ ok: false, output: null, error: "ENOENT" }),
+      runRemote: async () => ({ ok: true, output: { schema_version: 1 as const, ok: true, command: "version", protocol_version: 1 as const, data: { version: PLUGIN_VERSION, protocolRange: ">=1 <2" } } }),
+    })(r3Fake.api);
+
+    // F2: pipe-qualified keys
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ssh:a|repo::/work" })) as WorkspaceHostResponse).hostId).toBe("ssh:a");
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ssh:a|folder:123" })) as WorkspaceHostResponse).hostId).toBe("ssh:a");
+    // F3: unresolved sibling row prevents false unique match
+    expect(((await r3Fake.handlers.get("workspace.host")!({ branch: "main", displayName: "app" })) as WorkspaceHostResponse).hostId).toBeNull();
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "w" })) as WorkspaceHostResponse).hostId).toBeNull();
+    // F8: duplicate paired names keep distinct runtime IDs
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ws-dup-1" })) as WorkspaceHostResponse).hostId).toBe("runtime:dup-1");
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ws-dup-2" })) as WorkspaceHostResponse).hostId).toBe("runtime:dup-2");
+    // F4: terminal event on same focused workspace during startup read does not drop startup reply
+    expect(((await r3Fake.handlers.get("workspace.host")!({})) as WorkspaceHostResponse).hostId).toBe("env:Build");
+    const delayedRead = Promise.withResolvers<OrcaWorkspaceContext | null>();
+    r3ReadCtx = () => delayedRead.promise;
+    const startupLookup = r3Fake.handlers.get("workspace.host")!({}) as Promise<WorkspaceHostResponse>;
+    await r3Events["workspace.changed"]!({ context: { workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [{ id: "t2" }] } });
+    delayedRead.resolve({ workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [] });
+    expect((await startupLookup).hostId).toBe("env:Build");
+    // F9: pairing rename within focused workspace updates host on next terminal event
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "env:Build" });
+    r3Pairs[2]!.name = "Renamed";
+    r3Pairs[3]!.name = "Build";
+    await r3Events["workspace.changed"]!({ context: { workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [{ id: "t3" }] } });
+    expect(r3Fake.posted.filter((p) => p.event === "workspace.host.changed").at(-1)?.payload).toMatchObject({ hostId: "env:Renamed", workspaceId: "ws-ren" });
+    // F10: confirmed local workspace stays on local even when local CLI returns ENOENT
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ws-local-only" })) as WorkspaceHostResponse).hostId).toBe("local");
+    expect(((await r3Fake.handlers.get("snapshot.get")!({ hostId: "local" })) as CockpitSnapshot).hostId).toBe("local");
+    // F11: recent cache hit updates activeHostId for subsequent background agent.status.changed refresh
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" });
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "local" });
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" });
+    expect(((await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" })) as CockpitSnapshot).hostId).toBe("ssh:a");
+
+    // F5: null startup reply must not apply deferred event over manual startup choice
+    const p5Startup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = p5Startup.promise;
+    const p5 = loadPanelHarness("local");
+    const subs5: Array<{ dispose(): void }> = [];
+    p5.setup({ visible: { value: true }, subscriptions: subs5 });
+    (p5.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Gcp", workspaceId: "A", hostLabel: "Gcp" });
+    p5Startup.resolve({ hostId: null, workspaceId: null });
+    await flush();
+    await flush();
+    expect(p5.hostSelect().props["value"]).toBe("env:WinNas");
+    for (const s of subs5) s.dispose();
   });
 });
