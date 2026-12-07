@@ -32,16 +32,28 @@ const ANTIGRAVITY_LOCKDOWN_SETTINGS = JSON.stringify({
 const MAX_ARGV_PROMPT_BYTES = process.platform === "win32" ? 24_000 : 96_000;
 
 const ANTIGRAVITY_UNTRUSTED_WORKSPACE_PATHS: readonly string[] = [
+  join(".agents", "hooks.json"),
+  join(".agents", "settings.json"),
+  join(".agents", "hooks"),
+  join(".agents", "plugins"),
+  join(".agents", "mcp.json"),
+  join(".agents", "mcp_config.json"),
+  join(".agent", "hooks.json"),
+  join(".agent", "settings.json"),
+  join(".agent", "hooks"),
+  join(".agent", "plugins"),
+  join(".agent", "mcp_config.json"),
   join(".gemini", "hooks.json"),
   join(".gemini", "config", "hooks.json"),
   join(".gemini", "settings.json"),
   join(".gemini", "hooks"),
+  join(".gemini", "plugins"),
+  join(".gemini", "mcp_config.json"),
   join(".antigravity", "hooks.json"),
   join(".antigravity", "settings.json"),
   join(".antigravity", "hooks"),
-  join(".agent", "hooks.json"),
-  join(".agent", "settings.json"),
-  join(".agent", "hooks"),
+  join(".antigravity", "plugins"),
+  join(".antigravity", "mcp_config.json"),
   join(".claude", "hooks.json"),
   join(".claude", "settings.json"),
   join(".claude", "settings.local.json"),
@@ -100,11 +112,14 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
     agent: "antigravity",
     binary: "agy",
     promptDelivery: "arg",
-    buildArgs: ({ model, effort, prompt, promptPath, schemaJson }) => {
-      const promptArg =
-        promptPath && Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES
-          ? `Read the complete review prompt and instructions from ${promptPath} and follow them strictly.`
+    buildArgs: ({ model, effort, prompt, promptPath, schemaJson, schemaPath }) => {
+      // Deliver prompts through the 0600-protected prompt file whenever available so diffs and nonces never appear in process argv.
+      const promptArg = promptPath
+        ? `Read the complete review prompt and instructions from ${promptPath} and follow them strictly.`
+        : Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES
+          ? prompt.slice(0, MAX_ARGV_PROMPT_BYTES)
           : prompt;
+      const schemaArg = schemaPath ?? schemaJson;
       return [
         "--mode",
         "plan",
@@ -117,7 +132,7 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
         "--model",
         model,
         ...(effort ? ["--effort", effort] : []),
-        ...(schemaJson ? ["--json-schema", schemaJson] : []),
+        ...(schemaArg ? ["--json-schema", schemaArg] : []),
         "--print",
         promptArg,
       ];
@@ -785,14 +800,14 @@ export function prepareIsolatedWorkerHome(
 export async function dispatchWorkerProcess(
   input: DispatchWorkerInput,
 ): Promise<DispatchWorkerResult> {
-  mkdirSync(input.runDir, { recursive: true });
+  mkdirSync(input.runDir, { recursive: true, mode: 0o700 });
   const verdictPath = join(input.runDir, "verdict.json");
   const schemaPath = join(input.runDir, "verdict.schema.json");
   const promptPath = join(input.runDir, "prompt.txt");
   const logPath = join(input.runDir, "worker.log");
 
-  writeFileSync(schemaPath, input.schemaJson, "utf8");
-  writeFileSync(promptPath, input.prompt, "utf8");
+  writeFileSync(schemaPath, input.schemaJson, { encoding: "utf8", mode: 0o600 });
+  writeFileSync(promptPath, input.prompt, { encoding: "utf8", mode: 0o600 });
 
   const template = resolveAgentTemplate(input.agent);
   if (template.agent === "antigravity") {
