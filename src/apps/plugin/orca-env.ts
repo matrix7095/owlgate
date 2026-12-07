@@ -655,7 +655,11 @@ export async function listPairedEnvironmentsAsync(
       pairedEnvsCache = { stamp, envs };
       return envs;
     })
-    .catch(() => pairedEnvsCache?.envs ?? [])
+    .catch(() => {
+      if (stamp !== null && pairedEnvsCache && pairedEnvsCache.stamp === stamp) return pairedEnvsCache.envs;
+      pairedEnvsCache = null;
+      return [];
+    })
     .finally(() => {
       if (pairedEnvsInFlight === run) pairedEnvsInFlight = null;
     });
