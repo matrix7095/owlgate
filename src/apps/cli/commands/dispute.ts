@@ -26,7 +26,7 @@ import { classifyRisk } from "../../../kernel/classify.js";
 import { loadDefaultL2Rules } from "./preflight.js";
 import { errorOutput, okOutput, stringFlag, rejectInjectionFlags, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
-import { loadPackagedPrompt, persistFinalVerdict, runGateWithModelFallback } from "./worker-runner.js";
+import { loadPackagedPrompt, persistFinalVerdict, runGateWithModelFallback, workerUsagePayload } from "./worker-runner.js";
 
 export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, allowVerdictInjection?: boolean) {
   const injected = rejectInjectionFlags("dispute", args, allowVerdictInjection);
@@ -120,6 +120,7 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
 
     let nonce: string = randomUUID();
     let rawVerdict: unknown;
+    let usage: Record<string, unknown> = {};
     const verdictFile = stringFlag(args.flags, "verdict-file");
     if (verdictFile) {
       const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
@@ -152,6 +153,7 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
       }
       nonce = ran.nonce;
       rawVerdict = ran.verdict;
+      usage = workerUsagePayload(ran);
     }
 
     const settleToken = randomUUID();
@@ -201,6 +203,7 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
           disputed_run_id: runId,
           finding_id: findingId,
           round: targetRun.round,
+          ...usage,
           ...(rawWaived.length > 0 ? { waived_finding_ids: rawWaived } : {}),
         },
       },

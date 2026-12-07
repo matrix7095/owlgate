@@ -56,8 +56,15 @@ export interface RunGateWorkerOutcome {
   readonly sameFamily: boolean;
   readonly attempts: number;
   readonly durationMs: number;
+  /** Tokens summed over every attempt; null when no attempt reported usage. */
+  readonly tokens: number | null;
   readonly warnings: readonly string[];
   readonly error?: string;
+}
+
+/** Fields every `settled` event carries so the cockpit can show who ran, how long, and at what cost. */
+export function workerUsagePayload(ran: Pick<RunGateWorkerOutcome, "agent" | "model" | "durationMs" | "tokens">): Record<string, unknown> {
+  return { agent: ran.agent, model: ran.model, duration_ms: ran.durationMs, ...(ran.tokens !== null ? { tokens: ran.tokens } : {}) };
 }
 
 export function orderRoleChain<T extends { readonly family: string }>(
@@ -251,6 +258,7 @@ export async function runGateWithModelFallback(
   const familyInfraFailures = new Map<string, number>();
   const trippedFamilies = new Set<string>();
   let totalDurationMs = 0;
+  let totalTokens: number | null = null;
   let attemptsRun = 0;
 
   for (let i = 0; i < candidates.length; i++) {
@@ -312,6 +320,7 @@ export async function runGateWithModelFallback(
       ...(input.config?.setup?.env ? { allowedEnvKeys: input.config.setup.env } : {}),
     });
     totalDurationMs += res.durationMs;
+    if (res.tokens !== undefined) totalTokens = (totalTokens ?? 0) + res.tokens;
 
     if (!res.ok || !res.verdictRaw) {
       // Only count provider/binary/auth/quota-wide infra failures toward the family circuit breaker, never model-specific rejections.
@@ -367,6 +376,7 @@ export async function runGateWithModelFallback(
       sameFamily,
       attempts: attemptsRun,
       durationMs: totalDurationMs,
+      tokens: totalTokens,
       warnings,
     };
   }
@@ -381,6 +391,7 @@ export async function runGateWithModelFallback(
     sameFamily: selection.same_family,
     attempts: attemptsRun,
     durationMs: totalDurationMs,
+    tokens: totalTokens,
     warnings,
     error: `All ${attemptsRun} attempted model candidate(s) failed: ${errors.join(" | ")}`,
   };

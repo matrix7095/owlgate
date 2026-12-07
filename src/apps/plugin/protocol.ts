@@ -10,6 +10,11 @@ export interface ActiveRunView {
   readonly elapsedSec: number;
   readonly terminalId: string | null;
   readonly workspaceId: string | null;
+  readonly repo?: string;
+  readonly branch?: string;
+  /** The coding agent Orca sees in the run's workspace (from `agents.list`). */
+  readonly authorAgent?: string;
+  readonly authorState?: string;
 }
 
 export interface RecentRunView {
@@ -19,6 +24,19 @@ export interface RecentRunView {
   readonly decision: string;
   readonly status: string;
   readonly updatedAt: string;
+  readonly branch?: string;
+  readonly headSha?: string;
+  readonly round?: number;
+  readonly startedAt?: string;
+  readonly agent?: string;
+  readonly model?: string;
+  readonly tokens?: number;
+  readonly durationMs?: number;
+  readonly findings?: number;
+  /** Tokens/messages of the coding sessions on this branch, from Orca's Agent Session History (this computer only). */
+  readonly authorTokens?: number;
+  readonly authorMessages?: number;
+  readonly authorSessions?: number;
 }
 
 export interface PendingEscalationView {
@@ -96,6 +114,8 @@ export interface CockpitSnapshot {
   readonly hosts: readonly HostStatusView[];
   readonly repos: readonly RepoOptionView[];
   readonly selectedRepo: string | null;
+  /** owner/name of the selected repo, as the CLI resolved it; a run whose repo matches can open in the editor. */
+  readonly repoSlug?: string | null;
   readonly repoInitialized: boolean;
   readonly configLoaded: boolean;
   readonly protocolCompatible: boolean;

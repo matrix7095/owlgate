@@ -750,10 +750,11 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       refreshedAt: "2026-12-06T00:00:00.000Z",
     });
 
+    const hostSelect = () => findNodes(Panel(), (n) => n.type === fakeOrcaUi.Select && n.props["label"] === "主机")[0]!;
     const selectHostViaPicker = (label: string) => {
-      (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.props["icon"] === "database")[0]!.props["onPress"] as () => void)();
-      const list = findNodes(Panel(), (n) => n.type === fakeOrcaUi.List && n.props["label"] === "主机")[0]!;
-      (findNodes(list, (n) => n.type === fakeOrcaUi.ListItem && String(n.props["title"] ?? "").startsWith(label))[0]!.props["onPress"] as () => void)();
+      const sel = hostSelect();
+      const opt = (sel.props["options"] as Array<{ value: string; label: string }>).find((o) => o.label.startsWith(label))!;
+      (sel.props["onChange"] as (v: string) => void)(opt.value);
     };
     const setSettingsOpen = (want: boolean) => {
       if ((findNodes(Panel(), (n) => n.type === fakeOrcaUi.Tabs && n.props["label"] === "设置项").length > 0) === want) return;
@@ -784,7 +785,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(modelCalls).toEqual(["local"]);
 
     const treeBefore = Panel();
-    expect(findNodes(treeBefore, (n) => n.type === fakeOrcaUi.Select && String(n.props["label"] ?? "").startsWith("主机"))).toHaveLength(0);
+    expect(findNodes(treeBefore, (n) => n.type === fakeOrcaUi.Select && n.props["label"] === "主机")).toHaveLength(1);
     expect(findNodes(treeBefore, (n) => n.type === fakeOrcaUi.Tab).map((n) => n.props["value"])).toEqual(["overview", "history"]);
     listeners.get("snapshot.updated")?.(makeSnap("local", []));
     (findNodes(Panel(), (n) => n.type === fakeOrcaUi.IconButton && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
@@ -825,12 +826,11 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await flush();
 
     const treeAfter = Panel();
-    const hostBtnAfter = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Button && n.props["icon"] === "database")[0]!;
-    expect(hostBtnAfter.children).toContain("Paired");
-    const modelSelects = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Select && n.props["label"] === "模型");
+    expect(hostSelect().props["value"]).toBe("env:Paired");
+    const modelSelects = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Select && String(n.props["label"]).endsWith("模型"));
     const optionValues = ((modelSelects[0]?.props["options"] as Array<{ value: string }>) ?? []).map((o) => o.value);
-    expect(optionValues).toContain("codex-on-host");
-    expect(optionValues).not.toContain("local-only");
+    expect(optionValues).toContain("codex::codex-on-host");
+    expect(optionValues).not.toContain("codex::local-only");
     const warnings = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Callout && n.props["tone"] === "warning");
     expect(warnings.some((w) => String(w.props["title"]).includes("未读全"))).toBe(true);
 
@@ -1022,10 +1022,10 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c.includes("添加候选")),
     )[0]!;
     (sshAdd.props["onPress"] as () => void)();
-    const manualInput = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && n.props["label"] === "模型 ID")[0];
+    const manualInput = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && String(n.props["label"]).endsWith("模型 ID"))[0];
     expect(manualInput).toBeDefined();
     (manualInput!.props["onChange"] as (v: string) => void)("claude-opus-5-5");
-    expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && n.props["label"] === "模型 ID")).toHaveLength(1);
+    expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Input && String(n.props["label"]).endsWith("模型 ID"))).toHaveLength(1);
     const sshSave = findNodes(
       Panel(),
       (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => typeof c === "string" && c === "保存"),
@@ -1130,6 +1130,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
         ...makeSnap("local", []),
         repos: [{ path: "/repo-a", name: "A" }, { path: "/repo-b", name: "B" }],
         selectedRepo: "/repo-a",
+        repoSlug: "owlgate",
         defenseDetail: { prePushHookInstalled: true, keyExists: true, keyModeOk: true, forgeType: "github", forgeTokenPresent: true },
         recentRuns: [{ runId: "run-42", repo: "owlgate", gate: "release-qa", decision: "APPROVED", status: "completed", updatedAt: "2026-12-06T16:40:00Z" }],
         cliVersion: "0.1.0-canary.6", cliUpdateAvailable: true,
@@ -1157,13 +1158,13 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     press(btnByText(Panel(), "升级"));
     await flush();
     expect(installRequests).toEqual([{ hostId: "local", versionTag: "v0.1.0" }]);
-    press(nodes(Panel(), UI.ListItem, (n) => String(n.props["title"] ?? "").includes("owlgate · release-qa"))[0]!);
+    press(nodes(Panel(), UI.ListItem, (n) => String(n.props["title"] ?? "").includes("owlgate · 发布审查"))[0]!);
     await flush();
     expect(verdictGets).toEqual([{ hostId: "local", runId: "run-42" }]);
     const dt = Panel();
     for (const c of ["src/panel.tsx:10", "src/worker.ts:42", "node qa-repro.mjs", "tsc --noEmit"]) expect(nodes(dt, UI.Code, (n) => n.children.includes(c))).toHaveLength(1);
     expect(nodes(dt, UI.Collapsible, (n) => n.props["title"] === "qa-repro.mjs")).toHaveLength(1);
-    press(nodes(dt, UI.Button, (n) => n.props["icon"] === "open-external")[0]!);
+    press(nodes(dt, UI.IconButton, (n) => n.props["icon"] === "open-external")[0]!);
     await flush();
     expect(verdictOpens).toHaveLength(1);
     expect(nodes(Panel(), UI.Callout, (n) => String(n.props["title"]).includes("未打开对应工作区"))).toHaveLength(1);
@@ -1188,7 +1189,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     requestImpl = (m) => (m === "snapshot.get" ? Promise.resolve({ ...makeSnap("local", []), hosts: [{ hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null }] }) : m === "models.list" ? Promise.resolve({ ok: true, source: "orca", models: [] }) : Promise.resolve({ ok: true }));
     selectHostViaPicker("Paired");
     await flush();
-    expect(nodes(Panel(), UI.Button, (n) => n.props["icon"] === "database")[0]!.children).toContain("本地");
+    expect(hostSelect().props["value"]).toBe("local");
 
     listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), cliVersion: "0.1.0-canary.8", cliUpdateAvailable: true, cliCanUpgrade: true, fromCache: true });
     setSettingsOpen(true);

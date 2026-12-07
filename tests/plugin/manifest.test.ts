@@ -47,6 +47,7 @@ describe("Orca plugin manifest v2 validation (4.6)", () => {
       "terminal:send",
       "terminal:read",
       "agent:read",
+      "history:read",
       "storage:own",
       "secrets:own",
       "settings:own",

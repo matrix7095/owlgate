@@ -112,6 +112,7 @@ export function buildLiveSnapshot(input: {
       .map((t) => ({ agent: t.agent!, model: t.model!, effort: (t.effort as RoleChainView["chain"][number]["effort"] | undefined) ?? "medium" })),
   });
 
+  const nowMs = Date.parse(input.refreshedAt);
   const activeRuns = runs
     .filter((r) => r["status"] === "running" || r["status"] === "settling")
     .map((r) => ({
@@ -120,9 +121,11 @@ export function buildLiveSnapshot(input: {
       gateLabel: `${String(r["gate"] ?? "release-qa")} R${String(r["round"] ?? 1)}`,
       agentModel: "auto",
       crossVendor: true,
-      elapsedSec: 0,
+      elapsedSec: typeof r["created_at"] === "string" && Number.isFinite(nowMs) ? Math.max(0, Math.round((nowMs - Date.parse(r["created_at"])) / 1000)) || 0 : 0,
       terminalId: null,
       workspaceId: null,
+      ...(typeof r["branch"] === "string" && r["branch"] ? { branch: r["branch"] } : {}),
+      repo: String(r["repo"] ?? ""),
     }));
   const pendingEscalations: PendingEscalationView[] = runs
     .filter((r) => r["status"] === "escalated" || r["decision"] === "ESCALATE_HUMAN")
@@ -144,6 +147,15 @@ export function buildLiveSnapshot(input: {
       decision: String(r["decision"] ?? r["status"] ?? "unknown"),
       status: String(r["status"] ?? "unknown"),
       updatedAt: String(r["updated_at"] ?? ""),
+      ...(typeof r["branch"] === "string" && r["branch"] ? { branch: r["branch"] } : {}),
+      ...(typeof r["head_sha"] === "string" && r["head_sha"] ? { headSha: r["head_sha"] } : {}),
+      ...(typeof r["round"] === "number" ? { round: r["round"] } : {}),
+      ...(typeof r["created_at"] === "string" ? { startedAt: r["created_at"] } : {}),
+      ...(typeof r["agent"] === "string" ? { agent: r["agent"] } : {}),
+      ...(typeof r["model"] === "string" ? { model: r["model"] } : typeof r["model_family"] === "string" ? { model: r["model_family"] } : {}),
+      ...(typeof r["tokens"] === "number" ? { tokens: r["tokens"] } : {}),
+      ...(typeof r["duration_ms"] === "number" ? { durationMs: r["duration_ms"] } : {}),
+      ...(typeof r["findings"] === "number" ? { findings: r["findings"] } : {}),
     }));
 
   return {
@@ -154,6 +166,7 @@ export function buildLiveSnapshot(input: {
       input.repos.length === 0
         ? null
         : (input.selectedRepo ?? (typeof d["repoRoot"] === "string" ? d["repoRoot"] : null)),
+    repoSlug: typeof d["repoSlug"] === "string" ? d["repoSlug"] : null,
     repoInitialized: Boolean(d["initialized"]),
     configLoaded: input.configLoaded ?? true,
     protocolCompatible: input.compatible,
@@ -192,4 +205,47 @@ export function buildLiveSnapshot(input: {
     discoverySummary: input.discoverySummary,
     refreshedAt: input.refreshedAt,
   };
+}
+
+export interface OrcaAgentView { readonly terminalId: string | null; readonly agent: string | null; readonly state: string }
+
+export interface OrcaRunContext {
+  /** Orca workspaces on the snapshot's host. */
+  readonly workspaces: readonly { readonly id: string; readonly path: string; readonly branch?: string | null; readonly project?: string | null }[];
+  readonly agentsByWorkspace: ReadonlyMap<string, readonly OrcaAgentView[]>;
+  readonly sessions: readonly { readonly workspaceId: string | null; readonly createdAt: number | null; readonly updatedAt: number; readonly messageCount: number; readonly totalTokens: number }[];
+}
+
+/** The one Orca workspace a run belongs to: same branch, narrowed by repo name when several share the branch. */
+export function matchRunWorkspace(ctx: OrcaRunContext, repo: string, branch: string | undefined): string | null {
+  if (!branch) return null;
+  const sameBranch = ctx.workspaces.filter((w) => w.branch === branch);
+  if (sameBranch.length <= 1) return sameBranch[0]?.id ?? null;
+  const name = repo.split("/").pop()!.toLowerCase();
+  const named = sameBranch.filter((w) => (w.project ?? "").toLowerCase() === name || w.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()!.toLowerCase() === name);
+  return named.length === 1 ? named[0]!.id : null;
+}
+
+/** Fill what only Orca knows: the coding agent behind an active run, and the coding sessions' usage behind a finished one. */
+export function attachOrcaContext(snap: CockpitSnapshot, ctx: OrcaRunContext): CockpitSnapshot {
+  const activeRuns = snap.activeRuns.map((run) => {
+    const wsId = matchRunWorkspace(ctx, run.repo ?? "", run.branch);
+    if (!wsId) return run;
+    const agents = ctx.agentsByWorkspace.get(wsId) ?? [];
+    const agent = agents.find((a) => a.state === "working") ?? agents[0];
+    return { ...run, workspaceId: wsId, ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : {}) };
+  });
+  const recentRuns = snap.recentRuns.map((run) => {
+    const wsId = matchRunWorkspace(ctx, run.repo, run.branch);
+    const endMs = Date.parse(run.updatedAt);
+    const sessions = wsId ? ctx.sessions.filter((s) => s.workspaceId === wsId && (!Number.isFinite(endMs) || (s.createdAt ?? s.updatedAt) <= endMs)) : [];
+    if (sessions.length === 0) return run;
+    return {
+      ...run,
+      authorTokens: sessions.reduce((n, s) => n + s.totalTokens, 0),
+      authorMessages: sessions.reduce((n, s) => n + s.messageCount, 0),
+      authorSessions: sessions.length,
+    };
+  });
+  return { ...snap, activeRuns, recentRuns };
 }
