@@ -1,6 +1,6 @@
 {
   "name": "owlgate",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot for Orca",
   "type": "module",
   "license": "MIT",
