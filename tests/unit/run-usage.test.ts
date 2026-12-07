@@ -39,6 +39,24 @@ describe("run usage", () => {
       text(`Draft:\n\`\`\`json\n${JSON.stringify({ summary: "draft" })}\n\`\`\`\nFinal:\n${JSON.stringify({ summary: "final" })}`),
     ].join("\n");
     expect((extractJsonObject(sameEvent) as { summary?: string } | null)?.summary).toBe("final");
+
+    // F9: an unmatched opening brace in prose must not hide a valid fenced JSON verdict.
+    expect(
+      (extractJsonObject('The input ends with an opening brace {\n```json\n{"decision":"REJECTED","summary":"final","findings":[]}\n```') as { summary?: string } | null)?.summary,
+    ).toBe("final");
+
+    // F1: an OpenCode stream ending in an error or withdrawing a draft with plain text must return null.
+    const erroredStream = [
+      text(JSON.stringify({ decision: "APPROVED", summary: "draft" })),
+      JSON.stringify({ type: "error", error: { message: "aborted" } }),
+    ].join("\n");
+    expect(extractJsonObject(erroredStream)).toBeNull();
+    const withdrawnStream = [
+      text(JSON.stringify({ decision: "APPROVED", summary: "draft" })),
+      text("Actually I need to withdraw that draft."),
+    ].join("\n");
+    expect(extractJsonObject(withdrawnStream)).toBeNull();
+    expect(extractJsonObject(JSON.stringify({ status: "ERROR", structured_output: { decision: "APPROVED" } }))).toBeNull();
   });
 
   it("carries branch, model, tokens and duration into recent runs", () => {
@@ -117,18 +135,21 @@ describe("default reasoning effort", () => {
     expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#high");
     // Effort cap / explicit effort must override any existing inline #variant suffix.
     expect(opencode.buildArgs({ model: "openai/gpt-6.1-sol#xhigh", effort: capEffort(undefined, "medium"), prompt: "" }).at(-1)).toBe("openai/gpt-6.1-sol#medium");
-    // F10: when promptPath is provided, Antigravity always passes the protected file reference rather than exposing prompt/nonce in process argv.
+    // F5 + F10: when promptPath is provided, Antigravity passes the protected file reference AND grants --add-dir for its parent run dir.
     const protectedAgyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "secret diff nonce=123", promptPath: "/review/prompt.txt", schemaPath: "/review/schema.json" });
     expect(protectedAgyArgs.at(-1)).toContain("/review/prompt.txt");
     expect(protectedAgyArgs.join(" ")).not.toContain("nonce=123");
+    expect(protectedAgyArgs).toContain("--add-dir");
+    expect(protectedAgyArgs[protectedAgyArgs.indexOf("--add-dir") + 1]).toBe("/review");
     expect(protectedAgyArgs).toContain("/review/schema.json");
     const bigAgyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "界".repeat(50_000), promptPath: "/review/prompt.txt" });
     expect(bigAgyArgs.at(-1)).toContain("/review/prompt.txt");
     expect(Buffer.byteLength(bigAgyArgs.at(-1)!, "utf8")).toBeLessThan(1024);
     expect(findUntrustedAntigravityWorkspaceConfigs(process.cwd())).toEqual([]);
-    // F6: OpenCode delta caps do not synthesize a variant onto plain models, but still cap inline #xhigh suffixes.
+    // F6 + F7: OpenCode delta caps do not synthesize a variant onto plain models, while capping #xhigh, #max, and #ultra.
     expect(resolveEffectiveEffort({ agent: "opencode", model: "openai/gpt-4.1", effortCap: "medium" })).toBeUndefined();
     expect(resolveEffectiveEffort({ agent: "opencode", model: "openai/gpt-6.1-sol#xhigh", effortCap: "medium" })).toBe("medium");
+    expect(resolveEffectiveEffort({ agent: "opencode", model: "magpie/codex/gpt-6-astra#max", effortCap: "medium" })).toBe("medium");
     expect(resolveEffectiveEffort({ agent: "opencode", model: "magpie/codex/gpt-6-astra", configuredEffort: "high", effortCap: "medium" })).toBe("medium");
   });
 

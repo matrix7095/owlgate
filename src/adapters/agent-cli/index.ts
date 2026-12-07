@@ -17,6 +17,7 @@ export interface AgentCommandTemplate {
     readonly effort?: "low" | "medium" | "high" | "xhigh" | undefined;
     readonly prompt: string;
     readonly promptPath?: string;
+    readonly settingsPath?: string;
     readonly schemaJson?: string;
     readonly schemaPath?: string;
     readonly verdictPath?: string;
@@ -31,42 +32,59 @@ const ANTIGRAVITY_LOCKDOWN_SETTINGS = JSON.stringify({
 // Linux MAX_ARG_STRLEN is 131,072 UTF-8 bytes per single argv element; stay well below it in bytes (not UTF-16 length).
 const MAX_ARGV_PROMPT_BYTES = process.platform === "win32" ? 24_000 : 96_000;
 
-const ANTIGRAVITY_UNTRUSTED_WORKSPACE_PATHS: readonly string[] = [
-  join(".agents", "hooks.json"),
-  join(".agents", "settings.json"),
-  join(".agents", "hooks"),
-  join(".agents", "plugins"),
-  join(".agents", "mcp.json"),
-  join(".agents", "mcp_config.json"),
-  join(".agent", "hooks.json"),
-  join(".agent", "settings.json"),
-  join(".agent", "hooks"),
-  join(".agent", "plugins"),
-  join(".agent", "mcp_config.json"),
-  join(".gemini", "hooks.json"),
-  join(".gemini", "config", "hooks.json"),
-  join(".gemini", "settings.json"),
-  join(".gemini", "hooks"),
-  join(".gemini", "plugins"),
-  join(".gemini", "mcp_config.json"),
-  join(".antigravity", "hooks.json"),
-  join(".antigravity", "settings.json"),
-  join(".antigravity", "hooks"),
-  join(".antigravity", "plugins"),
-  join(".antigravity", "mcp_config.json"),
-  join(".claude", "hooks.json"),
-  join(".claude", "settings.json"),
-  join(".claude", "settings.local.json"),
+const ANTIGRAVITY_CUSTOMIZATION_DIRS: readonly string[] = [
+  ".agents",
+  "_agents",
+  ".agent",
+  "_agent",
+  ".gemini",
+  "_gemini",
+  ".antigravity",
+  "_antigravity",
+  ".antigravity-plugin",
+  ".gemini-plugin",
+  ".claude",
+  ".cursor",
 ];
 
-/** Fail-closed check for workspace hook/settings files that headless Antigravity could load from the checkout under review. */
+const ANTIGRAVITY_CUSTOMIZATION_FILES: readonly string[] = [
+  "hooks.json",
+  join("config", "hooks.json"),
+  "settings.json",
+  "settings.local.json",
+  "hooks",
+  "plugins",
+  "plugin.json",
+  "mcp.json",
+  "mcp_config.json",
+];
+
+const ANTIGRAVITY_ROOT_MANIFESTS: readonly string[] = [
+  "antigravity-plugin.json",
+  ".antigravity-plugin.json",
+  "gemini-extension.json",
+];
+
+/** Fail-closed check for workspace hook/plugin/settings files that headless Antigravity could load from the checkout under review. */
 export function findUntrustedAntigravityWorkspaceConfigs(cwd: string): readonly string[] {
   const found: string[] = [];
   let dir = resolve(cwd);
-  for (let depth = 0; depth < 32; depth += 1) {
-    for (const rel of ANTIGRAVITY_UNTRUSTED_WORKSPACE_PATHS) {
-      const candidate = join(dir, rel);
+  while (true) {
+    for (const manifest of ANTIGRAVITY_ROOT_MANIFESTS) {
+      const candidate = join(dir, manifest);
       if (existsSync(candidate)) found.push(candidate);
+    }
+    for (const sub of ANTIGRAVITY_CUSTOMIZATION_DIRS) {
+      const base = join(dir, sub);
+      if (!existsSync(base)) continue;
+      if (sub.endsWith("-plugin")) {
+        found.push(base);
+        continue;
+      }
+      for (const file of ANTIGRAVITY_CUSTOMIZATION_FILES) {
+        const candidate = join(base, file);
+        if (existsSync(candidate)) found.push(candidate);
+      }
     }
     if (existsSync(join(dir, ".git"))) break;
     const parent = dirname(dir);
@@ -112,8 +130,9 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
     agent: "antigravity",
     binary: "agy",
     promptDelivery: "arg",
-    buildArgs: ({ model, effort, prompt, promptPath, schemaJson, schemaPath }) => {
-      // Deliver prompts through the 0600-protected prompt file whenever available so diffs and nonces never appear in process argv.
+    buildArgs: ({ model, effort, prompt, promptPath, settingsPath, schemaJson, schemaPath }) => {
+      // Deliver prompts through the 0600-protected prompt file whenever available so diffs and nonces never appear in process argv,
+      // and grant read access to that single run directory via --add-dir so headless plan mode can read prompt.txt.
       const promptArg = promptPath
         ? `Read the complete review prompt and instructions from ${promptPath} and follow them strictly.`
         : Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES
@@ -126,7 +145,8 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
         "--sandbox",
         "--disable-slash-commands",
         "--settings",
-        ANTIGRAVITY_LOCKDOWN_SETTINGS,
+        settingsPath ?? ANTIGRAVITY_LOCKDOWN_SETTINGS,
+        ...(promptPath ? ["--add-dir", dirname(promptPath)] : []),
         "--output-format",
         "json",
         "--model",
@@ -275,12 +295,18 @@ const DEFAULT_WORKER_ENV_KEYS: readonly string[] = [
   "PATHEXT",
 ];
 
+function isEnvelopeError(obj: Record<string, unknown>): boolean {
+  const status = typeof obj["status"] === "string" ? obj["status"].toUpperCase() : "";
+  return status === "ERROR" || obj["is_error"] === true || obj["type"] === "error";
+}
+
 export function extractJsonObject(text: string): unknown | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   try {
     const parsed = JSON.parse(trimmed) as Record<string, unknown>;
     if (parsed && typeof parsed === "object") {
+      if (isEnvelopeError(parsed)) return null;
       if ("structured_output" in parsed && parsed["structured_output"] && typeof parsed["structured_output"] === "object") {
         return parsed["structured_output"];
       }
@@ -291,7 +317,7 @@ export function extractJsonObject(text: string): unknown | null {
       if ("response" in parsed && typeof parsed["response"] === "string") {
         const inner = extractJsonObject(parsed["response"]);
         if (inner) return inner;
-        if (parsed["status"] === "ERROR") return null;
+        return null;
       }
       return parsed;
     }
@@ -306,35 +332,35 @@ export function extractJsonObject(text: string): unknown | null {
       try {
         const obj = JSON.parse(t) as Record<string, unknown>;
         if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          if (isEnvelopeError(obj)) return null;
           parsedLines.push(obj);
           const part = obj["part"] as { text?: unknown } | undefined;
           if (obj["type"] === "text" && typeof part?.text === "string") textParts.push(part.text);
         }
       } catch {}
     }
+    // Extract ONLY from the final text step so an earlier draft is never returned after a later non-JSON withdrawal.
     if (textParts.length > 0) {
-      for (let i = textParts.length - 1; i >= 0; i -= 1) {
-        const fromPart = extractJsonObject(textParts[i]!);
-        if (fromPart) return fromPart;
-      }
-      const fromJoined = extractJsonObject(textParts.join("\n"));
-      if (fromJoined) return fromJoined;
+      return extractJsonObject(textParts[textParts.length - 1]!);
     }
-    for (let i = parsedLines.length - 1; i >= 0; i -= 1) {
-      const obj = parsedLines[i]!;
-      if (obj["structured_output"] && typeof obj["structured_output"] === "object") return obj["structured_output"];
-      if (typeof obj["result"] === "string") {
-        const inner = extractJsonObject(obj["result"]);
-        if (inner) return inner;
-      }
-      if (typeof obj["response"] === "string") {
-        const inner = extractJsonObject(obj["response"]);
-        if (inner) return inner;
-      }
+    if (parsedLines.length > 0) {
+      const lastObj = parsedLines[parsedLines.length - 1]!;
+      if (lastObj["structured_output"] && typeof lastObj["structured_output"] === "object") return lastObj["structured_output"];
+      if (typeof lastObj["result"] === "string") return extractJsonObject(lastObj["result"]);
+      if (typeof lastObj["response"] === "string") return extractJsonObject(lastObj["response"]);
     }
   }
-  // Scan all balanced top-level JSON objects (both fenced and unfenced) from the end so earlier drafts or prose braces never override the final verdict.
-  const objectSpans: Array<[number, number]> = [];
+  // Collect both fenced JSON blocks and balanced JSON objects, then pick the candidate with the largest end index.
+  // This ensures an unmatched brace in prose never masks a fenced verdict (F9), and an earlier fenced draft never masks a later unfenced verdict (F5).
+  const candidates: Array<{ readonly endPos: number; readonly value: unknown }> = [];
+  for (const m of trimmed.matchAll(/```json\s*([\s\S]*?)\s*```/gi)) {
+    const body = m[1];
+    if (!body || m.index === undefined) continue;
+    try {
+      candidates.push({ endPos: m.index + m[0].length, value: JSON.parse(body) as unknown });
+    } catch {
+    }
+  }
   let depth = 0;
   let objStart = -1;
   let inString = false;
@@ -354,19 +380,17 @@ export function extractJsonObject(text: string): unknown | null {
     } else if (ch === "}" && depth > 0) {
       depth -= 1;
       if (depth === 0 && objStart !== -1) {
-        objectSpans.push([objStart, i + 1]);
+        try {
+          candidates.push({ endPos: i + 1, value: JSON.parse(trimmed.slice(objStart, i + 1)) as unknown });
+        } catch {
+        }
         objStart = -1;
       }
     }
   }
-  for (let i = objectSpans.length - 1; i >= 0; i -= 1) {
-    const [start, end] = objectSpans[i]!;
-    try {
-      return JSON.parse(trimmed.slice(start, end)) as unknown;
-    } catch {
-    }
-  }
-  return null;
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.endPos - a.endPos);
+  return candidates[0]!.value;
 }
 
 export interface IsolatedWorkerHome {
@@ -544,13 +568,13 @@ function stageOpenCodeFileRefs(
   return node;
 }
 
-function extractDenyPermissionMap(node: Record<string, unknown>): Record<string, unknown> {
+function extractRestrictivePermissionMap(node: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(node)) {
-    if (v === "deny") {
-      out[k] = "deny";
+    if (v === "deny" || v === "ask") {
+      out[k] = v;
     } else if (isPlainObject(v)) {
-      const nested = extractDenyPermissionMap(v);
+      const nested = extractRestrictivePermissionMap(v);
       if (Object.keys(nested).length > 0) out[k] = nested;
     }
   }
@@ -558,22 +582,40 @@ function extractDenyPermissionMap(node: Record<string, unknown>): Record<string,
 }
 
 const OPENCODE_CREDENTIAL_TABLES = ["migration", "account", "account_state", "control_account", "credential"] as const;
+const OPENCODE_MUTABLE_CRED_TABLES = ["account", "account_state", "control_account", "credential"] as const;
 
-function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string): void {
+function snapshotSqliteTables(db: DatabaseSync, tableNames: readonly string[]): Map<string, string> {
+  const snap = new Map<string, string>();
+  const existing = new Set(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name),
+  );
+  for (const name of tableNames) {
+    if (!existing.has(name)) continue;
+    const rows = db.prepare(`SELECT * FROM "${name}"`).all();
+    snap.set(name, JSON.stringify(rows));
+  }
+  return snap;
+}
+
+function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string, writeBacks: Array<() => void>): void {
   if (!existsSync(srcDbPath) || !statSync(srcDbPath).isFile()) return;
   let srcDb: DatabaseSync | null = null;
   let dstDb: DatabaseSync | null = null;
+  let preSnap: Map<string, string> | null = null;
   try {
     srcDb = new DatabaseSync(srcDbPath, { readOnly: true });
-    const tables = srcDb
-      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")
-      .all() as Array<{ name: string; sql: string }>;
-    const allowed = new Set<string>(OPENCODE_CREDENTIAL_TABLES);
-    const matching = tables.filter((t) => allowed.has(t.name));
-    if (matching.length === 0) return;
+    const schemaEntries = srcDb
+      .prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ type: string; name: string; sql: string }>;
+    const tableSchemas = schemaEntries.filter((e) => e.type === "table");
+    if (tableSchemas.length === 0) return;
+    const allowedRows = new Set<string>(OPENCODE_CREDENTIAL_TABLES);
     dstDb = new DatabaseSync(dstDbPath);
-    for (const t of matching) {
+    // Recreate full empty table schema (including session/session_v2) so OpenCode V2 bootstrap accepts the DB,
+    // while copying rows ONLY for credential/account/migration tables.
+    for (const t of tableSchemas) {
       dstDb.exec(t.sql);
+      if (!allowedRows.has(t.name)) continue;
       const rows = srcDb.prepare(`SELECT * FROM "${t.name}"`).all() as Array<Record<string, unknown>>;
       if (rows.length === 0) continue;
       const cols = Object.keys(rows[0]!);
@@ -584,10 +626,54 @@ function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string): void {
         insert.run(...cols.map((c) => (row[c] ?? null) as never));
       }
     }
+    for (const idx of schemaEntries.filter((e) => e.type === "index")) {
+      try { dstDb.exec(idx.sql); } catch {}
+    }
+    preSnap = snapshotSqliteTables(dstDb, OPENCODE_MUTABLE_CRED_TABLES);
   } catch {
+    preSnap = null;
   } finally {
     try { dstDb?.close(); } catch {}
     try { srcDb?.close(); } catch {}
+  }
+
+  if (preSnap) {
+    const beforeSnap = preSnap;
+    writeBacks.push(() => {
+      if (!existsSync(dstDbPath) || !existsSync(srcDbPath)) return;
+      let workerDb: DatabaseSync | null = null;
+      let hostDb: DatabaseSync | null = null;
+      try {
+        workerDb = new DatabaseSync(dstDbPath, { readOnly: true });
+        const afterSnap = snapshotSqliteTables(workerDb, OPENCODE_MUTABLE_CRED_TABLES);
+        const changedTables = OPENCODE_MUTABLE_CRED_TABLES.filter((t) => afterSnap.has(t) && afterSnap.get(t) !== beforeSnap.get(t));
+        if (changedTables.length === 0) return;
+        hostDb = new DatabaseSync(srcDbPath);
+        const currentHostSnap = snapshotSqliteTables(hostDb, changedTables);
+        for (const t of changedTables) {
+          if (currentHostSnap.get(t) !== beforeSnap.get(t)) continue;
+          const rows = workerDb.prepare(`SELECT * FROM "${t}"`).all() as Array<Record<string, unknown>>;
+          hostDb.exec("BEGIN");
+          try {
+            hostDb.exec(`DELETE FROM "${t}"`);
+            if (rows.length > 0) {
+              const cols = Object.keys(rows[0]!);
+              const placeholders = cols.map(() => "?").join(", ");
+              const colList = cols.map((c) => `"${c}"`).join(", ");
+              const insert = hostDb.prepare(`INSERT INTO "${t}" (${colList}) VALUES (${placeholders})`);
+              for (const row of rows) insert.run(...cols.map((c) => (row[c] ?? null) as never));
+            }
+            hostDb.exec("COMMIT");
+          } catch {
+            try { hostDb.exec("ROLLBACK"); } catch {}
+          }
+        }
+      } catch {
+      } finally {
+        try { hostDb?.close(); } catch {}
+        try { workerDb?.close(); } catch {}
+      }
+    });
   }
 }
 
@@ -697,6 +783,16 @@ export function prepareIsolatedWorkerHome(
             if (agyStrippedKeys.has(k)) continue;
             sanitizedSettings[k] = v;
           }
+          // Preserve explicit host deny rules inside permissions while discarding all allow/auto-approve entries.
+          if (isPlainObject(parsed["permissions"])) {
+            const hostPerms = parsed["permissions"];
+            const preserved: Record<string, unknown> = {};
+            if (Array.isArray(hostPerms["deny"])) preserved["deny"] = hostPerms["deny"];
+            for (const [pk, pv] of Object.entries(hostPerms)) {
+              if (pv === "deny") preserved[pk] = "deny";
+            }
+            if (Object.keys(preserved).length > 0) sanitizedSettings["permissions"] = preserved;
+          }
         }
       }
     } catch {
@@ -709,7 +805,7 @@ export function prepareIsolatedWorkerHome(
   } else if (agent === "opencode") {
     const srcCfgDir = realHome
       ? join(effectiveHome, ".config", "opencode")
-      : join(process.env["XDG_CONFIG_HOME"] ?? join(effectiveHome, ".config"), "opencode");
+      : (process.env["OPENCODE_CONFIG_DIR"]?.trim() || join(process.env["XDG_CONFIG_HOME"] ?? join(effectiveHome, ".config"), "opencode"));
     const srcDataDir = realHome
       ? join(effectiveHome, ".local", "share", "opencode")
       : join(process.env["XDG_DATA_HOME"] ?? join(effectiveHome, ".local", "share"), "opencode");
@@ -722,11 +818,12 @@ export function prepareIsolatedWorkerHome(
     const defaultDb = join(srcDataDir, "opencode.db");
     const srcDbPath = !realHome && envDb ? envDb : existsSync(defaultDb) ? defaultDb : (envDb || defaultDb);
     const dstDbPath = join(dstDataDir, "opencode.db");
-    copyOpenCodeCredentialDb(srcDbPath, dstDbPath);
+    copyOpenCodeCredentialDb(srcDbPath, dstDbPath, writeBacks);
     const merged: Record<string, unknown> = { plugins: [] };
     let mergedProviders: Record<string, unknown> = {};
     let mergedProvider: Record<string, unknown> = {};
     const mergedPolicies: unknown[] = [];
+    const mergedExpPolicies: unknown[] = [];
     const mergedPermissionsList: unknown[] = [];
     let mergedPermissionMap: Record<string, unknown> = {};
     for (const file of ["opencode.json", "opencode.jsonc"]) {
@@ -735,7 +832,7 @@ export function prepareIsolatedWorkerHome(
         if (!existsSync(srcPath) || !statSync(srcPath).isFile()) continue;
         const parsed = parseJsoncObject(readFileSync(srcPath, "utf8"));
         if (!parsed) continue;
-        for (const key of ["$schema", "shell"]) {
+        for (const key of ["$schema", "shell", "disabled_providers", "enabled_providers"]) {
           if (key in parsed) merged[key] = parsed[key];
         }
         if (isPlainObject(parsed["providers"])) {
@@ -747,14 +844,19 @@ export function prepareIsolatedWorkerHome(
         if (Array.isArray(parsed["policies"])) {
           mergedPolicies.push(...parsed["policies"]);
         }
+        if (isPlainObject(parsed["experimental"]) && Array.isArray(parsed["experimental"]["policies"])) {
+          mergedExpPolicies.push(...parsed["experimental"]["policies"]);
+        }
         for (const permKey of ["permission", "permissions"] as const) {
           const permVal = parsed[permKey];
           if (Array.isArray(permVal)) {
-            mergedPermissionsList.push(...permVal.filter((entry) => isPlainObject(entry) && entry["effect"] === "deny"));
+            mergedPermissionsList.push(
+              ...permVal.filter((entry) => isPlainObject(entry) && (entry["effect"] === "deny" || entry["effect"] === "ask")),
+            );
           } else if (isPlainObject(permVal)) {
-            const denyOnly = extractDenyPermissionMap(permVal);
-            if (Object.keys(denyOnly).length > 0) {
-              mergedPermissionMap = deepMergePlainObjects(mergedPermissionMap, denyOnly);
+            const restrictive = extractRestrictivePermissionMap(permVal);
+            if (Object.keys(restrictive).length > 0) {
+              mergedPermissionMap = deepMergePlainObjects(mergedPermissionMap, restrictive);
             }
           }
         }
@@ -767,9 +869,31 @@ export function prepareIsolatedWorkerHome(
     if (Object.keys(mergedProvider).length > 0) {
       merged["provider"] = stageOpenCodeFileRefs(mergedProvider, srcCfgDir, dstCfgDir, effectiveHome);
     }
-    if (mergedPolicies.length > 0) merged["policies"] = mergedPolicies;
-    if (mergedPermissionsList.length > 0) merged["permissions"] = mergedPermissionsList;
-    if (Object.keys(mergedPermissionMap).length > 0) merged["permission"] = mergedPermissionMap;
+    // Enforce read-only worker boundary: block shell and file-mutation tools across policies, permissions, and permission map.
+    const readonlyToolPolicies = [
+      { action: "tool.use", resource: "bash:*", effect: "deny" },
+      { action: "tool.use", resource: "shell:*", effect: "deny" },
+      { action: "tool.use", resource: "edit:*", effect: "deny" },
+      { action: "tool.use", resource: "write:*", effect: "deny" },
+      { action: "tool.use", resource: "patch:*", effect: "deny" },
+    ];
+    const readonlyToolPerms = [
+      { action: "bash", resource: "*", effect: "deny" },
+      { action: "shell", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "patch", resource: "*", effect: "deny" },
+    ];
+    merged["policies"] = [...mergedPolicies, ...readonlyToolPolicies];
+    if (mergedExpPolicies.length > 0) merged["experimental"] = { policies: mergedExpPolicies };
+    merged["permissions"] = [...mergedPermissionsList, ...readonlyToolPerms];
+    merged["permission"] = deepMergePlainObjects(mergedPermissionMap, {
+      bash: "deny",
+      shell: "deny",
+      edit: "deny",
+      write: "deny",
+      patch: "deny",
+    });
     writeFileSync(join(dstCfgDir, "opencode.json"), `${JSON.stringify(merged, null, 2)}\n`, {
       encoding: "utf8",
       mode: 0o600,
@@ -825,17 +949,21 @@ export async function dispatchWorkerProcess(
       };
     }
   }
+  const isolatedHome = prepareIsolatedWorkerHome(input.runDir, input.agent);
+  const agySettingsPath =
+    template.agent === "antigravity" && isolatedHome.envOverrides["ANTIGRAVITY_APP_DATA_DIR"]
+      ? join(isolatedHome.envOverrides["ANTIGRAVITY_APP_DATA_DIR"], "settings.json")
+      : undefined;
   const args = template.buildArgs({
     model: input.model,
     effort: input.effort,
     prompt: input.prompt,
     promptPath,
+    ...(agySettingsPath ? { settingsPath: agySettingsPath } : {}),
     schemaJson: input.schemaJson,
     schemaPath,
     verdictPath,
   });
-
-  const isolatedHome = prepareIsolatedWorkerHome(input.runDir, input.agent);
   // INV-19: strip all attestation keys & forge tokens unconditionally, and isolate HOME from personal agent rules.
   const workerEnv = buildWorkerEnvironment(
     { ...process.env, ...isolatedHome.envOverrides },
@@ -905,7 +1033,7 @@ export async function dispatchWorkerProcess(
       usageTokens = parseTokenUsage(stdoutBuf, stderrBuf);
       writeFileSync(logPath, `${stdoutBuf}\n${stderrBuf}`, "utf8");
 
-      if (errMsg) {
+      if (errMsg || exitCode !== 0) {
         resolvePromise({
           ok: false,
           exitCode,
@@ -914,7 +1042,7 @@ export async function dispatchWorkerProcess(
           logPath,
           durationMs,
           stalled,
-          error: errMsg,
+          error: errMsg ?? `Worker exited with non-zero status (${String(exitCode)}).`,
         });
         return;
       }

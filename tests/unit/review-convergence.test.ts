@@ -182,8 +182,19 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
         magpie: { settings: { baseURL: "https://gw.local/v1", apiKey: "{file:provider-key}", tag: "key,]end" }, models: { local: {} } },
         extra: { baseURL: "https://extra.local/v1" },
       });
-      expect(ocCfg["policies"]).toEqual([{ action: "provider.use", resource: "blocked", effect: "deny" }]);
-      expect(ocCfg["permissions"]).toEqual([{ action: "read", resource: "*.env", effect: "deny" }]);
+      expect(ocCfg["policies"]).toEqual(
+        expect.arrayContaining([
+          { action: "provider.use", resource: "blocked", effect: "deny" },
+          { action: "tool.use", resource: "bash:*", effect: "deny" },
+        ]),
+      );
+      expect(ocCfg["permissions"]).toEqual(
+        expect.arrayContaining([
+          { action: "read", resource: "*.env", effect: "deny" },
+          { action: "bash", resource: "*", effect: "deny" },
+        ]),
+      );
+      expect(ocCfg["permission"]).toMatchObject({ bash: "deny", shell: "deny", edit: "deny", write: "deny" });
       expect(ocCfg["plugins"]).toEqual([]);
       expect(ocCfg["instructions"]).toBeUndefined();
       expect(ocCfg["agents"]).toBeUndefined();
@@ -192,7 +203,7 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
       ocIso.cleanup();
     }
 
-    // F3: OPENCODE_DB override stages only credential/account tables into isolated worker DB (excluding personal sessions).
+    // F3 + F4 + F10: OPENCODE_DB override recreates full empty schema (including session table for bootstrap), copies only credential rows, and persists rotated credentials back on cleanup.
     const customDbDir = mkTemp("orca-oc-db-");
     const customDbPath = join(customDbDir, "custom.db");
     const hostDb = new DatabaseSync(customDbPath);
@@ -204,21 +215,28 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
     const ocDbIso = prepareIsolatedWorkerHome(runDir, "opencode", fakeHome);
     try {
       expect(ocDbIso.envOverrides["OPENCODE_DB"]).toBe(join(ocDbIso.homeDir, ".local", "share", "opencode", "opencode.db"));
-      const isoDb = new DatabaseSync(ocDbIso.envOverrides["OPENCODE_DB"]!, { readOnly: true });
+      const isoDb = new DatabaseSync(ocDbIso.envOverrides["OPENCODE_DB"]!);
       const tables = (isoDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
       expect(tables).toContain("credential");
-      expect(tables).not.toContain("session");
+      expect(tables).toContain("session");
+      expect(isoDb.prepare("SELECT * FROM session").all()).toEqual([]);
       expect(isoDb.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok" }]);
+      // Simulate OAuth refresh rotation inside worker DB.
+      isoDb.exec("UPDATE credential SET secret = 'tok-rotated' WHERE id = 'c1'");
       isoDb.close();
     } finally {
       ocDbIso.cleanup();
       if (prevOcDb === undefined) delete process.env["OPENCODE_DB"];
       else process.env["OPENCODE_DB"] = prevOcDb;
     }
+    const hostDbAfter = new DatabaseSync(customDbPath, { readOnly: true });
+    expect(hostDbAfter.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok-rotated" }]);
+    expect(hostDbAfter.prepare("SELECT id, title FROM session").all()).toEqual([{ id: "s1", title: "private" }]);
+    hostDbAfter.close();
   });
 
-  it("refuses Antigravity review before spawning when checkout contains untrusted workspace hooks (F1)", async () => {
-    for (const rel of [join(".agents", "hooks.json"), join(".gemini", "hooks.json")]) {
+  it("refuses Antigravity review before spawning when checkout contains untrusted workspace hooks or manifests (F1/F3)", async () => {
+    for (const rel of [join(".agents", "hooks.json"), join("_agents", "hooks.json"), join(".gemini", "hooks.json"), "antigravity-plugin.json"]) {
       const repo = mkTemp("orca-agy-hook-repo-");
       const runDir = mkTemp("orca-agy-hook-run-");
       mkdirSync(join(repo, ".git"), { recursive: true });

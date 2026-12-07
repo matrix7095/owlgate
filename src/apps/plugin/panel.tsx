@@ -693,14 +693,14 @@ export default function Panel() {
   const defaultModel = (agent: string) => sortModels(agentModels(agent))[0]?.model ?? "";
   const effortOptions = (agent: string, model: string, current?: Effort) => {
     const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    const listed = allowed && allowed.length > 0 ? EFFORTS.filter((e) => allowed.includes(e.value as Effort)) : EFFORTS;
+    const listed = allowed !== undefined ? EFFORTS.filter((e) => allowed.includes(e.value as Effort)) : EFFORTS;
     const extra = current && !listed.some((e) => e.value === current) ? EFFORTS.filter((e) => e.value === current) : [];
     return [{ value: DEFAULT_EFFORT, label: "默认" }, ...extra, ...listed];
   };
   // Keep the chosen effort only if the new model supports it; otherwise fall back to the agent's default.
   const keepEffort = (agent: string, model: string, effort?: Effort): Effort | undefined => {
     const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    return effort && (!allowed || allowed.length === 0 || allowed.includes(effort)) ? effort : undefined;
+    return effort && (allowed === undefined || allowed.includes(effort)) ? effort : undefined;
   };
   const entry = (agent: string, model: string, effort?: Effort): ChainEntryView => ({ agent, model, ...(effort ? { effort } : {}) });
 

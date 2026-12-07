@@ -417,20 +417,23 @@ export function parseOrcaModelList(agent: string, res: OrcaModelListRaw): ModelO
     const model = rawId || rawResolved;
     if (!model || model === "default" || seen.has(model)) continue;
     seen.add(model);
-    const efforts = Array.from(
-      new Set(
-        (Array.isArray(m["efforts"]) ? m["efforts"] : [])
-          .map((e) => (e && typeof e === "object" ? (e as { value?: unknown }).value : undefined))
-          .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && GATE_EFFORTS.has(v)),
-      ),
-    );
+    const hasEffortsArray = Array.isArray(m["efforts"]);
+    const efforts = hasEffortsArray
+      ? Array.from(
+          new Set(
+            (m["efforts"] as unknown[])
+              .map((e) => (e && typeof e === "object" ? (e as { value?: unknown }).value : undefined))
+              .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && GATE_EFFORTS.has(v)),
+          ),
+        )
+      : undefined;
     out.push({
       id: `${agent}/${model}`,
       agent,
       model,
       family: inferModelFamily(model),
       ...(typeof m["label"] === "string" ? { label: m["label"] } : {}),
-      ...(efforts.length > 0 ? { efforts } : {}),
+      ...(efforts !== undefined ? { efforts } : {}),
     });
   }
   return out;

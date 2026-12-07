@@ -61,6 +61,9 @@ describe("Kernel unit & property tests", () => {
     expect(inferModelFamily(`amazon-bedrock/${bedrockId}`)).toBe("claude");
     expect(inferModelFamily(`amazon-bedrock/us.${bedrockId}`)).toBe("claude");
     expect(isProvenCrossFamily(inferModelFamily(`amazon-bedrock/${bedrockId}`), inferModelFamily(`amazon-bedrock/us.${bedrockId}`))).toBe(false);
+    // F8: opaque router aliases must never count as proven cross-family reviewers.
+    expect(inferModelFamily("openrouter/openrouter/auto")).toBe("unknown");
+    expect(isProvenCrossFamily(inferModelFamily("openrouter/openai/gpt-4o"), inferModelFamily("openrouter/openrouter/auto"))).toBe(false);
     expect(isSupportedGateAgent("claude")).toBe(true);
     expect(isSupportedGateAgent("codex")).toBe(true);
     expect(isSupportedGateAgent("antigravity")).toBe(true);

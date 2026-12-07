@@ -74,23 +74,35 @@ export function parseInstalledAgents(jsonRaw: string): readonly { readonly id: s
     .filter((a): a is { id: string; name: string } => typeof a.id === "string" && typeof a.name === "string");
 }
 
+const SUPPORTED_EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh"]);
+
 export function parseAgentModels(
   agentId: string,
   jsonRaw: string,
 ): readonly ModelCatalogEntry[] {
   const parsed = JSON.parse(jsonRaw) as {
     ok?: boolean;
-    result?: { models?: Array<{ id?: string; resolvedModel?: string }> };
+    result?: { models?: Array<{ id?: string; resolvedModel?: string; efforts?: Array<{ value?: unknown }> }> };
   };
   if (!parsed.ok || !Array.isArray(parsed.result?.models)) return [];
   const entries: ModelCatalogEntry[] = [];
   for (const m of parsed.result.models) {
     const id = m.id ?? m.resolvedModel;
     if (!id || id === "default" || id.split("/").includes("group")) continue;
+    const efforts = Array.isArray(m.efforts)
+      ? Array.from(
+          new Set(
+            m.efforts
+              .map((e) => (e && typeof e === "object" ? e.value : undefined))
+              .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && SUPPORTED_EFFORT_VALUES.has(v)),
+          ),
+        )
+      : undefined;
     entries.push({
       agent: agentId,
       model: id,
       family: inferModelFamily(id),
+      ...(efforts !== undefined ? { efforts } : {}),
     });
   }
   return entries;

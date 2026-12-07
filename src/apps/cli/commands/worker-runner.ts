@@ -203,10 +203,15 @@ export function resolveEffectiveEffort(input: {
     const inlineEffort =
       inlineRaw === "low" || inlineRaw === "medium" || inlineRaw === "high" || inlineRaw === "xhigh"
         ? inlineRaw
-        : undefined;
+        : inlineRaw === "max" || inlineRaw === "ultra" || inlineRaw.includes("high")
+          ? "xhigh"
+          : undefined;
     const baseEffort = input.configuredEffort ?? inlineEffort;
-    // OpenCode rejects unknown #variant suffixes; never synthesize a cap variant onto a plain model with no configured/inline variant.
-    if (!baseEffort) return undefined;
+    // OpenCode rejects unknown #variant suffixes; never synthesize a cap variant onto a plain model with no configured/inline variant,
+    // while still capping any explicit or unrecognized higher inline variant (such as #max or #ultra) down to effortCap.
+    if (!baseEffort) {
+      return inlineRaw && input.effortCap ? input.effortCap : undefined;
+    }
     return capEffort(baseEffort, input.effortCap);
   }
   return capEffort(input.configuredEffort, input.effortCap);
