@@ -307,6 +307,7 @@ let actionSeq = 0;
 let hostSyncSeq = 0;
 let currentWorkspaceId: string | null = null;
 let lastSyncedWorkspaceId: string | null = null;
+let lastSyncedHostId: string | null = null;
 let manualPinnedWorkspaceId: string | null = null;
 let startupHostResolved = false;
 let manualOverrideBeforeStartup = false;
@@ -567,13 +568,16 @@ function applyWorkspaceHostEvent(ev: WorkspaceHostChangedEvent): void {
     if (nextWs !== currentWorkspaceId) {
       currentWorkspaceId = nextWs;
       lastSyncedWorkspaceId = null;
+      lastSyncedHostId = null;
       manualPinnedWorkspaceId = null;
     }
     return;
   }
-  if (nextWs && (nextWs === lastSyncedWorkspaceId || nextWs === manualPinnedWorkspaceId)) return;
+  if (nextWs && nextWs === manualPinnedWorkspaceId) return;
+  if (nextWs && nextWs === lastSyncedWorkspaceId && ev.hostId === lastSyncedHostId) return;
   currentWorkspaceId = nextWs;
   lastSyncedWorkspaceId = nextWs;
+  lastSyncedHostId = ev.hostId;
   manualPinnedWorkspaceId = null;
   hostSyncSeq += 1;
   void switchHost(ev.hostId, { manual: false, ...(ev.hostLabel !== undefined ? { hostLabel: ev.hostLabel } : {}) });
@@ -596,10 +600,11 @@ async function initPanelHost(): Promise<void> {
       const pendingEv = deferredHostChange;
       deferredHostChange = null;
       manualOverrideBeforeStartup = false;
-      if (startupWsId && currentWorkspaceId === null) currentWorkspaceId = startupWsId;
-      if (startupWsId && manualPinnedWorkspaceId === null) manualPinnedWorkspaceId = startupWsId;
-      if (startupWsId && lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = startupWsId;
-      if (pendingEv && (!startupWsId || pendingEv.workspaceId !== startupWsId)) {
+      const pinWs = startupWsId ?? (pendingEv && typeof pendingEv.workspaceId === "string" && pendingEv.workspaceId ? pendingEv.workspaceId : null);
+      if (pinWs && currentWorkspaceId === null) currentWorkspaceId = pinWs;
+      if (pinWs && manualPinnedWorkspaceId === null) manualPinnedWorkspaceId = pinWs;
+      if (pinWs && lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = pinWs;
+      if (pendingEv && startupWsId !== null && pendingEv.workspaceId !== startupWsId) {
         applyWorkspaceHostEvent(pendingEv);
       }
       return;
@@ -608,6 +613,7 @@ async function initPanelHost(): Promise<void> {
     currentWorkspaceId = startupWsId;
     if (startupHostId) {
       lastSyncedWorkspaceId = startupWsId;
+      lastSyncedHostId = startupHostId;
       resolvedHostLabel = resolved.hostLabel;
       initialHost = startupHostId;
     }
@@ -617,7 +623,12 @@ async function initPanelHost(): Promise<void> {
     deferredHostChange = null;
     const wasManual = manualOverrideBeforeStartup;
     manualOverrideBeforeStartup = false;
-    if (wasManual && pendingEv) applyWorkspaceHostEvent(pendingEv);
+    if (wasManual) {
+      const pinWs = pendingEv && typeof pendingEv.workspaceId === "string" && pendingEv.workspaceId ? pendingEv.workspaceId : null;
+      if (pinWs && currentWorkspaceId === null) currentWorkspaceId = pinWs;
+      if (pinWs && manualPinnedWorkspaceId === null) manualPinnedWorkspaceId = pinWs;
+      if (pinWs && lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = pinWs;
+    }
     if (hostSyncSeq !== startSeq) return;
   }
   if (hostSyncSeq !== startSeq) return;
@@ -635,6 +646,7 @@ async function initPanelHost(): Promise<void> {
 export function setup(ctx: PanelContext): void {
   currentWorkspaceId = null;
   lastSyncedWorkspaceId = null;
+  lastSyncedHostId = null;
   manualPinnedWorkspaceId = null;
   startupHostResolved = false;
   manualOverrideBeforeStartup = false;

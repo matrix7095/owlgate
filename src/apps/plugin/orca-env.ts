@@ -227,37 +227,53 @@ export function discoverOrcaCliHosts(orcaBin = resolveOrcaCliBin()): {
 
 const CLI_HOSTS_CACHE_TTL_MS = 2 * 60_000;
 type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
-let cliHostsCache: { readonly atMs: number; readonly stamp: string | null; readonly result: CliHostsRes } | null = null;
-let cliHostsInFlight: Promise<CliHostsRes> | null = null;
-export const clearOrcaCliHostsCache = (): void => { cliHostsCache = null; pairedEnvsCache = null; };
+let discoveryCacheEpoch = 0;
+let cliHostsCache: { readonly atMs: number; readonly stamp: string | null; readonly epoch: number; readonly result: CliHostsRes } | null = null;
+let cliHostsInFlight: { readonly stamp: string | null; readonly epoch: number; readonly promise: Promise<CliHostsRes> } | null = null;
+export const clearOrcaCliHostsCache = (): void => {
+  discoveryCacheEpoch += 1;
+  cliHostsCache = null;
+  cliHostsInFlight = null;
+  pairedEnvsCache = null;
+  pairedEnvsInFlight = null;
+  envWorktreeCache.clear();
+  envWorktreeInFlight.clear();
+};
 
 export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts: { readonly force?: boolean } = {}): Promise<CliHostsRes> {
   const stamp = environmentsFileStamp();
-  const stampMatches = cliHostsCache !== null && (stamp === null ? cliHostsCache.stamp === null : cliHostsCache.stamp === stamp);
+  const epoch = discoveryCacheEpoch;
+  const stampMatches = cliHostsCache !== null && cliHostsCache.epoch === epoch && (stamp === null ? cliHostsCache.stamp === null : cliHostsCache.stamp === stamp);
   if (!opts.force && cliHostsCache && stampMatches && Date.now() - cliHostsCache.atMs < CLI_HOSTS_CACHE_TTL_MS) return cliHostsCache.result;
-  if (!opts.force && cliHostsInFlight) return cliHostsInFlight;
+  if (!opts.force && cliHostsInFlight && cliHostsInFlight.epoch === epoch && stamp !== null && cliHostsInFlight.stamp === stamp) {
+    return cliHostsInFlight.promise;
+  }
   const run = (async () => {
     try {
       const { stdout } = await execFileAsync(orcaBin, ["host", "list", "--json"], { encoding: "utf8", timeout: 6_000 });
       const result = { hosts: parseOrcaHostListJson(stdout) };
-      cliHostsCache = { atMs: Date.now(), stamp, result };
+      if (discoveryCacheEpoch === epoch && environmentsFileStamp() === stamp) {
+        cliHostsCache = { atMs: Date.now(), stamp, epoch, result };
+      }
       return result;
     } catch (err) {
       const error = extractExecErrorDetail(err);
-      if (cliHostsCache && stamp !== null && cliHostsCache.stamp === stamp && cliHostsCache.result.hosts.length > 0) {
+      if (cliHostsCache && cliHostsCache.epoch === epoch && stamp !== null && cliHostsCache.stamp === stamp && cliHostsCache.result.hosts.length > 0) {
         return { hosts: cliHostsCache.result.hosts, error };
       }
-      cliHostsCache = null;
+      if (discoveryCacheEpoch === epoch) cliHostsCache = null;
       return { hosts: [] as readonly OrcaCliHostEntry[], error };
     }
-  })().finally(() => { if (cliHostsInFlight === run) cliHostsInFlight = null; });
-  return (cliHostsInFlight = run);
+  })().finally(() => { if (cliHostsInFlight?.promise === run) cliHostsInFlight = null; });
+  cliHostsInFlight = { stamp, epoch, promise: run };
+  return run;
 }
 
 interface CachedEnvWorktree {
   readonly selector: string;
   readonly isWindows: boolean;
   readonly repos: readonly { readonly path: string; readonly name: string }[];
+  readonly stamp: string | null;
 }
 
 const envWorktreeCache = new Map<string, CachedEnvWorktree>();
@@ -602,6 +618,8 @@ type PairedEnvTarget = { readonly host: string; readonly hosts: readonly string[
 
 /** Where Orca keeps its paired servers; it rewrites the file whenever a pairing changes. */
 export function orcaEnvironmentsFile(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const customUserData = env["ORCA_USER_DATA_PATH"]?.trim();
+  if (customUserData) return join(customUserData, "orca-environments.json");
   if (platform === "win32") return join(env["APPDATA"] ?? join(home, "AppData", "Roaming"), "orca", "orca-environments.json");
   if (platform === "darwin") return join(home, "Library", "Application Support", "orca", "orca-environments.json");
   return join(env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "orca", "orca-environments.json");
@@ -620,8 +638,8 @@ function environmentsFileStamp(): string | null {
 // Without the file, every lookup re-reads it.
 const envTargetCache = new Map<string, { readonly stamp: string | null; readonly target: PairedEnvTarget | null }>();
 const envTargetInFlight = new Map<string, Promise<PairedEnvTarget | null>>();
-let pairedEnvsCache: { readonly stamp: string | null; readonly envs: readonly PairedEnvironmentMeta[] } | null = null;
-let pairedEnvsInFlight: Promise<readonly PairedEnvironmentMeta[]> | null = null;
+let pairedEnvsCache: { readonly stamp: string | null; readonly epoch: number; readonly envs: readonly PairedEnvironmentMeta[] } | null = null;
+let pairedEnvsInFlight: { readonly stamp: string | null; readonly epoch: number; readonly promise: Promise<readonly PairedEnvironmentMeta[]> } | null = null;
 
 export function parsePairedEnvironments(envs: unknown): readonly PairedEnvironmentMeta[] {
   const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
@@ -641,25 +659,33 @@ export async function listPairedEnvironmentsAsync(
   opts: { readonly force?: boolean } = {},
 ): Promise<readonly PairedEnvironmentMeta[]> {
   const stamp = environmentsFileStamp();
-  if (!opts.force && pairedEnvsCache && stamp !== null && pairedEnvsCache.stamp === stamp) {
+  const epoch = discoveryCacheEpoch;
+  if (!opts.force && pairedEnvsCache && pairedEnvsCache.epoch === epoch && stamp !== null && pairedEnvsCache.stamp === stamp) {
     return pairedEnvsCache.envs;
   }
-  if (!opts.force && pairedEnvsInFlight) return pairedEnvsInFlight;
+  if (!opts.force && pairedEnvsInFlight && pairedEnvsInFlight.epoch === epoch && stamp !== null && pairedEnvsInFlight.stamp === stamp) {
+    return pairedEnvsInFlight.promise;
+  }
   const run = runOrcaJsonAsync(orcaBin, ["environment", "list"], 6_000)
     .then((listed) => {
       const envs = parsePairedEnvironments((listed as { result?: { environments?: unknown } }).result?.environments);
-      pairedEnvsCache = { stamp, envs };
+      if (discoveryCacheEpoch === epoch && environmentsFileStamp() === stamp) {
+        pairedEnvsCache = { stamp, epoch, envs };
+      }
       return envs;
     })
     .catch(() => {
-      if (stamp !== null && pairedEnvsCache && pairedEnvsCache.stamp === stamp) return pairedEnvsCache.envs;
-      pairedEnvsCache = null;
+      if (pairedEnvsCache && pairedEnvsCache.epoch === epoch && stamp !== null && pairedEnvsCache.stamp === stamp) {
+        return pairedEnvsCache.envs;
+      }
+      if (discoveryCacheEpoch === epoch) pairedEnvsCache = null;
       return [];
     })
     .finally(() => {
-      if (pairedEnvsInFlight === run) pairedEnvsInFlight = null;
+      if (pairedEnvsInFlight?.promise === run) pairedEnvsInFlight = null;
     });
-  return (pairedEnvsInFlight = run);
+  pairedEnvsInFlight = { stamp, epoch, promise: run };
+  return run;
 }
 
 function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<PairedEnvTarget | null> {
@@ -746,10 +772,14 @@ export function forgetSshAliasForPairedEnv(envName: string): string | null {
   const alias = sshAliasCache.get(envName)?.alias ?? null;
   sshAliasCache.delete(envName);
   envTargetCache.delete(envName);
+  envWorktreeCache.delete(envName);
   return alias;
 }
 
-function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
+function parsePairedEnvWorktrees(
+  parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } },
+  stamp: string | null,
+): CachedEnvWorktree | null {
   const wts = parsed?.result?.worktrees ?? [], active = wts.filter((w) => w.id && w.path && !w.isArchived), target = active[0] ?? wts.find((w) => w.id);
   if (!target?.id) return null;
   const seen = new Set<string>(), repos: Array<{ path: string; name: string }> = [];
@@ -759,16 +789,17 @@ function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktree
     const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/);
     repos.push({ path: w.path, name: parts[parts.length - 1] || w.displayName || w.path });
   }
-  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos };
+  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos, stamp };
 }
 
 function resolvePairedEnvWorktree(orcaBin: string, envName: string): CachedEnvWorktree | null {
+  const stamp = environmentsFileStamp();
   const cached = envWorktreeCache.get(envName);
-  if (cached) return cached;
+  if (cached && stamp !== null && cached.stamp === stamp) return cached;
   try {
     const parsed = runOrcaJson(orcaBin, ["worktree", "list", "--environment", envName], 10_000) as Parameters<typeof parsePairedEnvWorktrees>[0];
-    const info = parsePairedEnvWorktrees(parsed);
-    if (info) envWorktreeCache.set(envName, info);
+    const info = parsePairedEnvWorktrees(parsed, stamp);
+    if (info && stamp !== null && environmentsFileStamp() === stamp) envWorktreeCache.set(envName, info);
     return info;
   } catch {
     return null;
@@ -776,18 +807,24 @@ function resolvePairedEnvWorktree(orcaBin: string, envName: string): CachedEnvWo
 }
 
 async function resolvePairedEnvWorktreeAsync(orcaBin: string, envName: string): Promise<CachedEnvWorktree | null> {
+  const stamp = environmentsFileStamp();
+  const epoch = discoveryCacheEpoch;
   const cached = envWorktreeCache.get(envName);
-  if (cached) return cached;
-  const running = envWorktreeInFlight.get(envName);
+  if (cached && stamp !== null && cached.stamp === stamp) return cached;
+  const key = `${envName}|${epoch}|${stamp ?? ""}`;
+  const running = stamp !== null ? envWorktreeInFlight.get(key) : undefined;
   if (running) return running;
   const p = (async () => {
     try {
-      const info = parsePairedEnvWorktrees((await runOrcaJsonAsync(orcaBin, ["worktree", "list", "--environment", envName], 10_000)) as Parameters<typeof parsePairedEnvWorktrees>[0]);
-      if (info) envWorktreeCache.set(envName, info);
+      const info = parsePairedEnvWorktrees(
+        (await runOrcaJsonAsync(orcaBin, ["worktree", "list", "--environment", envName], 10_000)) as Parameters<typeof parsePairedEnvWorktrees>[0],
+        stamp,
+      );
+      if (info && discoveryCacheEpoch === epoch && stamp !== null && environmentsFileStamp() === stamp) envWorktreeCache.set(envName, info);
       return info;
     } catch { return null; }
-  })().finally(() => { if (envWorktreeInFlight.get(envName) === p) envWorktreeInFlight.delete(envName); });
-  envWorktreeInFlight.set(envName, p);
+  })().finally(() => { if (envWorktreeInFlight.get(key) === p) envWorktreeInFlight.delete(key); });
+  if (stamp !== null) envWorktreeInFlight.set(key, p);
   return p;
 }
 
