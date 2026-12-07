@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "0.4.3",
-  "description": "Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot cockpit for Orca.",
+  "description": "Policy layer for Oracle + Reviewer workflows on Orca.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"
@@ -107,6 +107,9 @@
     },
     {
       "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     },
     {
       "kind": "history:read"

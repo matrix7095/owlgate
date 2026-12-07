@@ -1,3 +1,12 @@
+import {
+  buildV1PanelSnapshot,
+  jumpToV1Session,
+  runV1PolicyTest,
+  type PolicyTestView,
+  type V1JumpRequest,
+  type V1JumpResult,
+  type V1PanelSnapshot,
+} from "./v1-panel-service.js";
 import type { OrcaWorkerApi, OrcaWorkspaceChangedEvent, OrcaWorkspaceContext } from "orca/worker";
 import type {
   CockpitSnapshot,
@@ -1439,6 +1448,39 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
       await refreshActive();
     };
+    const resolveCurrentRepoRoot = async (): Promise<string | null> => {
+      try {
+        const ctx = (await orca.host.call("workspace.readContext", {})) as OrcaWorkspaceContext | null;
+        const wsId = ctx?.workspaceId;
+        if (wsId) {
+          const sep = wsId.indexOf("::");
+          if (sep !== -1 && wsId.slice(sep + 2)) return wsId.slice(sep + 2);
+          const listed = (await orca.host.call("workspace.list", {})) as {
+            readonly workspaces?: readonly { readonly id: string; readonly path?: string }[];
+          } | null;
+          const match = listed?.workspaces?.find((w) => w.id === wsId);
+          if (match?.path) return match.path;
+        }
+      } catch {
+      }
+      return null;
+    };
+
+    orca.panels.handle<{ readonly repoRoot?: string }, V1PanelSnapshot>("v1.snapshot", async (req) => {
+      const repoRoot = req?.repoRoot ?? (await resolveCurrentRepoRoot());
+      return buildV1PanelSnapshot(orca, { repoRoot });
+    });
+
+    orca.panels.handle<V1JumpRequest, V1JumpResult>("v1.jump", async (req) =>
+      jumpToV1Session(orca, req),
+    );
+
+    orca.panels.handle<{ readonly repoRoot?: string }, PolicyTestView>("v1.policyTest", async (req) => {
+      const repoRoot = req?.repoRoot ?? (await resolveCurrentRepoRoot());
+      if (!repoRoot) return { ok: false, error: "当前没有打开的仓库工作区。" };
+      return runV1PolicyTest(repoRoot);
+    });
+
     orca.events?.on("agent.status.changed", refreshActive);
     orca.events?.on("workspace.changed", onWorkspaceChanged);
   };

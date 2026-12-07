@@ -66,8 +66,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       };
     }
 
-    const headSha = input.targetHeadSha ?? runGit(repoRoot, ["rev-parse", "HEAD"]);
-    const branch = resolveCurrentBranch(repoRoot);
+    const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
+    const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
+    const branch = revOut[1]?.trim() || resolveCurrentBranch(repoRoot);
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
 

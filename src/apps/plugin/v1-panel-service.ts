@@ -1,0 +1,542 @@
+import { basename } from "node:path";
+import type { OrcaWorkerApi } from "orca/worker";
+import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
+import { loadBundledL2Rules, loadPolicy } from "../../adapters/fs/policy.js";
+import { resolveRepoRoot } from "../../adapters/git/index.js";
+import { discoverOrcaModelCatalog, listOrcaWorktreeAgents } from "../../adapters/orca-cli/index.js";
+import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import {
+  decide,
+  inferAuthorFamily,
+  resolveReviewConfig,
+} from "../../kernel/policy.js";
+import { assessRisk } from "../../kernel/risk.js";
+import type { CaseRecord, RoundRecord } from "../../ports/store.js";
+import { collectChangedFileStats } from "../cli/commands/policy-cmd.js";
+
+export interface OrcaSessionSummary {
+  readonly sessionId: string;
+  readonly agent: string;
+  readonly workspaceId?: string;
+  readonly branch?: string;
+  readonly messageCount?: number;
+  readonly totalTokens?: number;
+  readonly running?: boolean;
+  readonly terminalId?: string;
+  readonly createdAt?: string | number;
+  readonly updatedAt?: string | number;
+}
+
+export interface ReviewerRowView {
+  readonly caseId: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly worktreePath: string;
+  readonly status: string;
+  readonly verdictLabel: string;
+  readonly round: number;
+  readonly arbitrated: boolean;
+  readonly sameFamily: boolean;
+  readonly userSkipped: boolean;
+  readonly modelLabel: string;
+  readonly agent: string | null;
+  readonly totalTokens: number | null;
+  readonly running: boolean;
+  readonly sessionId: string | null;
+  readonly terminalHandle: string | null;
+  readonly startedAt: string;
+  readonly updatedAt: string;
+}
+
+export interface OracleRowView {
+  readonly caseId: string;
+  readonly title: string;
+  readonly kind: "plan" | "decide" | "arbitrate";
+  readonly kindLabel: "方案" | "决策" | "仲裁";
+  readonly conclusion: string;
+  readonly status: string;
+  readonly worktreePath: string;
+  readonly modelLabel: string;
+  readonly agent: string | null;
+  readonly totalTokens: number | null;
+  readonly running: boolean;
+  readonly sessionId: string | null;
+  readonly terminalHandle: string | null;
+  readonly startedAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PolicySummaryView {
+  readonly source: "repo" | "default" | "error";
+  readonly path: string;
+  readonly error?: string;
+  readonly enforce: boolean;
+  readonly reviewerFamily: string;
+  readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
+  readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
+  readonly rules: readonly { readonly index: number; readonly when: string; readonly then: string }[];
+}
+
+export interface PolicyTestView {
+  readonly ok: boolean;
+  readonly action?: string;
+  readonly ruleIndex?: number | null;
+  readonly reason?: string;
+  readonly agent?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly family?: string;
+  readonly crossFamily?: boolean | null;
+  readonly error?: string;
+}
+
+export interface V1PanelSnapshot {
+  readonly repoRoot: string | null;
+  readonly reviewers: readonly ReviewerRowView[];
+  readonly oracles: readonly OracleRowView[];
+  readonly policy: PolicySummaryView;
+  readonly refreshedAt: string;
+}
+
+export interface V1JumpRequest {
+  readonly sessionId?: string | null;
+  readonly terminalHandle?: string | null;
+  readonly worktreePath: string;
+  readonly agent?: string | null;
+  readonly startedAt?: string | null;
+}
+
+export interface V1JumpResult {
+  readonly ok: boolean;
+  readonly mode: "focused" | "resumed" | "workspace_fallback" | "error";
+  readonly message?: string;
+}
+
+export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
+
+function parseSessionTimestamp(raw: unknown): string | number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim().length > 0) return raw;
+  return undefined;
+}
+
+function sessionTimeMs(value: string | number | undefined): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : Number.NaN;
+  if (typeof value === "string") return Date.parse(value);
+  return Number.NaN;
+}
+
+function normalizeSessions(raw: unknown): OrcaSessionSummary[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { sessions?: unknown[] }).sessions)
+      ? (raw as { sessions: unknown[] }).sessions
+      : [];
+  const out: OrcaSessionSummary[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const s = item as Record<string, unknown>;
+    const sessionId = typeof s["sessionId"] === "string" ? s["sessionId"] : typeof s["id"] === "string" ? s["id"] : "";
+    const agent = typeof s["agent"] === "string" ? s["agent"] : "";
+    if (!sessionId) continue;
+    const createdAt = parseSessionTimestamp(s["createdAt"]);
+    const updatedAt = parseSessionTimestamp(s["updatedAt"]);
+    out.push({
+      sessionId,
+      agent,
+      ...(typeof s["workspaceId"] === "string" ? { workspaceId: s["workspaceId"] } : {}),
+      ...(typeof s["branch"] === "string" ? { branch: s["branch"] } : {}),
+      ...(typeof s["messageCount"] === "number" ? { messageCount: s["messageCount"] } : {}),
+      ...(typeof s["totalTokens"] === "number" ? { totalTokens: s["totalTokens"] } : {}),
+      ...(typeof s["running"] === "boolean" ? { running: s["running"] } : {}),
+      ...(typeof s["terminalId"] === "string" ? { terminalId: s["terminalId"] } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+    });
+  }
+  return out;
+}
+
+export async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaSessionSummary[]> {
+  try {
+    const raw = await orca.host.call("agent.listSessions", { limit: 200 });
+    return normalizeSessions(raw);
+  } catch {
+    return [];
+  }
+}
+
+export function matchOrcaSession(
+  sessions: readonly OrcaSessionSummary[],
+  query: {
+    readonly sessionId?: string | null;
+    readonly worktreePath?: string | null;
+    readonly agent?: string | null;
+    readonly startedAt?: string | null;
+  },
+): OrcaSessionSummary | null {
+  if (query.sessionId) {
+    const exact = sessions.find((s) => s.sessionId === query.sessionId);
+    if (exact) return exact;
+  }
+  if (!query.agent || !query.worktreePath) return null;
+  const targetAgent = query.agent.toLowerCase();
+  const targetPath = query.worktreePath.replace(/[\\/]+$/, "");
+  const startedMs = query.startedAt ? Date.parse(query.startedAt) : Number.NaN;
+
+  let best: OrcaSessionSummary | null = null;
+  let bestDelta = 5 * 60_000;
+  for (const s of sessions) {
+    if (s.agent.toLowerCase() !== targetAgent) continue;
+    const wsMatches = !s.workspaceId || s.workspaceId.endsWith(targetPath);
+    if (!wsMatches) continue;
+    const ts = s.createdAt ?? s.updatedAt;
+    if (Number.isNaN(startedMs) || ts === undefined) {
+      if (!best) best = s;
+      continue;
+    }
+    const createdMs = sessionTimeMs(ts);
+    if (Number.isNaN(createdMs)) continue;
+    const delta = Math.abs(createdMs - startedMs);
+    if (delta <= bestDelta) {
+      bestDelta = delta;
+      best = s;
+    }
+  }
+  return best;
+}
+
+function formatRuleWhen(rule: Record<string, unknown>): string {
+  if ("default" in rule) return "default";
+  const w = (rule["when"] as Record<string, unknown> | undefined) ?? {};
+  const parts: string[] = [];
+  if (w["risk"]) parts.push(`risk=${String(w["risk"])}`);
+  if (w["event"]) parts.push(`event=${String(w["event"])}`);
+  if (Array.isArray(w["paths"])) {
+    parts.push(`paths=${JSON.stringify(w["paths"])}${w["only"] ? " (only)" : ""}`);
+  }
+  if (w["lines_changed"]) parts.push(`lines ${String(w["lines_changed"])}`);
+  return parts.join(" & ") || "when";
+}
+
+function formatRuleThen(rule: Record<string, unknown>): string {
+  const t = (rule["then"] as Record<string, unknown> | undefined) ?? {};
+  const parts = [String(t["action"] ?? "review")];
+  if (t["effort"]) parts.push(`effort=${String(t["effort"])}`);
+  if (t["model"]) parts.push(`model=${String(t["model"])}`);
+  return parts.join(" ");
+}
+
+export function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
+  if (!repoRoot) {
+    return {
+      source: "default",
+      path: "policy/default.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross",
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+  }
+  const loaded = loadPolicy(repoRoot);
+  if (!loaded.ok) {
+    return {
+      source: "error",
+      path: loaded.path,
+      error: loaded.error,
+      enforce: true,
+      reviewerFamily: "prefer_cross",
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+  }
+  const cfg = resolveReviewConfig(loaded.policy);
+  return {
+    source: loaded.source,
+    path: loaded.path,
+    enforce: loaded.policy.enforce ?? true,
+    reviewerFamily: cfg.reviewer_family,
+    oracleCandidates: loaded.policy.roles.oracle.map((c) => ({
+      agent: c.agent,
+      model: c.model,
+      effort: c.effort ?? "xhigh",
+    })),
+    reviewerCandidates: loaded.policy.roles.reviewer.map((c) => ({
+      agent: c.agent,
+      model: c.model,
+      effort: c.effort ?? "high",
+    })),
+    rules: loaded.policy.rules.map((r, index) => ({
+      index,
+      when: formatRuleWhen(r as unknown as Record<string, unknown>),
+      then: formatRuleThen(r as unknown as Record<string, unknown>),
+    })),
+  };
+}
+
+function reviewerVerdictLabel(c: CaseRecord, lastRound: RoundRecord | null): {
+  readonly verdictLabel: string;
+  readonly sameFamily: boolean;
+  readonly userSkipped: boolean;
+} {
+  const reason = lastRound?.reason ?? "";
+  const sameFamily = reason.includes("已用同家族");
+  const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
+  const map: Record<string, string> = {
+    pass: sameFamily ? "PASS (同家族)" : "PASS",
+    block: "BLOCK",
+    running: "审查中",
+    skipped: userSkipped ? "用户跳过" : "策略跳过",
+    human: "需人工",
+    tampered: "工作区被改",
+    error: "异常",
+  };
+  return { verdictLabel: map[c.status] ?? c.status.toUpperCase(), sameFamily, userSkipped };
+}
+
+function oracleConclusionLabel(c: CaseRecord, lastRound: RoundRecord | null): string {
+  if (lastRound?.result) {
+    try {
+      const parsed = JSON.parse(lastRound.result) as { result?: string; option_id?: string };
+      if (parsed.result === "DECIDE" && parsed.option_id) {
+        return `DECIDE ${parsed.option_id}`;
+      }
+      if (parsed.result) return parsed.result;
+    } catch {
+    }
+  }
+  return c.status.toUpperCase();
+}
+
+export async function buildV1PanelSnapshot(
+  orca: OrcaWorkerApi,
+  options: { readonly repoRoot?: string | null; readonly v1DbPath?: string } = {},
+): Promise<V1PanelSnapshot> {
+  const sessions = await listOrcaSessionsSafe(orca);
+  const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
+  try {
+    const allCases = store.listCases({ limit: 100 });
+    const arbitratedReviewIds = new Set(
+      allCases
+        .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
+        .map((c) => c.planPath!),
+    );
+
+    const reviewers: ReviewerRowView[] = [];
+    const oracles: OracleRowView[] = [];
+
+    for (const c of allCases) {
+      const rounds = store.listRounds(c.caseId);
+      const lastRound = rounds[rounds.length - 1] ?? null;
+      const matchedSession = matchOrcaSession(sessions, {
+        sessionId: lastRound?.sessionId ?? null,
+        worktreePath: c.worktreePath,
+        agent: lastRound?.agent ?? null,
+        startedAt: lastRound?.startedAt ?? c.createdAt,
+      });
+      const modelLabel =
+        lastRound?.agent && lastRound?.model
+          ? `${lastRound.agent}/${lastRound.model}`
+          : "—";
+
+      if (c.role === "reviewer") {
+        const meta = reviewerVerdictLabel(c, lastRound);
+        reviewers.push({
+          caseId: c.caseId,
+          repo: c.repo,
+          branch: c.branch ?? "(detached)",
+          worktreePath: c.worktreePath,
+          status: c.status,
+          verdictLabel: meta.verdictLabel,
+          round: c.round,
+          arbitrated: arbitratedReviewIds.has(c.caseId),
+          sameFamily: meta.sameFamily,
+          userSkipped: meta.userSkipped,
+          modelLabel,
+          agent: lastRound?.agent ?? null,
+          totalTokens: matchedSession?.totalTokens ?? null,
+          running: matchedSession?.running ?? c.status === "running",
+          sessionId: matchedSession?.sessionId ?? lastRound?.sessionId ?? null,
+          terminalHandle: lastRound?.terminalHandle ?? null,
+          startedAt: lastRound?.startedAt ?? c.createdAt,
+          updatedAt: c.updatedAt,
+        });
+      } else {
+        const kind: "plan" | "decide" | "arbitrate" =
+          c.kind === "plan" || c.kind === "decide" || c.kind === "arbitrate" ? c.kind : "plan";
+        const kindLabel = kind === "plan" ? "方案" : kind === "decide" ? "决策" : "仲裁";
+        const title =
+          kind === "plan" && c.planPath
+            ? basename(c.planPath)
+            : kind === "arbitrate" && c.planPath
+              ? `仲裁 ${c.planPath}`
+              : lastRound?.reason || c.caseId;
+        oracles.push({
+          caseId: c.caseId,
+          title,
+          kind,
+          kindLabel,
+          conclusion: oracleConclusionLabel(c, lastRound),
+          status: c.status,
+          worktreePath: c.worktreePath,
+          modelLabel,
+          agent: lastRound?.agent ?? null,
+          totalTokens: matchedSession?.totalTokens ?? null,
+          running: matchedSession?.running ?? c.status === "running",
+          sessionId: matchedSession?.sessionId ?? lastRound?.sessionId ?? null,
+          terminalHandle: lastRound?.terminalHandle ?? null,
+          startedAt: lastRound?.startedAt ?? c.createdAt,
+          updatedAt: c.updatedAt,
+        });
+      }
+    }
+
+    const repoRoot = options.repoRoot ?? allCases[0]?.worktreePath ?? null;
+    return {
+      repoRoot,
+      reviewers,
+      oracles,
+      policy: buildPolicySummary(repoRoot),
+      refreshedAt: new Date().toISOString(),
+    };
+  } finally {
+    store.close();
+  }
+}
+
+async function resolveWorkspaceIdByPath(
+  orca: OrcaWorkerApi,
+  worktreePath: string,
+): Promise<string | null> {
+  const target = worktreePath.replace(/[\\/]+$/, "");
+  if (!target) return null;
+  try {
+    const listed = (await orca.host.call("workspace.list", {})) as {
+      readonly workspaces?: readonly { readonly id?: string; readonly path?: string }[];
+    } | null;
+    const list = listed?.workspaces ?? [];
+    for (const w of list) {
+      if (!w?.id) continue;
+      const wp = w.path ? w.path.replace(/[\\/]+$/, "") : "";
+      if (wp && wp === target) return w.id;
+      if (w.id.endsWith(`::${target}`) || w.id === target) return w.id;
+    }
+  } catch {
+  }
+  return null;
+}
+
+export async function jumpToV1Session(
+  orca: OrcaWorkerApi,
+  req: V1JumpRequest,
+): Promise<V1JumpResult> {
+  const sessions = await listOrcaSessionsSafe(orca);
+  const matched = matchOrcaSession(sessions, {
+    sessionId: req.sessionId ?? null,
+    worktreePath: req.worktreePath,
+    agent: req.agent ?? null,
+    startedAt: req.startedAt ?? null,
+  });
+
+  if (matched) {
+    if (matched.running === true) {
+      const terminalId = matched.terminalId ?? req.terminalHandle;
+      if (terminalId) {
+        await orca.host.call("terminal.focus", { terminalId });
+        return { ok: true, mode: "focused" };
+      }
+    } else {
+      const workspaceId = matched.workspaceId ?? (await resolveWorkspaceIdByPath(orca, req.worktreePath));
+      const agent = (matched.agent || req.agent || "").trim();
+      if (workspaceId && agent) {
+        const resumed = (await orca.host.call("agent.resume", {
+          workspaceId,
+          agent,
+          sessionId: matched.sessionId,
+        })) as { terminalId?: string; terminal?: string; handle?: string } | null;
+        const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
+        if (terminalId) {
+          await orca.host.call("terminal.focus", { terminalId });
+        }
+        return { ok: true, mode: "resumed" };
+      }
+    }
+  }
+
+  try {
+    const workspaceId = await resolveWorkspaceIdByPath(orca, req.worktreePath);
+    if (workspaceId) {
+      await orca.host.call("workspace.open", { workspaceId });
+    }
+  } catch {
+  }
+  try {
+    await orca.host.call("notifications.show", {
+      title: "OwlGate",
+      body: SESSION_MISSING_MESSAGE,
+    });
+  } catch {
+  }
+  return { ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE };
+}
+
+export function runV1PolicyTest(repoPath: string): PolicyTestView {
+  try {
+    const repoRoot = resolveRepoRoot(repoPath);
+    const loaded = loadPolicy(repoRoot);
+    if (!loaded.ok) {
+      return { ok: false, error: loaded.error };
+    }
+    const changedFiles = collectChangedFileStats(repoRoot);
+    const glob = new PicomatchGlobMatcher();
+    const l2Rules = loadBundledL2Rules(repoRoot);
+    const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const available = discoverOrcaModelCatalog().map((m) => ({
+      agent: m.agent,
+      model: m.model,
+      family: m.family,
+    }));
+    const wtAgents = listOrcaWorktreeAgents("current");
+    const author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0];
+    const authorAgent = author?.agent ?? null;
+    const authorFamily = inferAuthorFamily(authorAgent, author?.model ?? null);
+
+    const decision = decide(
+      loaded.policy,
+      {
+        event: "manual",
+        changedFiles,
+        risk: risk.tier,
+        authorAgent,
+        authorFamily,
+        available,
+        reviewState: null,
+      },
+      glob,
+    );
+
+    if (decision.action === "review") {
+      return {
+        ok: true,
+        action: decision.action,
+        ruleIndex: decision.ruleIndex,
+        reason: decision.reason,
+        agent: decision.pick.agent,
+        model: decision.pick.model,
+        effort: decision.pick.effort,
+        family: decision.pick.family,
+        crossFamily: decision.pick.crossFamily,
+      };
+    }
+    return {
+      ok: true,
+      action: decision.action,
+      ruleIndex: "ruleIndex" in decision ? (decision.ruleIndex ?? null) : null,
+      reason: decision.reason,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
