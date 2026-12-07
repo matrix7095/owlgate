@@ -759,14 +759,74 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     });
     expect(capped3.output.error?.code).toBe("MAX_ROUNDS_EXCEEDED");
 
+    const unapprovedExt = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(unapprovedExt.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
+
+    const writeExtendVerdict = (sha: string, suffix: string) => {
+      const p = join(root, `extend-${suffix}.json`);
+      writeFileSync(
+        p,
+        JSON.stringify({
+          schema_version: 1,
+          run_id: `arb-ext-${suffix}`,
+          nonce: "11111111-1111-1111-1111-111111111111",
+          gate: "arbitration",
+          head_sha: sha,
+          decision: "EXTEND",
+          summary: "allow one more round",
+          findings: [],
+          safety_facts: [],
+          follow_ups: [],
+        }),
+      );
+      return p;
+    };
+
+    // F2: disputing an older round (round 1) must not unlock round 4.
+    const oldRoundDispute = await runCliForTests(
+      ["dispute", round1RunIds[0]!, "--finding", "F1", "--reason", "extend from r1", "--verdict-file", writeExtendVerdict(head, "old-r1"), "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(oldRoundDispute.output.data?.["decision"]).toBe("EXTEND");
+    const stillBlockedAfterOldDispute = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(stillBlockedAfterOldDispute.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
+
+    let lastRejectedRunId = round1RunIds[2]!;
     for (let i = 4; i <= 5; i += 1) {
-      if (i > 4) head = commit(`f${i}.js`, `export const n${i} = ${i};\n`);
+      if (i > 4) {
+        head = commit(`f${i}.js`, `export const n${i} = ${i};\n`);
+        const needsSecondExt = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+          cwd: repo,
+          ledgerPath,
+          allowVerdictInjection: true,
+        });
+        expect(needsSecondExt.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
+      }
+      const extArb = await runCliForTests(
+        ["dispute", lastRejectedRunId, "--finding", "F1", "--reason", `extend for round ${i}`, "--verdict-file", writeExtendVerdict(head, String(i)), "--json"],
+        { cwd: repo, ledgerPath, allowVerdictInjection: true },
+      );
+      expect(extArb.output.data?.["decision"]).toBe("EXTEND");
+      const extArbId = String(extArb.output.data?.["arbitrationRunId"]);
+      const stAfterExt = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+      const stRuns = (stAfterExt.output.data?.["runs"] as Array<{ run_id: string; decision: string | null; gate: string }> | undefined) ?? [];
+      expect(stRuns.find((r) => r.run_id === extArbId)).toMatchObject({ gate: "arbitration", decision: "EXTEND" });
+
       const res = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
         cwd: repo,
         ledgerPath,
         allowVerdictInjection: true,
       });
       expect(res.output.data?.["decision"]).toBe("REJECTED");
+      lastRejectedRunId = String(res.output.data?.["runId"]);
     }
 
     head = commit("f6.js", "export const n6 = 6;\n");
@@ -803,6 +863,10 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     expect(disp.output.data?.["decision"]).toBe("ESCALATE_HUMAN");
     expect(disp.output.data?.["attested"]).toBe(false);
     expect(tags()).toBe("");
+    const dispRunId = String(disp.output.data?.["arbitrationRunId"]);
+    const stAfterDisp = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+    const dispRuns = (stAfterDisp.output.data?.["runs"] as Array<{ run_id: string; decision: string | null; status: string }> | undefined) ?? [];
+    expect(dispRuns.find((r) => r.run_id === dispRunId)).toMatchObject({ decision: "ESCALATE_HUMAN", status: "escalated" });
 
     const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
     const l = new SqliteLedger(ledgerPath);
@@ -865,5 +929,181 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     head = commit("s3.js", "export const s3 = 3;\n");
     const blocked3 = await runCliForTests(["submit", "--no-push-tag", "--verdict-file", approvedVerdict(head), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
     expect(blocked3.output.error?.code).toBe("MAX_EXTENDED_ROUNDS_EXCEEDED");
+  });
+
+  it("projects decision, plan-review, and legacy arbitration events into runs, status, and config show", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "oracle-visibility"]);
+    const head = commit("app.js", "export const ok = true;\n");
+    const planPath = join(root, "plan.md");
+    writeFileSync(planPath, "# Plan\nShip safely.\n", "utf8");
+
+    const planVerdictPath = join(root, "plan-verdict.json");
+    writeFileSync(
+      planVerdictPath,
+      JSON.stringify({
+        decision: "APPROVED",
+        summary: "Plan looks solid.",
+        findings: [],
+        safety_facts: [{ fact: "checked", proof_level: 3, ref: "plan.md" }],
+      }),
+      "utf8",
+    );
+    const planRes = await runCliForTests(
+      ["plan-review", "--plan", planPath, "--verdict-file", planVerdictPath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(planRes.exitCode).toBe(0);
+    const planRunId = String(planRes.output.data?.["runId"]);
+
+    await runCli(["presence", "set", "resting", "--for", "2h", "--json"], { cwd: repo, ledgerPath });
+    const decidePath = join(root, "oracle-decide.json");
+    writeFileSync(
+      decidePath,
+      JSON.stringify({
+        decision: "DECIDE",
+        option_id: "opt-a",
+        rollback_plan: "Revert option A",
+        summary: "Option A is safer.",
+        findings: [],
+      }),
+      "utf8",
+    );
+    const decRes = await runCliForTests(
+      ["decision", "--question", "Pick strategy", "--options", '[{"id":"opt-a"},{"id":"opt-b"}]', "--verdict-file", decidePath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(decRes.exitCode).toBe(0);
+    const decRunId = String(decRes.output.data?.["runId"]);
+
+    const escPath = join(root, "oracle-esc.json");
+    writeFileSync(
+      escPath,
+      JSON.stringify({
+        decision: "ESCALATE_HUMAN",
+        summary: "Needs owner judgment.",
+        findings: [],
+      }),
+      "utf8",
+    );
+    const escRes = await runCliForTests(
+      ["decision", "--question", "Change pricing?", "--options", '[{"id":"a"},{"id":"b"}]', "--verdict-file", escPath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(escRes.exitCode).toBe(0);
+    const escRunId = String(escRes.output.data?.["runId"]);
+
+    const badDecPath = join(root, "oracle-bad.json");
+    writeFileSync(badDecPath, JSON.stringify({ decision: "DECIDE", summary: "missing option", findings: [] }), "utf8");
+    const badDec = await runCliForTests(
+      ["decision", "--question", "Broken", "--options", '[{"id":"a"},{"id":"b"}]', "--verdict-file", badDecPath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(badDec.exitCode).toBe(1);
+
+    const statusRes = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+    const runs = (statusRes.output.data?.["runs"] as Array<{ run_id: string; gate: string; status: string; decision: string | null; branch: string }> | undefined) ?? [];
+    expect(runs.find((r) => r.run_id === planRunId)).toMatchObject({ gate: "plan-review", status: "completed", decision: "APPROVED", branch: "oracle-visibility" });
+    expect(runs.find((r) => r.run_id === decRunId)).toMatchObject({ gate: "decision", status: "completed", decision: "DECIDE opt-a", branch: "oracle-visibility" });
+    expect(runs.find((r) => r.run_id === escRunId)).toMatchObject({ gate: "decision", status: "escalated", decision: "ESCALATE_HUMAN", branch: "oracle-visibility" });
+    expect(runs.filter((r) => r.status === "running")).toEqual([]);
+    expect(runs.some((r) => r.gate === "decision" && r.status === "failed")).toBe(true);
+
+    const cfgShow = await runCli(["config", "show", "--no-models", "--json"], { cwd: repo, ledgerPath });
+    const visibleRuns = (cfgShow.output.data?.["runs"] as Array<{ run_id: string; gate: string; decision: string | null }> | undefined) ?? [];
+    expect(visibleRuns.some((r) => r.run_id === decRunId && r.decision === "DECIDE opt-a")).toBe(true);
+    expect(visibleRuns.some((r) => r.run_id === escRunId && r.decision === "ESCALATE_HUMAN")).toBe(true);
+    expect(visibleRuns.some((r) => r.run_id === planRunId && r.decision === "APPROVED")).toBe(true);
+    expect((cfgShow.output.data?.["ketchup"] as { pendingEscalations?: number } | undefined)?.pendingEscalations).toBeGreaterThanOrEqual(1);
+
+    // F1: dispute must reject non-release-qa targets (plan-review and decision).
+    const disputePlan = await runCli(["dispute", planRunId, "--finding", "F1", "--reason", "try waive", "--json"], { cwd: repo, ledgerPath });
+    expect(disputePlan.exitCode).toBe(1);
+    expect(disputePlan.output.error?.code).toBe("INVALID_DISPUTE_TARGET");
+    const disputeDec = await runCli(["dispute", decRunId, "--finding", "F1", "--reason", "try waive", "--json"], { cwd: repo, ledgerPath });
+    expect(disputeDec.exitCode).toBe(1);
+    expect(disputeDec.output.error?.code).toBe("INVALID_DISPUTE_TARGET");
+
+    // F4: reopening a pre-upgrade ledger whose runs.decision was materialized NULL heals on open (INV-10).
+    const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
+    const ledger = new SqliteLedger(ledgerPath);
+    try {
+      ledger.appendEvent({
+        run_id: "arb-legacy-1",
+        at: "2026-12-06T00:00:00Z",
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "legacy arbitration",
+        evidence_ref: "qa-1",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: "local/repo", branch: "oracle-visibility", base_sha: head, head_sha: head, gate: "arbitration", round: 3, author_session_id: "a1" },
+      });
+      ledger.appendEvent({
+        run_id: "arb-legacy-1",
+        at: "2026-12-06T00:00:05Z",
+        phase: "completed",
+        kind: "settled",
+        decision: "WAIVE_AND_MERGE",
+        reason: "legacy without payload.decision",
+        evidence_ref: "qa-1",
+        result: "SETTLED_WAIVE_AND_MERGE",
+        rollback_plan: "",
+        payload: { gate: "arbitration" },
+      });
+      // Simulate v0.2.0 materialized NULL in runs before closing and reopening.
+      ledger.db.prepare("UPDATE runs SET decision = NULL WHERE run_id = ?").run("arb-legacy-1");
+    } finally {
+      ledger.close();
+    }
+    // F2 (plan-review): approving a plan on the same branch must never supersede an unresolved release-qa escalation.
+    const { evaluateEscalations } = await import("../../src/kernel/escalations.js");
+    const { projectRunsFromEvents } = await import("../../src/kernel/events.js");
+    const planScope = { repo: "acme/widget", branch: "feature", base_sha: head, head_sha: head };
+    const escEvents = [
+      { seq: 1, run_id: "qa-l2-stop", at: "2026-12-07T00:00:00Z", phase: "preflight" as const, kind: "run_created" as const, decision: "", reason: "L2", evidence_ref: "", result: "L2_REQUIRES_HUMAN", rollback_plan: "", payload: { ...planScope, gate: "release-qa", round: 0 } },
+      { seq: 2, run_id: "qa-l2-stop", at: "2026-12-07T00:00:01Z", phase: "escalated" as const, kind: "settled" as const, decision: "ESCALATE_HUMAN", reason: "L2 stop", evidence_ref: "", result: "L2_REQUIRES_HUMAN", rollback_plan: "", payload: { ...planScope, gate: "release-qa", decision: "ESCALATE_HUMAN" } },
+      { seq: 3, run_id: "plan-after", at: "2026-12-07T00:01:00Z", phase: "running" as const, kind: "run_created" as const, decision: "", reason: "plan", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { ...planScope, gate: "plan-review", round: 1 } },
+      { seq: 4, run_id: "plan-after", at: "2026-12-07T00:01:05Z", phase: "completed" as const, kind: "settled" as const, decision: "APPROVED", reason: "ok", evidence_ref: "", result: "plan_approved", rollback_plan: "", payload: { ...planScope, gate: "plan-review", decision: "APPROVED" } },
+    ];
+    expect(evaluateEscalations([...projectRunsFromEvents(escEvents).values()], escEvents).active.map((a) => a.runId)).toEqual(["qa-l2-stop"]);
+
+    // F1 (worker retry) & F4 (later ESCALATE_HUMAN overrides earlier EXTEND):
+    const mem = new SqliteLedger(":memory:");
+    try {
+      const scope = { repo: "repo", branch: "retry-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      const r1 = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false,
+        event: { run_id: "qa-fail", at: "2026-12-07T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(r1.ok).toBe(true);
+      // Worker failed before settlement: --extended retry is allowed so branch is not stranded.
+      const retry = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-retry", at: "2026-12-07T00:00:05Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(retry.ok).toBe(true);
+      // Settle round 2 as REJECTED, then settle EXTEND followed by ESCALATE_HUMAN -> EXTEND is superseded.
+      mem.appendEvent({ run_id: "qa-retry", at: "2026-12-07T00:00:10Z", phase: "completed", kind: "settled", decision: "REJECTED", reason: "bad", evidence_ref: "", result: "SETTLED_REJECTED", rollback_plan: "", payload: { gate: "release-qa", decision: "REJECTED" } });
+      mem.appendEvent({ run_id: "arb-1", at: "2026-12-07T00:00:11Z", phase: "running", kind: "run_created", decision: "", reason: "a1", evidence_ref: "qa-retry", result: "dispatched", rollback_plan: "", payload: { ...scope, gate: "arbitration", round: 2 } });
+      mem.appendEvent({ run_id: "arb-1", at: "2026-12-07T00:00:12Z", phase: "completed", kind: "settled", decision: "EXTEND", reason: "ext", evidence_ref: "qa-retry", result: "SETTLED_EXTEND", rollback_plan: "", payload: { gate: "arbitration", decision: "EXTEND" } });
+      mem.appendEvent({ run_id: "arb-2", at: "2026-12-07T00:00:13Z", phase: "running", kind: "run_created", decision: "", reason: "a2", evidence_ref: "qa-retry", result: "dispatched", rollback_plan: "", payload: { ...scope, gate: "arbitration", round: 2 } });
+      mem.appendEvent({ run_id: "arb-2", at: "2026-12-07T00:00:14Z", phase: "escalated", kind: "settled", decision: "ESCALATE_HUMAN", reason: "esc", evidence_ref: "qa-retry", result: "SETTLED_ESCALATED", rollback_plan: "", payload: { gate: "arbitration", decision: "ESCALATE_HUMAN" } });
+      const blocked = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-r3", at: "2026-12-07T00:00:15Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(blocked).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 2 });
+    } finally {
+      mem.close();
+    }
+
+    const reopened = new SqliteLedger(ledgerPath);
+    try {
+      expect(reopened.getRun("arb-legacy-1")?.decision).toBe("WAIVE_AND_MERGE");
+      expect(reopened.rebuildRuns()).toEqual(reopened.listRuns());
+    } finally {
+      reopened.close();
+    }
   });
 });

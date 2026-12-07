@@ -38,87 +38,138 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
   const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const branch = resolveCurrentBranch(repoRoot);
+  const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
   const quad = computeWorktreeQuad(repoRoot);
   const runId = `plan-${randomUUID().slice(0, 8)}`;
+  const verdictFile = stringFlag(args.flags, "verdict-file");
+  const planContent = verdictFile ? null : readFileSync(planFile, "utf8");
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
 
   try {
-    let verdict: Verdict;
-    let modelFamily: string | null = null;
-    let usage: Record<string, unknown> = {};
-    const verdictFile = stringFlag(args.flags, "verdict-file");
-    if (verdictFile) {
-      const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
-      const checked = validateVerdict({
-        ...loaded,
-        schema_version: 1,
-        run_id: runId,
-        nonce: loaded["nonce"] ?? "local-plan",
-        gate: "plan-review",
-        head_sha: quad.head_sha,
-      });
-      if (!checked.ok) {
-        return errorOutput("plan-review", "VERDICT_SCHEMA_INVALID", checked.issues.map((i) => i.message).join("; "), 1);
-      }
-      verdict = checked.value;
-    } else {
-      const planContent = readFileSync(planFile, "utf8");
-      const filesSummary = [...listTrackedFiles(repoRoot)].slice(0, 200).join("\n");
-      const expAgent = stringFlag(args.flags, "agent");
-      const expModel = stringFlag(args.flags, "model");
-      const ran = await runGateWithModelFallback({
-        gate: "plan-review",
-        role: "planner",
-        runId,
-        headSha: quad.head_sha,
-        cwd: repoRoot,
-        allowedDecisions: ["APPROVED", "REJECTED"],
-        untrustedSections: [
-          { label: "plan_document", content: planContent.slice(0, 48_000) },
-          { label: "repo_file_list", content: filesSummary },
-        ],
-        config,
-        ledger,
-        authorFamily: null,
-        ...(expAgent ? { explicitAgent: expAgent } : {}),
-        ...(expModel ? { explicitModel: expModel } : {}),
-      });
-      if (!ran.ok || !ran.verdict) {
-        return errorOutput("plan-review", "WORKER_FAILED", ran.error ?? "plan-review worker failed", 1);
-      }
-      verdict = ran.verdict;
-      modelFamily = ran.family;
-      usage = workerUsagePayload(ran);
-    }
-
-    if (verdictFile) persistFinalVerdict(runId, verdict);
     ledger.appendEvent({
       run_id: runId,
       at: new Date().toISOString(),
-      phase: "completed",
-      kind: "settled",
-      decision: verdict.decision,
-      reason: verdict.summary,
+      phase: "running",
+      kind: "run_created",
+      decision: "",
+      reason: `plan-review (${basename(planFile)})`,
       evidence_ref: planFile,
-      result: `plan_${verdict.decision.toLowerCase()}`,
+      result: "dispatched",
       rollback_plan: "",
       payload: {
         repo: repoSlug,
+        branch,
+        base_sha: quad.head_sha,
         head_sha: quad.head_sha,
         gate: "plan-review",
-        planFile,
-        model_family: modelFamily,
-        ...usage,
-        findingsCount: verdict.findings.length,
+        round: 1,
+        author_session_id: authorSession,
       },
     });
-    return okOutput("plan-review", {
-      runId,
-      planFile,
-      decision: verdict.decision,
-      summary: verdict.summary,
-      findings: verdict.findings,
-    });
+    let planFinalized = false;
+    const recordPlanFailure = (result: string, reason: string) => {
+      if (planFinalized) return;
+      planFinalized = true;
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason,
+        evidence_ref: planFile,
+        result,
+        rollback_plan: "",
+        payload: { repo: repoSlug, head_sha: quad.head_sha, gate: "plan-review", planFile },
+      });
+    };
+
+    try {
+      let verdict: Verdict;
+      let modelFamily: string | null = null;
+      let usage: Record<string, unknown> = {};
+      if (verdictFile) {
+        const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
+        const checked = validateVerdict({
+          ...loaded,
+          schema_version: 1,
+          run_id: runId,
+          nonce: loaded["nonce"] ?? "local-plan",
+          gate: "plan-review",
+          head_sha: quad.head_sha,
+        });
+        if (!checked.ok) {
+          const msg = checked.issues.map((i) => i.message).join("; ");
+          recordPlanFailure("VERDICT_SCHEMA_INVALID", msg);
+          return errorOutput("plan-review", "VERDICT_SCHEMA_INVALID", msg, 1);
+        }
+        verdict = checked.value;
+      } else {
+        const filesSummary = [...listTrackedFiles(repoRoot)].slice(0, 200).join("\n");
+        const expAgent = stringFlag(args.flags, "agent");
+        const expModel = stringFlag(args.flags, "model");
+        const ran = await runGateWithModelFallback({
+          gate: "plan-review",
+          role: "planner",
+          runId,
+          headSha: quad.head_sha,
+          cwd: repoRoot,
+          allowedDecisions: ["APPROVED", "REJECTED"],
+          untrustedSections: [
+            { label: "plan_document", content: (planContent ?? "").slice(0, 48_000) },
+            { label: "repo_file_list", content: filesSummary },
+          ],
+          config,
+          ledger,
+          authorFamily: null,
+          ...(expAgent ? { explicitAgent: expAgent } : {}),
+          ...(expModel ? { explicitModel: expModel } : {}),
+        });
+        if (!ran.ok || !ran.verdict) {
+          recordPlanFailure("WORKER_FAILED", ran.error ?? "plan-review worker failed");
+          return errorOutput("plan-review", "WORKER_FAILED", ran.error ?? "plan-review worker failed", 1);
+        }
+        verdict = ran.verdict;
+        modelFamily = ran.family;
+        usage = workerUsagePayload(ran);
+      }
+
+      if (verdictFile) persistFinalVerdict(runId, verdict);
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "completed",
+        kind: "settled",
+        decision: verdict.decision,
+        reason: verdict.summary,
+        evidence_ref: planFile,
+        result: `plan_${verdict.decision.toLowerCase()}`,
+        rollback_plan: "",
+        payload: {
+          repo: repoSlug,
+          branch,
+          head_sha: quad.head_sha,
+          gate: "plan-review",
+          decision: verdict.decision,
+          planFile,
+          model_family: modelFamily,
+          ...usage,
+          findingsCount: verdict.findings.length,
+        },
+      });
+      planFinalized = true;
+      return okOutput("plan-review", {
+        runId,
+        planFile,
+        decision: verdict.decision,
+        summary: verdict.summary,
+        findings: verdict.findings,
+      });
+    } catch (err) {
+      recordPlanFailure("UNEXPECTED_ERROR", err instanceof Error ? err.message : String(err));
+      throw err;
+    }
   } finally {
     ledger.close();
   }
@@ -225,38 +276,38 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       });
     }
 
+    const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
     const quad = computeWorktreeQuad(repoRoot);
     const runId = `dec-${randomUUID().slice(0, 8)}`;
-    let verdict: Verdict;
-    let modelFamily: string | null = null;
-    let usage: Record<string, unknown> = {};
     const verdictFile = stringFlag(args.flags, "verdict-file");
+    const serializedOptions = options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) }));
 
-    const recordDecisionCreated = () => {
-      ledger.appendEvent({
-        run_id: runId,
-        at: new Date().toISOString(),
-        phase: "running",
-        kind: "run_created",
-        decision: "",
-        reason: question,
-        evidence_ref: "",
-        result: "dispatched",
-        rollback_plan: "",
-        payload: {
-          repo: repoSlug,
-          branch,
-          base_sha: "",
-          head_sha: quad.head_sha,
-          gate: "decision",
-          round: 1,
-          question,
-          options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
-        },
-      });
-    };
-
-    const recordDecisionFailed = (code: string, reason: string) => {
+    ledger.appendEvent({
+      run_id: runId,
+      at: new Date().toISOString(),
+      phase: "running",
+      kind: "run_created",
+      decision: "",
+      reason: question,
+      evidence_ref: "",
+      result: "dispatched",
+      rollback_plan: "",
+      payload: {
+        repo: repoSlug,
+        branch,
+        base_sha: quad.head_sha,
+        head_sha: quad.head_sha,
+        gate: "decision",
+        round: 1,
+        author_session_id: authorSession,
+        question,
+        options: serializedOptions,
+      },
+    });
+    let decFinalized = false;
+    const recordDecisionFailure = (result: string, reason: string) => {
+      if (decFinalized) return;
+      decFinalized = true;
       ledger.appendEvent({
         run_id: runId,
         at: new Date().toISOString(),
@@ -265,134 +316,142 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         decision: "",
         reason,
         evidence_ref: verdictFile ?? "",
-        result: code,
+        result,
         rollback_plan: "",
-        payload: { gate: "decision", repo: repoSlug, branch, head_sha: quad.head_sha },
+        payload: { repo: repoSlug, branch, head_sha: quad.head_sha, gate: "decision", question },
       });
     };
 
-    if (verdictFile) {
-      const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
-      const checked = validateVerdict({
-        ...loaded,
-        schema_version: 1,
-        run_id: runId,
-        nonce: loaded["nonce"] ?? "local-decision",
-        gate: "decision",
-        head_sha: quad.head_sha,
-      });
-      if (!checked.ok) {
-        return errorOutput("decision", "VERDICT_SCHEMA_INVALID", checked.issues.map((i) => i.message).join("; "), 1);
-      }
-      verdict = checked.value;
-      recordDecisionCreated();
-    } else {
-      recordDecisionCreated();
-      const expAgent = stringFlag(args.flags, "agent");
-      const expModel = stringFlag(args.flags, "model");
-      const ran = await runGateWithModelFallback({
-        gate: "decision",
-        role: "oracle",
-        runId,
-        headSha: quad.head_sha,
-        cwd: repoRoot,
-        allowedDecisions: ["DECIDE", "ESCALATE_HUMAN"],
-        extraInstructions: `Closed option IDs: ${[...validOptionIds].join(", ")}. If choosing DECIDE, option_id MUST be one of those IDs and rollback_plan MUST be concrete and non-empty.`,
-        untrustedSections: [
-          { label: "decision_question", content: question },
-          { label: "decision_options", content: JSON.stringify(options, null, 2) },
-        ],
-        config,
-        ledger,
-        authorFamily: null,
-        ...(expAgent ? { explicitAgent: expAgent } : {}),
-        ...(expModel ? { explicitModel: expModel } : {}),
-      });
-      if (!ran.ok || !ran.verdict) {
-        recordDecisionFailed("WORKER_FAILED", ran.error ?? "oracle worker failed");
-        return errorOutput("decision", "WORKER_FAILED", ran.error ?? "oracle worker failed", 1);
-      }
-      verdict = ran.verdict;
-      modelFamily = ran.family;
-      usage = workerUsagePayload(ran);
-    }
+    try {
+      let verdict: Verdict;
+      let modelFamily: string | null = null;
+      let usage: Record<string, unknown> = {};
 
-    if (verdict.decision === "DECIDE") {
-      if (!verdict.option_id || !validOptionIds.has(verdict.option_id) || !verdict.rollback_plan?.trim()) {
-        const msg = "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.";
-        recordDecisionFailed("INVALID_ORACLE_DECISION", msg);
-        return errorOutput(
-          "decision",
-          "INVALID_ORACLE_DECISION",
-          msg,
-          1,
-        );
+      if (verdictFile) {
+        const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
+        const checked = validateVerdict({
+          ...loaded,
+          schema_version: 1,
+          run_id: runId,
+          nonce: loaded["nonce"] ?? "local-decision",
+          gate: "decision",
+          head_sha: quad.head_sha,
+        });
+        if (!checked.ok) {
+          const msg = checked.issues.map((i) => i.message).join("; ");
+          recordDecisionFailure("VERDICT_SCHEMA_INVALID", msg);
+          return errorOutput("decision", "VERDICT_SCHEMA_INVALID", msg, 1);
+        }
+        verdict = checked.value;
+      } else {
+        const expAgent = stringFlag(args.flags, "agent");
+        const expModel = stringFlag(args.flags, "model");
+        const ran = await runGateWithModelFallback({
+          gate: "decision",
+          role: "oracle",
+          runId,
+          headSha: quad.head_sha,
+          cwd: repoRoot,
+          allowedDecisions: ["DECIDE", "ESCALATE_HUMAN"],
+          extraInstructions: `Closed option IDs: ${[...validOptionIds].join(", ")}. If choosing DECIDE, option_id MUST be one of those IDs and rollback_plan MUST be concrete and non-empty.`,
+          untrustedSections: [
+            { label: "decision_question", content: question },
+            { label: "decision_options", content: JSON.stringify(options, null, 2) },
+          ],
+          config,
+          ledger,
+          authorFamily: null,
+          ...(expAgent ? { explicitAgent: expAgent } : {}),
+          ...(expModel ? { explicitModel: expModel } : {}),
+        });
+        if (!ran.ok || !ran.verdict) {
+          recordDecisionFailure("WORKER_FAILED", ran.error ?? "oracle worker failed");
+          return errorOutput("decision", "WORKER_FAILED", ran.error ?? "oracle worker failed", 1);
+        }
+        verdict = ran.verdict;
+        modelFamily = ran.family;
+        usage = workerUsagePayload(ran);
       }
+
+      if (verdict.decision === "DECIDE") {
+        if (!verdict.option_id || !validOptionIds.has(verdict.option_id) || !verdict.rollback_plan?.trim()) {
+          const msg = "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.";
+          recordDecisionFailure("INVALID_ORACLE_DECISION", msg);
+          return errorOutput("decision", "INVALID_ORACLE_DECISION", msg, 1);
+        }
+        if (verdictFile) persistFinalVerdict(runId, verdict);
+        const decidedLabel = `DECIDE ${verdict.option_id}`;
+        ledger.appendEvent({
+          run_id: runId,
+          at: new Date().toISOString(),
+          phase: "completed",
+          kind: "settled",
+          decision: decidedLabel,
+          reason: verdict.summary,
+          evidence_ref: verdictFile ?? "",
+          result: "delegated",
+          rollback_plan: verdict.rollback_plan,
+          payload: {
+            repo: repoSlug,
+            branch,
+            head_sha: quad.head_sha,
+            gate: "decision",
+            decision: decidedLabel,
+            question,
+            option_id: verdict.option_id,
+            presence,
+            model_family: modelFamily,
+            ...usage,
+          },
+        });
+        decFinalized = true;
+        return okOutput("decision", {
+          runId,
+          decision: "DECIDE",
+          option_id: verdict.option_id,
+          rollback_plan: verdict.rollback_plan,
+          summary: verdict.summary,
+          delegated: true,
+          presence,
+        });
+      }
+
       if (verdictFile) persistFinalVerdict(runId, verdict);
       ledger.appendEvent({
         run_id: runId,
         at: new Date().toISOString(),
-        phase: "completed",
-        kind: "settled",
-        decision: `DECIDE ${verdict.option_id}`,
-        reason: verdict.summary,
+        phase: "escalated",
+        kind: "escalated",
+        decision: "ESCALATE_HUMAN",
+        reason: verdict.summary.includes(question) ? verdict.summary : `${question} — ${verdict.summary}`,
         evidence_ref: verdictFile ?? "",
-        result: "delegated",
-        rollback_plan: verdict.rollback_plan,
+        result: "escalated",
+        rollback_plan: "",
         payload: {
-          gate: "decision",
           repo: repoSlug,
           branch,
           head_sha: quad.head_sha,
+          gate: "decision",
+          decision: "ESCALATE_HUMAN",
           question,
-          option_id: verdict.option_id,
-          decision: `DECIDE ${verdict.option_id}`,
+          options: serializedOptions,
           presence,
           model_family: modelFamily,
           ...usage,
         },
       });
+      decFinalized = true;
       return okOutput("decision", {
         runId,
-        decision: "DECIDE",
-        option_id: verdict.option_id,
-        rollback_plan: verdict.rollback_plan,
+        decision: "ESCALATE_HUMAN",
         summary: verdict.summary,
-        delegated: true,
+        delegated: false,
         presence,
       });
+    } catch (err) {
+      recordDecisionFailure("UNEXPECTED_ERROR", err instanceof Error ? err.message : String(err));
+      throw err;
     }
-
-    if (verdictFile) persistFinalVerdict(runId, verdict);
-    ledger.appendEvent({
-      run_id: runId,
-      at: new Date().toISOString(),
-      phase: "escalated",
-      kind: "escalated",
-      decision: "ESCALATE_HUMAN",
-      reason: verdict.summary.includes(question) ? verdict.summary : `${question} — ${verdict.summary}`,
-      evidence_ref: verdictFile ?? "",
-      result: "escalated",
-      rollback_plan: "",
-      payload: {
-        gate: "decision",
-        repo: repoSlug,
-        branch,
-        head_sha: quad.head_sha,
-        question,
-        options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
-        presence,
-        model_family: modelFamily,
-        ...usage,
-      },
-    });
-    return okOutput("decision", {
-      runId,
-      decision: "ESCALATE_HUMAN",
-      summary: verdict.summary,
-      delegated: false,
-      presence,
-    });
   } finally {
     ledger.close();
   }

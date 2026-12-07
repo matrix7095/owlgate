@@ -79,6 +79,26 @@ export function orderRoleChain<T extends { readonly family: string }>(
   ];
 }
 
+const ROLE_CONFIG_FALLBACKS: Readonly<Record<ModelSelection["role"], readonly string[]>> = {
+  reviewer: ["reviewer"],
+  oracle: ["oracle"],
+  arbitrator: ["arbitrator", "oracle"],
+  planner: ["planner", "oracle", "reviewer"],
+  ketchup: ["ketchup", "oracle", "reviewer"],
+};
+
+export function resolveConfiguredRole(
+  roles: OwlGateConfig["models"]["roles"],
+  role: ModelSelection["role"],
+) {
+  if (!roles) return undefined;
+  for (const candidate of ROLE_CONFIG_FALLBACKS[role]) {
+    const cfg = roles[candidate];
+    if (cfg) return cfg;
+  }
+  return undefined;
+}
+
 export async function selectModelsForRole(input: {
   readonly role: ModelSelection["role"];
   readonly config: OwlGateConfig | null;
@@ -124,7 +144,7 @@ export async function selectModelsForRole(input: {
   }
 
   const models = resolveGateSettings(input.config).models;
-  const roleCfg = models.mode === "detailed" ? models.roles?.[input.role] : undefined;
+  const roleCfg = models.mode === "detailed" ? resolveConfiguredRole(models.roles, input.role) : undefined;
   if (roleCfg) {
     const chain = orderRoleChain(
       [roleCfg, ...(roleCfg.fallbacks ?? [])].map((t) => ({ agent: t.agent, model: t.model, ...(t.effort ? { effort: t.effort } : {}), family: inferModelFamily(t.model) })),

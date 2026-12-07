@@ -86,7 +86,7 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
         settle_token: String(ev.payload["settle_token"] ?? ""),
         updated_at: ev.at,
       });
-    } else if (ev.kind === "settled") {
+    } else if (ev.kind === "settled" || ev.kind === "escalated") {
       const VALID_VERDICT_DECISIONS = new Set([
         "APPROVED",
         "REJECTED",
@@ -96,7 +96,8 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
         "ESCALATE_HUMAN",
       ]);
       const payloadDecision = typeof ev.payload["decision"] === "string" ? ev.payload["decision"] : "";
-      const eventDecision = VALID_VERDICT_DECISIONS.has(ev.decision) ? ev.decision : "";
+      const eventDecision =
+        VALID_VERDICT_DECISIONS.has(ev.decision) || ev.decision.startsWith("DECIDE ") ? ev.decision : "";
       const resolvedDecision = payloadDecision || eventDecision;
       runs.set(ev.run_id, {
         ...existing,

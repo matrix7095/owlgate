@@ -120,7 +120,7 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       const firstRoundApproved = completed7d.filter((r) => r.round === 1 && r.decision === "APPROVED").length;
       const firstRoundPassRate7d = completed7d.length === 0 ? 0 : firstRoundApproved / completed7d.length;
 
-      const completed14d = allRuns.filter((r) => r.status === "completed" && r.updated_at >= cutoff14d).length;
+      const completed14d = allRuns.filter((r) => r.status === "completed" && r.gate !== "decision" && r.updated_at >= cutoff14d).length;
       const manualOverrides14d = events14d.filter((e) => e.payload["manual"] === true).length;
       const overrideRate = completed14d === 0 ? 0 : manualOverrides14d / completed14d;
       const hasRecentPreflight =
@@ -168,7 +168,7 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       const settledByRun = new Map<string, Record<string, unknown>>();
       const createdAtByRun = new Map<string, string>();
       for (const e of allEvents) {
-        if (e.kind === "settled") settledByRun.set(e.run_id, e.payload);
+        if (e.kind === "settled" || e.kind === "escalated") settledByRun.set(e.run_id, e.payload);
         if (e.kind === "run_created" && !createdAtByRun.has(e.run_id)) createdAtByRun.set(e.run_id, e.at);
       }
       const existingRunIds = new Set(allRuns.map((r) => r.run_id));

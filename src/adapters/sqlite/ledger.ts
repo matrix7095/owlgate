@@ -20,6 +20,24 @@ export class SqliteLedger implements Store {
     }
     this.db = new DatabaseSync(dbPath);
     this.migrationState = ensureLedgerMigrated(this.db, dbPath, binaryVersion);
+    if (!this.migrationState.readOnly) {
+      const stale = this.db
+        .prepare(
+          `SELECT 1 AS stale FROM runs r
+           WHERE r.decision IS NULL
+             AND EXISTS (
+               SELECT 1 FROM events e
+               WHERE e.run_id = r.run_id
+                 AND e.kind IN ('settled', 'escalated')
+                 AND e.decision <> ''
+             )
+           LIMIT 1`,
+        )
+        .get() as { stale?: number } | undefined;
+      if (stale?.stale === 1) {
+        this.rebuildRuns();
+      }
+    }
   }
 
   private assertWritable(): void {
@@ -261,6 +279,43 @@ export class SqliteLedger implements Store {
     return Number(row?.n ?? 0);
   }
 
+  hasRejectedRoundAt(repo: string, branch: string, baseSha: string, round: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS ok FROM runs
+         WHERE repo = ? AND branch = ? AND base_sha = ?
+           AND gate = 'release-qa' AND round = ? AND decision = 'REJECTED'
+         LIMIT 1`,
+      )
+      .get(repo, branch, baseSha, round) as { ok?: number } | undefined;
+    return row?.ok === 1;
+  }
+
+  hasApprovedExtensionForRound(repo: string, branch: string, baseSha: string, minRound: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COALESCE(
+             NULLIF(r.decision, ''),
+             (SELECT e.decision FROM events e
+              WHERE e.run_id = r.run_id AND e.kind IN ('settled', 'escalated') AND e.decision <> ''
+              ORDER BY e.seq DESC LIMIT 1)
+           ) AS effective_decision
+         FROM runs r
+         WHERE r.repo = ? AND r.branch = ? AND r.base_sha = ?
+           AND r.gate = 'arbitration'
+           AND r.round >= ?
+           AND r.status IN ('completed', 'escalated')
+         ORDER BY (
+           SELECT MAX(e.seq) FROM events e
+           WHERE e.run_id = r.run_id AND e.kind IN ('settled', 'escalated')
+         ) DESC, r.updated_at DESC
+         LIMIT 1`,
+      )
+      .get(repo, branch, baseSha, minRound) as { effective_decision?: string | null } | undefined;
+    return row?.effective_decision === "EXTEND";
+  }
+
   reserveReleaseQaRound(input: {
     readonly repo: string;
     readonly branch: string;
@@ -273,7 +328,7 @@ export class SqliteLedger implements Store {
     | { readonly ok: true; readonly round: number; readonly event: LedgerEvent }
     | {
         readonly ok: false;
-        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED";
+        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED" | "EXTENSION_REQUIRES_ARBITRATION";
         readonly prevRounds: number;
       } {
     return this.withImmediateTransaction((rollback) => {
@@ -282,9 +337,18 @@ export class SqliteLedger implements Store {
         rollback();
         return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
       }
-      if (prevRounds >= input.maxRounds && !input.extended) {
-        rollback();
-        return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+      if (prevRounds >= input.maxRounds) {
+        if (!input.extended) {
+          rollback();
+          return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+        }
+        if (
+          this.hasRejectedRoundAt(input.repo, input.branch, input.baseSha, prevRounds) &&
+          !this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)
+        ) {
+          rollback();
+          return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
+        }
       }
       const round = prevRounds + 1;
       const payload = { ...input.event.payload, round };
@@ -333,6 +397,7 @@ export class SqliteLedger implements Store {
           ? "ESCALATE_HUMAN"
           : input.candidateDecision;
       const phase = effectiveDecision === "ESCALATE_HUMAN" ? "escalated" : "completed";
+      const payload = { ...input.event.payload, decision: effectiveDecision };
       const info = this.db
         .prepare(
           `INSERT INTO events
@@ -349,7 +414,7 @@ export class SqliteLedger implements Store {
           input.event.evidence_ref,
           input.event.result,
           input.event.rollback_plan,
-          JSON.stringify(input.event.payload),
+          JSON.stringify(payload),
         );
       this.syncRunsTable();
       return { effectiveDecision, effectiveRounds, ledgerSeq: Number(info.lastInsertRowid) };

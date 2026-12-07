@@ -70,4 +70,71 @@ describe("orderRoleChain", () => {
     expect(groupSel.primary.family).toBe("unknown");
     expect(groupSel.same_family).toBe(true);
   });
+
+  it("maps arbitrator, planner, and ketchup to configured oracle/reviewer roles in detailed mode", async () => {
+    const { selectModelsForRole } = await import("../../src/apps/cli/commands/worker-runner.js");
+    const { createDefaultConfig } = await import("../../src/adapters/fs/config.js");
+    const cfgDir = mkdtempSync(join(tmpdir(), "owlgate-role-cfg-"));
+    const prevCfgDir = process.env["OWLGATE_CONFIG_DIR"];
+    process.env["OWLGATE_CONFIG_DIR"] = cfgDir;
+    try {
+      const base = createDefaultConfig({ defaultBranch: "main", timezone: "UTC" });
+      const withOracle = {
+        ...base,
+        models: {
+          mode: "detailed" as const,
+          budget: "medium" as const,
+          roles: {
+            reviewer: { agent: "codex", model: "gpt-6.2-astra", effort: "high" as const, crossFamily: true },
+            oracle: {
+              agent: "claude",
+              model: "claude-opus-5-5",
+              effort: "high" as const,
+              crossFamily: true,
+              fallbacks: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" as const }],
+            },
+          },
+        },
+      };
+
+      const arb = await selectModelsForRole({ role: "arbitrator", config: withOracle, authorFamily: "openai" });
+      expect(arb.primary).toMatchObject({ agent: "claude", model: "claude-opus-5-5", family: "claude" });
+      expect(arb.same_family).toBe(false);
+
+      const planner = await selectModelsForRole({ role: "planner", config: withOracle, authorFamily: null });
+      expect(planner.primary).toMatchObject({ agent: "claude", model: "claude-opus-5-5" });
+
+      const ketchup = await selectModelsForRole({ role: "ketchup", config: withOracle, authorFamily: "openai" });
+      expect(ketchup.primary).toMatchObject({ agent: "claude", model: "claude-opus-5-5" });
+
+      const reviewerOnly = {
+        ...base,
+        models: {
+          mode: "detailed" as const,
+          budget: "medium" as const,
+          roles: {
+            reviewer: { agent: "codex", model: "gpt-6.2-astra", crossFamily: true },
+          },
+        },
+      };
+      const plannerFallback = await selectModelsForRole({ role: "planner", config: reviewerOnly, authorFamily: null });
+      expect(plannerFallback.primary).toMatchObject({ agent: "codex", model: "gpt-6.2-astra" });
+
+      const explicitArb = {
+        ...withOracle,
+        models: {
+          ...withOracle.models,
+          roles: {
+            ...withOracle.models.roles,
+            arbitrator: { agent: "antigravity", model: "gemini-4-neon", crossFamily: true },
+          },
+        },
+      };
+      const arbOverride = await selectModelsForRole({ role: "arbitrator", config: explicitArb, authorFamily: "openai" });
+      expect(arbOverride.primary).toMatchObject({ agent: "antigravity", model: "gemini-4-neon" });
+    } finally {
+      if (prevCfgDir === undefined) delete process.env["OWLGATE_CONFIG_DIR"];
+      else process.env["OWLGATE_CONFIG_DIR"] = prevCfgDir;
+    }
+  });
 });

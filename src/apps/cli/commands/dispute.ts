@@ -64,6 +64,22 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
         `owlgate attest --manual --sha ${targetRun.head_sha} --reason <text>`,
       );
     }
+    if (targetRun.gate !== "release-qa") {
+      return errorOutput(
+        "dispute",
+        "INVALID_DISPUTE_TARGET",
+        `Run ${runId} is a "${targetRun.gate}" run; only rejected release-qa runs can be disputed.`,
+        1,
+      );
+    }
+    if (targetRun.decision !== "REJECTED") {
+      return errorOutput(
+        "dispute",
+        "INVALID_DISPUTE_TARGET",
+        `Run ${runId} has decision "${targetRun.decision ?? targetRun.status}"; only settled REJECTED release-qa runs can be disputed.`,
+        1,
+      );
+    }
 
     const quad = computeWorktreeQuad(repoRoot);
     const signBase = getMergeBase(repoRoot, defaultBranch, quad.head_sha);
@@ -84,7 +100,18 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
         `owlgate attest --manual --sha ${quad.head_sha} --reason <text>`,
       );
     }
+    if (targetRun.repo !== repoSlug) {
+      return errorOutput(
+        "dispute",
+        "INVALID_DISPUTE_TARGET",
+        `Run ${runId} belongs to repo "${targetRun.repo}", not "${repoSlug}".`,
+        1,
+      );
+    }
 
+    const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
+    const branchRounds = ledger.countRoundsForBranchBase(targetRun.repo, targetRun.branch, targetRun.base_sha);
+    const effectiveRounds = Math.max(targetRun.round, branchRounds);
     const arbId = `arb-${randomUUID().slice(0, 8)}`;
     const priorFamily =
       (priorEvents.find((e) => typeof e.payload["model_family"] === "string")?.payload["model_family"] as
@@ -112,9 +139,24 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
       },
     });
 
-    const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
-    const branchRounds = ledger.countRoundsForBranchBase(targetRun.repo, targetRun.branch, targetRun.base_sha);
-    const effectiveRounds = Math.max(targetRun.round, branchRounds);
+    let arbFinalized = false;
+    const recordDisputeFailure = (result: string, errReason: string) => {
+      if (arbFinalized) return;
+      arbFinalized = true;
+      ledger.appendEvent({
+        run_id: arbId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason: errReason,
+        evidence_ref: runId,
+        result,
+        rollback_plan: "",
+        payload: { gate: "arbitration", disputed_run_id: runId, finding_id: findingId, round: targetRun.round },
+      });
+    };
+
     const allowedDecisions: readonly Verdict["decision"][] =
       effectiveRounds >= maxExtendedRounds ? ["ESCALATE_HUMAN"] : ["WAIVE_AND_MERGE", "EXTEND", "ESCALATE_HUMAN"];
 
@@ -122,130 +164,140 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
     let rawVerdict: unknown;
     let usage: Record<string, unknown> = {};
     const verdictFile = stringFlag(args.flags, "verdict-file");
-    if (verdictFile) {
-      const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
-      nonce = typeof loaded["nonce"] === "string" ? loaded["nonce"] : nonce;
-      rawVerdict = { ...loaded, schema_version: 1, run_id: arbId, nonce, gate: "arbitration", head_sha: quad.head_sha };
-    } else {
-      const expAgent = stringFlag(args.flags, "agent");
-      const expModel = stringFlag(args.flags, "model");
-      const arbCharter = loadPackagedPrompt("arbitration.md");
-      const ran = await runGateWithModelFallback({
-        gate: "arbitration",
-        role: "arbitrator",
-        runId: arbId,
-        headSha: quad.head_sha,
-        cwd: repoRoot,
-        allowedDecisions,
-        untrustedSections: [
-          { label: "dispute_reason", content: `Finding ${findingId}: ${reason}` },
-          { label: "prior_run_events", content: JSON.stringify(priorEvents, null, 2) },
-        ],
-        ...(arbCharter ? { extraInstructions: arbCharter } : {}),
-        config,
-        ledger,
-        authorFamily: priorFamily,
-        ...(expAgent ? { explicitAgent: expAgent } : {}),
-        ...(expModel ? { explicitModel: expModel } : {}),
-      });
-      if (!ran.ok || !ran.verdict) {
-        return errorOutput("dispute", "WORKER_FAILED", ran.error ?? "arbitration worker failed", 1);
-      }
-      nonce = ran.nonce;
-      rawVerdict = ran.verdict;
-      usage = workerUsagePayload(ran);
-    }
-
-    const settleToken = randomUUID();
-    ledger.acquireSettleLease(arbId, settleToken, new Date().toISOString());
-    const settled = evaluateSettlement({
-      run: ledger.getRun(arbId)!,
-      expectedNonce: nonce,
-      lockedQuad: quad,
-      currentQuad: computeWorktreeQuad(repoRoot),
-      settleToken,
-      verdict: rawVerdict,
-      reviewerSessionId: `arbitrator-${arbId}`,
-      maxWaiveFollowUps: config?.limits.maxWaiveFollowUps ?? preset.limits.maxWaiveFollowUps,
-      minSafetyProofLevel: preset.minSafetyProofLevel,
-      empiricalChecks: new Map(),
-      owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
-    });
-    if (!settled.ok) return errorOutput("dispute", settled.code, settled.reason, 1);
-    if (verdictFile) persistFinalVerdict(arbId, rawVerdict);
-
-    const rawWaived =
-      rawVerdict && typeof rawVerdict === "object" && Array.isArray((rawVerdict as Record<string, unknown>)["waived_finding_ids"])
-        ? ((rawVerdict as Record<string, unknown>)["waived_finding_ids"] as unknown[]).filter(
-            (x): x is string => typeof x === "string" && /^F[1-9][0-9]*$/.test(x),
-          )
-        : [];
-    const settledAt = new Date().toISOString();
-    const settledArb = ledger.settleArbitrationUnderRoundCap({
-      repo: targetRun.repo,
-      branch: targetRun.branch,
-      baseSha: targetRun.base_sha,
-      targetRound: targetRun.round,
-      maxExtendedRounds,
-      candidateDecision: settled.effectiveDecision ?? "ESCALATE_HUMAN",
-      event: {
-        run_id: arbId,
-        at: settledAt,
-        phase: "completed",
-        kind: "settled",
-        decision: settled.effectiveDecision ?? "ESCALATE_HUMAN",
-        reason: settled.reason,
-        evidence_ref: runId,
-        result: settled.code,
-        rollback_plan: `git revert ${quad.head_sha}`,
-        payload: {
+    try {
+      if (verdictFile) {
+        const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
+        nonce = typeof loaded["nonce"] === "string" ? loaded["nonce"] : nonce;
+        rawVerdict = { ...loaded, schema_version: 1, run_id: arbId, nonce, gate: "arbitration", head_sha: quad.head_sha };
+      } else {
+        const expAgent = stringFlag(args.flags, "agent");
+        const expModel = stringFlag(args.flags, "model");
+        const arbCharter = loadPackagedPrompt("arbitration.md");
+        const ran = await runGateWithModelFallback({
           gate: "arbitration",
-          disputed_run_id: runId,
-          finding_id: findingId,
-          round: targetRun.round,
-          ...usage,
-          ...(rawWaived.length > 0 ? { waived_finding_ids: rawWaived } : {}),
-        },
-      },
-    });
-    const effective = settledArb.effectiveDecision;
-
-    let tagName: string | null = null;
-    if (effective === "WAIVE_AND_MERGE" && settled.canIssueAttestation) {
-      const baseSha = signBase;
-      const patchId = computePatchId(repoRoot, baseSha, quad.head_sha);
-      const signer = new NodeHmacSigner();
-      const { key } = ensureRepoKey(repoSlug);
-      const issued = issueAttestation(
-        {
-          source: "settled",
-          repo: repoSlug,
-          head_sha: quad.head_sha,
-          tree_sha: quad.tree_sha,
-          patch_id: patchId,
-          base_sha: baseSha,
-          verdict: "WAIVE_AND_MERGE",
-          run_id: arbId,
-          ledger_seq: settledArb.ledgerSeq,
-          issued_at: settledAt,
-          settledRunApproved: true,
-        },
-        key,
-        signer,
-      );
-      if (issued.ok) {
-        tagName = writeAttestationTag(repoRoot, quad.head_sha, issued.attestation);
+          role: "arbitrator",
+          runId: arbId,
+          headSha: quad.head_sha,
+          cwd: repoRoot,
+          allowedDecisions,
+          untrustedSections: [
+            { label: "dispute_reason", content: `Finding ${findingId}: ${reason}` },
+            { label: "prior_run_events", content: JSON.stringify(priorEvents, null, 2) },
+          ],
+          ...(arbCharter ? { extraInstructions: arbCharter } : {}),
+          config,
+          ledger,
+          authorFamily: priorFamily,
+          ...(expAgent ? { explicitAgent: expAgent } : {}),
+          ...(expModel ? { explicitModel: expModel } : {}),
+        });
+        if (!ran.ok || !ran.verdict) {
+          recordDisputeFailure("WORKER_FAILED", ran.error ?? "arbitration worker failed");
+          return errorOutput("dispute", "WORKER_FAILED", ran.error ?? "arbitration worker failed", 1);
+        }
+        nonce = ran.nonce;
+        rawVerdict = ran.verdict;
+        usage = workerUsagePayload(ran);
       }
-    }
 
-    return okOutput("dispute", {
-      arbitrationRunId: arbId,
-      disputedRunId: runId,
-      findingId,
-      decision: effective,
-      attested: tagName !== null,
-      tagName,
-    });
+      const settleToken = randomUUID();
+      ledger.acquireSettleLease(arbId, settleToken, new Date().toISOString());
+      const settled = evaluateSettlement({
+        run: ledger.getRun(arbId)!,
+        expectedNonce: nonce,
+        lockedQuad: quad,
+        currentQuad: computeWorktreeQuad(repoRoot),
+        settleToken,
+        verdict: rawVerdict,
+        reviewerSessionId: `arbitrator-${arbId}`,
+        maxWaiveFollowUps: config?.limits.maxWaiveFollowUps ?? preset.limits.maxWaiveFollowUps,
+        minSafetyProofLevel: preset.minSafetyProofLevel,
+        empiricalChecks: new Map(),
+        owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
+      });
+      if (!settled.ok) {
+        recordDisputeFailure(settled.code, settled.reason);
+        return errorOutput("dispute", settled.code, settled.reason, 1);
+      }
+      if (verdictFile) persistFinalVerdict(arbId, rawVerdict);
+
+      const rawWaived =
+        rawVerdict && typeof rawVerdict === "object" && Array.isArray((rawVerdict as Record<string, unknown>)["waived_finding_ids"])
+          ? ((rawVerdict as Record<string, unknown>)["waived_finding_ids"] as unknown[]).filter(
+              (x): x is string => typeof x === "string" && /^F[1-9][0-9]*$/.test(x),
+            )
+          : [];
+      const settledAt = new Date().toISOString();
+      const settledArb = ledger.settleArbitrationUnderRoundCap({
+        repo: targetRun.repo,
+        branch: targetRun.branch,
+        baseSha: targetRun.base_sha,
+        targetRound: targetRun.round,
+        maxExtendedRounds,
+        candidateDecision: settled.effectiveDecision ?? "ESCALATE_HUMAN",
+        event: {
+          run_id: arbId,
+          at: settledAt,
+          phase: "completed",
+          kind: "settled",
+          decision: settled.effectiveDecision ?? "ESCALATE_HUMAN",
+          reason: settled.reason,
+          evidence_ref: runId,
+          result: settled.code,
+          rollback_plan: `git revert ${quad.head_sha}`,
+          payload: {
+            gate: "arbitration",
+            disputed_run_id: runId,
+            finding_id: findingId,
+            round: targetRun.round,
+            ...usage,
+            ...(rawWaived.length > 0 ? { waived_finding_ids: rawWaived } : {}),
+          },
+        },
+      });
+      arbFinalized = true;
+      const effective = settledArb.effectiveDecision;
+
+      let tagName: string | null = null;
+      if (effective === "WAIVE_AND_MERGE" && settled.canIssueAttestation) {
+        const baseSha = signBase;
+        const patchId = computePatchId(repoRoot, baseSha, quad.head_sha);
+        const signer = new NodeHmacSigner();
+        const { key } = ensureRepoKey(repoSlug);
+        const issued = issueAttestation(
+          {
+            source: "settled",
+            repo: repoSlug,
+            head_sha: quad.head_sha,
+            tree_sha: quad.tree_sha,
+            patch_id: patchId,
+            base_sha: baseSha,
+            verdict: "WAIVE_AND_MERGE",
+            run_id: arbId,
+            ledger_seq: settledArb.ledgerSeq,
+            issued_at: settledAt,
+            settledRunApproved: true,
+          },
+          key,
+          signer,
+        );
+        if (issued.ok) {
+          tagName = writeAttestationTag(repoRoot, quad.head_sha, issued.attestation);
+        }
+      }
+
+      return okOutput("dispute", {
+        arbitrationRunId: arbId,
+        disputedRunId: runId,
+        findingId,
+        decision: effective,
+        attested: tagName !== null,
+        tagName,
+      });
+    } catch (err) {
+      recordDisputeFailure("UNEXPECTED_ERROR", err instanceof Error ? err.message : String(err));
+      throw err;
+    }
   } finally {
     ledger.close();
   }

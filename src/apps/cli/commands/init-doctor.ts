@@ -167,7 +167,7 @@ export async function handleDoctor(args: ParsedArgs, ctx: CliRuntimeContext) {
   const cutoff14d = new Date(nowMs - 14 * 86_400_000).toISOString();
   const cutoff7d = new Date(nowMs - 7 * 86_400_000).toISOString();
   const events14d = ledger.listEvents().filter((e) => e.at >= cutoff14d);
-  const completedRuns14d = ledger.listRuns().filter((r) => r.status === "completed" && r.updated_at >= cutoff14d).length;
+  const completedRuns14d = ledger.listRuns().filter((r) => r.status === "completed" && r.gate !== "decision" && r.updated_at >= cutoff14d).length;
   const manualOverrides14d = events14d.filter((e) => e.payload["manual"] === true).length;
   const overrideRate = completedRuns14d === 0 ? 0 : manualOverrides14d / completedRuns14d;
   const hasRecentPreflight =

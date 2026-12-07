@@ -71,6 +71,27 @@ describe("run usage", () => {
       },
     });
     expect(snap.recentRuns[0]).toMatchObject({ branch: "feat", round: 2, agent: "claude", model: "claude-opus-5-5", tokens: 4200, durationMs: 65_000, findings: 0 });
+
+    const roleSnap = buildLiveSnapshot({
+      hostId: "local", hosts: [], repos: [], selectedRepo: null, compatible: true, protocolNotice: null, fallbackRuns: [],
+      localCliPath: null, discoverySummary: "", refreshedAt: "2026-12-06T10:10:00Z",
+      configShowData: {
+        runs: [
+          { run_id: "dec-1", repo: "owlgate", gate: "decision", status: "running", updated_at: "2026-12-06T10:09:00Z" },
+          { run_id: "arb-1", repo: "owlgate", gate: "arbitration", status: "running", updated_at: "2026-12-06T10:08:00Z" },
+          { run_id: "plan-1", repo: "owlgate", gate: "plan-review", status: "running", updated_at: "2026-12-06T10:07:00Z" },
+          { run_id: "arb-esc", repo: "owlgate", gate: "arbitration", status: "escalated", decision: "ESCALATE_HUMAN", updated_at: "2026-12-06T10:06:00Z" },
+        ],
+      },
+    });
+    expect(roleSnap.activeRuns.map((r) => [r.runId, r.role])).toEqual([
+      ["dec-1", "Oracle"],
+      ["arb-1", "Arbitrator"],
+      ["plan-1", "Planner"],
+    ]);
+    expect(roleSnap.pendingEscalations).toEqual([
+      expect.objectContaining({ runId: "arb-esc", tier: "ARBITRATION" }),
+    ]);
   });
 });
 
