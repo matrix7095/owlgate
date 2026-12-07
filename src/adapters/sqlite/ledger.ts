@@ -9,6 +9,12 @@ import {
   type MigrationCheckResult,
 } from "./migrations.js";
 
+export type ReleaseQaRoundCapBlockCode =
+  | "MAX_ROUNDS_EXCEEDED"
+  | "MAX_EXTENDED_ROUNDS_EXCEEDED"
+  | "ROUND_IN_PROGRESS"
+  | "EXTENSION_REQUIRES_ARBITRATION";
+
 export class SqliteLedger implements Store {
   readonly db: DatabaseSync;
   readonly migrationState: MigrationCheckResult;
@@ -279,16 +285,67 @@ export class SqliteLedger implements Store {
     return Number(row?.n ?? 0);
   }
 
-  hasRejectedRoundAt(repo: string, branch: string, baseSha: string, round: number): boolean {
+  hasActiveRoundAt(repo: string, branch: string, baseSha: string, round: number): boolean {
     const row = this.db
       .prepare(
         `SELECT 1 AS ok FROM runs
          WHERE repo = ? AND branch = ? AND base_sha = ?
-           AND gate = 'release-qa' AND round = ? AND decision = 'REJECTED'
+           AND gate = 'release-qa' AND round = ?
+           AND status NOT IN ('completed', 'escalated', 'failed')
          LIMIT 1`,
       )
       .get(repo, branch, baseSha, round) as { ok?: number } | undefined;
     return row?.ok === 1;
+  }
+
+  isFailedRoundAt(repo: string, branch: string, baseSha: string, round: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN status = 'failed' AND (decision IS NULL OR decision = '') THEN 1 ELSE 0 END) AS failed_only
+         FROM runs
+         WHERE repo = ? AND branch = ? AND base_sha = ?
+           AND gate = 'release-qa' AND round = ?`,
+      )
+      .get(repo, branch, baseSha, round) as { total?: number; failed_only?: number } | undefined;
+    const total = Number(row?.total ?? 0);
+    return total > 0 && Number(row?.failed_only ?? 0) === total;
+  }
+
+  checkReleaseQaRoundCap(input: {
+    readonly repo: string;
+    readonly branch: string;
+    readonly baseSha: string;
+    readonly maxRounds: number;
+    readonly maxExtendedRounds: number;
+    readonly extended: boolean;
+  }):
+    | { readonly ok: true; readonly prevRounds: number }
+    | {
+        readonly ok: false;
+        readonly code: ReleaseQaRoundCapBlockCode;
+        readonly prevRounds: number;
+      } {
+    const prevRounds = this.countRoundsForBranchBase(input.repo, input.branch, input.baseSha);
+    if (prevRounds >= input.maxExtendedRounds) {
+      return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
+    }
+    if (prevRounds >= input.maxRounds) {
+      if (!input.extended) {
+        return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+      }
+      if (this.hasActiveRoundAt(input.repo, input.branch, input.baseSha, prevRounds)) {
+        return { ok: false, code: "ROUND_IN_PROGRESS", prevRounds };
+      }
+      if (
+        !this.isFailedRoundAt(input.repo, input.branch, input.baseSha, prevRounds) &&
+        !this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)
+      ) {
+        return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
+      }
+    }
+    return { ok: true, prevRounds };
   }
 
   hasApprovedExtensionForRound(repo: string, branch: string, baseSha: string, minRound: number): boolean {
@@ -328,29 +385,16 @@ export class SqliteLedger implements Store {
     | { readonly ok: true; readonly round: number; readonly event: LedgerEvent }
     | {
         readonly ok: false;
-        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED" | "EXTENSION_REQUIRES_ARBITRATION";
+        readonly code: ReleaseQaRoundCapBlockCode;
         readonly prevRounds: number;
       } {
     return this.withImmediateTransaction((rollback) => {
-      const prevRounds = this.countRoundsForBranchBase(input.repo, input.branch, input.baseSha);
-      if (prevRounds >= input.maxExtendedRounds) {
+      const cap = this.checkReleaseQaRoundCap(input);
+      if (!cap.ok) {
         rollback();
-        return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
+        return cap;
       }
-      if (prevRounds >= input.maxRounds) {
-        if (!input.extended) {
-          rollback();
-          return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
-        }
-        if (
-          this.hasRejectedRoundAt(input.repo, input.branch, input.baseSha, prevRounds) &&
-          !this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)
-        ) {
-          rollback();
-          return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
-        }
-      }
-      const round = prevRounds + 1;
+      const round = cap.prevRounds + 1;
       const payload = { ...input.event.payload, round };
       const info = this.db
         .prepare(

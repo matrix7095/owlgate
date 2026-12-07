@@ -1068,7 +1068,7 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     ];
     expect(evaluateEscalations([...projectRunsFromEvents(escEvents).values()], escEvents).active.map((a) => a.runId)).toEqual(["qa-l2-stop"]);
 
-    // F1 (worker retry) & F4 (later ESCALATE_HUMAN overrides earlier EXTEND):
+    // F1 (worker retry), F3 (active round must not be bypassed by --extended), & F4 (later ESCALATE_HUMAN overrides earlier EXTEND):
     const mem = new SqliteLedger(":memory:");
     try {
       const scope = { repo: "repo", branch: "retry-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
@@ -1077,12 +1077,37 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
         event: { run_id: "qa-fail", at: "2026-12-07T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(r1.ok).toBe(true);
-      // Worker failed before settlement: --extended retry is allowed so branch is not stranded.
+      // F3: overlapping --extended while round 1 is still active (running / retrying_fallback / settling) must be blocked.
+      const overlapRunning = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-overlap-1", at: "2026-12-07T00:00:01Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(overlapRunning).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 1 });
+      mem.appendEvent({ run_id: "qa-fail", at: "2026-12-07T00:00:02Z", phase: "retrying_fallback", kind: "state_changed", decision: "", reason: "fallback", evidence_ref: "", result: "retrying", rollback_plan: "", payload: { gate: "release-qa" } });
+      const overlapFallback = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-overlap-2", at: "2026-12-07T00:00:03Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(overlapFallback).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 1 });
+      expect(mem.acquireSettleLease("qa-fail", "tok-1", "2026-12-07T00:00:03.5Z")).toBe(true);
+      const overlapSettling = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-overlap-3", at: "2026-12-07T00:00:04Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(overlapSettling).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 1 });
+      // Once the worker explicitly records failure without a verdict, --extended retry is allowed so branch is not stranded.
+      mem.appendEvent({ run_id: "qa-fail", at: "2026-12-07T00:00:04.5Z", phase: "failed", kind: "failed", decision: "", reason: "worker failed", evidence_ref: "", result: "WORKER_FAILED", rollback_plan: "", payload: { gate: "release-qa" } });
       const retry = mem.reserveReleaseQaRound({
         repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
         event: { run_id: "qa-retry", at: "2026-12-07T00:00:05Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(retry.ok).toBe(true);
+      // A concurrent second retry while qa-retry is running must also be blocked.
+      const concurrentRetry = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-retry-2", at: "2026-12-07T00:00:06Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(concurrentRetry).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 2 });
       // Settle round 2 as REJECTED, then settle EXTEND followed by ESCALATE_HUMAN -> EXTEND is superseded.
       mem.appendEvent({ run_id: "qa-retry", at: "2026-12-07T00:00:10Z", phase: "completed", kind: "settled", decision: "REJECTED", reason: "bad", evidence_ref: "", result: "SETTLED_REJECTED", rollback_plan: "", payload: { gate: "release-qa", decision: "REJECTED" } });
       mem.appendEvent({ run_id: "arb-1", at: "2026-12-07T00:00:11Z", phase: "running", kind: "run_created", decision: "", reason: "a1", evidence_ref: "qa-retry", result: "dispatched", rollback_plan: "", payload: { ...scope, gate: "arbitration", round: 2 } });
@@ -1094,6 +1119,22 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
         event: { run_id: "qa-r3", at: "2026-12-07T00:00:15Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(blocked).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 2 });
+
+      // A terminal ESCALATE_HUMAN round without arbitration EXTEND must also be blocked (never treated as failed-worker retry).
+      const escScope = { repo: "repo", branch: "esc-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      expect(
+        mem.reserveReleaseQaRound({
+          repo: escScope.repo, branch: escScope.branch, baseSha: escScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false,
+          event: { run_id: "qa-esc-1", at: "2026-12-07T00:00:20Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: escScope },
+        }).ok,
+      ).toBe(true);
+      mem.appendEvent({ run_id: "qa-esc-1", at: "2026-12-07T00:00:21Z", phase: "escalated", kind: "settled", decision: "ESCALATE_HUMAN", reason: "needs human", evidence_ref: "", result: "SETTLED_ESCALATED", rollback_plan: "", payload: { gate: "release-qa", decision: "ESCALATE_HUMAN" } });
+      expect(
+        mem.reserveReleaseQaRound({
+          repo: escScope.repo, branch: escScope.branch, baseSha: escScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+          event: { run_id: "qa-esc-2", at: "2026-12-07T00:00:22Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: escScope },
+        }),
+      ).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 1 });
     } finally {
       mem.close();
     }
@@ -1105,5 +1146,108 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     } finally {
       reopened.close();
     }
+  });
+
+  it("blocks --extended while a release-qa round is active and marks failed submits so --extended retry works end-to-end", async () => {
+    await runCli(["init", "--json"], { cwd: repo, ledgerPath });
+    const cfgPath = join(repo, ".owlgate", "config.json");
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { limits: { maxQaRounds: number; maxExtendedRounds: number } };
+    cfg.limits.maxQaRounds = 1;
+    cfg.limits.maxExtendedRounds = 3;
+    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+
+    runGit(repo, ["checkout", "-q", "-b", "active-round-guard"]);
+    const baseSha = runGit(repo, ["rev-parse", "main"]);
+    const head = commit("guard.js", "export const ok = 1;\n");
+
+    // Seed an active round 1 directly in the ledger and confirm CLI submit --extended refuses it.
+    const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
+    const { parseRepoSlugFromUrl, resolveOriginUrl } = await import("../../src/adapters/git/index.js");
+    const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repo), "app");
+    const seeded = new SqliteLedger(ledgerPath);
+    try {
+      const r1 = seeded.reserveReleaseQaRound({
+        repo: repoSlug,
+        branch: "active-round-guard",
+        baseSha,
+        maxRounds: 1,
+        maxExtendedRounds: 3,
+        extended: false,
+        event: {
+          run_id: "qa-active-1",
+          at: "2026-12-07T00:00:00Z",
+          phase: "running",
+          kind: "run_created",
+          decision: "",
+          reason: "active review",
+          evidence_ref: "",
+          result: "dispatched",
+          rollback_plan: "",
+          payload: { repo: repoSlug, branch: "active-round-guard", base_sha: baseSha, head_sha: head, gate: "release-qa", author_session_id: "a1" },
+        },
+      });
+      expect(r1.ok).toBe(true);
+    } finally {
+      seeded.close();
+    }
+
+    const blockedActive = await runCliForTests(
+      ["submit", "--extended", "--no-push-tag", "--verdict-file", approvedVerdict(head), "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(blockedActive.exitCode).toBe(1);
+    expect(blockedActive.output.error?.code).toBe("ROUND_IN_PROGRESS");
+    expect(blockedActive.output.error?.next_command).toBe("owlgate status");
+
+    // Now test end-to-end CLI failure recording on a fresh branch: a settlement failure marks round 1 failed,
+    // enabling an --extended retry on round 2.
+    runGit(repo, ["checkout", "-q", "-b", "failed-submit-retry", "main"]);
+    const retryHead = commit("retry.js", "export const retry = 1;\n");
+    const failedSub = await runCliForTests(
+      [
+        "submit",
+        "--no-push-tag",
+        "--author-session",
+        "same-sess",
+        "--reviewer-session",
+        "same-sess",
+        "--verdict-file",
+        approvedVerdict(retryHead),
+        "--json",
+      ],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(failedSub.exitCode).toBe(1);
+    expect(failedSub.output.error?.code).toBe("SELF_REVIEW_FORBIDDEN");
+
+    const checkLedger = new SqliteLedger(ledgerPath);
+    try {
+      const failedRuns = checkLedger
+        .listRuns()
+        .filter((r) => r.branch === "failed-submit-retry" && r.gate === "release-qa");
+      expect(failedRuns).toHaveLength(1);
+      expect(failedRuns[0]).toMatchObject({ round: 1, status: "failed", decision: null });
+    } finally {
+      checkLedger.close();
+    }
+
+    const retrySub = await runCliForTests(
+      [
+        "submit",
+        "--extended",
+        "--no-push-tag",
+        "--author-session",
+        "author-1",
+        "--reviewer-session",
+        "reviewer-2",
+        "--verdict-file",
+        approvedVerdict(retryHead),
+        "--json",
+      ],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(retrySub.exitCode, JSON.stringify(retrySub.output)).toBe(0);
+    expect(retrySub.output.data?.["decision"]).toBe("APPROVED");
+    expect(retrySub.output.data?.["attested"]).toBe(true);
   });
 });
