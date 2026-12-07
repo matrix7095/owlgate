@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { basename } from "node:path";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { ensureRepoKey } from "../../../adapters/crypto/keys.js";
@@ -234,6 +235,10 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
                 "owlgate dispute",
                 { prevRounds, maxRounds, maxExtendedRounds },
               );
+    const activeRoundStaleMs = Math.max(
+      (config?.limits.defaultTimeoutMinutes ?? preset.limits.defaultTimeoutMinutes) * 60_000 * 2,
+      120_000,
+    );
     const initialCap = ledger.checkReleaseQaRoundCap({
       repo: repoSlug,
       branch,
@@ -241,6 +246,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       maxRounds,
       maxExtendedRounds,
       extended: isExtended,
+      staleAfterMs: activeRoundStaleMs,
     });
     if (!initialCap.ok) return roundCapError(initialCap.code, initialCap.prevRounds);
     const initialRounds = initialCap.prevRounds;
@@ -360,6 +366,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       maxRounds,
       maxExtendedRounds,
       extended: isExtended,
+      staleAfterMs: activeRoundStaleMs,
       event: {
         run_id: runId,
         at: nowIso,
@@ -378,6 +385,8 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
           gate: "release-qa",
           review_scope: reviewScope,
           author_session_id: authorSession,
+          owner_pid: process.pid,
+          owner_host: hostname(),
         },
       },
     });
@@ -609,6 +618,9 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       result: settled.code,
       rollback_plan: `git revert ${quad.head_sha}`,
       payload: {
+        repo: repoSlug,
+        patch_id: patchId,
+        can_issue_attestation: settled.canIssueAttestation,
         gate: "release-qa",
         review_scope: reviewScope,
         reviewer_session_id: reviewerSession,

@@ -1072,39 +1072,40 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     const mem = new SqliteLedger(":memory:");
     try {
       const scope = { repo: "repo", branch: "retry-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      const nowMs = Date.parse("2026-12-07T00:01:00Z");
       const r1 = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false, nowMs,
         event: { run_id: "qa-fail", at: "2026-12-07T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(r1.ok).toBe(true);
       // F3: overlapping --extended while round 1 is still active (running / retrying_fallback / settling) must be blocked.
       const overlapRunning = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
         event: { run_id: "qa-overlap-1", at: "2026-12-07T00:00:01Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(overlapRunning).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 1 });
       mem.appendEvent({ run_id: "qa-fail", at: "2026-12-07T00:00:02Z", phase: "retrying_fallback", kind: "state_changed", decision: "", reason: "fallback", evidence_ref: "", result: "retrying", rollback_plan: "", payload: { gate: "release-qa" } });
       const overlapFallback = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
         event: { run_id: "qa-overlap-2", at: "2026-12-07T00:00:03Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(overlapFallback).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 1 });
       expect(mem.acquireSettleLease("qa-fail", "tok-1", "2026-12-07T00:00:03.5Z")).toBe(true);
       const overlapSettling = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
         event: { run_id: "qa-overlap-3", at: "2026-12-07T00:00:04Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(overlapSettling).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 1 });
       // Once the worker explicitly records failure without a verdict, --extended retry is allowed so branch is not stranded.
       mem.appendEvent({ run_id: "qa-fail", at: "2026-12-07T00:00:04.5Z", phase: "failed", kind: "failed", decision: "", reason: "worker failed", evidence_ref: "", result: "WORKER_FAILED", rollback_plan: "", payload: { gate: "release-qa" } });
       const retry = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
         event: { run_id: "qa-retry", at: "2026-12-07T00:00:05Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(retry.ok).toBe(true);
       // A concurrent second retry while qa-retry is running must also be blocked.
       const concurrentRetry = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
         event: { run_id: "qa-retry-2", at: "2026-12-07T00:00:06Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(concurrentRetry).toEqual({ ok: false, code: "ROUND_IN_PROGRESS", prevRounds: 2 });
@@ -1115,7 +1116,7 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
       mem.appendEvent({ run_id: "arb-2", at: "2026-12-07T00:00:13Z", phase: "running", kind: "run_created", decision: "", reason: "a2", evidence_ref: "qa-retry", result: "dispatched", rollback_plan: "", payload: { ...scope, gate: "arbitration", round: 2 } });
       mem.appendEvent({ run_id: "arb-2", at: "2026-12-07T00:00:14Z", phase: "escalated", kind: "settled", decision: "ESCALATE_HUMAN", reason: "esc", evidence_ref: "qa-retry", result: "SETTLED_ESCALATED", rollback_plan: "", payload: { gate: "arbitration", decision: "ESCALATE_HUMAN" } });
       const blocked = mem.reserveReleaseQaRound({
-        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
         event: { run_id: "qa-r3", at: "2026-12-07T00:00:15Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
       });
       expect(blocked).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 2 });
@@ -1124,15 +1125,81 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
       const escScope = { repo: "repo", branch: "esc-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
       expect(
         mem.reserveReleaseQaRound({
-          repo: escScope.repo, branch: escScope.branch, baseSha: escScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false,
+          repo: escScope.repo, branch: escScope.branch, baseSha: escScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false, nowMs,
           event: { run_id: "qa-esc-1", at: "2026-12-07T00:00:20Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: escScope },
         }).ok,
       ).toBe(true);
       mem.appendEvent({ run_id: "qa-esc-1", at: "2026-12-07T00:00:21Z", phase: "escalated", kind: "settled", decision: "ESCALATE_HUMAN", reason: "needs human", evidence_ref: "", result: "SETTLED_ESCALATED", rollback_plan: "", payload: { gate: "release-qa", decision: "ESCALATE_HUMAN" } });
       expect(
         mem.reserveReleaseQaRound({
-          repo: escScope.repo, branch: escScope.branch, baseSha: escScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+          repo: escScope.repo, branch: escScope.branch, baseSha: escScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true, nowMs,
           event: { run_id: "qa-esc-2", at: "2026-12-07T00:00:22Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: escScope },
+        }),
+      ).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 1 });
+
+      // Abandoned stale reservation (e.g. pre-upgrade v0.3.0 WORKER_FAILED or abrupt crash) recovers via --extended and reconciles to failed.
+      const staleScope = { repo: "repo", branch: "stale-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      mem.appendEvent({
+        run_id: "qa-stale-1", at: "2026-01-01T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "abandoned",
+        evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { ...staleScope, round: 1 },
+      });
+      const recoveredStale = mem.reserveReleaseQaRound({
+        repo: staleScope.repo, branch: staleScope.branch, baseSha: staleScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-stale-2", at: "2026-01-01T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "retry", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: staleScope },
+      });
+      expect(recoveredStale.ok).toBe(true);
+      expect(mem.getRun("qa-stale-1")?.status).toBe("failed");
+
+      // Abandoned local owner PID (exited child process) recovers immediately without waiting for stale timeout.
+      const { hostname } = await import("node:os");
+      const exitedChild = spawnSync(process.execPath, ["-e", ""]);
+      const deadPid = exitedChild.pid!;
+      const deadScope = { repo: "repo", branch: "dead-pid-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      const freshNowIso = new Date().toISOString();
+      mem.appendEvent({
+        run_id: "qa-dead-1", at: freshNowIso, phase: "running", kind: "run_created", decision: "", reason: "crashed",
+        evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { ...deadScope, round: 1, owner_pid: deadPid, owner_host: hostname() },
+      });
+      const recoveredDead = mem.reserveReleaseQaRound({
+        repo: deadScope.repo, branch: deadScope.branch, baseSha: deadScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-dead-2", at: freshNowIso, phase: "running", kind: "run_created", decision: "", reason: "retry", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: deadScope },
+      });
+      expect(recoveredDead.ok).toBe(true);
+      expect(mem.getRun("qa-dead-1")?.status).toBe("failed");
+
+      // Unattested APPROVED run (tag-write failure after settlement): legacy --extended recovery works, while attested APPROVED still requires arbitration.
+      const unattestedScope = { repo: "repo", branch: "unattested-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      mem.appendEvent({
+        run_id: "qa-unatt-1", at: freshNowIso, phase: "running", kind: "run_created", decision: "", reason: "QA",
+        evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { ...unattestedScope, round: 1 },
+      });
+      mem.appendEvent({
+        run_id: "qa-unatt-1", at: freshNowIso, phase: "completed", kind: "settled", decision: "APPROVED", reason: "ok",
+        evidence_ref: "", result: "SETTLED_APPROVED", rollback_plan: "", payload: { ...unattestedScope, decision: "APPROVED" },
+      });
+      const recoveredUnattested = mem.reserveReleaseQaRound({
+        repo: unattestedScope.repo, branch: unattestedScope.branch, baseSha: unattestedScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-unatt-2", at: freshNowIso, phase: "running", kind: "run_created", decision: "", reason: "retry", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: unattestedScope },
+      });
+      expect(recoveredUnattested.ok).toBe(true);
+
+      const attestedScope = { repo: "repo", branch: "attested-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      mem.appendEvent({
+        run_id: "qa-att-1", at: freshNowIso, phase: "running", kind: "run_created", decision: "", reason: "QA",
+        evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { ...attestedScope, round: 1 },
+      });
+      mem.appendEvent({
+        run_id: "qa-att-1", at: freshNowIso, phase: "completed", kind: "settled", decision: "APPROVED", reason: "ok",
+        evidence_ref: "", result: "SETTLED_APPROVED", rollback_plan: "", payload: { ...attestedScope, decision: "APPROVED" },
+      });
+      mem.appendEvent({
+        run_id: "qa-att-1", at: freshNowIso, phase: "completed", kind: "attestation_issued", decision: "APPROVED", reason: "tag written",
+        evidence_ref: "refs/tags/owlgate/attest/head", result: "attested", rollback_plan: "", payload: { repo: attestedScope.repo, head_sha: "head", patch_id: "p1", verdict: "APPROVED" },
+      });
+      expect(
+        mem.reserveReleaseQaRound({
+          repo: attestedScope.repo, branch: attestedScope.branch, baseSha: attestedScope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+          event: { run_id: "qa-att-2", at: freshNowIso, phase: "running", kind: "run_created", decision: "", reason: "retry", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: attestedScope },
         }),
       ).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 1 });
     } finally {
@@ -1160,10 +1227,12 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     const baseSha = runGit(repo, ["rev-parse", "main"]);
     const head = commit("guard.js", "export const ok = 1;\n");
 
-    // Seed an active round 1 directly in the ledger and confirm CLI submit --extended refuses it.
+    // Seed a fresh active round 1 directly in the ledger and confirm CLI submit --extended refuses it.
     const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
-    const { parseRepoSlugFromUrl, resolveOriginUrl } = await import("../../src/adapters/git/index.js");
+    const { computePatchId, parseRepoSlugFromUrl, resolveOriginUrl } = await import("../../src/adapters/git/index.js");
+    const { hostname } = await import("node:os");
     const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repo), "app");
+    const freshAt = new Date().toISOString();
     const seeded = new SqliteLedger(ledgerPath);
     try {
       const r1 = seeded.reserveReleaseQaRound({
@@ -1175,7 +1244,7 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
         extended: false,
         event: {
           run_id: "qa-active-1",
-          at: "2026-12-07T00:00:00Z",
+          at: freshAt,
           phase: "running",
           kind: "run_created",
           decision: "",
@@ -1183,7 +1252,7 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
           evidence_ref: "",
           result: "dispatched",
           rollback_plan: "",
-          payload: { repo: repoSlug, branch: "active-round-guard", base_sha: baseSha, head_sha: head, gate: "release-qa", author_session_id: "a1" },
+          payload: { repo: repoSlug, branch: "active-round-guard", base_sha: baseSha, head_sha: head, gate: "release-qa", author_session_id: "a1", owner_pid: process.pid, owner_host: hostname() },
         },
       });
       expect(r1.ok).toBe(true);
@@ -1249,5 +1318,44 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     expect(retrySub.exitCode, JSON.stringify(retrySub.output)).toBe(0);
     expect(retrySub.output.data?.["decision"]).toBe("APPROVED");
     expect(retrySub.output.data?.["attested"]).toBe(true);
+
+    // Tag-write failure recovery: a settled APPROVED release-qa run with repo+patch_id resumes attestation via reuse without consuming another round.
+    runGit(repo, ["checkout", "-q", "-b", "resume-attest", "main"]);
+    const resumeHead = commit("resume.js", "export const resume = 1;\n");
+    const resumePatchId = computePatchId(repo, baseSha, resumeHead);
+    const seedUnattested = new SqliteLedger(ledgerPath);
+    try {
+      seedUnattested.appendEvent({
+        run_id: "qa-settled-unattested",
+        at: freshAt,
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "QA",
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: repoSlug, branch: "resume-attest", base_sha: baseSha, head_sha: resumeHead, gate: "release-qa", round: 1, author_session_id: "a1" },
+      });
+      seedUnattested.appendEvent({
+        run_id: "qa-settled-unattested",
+        at: freshAt,
+        phase: "completed",
+        kind: "settled",
+        decision: "APPROVED",
+        reason: "approved before tag error",
+        evidence_ref: "",
+        result: "SETTLED_APPROVED",
+        rollback_plan: "",
+        payload: { repo: repoSlug, patch_id: resumePatchId, can_issue_attestation: true, gate: "release-qa", decision: "APPROVED" },
+      });
+    } finally {
+      seedUnattested.close();
+    }
+    const resumed = await runCli(["submit", "--no-push-tag", "--json"], { cwd: repo, ledgerPath });
+    expect(resumed.exitCode, JSON.stringify(resumed.output)).toBe(0);
+    expect(resumed.output.data?.["intensity"]).toBe("reuse");
+    expect(resumed.output.data?.["attested"]).toBe(true);
+    expect(resumed.output.data?.["reusedFromRun"]).toBe("qa-settled-unattested");
   });
 });
