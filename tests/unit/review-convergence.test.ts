@@ -101,7 +101,16 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
     writeFileSync(join(fakeHome, ".gemini", "antigravity-cli", "installation_id"), "inst-123\n");
     writeFileSync(
       join(fakeHome, ".gemini", "antigravity-cli", "settings.json"),
-      JSON.stringify({ theme: "dark", hooks: { x: 1 }, plugins: ["p"], mcpServers: { m: {} } }),
+      JSON.stringify({
+        theme: "dark",
+        hooks: { x: 1 },
+        plugins: ["p"],
+        mcpServers: { m: {} },
+        trustedWorkspaces: ["/repo"],
+        toolPermission: "allow",
+        permissions: { bash: "allow" },
+        autoApprove: true,
+      }),
     );
     writeFileSync(join(fakeHome, ".gemini", "config", "config.json"), '{"region":"us"}\n');
     writeFileSync(join(fakeHome, ".gemini", "config", "GEMINI.md"), "# personal gemini rules\n");
@@ -121,21 +130,28 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
       expect(agySettings["hooks"]).toBeUndefined();
       expect(agySettings["plugins"]).toBeUndefined();
       expect(agySettings["mcpServers"]).toBeUndefined();
+      expect(agySettings["trustedWorkspaces"]).toEqual([]);
+      expect(agySettings["toolPermission"]).toBeUndefined();
+      expect(agySettings["permissions"]).toEqual({});
+      expect(agySettings["autoApprove"]).toBeUndefined();
     } finally {
       agyIso.cleanup();
     }
 
-    // OpenCode isolation: preserve providers from .json + .jsonc, strip plugins/instructions/mcp/agents, exclude AGENTS.md & opencode.db.
+    // OpenCode isolation: deep-merge providers from .json + .jsonc, stage {file:...} refs, preserve deny policies, copy only credential tables from SQLite, and disable project config/plugins.
     mkdirSync(join(fakeHome, ".config", "opencode", "skills"), { recursive: true });
     mkdirSync(join(fakeHome, ".local", "share", "opencode"), { recursive: true });
     writeFileSync(join(fakeHome, ".local", "share", "opencode", "auth.json"), '{"token":"oc-1"}\n');
-    writeFileSync(join(fakeHome, ".local", "share", "opencode", "opencode.db"), "sqlite-personal");
+    writeFileSync(join(fakeHome, ".config", "opencode", "provider-key"), "fixture-only");
     writeFileSync(join(fakeHome, ".config", "opencode", "AGENTS.md"), "# personal opencode rules\n");
     writeFileSync(
       join(fakeHome, ".config", "opencode", "opencode.json"),
       JSON.stringify({
         shell: "/bin/bash",
-        providers: { magpie: { baseURL: "https://gw.local/v1", apiKey: "k1" } },
+        providers: {
+          magpie: { settings: { baseURL: "https://gw.local/v1", apiKey: "{file:provider-key}", tag: "key,]end" } },
+        },
+        policies: [{ action: "provider.use", resource: "blocked", effect: "deny" }],
         plugins: ["oh-my-opencode"],
         instructions: ["AGENTS.md"],
         agents: { orchestrator: {} },
@@ -143,23 +159,26 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
     );
     writeFileSync(
       join(fakeHome, ".config", "opencode", "opencode.jsonc"),
-      '// comment with https://example.com\n{\n  "providers": { "extra": { "baseURL": "https://extra.local/v1" } },\n  "mcp": { "web": {} },\n}\n',
+      '// comment with https://example.com\n{\n  "providers": { "magpie": { "models": { "local": {} } }, "extra": { "baseURL": "https://extra.local/v1" } },\n  "mcp": { "web": {} },\n}\n',
     );
 
     const ocIso = prepareIsolatedWorkerHome(runDir, "opencode", fakeHome);
     try {
       expect(ocIso.envOverrides["XDG_DATA_HOME"]).toBe(join(ocIso.homeDir, ".local", "share"));
+      expect(ocIso.envOverrides["OPENCODE_DISABLE_PROJECT_CONFIG"]).toBe("1");
+      expect(ocIso.envOverrides["OPENCODE_CONFIG_PROJECT_DISABLE"]).toBe("1");
       expect(existsSync(join(ocIso.homeDir, ".local", "share", "opencode", "auth.json"))).toBe(true);
-      expect(existsSync(join(ocIso.homeDir, ".local", "share", "opencode", "opencode.db"))).toBe(false);
+      expect(existsSync(join(ocIso.homeDir, ".config", "opencode", "provider-key"))).toBe(true);
       expect(existsSync(join(ocIso.homeDir, ".config", "opencode", "AGENTS.md"))).toBe(false);
       expect(existsSync(join(ocIso.homeDir, ".config", "opencode", "skills"))).toBe(false);
       const ocCfg = JSON.parse(readFileSync(join(ocIso.homeDir, ".config", "opencode", "opencode.json"), "utf8")) as Record<string, unknown>;
       expect(ocCfg["shell"]).toBe("/bin/bash");
       expect(ocCfg["providers"]).toEqual({
-        magpie: { baseURL: "https://gw.local/v1", apiKey: "k1" },
+        magpie: { settings: { baseURL: "https://gw.local/v1", apiKey: "{file:provider-key}", tag: "key,]end" }, models: { local: {} } },
         extra: { baseURL: "https://extra.local/v1" },
       });
-      expect(ocCfg["plugins"]).toBeUndefined();
+      expect(ocCfg["policies"]).toEqual([{ action: "provider.use", resource: "blocked", effect: "deny" }]);
+      expect(ocCfg["plugins"]).toEqual([]);
       expect(ocCfg["instructions"]).toBeUndefined();
       expect(ocCfg["agents"]).toBeUndefined();
       expect(ocCfg["mcp"]).toBeUndefined();

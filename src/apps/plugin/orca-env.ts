@@ -365,17 +365,17 @@ export async function listModelsViaOrca(
   try {
     const installed = (await runJson(orcaBin, ["agent", "installed", ...envArgs], 15_000)) as OrcaAgentInstalledRaw;
     if (installed?.ok && Array.isArray(installed.result?.agents)) {
-      const supported = Array.from(
+      targetAgents = Array.from(
         new Set(
           installed.result.agents
             .map((a) => (typeof a?.id === "string" ? a.id.trim() : ""))
             .filter((id) => isSupportedGateAgent(id)),
         ),
       );
-      if (supported.length > 0) targetAgents = supported;
     }
   } catch {
   }
+  if (targetAgents.length === 0) return { models: [] };
 
   const errors: string[] = [];
   const perAgent = await Promise.all(

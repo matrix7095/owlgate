@@ -96,7 +96,7 @@ export async function selectModelsForRole(input: {
       primary: {
         agent: input.explicitAgent,
         model: input.explicitModel,
-        effort: input.explicitEffort ?? "medium",
+        ...(input.explicitEffort ? { effort: input.explicitEffort } : {}),
         family,
       },
       fallbacks: [],

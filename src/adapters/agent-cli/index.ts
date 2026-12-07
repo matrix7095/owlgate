@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { buildWorkerEnvironment } from "../../kernel/defense.js";
 import type { SupportedGateAgent } from "../../kernel/model-family.js";
 import { isWorkerStalled } from "../../kernel/prompts.js";
@@ -9,16 +10,25 @@ import { isWorkerStalled } from "../../kernel/prompts.js";
 export interface AgentCommandTemplate {
   readonly agent: SupportedGateAgent;
   readonly binary: string;
+  readonly promptDelivery?: "stdin" | "arg";
   buildArgs(input: {
     readonly model: string;
     /** Omitted: the agent CLI uses its own default reasoning effort. */
     readonly effort?: "low" | "medium" | "high" | "xhigh" | undefined;
     readonly prompt: string;
+    readonly promptPath?: string;
     readonly schemaJson?: string;
     readonly schemaPath?: string;
     readonly verdictPath?: string;
   }): readonly string[];
 }
+
+const ANTIGRAVITY_LOCKDOWN_SETTINGS = JSON.stringify({
+  trustedWorkspaces: [],
+  permissions: {},
+});
+
+const MAX_ARGV_PROMPT_CHARS = process.platform === "win32" ? 24_000 : 128_000;
 
 export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
   {
@@ -55,34 +65,48 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
   {
     agent: "antigravity",
     binary: "agy",
-    buildArgs: ({ model, effort, schemaJson }) => [
-      "--mode",
-      "plan",
-      "--disable-slash-commands",
-      "--output-format",
-      "json",
-      "--model",
-      model,
-      ...(effort ? ["--effort", effort] : []),
-      ...(schemaJson ? ["--json-schema", schemaJson] : []),
-      "-p",
-      "-",
-    ],
+    promptDelivery: "arg",
+    buildArgs: ({ model, effort, prompt, promptPath, schemaJson }) => {
+      const promptArg =
+        promptPath && prompt.length > MAX_ARGV_PROMPT_CHARS
+          ? `Read the complete review prompt and instructions from ${promptPath} and follow them strictly.`
+          : prompt;
+      return [
+        "--mode",
+        "plan",
+        "--sandbox",
+        "--disable-slash-commands",
+        "--settings",
+        ANTIGRAVITY_LOCKDOWN_SETTINGS,
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        ...(effort ? ["--effort", effort] : []),
+        ...(schemaJson ? ["--json-schema", schemaJson] : []),
+        "--print",
+        promptArg,
+      ];
+    },
   },
   {
     agent: "opencode",
     binary: "opencode",
-    buildArgs: ({ model, effort }) => [
-      "run",
-      "--standalone",
-      "--agent",
-      "plan",
-      "--format",
-      "json",
-      "--archived",
-      "--model",
-      effort && !model.includes("#") ? `${model}#${effort}` : model,
-    ],
+    buildArgs: ({ model, effort }) => {
+      const hashIdx = model.indexOf("#");
+      const baseModel = hashIdx > 0 ? model.slice(0, hashIdx) : model;
+      return [
+        "run",
+        "--standalone",
+        "--agent",
+        "plan",
+        "--format",
+        "json",
+        "--archived",
+        "--model",
+        effort ? `${baseModel}#${effort}` : model,
+      ];
+    },
   },
 ];
 
@@ -202,7 +226,7 @@ const DEFAULT_WORKER_ENV_KEYS: readonly string[] = [
   "PATHEXT",
 ];
 
-function extractJsonObject(text: string): unknown | null {
+export function extractJsonObject(text: string): unknown | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   try {
@@ -240,8 +264,12 @@ function extractJsonObject(text: string): unknown | null {
       } catch {}
     }
     if (textParts.length > 0) {
-      const fromText = extractJsonObject(textParts.join("\n"));
-      if (fromText) return fromText;
+      for (let i = textParts.length - 1; i >= 0; i -= 1) {
+        const fromPart = extractJsonObject(textParts[i]!);
+        if (fromPart) return fromPart;
+      }
+      const fromJoined = extractJsonObject(textParts.join("\n"));
+      if (fromJoined) return fromJoined;
     }
     for (let i = parsedLines.length - 1; i >= 0; i -= 1) {
       const obj = parsedLines[i]!;
@@ -256,21 +284,46 @@ function extractJsonObject(text: string): unknown | null {
       }
     }
   }
-  const fenced = /```json\s*([\s\S]*?)\s*```/i.exec(trimmed);
-  if (fenced?.[1]) {
+  const fencedMatches = [...trimmed.matchAll(/```json\s*([\s\S]*?)\s*```/gi)];
+  for (let i = fencedMatches.length - 1; i >= 0; i -= 1) {
+    const body = fencedMatches[i]?.[1];
+    if (!body) continue;
     try {
-      return JSON.parse(fenced[1]) as unknown;
+      return JSON.parse(body) as unknown;
     } catch {
-      return null;
     }
   }
-  const first = trimmed.indexOf("{");
-  const last = trimmed.lastIndexOf("}");
-  if (first !== -1 && last > first) {
+  // Scan balanced top-level JSON objects from the end so earlier commentary braces never mask the final verdict.
+  const objectSpans: Array<[number, number]> = [];
+  let depth = 0;
+  let objStart = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && objStart !== -1) {
+        objectSpans.push([objStart, i + 1]);
+        objStart = -1;
+      }
+    }
+  }
+  for (let i = objectSpans.length - 1; i >= 0; i -= 1) {
+    const [start, end] = objectSpans[i]!;
     try {
-      return JSON.parse(trimmed.slice(first, last + 1)) as unknown;
+      return JSON.parse(trimmed.slice(start, end)) as unknown;
     } catch {
-      return null;
     }
   }
   return null;
@@ -328,14 +381,14 @@ function linkMutableAuthFile(src: string, dst: string, writeBacks: Array<() => v
 }
 
 function parseJsoncObject(raw: string): Record<string, unknown> | null {
-  let out = "";
+  let noComments = "";
   let inStr = false;
   let escaped = false;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!;
     const next = raw[i + 1];
     if (inStr) {
-      out += ch;
+      noComments += ch;
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
       else if (ch === '"') inStr = false;
@@ -343,7 +396,7 @@ function parseJsoncObject(raw: string): Record<string, unknown> | null {
     }
     if (ch === '"') {
       inStr = true;
-      out += ch;
+      noComments += ch;
     } else if (ch === "/" && next === "/") {
       i += 1;
       while (i + 1 < raw.length && raw[i + 1] !== "\n") i += 1;
@@ -352,15 +405,136 @@ function parseJsoncObject(raw: string): Record<string, unknown> | null {
       while (i + 1 < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
       i += 1;
     } else {
-      out += ch;
+      noComments += ch;
     }
   }
-  const cleaned = out.replace(/,\s*([}\]])/g, "$1");
+  // Remove trailing commas ONLY outside string literals so values like "key,]end" stay intact.
+  let cleaned = "";
+  inStr = false;
+  escaped = false;
+  for (let i = 0; i < noComments.length; i += 1) {
+    const ch = noComments[i]!;
+    if (inStr) {
+      cleaned += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      cleaned += ch;
+    } else if (ch === ",") {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j]!)) j += 1;
+      if (noComments[j] === "}" || noComments[j] === "]") continue;
+      cleaned += ch;
+    } else {
+      cleaned += ch;
+    }
+  }
   try {
     const parsed = JSON.parse(cleaned) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function deepMergePlainObjects(target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...target };
+  for (const [k, v] of Object.entries(source)) {
+    const prev = out[k];
+    if (isPlainObject(prev) && isPlainObject(v)) {
+      out[k] = deepMergePlainObjects(prev, v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function stageOpenCodeFileRefs(
+  node: unknown,
+  srcCfgDir: string,
+  dstCfgDir: string,
+  effectiveHome: string,
+): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => stageOpenCodeFileRefs(item, srcCfgDir, dstCfgDir, effectiveHome));
+  }
+  if (isPlainObject(node)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node)) {
+      out[k] = stageOpenCodeFileRefs(v, srcCfgDir, dstCfgDir, effectiveHome);
+    }
+    return out;
+  }
+  if (typeof node === "string") {
+    const m = /^\{file:(.+)\}$/.exec(node.trim());
+    if (!m?.[1]) return node;
+    const rawRef = m[1].trim();
+    if (!rawRef) return node;
+    const resolvedSrc = rawRef.startsWith("~/")
+      ? join(effectiveHome, rawRef.slice(2))
+      : isAbsolute(rawRef)
+        ? rawRef
+        : resolve(srcCfgDir, rawRef);
+    const relToSrc = relative(srcCfgDir, resolvedSrc);
+    if (
+      !rawRef.startsWith("~/") &&
+      !isAbsolute(rawRef) &&
+      relToSrc &&
+      !relToSrc.startsWith("..") &&
+      !isAbsolute(relToSrc) &&
+      existsSync(resolvedSrc) &&
+      statSync(resolvedSrc).isFile()
+    ) {
+      const dstFile = join(dstCfgDir, relToSrc);
+      mkdirSync(dirname(dstFile), { recursive: true, mode: 0o700 });
+      copyFileSync(resolvedSrc, dstFile);
+      return node;
+    }
+    return `{file:${resolvedSrc}}`;
+  }
+  return node;
+}
+
+const OPENCODE_CREDENTIAL_TABLES = ["migration", "account", "account_state", "control_account", "credential"] as const;
+
+function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string): void {
+  if (!existsSync(srcDbPath) || !statSync(srcDbPath).isFile()) return;
+  let srcDb: DatabaseSync | null = null;
+  let dstDb: DatabaseSync | null = null;
+  try {
+    srcDb = new DatabaseSync(srcDbPath, { readOnly: true });
+    const tables = srcDb
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")
+      .all() as Array<{ name: string; sql: string }>;
+    const allowed = new Set<string>(OPENCODE_CREDENTIAL_TABLES);
+    const matching = tables.filter((t) => allowed.has(t.name));
+    if (matching.length === 0) return;
+    dstDb = new DatabaseSync(dstDbPath);
+    for (const t of matching) {
+      dstDb.exec(t.sql);
+      const rows = srcDb.prepare(`SELECT * FROM "${t.name}"`).all() as Array<Record<string, unknown>>;
+      if (rows.length === 0) continue;
+      const cols = Object.keys(rows[0]!);
+      const placeholders = cols.map(() => "?").join(", ");
+      const colList = cols.map((c) => `"${c}"`).join(", ");
+      const insert = dstDb.prepare(`INSERT INTO "${t.name}" (${colList}) VALUES (${placeholders})`);
+      for (const row of rows) {
+        insert.run(...cols.map((c) => (row[c] ?? null) as never));
+      }
+    }
+  } catch {
+  } finally {
+    try { dstDb?.close(); } catch {}
+    try { srcDb?.close(); } catch {}
   }
 }
 
@@ -445,25 +619,39 @@ export function prepareIsolatedWorkerHome(
     }
     copyIfFile(join(srcGemini, "config", "config.json"), join(dstCfg, "config.json"));
     const srcSettings = join(srcApp, "settings.json");
+    const agyStrippedKeys = new Set([
+      "hooks",
+      "plugins",
+      "enabledPlugins",
+      "mcpServers",
+      "mcp",
+      "trustedWorkspaces",
+      "toolPermission",
+      "toolPermissions",
+      "permissions",
+      "autoApprove",
+      "dangerouslySkipPermissions",
+    ]);
+    const sanitizedSettings: Record<string, unknown> = {
+      trustedWorkspaces: [],
+      permissions: {},
+    };
     try {
       if (existsSync(srcSettings) && statSync(srcSettings).isFile()) {
         const parsed = parseJsoncObject(readFileSync(srcSettings, "utf8"));
         if (parsed) {
-          const stripped: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(parsed)) {
-            if (k === "hooks" || k === "plugins" || k === "enabledPlugins" || k === "mcpServers" || k === "mcp") {
-              continue;
-            }
-            stripped[k] = v;
+            if (agyStrippedKeys.has(k)) continue;
+            sanitizedSettings[k] = v;
           }
-          writeFileSync(join(dstApp, "settings.json"), `${JSON.stringify(stripped, null, 2)}\n`, {
-            encoding: "utf8",
-            mode: 0o600,
-          });
         }
       }
     } catch {
     }
+    writeFileSync(join(dstApp, "settings.json"), `${JSON.stringify(sanitizedSettings, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     envOverrides["ANTIGRAVITY_APP_DATA_DIR"] = dstApp;
   } else if (agent === "opencode") {
     const srcCfgDir = realHome
@@ -477,9 +665,12 @@ export function prepareIsolatedWorkerHome(
     mkdirSync(dstCfgDir, { recursive: true, mode: 0o700 });
     mkdirSync(dstDataDir, { recursive: true, mode: 0o700 });
     linkMutableAuthFile(join(srcDataDir, "auth.json"), join(dstDataDir, "auth.json"), writeBacks);
-    const merged: Record<string, unknown> = {};
-    const mergedProviders: Record<string, unknown> = {};
-    const mergedProvider: Record<string, unknown> = {};
+    copyOpenCodeCredentialDb(join(srcDataDir, "opencode.db"), join(dstDataDir, "opencode.db"));
+    const merged: Record<string, unknown> = { plugins: [] };
+    let mergedProviders: Record<string, unknown> = {};
+    let mergedProvider: Record<string, unknown> = {};
+    const mergedPolicies: unknown[] = [];
+    let mergedPermissions: Record<string, unknown> = {};
     for (const file of ["opencode.json", "opencode.jsonc"]) {
       const srcPath = join(srcCfgDir, file);
       try {
@@ -489,23 +680,51 @@ export function prepareIsolatedWorkerHome(
         for (const key of ["$schema", "shell"]) {
           if (key in parsed) merged[key] = parsed[key];
         }
-        if (parsed["providers"] && typeof parsed["providers"] === "object" && !Array.isArray(parsed["providers"])) {
-          Object.assign(mergedProviders, parsed["providers"]);
+        if (isPlainObject(parsed["providers"])) {
+          mergedProviders = deepMergePlainObjects(mergedProviders, parsed["providers"]);
         }
-        if (parsed["provider"] && typeof parsed["provider"] === "object" && !Array.isArray(parsed["provider"])) {
-          Object.assign(mergedProvider, parsed["provider"]);
+        if (isPlainObject(parsed["provider"])) {
+          mergedProvider = deepMergePlainObjects(mergedProvider, parsed["provider"]);
+        }
+        if (Array.isArray(parsed["policies"])) {
+          mergedPolicies.push(...parsed["policies"]);
+        }
+        for (const permKey of ["permission", "permissions"] as const) {
+          const permVal = parsed[permKey];
+          if (Array.isArray(permVal)) {
+            mergedPolicies.push(...permVal.filter((entry) => isPlainObject(entry) && entry["effect"] === "deny"));
+          } else if (isPlainObject(permVal)) {
+            const denyOnly: Record<string, unknown> = {};
+            for (const [pk, pv] of Object.entries(permVal)) {
+              if (pv === "deny") denyOnly[pk] = "deny";
+            }
+            if (Object.keys(denyOnly).length > 0) {
+              mergedPermissions = deepMergePlainObjects(mergedPermissions, denyOnly);
+            }
+          }
         }
       } catch {
       }
     }
-    if (Object.keys(mergedProviders).length > 0) merged["providers"] = mergedProviders;
-    if (Object.keys(mergedProvider).length > 0) merged["provider"] = mergedProvider;
-    if (Object.keys(merged).length > 0) {
-      writeFileSync(join(dstCfgDir, "opencode.json"), `${JSON.stringify(merged, null, 2)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
+    if (Object.keys(mergedProviders).length > 0) {
+      merged["providers"] = stageOpenCodeFileRefs(mergedProviders, srcCfgDir, dstCfgDir, effectiveHome);
     }
+    if (Object.keys(mergedProvider).length > 0) {
+      merged["provider"] = stageOpenCodeFileRefs(mergedProvider, srcCfgDir, dstCfgDir, effectiveHome);
+    }
+    if (mergedPolicies.length > 0) merged["policies"] = mergedPolicies;
+    if (Object.keys(mergedPermissions).length > 0) merged["permission"] = mergedPermissions;
+    writeFileSync(join(dstCfgDir, "opencode.json"), `${JSON.stringify(merged, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    envOverrides["OPENCODE_CONFIG_DIR"] = dstCfgDir;
+    envOverrides["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1";
+    envOverrides["OPENCODE_CONFIG_PROJECT_DISABLE"] = "1";
+    envOverrides["OPENCODE_DISABLE_CLAUDE_CODE"] = "1";
+    envOverrides["OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"] = "1";
+    envOverrides["OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"] = "1";
+    envOverrides["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
   }
 
   return {
@@ -538,6 +757,7 @@ export async function dispatchWorkerProcess(
     model: input.model,
     effort: input.effort,
     prompt: input.prompt,
+    promptPath,
     schemaJson: input.schemaJson,
     schemaPath,
     verdictPath,
@@ -556,6 +776,13 @@ export async function dispatchWorkerProcess(
         "CODEX_HOME",
         "CLAUDE_CONFIG_DIR",
         "ANTIGRAVITY_APP_DATA_DIR",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+        "OPENCODE_CONFIG_PROJECT_DISABLE",
+        "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+        "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
+        "OPENCODE_DISABLE_AUTOUPDATE",
         ...(input.allowedEnvKeys ?? []),
       ],
     },
@@ -682,8 +909,10 @@ export async function dispatchWorkerProcess(
       finish(code);
     });
 
-    // Feed prompt cleanly via stdin to avoid argv length/escaping limits.
-    child.stdin.write(input.prompt, "utf8");
+    // Feed prompt cleanly via stdin unless the template passes it as a CLI flag.
+    if (template.promptDelivery !== "arg") {
+      child.stdin.write(input.prompt, "utf8");
+    }
     child.stdin.end();
 
     const stallTimer = setInterval(() => {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame } from "../../src/adapters/frame/codec.js";
 import { inferModelFamily } from "../../src/extensions/model-providers/index.js";
 import { assertNever } from "../../src/kernel/assert-never.js";
-import { isSupportedGateAgent } from "../../src/kernel/model-family.js";
+import { isProvenCrossFamily, isSupportedGateAgent } from "../../src/kernel/model-family.js";
 import { selectReviewIntensity } from "../../src/kernel/review-intensity.js";
 import { assertSupportedApiVersion } from "../../src/kernel/seams.js";
 
@@ -57,6 +57,10 @@ describe("Kernel unit & property tests", () => {
     expect(inferModelFamily("magpie/claude/claude-opus-5-5")).toBe("claude");
     expect(inferModelFamily("google/gemini-4-neon")).toBe("gemini");
     expect(inferModelFamily("magpie/group/oracle")).toBe("unknown");
+    const bedrockId = "anthropic.claude-3-5-sonnet-20241022-v2:0";
+    expect(inferModelFamily(`amazon-bedrock/${bedrockId}`)).toBe("claude");
+    expect(inferModelFamily(`amazon-bedrock/us.${bedrockId}`)).toBe("claude");
+    expect(isProvenCrossFamily(inferModelFamily(`amazon-bedrock/${bedrockId}`), inferModelFamily(`amazon-bedrock/us.${bedrockId}`))).toBe(false);
     expect(isSupportedGateAgent("claude")).toBe(true);
     expect(isSupportedGateAgent("codex")).toBe(true);
     expect(isSupportedGateAgent("antigravity")).toBe(true);
