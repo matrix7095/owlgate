@@ -1,5 +1,5 @@
 import {
-  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Heading, IconButton, Input,
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, env, files, Heading, IconButton, Image, Input,
   KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Slider, Spinner, Stack, Switch, Tab, Tabs, Text,
   type PanelContext,
 } from "orca";
@@ -48,8 +48,10 @@ const refreshing = atom<boolean>(false);
 const pendingAction = atom<string | null>(null);
 const feedback = atom<{ tone: Tone; text: string } | null>(null);
 const confirmForge = atom<{ readonly hostId: string; readonly repoPath: string } | null>(null);
+const draftScheduleEnabled = atom<boolean>(true);
 const draftStart = atom<string>("23:00");
 const draftEnd = atom<string>("09:00");
+const draftTimezone = atom<string>("UTC");
 const EMPTY_ROLE: RoleChainView = { crossFamily: true, chain: [] };
 const NO_TOUCHED_ROLES: Record<GateRole, boolean> = { reviewer: false, oracle: false };
 const draftChains = atom<Record<GateRole, RoleChainView>>({ reviewer: EMPTY_ROLE, oracle: EMPTY_ROLE });
@@ -97,8 +99,63 @@ export function mergeModelCatalogs(
   return [...fromOrca, ...fromHost.filter((m) => !orcaAgents.has(m.agent))];
 }
 
+const COMMON_TIMEZONES: readonly string[] = [
+  "Asia/Shanghai",
+  "Asia/Hong_Kong",
+  "Asia/Tokyo",
+  "Asia/Singapore",
+  "UTC",
+  "America/Los_Angeles",
+  "America/New_York",
+  "Europe/London",
+  "Europe/Berlin",
+  "Australia/Sydney",
+];
+export const localIanaTimezone = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+};
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+export function formatUtcOffset(date: Date): string {
+  const offsetMin = -date.getTimezoneOffset();
+  if (offsetMin === 0) return "UTC";
+  const sign = offsetMin > 0 ? "+" : "-";
+  const abs = Math.abs(offsetMin);
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  return m === 0 ? `UTC${sign}${h}` : `UTC${sign}${h}:${pad2(m)}`;
+}
 const normalizeTab = (raw: string): PanelTab => (raw === "history" ? "history" : "overview");
-const formatShortTime = (iso: string) => (!iso ? "—" : iso.length >= 16 ? `${iso.slice(5, 10)} ${iso.slice(11, 16)}` : iso);
+export function formatShortTime(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+export function formatFullTime(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())} (${formatUtcOffset(d)})`;
+}
+export function formatLocalClock(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function formatTimezoneLabel(tz: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "shortOffset" }).formatToParts(new Date());
+    const off = parts.find((p) => p.type === "timeZoneName")?.value?.replace(/^GMT/, "UTC");
+    return off ? `${tz} (${off})` : tz;
+  } catch {
+    return tz;
+  }
+}
 const GATE_LABELS: Record<string, string> = { "release-qa": "发布审查", "plan-review": "方案审查", decision: "决策", arbitration: "仲裁" };
 const DECISION_LABELS: Record<string, string> = {
   APPROVED: "通过", PASS: "通过", REJECTED: "驳回", DENY: "拒绝", FAILED: "失败", ESCALATE_HUMAN: "待人工", ESCALATED: "待人工",
@@ -106,6 +163,7 @@ const DECISION_LABELS: Record<string, string> = {
 };
 export const gateLabel = (g: string) => GATE_LABELS[g] ?? g;
 export const repoName = (slug: string) => slug.split("/").pop() || slug;
+export const runDisplayRepo = (run: { readonly repo?: string; readonly repoDisplay?: string }) => run.repoDisplay || repoName(run.repo ?? "");
 export const decisionLabel = (d: string) => (d.toUpperCase().startsWith("DECIDE") ? "已决策" : (DECISION_LABELS[d.toUpperCase()] ?? d));
 export const formatTokens = (n?: number) => (n === undefined ? null : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 export function formatDuration(ms?: number): string | null {
@@ -113,12 +171,34 @@ export function formatDuration(ms?: number): string | null {
   const sec = Math.round(ms / 1000);
   return sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 }
-/** One-line summary of what a user scans a run for: outcome, branch, model, cost, time. */
+/** Primary title for an execution record: outcome (with blocking findings count), repo name, and branch. */
+export function runTitle(run: RecentRunView): string {
+  const dec = decisionLabel(run.decision);
+  const head = run.findings && run.findings > 0 ? `${dec}(${run.findings})` : dec;
+  const repo = runDisplayRepo(run);
+  const target = run.branch ? `${repo} / ${run.branch}` : repo;
+  return `${head} · ${target}`;
+}
+/** Secondary line for an execution record: gate type, model, duration, tokens, and local timestamp with seconds. */
 export function runSummaryLine(run: RecentRunView): string {
   const tokens = formatTokens(run.tokens);
-  return [decisionLabel(run.decision), run.branch, run.model, tokens ? `${tokens} tok` : null, formatDuration(run.durationMs), formatShortTime(run.updatedAt)]
+  return [gateLabel(run.gate), run.model, formatDuration(run.durationMs), tokens ? `${tokens} tok` : null, formatShortTime(run.updatedAt)]
     .filter(Boolean)
     .join(" · ");
+}
+/** Resolve a bundled official SVG brand icon path for an agent/model, adapting monochrome marks to light/dark themes. */
+export function modelIconPath(agent: string, model: string, isDark: boolean): string | null {
+  const a = agent.trim().toLowerCase();
+  const m = model.trim().toLowerCase();
+  if (a === "antigravity") return "assets/icons/antigravity.svg";
+  if (a === "claude" || m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku")) return "assets/icons/claude.svg";
+  if (a === "codex" || m.includes("gpt") || m.includes("codex") || /(?:^|[/-])o[134](?:$|[.-])/.test(m)) return isDark ? "assets/icons/openai-dark.svg" : "assets/icons/openai-light.svg";
+  if (m.includes("gemini")) return "assets/icons/gemini.svg";
+  if (m.includes("deepseek")) return "assets/icons/deepseek.svg";
+  if (m.includes("qwen")) return "assets/icons/qwen.svg";
+  if (a === "grok" || m.includes("grok")) return isDark ? "assets/icons/grok-dark.svg" : "assets/icons/grok-light.svg";
+  if (a === "opencode") return isDark ? "assets/icons/opencode-dark.svg" : "assets/icons/opencode-light.svg";
+  return null;
 }
 const AGENT_LABELS: Record<string, string> = {
   claude: "Claude",
@@ -336,8 +416,10 @@ function applySnapshot(next: CockpitSnapshot): void {
     set(confirmForge, null);
   }
   set(selectedRepo, next.selectedRepo ?? "");
+  set(draftScheduleEnabled, next.overnightWindow.enabled !== false);
   set(draftStart, next.overnightWindow.start);
   set(draftEnd, next.overnightWindow.end);
+  set(draftTimezone, next.overnightWindow.timezone || localIanaTimezone());
   const touched = read(touchedRoles);
   const prevDrafts = read(draftChains);
   set(draftChains, {
@@ -726,7 +808,19 @@ export default function Panel() {
       set(touchedRoles, nextTouched);
     }
   };
-  const windowDirty = Boolean(snap && configOk && (read(draftStart) !== snap.overnightWindow.start || read(draftEnd) !== snap.overnightWindow.end));
+  const windowDirty = Boolean(
+    snap &&
+      configOk &&
+      (read(draftScheduleEnabled) !== (snap.overnightWindow.enabled !== false) ||
+        read(draftStart) !== snap.overnightWindow.start ||
+        read(draftEnd) !== snap.overnightWindow.end ||
+        read(draftTimezone) !== (snap.overnightWindow.timezone || "UTC")),
+  );
+  const isDarkTheme = env?.theme?.colorScheme !== "light";
+  const currentLocalTz = localIanaTimezone();
+  const tzOptions = Array.from(new Set([currentLocalTz, read(draftTimezone), ...(snap?.overnightWindow.timezone ? [snap.overnightWindow.timezone] : []), ...COMMON_TIMEZONES]))
+    .filter(Boolean)
+    .map((tz) => ({ value: tz, label: tz === currentLocalTz ? `${formatTimezoneLabel(tz)} · 本机` : formatTimezoneLabel(tz) }));
 
   const agentModels = (agent: string) => models.filter((m) => m.agent === agent);
   const defaultModel = (agent: string) => sortModels(agentModels(agent))[0]?.model ?? "";
@@ -817,21 +911,25 @@ export default function Panel() {
           const levels = effortOptions(e.agent, e.model, e.effort);
           const effortIdx = Math.max(0, levels.findIndex((lv) => lv.value === (e.effort ?? DEFAULT_EFFORT)));
           const hasCurrentInList = filtered.some((m) => m.agent === e.agent && m.model === e.model);
+          const candIcon = modelIconPath(e.agent, e.model, isDarkTheme);
           return (
             <Stack key={`${role}-${i}`} gap="xs">
               <Row gap="xs" align="center">
                 <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
-                <Box grow minWidth={0}>
-                  <Button
-                    size="xs"
-                    variant={isOpen ? "solid" : "outline"}
-                    icon={isOpen ? "collapse" : "expand"}
-                    tooltip={`${n}：${isOpen ? "收起" : "展开"}模型选择器`}
+                <Box grow minWidth={0} border={isOpen ? "accent" : true} radius="sm" background={isOpen ? "muted" : "card"}>
+                  <ListItem
+                    current={isOpen}
                     disabled={locked}
                     onPress={() => togglePicker(i, e)}
                   >
-                    {candidateSummary(e, models)}
-                  </Button>
+                    <Row {...RB} gap="xs">
+                      <Row {...RA}>
+                        {candIcon ? <Image src={candIcon} alt="" size="xs" /> : null}
+                        <Text size="xs" truncate>{candidateSummary(e, models)}</Text>
+                      </Row>
+                      <Text {...MX}>{isOpen ? "▲" : "▼"}</Text>
+                    </Row>
+                  </ListItem>
                 </Box>
                 <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
                 <IconButton icon="delete" label="删除" tooltip="删除候选" {...BG} disabled={locked} onPress={() => removeEntry(i)} />
@@ -903,16 +1001,26 @@ export default function Panel() {
                             const desc = q
                               ? [AGENT_LABELS[m.agent] ?? m.agent, badge].filter(Boolean).join(" · ")
                               : badge;
+                            const iconSrc = modelIconPath(m.agent, m.model, isDarkTheme);
                             return (
                               <ListItem
                                 key={m.id}
-                                title={modelName(m)}
-                                {...(desc ? { description: desc } : {})}
-                                icon={selected ? "check" : "bot"}
+                                {...(!iconSrc ? { icon: selected ? "check" : "bot" } : {})}
                                 current={selected}
                                 disabled={locked}
                                 onPress={() => setEntry(i, entry(m.agent, m.model, keepEffort(m.agent, m.model, e.effort)))}
-                              />
+                              >
+                                <Row {...RB} gap="xs">
+                                  <Row {...RA}>
+                                    {iconSrc ? <Image src={iconSrc} alt="" size="xs" /> : null}
+                                    <Stack gap="none">
+                                      <Text size="xs" weight={selected ? "semibold" : "regular"} truncate>{modelName(m)}</Text>
+                                      {desc ? <Text {...MX}>{desc}</Text> : null}
+                                    </Stack>
+                                  </Row>
+                                  {selected ? <Badge tone="accent">当前</Badge> : null}
+                                </Row>
+                              </ListItem>
                             );
                           })}
                         </List>
@@ -977,10 +1085,12 @@ export default function Panel() {
 
   const renderVerdictDetail = (vv: VerdictViewState) => {
     const run = snap?.recentRuns.find((r) => r.runId === vv.runId);
+    const activeRun = snap?.activeRuns.find((r) => r.runId === vv.runId);
     const activeEsc = snap?.pendingEscalations.find((e) => e.runId === vv.runId);
     const tokens = formatTokens(run?.tokens);
     const authorTokens = formatTokens(run?.authorTokens);
     const canOpen = Boolean(vv.detail && snap?.repoSlug && vv.detail.repo.toLowerCase() === snap.repoSlug.toLowerCase());
+    const detailRepoLabel = run?.repoDisplay || activeRun?.repoDisplay || (vv.detail ? repoName(vv.detail.repo) : "");
     return (
     <Stack gap="sm">
       <Row {...RB} gap="xs">
@@ -999,6 +1109,12 @@ export default function Panel() {
             {label(`dismiss-${activeEsc.runId}`, "标记已处理", "处理中…")}
           </Button>
         </Row>
+      ) : activeRun && (activeRun.terminalId || activeRun.workspaceId) ? (
+        <Row {...RA} wrap>
+          <Button {...BS} tone="accent" disabled={isBusy} onPress={() => void runAction(`jump-${activeRun.runId}`, () => req("jump.open", { terminalId: activeRun.terminalId, workspaceId: activeRun.workspaceId }), "已跳转到主会话")}>
+            {label(`jump-${activeRun.runId}`, "回到主会话", "跳转中…")}
+          </Button>
+        </Row>
       ) : null}
       {vv.loading ? (
         <Row {...RA}><Spinner label="读取报告" labelHidden /><Text {...MX}>读取裁决详情…</Text></Row>
@@ -1008,12 +1124,12 @@ export default function Panel() {
         <Stack gap="sm">
           <Box {...CARD}>
             <Row {...RB} gap="xs">
-              <Text size="sm" weight="semibold" truncate>{repoName(vv.detail.repo)} · {gateLabel(vv.detail.gate)}</Text>
+              <Text size="sm" weight="semibold" truncate>{detailRepoLabel} · {gateLabel(vv.detail.gate)}</Text>
               <Badge tone={decisionTone(vv.detail.decision)}>{decisionLabel(vv.detail.decision)}</Badge>
             </Row>
             {vv.detail.summary ? <Text size="xs">{vv.detail.summary}</Text> : null}
             <KeyValue items={[
-              { label: "仓库", value: vv.detail.repo },
+              { label: "仓库", value: detailRepoLabel !== repoName(vv.detail.repo) ? `${detailRepoLabel} (${vv.detail.repo})` : vv.detail.repo },
               { label: "状态", value: decisionLabel(vv.detail.status) },
               ...(run?.model ? [{ label: "模型", value: run.agent ? `${AGENT_LABELS[run.agent] ?? run.agent} · ${run.model}` : run.model }] : []),
               ...(tokens ? [{ label: "审查消耗", value: `${tokens} tokens` }] : []),
@@ -1023,8 +1139,8 @@ export default function Panel() {
               ...(vv.detail.branch ? [{ label: "分支", value: vv.detail.branch, code: true }] : []),
               ...(vv.detail.headSha ? [{ label: "提交", value: vv.detail.headSha.slice(0, 8), code: true }] : []),
               ...(run?.round !== undefined ? [{ label: "轮次", value: `第 ${run.round} 轮` }] : []),
-              ...(run?.startedAt ? [{ label: "开始", value: formatShortTime(run.startedAt) }] : []),
-              { label: "更新", value: formatShortTime(vv.detail.updatedAt) },
+              ...(run?.startedAt ? [{ label: "开始", value: formatFullTime(run.startedAt) }] : []),
+              { label: "更新", value: formatFullTime(vv.detail.updatedAt) },
               { label: "Run", value: vv.detail.runId, code: true },
             ]} />
           </Box>
@@ -1130,13 +1246,62 @@ export default function Panel() {
         <Tab value="defense" icon="layers" label={windowDirty ? "防线 •" : "防线"}>
           <Stack gap="sm">
             <Box {...CARD}>
-              <Row {...RB}><Text size="xs" weight="semibold">夜间自动托管</Text><Text {...MX}>{snap ? `${snap.overnightWindow.start}–${snap.overnightWindow.end}` : "—"}</Text></Row>
-              <Row gap="xs">
-                <Input label="开始" value={read(draftStart)} placeholder="23:00" disabled={isBusy || !configOk} onChange={(v: string) => set(draftStart, v)} />
-                <Input label="结束" value={read(draftEnd)} placeholder="09:00" disabled={isBusy || !configOk} onChange={(v: string) => set(draftEnd, v)} />
+              <Row {...RB}>
+                <Text size="xs" weight="semibold">定时托管</Text>
+                <Text {...MX}>
+                  {snap
+                    ? snap.overnightWindow.enabled !== false
+                      ? `${snap.overnightWindow.start}–${snap.overnightWindow.end} · ${snap.overnightWindow.timezone || "UTC"}`
+                      : "已关闭"
+                    : "—"}
+                </Text>
               </Row>
-              <Row justify="end" gap="xs">
-                <Button {...BS} disabled={isBusy || !configOk || !windowDirty} onPress={() => { if (snap && configOk) void runAction("window", () => req("config.update", { hostId, repoPath: snap.selectedRepo, overnightStart: read(draftStart), overnightEnd: read(draftEnd) }), "已保存"); }}>{label("window", "保存时段", "保存中…")}</Button>
+              <Switch
+                label="启用定时托管"
+                checked={read(draftScheduleEnabled)}
+                disabled={isBusy || !configOk}
+                onChange={(checked: boolean) => set(draftScheduleEnabled, checked)}
+              />
+              <Row gap="xs">
+                <Input label="开始" value={read(draftStart)} placeholder="23:00" disabled={isBusy || !configOk || !read(draftScheduleEnabled)} onChange={(v: string) => set(draftStart, v)} />
+                <Input label="结束" value={read(draftEnd)} placeholder="09:00" disabled={isBusy || !configOk || !read(draftScheduleEnabled)} onChange={(v: string) => set(draftEnd, v)} />
+              </Row>
+              <Select
+                label="生效时区"
+                value={read(draftTimezone)}
+                options={tzOptions}
+                disabled={isBusy || !configOk || !read(draftScheduleEnabled)}
+                onChange={(v: string) => set(draftTimezone, v)}
+              />
+              <Row {...RB} gap="xs" wrap>
+                {read(draftTimezone) !== currentLocalTz ? (
+                  <Button {...BG} disabled={isBusy || !configOk || !read(draftScheduleEnabled)} onPress={() => set(draftTimezone, currentLocalTz)}>
+                    使用本机时区 ({currentLocalTz})
+                  </Button>
+                ) : <Text {...MX}>当前已与本机时区同步</Text>}
+                <Button
+                  {...BS}
+                  disabled={isBusy || !configOk || !windowDirty}
+                  onPress={() => {
+                    if (snap && configOk) {
+                      void runAction(
+                        "window",
+                        () =>
+                          req("config.update", {
+                            hostId,
+                            repoPath: snap.selectedRepo,
+                            overnightEnabled: read(draftScheduleEnabled),
+                            overnightStart: read(draftStart),
+                            overnightEnd: read(draftEnd),
+                            timezone: read(draftTimezone),
+                          }),
+                        "已保存",
+                      );
+                    }
+                  }}
+                >
+                  {label("window", "保存定时设置", "保存中…")}
+                </Button>
               </Row>
             </Box>
             <Box {...CARD}>
@@ -1257,7 +1422,7 @@ export default function Panel() {
           {snap && snap.activeRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">运行中</Text><Badge tone="accent">{snap.activeRuns.length}</Badge></Row>
-              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${run.repo ? `${repoName(run.repo)} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" disabled={!run.terminalId && !run.workspaceId} onPress={() => void req("jump.open", { terminalId: run.terminalId, workspaceId: run.workspaceId })} />)}</List>
+              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${runDisplayRepo(run) ? `${runDisplayRepo(run)} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" onPress={() => void openVerdict(run.runId, true)} />)}</List>
             </Box>
           ) : null}
           {snap && cliOk && snap.activeRuns.length === 0 ? <Text {...MX}>当前没有审查在运行</Text> : null}
@@ -1273,7 +1438,7 @@ export default function Panel() {
           {snap && cliOk && snap.recentRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">最近记录</Text><Button {...BG} onPress={() => set(activeTab, "history")}>全部</Button></Row>
-              <List label="最近记录预览">{snap.recentRuns.slice(0, 5).map((run) => <ListItem key={run.runId} title={`${repoName(run.repo)} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
+              <List label="最近记录预览">{snap.recentRuns.slice(0, 5).map((run) => <ListItem key={run.runId} title={runTitle(run)} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
             </Box>
           ) : null}
         </Stack>
@@ -1281,7 +1446,7 @@ export default function Panel() {
       <Tab value="history" icon="file-text" label="记录">
         <Stack gap="sm">
           {verdictView ? renderVerdictDetail(verdictView) : snap && snap.recentRuns.length > 0 ? (
-            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={`${repoName(run.repo)} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
+            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={runTitle(run)} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
           ) : <EmptyState icon="book" title="暂无记录" />}
         </Stack>
       </Tab>
@@ -1342,8 +1507,40 @@ export default function Panel() {
           {snap && cliOk ? (
             <Row gap="none" align="center">
               {!snap.configLoaded ? <Button {...BG} disabled tooltip="配置读取失败，无法确认托管状态">托管未知</Button>
-                : snap.presenceMode === "resting" ? <Button {...BS} tone="accent" tooltip={`托管中（夜间 ${snap.overnightWindow.start}–${snap.overnightWindow.end}），点击切回在线`} disabled={isBusy || staleOrCached} onPress={() => setPresence("online")}>{label("presence-online", "托管中")}</Button>
-                : <Button {...BO} tooltip={`开启 8 小时托管（夜间 ${snap.overnightWindow.start}–${snap.overnightWindow.end}）`} disabled={isBusy || staleOrCached} onPress={() => setPresence("resting")}>{label("presence-resting", "托管 8h")}</Button>}
+                : snap.presenceMode === "resting" ? (
+                  <Button
+                    {...BS}
+                    tone="accent"
+                    tooltip={
+                      snap.presenceExpiresAt
+                        ? `手动托管中（至本机 ${formatShortTime(snap.presenceExpiresAt)}），点击切回在线`
+                        : snap.overnightWindow.enabled !== false
+                          ? `定时托管中（${snap.overnightWindow.start}–${snap.overnightWindow.end} · ${snap.overnightWindow.timezone || "UTC"}），点击切回在线`
+                          : "托管中，点击切回在线"
+                    }
+                    disabled={isBusy || staleOrCached}
+                    onPress={() => setPresence("online")}
+                  >
+                    {label(
+                      "presence-online",
+                      snap.presenceExpiresAt ? `托管中 · 至 ${formatLocalClock(snap.presenceExpiresAt)}` : snap.presenceSource === "overnight_window" ? "定时托管中" : "托管中",
+                    )}
+                  </Button>
+                )
+                : (
+                  <Button
+                    {...BO}
+                    tooltip={
+                      snap.overnightWindow.enabled !== false
+                        ? `开启 8 小时临时托管（定时托管：${snap.overnightWindow.start}–${snap.overnightWindow.end} · ${snap.overnightWindow.timezone || "UTC"}）`
+                        : "开启 8 小时临时托管（定时托管已关闭）"
+                    }
+                    disabled={isBusy || staleOrCached}
+                    onPress={() => setPresence("resting")}
+                  >
+                    {label("presence-resting", "托管 8h")}
+                  </Button>
+                )}
               <IconButton icon={snap.paused ? "play" : "pause"} label={snap.paused ? "恢复派发" : "暂停派发"} tooltip={snap.paused ? "恢复派发" : "暂停派发"} variant={snap.paused ? "solid" : "ghost"} tone={snap.paused ? "warning" : "neutral"} size="xs" disabled={isBusy || staleOrCached} onPress={togglePause} />
             </Row>
           ) : null}

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename } from "node:path";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { ensureRepoKey } from "../../../adapters/crypto/keys.js";
 import { detectForge } from "../../../adapters/forge/index.js";
@@ -13,6 +12,7 @@ import {
   getDiffStats,
   getMergeBase,
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   resolveCurrentBranch,
   resolveDefaultBranch,
   resolveOriginUrl,
@@ -60,7 +60,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
   const preset = BUILTIN_PRESETS[config?.preset ?? "balanced-overnight"];
   const defaultBranch = config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
   const originUrl = resolveOriginUrl(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(originUrl, basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(repoRoot));
   const forgeInfo = await detectForge({
     ...(config ? { configuredType: config.forge.type } : {}),
     remoteUrl: originUrl,

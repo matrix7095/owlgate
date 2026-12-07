@@ -87,6 +87,11 @@ declare module "orca" {
   export function read<T>(a: ReadonlyAtom<T>): T;
   export function set<T>(a: Atom<T>, value: T): void;
   export function update<T>(a: Atom<T>, fn: (prev: T) => T): void;
+  export const env: {
+    readonly locale: string;
+    readonly theme: { readonly colorScheme: "light" | "dark" };
+    readonly client: "desktop";
+  };
   export const plugin: {
     request<Res = unknown>(method: string, payload?: unknown, opts?: { readonly timeoutMs?: number }): Promise<Res>;
     on(event: string, cb: (payload: unknown) => void): Disposable;

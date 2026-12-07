@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import {
   checkKeyPermissions,
   ensureRepoKey,
@@ -25,6 +25,7 @@ import {
   ensureGitInfoExclude,
   installPrePushHook,
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   resolveDefaultBranch,
   resolveOriginUrl,
   resolveRepoRoot,
@@ -54,7 +55,7 @@ export async function handleInit(args: ParsedArgs, ctx: CliRuntimeContext) {
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const defaultBranch = resolveDefaultBranch(repoRoot);
   const originUrl = resolveOriginUrl(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(originUrl, basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(repoRoot));
   const detectedCommands = detectRepoCommands(repoRoot);
   const forge = await detectForge({ remoteUrl: originUrl });
   const warnings: string[] = [];
@@ -146,7 +147,7 @@ export async function handleDoctor(args: ParsedArgs, ctx: CliRuntimeContext) {
 
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const originUrl = resolveOriginUrl(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(originUrl, basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(repoRoot));
   const config = loadRepoConfig(repoRoot);
   const reprobe = boolFlag(args.flags, "reprobe");
   const forge = await detectForge({
@@ -277,7 +278,7 @@ export async function handleForge(args: ParsedArgs, ctx: CliRuntimeContext) {
   }
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const originUrl = resolveOriginUrl(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(originUrl, basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(repoRoot));
   const config = loadRepoConfig(repoRoot);
   const defaultBranch = config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
   const forge = await detectForge({
@@ -327,7 +328,7 @@ export function handleKey(args: ParsedArgs, ctx: CliRuntimeContext) {
   const repoSlug =
     stringFlag(args.flags, "repo") ??
     args.positionals[2] ??
-    parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+    parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
 
   if (sub === "export") {
     const keys = readRepoKeys(repoSlug);

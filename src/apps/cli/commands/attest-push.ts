@@ -10,6 +10,7 @@ import {
   isCleanMergeCommit,
   listLocalAttestationShas,
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   pushAttestationTag,
   readAttestationTag,
   resolveDefaultBranch,
@@ -103,7 +104,7 @@ export function handleVerifyPush(args: ParsedArgs, ctx: CliRuntimeContext) {
   const defaultBranch = config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
   const protectedRef = `refs/heads/${defaultBranch}`;
   const remote = args.positionals[1] ?? "origin";
-  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const keys = readRepoKeys(repoSlug);
   const signer = new NodeHmacSigner();
 
@@ -177,7 +178,7 @@ export function handleAttest(args: ParsedArgs, ctx: CliRuntimeContext) {
     const sha = stringFlag(args.flags, "sha") ?? runGit(gitDir, ["rev-parse", "HEAD"]);
     const repoSlug =
       stringFlag(args.flags, "repo") ??
-      parseRepoSlugFromUrl(resolveOriginUrl(gitDir), basename(gitDir));
+      parseRepoSlugFromUrl(resolveOriginUrl(gitDir), resolvePrimaryRepoName(gitDir));
     const keys = readRepoKeys(repoSlug);
     const tag = readAttestationTag(gitDir, sha);
     if (!tag) {
@@ -259,7 +260,7 @@ export function handleAttest(args: ParsedArgs, ctx: CliRuntimeContext) {
 
   if (sub === "manual") {
     const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-    const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+    const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const keys = readRepoKeys(repoSlug);
     const reason = stringFlag(args.flags, "reason") ?? "";
     if (args.flags.has("sha") && !stringFlag(args.flags, "sha")?.trim()) {
@@ -361,7 +362,7 @@ export function handleAudit(args: ParsedArgs, ctx: CliRuntimeContext) {
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
   const branch = stringFlag(args.flags, "branch") ?? config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const keys = readRepoKeys(repoSlug);
   const signer = new NodeHmacSigner();
   const valid = collectValidAttestations(repoRoot, keys, signer);

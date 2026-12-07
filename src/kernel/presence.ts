@@ -58,9 +58,21 @@ function parseMinutesOfDay(hhmm: string): number {
   return h * 60 + m;
 }
 
+export function isValidIanaTimezone(timezone: string): boolean {
+  const tz = timezone.trim();
+  if (!tz) return false;
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getMinutesInTimezone(nowMs: number, timezone: string): number {
+  const safeTz = isValidIanaTimezone(timezone) ? timezone.trim() : "UTC";
   const fmt = new Intl.DateTimeFormat("en-GB", {
-    timeZone: timezone,
+    timeZone: safeTz,
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -76,6 +88,7 @@ export function isWithinOvernightWindow(
   window: OwlGateConfig["overnightWindow"],
   timezone: string,
 ): boolean {
+  if (window.enabled === false) return false;
   const current = getMinutesInTimezone(nowMs, timezone);
   const start = parseMinutesOfDay(window.start);
   const end = parseMinutesOfDay(window.end);

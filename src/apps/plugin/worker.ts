@@ -720,8 +720,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca.panels.handle<ConfigUpdateRequest, { ok: boolean; message: string }>("config.update", async (req) => {
       const effectiveRepo = req.repoPath !== undefined ? req.repoPath : (selectedRepoByHost.get(req.hostId) ?? null);
       const args = ["config", "set", ...(effectiveRepo ? ["--repo-root", effectiveRepo] : [])];
+      if (typeof req.overnightEnabled === "boolean") args.push("--overnight-enabled", String(req.overnightEnabled));
       if (req.overnightStart) args.push("--overnight-start", req.overnightStart);
       if (req.overnightEnd) args.push("--overnight-end", req.overnightEnd);
+      if (req.timezone) args.push("--timezone", req.timezone);
       if (req.roles) {
         const roles: Record<string, unknown> = {};
         for (const [role, v] of Object.entries(req.roles)) {

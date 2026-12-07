@@ -49,6 +49,7 @@ export interface OwlGateConfig {
   timezone: string;
   defaultBranch: string;
   overnightWindow: {
+    enabled?: boolean;
     start: string;
     end: string;
   };

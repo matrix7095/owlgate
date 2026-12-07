@@ -11,6 +11,7 @@ export interface ActiveRunView {
   readonly terminalId: string | null;
   readonly workspaceId: string | null;
   readonly repo?: string;
+  readonly repoDisplay?: string;
   readonly branch?: string;
   /** The coding agent Orca sees in the run's workspace (from `agents.list`). */
   readonly authorAgent?: string;
@@ -20,6 +21,7 @@ export interface ActiveRunView {
 export interface RecentRunView {
   readonly runId: string;
   readonly repo: string;
+  readonly repoDisplay?: string;
   readonly gate: string;
   readonly decision: string;
   readonly status: string;
@@ -134,8 +136,16 @@ export interface CockpitSnapshot {
   readonly defenseDetail: DefenseDetailView;
   readonly afkPrerequisites: AfkPrerequisitesView;
   readonly presenceMode: PresenceMode;
+  readonly presenceSource?: "manual_override" | "afk_autopilot" | "overnight_window" | "default_online";
+  readonly presenceExpiresAt?: string | null;
   readonly paused: boolean;
-  readonly overnightWindow: { readonly start: string; readonly end: string; readonly progressPct: number };
+  readonly overnightWindow: {
+    readonly enabled: boolean;
+    readonly start: string;
+    readonly end: string;
+    readonly timezone: string;
+    readonly progressPct: number;
+  };
   readonly roleChains: Readonly<Record<GateRole, RoleChainView>>;
   readonly availableModels: readonly ModelOptionView[];
   readonly firstRoundPassRate7d: number;
@@ -222,8 +232,10 @@ export interface PauseToggleRequest {
 export interface ConfigUpdateRequest {
   readonly hostId: string;
   readonly repoPath?: string | null;
+  readonly overnightEnabled?: boolean;
   readonly overnightStart?: string;
   readonly overnightEnd?: string;
+  readonly timezone?: string;
   readonly roles?: Partial<Record<GateRole, RoleChainView | null>>;
 }
 

@@ -870,8 +870,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       defenseDetail: { prePushHookInstalled: false, keyExists: false, keyModeOk: false, forgeType: "auto", forgeTokenPresent: false },
       afkPrerequisites: { unlocked: false, missing: [] },
       presenceMode: "online",
+      presenceExpiresAt: null,
       paused: false,
-      overnightWindow: { start: "23:00", end: "09:00", progressPct: 0 },
+      overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "UTC", progressPct: 0 },
       roleChains: {
         reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2-sol", effort: "high" }] },
         oracle: { crossFamily: true, chain: [] },
@@ -968,19 +969,28 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
 
     const treeAfter = Panel();
     expect(hostSelect().props["value"]).toBe("env:Paired");
-    // Candidate row collapses to a single trigger button naming the agent; clicking opens the unified inline picker.
-    const triggerBtn = findNodes(
+    // Candidate row is a left-aligned ListItem with the official brand icon; clicking opens the unified inline picker.
+    const extractText = (node: unknown): string => {
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (!node || typeof node !== "object") return "";
+      const rec = node as { children?: unknown[] };
+      return Array.isArray(rec.children) ? rec.children.map(extractText).join(" ") : "";
+    };
+    const triggerItem = findNodes(
       treeAfter,
-      (n) => n.type === fakeOrcaUi.Button && String(n.props["tooltip"] ?? "").includes("展开模型选择器"),
+      (n) => n.type === fakeOrcaUi.ListItem && extractText(n).includes("Codex"),
     )[0]!;
-    expect(triggerBtn).toBeDefined();
-    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image)).toHaveLength(0);
-    (triggerBtn.props["onPress"] as () => void)();
+    expect(triggerItem).toBeDefined();
+    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image).length).toBeGreaterThanOrEqual(1);
+    (triggerItem.props["onPress"] as () => void)();
     const treeExpanded = Panel();
     const modelLists = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.List && String(n.props["label"]).endsWith("模型"));
-    const listedTitles = findNodes(modelLists[0], (n) => n.type === fakeOrcaUi.ListItem).map((li) => String(li.props["title"]));
-    expect(listedTitles).toContain("codex-on-host");
-    expect(listedTitles).not.toContain("local-only");
+    const listedTitles = findNodes(modelLists[0], (n) => n.type === fakeOrcaUi.ListItem).map((li) =>
+      String(li.props["title"] ?? extractText(li)).trim(),
+    );
+    expect(listedTitles.some((t) => t.includes("codex-on-host"))).toBe(true);
+    expect(listedTitles.some((t) => t.includes("local-only"))).toBe(false);
+    expect(findNodes(modelLists[0], (n) => n.type === fakeOrcaUi.Image).length).toBeGreaterThanOrEqual(1);
     const effortSliders = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.Slider && String(n.props["label"]).endsWith("强度"));
     expect(effortSliders).toHaveLength(1);
     const warnings = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.Callout && n.props["tone"] === "warning");
@@ -1296,7 +1306,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "确认开启"))).toHaveLength(1);
     (findNodes(Panel(), (n) => n.type === fakeOrcaUi.Select && n.props["label"] === "仓库")[0]!.props["onChange"] as (v: string) => void)("/repo-b");
     expect(findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "确认开启"))).toHaveLength(0);
-    const saveWindowWhileSwitching = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "保存时段"))[0]!;
+    const saveWindowWhileSwitching = findNodes(Panel(), (n) => n.type === fakeOrcaUi.Button && n.children.some((c) => c === "保存定时设置"))[0]!;
     expect(saveWindowWhileSwitching.props["disabled"]).toBe(true);
     (saveWindowWhileSwitching.props["onPress"] as () => void)();
     expect(repoWindowUpdates).toHaveLength(0);
@@ -1310,7 +1320,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     press(btnByText(Panel(), "升级"));
     await flush();
     expect(installRequests).toEqual([{ hostId: "local", versionTag: "v0.1.0" }]);
-    press(nodes(Panel(), UI.ListItem, (n) => String(n.props["title"] ?? "").includes("owlgate · 发布审查"))[0]!);
+    press(nodes(Panel(), UI.ListItem, (n) => String(n.props["title"] ?? "").includes("通过 · owlgate"))[0]!);
     await flush();
     expect(verdictGets).toEqual([{ hostId: "local", runId: "run-42" }]);
     const dt = Panel();

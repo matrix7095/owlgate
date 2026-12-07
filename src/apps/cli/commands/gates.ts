@@ -7,6 +7,7 @@ import {
   computeWorktreeQuad,
   listTrackedFiles,
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   resolveCurrentBranch,
   resolveOriginUrl,
   resolveRepoRoot,
@@ -37,7 +38,7 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
 
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const branch = resolveCurrentBranch(repoRoot);
   const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
   const quad = computeWorktreeQuad(repoRoot);
@@ -193,7 +194,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const branch = (() => {
     try {
       const b = resolveCurrentBranch(repoRoot);
@@ -259,11 +260,12 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
   try {
     const rawOverride = ledger.getKv("presence_override", new Date().toISOString());
     const override: PresenceOverride | null = rawOverride ? (JSON.parse(rawOverride) as PresenceOverride) : null;
+    const gateSettings = resolveGateSettings(config);
     const presence = resolvePresence({
       nowMs: Date.now(),
       preset: config?.preset ?? "balanced-overnight",
-      overnightWindow: resolveGateSettings(config).overnightWindow,
-      timezone: config?.timezone ?? "UTC",
+      overnightWindow: gateSettings.overnightWindow,
+      timezone: gateSettings.timezone,
       manualOverride: override,
     });
 

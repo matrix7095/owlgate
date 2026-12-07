@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { checkKeyPermissions } from "../../../adapters/crypto/keys.js";
 import { detectForge, resolveForgeToken } from "../../../adapters/forge/index.js";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../../../adapters/fs/config.js";
 import {
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   resolveDefaultBranch,
   resolveGitDir,
   resolveOriginUrl,
@@ -23,7 +24,7 @@ import {
 import { discoverOrcaModelCatalog } from "../../../adapters/orca-cli/index.js";
 import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import type { OwlGateConfig } from "../../../contracts/index.js";
-import { evaluateAfkPrerequisites } from "../../../kernel/presence.js";
+import { evaluateAfkPrerequisites, isValidIanaTimezone, resolvePresence, type PresenceOverride } from "../../../kernel/presence.js";
 import { evaluateEscalations } from "../../../kernel/escalations.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
@@ -86,7 +87,7 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
     }
 
     const originUrl = repoRoot ? resolveOriginUrl(repoRoot) : null;
-    const repoSlug = repoRoot ? parseRepoSlugFromUrl(originUrl, basename(repoRoot)) : null;
+    const repoSlug = repoRoot ? parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(repoRoot)) : null;
     const loadedConfig = repoRoot ? loadRepoConfig(repoRoot) : null;
     const defaultBranch = repoRoot ? (loadedConfig?.defaultBranch ?? resolveDefaultBranch(repoRoot)) : "main";
     const forge = await detectForge({
@@ -135,19 +136,27 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
         defenseTier,
       });
 
-      let presenceMode: "online" | "resting" = "online";
+      let manualOverride: PresenceOverride | null = null;
       let presenceExpiresAt: string | null = null;
       const rawPres = ledger.getKv("presence_override");
       if (rawPres) {
         try {
           const p = JSON.parse(rawPres) as { mode?: string; expiresAtMs?: number };
           if ((p.mode === "online" || p.mode === "resting") && (!p.expiresAtMs || p.expiresAtMs > nowMs)) {
-            presenceMode = p.mode;
+            manualOverride = { mode: p.mode, expiresAtMs: p.expiresAtMs ?? Number.MAX_SAFE_INTEGER };
             presenceExpiresAt = p.expiresAtMs ? new Date(p.expiresAtMs).toISOString() : null;
           }
         } catch {
         }
       }
+      const resolvedPresence = resolvePresence({
+        nowMs,
+        preset: effectiveConfig.preset,
+        overnightWindow: effectiveConfig.overnightWindow,
+        timezone: effectiveConfig.timezone,
+        manualOverride,
+        afkStats: afkPrerequisites.stats,
+      });
 
       const paused = ledger.getKv("paused") === "1";
       const unauditedMergedCount = Number.parseInt(ledger.getKv("audit:latest_unaudited") ?? "0", 10) || 0;
@@ -240,7 +249,11 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
           forgeTokenPresent: tokenPresent,
         },
         afkPrerequisites,
-        presence: { mode: presenceMode, expiresAt: presenceExpiresAt },
+        presence: {
+          mode: resolvedPresence.mode,
+          source: resolvedPresence.source,
+          expiresAt: resolvedPresence.source === "manual_override" ? presenceExpiresAt : null,
+        },
         paused,
         unauditedMergedCount,
         firstRoundPassRate7d,
@@ -276,7 +289,19 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
     const startFlag = stringFlag(args.flags, "overnight-start");
     const endFlag = stringFlag(args.flags, "overnight-end");
     if ((startFlag && !TIME_RE.test(startFlag)) || (endFlag && !TIME_RE.test(endFlag))) {
-      return errorOutput("config", "INVALID_WINDOW", "Overnight window must use HH:MM (00:00–23:59).", 1);
+      return errorOutput("config", "INVALID_WINDOW", "Schedule window must use HH:MM (00:00–23:59).", 1);
+    }
+    const enabledFlag = stringFlag(args.flags, "overnight-enabled");
+    let nextEnabled: boolean | undefined = base.overnightWindow.enabled;
+    if (enabledFlag !== undefined) {
+      const normalized = enabledFlag.trim().toLowerCase();
+      if (normalized === "true" || normalized === "1") nextEnabled = true;
+      else if (normalized === "false" || normalized === "0") nextEnabled = false;
+      else return errorOutput("config", "INVALID_WINDOW", "--overnight-enabled must be true or false.", 1);
+    }
+    const timezoneFlag = stringFlag(args.flags, "timezone");
+    if (timezoneFlag !== undefined && !isValidIanaTimezone(timezoneFlag)) {
+      return errorOutput("config", "INVALID_TIMEZONE", `Unsupported IANA timezone "${timezoneFlag}".`, 1);
     }
 
     const nextRoles: Record<string, NonNullable<NonNullable<OwlGateConfig["models"]["roles"]>[string]>> = {};
@@ -326,9 +351,11 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
     const { roles: _oldRoles, ...modelsRest } = base.models;
     const updated = {
       overnightWindow: {
+        ...(nextEnabled !== undefined ? { enabled: nextEnabled } : {}),
         start: startFlag ?? base.overnightWindow.start,
         end: endFlag ?? base.overnightWindow.end,
       },
+      timezone: timezoneFlag?.trim() ?? base.timezone,
       models: {
         ...modelsRest,
         mode: (modeFlag as OwlGateConfig["models"]["mode"] | undefined) ?? explicitMode ?? base.models.mode,
