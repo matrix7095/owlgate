@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+### Patch Changes
+
+- 13c2241: Default the Orca sidebar panel host selector to the machine of the currently open project/workspace and follow workspace switches while preserving manual overrides within the same workspace.
+
 ## 0.4.2
 
 ### Patch Changes
