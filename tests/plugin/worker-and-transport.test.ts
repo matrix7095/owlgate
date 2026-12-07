@@ -1795,12 +1795,12 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     // 4. Branch fallback works when unambiguous, and returns null when ambiguous across two hosts
     expect(await fake.handlers.get("workspace.host")!({ branch: "refs/heads/review/gtool", displayName: "gtool" })).toEqual({
       hostId: "env:Mini",
-      workspaceId: null,
+      workspaceId: "ctx:gtool|review/gtool",
       hostLabel: "Mini",
     });
     expect(await fake.handlers.get("workspace.host")!({ branch: "shared-branch", displayName: "shared" })).toEqual({
       hostId: null,
-      workspaceId: null,
+      workspaceId: "ctx:shared|shared-branch",
     });
 
     // 5. Null focused context degrades cleanly to hostId: null
@@ -1947,17 +1947,79 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(p1.hostSelect().props["value"]).toBe("local");
     for (const s of subs1) s.dispose();
 
-    // Manual selection while startup workspace.host is still in flight wins over the stale startup answer
+    // Manual selection while startup workspace.host is still in flight wins over BOTH delayed initial event and startup reply (F4)
     const slowStartup = Promise.withResolvers<WorkspaceHostResponse>();
     panelWorkspaceHostRes = slowStartup.promise;
     const p2 = loadPanelHarness("local");
     const subs2: Array<{ dispose(): void }> = [];
     p2.setup({ visible: { value: true }, subscriptions: subs2 });
     (p2.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Gcp", workspaceId: "ws-soapfish", hostLabel: "Gcp" });
     slowStartup.resolve({ hostId: "env:Gcp", workspaceId: "ws-soapfish", hostLabel: "Gcp" });
     await flush();
     await flush();
     expect(p2.hostSelect().props["value"]).toBe("env:WinNas");
+    // A subsequent switch to a genuinely different workspace still switches
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Mini", workspaceId: "ws-mini", hostLabel: "Mini" });
+    await flush();
+    expect(p2.hostSelect().props["value"]).toBe("env:Mini");
     for (const s of subs2) s.dispose();
+
+    // Regression coverage for F1, F2, F3, F4 (null-focus race), and F5 (reused paired name / missing CLI host)
+    const regWorkspaces: OrcaWorkspaceInfo[] = [
+      { id: "repo::/work", hostId: "local", path: "/work", branch: "main", name: "local-work" },
+      { id: "ws-paired-box", hostId: "runtime:rt-box", path: "/repo", branch: "feat/box", name: "box-repo" },
+      { id: "ws-old-reused", hostId: "runtime:rt-old", path: "/old", branch: "feat/old", name: "old-repo" },
+      { id: "ws-unlisted-cli", hostId: "runtime:rt-nocli", path: "/nocli", branch: "feat/nocli", name: "nocli" },
+    ];
+    const regEvents: Record<string, (p?: unknown) => Promise<void>> = {};
+    const regFake = createFakeOrca({
+      workspaces: regWorkspaces,
+      projects: [{ id: "p-box", name: "box", hostId: "runtime:box", path: "/remote" }],
+      activeContext: { workspaceId: "ws-delayed", branch: "feat/delayed", displayName: "delayed", terminals: [] },
+    });
+    (regFake.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = {
+      on: (ev, fn) => { regEvents[ev] = fn; },
+    };
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({
+        hosts: [
+          { kind: "environment", hostId: "env:Box", envName: "Box", envId: "pair-box", label: "Box" },
+          { kind: "environment", hostId: "env:Build", envName: "Build", envId: "pair-new", label: "Build" },
+        ],
+      }),
+      listPairedEnvironments: () => [
+        { id: "pair-box", name: "Box", runtimeId: "rt-box" },
+        { id: "pair-old", name: "Build", runtimeId: "rt-old" },
+        { id: "pair-nocli", name: "NoCli", runtimeId: "rt-nocli" },
+      ],
+      runLocal: (a) => okCli(a[0] ?? "version", a[0] === "version" ? { version: PLUGIN_VERSION, protocolRange: ">=1 <2" } : { runs: [] }),
+      runRemote: async (_o, _h, a) => okCli(a[0] ?? "version", {
+        run: { repo: "org/repo" },
+        repoSlug: "org/repo",
+        repoRoot: "/repo",
+        exportedPath: "/repo/.owlgate/r.owlgate",
+        version: PLUGIN_VERSION,
+        protocolRange: ">=1 <2",
+      }),
+    })(regFake.api);
+
+    // F1: explicit runtime prefix beats unqualified suffix match on local
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "runtime:box::repo::/work" }) as WorkspaceHostResponse).hostId).toBe("runtime:box");
+    // F1: unlisted workspace with different displayName must not match local repo on same branch
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "unlisted-id", branch: "main", displayName: "remote-other" }) as WorkspaceHostResponse).hostId).toBeNull();
+    // F2: paired host resolved from runtime:<runtimeId> can open its own verdict in editor
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "ws-paired-box" }) as WorkspaceHostResponse).hostId).toBe("env:Box");
+    expect((await regFake.handlers.get("verdict.open")!({ hostId: "env:Box", runId: "r" }) as { ok: boolean }).ok).toBe(true);
+    // F2 inverse: when CLI host list omits paired alias, workspace.host keeps raw runtime:<id> (consistent with snapshot hostOrder)
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "ws-unlisted-cli" }) as WorkspaceHostResponse).hostId).toBe("runtime:rt-nocli");
+    // F5: reused paired name with different pairing ID must not route old runtime to new env:Build
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "ws-old-reused" }) as WorkspaceHostResponse).hostId).toBe("runtime:rt-old");
+    // F3: failed first lookup (hostId: null) must not suppress later recovery on same workspace
+    expect((await regFake.handlers.get("workspace.host")!({}) as WorkspaceHostResponse).hostId).toBeNull();
+    regWorkspaces.push({ id: "ws-delayed", hostId: "ssh:recovered", path: "/delayed", branch: "feat/delayed", name: "delayed" });
+    await regEvents["workspace.changed"]?.({ context: { workspaceId: "ws-delayed", branch: "feat/delayed", displayName: "delayed", terminals: [] } });
+    expect(regFake.posted.filter((p) => p.event === "workspace.host.changed").map((p) => (p.payload as WorkspaceHostChangedEvent).hostId)).toContain("ssh:recovered");
   });
 });
