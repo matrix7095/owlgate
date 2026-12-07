@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { transformSync } from "esbuild";
 import type { OrcaProjectInfo, OrcaWorkerApi, OrcaWorkspaceInfo } from "orca/worker";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { encodeFrame } from "../../src/adapters/frame/codec.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
@@ -48,6 +48,7 @@ function createFakeOrca(opts: {
   readonly remotePollOutputs?: readonly string[];
   readonly workspaces?: readonly OrcaWorkspaceInfo[];
   readonly projects?: readonly OrcaProjectInfo[];
+  readonly settings?: Record<string, unknown>;
 }) {
   const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
   const posted: Array<{ event: string; payload: unknown }> = [];
@@ -56,6 +57,7 @@ function createFakeOrca(opts: {
   const openedEditors: Array<{ workspaceId: string; path: string }> = [];
   const closedTerminals: string[] = [];
   const createdCommands: string[] = [];
+  const statusBar: Array<Record<string, unknown>> = [];
   const storage = new Map<string, unknown>();
   let readAttempt = 0;
   let hookHandler: ((ev: { agent?: string; tool?: string; input?: Record<string, unknown> }) => unknown) | null = null;
@@ -110,6 +112,9 @@ function createFakeOrca(opts: {
             });
             return { delivered: true };
           }
+          case "statusBar.update":
+            statusBar.push(params);
+            return { ok: true };
           default:
             throw new Error(`unknown_method: ${method}`);
         }
@@ -134,6 +139,7 @@ function createFakeOrca(opts: {
         storage.set(k, v);
       },
     },
+    settings: { get: async (k) => opts.settings?.[k] },
   };
 
   return {
@@ -145,6 +151,7 @@ function createFakeOrca(opts: {
     openedEditors,
     closedTerminals,
     createdCommands,
+    statusBar,
     getHook: () => hookHandler,
   };
 }
@@ -478,6 +485,48 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(fake.openedEditors).toEqual([
       { workspaceId: "ws-local-1", path: "/repo/.owlgate/review/r1.owlgate" },
     ]);
+  });
+
+  it("shows Needs You and running counts in the status bar and notifies only escalations that are new since the first snapshot", async () => {
+    const run = (id: string, status: string) => ({ run_id: id, repo: "matrix7095/owlgate", gate: "release-qa", status, updated_at: "2026-12-06T00:00:00Z" });
+    let runs: unknown[] = [run("old", "escalated"), run("r-run", "running")];
+    const worker = (settings: Record<string, unknown>) => {
+      const fake = createFakeOrca({ settings });
+      createPluginWorker({
+        skipAutoInstallLocal: true,
+        discoverCliHosts: () => ({ hosts: [] }),
+        runLocal: (args) => ({
+          ok: true,
+          output: {
+            schema_version: 1, ok: true, command: args[0] ?? "ok", protocol_version: 1,
+            data: args[0] === "version" ? { version: "0.1.1", protocolRange: ">=1 <2" } : args[0] === "config" ? { repoSlug: "repo", repoRoot: "/repo", runs } : {},
+          },
+        }),
+      })(fake.api);
+      return { fake, refresh: () => fake.handlers.get("snapshot.get")!({ hostId: "local", force: true }) };
+    };
+
+    const a = worker({});
+    await a.refresh();
+    await vi.waitFor(() => expect(a.fake.statusBar.at(-1)).toMatchObject({ id: "owlgate", text: "Needs You 1", tone: "warning" }));
+    expect(a.fake.notifications).toEqual([]); // the backlog at startup is not replayed
+
+    runs = [run("old", "escalated"), run("new", "escalated")];
+    await a.refresh();
+    await vi.waitFor(() => expect(a.fake.notifications.map((n) => n.title)).toEqual(["Needs You · matrix7095/owlgate"]));
+    expect(a.fake.statusBar.at(-1)).toMatchObject({ text: "Needs You 2" });
+
+    runs = [run("r-run", "running")];
+    await a.refresh();
+    await vi.waitFor(() => expect(a.fake.statusBar.at(-1)).toMatchObject({ text: "OwlGate · 1 running", tone: "accent" }));
+
+    runs = [];
+    const b = worker({ notifyNeedsYou: false });
+    await b.refresh();
+    runs = [run("x", "escalated")];
+    await b.refresh();
+    await vi.waitFor(() => expect(b.fake.statusBar.at(-1)).toMatchObject({ text: "Needs You 1" }));
+    expect(b.fake.notifications).toEqual([]);
   });
 
   it("routes L2 presentation by orchestration task availability (2.1) with strict notifications.show params and renders .owlgate editor", async () => {

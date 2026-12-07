@@ -43,6 +43,7 @@
     "test:integration": "vitest run tests/integration",
     "test:plugin": "vitest run tests/plugin",
     "test:meta": "vitest run tests/meta",
+    "plugin:check": "orca plugin validate . && orca plugin check .",
     "check:invariants": "node --import tsx tools/check-invariants.ts",
     "check:rules": "node --import tsx tools/check-rules.ts",
     "check:exceptions": "node --import tsx tools/check-exceptions.ts",

@@ -19,6 +19,10 @@ describe("Orca plugin manifest v2 validation (4.6)", () => {
         panels: Array<{ id: string; title?: string; ui: string }>;
         hooks: Array<{ event: string; onError: string }>;
         customEditors: Array<{ id: string; title?: string; extensions: string[]; frame: string }>;
+        commands: Array<{ id: string; action?: string }>;
+        keybindings: Array<{ command: string; key: string }>;
+        statusBarItems: Array<{ id: string; command?: string }>;
+        settings: Array<{ key: string; type: string; default: unknown }>;
       };
     };
 
@@ -27,7 +31,8 @@ describe("Orca plugin manifest v2 validation (4.6)", () => {
     expect(manifest.id).toBe("owlgate");
     expect(manifest.name).toBe("OwlGate");
     expect(manifest.id.toLowerCase().startsWith("orca-")).toBe(false);
-    expect(manifest.publisher).toBe("matrix7095");
+    // Deprecated: Orca names the publisher after the repository owner.
+    expect(manifest.publisher).toBeUndefined();
     expect(manifest.contributes.panels[0]?.id).toBe("owlgate");
     expect(manifest.contributes.panels[0]?.title).toBe("OwlGate");
     expect(manifest.contributes.customEditors[0]?.id).toBe("owlgate-verdict");
@@ -41,6 +46,11 @@ describe("Orca plugin manifest v2 validation (4.6)", () => {
     });
     expect(manifest.contributes.customEditors[0]?.extensions).toEqual([".owlgate"]);
     expect(manifest.contributes.customEditors[0]?.frame).toBe("isolated");
+    // The worker updates the status bar item by this id; the item and the shortcut both run the toggle command.
+    expect(manifest.contributes.statusBarItems).toEqual([expect.objectContaining({ id: "owlgate", command: "owlgate.toggle" })]);
+    expect(manifest.contributes.commands).toEqual([expect.objectContaining({ id: "owlgate.toggle", action: "sidebar.right.toggle" })]);
+    expect(manifest.contributes.keybindings).toEqual([{ command: "owlgate.toggle", key: "Mod+Alt+G" }]);
+    expect(manifest.contributes.settings).toEqual([expect.objectContaining({ key: "notifyNeedsYou", type: "boolean", default: true })]);
     expect(manifest.capabilities.map((c) => c.kind)).toEqual([
       "workspace:read",
       "workspace:write",
@@ -49,7 +59,6 @@ describe("Orca plugin manifest v2 validation (4.6)", () => {
       "agent:read",
       "history:read",
       "storage:own",
-      "secrets:own",
       "settings:own",
       "notifications:show",
     ]);

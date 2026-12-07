@@ -62,6 +62,9 @@ declare module "orca/worker" {
       get(key: string): Promise<unknown>;
       set(key: string, value: unknown): Promise<void>;
     };
+    settings?: {
+      get(key: string): Promise<unknown>;
+    };
   }
 }
 
@@ -120,4 +123,8 @@ declare module "orca" {
       readonly data: string | ArrayBuffer;
     }): Promise<{ readonly status: "saved" | "cancelled" }>;
   };
+}
+
+declare module "orca/testing" {
+  export function defineCheck<S extends Record<string, { readonly requests?: Record<string, unknown> }>>(scenarios: S): S;
 }
