@@ -151,11 +151,14 @@ export async function discoverOrcaHosts(orca: OrcaWorkerApi): Promise<HostDiscov
   }
 
   let projectListOk = false;
+  let projectTruncated = false;
   try {
     const projRes = (await orca.host.call("project.list", {})) as {
       readonly projects?: readonly OrcaProjectInfo[];
+      readonly truncated?: boolean;
     } | null;
     rawProjects = Array.isArray(projRes?.projects) ? projRes.projects : [];
+    projectTruncated = Boolean(projRes?.truncated);
     projectListOk = true;
   } catch (err) {
     notes.push(`project.list: ${err instanceof Error ? err.message : String(err)}`);
@@ -205,7 +208,7 @@ export async function discoverOrcaHosts(orca: OrcaWorkerApi): Promise<HostDiscov
     `hosts=${hostIds.join(",")}`,
     ...notes,
   ];
-  return { workspaces, hostIds, labelByHost, diagnostic: diagParts.join(" · "), ...(notes.length > 0 || wsTruncated ? { failed: true } : {}) };
+  return { workspaces, hostIds, labelByHost, diagnostic: diagParts.join(" · "), ...(notes.length > 0 || wsTruncated || projectTruncated ? { failed: true } : {}) };
 }
 
 export function runLocalCli(args: readonly string[], cliBin?: string): CliTransportResult {

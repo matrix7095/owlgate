@@ -252,20 +252,27 @@ function canonicalizeDiscoveredHostId(
   }
   if (rawHostId.startsWith("runtime:")) {
     const rawId = rawHostId.slice("runtime:".length);
+    const isAmbiguousEnvName = (envName: string | undefined): boolean => {
+      if (!envName) return true;
+      const cliCount = cliHosts.filter((h) => h.kind === "environment" && h.envName === envName).length;
+      const envCount = pairedEnvs.filter((e) => e.name === envName).length;
+      return cliCount > 1 || envCount > 1;
+    };
     const matchedEnv =
       pairedEnvs.find((e) => e.runtimeId === rawId) ??
       pairedEnvs.find((e) => Boolean(e.id) && e.id === rawId);
     if (matchedEnv) {
+      if (isAmbiguousEnvName(matchedEnv.name)) return rawHostId;
       const cliMatch = cliHosts.find((h) => {
         if (h.kind !== "environment") return false;
         if (matchedEnv.id && h.envId) return h.envId === matchedEnv.id;
         return h.envName === matchedEnv.name;
       });
-      if (cliMatch) return cliMatch.hostId;
+      if (cliMatch && !isAmbiguousEnvName(cliMatch.envName)) return cliMatch.hostId;
       return rawHostId;
     }
     const cliMatch = cliHosts.find((h) => h.kind === "environment" && Boolean(h.envId) && h.envId === rawId);
-    if (cliMatch) {
+    if (cliMatch && !isAmbiguousEnvName(cliMatch.envName)) {
       const nameReused = pairedEnvs.some(
         (e) => e.name === cliMatch.envName && ((Boolean(e.id) && e.id !== cliMatch.envId) || (Boolean(e.runtimeId) && e.runtimeId !== rawId)),
       );
@@ -277,11 +284,13 @@ function canonicalizeDiscoveredHostId(
 }
 
 function extractHostPrefixFromWorkspaceId(workspaceId: string): string | null {
-  const sep = workspaceId.indexOf("::");
-  if (sep <= 0) return null;
-  const prefix = workspaceId.slice(0, sep);
-  if (prefix === "local" || prefix.startsWith("runtime:") || prefix.startsWith(PAIRED_ENV_PREFIX) || prefix.startsWith("ssh:")) {
-    return prefix;
+  for (const sep of ["|", "::"]) {
+    const idx = workspaceId.indexOf(sep);
+    if (idx <= 0) continue;
+    const prefix = workspaceId.slice(0, idx);
+    if (prefix === "local" || prefix.startsWith("runtime:") || prefix.startsWith(PAIRED_ENV_PREFIX) || prefix.startsWith("ssh:")) {
+      return prefix;
+    }
   }
   return null;
 }
@@ -303,10 +312,16 @@ function resolveRawHostForContext(
 
     if (!opts.discoveryFailed) {
       const suffixMatches = workspaces.filter(
-        (w) => Boolean(w.effectiveHostId) && (w.id.endsWith(`::${wsId}`) || wsId.endsWith(`::${w.id}`)),
+        (w) =>
+          w.id.endsWith(`|${wsId}`) ||
+          wsId.endsWith(`|${w.id}`) ||
+          w.id.endsWith(`::${wsId}`) ||
+          wsId.endsWith(`::${w.id}`),
       );
-      const suffixHosts = new Set(suffixMatches.map((w) => w.effectiveHostId!));
-      if (suffixHosts.size === 1) return [...suffixHosts][0]!;
+      if (suffixMatches.length > 0 && suffixMatches.every((w) => Boolean(w.effectiveHostId))) {
+        const suffixHosts = new Set(suffixMatches.map((w) => w.effectiveHostId!));
+        if (suffixHosts.size === 1) return [...suffixHosts][0]!;
+      }
     }
     return null;
   }
@@ -314,15 +329,17 @@ function resolveRawHostForContext(
   if (opts.discoveryFailed) return null;
   const normBranch = normalizeGitBranch(context.branch);
   if (normBranch && normBranch !== "HEAD") {
-    let matches = workspaces.filter((w) => Boolean(w.effectiveHostId) && normalizeGitBranch(w.branch) === normBranch);
+    let matches = workspaces.filter((w) => normalizeGitBranch(w.branch) === normBranch);
     const displayName = (context.displayName ?? "").trim().toLowerCase();
     if (displayName) {
       matches = matches.filter(
         (w) => (w.name ?? "").trim().toLowerCase() === displayName || pathBasename(w.path).toLowerCase() === displayName,
       );
     }
-    const hosts = new Set(matches.map((w) => w.effectiveHostId!));
-    if (hosts.size === 1) return [...hosts][0]!;
+    if (matches.length > 0 && matches.every((w) => Boolean(w.effectiveHostId))) {
+      const hosts = new Set(matches.map((w) => w.effectiveHostId!));
+      if (hosts.size === 1) return [...hosts][0]!;
+    }
   }
   return null;
 }
@@ -441,7 +458,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     installQueueByHost.set(hostId, cleanup);
     return next;
   }
-  let diagHydrated = false, latestRemoteVersion: string | null = null, localCliPath: string | null = null, activeHostId = "local";
+  let diagHydrated = false, latestRemoteVersion: string | null = null, localCliPath: string | null = null, activeHostId = "local", focusedHostId: string | null = null;
 
   async function ensureDiagHydrated(orca: OrcaWorkerApi): Promise<void> {
     if (diagHydrated) return;
@@ -559,9 +576,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         return opts.publish ? running.promise.then((s) => { if (isLatestSeq(running.seq, s.hostId)) orca.panels.post("snapshot.updated", s); return s; }) : running.promise;
       }
       const hit = recent.get(key);
-      if (hit && Date.now() - hit.atMs < reuseMs) {
+      if (hit && Date.now() - hit.atMs < reuseMs && (hit.snap.hostId === requestedHostId || focusedHostId !== requestedHostId)) {
         const { seq } = snapshotTracker.begin(requestedHostId, key);
         const stamped: CockpitSnapshot = { ...hit.snap, seq };
+        if (snapshotTracker.isGlobalLatest(seq)) activeHostId = stamped.hostId;
         latestResultByHost.set(requestedHostId, stamped);
         if (opts.publish) orca.panels.post("snapshot.updated", stamped);
         const hostStale = Boolean(stamped.hosts.find((h) => h.hostId === stamped.hostId)?.stale);
@@ -703,7 +721,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     } else {
       verRes = preCheckedVersion && hostId === requestedHostId ? preCheckedVersion : await getHostVersion(orca, hostId);
-      if (!verRes.ok && /ENOENT/i.test(verRes.error ?? "") && remoteHostIds.length > 0) {
+      if (focusedHostId !== "local" && !verRes.ok && /ENOENT/i.test(verRes.error ?? "") && remoteHostIds.length > 0) {
         const candidate = remoteHostIds[0]!;
         const candidateVer = await getHostVersion(orca, candidate);
         if (candidateVer.ok) {
@@ -851,19 +869,23 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
     let lastObservedFocusKey: string | null | undefined = undefined;
     let lastPostedFocusKey: string | null | undefined = undefined;
+    let lastPostedHostId: string | null = null;
     let workspaceChangeSeq = 0;
+    let focusMutationSeq = 0;
 
     orca.panels.handle<WorkspaceHostRequest, WorkspaceHostResponse>("workspace.host", async (req) => {
       const hasOverride = Boolean(req && (req.workspaceId || req.branch || req.displayName));
-      const startSeq = workspaceChangeSeq;
+      const startMutationSeq = focusMutationSeq;
       const startedAt = Date.now();
       const res = await resolveFocusedWorkspaceHost(orca, hasOverride ? req : undefined);
-      if (!hasOverride && startSeq !== workspaceChangeSeq) {
+      if (!hasOverride && startMutationSeq !== focusMutationSeq) {
         return { hostId: null, workspaceId: null };
       }
+      if (res.hostId) focusedHostId = res.hostId;
       if (!hasOverride && lastPostedFocusKey === undefined && res.hostId && res.workspaceId && Date.now() - startedAt < 18_000) {
         lastObservedFocusKey = res.workspaceId;
         lastPostedFocusKey = res.workspaceId;
+        lastPostedHostId = res.hostId;
       }
       return res;
     });
@@ -1283,24 +1305,47 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       const ctx = (payload as OrcaWorkspaceChangedEvent).context ?? null;
       const seq = ++workspaceChangeSeq;
       if (!ctx) {
+        focusMutationSeq += 1;
+        focusedHostId = null;
         const hadFocus = lastObservedFocusKey !== null || lastPostedFocusKey !== null;
         lastObservedFocusKey = null;
         lastPostedFocusKey = null;
+        lastPostedHostId = null;
         if (hadFocus) {
           orca.panels.post("workspace.host.changed", { hostId: null, workspaceId: null } satisfies WorkspaceHostChangedEvent);
         }
         return;
       }
       const focusKey = workspaceContextKey(ctx);
-      if (focusKey && focusKey === lastObservedFocusKey && focusKey === lastPostedFocusKey) {
+      const sameResolvedWorkspace = Boolean(focusKey && focusKey === lastObservedFocusKey && focusKey === lastPostedFocusKey);
+      if (!sameResolvedWorkspace) {
+        focusMutationSeq += 1;
+        lastObservedFocusKey = focusKey;
+      }
+      const resolved = await resolveFocusedWorkspaceHost(orca, ctx);
+      if (seq !== workspaceChangeSeq) return;
+      if (sameResolvedWorkspace) {
+        if (resolved.hostId && resolved.hostId !== lastPostedHostId) {
+          const prevPostedHost = lastPostedHostId;
+          lastPostedHostId = resolved.hostId;
+          focusedHostId = resolved.hostId;
+          if (activeHostId === prevPostedHost) activeHostId = resolved.hostId;
+          const event: WorkspaceHostChangedEvent = {
+            hostId: resolved.hostId,
+            workspaceId: resolved.workspaceId ?? focusKey,
+            ...(resolved.hostLabel ? { hostLabel: resolved.hostLabel } : {}),
+          };
+          orca.panels.post("workspace.host.changed", event);
+          await fetchSnapshot(orca, activeHostId, null, { publish: true });
+          return;
+        }
         await refreshActive();
         return;
       }
-      lastObservedFocusKey = focusKey;
-      const resolved = await resolveFocusedWorkspaceHost(orca, ctx);
-      if (seq !== workspaceChangeSeq) return;
       if (resolved.hostId) {
         if (focusKey) lastPostedFocusKey = focusKey;
+        lastPostedHostId = resolved.hostId;
+        focusedHostId = resolved.hostId;
         const prevHost = activeHostId;
         activeHostId = resolved.hostId;
         const event: WorkspaceHostChangedEvent = {
@@ -1315,6 +1360,8 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         }
       } else {
         lastPostedFocusKey = null;
+        lastPostedHostId = null;
+        focusedHostId = null;
         orca.panels.post("workspace.host.changed", {
           hostId: null,
           workspaceId: resolved.workspaceId ?? focusKey,
