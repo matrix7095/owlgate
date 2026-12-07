@@ -47,6 +47,8 @@ const snapshot = atom<CockpitSnapshot | null>(null);
 const knownHosts = atom<readonly HostStatusView[]>(DEFAULT_HOSTS);
 const loading = atom<boolean>(true);
 const refreshing = atom<boolean>(false);
+const freshHosts = atom<Readonly<Record<string, boolean>>>({});
+const nowTick = atom<number>(Date.now());
 const pendingAction = atom<string | null>(null);
 const feedback = atom<{ tone: Tone; text: string } | null>(null);
 const confirmForge = atom<{ readonly hostId: string; readonly repoPath: string } | null>(null);
@@ -267,10 +269,31 @@ export function candidateSummary(entryView: ChainEntryView, catalog: readonly Mo
   return `${aLabel} · ${name} · ${eLabel}`;
 }
 const AGENT_STATE_LABELS: Record<string, string> = { working: "工作中", blocked: "等待处理", waiting: "等待处理", done: "已完成" };
+export function formatAgeSince(iso: string | undefined, nowMs = Date.now()): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "";
+  const sec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (sec < 60) return `更新于 ${sec} 秒前`;
+  if (sec < 3600) return `更新于 ${Math.floor(sec / 60)} 分钟前`;
+  return `更新于 ${Math.floor(sec / 3600)} 小时前`;
+}
+export function computeRunElapsedSec(
+  run: Pick<ActiveRunView, "startedAt" | "updatedAt" | "elapsedSec">,
+  nowMs = Date.now(),
+): number {
+  const refIso = run.startedAt || run.updatedAt;
+  if (refIso) {
+    const parsed = Date.parse(refIso);
+    if (Number.isFinite(parsed)) return Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  }
+  return Math.max(0, run.elapsedSec);
+}
 /** Active run line: branch, the coding agent Orca sees there, and how long the run has been going. */
-export function activeRunLine(run: ActiveRunView): string {
+export function activeRunLine(run: ActiveRunView, nowMs = Date.now()): string {
   const author = run.authorAgent ? `${AGENT_LABELS[run.authorAgent] ?? run.authorAgent} ${AGENT_STATE_LABELS[run.authorState ?? ""] ?? run.authorState ?? ""}`.trim() : null;
-  return [run.branch, author, run.elapsedSec > 0 ? `已运行 ${formatDuration(run.elapsedSec * 1000)}` : null].filter(Boolean).join(" · ") || "审查中";
+  const elapsedSec = computeRunElapsedSec(run, nowMs);
+  return [run.branch, author, elapsedSec > 0 ? `已运行 ${formatDuration(elapsedSec * 1000)}` : null].filter(Boolean).join(" · ") || "审查中";
 }
 function decisionTone(d: string): Tone {
   const u = d.toUpperCase();
@@ -304,6 +327,10 @@ let modelsReqHost: string | null = null;
 let verdictReqSeq = 0;
 let diagReqSeq = 0;
 let actionSeq = 0;
+let panelOpenAtMs: number | null = null;
+let recordedFirstPaint = false;
+let recordedInteractive = false;
+let lastPresenceExpiryRefreshKey = "";
 let hostSyncSeq = 0;
 let currentWorkspaceId: string | null = null;
 let lastSyncedWorkspaceId: string | null = null;
@@ -400,11 +427,34 @@ function buildFallbackDiagText(hostId: string, snap: CockpitSnapshot | null): st
   return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
 }
 
-function applySnapshot(next: CockpitSnapshot): void {
+function shouldRejectCrossHostSnapshot(next: CockpitSnapshot, unsolicited: boolean): boolean {
+  const prevHost = read(selectedHost);
+  if (!next.hostId || next.hostId === prevHost) return false;
+  if (next.fromCache) return true;
+  if (unsolicited) return true;
+  const prevHostPruned = Boolean(next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
+  if (prevHost !== "local") return !prevHostPruned;
+  const currentSnap = read(snapshot);
+  const localHealthy = Boolean(
+    currentSnap &&
+      currentSnap.hostId === "local" &&
+      !currentSnap.fromCache &&
+      !currentSnap.cliMissing &&
+      currentSnap.protocolCompatible &&
+      !currentSnap.hosts.find((h) => h.hostId === "local")?.stale,
+  );
+  if (localHealthy || lastSyncedHostId === "local" || manualPinnedWorkspaceId !== null) return true;
+  return false;
+}
+
+export function applySnapshot(next: CockpitSnapshot): void {
+  const currentSnap = read(snapshot);
+  if (next.fromCache === true && currentSnap && currentSnap.hostId === next.hostId && currentSnap.fromCache !== true) {
+    return;
+  }
   const prevHost = read(selectedHost);
   const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
-  const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
-  if (hostChanged && prevHost !== "local" && !prevHostPruned) return;
+  if (shouldRejectCrossHostSnapshot(next, false)) return;
   if (!next.fromCache && typeof next.seq === "number") {
     if (next.seq < (lastSnapSeqByHost.get(next.hostId) ?? 0)) return;
     lastSnapSeqByHost.set(next.hostId, next.seq);
@@ -412,6 +462,18 @@ function applySnapshot(next: CockpitSnapshot): void {
   set(snapshot, next);
   if (next.hosts.length > 0) set(knownHosts, next.hosts);
   set(loading, false);
+  const nextHostStale = Boolean(next.hosts.find((h) => h.hostId === next.hostId)?.stale);
+  if (!next.fromCache) {
+    const prevFresh = read(freshHosts);
+    if (!prevFresh[next.hostId]) {
+      set(freshHosts, { ...prevFresh, [next.hostId]: true });
+    }
+  }
+  if (panelOpenAtMs !== null && !recordedFirstPaint) {
+    recordedFirstPaint = true;
+    const ms = Math.max(0, Date.now() - panelOpenAtMs);
+    recordPanelLog("info", "panel.firstPaint", `ms=${ms} fromCache=${String(Boolean(next.fromCache))}`, next.hostId);
+  }
   if (hostChanged) {
     set(selectedHost, next.hostId);
     set(orcaModels, []);
@@ -438,6 +500,18 @@ function applySnapshot(next: CockpitSnapshot): void {
     reviewer: touched.reviewer ? prevDrafts.reviewer : next.roleChains.reviewer,
     oracle: touched.oracle ? prevDrafts.oracle : next.roleChains.oracle,
   });
+  if (
+    panelOpenAtMs !== null &&
+    !recordedInteractive &&
+    !next.fromCache &&
+    !nextHostStale &&
+    !next.cliMissing &&
+    next.protocolCompatible
+  ) {
+    recordedInteractive = true;
+    const ms = Math.max(0, Date.now() - panelOpenAtMs);
+    recordPanelLog("info", "panel.interactive", `ms=${ms}`, next.hostId);
+  }
   if (hostChanged) {
     void loadModels();
     void loadDiagnostics();
@@ -552,6 +626,7 @@ async function switchHost(
   }
   set(selectedHost, next);
   set(snapshot, null);
+  set(freshHosts, { ...read(freshHosts), [next]: false });
   set(selectedRepo, "");
   set(pendingAction, null);
   set(feedback, null);
@@ -598,6 +673,8 @@ async function initPanelHost(): Promise<void> {
   const startSeq = hostSyncSeq;
   let initialHost = read(selectedHost);
   let resolvedHostLabel: string | null | undefined = undefined;
+  // Start local disk-cache paint concurrently so workspace discovery never blocks first paint.
+  void loadCachedSnapshot(initialHost);
   try {
     const resolved = await plugin.request<WorkspaceHostResponse>("workspace.host", {}, { timeoutMs: 20_000 });
     startupHostResolved = true;
@@ -655,6 +732,11 @@ async function initPanelHost(): Promise<void> {
 }
 
 export function setup(ctx: PanelContext): void {
+  panelOpenAtMs = Date.now();
+  recordedFirstPaint = false;
+  recordedInteractive = false;
+  set(freshHosts, {});
+  set(nowTick, panelOpenAtMs);
   currentWorkspaceId = null;
   lastSyncedWorkspaceId = null;
   lastSyncedHostId = null;
@@ -665,7 +747,7 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on("snapshot.updated", (payload) => {
       const next = payload as CockpitSnapshot;
-      if (next.hostId && next.hostId !== read(selectedHost)) return;
+      if (shouldRejectCrossHostSnapshot(next, true)) return;
       if (read(refreshing) && read(selectedRepo) && next.selectedRepo !== read(selectedRepo)) return;
       applySnapshot(next);
     }),
@@ -679,11 +761,28 @@ export function setup(ctx: PanelContext): void {
       applyWorkspaceHostEvent(ev);
     }),
   );
-  // Idle, the worker pushes snapshot.updated on agent and workspace events; only a running review's elapsed time needs polling.
-  const timer = setInterval(() => {
-    if (read(ctx.visible) && !read(pendingAction) && read(snapshot)?.activeRuns.length) void refreshSnapshot();
+  // Local 1s clock updates active run elapsed time and "更新于 N 秒前" without remote polling.
+  const clockTimer = setInterval(() => {
+    const cur = read(snapshot);
+    if (!read(ctx.visible) || !cur) return;
+    const now = Date.now();
+    set(nowTick, now);
+    if (cur.presenceExpiresAt && !read(pendingAction)) {
+      const expMs = Date.parse(cur.presenceExpiresAt);
+      const expKey = `${cur.hostId}|${cur.presenceExpiresAt}`;
+      if (Number.isFinite(expMs) && now >= expMs && lastPresenceExpiryRefreshKey !== expKey) {
+        lastPresenceExpiryRefreshKey = expKey;
+        void refreshSnapshot(undefined, true);
+      }
+    }
+  }, 1_000);
+  ctx.subscriptions.push({ dispose: () => clearInterval(clockTimer) });
+  // Only poll when live event channel is down (backoff / one-shot SSH fallback); write buttons stay enabled.
+  const pollTimer = setInterval(() => {
+    const cur = read(snapshot);
+    if (read(ctx.visible) && !read(pendingAction) && cur && cur.liveEvents === false) void refreshSnapshot();
   }, 30_000);
-  ctx.subscriptions.push({ dispose: () => clearInterval(timer) });
+  ctx.subscriptions.push({ dispose: () => clearInterval(pollTimer) });
   void initPanelHost();
 }
 
@@ -695,7 +794,11 @@ async function runAction(key: string, fn: () => Promise<ActionResult>, okText: s
   try {
     const res = await fn();
     if (!res.ok) {
-      recordPanelLog("error", `action.${key}`, res.message ?? res.error ?? "操作失败", actionHost);
+      const errMsg = res.message ?? res.error ?? "操作失败";
+      recordPanelLog("error", `action.${key}`, errMsg, actionHost);
+      if (/timeout|超时/i.test(errMsg) && read(selectedHost) === actionHost) {
+        void refreshSnapshot(undefined, true);
+      }
     }
     if (read(selectedHost) === actionHost) {
       set(
@@ -711,6 +814,7 @@ async function runAction(key: string, fn: () => Promise<ActionResult>, okText: s
     const msg = err instanceof Error ? err.message : String(err);
     recordPanelLog("error", `action.${key}`, msg, actionHost);
     if (read(selectedHost) === actionHost) {
+      if (/timeout|超时/i.test(msg)) void refreshSnapshot(undefined, true);
       set(feedback, { tone: "danger", text: msg });
       void loadDiagnostics();
     }
@@ -729,11 +833,13 @@ function normalizeRoleChain(rc: RoleChainView): RoleChainView {
 
 function editChain(role: GateRole, fn: (prev: RoleChainView) => RoleChainView): void {
   const cur = read(snapshot);
+  const curHost = read(selectedHost);
   const curRepo = read(selectedRepo);
+  const hasFresh = Boolean(read(freshHosts)[curHost]);
   if (
     !cur ||
-    cur.fromCache ||
-    cur.hostId !== read(selectedHost) ||
+    !hasFresh ||
+    cur.hostId !== curHost ||
     cur.cliMissing ||
     !cur.protocolCompatible ||
     !cur.configLoaded ||
@@ -805,9 +911,15 @@ export default function Panel() {
 
   const currentHostStale = Boolean(currentHost?.stale);
   const cliOk = Boolean(snap && !snap.cliMissing && snap.protocolCompatible);
-  const staleOrCached = Boolean(snap?.fromCache) || currentHostStale;
+  const hasFreshForHost = Boolean(read(freshHosts)[hostId]);
   const repoSynced = !repoPath || snap?.selectedRepo === repoPath;
-  const configOk = Boolean(cliOk && !staleOrCached && snap?.configLoaded && repoSynced);
+  const liveReady = Boolean(cliOk && repoSynced && hasFreshForHost && !currentHostStale);
+  const configOk = Boolean(liveReady && snap?.configLoaded);
+  const nowMs = read(nowTick);
+  if (liveReady && panelOpenAtMs !== null && !recordedInteractive) {
+    recordedInteractive = true;
+    recordPanelLog("info", "panel.interactive", `ms=${Math.max(0, Date.now() - panelOpenAtMs)}`, hostId);
+  }
   const reviewerSet = (snap?.roleChains.reviewer.chain.length ?? 0) > 0;
   const setupDone = cliOk && reviewerSet;
   const targetCliVersion = snap?.latestCliVersion ?? snap?.pluginVersion ?? null;
@@ -1065,7 +1177,6 @@ export default function Panel() {
                   <List label={n}>
                     <ListItem
                       current={isOpen}
-                      disabled={locked}
                       onPress={() => togglePicker(i, e)}
                     >
                       <Row {...RB} gap="xs">
@@ -1255,7 +1366,7 @@ export default function Panel() {
               {label(`jump-${activeEsc.runId}`, "回到主会话", "跳转中…")}
             </Button>
           ) : null}
-          <Button {...BO} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(activeEsc.runId, activeEsc.repo)}>
+          <Button {...BO} disabled={isBusy || !liveReady} onPress={() => dismissEscalation(activeEsc.runId, activeEsc.repo)}>
             {label(`dismiss-${activeEsc.runId}`, "标记已处理", "处理中…")}
           </Button>
         </Row>
@@ -1458,7 +1569,7 @@ export default function Panel() {
               ) : <Text {...MX}>无已打开仓库</Text>}
               {repoPath ? (() => {
                 const activeDefense = repoSynced ? defense : undefined;
-                const repoReady = Boolean(cliOk && !staleOrCached && repoSynced && !read(refreshing));
+                const repoReady = liveReady;
                 const forgeReady = Boolean(repoReady && activeDefense?.forgeTokenPresent);
                 const forgeTarget = read(confirmForge);
                 const forgeConfirming = Boolean(forgeTarget && forgeTarget.hostId === hostId && forgeTarget.repoPath === repoPath && forgeReady);
@@ -1500,10 +1611,10 @@ export default function Panel() {
               ]} />
               {snap?.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Text {...MX}>本机 CLI 随插件打包，请在 Orca 插件管理中更新插件</Text> : null}
               <Row gap="xs" wrap>
-                {snap?.cliMissing && canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || Boolean(snap?.fromCache)} onPress={() => installCli()}>{label("install", "安装 CLI", "安装中…")}</Button>
-                  : snap?.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || staleOrCached} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", `升级至 v${targetCliVersion}`, "升级中…")}</Button> : null}
+                {snap?.cliMissing && canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || !hasFreshForHost} onPress={() => installCli()}>{label("install", "安装 CLI", "安装中…")}</Button>
+                  : snap?.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || !liveReady} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", `升级至 v${targetCliVersion}`, "升级中…")}</Button> : null}
                 <Button {...BO} disabled={isBusy} onPress={() => void checkUpdate()}>{label("check-update", "检查更新", "检查中…")}</Button>
-                {canUpgrade && snap && !snap.cliMissing ? <Button {...BG} icon="download" disabled={isBusy || staleOrCached} onPress={() => installCli({ reinstall: true })}>重装</Button> : null}
+                {canUpgrade && snap && !snap.cliMissing ? <Button {...BG} icon="download" disabled={isBusy || !liveReady} onPress={() => installCli({ reinstall: true })}>重装</Button> : null}
               </Row>
             </Box>
             <Collapsible title="排查日志" description={diag.count > 0 ? `${diag.count} 条` : "暂无记录"}>
@@ -1555,7 +1666,7 @@ export default function Panel() {
                             </Button>
                           ) : null}
                           <Button {...BO} disabled={isBusy} onPress={() => void openVerdict(esc.runId, true)}>查看详情</Button>
-                          <Button {...BG} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(esc.runId, esc.repo)}>
+                          <Button {...BG} disabled={isBusy || !liveReady} onPress={() => dismissEscalation(esc.runId, esc.repo)}>
                             {label(`dismiss-${esc.runId}`, "标记已处理", "处理中…")}
                           </Button>
                         </Row>
@@ -1569,7 +1680,7 @@ export default function Panel() {
           {snap && snap.activeRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">运行中</Text><Badge tone="accent">{snap.activeRuns.length}</Badge></Row>
-              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${runDisplayRepo(run) ? `${runDisplayRepo(run)} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" onPress={() => void openVerdict(run.runId, true)} />)}</List>
+              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${runDisplayRepo(run) ? `${runDisplayRepo(run)} · ` : ""}${run.gateLabel}`} description={activeRunLine(run, nowMs)} icon="activity" onPress={() => void openVerdict(run.runId, true)} />)}</List>
             </Box>
           ) : null}
           {snap && cliOk ? (
@@ -1628,9 +1739,15 @@ export default function Panel() {
           <Box maxWidth={140}>
             <Select label="主机" labelHidden value={hostId} options={hostOptions.some((o) => o.value === hostId) ? hostOptions : [{ value: hostId, label: hostButtonLabel }, ...hostOptions]} onChange={(v: string) => void switchHost(v, { manual: true })} />
           </Box>
-          <IconButton icon="refresh" label="刷新" tooltip="刷新" {...BG} disabled={isBusy || read(refreshing)} onPress={() => void refreshSnapshot(undefined, true)} />
+          <IconButton icon="refresh" label="刷新" tooltip="刷新" {...BG} onPress={() => void refreshSnapshot(undefined, true)} />
         </Row>
       </Row>
+      {snap?.refreshedAt || read(refreshing) ? (
+        <Row {...RA}>
+          {snap?.refreshedAt ? <Text {...MX}>{formatAgeSince(snap.refreshedAt, nowMs)}</Text> : null}
+          {read(refreshing) || snap?.fromCache ? <Spinner label="同步中" labelHidden /> : null}
+        </Row>
+      ) : null}
       {note ? (
         <Callout tone={note.tone} title={redactPanelText(note.text)}>
           <Row {...RA}>
@@ -1643,7 +1760,7 @@ export default function Panel() {
       {snap && !setupDone && !inSettings ? (
         <Box {...CARD}>
           <Text size="xs" weight="semibold">初始化</Text>
-          <StepRow n={1} done={cliOk} title="安装 CLI" {...(!cliOk ? { hint: redactPanelText(snap.protocolNotice ?? "未检测到 owlgate") } : {})} action={<Button {...BS} disabled={isBusy || Boolean(snap.fromCache)} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button>} />
+          <StepRow n={1} done={cliOk} title="安装 CLI" {...(!cliOk ? { hint: redactPanelText(snap.protocolNotice ?? "未检测到 owlgate") } : {})} action={<Button {...BS} disabled={isBusy || !hasFreshForHost} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button>} />
           <StepRow n={2} done={reviewerSet} title="配置审查模型" action={<Button {...BS} disabled={!cliOk} onPress={() => { set(settingsTab, "models"); set(settingsOpen, true); }}>去配置</Button>} />
         </Box>
       ) : null}
@@ -1655,12 +1772,12 @@ export default function Panel() {
           {snap?.cliMissing ? (
             <Row {...RA}>
               <Badge tone="danger">CLI 未安装</Badge>
-              {canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || Boolean(snap?.fromCache)} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button> : null}
+              {canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || !hasFreshForHost} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button> : null}
             </Row>
           ) : snap?.cliVersion ? (
             <Row {...RA}>
               <Text {...MX}>· CLI v{snap.cliVersion}</Text>
-              {snap.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || staleOrCached} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", "升级", "升级中…")}</Button>
+              {snap.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || !liveReady} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", "升级", "升级中…")}</Button>
                 : snap.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Badge tone="accent">有新版</Badge> : null}
             </Row>
           ) : <Text {...MX}>{snap ? "CLI —" : "…"}</Text>}
@@ -1680,7 +1797,7 @@ export default function Panel() {
                           ? `定时托管中（${snap.overnightWindow.start}–${snap.overnightWindow.end} · ${snap.overnightWindow.timezone || "UTC"}），点击切回在线`
                           : "托管中，点击切回在线"
                     }
-                    disabled={isBusy || staleOrCached}
+                    disabled={isBusy || !liveReady}
                     onPress={() => setPresence("online")}
                   >
                     {label(
@@ -1697,13 +1814,13 @@ export default function Panel() {
                         ? `开启 8 小时临时托管（定时托管：${snap.overnightWindow.start}–${snap.overnightWindow.end} · ${snap.overnightWindow.timezone || "UTC"}）`
                         : "开启 8 小时临时托管（定时托管已关闭）"
                     }
-                    disabled={isBusy || staleOrCached}
+                    disabled={isBusy || !liveReady}
                     onPress={() => setPresence("resting")}
                   >
                     {label("presence-resting", "托管 8h")}
                   </Button>
                 )}
-              <IconButton icon={snap.paused ? "play" : "pause"} label={snap.paused ? "恢复派发" : "暂停派发"} tooltip={snap.paused ? "恢复派发" : "暂停派发"} variant={snap.paused ? "solid" : "ghost"} tone={snap.paused ? "warning" : "neutral"} size="xs" disabled={isBusy || staleOrCached} onPress={togglePause} />
+              <IconButton icon={snap.paused ? "play" : "pause"} label={snap.paused ? "恢复派发" : "暂停派发"} tooltip={snap.paused ? "恢复派发" : "暂停派发"} variant={snap.paused ? "solid" : "ghost"} tone={snap.paused ? "warning" : "neutral"} size="xs" disabled={isBusy || !liveReady} onPress={togglePause} />
             </Row>
           ) : null}
           <IconButton icon="settings" label="设置" tooltip={inSettings ? "返回主界面" : "设置"} variant={inSettings ? "solid" : "ghost"} tone={chainsDirty || windowDirty ? "accent" : "neutral"} size="xs" onPress={() => { const nextOpen = !inSettings; set(settingsOpen, nextOpen); if (!nextOpen) { set(openPicker, null); set(pickerQuery, ""); } if (nextOpen && read(settingsTab) === "system") void loadDiagnostics(); }} />

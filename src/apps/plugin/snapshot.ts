@@ -35,6 +35,7 @@ export function buildStaleSnapshot(input: {
   readonly latestCliVersion?: string | null;
   readonly cliUpdateAvailable?: boolean;
   readonly cliCanUpgrade?: boolean;
+  readonly liveEvents?: boolean;
   readonly localCliPath: string | null;
   readonly discoverySummary: string;
   readonly refreshedAt: string;
@@ -69,6 +70,7 @@ export function buildStaleSnapshot(input: {
     ...(input.latestCliVersion !== undefined ? { latestCliVersion: input.latestCliVersion } : {}),
     ...(input.cliUpdateAvailable !== undefined ? { cliUpdateAvailable: input.cliUpdateAvailable } : {}),
     ...(input.cliCanUpgrade !== undefined ? { cliCanUpgrade: input.cliCanUpgrade } : {}),
+    liveEvents: input.liveEvents ?? false,
     localCliPath: input.localCliPath,
     discoverySummary: input.discoverySummary,
     refreshedAt: input.refreshedAt,
@@ -90,6 +92,7 @@ export function buildLiveSnapshot(input: {
   readonly latestCliVersion?: string | null;
   readonly cliUpdateAvailable?: boolean;
   readonly cliCanUpgrade?: boolean;
+  readonly liveEvents?: boolean;
   readonly localCliPath: string | null;
   readonly discoverySummary: string;
   readonly refreshedAt: string;
@@ -136,6 +139,8 @@ export function buildLiveSnapshot(input: {
       agentModel: "auto",
       crossVendor: true,
       elapsedSec: typeof r["created_at"] === "string" && Number.isFinite(nowMs) ? Math.max(0, Math.round((nowMs - Date.parse(r["created_at"])) / 1000)) || 0 : 0,
+      ...(typeof r["created_at"] === "string" && r["created_at"] ? { startedAt: r["created_at"] } : {}),
+      ...(typeof r["updated_at"] === "string" && r["updated_at"] ? { updatedAt: r["updated_at"] } : {}),
       terminalId: null,
       workspaceId: null,
       ...(typeof r["branch"] === "string" && r["branch"] ? { branch: r["branch"] } : {}),
@@ -245,6 +250,7 @@ export function buildLiveSnapshot(input: {
     ...(input.latestCliVersion !== undefined ? { latestCliVersion: input.latestCliVersion } : {}),
     ...(input.cliUpdateAvailable !== undefined ? { cliUpdateAvailable: input.cliUpdateAvailable } : {}),
     ...(input.cliCanUpgrade !== undefined ? { cliCanUpgrade: input.cliCanUpgrade } : {}),
+    liveEvents: input.liveEvents ?? false,
     localCliPath: input.localCliPath,
     discoverySummary: input.discoverySummary,
     refreshedAt: input.refreshedAt,

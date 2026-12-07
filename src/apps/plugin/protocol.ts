@@ -8,6 +8,8 @@ export interface ActiveRunView {
   readonly agentModel: string;
   readonly crossVendor: boolean;
   readonly elapsedSec: number;
+  readonly startedAt?: string;
+  readonly updatedAt?: string;
   readonly terminalId: string | null;
   readonly workspaceId: string | null;
   readonly repo?: string;
@@ -165,6 +167,7 @@ export interface CockpitSnapshot {
   readonly cliUpdateAvailable?: boolean;
   readonly cliCanUpgrade?: boolean;
   readonly fromCache?: boolean;
+  readonly liveEvents?: boolean;
   readonly seq?: number;
   readonly localCliPath?: string | null;
   readonly discoverySummary?: string;
