@@ -431,6 +431,7 @@ function shouldRejectCrossHostSnapshot(next: CockpitSnapshot, unsolicited: boole
   const prevHost = read(selectedHost);
   if (!next.hostId || next.hostId === prevHost) return false;
   if (next.fromCache) return true;
+  if (unsolicited) return true;
   const prevHostPruned = Boolean(next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
   if (prevHost !== "local") return !prevHostPruned;
   const currentSnap = read(snapshot);
@@ -443,7 +444,6 @@ function shouldRejectCrossHostSnapshot(next: CockpitSnapshot, unsolicited: boole
       !currentSnap.hosts.find((h) => h.hostId === "local")?.stale,
   );
   if (localHealthy || lastSyncedHostId === "local" || manualPinnedWorkspaceId !== null) return true;
-  if (unsolicited && (!startupHostResolved || read(refreshing))) return true;
   return false;
 }
 
@@ -814,6 +814,7 @@ async function runAction(key: string, fn: () => Promise<ActionResult>, okText: s
     const msg = err instanceof Error ? err.message : String(err);
     recordPanelLog("error", `action.${key}`, msg, actionHost);
     if (read(selectedHost) === actionHost) {
+      if (/timeout|超时/i.test(msg)) void refreshSnapshot(undefined, true);
       set(feedback, { tone: "danger", text: msg });
       void loadDiagnostics();
     }

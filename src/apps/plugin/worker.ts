@@ -1,7 +1,7 @@
 import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { OrcaWorkerApi, OrcaWorkspaceChangedEvent, OrcaWorkspaceContext } from "orca/worker";
-import { defaultStateDir } from "../../adapters/fs/config.js";
 import { PROTOCOL_VERSION } from "../../kernel/ports.js";
 import type {
   CockpitSnapshot,
@@ -552,10 +552,14 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     return { alias, isWindows: Boolean(obj.isWindows), atMs: obj.atMs, targetHash: obj.targetHash };
   }
 
+  function defaultLocalStateDir(): string {
+    return process.env["OWLGATE_STATE_DIR"] ?? join(homedir(), ".local", "state", "owlgate");
+  }
+
   function isPersistedWorktreeFreshForEnv(envName: string, wt: PersistedEnvWorktree): boolean {
     const expectedIdentity = pairedIdentityByHost.get(`${PAIRED_ENV_PREFIX}${envName}`);
-    if (!expectedIdentity) return true;
-    return wt.identity === expectedIdentity;
+    if (wt.identity) return expectedIdentity === wt.identity;
+    return !expectedIdentity;
   }
 
   function invalidatePersistedEnvWorktree(envName: string, orca?: OrcaWorkerApi): void {
@@ -568,7 +572,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   async function readPersistedEnvWorktree(orca: OrcaWorkerApi, envName: string): Promise<PersistedEnvWorktree | null> {
     const mem = persistedEnvWorktrees.get(envName);
     if (mem) {
-      if (isPersistedWorktreeFreshForEnv(envName, mem)) return mem;
+      if (isPersistedWorktreeFreshForEnv(envName, mem)) {
+        seedEnvWorktreeCache(envName, mem);
+        return mem;
+      }
       invalidatePersistedEnvWorktree(envName, orca);
       return null;
     }
@@ -727,11 +734,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca: OrcaWorkerApi,
     requestedHostId: string,
     requestedRepoPath?: string | null,
-    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean; readonly allowLocalFallback?: boolean; readonly selectHost?: boolean } = {},
+    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean; readonly allowLocalFallback?: boolean; readonly selectHost?: boolean; readonly selSeq?: number } = {},
   ): Promise<CockpitSnapshot> {
     if (requestedRepoPath) selectedRepoByHost.set(requestedHostId, requestedRepoPath);
     const selectHost = opts.selectHost ?? !opts.background;
-    const selSeq = selectHost ? ++hostSelectionSeq : -1;
+    const selSeq = opts.selSeq !== undefined ? opts.selSeq : (selectHost ? ++hostSelectionSeq : -1);
     const key = `${requestedHostId}|${requestedRepoPath ?? ""}`;
     const reuseMs = requestedHostId === "local" ? LOCAL_SNAPSHOT_REUSE_MS : REMOTE_SNAPSHOT_REUSE_MS;
     const allowLocalFallback = opts.allowLocalFallback !== false && focusedHostId === null;
@@ -960,7 +967,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     }
 
-    if (selectHost && (snapshotTracker.isGlobalLatest(seq) || selSeq === hostSelectionSeq)) activeHostId = hostId;
+    if (selectHost && selSeq === hostSelectionSeq) activeHostId = hostId;
 
     const discoverySummary = [
       `orca-hosts=${cliHostsRes.hosts.map((h) => h.label).join(",") || "none"}`,
@@ -1028,12 +1035,17 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     const cliVersion = normalizeVersion(rawCliVersion);
     const cliUpdateAvailable = Boolean(cliVersion && compareSemver(cliVersion, targetCliVersion) < 0);
     const cliCanUpgrade = canUpgradeHost(hostId, cliVersion, targetCliVersion);
+    const statusProtocolRange = !configLoaded && typeof statusRes?.output?.data?.["protocolRange"] === "string"
+      ? statusRes.output.data["protocolRange"]
+      : "";
     const protocolRange = configLoaded && typeof cfgRes.output!.data!["protocolRange"] === "string"
       ? cfgRes.output!.data!["protocolRange"]
-      : "";
+      : statusProtocolRange;
     const compatible = configLoaded
       ? isProtocolVersionCompatible(protocolRange)
-      : statusRes?.output?.protocol_version === PROTOCOL_VERSION;
+      : statusProtocolRange
+        ? isProtocolVersionCompatible(statusProtocolRange)
+        : statusRes?.output?.protocol_version === PROTOCOL_VERSION;
     const protocolNotice = compatible ? null : `请升级 CLI 到兼容版本（当前协议范围: ${protocolRange || "unknown"}）。`;
 
     if (isLatestSeq(seq, hostId)) lastSuccessByHost.set(hostId, nowIso);
@@ -1229,7 +1241,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       notifyLiveEventsLost(closedHostId);
     });
 
-    const localWatchDir = deps.localStateDir !== undefined ? deps.localStateDir : defaultStateDir();
+    const localWatchDir = deps.localStateDir !== undefined ? deps.localStateDir : defaultLocalStateDir();
     if (localWatchDir && existsSync(localWatchDir)) {
       let localWatcher: FSWatcher | null = null;
       let localDebounce: NodeJS.Timeout | null = null;
@@ -1303,7 +1315,6 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
             if (wt) {
               persistedEnvWorktrees.set(envName, wt);
               envWorktreeChecked.add(envName);
-              seedEnvWorktreeCache(envName, wt);
             }
             const aliasEntry = parsePersistedSshAlias(rawAlias);
             if (aliasEntry) seedSshAliasCache(envName, aliasEntry);
@@ -1347,9 +1358,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca.panels.handle<SnapshotGetRequest, CockpitSnapshot>("snapshot.get", async (req) => {
       const targetHost = req?.hostId ?? activeHostId;
       const requestedRepo = req?.repoPath;
+      const reqSelSeq = ++hostSelectionSeq;
       const fallbackOpt = req?.allowLocalFallback !== undefined ? { allowLocalFallback: req.allowLocalFallback } : {};
       if (req?.force === true) {
-        return fetchSnapshot(orca, targetHost, requestedRepo, { force: true, ...fallbackOpt });
+        return fetchSnapshot(orca, targetHost, requestedRepo, { force: true, selSeq: reqSelSeq, ...fallbackOpt });
       }
       const key = `${targetHost}|${requestedRepo ?? ""}`;
       const reuseMs = targetHost === "local" ? LOCAL_SNAPSHOT_REUSE_MS : REMOTE_SNAPSHOT_REUSE_MS;
@@ -1360,7 +1372,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
           if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs, orca);
         }
         if (recent.has(key)) {
-          return fetchSnapshot(orca, targetHost, requestedRepo, fallbackOpt);
+          return fetchSnapshot(orca, targetHost, requestedRepo, { selSeq: reqSelSeq, ...fallbackOpt });
         }
       }
 
@@ -1373,12 +1385,12 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         }
       }
       if (cached && (!requestedRepo || cached.selectedRepo === requestedRepo)) {
-        void fetchSnapshot(orca, targetHost, requestedRepo, { publish: true, ...fallbackOpt }).catch((err: unknown) => {
+        void fetchSnapshot(orca, targetHost, requestedRepo, { publish: true, selSeq: reqSelSeq, ...fallbackOpt }).catch((err: unknown) => {
           logDiag(orca, { level: "warn", event: "snapshot.revalidate", hostId: targetHost, detail: err instanceof Error ? err.message : String(err) });
         });
         return sanitizeSnapshot({ ...cached, fromCache: true });
       }
-      return fetchSnapshot(orca, targetHost, requestedRepo, fallbackOpt);
+      return fetchSnapshot(orca, targetHost, requestedRepo, { selSeq: reqSelSeq, ...fallbackOpt });
     });
 
     orca.panels.handle<ModelsListRequest, ModelsListResponse>("models.list", async (req) => {
@@ -1467,10 +1479,14 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       };
     });
 
-    orca.panels.handle<PauseToggleRequest, { ok: boolean }>("dispatch.pause", async (req) => {
+    orca.panels.handle<PauseToggleRequest, { ok: boolean; error?: string }>("dispatch.pause", async (req) => {
       const res = await callHostCli(orca, req.hostId, [req.action], undefined, { timeoutMs: ACTION_TIMEOUT_MS });
-      if (res.ok) void refreshAfterAction(orca, req.hostId, req.repoPath);
-      return { ok: res.ok };
+      if (res.ok) {
+        void refreshAfterAction(orca, req.hostId, req.repoPath);
+      } else if (/timeout/i.test(res.error ?? "")) {
+        void fetchSnapshot(orca, req.hostId, req.repoPath, { force: true, publish: true, selectHost: false }).catch(() => {});
+      }
+      return { ok: res.ok, ...(res.error ? { error: redactSecrets(res.error) } : {}) };
     });
 
     const extractVer = (r: CliTransportResult) =>
@@ -1620,11 +1636,15 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       return { ok: true };
     });
 
-    orca.panels.handle<PresenceSetRequest, { ok: boolean }>("presence.set", async (req) => {
+    orca.panels.handle<PresenceSetRequest, { ok: boolean; error?: string }>("presence.set", async (req) => {
       const args = ["presence", "set", req.mode, ...(req.duration ? ["--for", req.duration] : [])];
       const res = await callHostCli(orca, req.hostId, args, req.requestId, { timeoutMs: ACTION_TIMEOUT_MS });
-      if (res.ok) void refreshAfterAction(orca, req.hostId, req.repoPath);
-      return { ok: res.ok };
+      if (res.ok) {
+        void refreshAfterAction(orca, req.hostId, req.repoPath);
+      } else if (/timeout/i.test(res.error ?? "")) {
+        void fetchSnapshot(orca, req.hostId, req.repoPath, { force: true, publish: true, selectHost: false }).catch(() => {});
+      }
+      return { ok: res.ok, ...(res.error ? { error: redactSecrets(res.error) } : {}) };
     });
 
     orca.panels.handle<JumpRequest, { ok: boolean }>("jump.open", async (req) => {

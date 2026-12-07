@@ -355,8 +355,8 @@ export function sshEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Pl
 }
 
 /** ControlMaster multiplexing args for one-shot SSH commands; omitted on Windows or if the socket dir cannot be verified private. */
-export function sshMuxArgs(platform: NodeJS.Platform = process.platform): readonly string[] {
-  if (platform === "win32") return [];
+export function sshMuxArgs(platform: NodeJS.Platform = process.platform, routeKey?: string | null): readonly string[] {
+  if (platform === "win32" || routeKey === null) return [];
   const dir = join(tmpdir(), "owlgate-ssh");
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -370,10 +370,11 @@ export function sshMuxArgs(platform: NodeJS.Platform = process.platform): readon
   } catch {
     return [];
   }
+  const routePrefix = routeKey ? `${createHash("sha256").update(routeKey).digest("hex").slice(0, 12)}-` : "";
   return [
     "-o", "ControlMaster=auto",
     "-o", "ControlPersist=10m",
-    "-o", `ControlPath=${join(dir, "%C")}`,
+    "-o", `ControlPath=${join(dir, `${routePrefix}%C`)}`,
   ];
 }
 
@@ -656,7 +657,8 @@ function parseOrcaRuntimeIdJson(stdout: string): string | null {
 const sshAliasIsWindows = new Map<string, boolean>();
 
 async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
-  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ...sshMuxArgs(), alias];
+  const destSpec = await sshConfigDestinationSpec(alias);
+  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ...sshMuxArgs(process.platform, destSpec), alias];
   try {
     const { stdout } = await execFileAsync("ssh", [...sshArgs, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 12_000, env: sshEnv() });
     const id = parseOrcaRuntimeIdJson(stdout);

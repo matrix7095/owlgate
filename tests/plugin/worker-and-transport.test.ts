@@ -2756,6 +2756,52 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(hostBSnap.hostId).toBe("env:HostB");
     expect(((await f24.handlers.get("snapshot.get")!({})) as CockpitSnapshot).hostId).toBe("env:HostB");
 
+    // F4: delayed storage read for A completing after B is selected must not let A become activeHostId.
+    const f4Gate = Promise.withResolvers<void>();
+    const f4Storage = new Map<string, unknown>([["customSshHosts", ["a", "b"]]]);
+    const f4 = createFakeOrca({ storage: f4Storage });
+    const origF4Get = f4.api.storage.get;
+    f4.api.storage.get = async (k: string) => {
+      if (k === "snapshot:direct-ssh:a") await f4Gate.promise;
+      return origF4Get(k);
+    };
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [] }),
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: PLUGIN_VERSION, protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(f4.api);
+    const slowA = f4.handlers.get("snapshot.get")!({ hostId: "direct-ssh:a" });
+    await f4.handlers.get("snapshot.get")!({ hostId: "direct-ssh:b" });
+    f4Gate.resolve();
+    await slowA;
+    expect(((await f4.handlers.get("snapshot.get")!({ force: true })) as CockpitSnapshot).hostId).toBe("direct-ssh:b");
+
+    // F8: unavailable pairing metadata must not reuse an identity-stamped retired envWorktree.
+    const f8Storage = new Map<string, unknown>([
+      ["knownHosts", [{ hostId: "env:UnverifiedBox", label: "UnverifiedBox" }]],
+      ["envWorktree:UnverifiedBox", { selector: "id:retired", isWindows: false, repos: [{ path: "/retired", name: "old" }], identity: "old|old-rt" }],
+    ]);
+    let f8Lists = 0;
+    const f8 = createFakeOrca({ storage: f8Storage });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:UnverifiedBox", label: "UnverifiedBox", envName: "UnverifiedBox" }] }),
+      listPairedEnvironments: () => [],
+      listEnvRepos: () => { f8Lists += 1; return [{ path: "/current", name: "new" }]; },
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: PLUGIN_VERSION, protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(f8.api);
+    const f8Snap = (await f8.handlers.get("snapshot.get")!({ hostId: "env:UnverifiedBox" })) as CockpitSnapshot;
+    expect(f8Snap.selectedRepo).toBe("/current");
+    expect(f8Lists).toBe(1);
+
     // F21 & F23: panel starts snapshot.cached before slow workspace.host resolves, and rejects unsolicited remote push over confirmed local before live local resolves.
     const panelSrc = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
     const { code } = transformSync(panelSrc, { loader: "tsx", format: "cjs", jsxFactory: "h", jsxFragment: "Fragment", target: "es2022" });

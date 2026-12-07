@@ -367,7 +367,12 @@ export class SshServeChannel {
     let msg: { ready?: unknown; serve?: unknown; event?: unknown; id?: unknown; output?: unknown; error?: unknown; [key: string]: unknown };
     try { msg = JSON.parse(line) as typeof msg; } catch { return; }
     this.consecutiveTimeouts = 0;
-    if (msg.ready === true) { this.readyOk = true; this.settleReady(true); return; }
+    if (msg.ready === true) {
+      this.readyOk = true;
+      if (msg.events !== true) this.watchUnavailable = true;
+      this.settleReady(true);
+      return;
+    }
     if (msg.serve === false) { this.serveUnsupported = true; this.close(); return; }
     if (typeof msg.event === "string") {
       this.touch();
@@ -501,7 +506,7 @@ export async function trySshServe(
   sshTarget: string,
   args: readonly string[],
   requestId: string | undefined,
-  opts: RemoteCliOptions & { readonly spawnFn?: SpawnLike; readonly hostId?: string; readonly destinationKey?: string } = {},
+  opts: RemoteCliOptions & { readonly spawnFn?: SpawnLike; readonly hostId?: string; readonly destinationKey?: string | null } = {},
   isWindows = false,
 ): Promise<CliTransportResult | null> {
   if (!isValidSshTarget(sshTarget)) return null;
@@ -509,6 +514,13 @@ export async function trySshServe(
   if (Date.now() < state.retryAtMs) return null;
   if (opts.hostId) bindHostToSshTarget(opts.hostId, sshTarget);
   let channel = sshChannels.get(sshTarget);
+  if (opts.destinationKey === null) {
+    if (channel && !channel.closed) {
+      channel.close();
+      sshChannels.delete(sshTarget);
+    }
+    return null;
+  }
   if (channel && !channel.closed && opts.destinationKey !== undefined && channel.destinationKey !== opts.destinationKey) {
     channel.close();
     sshChannels.delete(sshTarget);
@@ -525,11 +537,13 @@ export async function trySshServe(
     sshChannels.set(sshTarget, channel);
   }
   const res = await channel.request([...args, ...(requestId ? ["--request-id", requestId] : [])], opts.timeoutMs ?? 20_000);
-  if (res) {
-    state.failures = 0;
-    state.retryAtMs = 0;
-    state.longCooldown = false;
-    state.connectedOnce = true;
+  if (res && !channel.closed) {
+    if (res.ok || res.output !== null) {
+      state.failures = 0;
+      state.retryAtMs = 0;
+      state.longCooldown = false;
+      state.connectedOnce = true;
+    }
     return res;
   }
   if (sshChannels.get(sshTarget) === channel) sshChannels.delete(sshTarget);
@@ -547,19 +561,20 @@ export async function trySshServe(
 
 export async function runDirectSshCliAsync(sshTarget: string, args: readonly string[], requestId?: string, opts: RemoteCliOptions = {}): Promise<CliTransportResult> {
   const destKey = await sshConfigDestinationSpec(sshTarget);
-  const fast = await trySshServe(sshTarget, args, requestId, { ...opts, ...(destKey ? { destinationKey: destKey } : {}) });
+  const fast = await trySshServe(sshTarget, args, requestId, { ...opts, destinationKey: destKey });
   if (fast) return fast;
-  const res = await runSshOnce(sshTarget, args, requestId);
+  const res = await runSshOnce(sshTarget, args, requestId, destKey);
   if (res.cliMissing) recordServeLongCooldown(sshTarget);
   return res;
 }
 
-async function runSshOnce(sshTarget: string, args: readonly string[], requestId?: string): Promise<CliTransportResult> {
+async function runSshOnce(sshTarget: string, args: readonly string[], requestId?: string, routeKey?: string | null): Promise<CliTransportResult> {
   if (!isValidSshTarget(sshTarget)) return { ok: false, output: null, stale: true, error: `Invalid SSH target: "${sshTarget}"` };
   try {
+    const resolvedRoute = routeKey === undefined ? await sshConfigDestinationSpec(sshTarget) : routeKey;
     const { stdout } = await execFileAsync(
       "ssh",
-      ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ...sshMuxArgs(), sshTarget, formatRemoteCliCommand(args, requestId)],
+      ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ...sshMuxArgs(process.platform, resolvedRoute), sshTarget, formatRemoteCliCommand(args, requestId)],
       { encoding: "utf8", timeout: 20_000, env: sshEnv() },
     );
     const checked = validateCliOutput(JSON.parse(decodeFrame(stdout).payload) as unknown);
@@ -628,10 +643,10 @@ export async function runRemoteCliViaOrca(
   if (hostId.startsWith(DIRECT_SSH_PREFIX)) {
     const target = hostId.slice(DIRECT_SSH_PREFIX.length);
     const destKey = await sshConfigDestinationSpec(target);
-    const fast = await trySshServe(target, args, requestId, { ...opts, hostId, ...(destKey ? { destinationKey: destKey } : {}) });
+    const fast = await trySshServe(target, args, requestId, { ...opts, hostId, destinationKey: destKey });
     if (fast) { note(`SSH 长连接 · ${target}`); return fast; }
     getHostStats(hostId).fallbacks += 1;
-    const res = await runSshOnce(target, args, requestId);
+    const res = await runSshOnce(target, args, requestId, destKey);
     if (res.cliMissing) recordServeLongCooldown(target);
     note(`SSH 单次连接 · ${target}（远端 CLI 无 serve 或连接失败）`);
     return res;

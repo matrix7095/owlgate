@@ -454,9 +454,64 @@ describe("trySshServe backoff and sshMuxArgs", () => {
       expect(r3?.ok).toBe(true);
       expect(spawns).toBe(2);
       expect(spawned[0]!.kill).toHaveBeenCalled();
+      // Null destinationKey (ssh -G failure) retires open channel and refuses reuse (F7).
+      const r4 = await trySshServe(target, ["version"], undefined, { spawnFn, destinationKey: null });
+      expect(r4).toBeNull();
+      expect(spawned[1]!.kill).toHaveBeenCalled();
+      // Route-scoped ControlPath distinguishes different ProxyCommands (F6).
+      expect(sshMuxArgs("linux", specA)[5]).not.toBe(sshMuxArgs("linux", specB)[5]);
+      expect(sshMuxArgs("linux", null)).toEqual([]);
+      // Legacy ready frame without events:true marks channel non-live (F3).
+      const legacyFake = fakeSsh();
+      const legacyCh = new SshServeChannel("legacy-host", () => legacyFake.child);
+      legacyFake.reply({ ready: true });
+      expect(legacyCh.isLive).toBe(false);
+      legacyCh.close();
+      // Channel that closes on first request enters backoff instead of respawning immediately (F10).
+      let dropSpawns = 0;
+      const dropSpawn = () => {
+        dropSpawns += 1;
+        const df = fakeSsh();
+        queueMicrotask(() => df.reply({ ready: true, events: true }));
+        df.child.stdin.once("data", () => (df.child as unknown as EventEmitter).emit("close"));
+        return df.child;
+      };
+      expect(await trySshServe("drop-backoff-box", ["status"], undefined, { spawnFn: dropSpawn, timeoutMs: 200 })).toBeNull();
+      expect(await trySshServe("drop-backoff-box", ["status"], undefined, { spawnFn: dropSpawn, timeoutMs: 200 })).toBeNull();
+      expect(dropSpawns).toBe(1);
+      resetDirectSshChannel("drop-backoff-box");
     } finally {
       resetDirectSshChannel(target);
     }
+  });
+
+  it("orders reads after earlier queued writes on the same serve connection (F9)", async () => {
+    let paused = false;
+    let observed: boolean | null = null;
+    const input = new PassThrough();
+    const done = serveCli(
+      input,
+      (line) => {
+        const msg = JSON.parse(line) as { id?: string; output?: { data?: { paused?: boolean } } };
+        if (msg.id === "r-status") observed = Boolean(msg.output?.data?.paused);
+      },
+      { cwd: process.cwd() },
+      {
+        watchDir: null,
+        run: async ([cmd]) => {
+          if (cmd === "forge") await new Promise((r) => setTimeout(r, 25));
+          if (cmd === "pause") paused = true;
+          return { exitCode: 0, framed: false, output: { schema_version: 1, ok: true, command: cmd ?? "status", protocol_version: 1, data: { paused } } };
+        },
+      },
+    );
+    input.end([
+      JSON.stringify({ id: "w-forge", args: ["forge"] }),
+      JSON.stringify({ id: "w-pause", args: ["pause"] }),
+      JSON.stringify({ id: "r-status", args: ["status"] }),
+    ].join("\n") + "\n");
+    await done;
+    expect(observed).toBe(true);
   });
 });
 

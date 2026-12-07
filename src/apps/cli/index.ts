@@ -72,8 +72,6 @@ export async function serveCli(
   const emit = (payload: Record<string, unknown>): void => {
     write(`${JSON.stringify(payload)}\n`);
   };
-  emit({ ready: true });
-
   let closed = false;
   let watcher: FSWatcher | null = null;
   let debounceTimer: NodeJS.Timeout | null = null;
@@ -89,6 +87,7 @@ export async function serveCli(
     if (!closed) emit({ event: "ledger.changed" });
   };
 
+  let watchUnavailableAtStart = false;
   if (watchDir !== null) {
     if (watchDir && existsSync(watchDir)) {
       const statStamp = (file: string): { readonly size: number; readonly stamp: string } | null => {
@@ -129,12 +128,15 @@ export async function serveCli(
         });
       } catch {
         watcher = null;
-        emit({ event: "ledger.watch.unavailable" });
+        watchUnavailableAtStart = true;
       }
     } else {
-      emit({ event: "ledger.watch.unavailable" });
+      watchUnavailableAtStart = true;
     }
   }
+
+  emit(watcher ? { ready: true, events: true } : { ready: true });
+  if (watchUnavailableAtStart) emit({ event: "ledger.watch.unavailable" });
 
   const queuedWriteIds = new Set<string>();
   const cancelledIds = new Set<string>();
@@ -153,6 +155,7 @@ export async function serveCli(
   };
 
   let chain = Promise.resolve();
+  let pendingWrites = 0;
   const inFlight = new Set<Promise<void>>();
 
   try {
@@ -188,7 +191,11 @@ export async function serveCli(
           emit({ id: errId, error: errMsg });
         });
       } else if (isReadOnlyServeCommand(args)) {
-        const p = executeRequest(id, args, false).finally(() => {
+        const reqId = id;
+        const reqArgs = args;
+        const barrier = pendingWrites > 0 ? chain : null;
+        const runRead = () => executeRequest(reqId, reqArgs, false);
+        const p = (barrier ? barrier.then(runRead) : runRead()).finally(() => {
           inFlight.delete(p);
         });
         inFlight.add(p);
@@ -196,7 +203,12 @@ export async function serveCli(
         const reqId = id;
         const reqArgs = args;
         if (typeof reqId === "string") queuedWriteIds.add(reqId);
-        chain = chain.then(() => executeRequest(reqId, reqArgs, true));
+        pendingWrites += 1;
+        chain = chain
+          .then(() => executeRequest(reqId, reqArgs, true))
+          .finally(() => {
+            pendingWrites -= 1;
+          });
       }
     }
     await Promise.allSettled([...inFlight]);
