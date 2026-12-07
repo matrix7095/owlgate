@@ -1,0 +1,280 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { syncVersionFiles } from "../../tools/sync-version.js";
+import {
+  classifyGithubReleaseState,
+  extractChangelogSection,
+  isPrereleaseVersion,
+} from "../../tools/publish-github-release.js";
+import {
+  DEFAULT_REQUIRED_CHECKS,
+  evaluateQuietWindowMerge,
+  type QuietWindowInput,
+  type ReleasePullRequestInfo,
+} from "../../tools/release-window.js";
+
+const tempDirs: string[] = [];
+const REPO_ROOT = resolve(import.meta.dirname, "../..");
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeBasePr(overrides: Partial<ReleasePullRequestInfo> = {}): ReleasePullRequestInfo {
+  return {
+    number: 18,
+    headRefOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    headRefName: "changeset-release/main",
+    baseRefName: "main",
+    updatedAt: "2026-12-07T08:00:00Z",
+    mergeable: "MERGEABLE",
+    isDraft: false,
+    isCrossRepository: false,
+    headRepositoryFullName: "matrix7095/owlgate",
+    statusCheckRollup: DEFAULT_REQUIRED_CHECKS.map((name) => ({
+      name,
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+    })),
+    ...overrides,
+  };
+}
+
+function makeBaseInput(overrides: Partial<QuietWindowInput> = {}): QuietWindowInput {
+  return {
+    repo: "matrix7095/owlgate",
+    pr: makeBasePr(),
+    mainHeadCommitAt: "2026-12-07T08:05:00Z",
+    prBehindMain: 0,
+    activeReleaseRuns: 0,
+    latestReleaseRunUpdatedAt: "2026-12-07T08:06:00Z",
+    quietMinutes: 20,
+    nowMs: Date.parse("2026-12-07T08:30:00Z"),
+    ...overrides,
+  };
+}
+
+describe("syncVersionFiles", () => {
+  it("syncs package.json version into manifest, lockfile, CLI, plugin, and golden test without altering CHANGELOG headings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-sync-version-"));
+    tempDirs.push(dir);
+    mkdirSync(join(dir, "src/apps/cli"), { recursive: true });
+    mkdirSync(join(dir, "src/apps/plugin"), { recursive: true });
+    mkdirSync(join(dir, "tests/contract"), { recursive: true });
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "owlgate", version: "0.3.1" }, null, 2));
+    writeFileSync(join(dir, "orca-plugin.json"), JSON.stringify({ id: "matrix7095.owlgate", version: "0.3.0" }, null, 2));
+    writeFileSync(
+      join(dir, "package-lock.json"),
+      JSON.stringify({ name: "owlgate", version: "0.3.0", packages: { "": { name: "owlgate", version: "0.3.0" } } }, null, 2),
+    );
+    writeFileSync(join(dir, "src/apps/cli/dispatch.ts"), 'export const CLI_VERSION = "0.3.0";\n');
+    writeFileSync(join(dir, "src/apps/plugin/orca-env.ts"), 'export const DEFAULT_RELEASE_TAG = "v0.3.0";\n');
+    writeFileSync(join(dir, "tests/contract/cli-golden.test.ts"), 'expect(res.data).toEqual({ version: "0.3.0", protocol_version: 1 });\n');
+    writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\n## 0.3.1\n\n### Patch Changes\n\n- fix bug\n");
+
+    const res = syncVersionFiles(dir, { skipBuild: true });
+    expect(res.version).toBe("0.3.1");
+    expect(res.tag).toBe("v0.3.1");
+    expect(res.updatedFiles).toEqual([
+      "orca-plugin.json",
+      "package-lock.json",
+      "src/apps/cli/dispatch.ts",
+      "src/apps/plugin/orca-env.ts",
+      "tests/contract/cli-golden.test.ts",
+    ]);
+
+    expect(JSON.parse(readFileSync(join(dir, "orca-plugin.json"), "utf8")).version).toBe("0.3.1");
+    expect(JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8")).packages[""].version).toBe("0.3.1");
+    expect(readFileSync(join(dir, "src/apps/cli/dispatch.ts"), "utf8")).toContain('CLI_VERSION = "0.3.1"');
+    expect(readFileSync(join(dir, "src/apps/plugin/orca-env.ts"), "utf8")).toContain('DEFAULT_RELEASE_TAG = "v0.3.1"');
+    expect(readFileSync(join(dir, "tests/contract/cli-golden.test.ts"), "utf8")).toContain('version: "0.3.1"');
+    expect(readFileSync(join(dir, "CHANGELOG.md"), "utf8")).toContain("## 0.3.1\n");
+
+    const second = syncVersionFiles(dir, { skipBuild: true });
+    expect(second.updatedFiles).toEqual([]);
+  });
+});
+
+describe("publish-github-release helpers", () => {
+  it("extracts standard and dated changelog sections for the target version only", () => {
+    const changelog = [
+      "# Changelog",
+      "",
+      "## 0.3.1",
+      "",
+      "### Patch Changes",
+      "",
+      "- Fix quiet window",
+      "",
+      "## 0.3.0 (2026-12-07)",
+      "",
+      "### Minor Changes",
+      "",
+      "- Escalation read model",
+    ].join("\n");
+
+    expect(extractChangelogSection(changelog, "0.3.1")).toBe("### Patch Changes\n\n- Fix quiet window");
+    expect(extractChangelogSection(changelog, "0.3.0")).toBe("### Minor Changes\n\n- Escalation read model");
+    expect(extractChangelogSection(changelog, "0.9.9")).toBe("Release v0.9.9");
+  });
+
+  it("classifies prerelease versions and draft/published/missing release states", () => {
+    expect(isPrereleaseVersion("0.4.0")).toBe(false);
+    expect(isPrereleaseVersion("0.4.0-rc.1")).toBe(true);
+    expect(classifyGithubReleaseState(null)).toBe("missing");
+    expect(classifyGithubReleaseState({ tagName: "v0.4.0", isDraft: true })).toBe("draft");
+    expect(classifyGithubReleaseState({ tagName: "v0.4.0", isDraft: false })).toBe("published");
+  });
+});
+
+describe("evaluateQuietWindowMerge", () => {
+  it("approves merge once quiet window elapsed, PR is up to date with main, and required checks passed", () => {
+    const res = evaluateQuietWindowMerge(makeBaseInput());
+    expect(res.shouldMerge).toBe(true);
+    if (res.shouldMerge) {
+      expect(res.prNumber).toBe(18);
+      expect(res.headRefOid).toBe("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    }
+  });
+
+  it("rejects cross-repository and untrusted head repository PRs", () => {
+    const forkRes = evaluateQuietWindowMerge(makeBaseInput({ pr: makeBasePr({ isCrossRepository: true }) }));
+    expect(forkRes).toMatchObject({ shouldMerge: false, code: "CROSS_REPOSITORY_PR" });
+
+    const wrongRepo = evaluateQuietWindowMerge(
+      makeBaseInput({ pr: makeBasePr({ headRepositoryFullName: "attacker/owlgate" }) }),
+    );
+    expect(wrongRepo).toMatchObject({ shouldMerge: false, code: "UNTRUSTED_HEAD_REPOSITORY" });
+  });
+
+  it("rejects empty, all-skipped, unknown, failing, pending, or incomplete CI rollups", () => {
+    expect(evaluateQuietWindowMerge(makeBaseInput({ pr: makeBasePr({ statusCheckRollup: [] }) }))).toMatchObject({
+      shouldMerge: false,
+      code: "NO_CHECKS_REPORTED",
+    });
+
+    expect(
+      evaluateQuietWindowMerge(
+        makeBaseInput({
+          pr: makeBasePr({
+            statusCheckRollup: [{ name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "SKIPPED" }],
+          }),
+        }),
+      ),
+    ).toMatchObject({ shouldMerge: false, code: "NO_PASSING_CHECKS" });
+
+    expect(
+      evaluateQuietWindowMerge(
+        makeBaseInput({
+          pr: makeBasePr({
+            statusCheckRollup: [
+              { name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "SUCCESS" },
+              { name: "Formal Verification (TLA+ / TLC)", status: "COMPLETED", conclusion: "SUCCESS" },
+            ],
+          }),
+        }),
+      ),
+    ).toMatchObject({ shouldMerge: false, code: "MISSING_REQUIRED_CHECK" });
+
+    expect(
+      evaluateQuietWindowMerge(
+        makeBaseInput({
+          pr: makeBasePr({
+            statusCheckRollup: [
+              { name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "SUCCESS" },
+              { name: "Formal Verification (TLA+ / TLC)", status: "IN_PROGRESS", conclusion: null },
+            ],
+          }),
+        }),
+      ),
+    ).toMatchObject({ shouldMerge: false, code: "CHECK_PENDING" });
+
+    expect(
+      evaluateQuietWindowMerge(
+        makeBaseInput({
+          pr: makeBasePr({
+            statusCheckRollup: [
+              { name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "FAILURE" },
+              { name: "Formal Verification (TLA+ / TLC)", status: "COMPLETED", conclusion: "SUCCESS" },
+            ],
+          }),
+        }),
+      ),
+    ).toMatchObject({ shouldMerge: false, code: "CHECK_FAILED" });
+  });
+
+  it("blocks when PR is behind main, release workflow is active, or quiet window has not elapsed", () => {
+    expect(evaluateQuietWindowMerge(makeBaseInput({ prBehindMain: 1 }))).toMatchObject({
+      shouldMerge: false,
+      code: "PR_BEHIND_MAIN",
+    });
+
+    expect(evaluateQuietWindowMerge(makeBaseInput({ activeReleaseRuns: 1 }))).toMatchObject({
+      shouldMerge: false,
+      code: "RELEASE_WORKFLOW_ACTIVE",
+    });
+
+    expect(evaluateQuietWindowMerge(makeBaseInput({ mainHeadCommitAt: null }))).toMatchObject({
+      shouldMerge: false,
+      code: "MISSING_MAIN_TIMESTAMP",
+    });
+
+    expect(
+      evaluateQuietWindowMerge(makeBaseInput({ nowMs: Date.parse("2026-12-07T08:15:00Z") })),
+    ).toMatchObject({ shouldMerge: false, code: "PR_QUIET_WINDOW_ACTIVE" });
+
+    expect(
+      evaluateQuietWindowMerge(makeBaseInput({ mainHeadCommitAt: "2026-12-07T08:20:00Z" })),
+    ).toMatchObject({ shouldMerge: false, code: "MAIN_QUIET_WINDOW_ACTIVE" });
+
+    expect(
+      evaluateQuietWindowMerge(makeBaseInput({ latestReleaseRunUpdatedAt: "2026-12-07T08:25:00Z" })),
+    ).toMatchObject({ shouldMerge: false, code: "RELEASE_RUN_QUIET_WINDOW_ACTIVE" });
+  });
+});
+
+describe("release workflow wiring", () => {
+  it("pins identical 40-char setup-node SHAs and uses changesets/action v2 inputs guarded to refs/heads/main", () => {
+    const ciYml = readFileSync(join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8");
+    const releaseYml = readFileSync(join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
+    const autoMergeYml = readFileSync(join(REPO_ROOT, ".github/workflows/release-auto-merge.yml"), "utf8");
+
+    const ciSetupNode = ciYml.match(/actions\/setup-node@([0-9a-f]+)/)?.[1];
+    expect(ciSetupNode).toMatch(/^[0-9a-f]{40}$/);
+
+    for (const yml of [releaseYml, autoMergeYml]) {
+      const refs = [...yml.matchAll(/actions\/setup-node@([0-9a-f]+)/g)].map((m) => m[1]);
+      expect(refs.length).toBeGreaterThan(0);
+      for (const ref of refs) {
+        expect(ref).toBe(ciSetupNode);
+      }
+      expect(yml).toContain("github.ref == 'refs/heads/main'");
+    }
+
+    expect(releaseYml).toContain("version-script: npm run version-packages:ci");
+    expect(releaseYml).toContain("publish-script: npm run release:publish-github");
+    expect(releaseYml).toContain("github-token:");
+    expect(releaseYml).toContain("create-github-releases: false");
+    expect(releaseYml).not.toMatch(/^\s+version:/m);
+    expect(releaseYml).not.toMatch(/^\s+publish:/m);
+    expect(releaseYml).not.toContain("schedule:");
+
+    const osRaw = ciYml.match(/os:\s*\[([^\]]+)\]/)?.[1];
+    const nodeRaw = ciYml.match(/node:\s*\[([^\]]+)\]/)?.[1];
+    expect(osRaw).toBeDefined();
+    expect(nodeRaw).toBeDefined();
+    const osList = (osRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
+    const nodeList = (nodeRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
+    const expectedCiChecks = [
+      ...osList.flatMap((os) => nodeList.map((node) => `Verify (${os} · Node ${node})`)),
+      "Formal Verification (TLA+ / TLC)",
+      "PR Governance (ADR & Changeset)",
+    ];
+    expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);
+  });
+});

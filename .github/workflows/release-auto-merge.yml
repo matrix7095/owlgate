@@ -1,0 +1,78 @@
+name: Release Auto-Merge
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+  id-token: write
+
+concurrency:
+  group: release-auto-merge-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge-release:
+    name: Auto-Merge Rolling Release PR After Quiet Window
+    if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      merged: ${{ steps.window.outputs.merged }}
+      has_release_pat: ${{ steps.window.outputs.has_release_pat }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/release-window.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Evaluate Quiet Window & Merge
+        id: window
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          HAS_RELEASE_PAT: ${{ secrets.RELEASE_PAT != '' }}
+          RELEASE_QUIET_MINUTES: ${{ vars.RELEASE_QUIET_MINUTES || '20' }}
+        run: |
+          echo "has_release_pat=${HAS_RELEASE_PAT}" >> "$GITHUB_OUTPUT"
+          node tools/release-window.ts
+
+  publish-after-merge:
+    name: Publish After Default-Token Merge
+    needs: auto-merge-release
+    if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' && github.ref == 'refs/heads/main' && needs.auto-merge-release.outputs.merged == 'true' && needs.auto-merge-release.outputs.has_release_pat != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install & Verify
+        run: |
+          npm ci --no-audit --no-fund
+          npm run verify
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm run release:publish-github

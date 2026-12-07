@@ -10,6 +10,7 @@ import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import {
   compareSemver,
+  DEFAULT_RELEASE_TAG,
   ensureLocalCliAutoInstalled,
   extractExecErrorDetail,
   fetchLatestReleaseTag,
@@ -17,6 +18,7 @@ import {
   listModelsViaOrca,
   parseOrcaHostListJson,
   parseOrcaModelList,
+  PLUGIN_VERSION,
   runCliOnPairedEnv,
 } from "../../src/apps/plugin/orca-env.js";
 import { redactSecrets } from "../../src/apps/plugin/diagnostics.js";
@@ -1425,9 +1427,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
         : okCli(a[0] ?? "ok")),
     }, { workspaces: [{ id: "ws-local", hostId: "local", path: "/local-repo" }] });
     expect(await snap(fake, "env:Gcp")).toMatchObject({ cliVersion: "0.1.0-canary.6", cliUpdateAvailable: true });
-    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: "0.3.0", updateAvailable: true });
-    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: "v0.3.0" })).ok, iTags]).toEqual([false, true, ["Gcp:v0.3.0"]]);
-    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: "0.3.0", cliUpdateAvailable: false });
+    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: PLUGIN_VERSION, updateAvailable: true });
+    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: DEFAULT_RELEASE_TAG })).ok, iTags]).toEqual([false, true, [`Gcp:${DEFAULT_RELEASE_TAG}`]]);
+    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: PLUGIN_VERSION, cliUpdateAvailable: false });
     expect(await call(fake, "verdict.get", { hostId: "env:Gcp", runId: "r-remote" })).toMatchObject({ ok: true, detail: { runId: "r-remote", events: [{ evidenceRef: "src/app.ts:42" }] } });
     expect(await vOpen(fake, "env:Gcp", "r-remote")).toMatchObject({ ok: false, error: expect.stringContaining("未打开对应") });
     expect(fake.openedEditors).toHaveLength(0);
@@ -1489,7 +1491,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const ndf = mkE("QaUp", { installPairedEnvCli: async (_e, t) => ((ic += 1), (cv = (t ?? "").replace(/^v/, "")), okM), runRemote: rr(verCli(() => cv)) });
     const sbu = await snap(ndf, "env:QaUp");
     expect(sbu.cliUpdateAvailable).toBe(true);
-    cv = "0.3.0";
+    cv = PLUGIN_VERSION;
     expect([(await inst(ndf, "env:QaUp", { versionTag: `v${sbu.latestCliVersion}` })).ok, ic]).toEqual([true, 0]);
     expect([isSshCliMissingError({ code: 127, stderr: "" }), isSshCliMissingError({ code: 1, stderr: "sh: owlgate: command not found" }), isSshCliMissingError({ code: 255, stderr: "Connection timed out" })]).toEqual([true, true, false]);
 

@@ -18,13 +18,22 @@ Look at the panel as Orca draws it before you call the change done:
 
 Check that each PNG shows the view its name says. On Orca 1.4.29x, `--act` often reports success but the capture still shows the panel's first view, so views behind a press (the Settings tabs, an open model picker) may need a unit test on the rendered tree instead. Say which views you could not capture.
 
+## Changeset version sizing
+
+Pick the smallest semver bump that honestly describes the user-visible change:
+
+- **No changeset**: docs, tests, CI, or internal tooling only.
+- **`patch`** (`0.x.Y`, default): bug fixes, UI/UX polish, reliability or performance improvements, and small incremental tweaks.
+- **`minor`** (`0.X.0`): meaningful new user-facing capabilities, new CLI commands, or substantial new plugin workflows.
+- **`major`** (`X.0.0`): breaking CLI, contract, or schema changes (requires an ADR).
+
+Do not bump `minor` for routine fixes or small adjustments.
+
 ## After the pull request is merged
 
-Publish a release by default; the owner asked for this on 2026-12-07. Skip it only when the merge changes nothing users get (docs, tests or CI only) or the owner says not to.
+Do **not** cut a separate manual release branch after every merged feature PR; parallel PRs collide when each branch tries to release on its own.
 
-1. Run `npx changeset version` on a branch from the latest `main`. It picks the version from the pending changesets.
-2. Set the same version in `orca-plugin.json`, `CLI_VERSION` in `src/apps/cli/dispatch.ts`, `DEFAULT_RELEASE_TAG` in `src/apps/plugin/orca-env.ts`, the golden test and `package-lock.json`; add the date to the CHANGELOG heading; run `npm run build`.
-3. Merge that release pull request with the normal checks, then tag the merge commit `v<version>` and create the GitHub release from its CHANGELOG section.
-4. Remote hosts install the CLI from the release tag, so check that the tag's `bin/owlgate.bundle.mjs` reports the new version.
-
-Tell the owner what the release changes for users once it is out.
+1. Feature PRs only merge code and their `.changeset/*.md` entry into `main`.
+2. `.github/workflows/release.yml` maintains a **single rolling `Version Packages` PR** (`changeset-release/main`) using `npm run version-packages:ci`, which runs `changeset version`, syncs `orca-plugin.json`, `CLI_VERSION`, `DEFAULT_RELEASE_TAG`, `package-lock.json`, and the golden test, rebuilds `bin/owlgate.bundle.mjs`, and runs `npm run verify`.
+3. `.github/workflows/release-auto-merge.yml` checks every 10 minutes on `main`. After a quiet window (default 20 minutes via `RELEASE_QUIET_MINUTES`) with no new commits on `main`, the rolling PR up to date with `main`, no running `Release` workflow, and green CI checks, it automatically squash-merges the rolling PR (pinned to its verified head SHA). Full unattended PR CI and auto-merge require configuring `secrets.RELEASE_PAT` (GitHub intentionally blocks `GITHUB_TOKEN` from triggering downstream `pull_request` / `push` workflows); once merged, `tools/publish-github-release.ts` verifies the committed tag bundle, pushes `v<version>`, attaches `dist/owlgate-<version>.mjs` + `.sha256`, publishes the GitHub Release, and publishes to npm if `NPM_TOKEN` is set.
+4. For an urgent release, merge the `Version Packages` PR manually on GitHub instead of waiting for the quiet window. If `ENABLE_RELEASE_PUBLISH` is disabled, run `npm run version-packages` on a release branch from `origin/main` as the manual fallback.

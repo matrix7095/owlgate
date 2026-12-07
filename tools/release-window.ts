@@ -1,0 +1,413 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export interface ReleaseCheckEntry {
+  readonly name?: string;
+  readonly context?: string;
+  readonly status?: string;
+  readonly conclusion?: string | null;
+  readonly state?: string;
+}
+
+export interface ReleasePullRequestInfo {
+  readonly number: number;
+  readonly headRefOid: string;
+  readonly headRefName: string;
+  readonly baseRefName: string;
+  readonly updatedAt: string;
+  readonly mergeable: string;
+  readonly isDraft: boolean;
+  readonly isCrossRepository: boolean;
+  readonly headRepositoryFullName: string;
+  readonly statusCheckRollup: readonly ReleaseCheckEntry[];
+}
+
+export interface QuietWindowInput {
+  readonly repo: string;
+  readonly pr: ReleasePullRequestInfo | null;
+  readonly mainHeadCommitAt: string | null;
+  readonly prBehindMain: number;
+  readonly activeReleaseRuns: number;
+  readonly latestReleaseRunUpdatedAt: string | null;
+  readonly quietMinutes: number;
+  readonly nowMs: number;
+  readonly requiredChecks?: readonly string[];
+}
+
+export type QuietWindowDecision =
+  | { readonly shouldMerge: true; readonly reason: string; readonly prNumber: number; readonly headRefOid: string }
+  | { readonly shouldMerge: false; readonly code: string; readonly reason: string };
+
+export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
+  "Verify (ubuntu-latest · Node 24)",
+  "Verify (ubuntu-latest · Node 26)",
+  "Verify (macos-latest · Node 24)",
+  "Verify (macos-latest · Node 26)",
+  "Verify (windows-latest · Node 24)",
+  "Verify (windows-latest · Node 26)",
+  "Formal Verification (TLA+ / TLC)",
+  "PR Governance (ADR & Changeset)",
+];
+
+const FAILING_STATES = new Set([
+  "FAILURE",
+  "ERROR",
+  "TIMED_OUT",
+  "CANCELLED",
+  "ACTION_REQUIRED",
+  "STARTUP_FAILURE",
+  "STALE",
+]);
+
+const PENDING_STATES = new Set([
+  "PENDING",
+  "IN_PROGRESS",
+  "QUEUED",
+  "WAITING",
+  "REQUESTED",
+  "EXPECTED",
+]);
+
+const SKIPPED_CONCLUSIONS = new Set(["SKIPPED", "NEUTRAL"]);
+
+function normalizeState(value: string | null | undefined): string {
+  return typeof value === "string" ? value.trim().toUpperCase() : "";
+}
+
+function checkLabel(check: ReleaseCheckEntry): string {
+  return check.name ?? check.context ?? "unknown";
+}
+
+export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDecision {
+  const repo = input.repo.trim().toLowerCase();
+  if (!repo) {
+    return { shouldMerge: false, code: "MISSING_REPOSITORY", reason: "Target repository could not be resolved." };
+  }
+  if (!input.pr) {
+    return { shouldMerge: false, code: "NO_RELEASE_PR", reason: "No open release PR found." };
+  }
+  if (input.pr.isCrossRepository) {
+    return {
+      shouldMerge: false,
+      code: "CROSS_REPOSITORY_PR",
+      reason: `Release PR #${input.pr.number} originates from a cross-repository fork.`,
+    };
+  }
+  if (input.pr.headRepositoryFullName.trim().toLowerCase() !== repo) {
+    return {
+      shouldMerge: false,
+      code: "UNTRUSTED_HEAD_REPOSITORY",
+      reason: `Release PR #${input.pr.number} head repository "${input.pr.headRepositoryFullName}" does not match "${input.repo}".`,
+    };
+  }
+  if (input.pr.headRefName !== "changeset-release/main" || input.pr.baseRefName !== "main") {
+    return {
+      shouldMerge: false,
+      code: "UNEXPECTED_PR_REFS",
+      reason: `Release PR #${input.pr.number} refs (${input.pr.headRefName} -> ${input.pr.baseRefName}) do not match rolling release refs.`,
+    };
+  }
+  if (input.pr.isDraft) {
+    return { shouldMerge: false, code: "PR_DRAFT", reason: `Release PR #${input.pr.number} is a draft.` };
+  }
+  if (input.activeReleaseRuns > 0) {
+    return {
+      shouldMerge: false,
+      code: "RELEASE_WORKFLOW_ACTIVE",
+      reason: `${input.activeReleaseRuns} active Release workflow run(s) still running.`,
+    };
+  }
+  if (input.prBehindMain !== 0) {
+    return {
+      shouldMerge: false,
+      code: "PR_BEHIND_MAIN",
+      reason: `Release PR #${input.pr.number} is behind main by ${input.prBehindMain} commit(s); waiting for refresh.`,
+    };
+  }
+  if (normalizeState(input.pr.mergeable) !== "MERGEABLE") {
+    return {
+      shouldMerge: false,
+      code: "NOT_MERGEABLE",
+      reason: `Release PR #${input.pr.number} mergeable state is "${input.pr.mergeable}".`,
+    };
+  }
+
+  if (input.pr.statusCheckRollup.length === 0) {
+    return {
+      shouldMerge: false,
+      code: "NO_CHECKS_REPORTED",
+      reason: `Release PR #${input.pr.number} has no reported CI checks.`,
+    };
+  }
+
+  const passedCheckNames: string[] = [];
+  for (const check of input.pr.statusCheckRollup) {
+    const label = checkLabel(check);
+    const conclusion = normalizeState(check.conclusion);
+    const status = normalizeState(check.status);
+    const state = normalizeState(check.state);
+    if (FAILING_STATES.has(conclusion) || FAILING_STATES.has(state)) {
+      return {
+        shouldMerge: false,
+        code: "CHECK_FAILED",
+        reason: `Check "${label}" failed (${conclusion || state}).`,
+      };
+    }
+    if (PENDING_STATES.has(status) || PENDING_STATES.has(state)) {
+      return {
+        shouldMerge: false,
+        code: "CHECK_PENDING",
+        reason: `Check "${label}" is still pending (${status || state}).`,
+      };
+    }
+    const isPassingCheckRun = status === "COMPLETED" && conclusion === "SUCCESS";
+    const isPassingStatus = !status && state === "SUCCESS";
+    const isSkippedCheckRun = status === "COMPLETED" && SKIPPED_CONCLUSIONS.has(conclusion);
+    if (isPassingCheckRun || isPassingStatus) {
+      passedCheckNames.push(label);
+      continue;
+    }
+    if (isSkippedCheckRun) {
+      continue;
+    }
+    return {
+      shouldMerge: false,
+      code: "CHECK_NOT_PASSED",
+      reason: `Check "${label}" did not report a passing state (status="${status}", conclusion="${conclusion}", state="${state}").`,
+    };
+  }
+
+  if (passedCheckNames.length === 0) {
+    return {
+      shouldMerge: false,
+      code: "NO_PASSING_CHECKS",
+      reason: `Release PR #${input.pr.number} has no passing CI checks.`,
+    };
+  }
+
+  const requiredChecks = input.requiredChecks ?? DEFAULT_REQUIRED_CHECKS;
+  const passedSet = new Set(passedCheckNames);
+  for (const required of requiredChecks) {
+    if (!passedSet.has(required)) {
+      return {
+        shouldMerge: false,
+        code: "MISSING_REQUIRED_CHECK",
+        reason: `Required CI check "${required}" has not passed on Release PR #${input.pr.number}.`,
+      };
+    }
+  }
+
+  const quietMs = Math.max(1, input.quietMinutes) * 60_000;
+  const prUpdatedMs = Date.parse(input.pr.updatedAt);
+  if (!Number.isFinite(prUpdatedMs)) {
+    return { shouldMerge: false, code: "INVALID_PR_TIMESTAMP", reason: "Invalid release PR updatedAt timestamp." };
+  }
+  const prIdleMs = input.nowMs - prUpdatedMs;
+  if (prIdleMs < quietMs) {
+    const remainMin = Math.ceil((quietMs - prIdleMs) / 60_000);
+    return {
+      shouldMerge: false,
+      code: "PR_QUIET_WINDOW_ACTIVE",
+      reason: `Release PR #${input.pr.number} updated recently; waiting ${remainMin}m more.`,
+    };
+  }
+
+  if (!input.mainHeadCommitAt) {
+    return { shouldMerge: false, code: "MISSING_MAIN_TIMESTAMP", reason: "Missing main head commit timestamp." };
+  }
+  const mainCommitMs = Date.parse(input.mainHeadCommitAt);
+  if (!Number.isFinite(mainCommitMs)) {
+    return { shouldMerge: false, code: "INVALID_MAIN_TIMESTAMP", reason: "Invalid main head commit timestamp." };
+  }
+  const mainIdleMs = input.nowMs - mainCommitMs;
+  if (mainIdleMs < quietMs) {
+    const remainMin = Math.ceil((quietMs - mainIdleMs) / 60_000);
+    return {
+      shouldMerge: false,
+      code: "MAIN_QUIET_WINDOW_ACTIVE",
+      reason: `Default branch main received a commit recently; waiting ${remainMin}m more.`,
+    };
+  }
+
+  if (input.latestReleaseRunUpdatedAt) {
+    const releaseRunMs = Date.parse(input.latestReleaseRunUpdatedAt);
+    if (!Number.isFinite(releaseRunMs)) {
+      return {
+        shouldMerge: false,
+        code: "INVALID_RELEASE_RUN_TIMESTAMP",
+        reason: "Invalid latest Release workflow timestamp.",
+      };
+    }
+    const releaseRunIdleMs = input.nowMs - releaseRunMs;
+    if (releaseRunIdleMs < quietMs) {
+      const remainMin = Math.ceil((quietMs - releaseRunIdleMs) / 60_000);
+      return {
+        shouldMerge: false,
+        code: "RELEASE_RUN_QUIET_WINDOW_ACTIVE",
+        reason: `Release workflow completed recently; waiting ${remainMin}m more.`,
+      };
+    }
+  }
+
+  return {
+    shouldMerge: true,
+    reason: `Release PR #${input.pr.number} passed quiet window (${input.quietMinutes}m) and ${passedCheckNames.length} passing check(s).`,
+    prNumber: input.pr.number,
+    headRefOid: input.pr.headRefOid,
+  };
+}
+
+interface RawGhPullRequest {
+  readonly number: number;
+  readonly headRefOid: string;
+  readonly headRefName: string;
+  readonly baseRefName: string;
+  readonly updatedAt: string;
+  readonly mergeable: string;
+  readonly isDraft: boolean;
+  readonly isCrossRepository: boolean;
+  readonly headRepository?: { readonly name?: string } | null;
+  readonly headRepositoryOwner?: { readonly login?: string } | null;
+  readonly statusCheckRollup?: readonly ReleaseCheckEntry[] | null;
+}
+
+function ghJson<T>(args: readonly string[]): T {
+  const out = execFileSync("gh", [...args], { encoding: "utf8" });
+  return JSON.parse(out) as T;
+}
+
+function resolveRepository(): string {
+  const fromEnv = process.env["GITHUB_REPOSITORY"]?.trim();
+  if (fromEnv) return fromEnv;
+  const view = ghJson<{ nameWithOwner?: string }>(["repo", "view", "--json", "nameWithOwner"]);
+  return view.nameWithOwner?.trim() ?? "";
+}
+
+function writeGithubOutput(key: string, value: string): void {
+  const outputPath = process.env["GITHUB_OUTPUT"];
+  if (outputPath) {
+    appendFileSync(outputPath, `${key}=${value}\n`, "utf8");
+  }
+}
+
+function normalizePullRequest(raw: RawGhPullRequest): ReleasePullRequestInfo {
+  const owner = raw.headRepositoryOwner?.login?.trim() ?? "";
+  const name = raw.headRepository?.name?.trim() ?? "";
+  return {
+    number: raw.number,
+    headRefOid: raw.headRefOid,
+    headRefName: raw.headRefName,
+    baseRefName: raw.baseRefName,
+    updatedAt: raw.updatedAt,
+    mergeable: raw.mergeable,
+    isDraft: raw.isDraft,
+    isCrossRepository: raw.isCrossRepository,
+    headRepositoryFullName: owner && name ? `${owner}/${name}` : "",
+    statusCheckRollup: raw.statusCheckRollup ?? [],
+  };
+}
+
+function countActiveReleaseRuns(repo: string, currentRunId: number): number {
+  let count = 0;
+  for (const status of ["in_progress", "queued", "waiting"]) {
+    const runs = ghJson<{ workflow_runs?: Array<{ id?: number }> }>([
+      "api",
+      `repos/${repo}/actions/workflows/release.yml/runs?status=${status}&per_page=100`,
+    ]);
+    count += (runs.workflow_runs ?? []).filter((r) => r.id !== currentRunId).length;
+  }
+  return count;
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (isMain) {
+  const quietMinutes = Number.parseInt(process.env["RELEASE_QUIET_MINUTES"] ?? "20", 10) || 20;
+  const currentRunId = Number.parseInt(process.env["GITHUB_RUN_ID"] ?? "0", 10) || 0;
+  const repo = resolveRepository();
+  const rawPrs = ghJson<RawGhPullRequest[]>([
+    "pr",
+    "list",
+    "--repo",
+    repo,
+    "--head",
+    "changeset-release/main",
+    "--base",
+    "main",
+    "--state",
+    "open",
+    "--json",
+    "number,headRefOid,headRefName,baseRefName,updatedAt,mergeable,isDraft,isCrossRepository,headRepository,headRepositoryOwner,statusCheckRollup",
+  ]);
+  const trustedPrs = rawPrs
+    .map(normalizePullRequest)
+    .filter(
+      (candidate) =>
+        !candidate.isCrossRepository &&
+        candidate.headRepositoryFullName.toLowerCase() === repo.toLowerCase() &&
+        candidate.headRefName === "changeset-release/main" &&
+        candidate.baseRefName === "main",
+    );
+  const pr = trustedPrs[0] ?? null;
+
+  let mainHeadCommitAt: string | null = null;
+  let prBehindMain = 0;
+  let activeReleaseRuns = 0;
+  let latestReleaseRunUpdatedAt: string | null = null;
+
+  if (pr && repo) {
+    const headCommit = ghJson<{ sha?: string; commit?: { committer?: { date?: string } } }>([
+      "api",
+      `repos/${repo}/commits/main`,
+    ]);
+    mainHeadCommitAt = headCommit.commit?.committer?.date ?? null;
+    const mainSha = headCommit.sha ?? "";
+    if (!mainSha) {
+      throw new Error(`Unable to resolve HEAD SHA for main in ${repo}.`);
+    }
+    const compare = ghJson<{ behind_by?: number }>([
+      "api",
+      `repos/${repo}/compare/${mainSha}...${pr.headRefOid}`,
+    ]);
+    prBehindMain = typeof compare.behind_by === "number" ? compare.behind_by : -1;
+    activeReleaseRuns = countActiveReleaseRuns(repo, currentRunId);
+    const completed = ghJson<{ workflow_runs?: Array<{ updated_at?: string }> }>([
+      "api",
+      `repos/${repo}/actions/workflows/release.yml/runs?status=completed&per_page=1`,
+    ]);
+    latestReleaseRunUpdatedAt = completed.workflow_runs?.[0]?.updated_at ?? null;
+  }
+
+  const decision = evaluateQuietWindowMerge({
+    repo,
+    pr,
+    mainHeadCommitAt,
+    prBehindMain,
+    activeReleaseRuns,
+    latestReleaseRunUpdatedAt,
+    quietMinutes,
+    nowMs: Date.now(),
+  });
+  console.log(JSON.stringify(decision));
+  if (decision.shouldMerge) {
+    execFileSync(
+      "gh",
+      [
+        "pr",
+        "merge",
+        String(decision.prNumber),
+        "--repo",
+        repo,
+        "--squash",
+        "--delete-branch",
+        "--match-head-commit",
+        decision.headRefOid,
+      ],
+      { stdio: "inherit" },
+    );
+    writeGithubOutput("merged", "true");
+  } else {
+    writeGithubOutput("merged", "false");
+  }
+}

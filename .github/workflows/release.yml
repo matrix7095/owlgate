@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   release:
-    name: Build Bundle & Changesets Release
-    if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' }}
+    name: Build Bundle & Rolling Release PR
+    if: ${{ vars.ENABLE_RELEASE_PUBLISH == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -25,6 +25,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -37,16 +38,15 @@ jobs:
           npm ci --no-audit --no-fund
           npm run verify
 
-      - name: Generate SHA256 for single-file offline CI bundle
-        run: |
-          VERSION="$(node -p "require('./package.json').version")"
-          cp dist/owlgate.mjs "dist/owlgate-${VERSION}.mjs"
-          sha256sum "dist/owlgate-${VERSION}.mjs" > "dist/owlgate-${VERSION}.mjs.sha256"
-
-      - name: Create Release Pull Request or Publish
+      - name: Update Rolling Release PR or Publish Release
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          publish: npm publish --provenance
+          github-token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          version-script: npm run version-packages:ci
+          publish-script: npm run release:publish-github
+          pr-title: "chore(release): Version Packages"
+          commit-message: "chore(release): version packages"
+          create-github-releases: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
