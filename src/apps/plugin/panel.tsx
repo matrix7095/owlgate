@@ -456,7 +456,11 @@ async function loadCachedSnapshot(hostId: string): Promise<void> {
   } catch {}
 }
 
-async function refreshSnapshot(repoOverride?: string | null, force = false): Promise<void> {
+async function refreshSnapshot(
+  repoOverride?: string | null,
+  force = false,
+  opts: { readonly allowLocalFallback?: boolean } = {},
+): Promise<void> {
   const hostId = read(selectedHost);
   if (!force && read(refreshing) && snapshotReqHost === hostId) return;
   const seq = ++snapshotReqSeq;
@@ -466,7 +470,12 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
     const repoPath = repoOverride !== undefined ? repoOverride : read(selectedRepo) || null;
     const next = await plugin.request<CockpitSnapshot>(
       "snapshot.get",
-      { hostId, repoPath, ...(force ? { force: true } : {}) },
+      {
+        hostId,
+        repoPath,
+        ...(force ? { force: true } : {}),
+        ...(opts.allowLocalFallback !== undefined ? { allowLocalFallback: opts.allowLocalFallback } : {}),
+      },
       { timeoutMs: SNAPSHOT_TIMEOUT_MS },
     );
     if (seq !== snapshotReqSeq || read(selectedHost) !== hostId) return;
@@ -525,11 +534,13 @@ async function switchHost(
 ): Promise<void> {
   if (opts.manual) {
     hostSyncSeq += 1;
-    if (!startupHostResolved) {
+    if (currentWorkspaceId) {
+      manualPinnedWorkspaceId = currentWorkspaceId;
+      manualOverrideBeforeStartup = false;
+      deferredHostChange = null;
+    } else if (!startupHostResolved) {
       manualOverrideBeforeStartup = true;
       deferredHostChange = null;
-    } else if (currentWorkspaceId) {
-      manualPinnedWorkspaceId = currentWorkspaceId;
     }
   }
   if (opts.hostLabel) ensureKnownHost(next, opts.hostLabel);
@@ -559,7 +570,7 @@ async function switchHost(
   void loadDiagnostics();
   void loadModels();
   // Not forced: reuse the worker's host list, CLI version and recent-snapshot caches; the cached snapshot paints first.
-  await refreshSnapshot(null);
+  await refreshSnapshot(null, false, { allowLocalFallback: false });
 }
 
 function applyWorkspaceHostEvent(ev: WorkspaceHostChangedEvent): void {
