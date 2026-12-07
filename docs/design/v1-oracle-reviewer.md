@@ -142,7 +142,7 @@ roles:
   oracle:                 # 按顺序选第一个可用的；「最强」由用户排序
     - { agent: claude, model: claude-opus-5-5, effort: xhigh }
     - { agent: codex,  model: gpt-6.2-astra,   effort: xhigh }
-  reviewer:               # 按顺序选第一个可用且与作者不同家族的；「最严谨」由用户排序
+  reviewer:               # 按顺序选第一个可用的，家族规则见 review.reviewer_family；「最严谨」由用户排序
     - { agent: codex,  model: gpt-6.2-astra,   effort: high }
     - { agent: claude, model: claude-opus-5-5, effort: high }
 
