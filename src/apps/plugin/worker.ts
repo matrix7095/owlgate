@@ -3,6 +3,7 @@ import type {
   CockpitSnapshot,
   ConfigUpdateRequest,
   DiagnosticLogEntry,
+  DiagnosticsCopyRequest,
   DiagnosticsListRequest,
   DiagnosticsListResponse,
   DiagnosticsRecordRequest,
@@ -37,6 +38,7 @@ import { LatestRequestTracker } from "./request-tracker.js";
 import {
   clearOrcaCliHostsCache,
   compareSemver,
+  copyToSystemClipboard,
   discoverOrcaCliHostsAsync,
   ensureLocalCliAutoInstalled,
   fetchLatestReleaseTag,
@@ -58,6 +60,9 @@ import {
   installCliOverSsh,
   isProtocolVersionCompatible,
   isValidSshTarget,
+  describeHostConnection,
+  resetDirectSshChannel,
+  resetPairedEnvChannel,
   runLocalCliAsync,
   runRemoteCliViaOrca,
   type CliTransportResult,
@@ -68,6 +73,7 @@ import {
 const CUSTOM_HOSTS_KEY = "customSshHosts";
 const KNOWN_HOSTS_KEY = "knownHosts";
 const DIAG_LOGS_KEY = "diagnostics:logs";
+const DIAG_COPY_MAX_CHARS = 1_000_000;
 const VERSION_CACHE_TTL_MS = 5 * 60_000;
 const LOCAL_SNAPSHOT_REUSE_MS = 5_000;
 const REMOTE_SNAPSHOT_REUSE_MS = 15_000;
@@ -353,6 +359,8 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
   function clearHostCaches(targetHost: string): void {
     invalidateVersion(targetHost);
+    if (targetHost.startsWith(DIRECT_SSH_PREFIX)) resetDirectSshChannel(targetHost.slice(DIRECT_SSH_PREFIX.length));
+    if (targetHost.startsWith(PAIRED_ENV_PREFIX)) resetPairedEnvChannel(targetHost.slice(PAIRED_ENV_PREFIX.length));
     snapshotTracker.invalidate(targetHost);
     for (const key of recent.keys()) {
       if (key.startsWith(`${targetHost}|`)) recent.delete(key);
@@ -406,7 +414,8 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
           const latest = latestResultByHost.get(snap.hostId);
           return latest && (!requestedRepoPath || latest.selectedRepo === requestedRepoPath) ? latest : snap;
         }
-        const stamped: CockpitSnapshot = sanitizeSnapshot({ ...snap, seq });
+        const connection = describeHostConnection(snap.hostId);
+        const stamped: CockpitSnapshot = sanitizeSnapshot({ ...snap, seq, ...(connection ? { connection } : {}) });
         snapshotTracker.markScopeSeq(snap.hostId, seq);
         latestResultByHost.set(snap.hostId, stamped);
         for (const k of recent.keys()) {
@@ -427,6 +436,13 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     return p;
   }
 
+  /** Actions answer the panel as soon as the CLI has; the fresh snapshot follows as a `snapshot.updated` push. */
+  function refreshAfterAction(orca: OrcaWorkerApi, hostId: string, repoPath: string | null | undefined): Promise<unknown> {
+    return fetchSnapshot(orca, hostId, repoPath, { force: true, publish: true }).catch((err: unknown) => {
+      logDiag(orca, { level: "warn", event: "snapshot.afterAction", hostId, detail: err instanceof Error ? err.message : String(err) });
+    });
+  }
+
   async function fetchSnapshotUncached(
     orca: OrcaWorkerApi,
     requestedHostId: string,
@@ -437,9 +453,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   ): Promise<CockpitSnapshot> {
     const startedAt = Date.now();
     const nowIso = new Date().toISOString();
+    // A forced refresh must see hosts paired or removed since the cached list.
+    const cliHostsPromise = getCliHosts(forceHosts);
     const [discovered, cliHostsRes, customTargets, cachedHosts] = await Promise.all([
       discoverOrcaHosts(orca),
-      getCliHosts(forceHosts),
+      cliHostsPromise,
       loadCustomSshHosts(orca),
       loadCachedHosts(orca),
     ]);
@@ -682,7 +700,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         hostId: req.hostId,
         detail: res.ok ? "saved" : (res.output?.error?.message ?? res.error ?? "failed"),
       });
-      if (res.ok) await fetchSnapshot(orca, req.hostId, effectiveRepo, { force: true, publish: true });
+      if (res.ok) void refreshAfterAction(orca, req.hostId, effectiveRepo);
       return {
         ok: res.ok,
         message: res.ok ? "已保存" : (res.output?.error?.message ?? res.error ?? "保存失败"),
@@ -698,7 +716,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
             : ["forge", "protect", "--repo-root", req.repoPath];
       const res = await callHostCli(orca, req.hostId, cmdArgs, undefined, { timeoutMs: ACTION_TIMEOUT_MS });
       logDiag(orca, { level: res.ok ? "info" : "error", event: `repo.${req.action}`, hostId: req.hostId, detail: res.ok ? req.repoPath : (res.output?.error?.message ?? res.error ?? "failed") });
-      await fetchSnapshot(orca, req.hostId, req.repoPath, { force: true, publish: true });
+      void refreshAfterAction(orca, req.hostId, req.repoPath);
       return {
         ok: res.ok,
         message: res.ok ? `${req.action} 执行成功` : (res.output?.error?.message ?? res.error ?? `${req.action} 失败`),
@@ -707,7 +725,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
     orca.panels.handle<PauseToggleRequest, { ok: boolean }>("dispatch.pause", async (req) => {
       const res = await callHostCli(orca, req.hostId, [req.action], undefined, { timeoutMs: ACTION_TIMEOUT_MS });
-      if (res.ok) await fetchSnapshot(orca, req.hostId, req.repoPath, { force: true, publish: true });
+      if (res.ok) void refreshAfterAction(orca, req.hostId, req.repoPath);
       return { ok: res.ok };
     });
 
@@ -864,7 +882,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca.panels.handle<PresenceSetRequest, { ok: boolean }>("presence.set", async (req) => {
       const args = ["presence", "set", req.mode, ...(req.duration ? ["--for", req.duration] : [])];
       const res = await callHostCli(orca, req.hostId, args, req.requestId, { timeoutMs: ACTION_TIMEOUT_MS });
-      if (res.ok) await fetchSnapshot(orca, req.hostId, req.repoPath, { force: true, publish: true });
+      if (res.ok) void refreshAfterAction(orca, req.hostId, req.repoPath);
       return { ok: res.ok };
     });
 
@@ -941,7 +959,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         generatedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION, platform: process.platform, nodeVersion: process.version,
         activeHostId: targetHost, cliVersion: snap?.cliVersion ?? null, protocolCompatible: snap ? snap.protocolCompatible : null,
         hostsSummary: (snap?.hosts ?? []).map((h) => `${h.label}(${h.stale ? "stale" : "ok"})`).join(", "),
-        discoverySummary: snap?.discoverySummary ?? null, entries,
+        discoverySummary: snap?.discoverySummary ?? null, connection: describeHostConnection(targetHost), entries,
       });
       return { entries, reportText };
     });
@@ -951,6 +969,12 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       if (!req?.event || !req?.detail) return { ok: false };
       logDiag(orca, { level: req.level ?? "error", source: "panel", event: req.event, ...(req.hostId ? { hostId: req.hostId } : {}), ...(req.durationMs !== undefined ? { durationMs: req.durationMs } : {}), detail: req.detail });
       return { ok: true };
+    });
+
+    orca.panels.handle<DiagnosticsCopyRequest, { ok: boolean }>("diagnostics.copy", async (req) => {
+      const text = typeof req?.text === "string" ? req.text : "";
+      if (!text || text.length > DIAG_COPY_MAX_CHARS) return { ok: false };
+      return { ok: await copyToSystemClipboard(redactSecrets(text)) };
     });
 
     orca.panels.handle<DiagnosticsListRequest, { ok: boolean }>("diagnostics.clear", async (req) => {

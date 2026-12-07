@@ -25,6 +25,7 @@ describe("CLI JSON Contract Golden Snapshots (6.3)", () => {
         protocolVersion: 1,
         protocolRange: ">=1 <2",
         nodeVersion: "<node-version>",
+        features: ["serve"],
       },
     });
   });

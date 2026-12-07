@@ -1,5 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -277,7 +277,7 @@ function runOrcaJson(orcaBin: string, args: readonly string[], timeoutMs = 10_00
 export function execFileAsync(
   file: string,
   args: readonly string[],
-  opts: { readonly encoding: "utf8"; readonly timeout: number; readonly maxBuffer?: number },
+  opts: { readonly encoding: "utf8"; readonly timeout: number; readonly maxBuffer?: number; readonly env?: NodeJS.ProcessEnv },
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = execFile(file, [...args], { maxBuffer: 16 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
@@ -297,6 +297,182 @@ export function execFileAsync(
 async function runOrcaJsonAsync(orcaBin: string, args: readonly string[], timeoutMs: number): Promise<Record<string, unknown>> {
   const { stdout } = await execFileAsync(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs });
   return JSON.parse(stdout) as Record<string, unknown>;
+}
+
+/** Orca's plugin worker on Windows has no PROGRAMDATA, and Windows OpenSSH then exits 255 without a word. */
+export function sshEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (platform !== "win32" || env["PROGRAMDATA"] || env["ProgramData"]) return env;
+  return { ...env, PROGRAMDATA: `${env["SystemDrive"] ?? env["SYSTEMDRIVE"] ?? "C:"}\\ProgramData` };
+}
+
+/** Programs that put stdin on the system clipboard, in the order to try them. */
+export function clipboardCommands(platform: NodeJS.Platform = process.platform): ReadonlyArray<readonly [string, readonly string[]]> {
+  if (platform === "win32") {
+    // clip.exe reads stdin in the console code page and garbles UTF-8; PowerShell can be told to read UTF-8.
+    return [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"]]];
+  }
+  if (platform === "darwin") return [["pbcopy", []]];
+  return [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
+}
+
+/** Puts `text` on the clipboard of the machine the worker runs on; the panel API has no clipboard. */
+export async function copyToSystemClipboard(text: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  for (const [cmd, args] of clipboardCommands(platform)) {
+    const ok = await new Promise<boolean>((resolve) => {
+      const child = spawn(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      const timer = setTimeout(() => { child.kill(); resolve(false); }, 5_000);
+      child.on("error", () => { clearTimeout(timer); resolve(false); });
+      child.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
+      child.stdin.on("error", () => {});
+      child.stdin.end(text, "utf8");
+    });
+    if (ok) return true;
+  }
+  return false;
+}
+
+const SSH_ALIAS_RE = /^[A-Za-z0-9_][A-Za-z0-9._@-]*$/;
+
+/** Concrete `Host` aliases of an ssh config; patterns (`*`, `?`, `!`) name no single host. */
+// shortcut: `Include`d files are not followed; follow them if people keep hosts there.
+export function parseSshConfigAliases(text: string): string[] {
+  const out = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*Host(?:\s+|\s*=\s*)(.+)$/i.exec(line.replace(/#.*/, ""));
+    for (const alias of m ? m[1]!.trim().split(/\s+/) : []) if (SSH_ALIAS_RE.test(alias)) out.add(alias);
+  }
+  return [...out];
+}
+
+/** Address and runtime id of a paired environment's preferred WebSocket endpoint; null when loopback, unknown or without a runtime id. */
+export function pairedEnvTarget(envs: unknown, envName: string): { readonly host: string; readonly runtimeId: string } | null {
+  const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
+  const env = list.find((e) => e["name"] === envName || e["id"] === envName);
+  const runtimeId = typeof env?.["runtimeId"] === "string" ? env["runtimeId"] : "";
+  const endpoints = Array.isArray(env?.["endpoints"]) ? (env["endpoints"] as Array<Record<string, unknown>>) : [];
+  const ep = endpoints.find((e) => e["id"] === env?.["preferredEndpointId"]) ?? endpoints[0];
+  try {
+    const host = new URL(String(ep?.["endpoint"] ?? "")).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return !runtimeId || !host || host === "localhost" || host === "::1" || host.startsWith("127.") ? null : { host, runtimeId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The first alias that reaches the paired server's address AND whose account runs that same Orca runtime.
+ * The address alone is not enough: an alias can log in as another account, whose CLI state is not this server's.
+ */
+export async function pickSshAliasForPairedEnv(
+  target: { readonly host: string; readonly runtimeId: string },
+  aliases: readonly string[],
+  resolveHostName: (alias: string) => Promise<string | null>,
+  readRuntimeId: (alias: string) => Promise<string | null>,
+): Promise<string | null> {
+  const names = await Promise.all(aliases.map((a) => resolveHostName(a).catch(() => null)));
+  for (const [i, alias] of aliases.entries()) {
+    if (names[i]?.toLowerCase() !== target.host) continue;
+    if ((await readRuntimeId(alias).catch(() => null)) === target.runtimeId) return alias;
+  }
+  return null;
+}
+
+async function sshConfigHostName(alias: string): Promise<string | null> {
+  // `ssh -G` only prints the resolved config; it does not connect.
+  const { stdout } = await execFileAsync("ssh", ["-G", alias], { encoding: "utf8", timeout: 5_000, env: sshEnv() });
+  return /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? null;
+}
+
+// Where Orca puts its CLI for the account that runs it; a non-interactive SSH shell has none of these on PATH.
+const REMOTE_ORCA_STATUS = `PATH="$HOME/.config/orca/cli/bin:$HOME/Library/Application Support/orca/cli/bin:$HOME/.local/bin:$PATH"; orca status --json </dev/null 2>/dev/null`;
+
+async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
+  const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", alias, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+  const parsed = JSON.parse(stdout) as { _meta?: { runtimeId?: unknown }; result?: { runtime?: { runtimeId?: unknown } } };
+  const id = parsed.result?.runtime?.runtimeId ?? parsed._meta?.runtimeId;
+  return typeof id === "string" && id !== "local" ? id : null;
+}
+
+type PairedEnvTarget = { readonly host: string; readonly runtimeId: string };
+
+/** Where Orca keeps its paired servers; it rewrites the file whenever a pairing changes. */
+export function orcaEnvironmentsFile(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  if (platform === "win32") return join(env["APPDATA"] ?? join(home, "AppData", "Roaming"), "orca", "orca-environments.json");
+  if (platform === "darwin") return join(home, "Library", "Application Support", "orca", "orca-environments.json");
+  return join(env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "orca", "orca-environments.json");
+}
+
+function environmentsFileStamp(): string | null {
+  try {
+    const st = statSync(orcaEnvironmentsFile());
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+// The pairing is re-read whenever Orca's environments file changes, so a re-paired name never reaches its old server.
+// Without the file, every lookup re-reads it.
+const envTargetCache = new Map<string, { readonly stamp: string | null; readonly target: PairedEnvTarget | null }>();
+const envTargetInFlight = new Map<string, Promise<PairedEnvTarget | null>>();
+
+function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<PairedEnvTarget | null> {
+  const stamp = environmentsFileStamp();
+  const hit = envTargetCache.get(envName);
+  if (hit && stamp !== null && hit.stamp === stamp) return Promise.resolve(hit.target);
+  const key = `${envName}|${stamp ?? ""}`;
+  const running = envTargetInFlight.get(key);
+  if (running) return running;
+  const p = runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)
+    .then((listed) => pairedEnvTarget((listed as { result?: { environments?: unknown } }).result?.environments, envName))
+    .catch(() => null)
+    .then((target) => { envTargetCache.set(envName, { stamp, target }); return target; })
+    .finally(() => { if (envTargetInFlight.get(key) === p) envTargetInFlight.delete(key); });
+  envTargetInFlight.set(key, p);
+  return p;
+}
+
+const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
+const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null }>();
+const sshAliasInFlight = new Map<string, Promise<string | null>>();
+
+function lookupSshAlias(envName: string, target: PairedEnvTarget): Promise<string | null> {
+  const running = sshAliasInFlight.get(envName);
+  if (running) return running;
+  const p = (async () => {
+    let alias: string | null = null;
+    try {
+      alias = await pickSshAliasForPairedEnv(target, parseSshConfigAliases(readFileSync(join(homedir(), ".ssh", "config"), "utf8")), sshConfigHostName, sshOrcaRuntimeId);
+    } catch {
+      alias = null;
+    }
+    sshAliasCache.set(envName, { atMs: Date.now(), target, alias });
+    return alias;
+  })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
+  sshAliasInFlight.set(envName, p);
+  return p;
+}
+
+/**
+ * An `~/.ssh/config` alias proven to reach paired environment `envName`'s current pairing as the account running it.
+ * null while none is proven; a missing, expired or outdated answer is then looked up in the background, so no command waits for SSH probes.
+ */
+export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrcaCliBin()): Promise<string | null> {
+  const target = await currentPairedEnvTarget(envName, orcaBin);
+  if (!target) return null;
+  const hit = sshAliasCache.get(envName);
+  const current = hit && hit.target.runtimeId === target.runtimeId && hit.target.host === target.host;
+  if (current && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return hit.alias;
+  void lookupSshAlias(envName, target);
+  return null;
+}
+
+export function forgetSshAliasForPairedEnv(envName: string): string | null {
+  const alias = sshAliasCache.get(envName)?.alias ?? null;
+  sshAliasCache.delete(envName);
+  envTargetCache.delete(envName);
+  return alias;
 }
 
 function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
@@ -544,10 +720,8 @@ async function runPairedTerminalCommand(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
-    try {
-      await runOrcaJsonAsync(orcaBin, ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"], 6_000);
-    } catch {
-    }
+    // Each `orca --environment` call reconnects (~1.5-2s over a WAN); the output is already read, so do not wait for the close.
+    void runOrcaJsonAsync(orcaBin, ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"], 6_000).catch(() => {});
   }
 }
 

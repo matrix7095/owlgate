@@ -42,7 +42,13 @@ export function resolveOrcaCliBin(platform: NodeJS.Platform = process.platform, 
     );
   } else if (platform === "win32") {
     const appData = process.env["APPDATA"] ?? join(homeDir, "AppData", "Roaming");
-    candidates.push(join(appData, "orca", "cli", "bin", "orca.exe"), join(appData, "orca", "cli", "bin", "orca.cmd"));
+    const localAppData = process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local");
+    candidates.push(
+      join(appData, "orca", "cli", "bin", "orca.exe"),
+      join(appData, "orca", "cli", "bin", "orca.cmd"),
+      // Where the Windows installer puts the CLI; it is not on a worker's PATH.
+      join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"),
+    );
   } else {
     const xdg = process.env["XDG_CONFIG_HOME"] ?? join(homeDir, ".config");
     candidates.push(join(xdg, "orca", "cli", "bin", "orca"), join(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
