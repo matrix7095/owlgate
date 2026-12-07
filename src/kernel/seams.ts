@@ -72,6 +72,7 @@ export interface ModelProvider {
 export interface PrStatusSnapshot {
   readonly id: string;
   readonly headSha: string;
+  readonly headBranch?: string;
   readonly baseBranch: string;
   readonly merged: boolean;
   readonly state: "open" | "merged" | "closed";

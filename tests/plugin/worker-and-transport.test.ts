@@ -1320,6 +1320,22 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(verdictOpens).toHaveLength(1);
     expect(nodes(Panel(), UI.Callout, (n) => String(n.props["title"]).includes("未打开对应工作区"))).toHaveLength(1);
 
+    const jumpRequests: unknown[] = [], dismissRequests: unknown[] = [];
+    listeners.get("snapshot.updated")?.({
+      ...makeSnap("local", []),
+      selectedRepo: "/repo-b",
+      pendingEscalations: [{ id: "esc-9", repo: "matrix7095/owlgate", tier: "L2", summary: "1 P0 finding inconclusive", runId: "esc-9", orchestrationTaskId: null, branch: "feat/stuck", headSha: "deadbeef1234", gate: "release-qa", workspaceId: "ws-9", terminalId: "term-9" }],
+    });
+    requestImpl = (m, p) => m === "jump.open" ? (jumpRequests.push(p), Promise.resolve({ ok: true })) : m === "escalation.dismiss" ? (dismissRequests.push(p), Promise.resolve({ ok: true })) : Promise.resolve({ ok: true });
+    const escTree = Panel();
+    expect(nodes(escTree, UI.Collapsible, (n) => String(n.props["title"] ?? "").includes("feat/stuck"))).toHaveLength(1);
+    press(btnByText(escTree, "回到主会话"));
+    await flush();
+    expect(jumpRequests).toEqual([{ terminalId: "term-9", workspaceId: "ws-9" }]);
+    press(btnByText(Panel(), "标记已处理"));
+    await flush();
+    expect(dismissRequests).toEqual([{ hostId: "local", runId: "esc-9", repo: "matrix7095/owlgate", repoPath: "/repo-b" }]);
+
     listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), selectedRepo: "/repo-b", hosts: [{ hostId: "local", label: "本地", reachable: false, stale: true, lastSuccessIso: "2026-12-06T08:00:00Z", errorMessage: "timeout" }, ...makeSnap("local", []).hosts.slice(1)] });
     const st = Panel();
     expect(nodes(st, UI.Badge, (n) => n.children.some((c) => typeof c === "string" && c.startsWith("已离线")))).toHaveLength(1);
@@ -1389,9 +1405,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       process.env[k] = d;
       try { await fn(d); } finally { if (prev === undefined) delete process.env[k]; else process.env[k] = prev; rmSync(d, { recursive: true, force: true }); }
     };
-    const seedRun = (l: SqliteLedger, runId: string, at: string, dec: string) => {
+    const seedRun = (l: SqliteLedger, runId: string, at: string, dec: string, branch = "main") => {
       const esc = dec === "ESCALATE_HUMAN";
-      l.appendEvent({ run_id: runId, at, phase: "running", kind: "run_created", decision: "", reason: "qa", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "demo", branch: "main", base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa", round: 1 } });
+      l.appendEvent({ run_id: runId, at, phase: "running", kind: "run_created", decision: "", reason: "qa", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "demo", branch, base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa", round: 1 } });
       l.appendEvent({ run_id: runId, at, phase: esc ? "escalated" : "completed", kind: "settled", decision: dec, reason: dec, evidence_ref: "", result: esc ? "SETTLED_ESCALATED" : dec === "REJECTED" ? "SETTLED_REJECTED" : "SETTLED_APPROVED", rollback_plan: "", payload: { decision: dec } });
     };
     const mkV = (id: string, dec: string, sum: string, x: Record<string, unknown> = {}) => ({ schema_version: 1, run_id: id, nonce: "11111111-1111-1111-1111-111111111111", gate: "release-qa", head_sha: "b".repeat(40), decision: dec, summary: sum, findings: [], safety_facts: [], ...x });
@@ -1500,10 +1516,15 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await withEnv("OWLGATE_CONFIG_DIR", async (d) => {
       const lp = join(d, "ledger.sqlite"), l = new SqliteLedger(lp);
       try {
-        seedRun(l, "esc-old-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN");
-        for (let i = 1; i <= 22; i += 1) seedRun(l, `done-${i}`, `2026-12-06T00:${String(i).padStart(2, "0")}:00Z`, "APPROVED");
+        seedRun(l, "esc-old-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN", "feat/blocked");
+        seedRun(l, "esc-stale-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN", "main");
+        for (let i = 1; i <= 22; i += 1) seedRun(l, `done-${i}`, `2026-12-06T00:${String(i).padStart(2, "0")}:00Z`, "APPROVED", "main");
       } finally { l.close(); }
-      expect((((await runCli(["config", "show", "--no-models=true", "--json"], { cwd: d, ledgerPath: lp })).output.data?.["runs"] as Array<{ run_id: string }> | undefined) ?? []).some((x) => x.run_id === "esc-old-1")).toBe(true);
+      const cfg = (await runCli(["config", "show", "--no-models=true", "--json"], { cwd: d, ledgerPath: lp })).output.data;
+      const runs = (cfg?.["runs"] as Array<{ run_id: string }> | undefined) ?? [];
+      expect(runs.some((x) => x.run_id === "esc-old-1")).toBe(true);
+      expect(runs.some((x) => x.run_id === "esc-stale-1")).toBe(false);
+      expect((cfg?.["ketchup"] as { pendingEscalations: number } | undefined)?.pendingEscalations).toBe(1);
     });
 
     let rv = "1.0.0";

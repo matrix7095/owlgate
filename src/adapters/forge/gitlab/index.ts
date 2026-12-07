@@ -73,6 +73,7 @@ export class GitLabForgeAdapter implements ForgeAdapter {
     const data = (await res.json()) as {
       iid?: number;
       sha?: string;
+      source_branch?: string;
       target_branch?: string;
       state?: string;
     };
@@ -80,6 +81,7 @@ export class GitLabForgeAdapter implements ForgeAdapter {
     return {
       id: String(data.iid ?? prRef),
       headSha: data.sha ?? "",
+      ...(data.source_branch ? { headBranch: data.source_branch } : {}),
       baseBranch: data.target_branch ?? "",
       merged,
       state: merged ? "merged" : data.state === "closed" ? "closed" : "open",
