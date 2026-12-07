@@ -30,7 +30,7 @@ import {
   handleTrail,
 } from "./commands/merge-ops.js";
 
-export const CLI_VERSION = "0.4.0";
+export const CLI_VERSION = "0.4.1";
 
 export const CLI_COMMANDS: Readonly<
   Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
