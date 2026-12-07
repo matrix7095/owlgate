@@ -32,6 +32,7 @@ function snap(overrides: Partial<CockpitSnapshot> = {}): CockpitSnapshot {
 }
 
 const requests = (s: CockpitSnapshot) => ({
+  "workspace.host": { hostId: s.hostId, workspaceId: null },
   "snapshot.cached": { snapshot: s, hosts: s.hosts, models: sampleModels },
   "snapshot.get": s,
   "models.list": { ok: true, models: sampleModels, source: "orca" },

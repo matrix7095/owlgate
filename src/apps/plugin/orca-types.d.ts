@@ -19,6 +19,17 @@ declare module "orca/worker" {
     readonly hidden?: boolean;
   }
 
+  export interface OrcaWorkspaceContext {
+    readonly workspaceId?: string;
+    readonly branch: string;
+    readonly displayName: string;
+    readonly terminals: readonly { readonly id: string; readonly title?: string }[];
+  }
+
+  export interface OrcaWorkspaceChangedEvent {
+    readonly context: OrcaWorkspaceContext | null;
+  }
+
   export interface OrcaToolBeforeEvent {
     readonly agent?: string;
     readonly workspaceId?: string | null;

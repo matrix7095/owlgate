@@ -104,7 +104,14 @@ export interface OrcaCliHostEntry {
   readonly label: string;
   readonly kind: "local" | "environment" | "ssh";
   readonly envName?: string;
+  readonly envId?: string;
   readonly platform?: string;
+}
+
+export interface PairedEnvironmentMeta {
+  readonly id: string;
+  readonly name: string;
+  readonly runtimeId: string;
 }
 
 export function resolvePluginRoot(): string {
@@ -187,6 +194,7 @@ export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntr
         label: row.name,
         kind: "environment",
         envName: row.name,
+        ...(row.id ? { envId: row.id } : {}),
         ...(row.platform ? { platform: row.platform } : {}),
       });
     } else if (row.kind === "ssh" && row.id) {
@@ -221,7 +229,7 @@ const CLI_HOSTS_CACHE_TTL_MS = 2 * 60_000;
 type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
 let cliHostsCache: { readonly atMs: number; readonly result: CliHostsRes } | null = null;
 let cliHostsInFlight: Promise<CliHostsRes> | null = null;
-export const clearOrcaCliHostsCache = (): void => { cliHostsCache = null; };
+export const clearOrcaCliHostsCache = (): void => { cliHostsCache = null; pairedEnvsCache = null; };
 
 export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts: { readonly force?: boolean } = {}): Promise<CliHostsRes> {
   if (!opts.force && cliHostsCache && Date.now() - cliHostsCache.atMs < CLI_HOSTS_CACHE_TTL_MS) return cliHostsCache.result;
@@ -244,10 +252,20 @@ interface CachedEnvWorktree {
   readonly selector: string;
   readonly isWindows: boolean;
   readonly repos: readonly { readonly path: string; readonly name: string }[];
+  readonly worktreeIds: readonly string[];
 }
 
 const envWorktreeCache = new Map<string, CachedEnvWorktree>();
 const envWorktreeInFlight = new Map<string, Promise<CachedEnvWorktree | null>>();
+
+/** Checks already-cached paired environment worktree lists without spawning any subprocess. */
+export function findCachedPairedEnvForWorkspace(workspaceId: string): string | null {
+  if (!workspaceId) return null;
+  for (const [envName, cached] of envWorktreeCache.entries()) {
+    if (cached.worktreeIds.includes(workspaceId)) return envName;
+  }
+  return null;
+}
 
 export function extractExecErrorDetail(err: unknown): string {
   if (!err || typeof err !== "object") return String(err);
@@ -606,6 +624,43 @@ function environmentsFileStamp(): string | null {
 // Without the file, every lookup re-reads it.
 const envTargetCache = new Map<string, { readonly stamp: string | null; readonly target: PairedEnvTarget | null }>();
 const envTargetInFlight = new Map<string, Promise<PairedEnvTarget | null>>();
+let pairedEnvsCache: { readonly stamp: string | null; readonly envs: readonly PairedEnvironmentMeta[] } | null = null;
+let pairedEnvsInFlight: Promise<readonly PairedEnvironmentMeta[]> | null = null;
+
+export function parsePairedEnvironments(envs: unknown): readonly PairedEnvironmentMeta[] {
+  const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
+  const out: PairedEnvironmentMeta[] = [];
+  for (const e of list) {
+    const name = typeof e?.["name"] === "string" ? e["name"].trim() : "";
+    const id = typeof e?.["id"] === "string" ? e["id"].trim() : "";
+    const runtimeId = typeof e?.["runtimeId"] === "string" ? e["runtimeId"].trim() : "";
+    if (!name && !id) continue;
+    out.push({ id, name: name || id, runtimeId });
+  }
+  return out;
+}
+
+export async function listPairedEnvironmentsAsync(
+  orcaBin = resolveOrcaCliBin(),
+  opts: { readonly force?: boolean } = {},
+): Promise<readonly PairedEnvironmentMeta[]> {
+  const stamp = environmentsFileStamp();
+  if (!opts.force && pairedEnvsCache && stamp !== null && pairedEnvsCache.stamp === stamp) {
+    return pairedEnvsCache.envs;
+  }
+  if (!opts.force && pairedEnvsInFlight) return pairedEnvsInFlight;
+  const run = runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)
+    .then((listed) => {
+      const envs = parsePairedEnvironments((listed as { result?: { environments?: unknown } }).result?.environments);
+      pairedEnvsCache = { stamp, envs };
+      return envs;
+    })
+    .catch(() => pairedEnvsCache?.envs ?? [])
+    .finally(() => {
+      if (pairedEnvsInFlight === run) pairedEnvsInFlight = null;
+    });
+  return (pairedEnvsInFlight = run);
+}
 
 function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<PairedEnvTarget | null> {
   const stamp = environmentsFileStamp();
@@ -704,7 +759,8 @@ function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktree
     const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/);
     repos.push({ path: w.path, name: parts[parts.length - 1] || w.displayName || w.path });
   }
-  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos };
+  const worktreeIds = wts.map((w) => w.id).filter((id): id is string => typeof id === "string" && id.length > 0);
+  return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos, worktreeIds };
 }
 
 function resolvePairedEnvWorktree(orcaBin: string, envName: string): CachedEnvWorktree | null {
