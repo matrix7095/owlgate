@@ -14,6 +14,7 @@ import {
 import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import { validateVerdict, type Verdict } from "../../../contracts/index.js";
 import { classifyRisk } from "../../../kernel/classify.js";
+import { evaluateEscalations } from "../../../kernel/escalations.js";
 import { canInitiateGate } from "../../../kernel/events.js";
 import { resolvePresence, type PresenceOverride } from "../../../kernel/presence.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, rejectInjectionFlags, type ParsedArgs } from "../args.js";
@@ -192,6 +193,15 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const branch = (() => {
+    try {
+      const b = resolveCurrentBranch(repoRoot);
+      return b === "HEAD" ? "" : b;
+    } catch {
+      return "";
+    }
+  })();
   const changedPaths = (stringFlag(args.flags, "paths") ?? "").split(",").filter(Boolean);
   const risk = classifyRisk(
     { changedPaths, commands: [], changeTypes: [] },
@@ -200,7 +210,44 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
   );
 
   if (!risk.autoDecisionAllowed) {
+    const runId = `dec-${randomUUID().slice(0, 8)}`;
+    const headSha = (() => {
+      try {
+        return computeWorktreeQuad(repoRoot).head_sha;
+      } catch {
+        return "";
+      }
+    })();
+    const ruleSummary = risk.reasons.join("; ");
+    const combinedReason = ruleSummary ? `${question} — ${ruleSummary}` : question;
+    const l2Ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+    try {
+      l2Ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "escalated",
+        kind: "escalated",
+        decision: "ESCALATE_HUMAN",
+        reason: combinedReason,
+        evidence_ref: "",
+        result: "l2_requires_human",
+        rollback_plan: "",
+        payload: {
+          gate: "decision",
+          tier: "L2",
+          repo: repoSlug,
+          branch,
+          head_sha: headSha,
+          question,
+          options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
+          reasons: risk.reasons,
+        },
+      });
+    } finally {
+      l2Ledger.close();
+    }
     return okOutput("decision", {
+      runId,
       decision: "ESCALATE_HUMAN",
       tier: "L2",
       reasons: risk.reasons,
@@ -229,18 +276,19 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       });
     }
 
-    const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
-    const branch = resolveCurrentBranch(repoRoot);
     const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
     const quad = computeWorktreeQuad(repoRoot);
     const runId = `dec-${randomUUID().slice(0, 8)}`;
+    const verdictFile = stringFlag(args.flags, "verdict-file");
+    const serializedOptions = options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) }));
+
     ledger.appendEvent({
       run_id: runId,
       at: new Date().toISOString(),
       phase: "running",
       kind: "run_created",
       decision: "",
-      reason: question.slice(0, 120),
+      reason: question,
       evidence_ref: "",
       result: "dispatched",
       rollback_plan: "",
@@ -252,6 +300,8 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         gate: "decision",
         round: 1,
         author_session_id: authorSession,
+        question,
+        options: serializedOptions,
       },
     });
     let decFinalized = false;
@@ -265,7 +315,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         kind: "failed",
         decision: "",
         reason,
-        evidence_ref: "",
+        evidence_ref: verdictFile ?? "",
         result,
         rollback_plan: "",
         payload: { repo: repoSlug, branch, head_sha: quad.head_sha, gate: "decision", question },
@@ -276,7 +326,6 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       let verdict: Verdict;
       let modelFamily: string | null = null;
       let usage: Record<string, unknown> = {};
-      const verdictFile = stringFlag(args.flags, "verdict-file");
 
       if (verdictFile) {
         const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
@@ -326,16 +375,9 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
       if (verdict.decision === "DECIDE") {
         if (!verdict.option_id || !validOptionIds.has(verdict.option_id) || !verdict.rollback_plan?.trim()) {
-          recordDecisionFailure(
-            "INVALID_ORACLE_DECISION",
-            "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.",
-          );
-          return errorOutput(
-            "decision",
-            "INVALID_ORACLE_DECISION",
-            "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.",
-            1,
-          );
+          const msg = "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.";
+          recordDecisionFailure("INVALID_ORACLE_DECISION", msg);
+          return errorOutput("decision", "INVALID_ORACLE_DECISION", msg, 1);
         }
         if (verdictFile) persistFinalVerdict(runId, verdict);
         const decidedLabel = `DECIDE ${verdict.option_id}`;
@@ -381,7 +423,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         phase: "escalated",
         kind: "escalated",
         decision: "ESCALATE_HUMAN",
-        reason: verdict.summary,
+        reason: verdict.summary.includes(question) ? verdict.summary : `${question} — ${verdict.summary}`,
         evidence_ref: verdictFile ?? "",
         result: "escalated",
         rollback_plan: "",
@@ -392,6 +434,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
           gate: "decision",
           decision: "ESCALATE_HUMAN",
           question,
+          options: serializedOptions,
           presence,
           model_family: modelFamily,
           ...usage,
@@ -418,8 +461,76 @@ export function handleStatus(ctx: CliRuntimeContext) {
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
   try {
     const runs = ledger.listRuns();
+    const events = ledger.listEvents();
+    const escalationEval = evaluateEscalations(runs, events);
+    const createdAtByRun = new Map<string, string>();
+    for (const ev of events) {
+      if (ev.kind === "run_created" && !createdAtByRun.has(ev.run_id)) createdAtByRun.set(ev.run_id, ev.at);
+    }
+    const existingIds = new Set(runs.map((r) => r.run_id));
+    const enrichedRuns = runs.map((r) => {
+      const supersededReason = escalationEval.supersededByRunId.get(r.run_id);
+      const escalationReason = escalationEval.reasonByRunId.get(r.run_id);
+      const createdSeq = escalationEval.createdSeqByRunId.get(r.run_id);
+      return {
+        ...r,
+        ...(createdAtByRun.has(r.run_id) ? { created_at: createdAtByRun.get(r.run_id) } : {}),
+        ...(createdSeq !== undefined ? { created_seq: createdSeq } : {}),
+        ...(supersededReason ? { superseded: true, superseded_reason: supersededReason } : {}),
+        ...(escalationReason && (r.status === "escalated" || r.decision === "ESCALATE_HUMAN")
+          ? { escalation_reason: escalationReason }
+          : {}),
+      };
+    });
+    const standaloneActive = escalationEval.active
+      .filter((e) => !existingIds.has(e.runId))
+      .map((e) => ({
+        run_id: e.runId,
+        repo: e.repo,
+        branch: e.branch,
+        base_sha: "",
+        head_sha: e.headSha,
+        gate: e.gate,
+        round: 1,
+        status: "escalated",
+        author_session_id: e.authorSessionId ?? "unknown",
+        reviewer_session_id: null,
+        decision: "ESCALATE_HUMAN",
+        settle_token: null,
+        settled_at: e.updatedAt,
+        updated_at: e.updatedAt,
+        ...(e.createdAt ? { created_at: e.createdAt } : {}),
+        ...(e.createdSeq !== undefined ? { created_seq: e.createdSeq } : {}),
+        escalation_reason: e.reason,
+      }));
+    const allStatusRuns = [...enrichedRuns, ...standaloneActive];
     const paused = ledger.getKv("paused") === "1";
-    return okOutput("status", { paused, count: runs.length, runs });
+    return okOutput("status", { paused, count: allStatusRuns.length, runs: allStatusRuns });
+  } finally {
+    ledger.close();
+  }
+}
+
+export function handleDismiss(args: ParsedArgs, ctx: CliRuntimeContext) {
+  const initiation = canInitiateGate(process.env);
+  if (!initiation.allowed) {
+    return errorOutput("dismiss", "RECURSIVE_GATE_BLOCKED", initiation.reason, 1);
+  }
+  const runId = args.positionals[1];
+  if (!runId) return errorOutput("dismiss", "MISSING_RUN_ID", "Usage: owlgate dismiss <run_id> [--repo <owner/name>] [--reason <text>]", 1);
+  const reason = stringFlag(args.flags, "reason")?.trim() || "Dismissed by operator";
+  const repo = stringFlag(args.flags, "repo")?.trim() || undefined;
+  const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
+  try {
+    const res = ledger.dismissEscalation(runId, reason, new Date().toISOString(), repo);
+    if (!res.ok) {
+      if (res.code === "RUN_NOT_FOUND") return errorOutput("dismiss", "RUN_NOT_FOUND", `Run ${runId} not found.`, 1);
+      if (res.code === "AMBIGUOUS_RUN_ID") {
+        return errorOutput("dismiss", "AMBIGUOUS_RUN_ID", `Run ${runId} matches multiple repositories; pass --repo <owner/name>.`, 1);
+      }
+      return errorOutput("dismiss", "NOT_ESCALATED", `Run ${runId} is not an escalated run.`, 1);
+    }
+    return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: res.alreadyDismissed });
   } finally {
     ledger.close();
   }

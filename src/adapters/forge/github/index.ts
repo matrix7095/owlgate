@@ -75,12 +75,13 @@ export class GitHubForgeAdapter implements ForgeAdapter {
       number?: number;
       state?: string;
       merged?: boolean;
-      head?: { sha?: string };
+      head?: { sha?: string; ref?: string };
       base?: { ref?: string };
     };
     return {
       id: String(data.number ?? prRef),
       headSha: data.head?.sha ?? "",
+      ...(data.head?.ref ? { headBranch: data.head.ref } : {}),
       baseBranch: data.base?.ref ?? "",
       merged: Boolean(data.merged),
       state: data.merged ? "merged" : data.state === "closed" ? "closed" : "open",

@@ -3,6 +3,7 @@ export * from "./assert-never.js";
 export * from "./attestation.js";
 export * from "./classify.js";
 export * from "./defense.js";
+export * from "./escalations.js";
 export * from "./events.js";
 export * from "./merge.js";
 export * from "./model-family.js";

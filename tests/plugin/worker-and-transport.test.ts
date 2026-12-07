@@ -1307,6 +1307,22 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(verdictOpens).toHaveLength(1);
     expect(nodes(Panel(), UI.Callout, (n) => String(n.props["title"]).includes("未打开对应工作区"))).toHaveLength(1);
 
+    const jumpRequests: unknown[] = [], dismissRequests: unknown[] = [];
+    listeners.get("snapshot.updated")?.({
+      ...makeSnap("local", []),
+      selectedRepo: "/repo-b",
+      pendingEscalations: [{ id: "esc-9", repo: "matrix7095/owlgate", tier: "L2", summary: "1 P0 finding inconclusive", runId: "esc-9", orchestrationTaskId: null, branch: "feat/stuck", headSha: "deadbeef1234", gate: "release-qa", workspaceId: "ws-9", terminalId: "term-9" }],
+    });
+    requestImpl = (m, p) => m === "jump.open" ? (jumpRequests.push(p), Promise.resolve({ ok: true })) : m === "escalation.dismiss" ? (dismissRequests.push(p), Promise.resolve({ ok: true })) : Promise.resolve({ ok: true });
+    const escTree = Panel();
+    expect(nodes(escTree, UI.Collapsible, (n) => String(n.props["title"] ?? "").includes("feat/stuck"))).toHaveLength(1);
+    press(btnByText(escTree, "回到主会话"));
+    await flush();
+    expect(jumpRequests).toEqual([{ terminalId: "term-9", workspaceId: "ws-9" }]);
+    press(btnByText(Panel(), "标记已处理"));
+    await flush();
+    expect(dismissRequests).toEqual([{ hostId: "local", runId: "esc-9", repo: "matrix7095/owlgate", repoPath: "/repo-b" }]);
+
     listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), selectedRepo: "/repo-b", hosts: [{ hostId: "local", label: "本地", reachable: false, stale: true, lastSuccessIso: "2026-12-06T08:00:00Z", errorMessage: "timeout" }, ...makeSnap("local", []).hosts.slice(1)] });
     const st = Panel();
     expect(nodes(st, UI.Badge, (n) => n.children.some((c) => typeof c === "string" && c.startsWith("已离线")))).toHaveLength(1);
@@ -1376,9 +1392,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       process.env[k] = d;
       try { await fn(d); } finally { if (prev === undefined) delete process.env[k]; else process.env[k] = prev; rmSync(d, { recursive: true, force: true }); }
     };
-    const seedRun = (l: SqliteLedger, runId: string, at: string, dec: string) => {
+    const seedRun = (l: SqliteLedger, runId: string, at: string, dec: string, branch = "main") => {
       const esc = dec === "ESCALATE_HUMAN";
-      l.appendEvent({ run_id: runId, at, phase: "running", kind: "run_created", decision: "", reason: "qa", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "demo", branch: "main", base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa", round: 1 } });
+      l.appendEvent({ run_id: runId, at, phase: "running", kind: "run_created", decision: "", reason: "qa", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { repo: "demo", branch, base_sha: "a".repeat(40), head_sha: "b".repeat(40), gate: "release-qa", round: 1 } });
       l.appendEvent({ run_id: runId, at, phase: esc ? "escalated" : "completed", kind: "settled", decision: dec, reason: dec, evidence_ref: "", result: esc ? "SETTLED_ESCALATED" : dec === "REJECTED" ? "SETTLED_REJECTED" : "SETTLED_APPROVED", rollback_plan: "", payload: { decision: dec } });
     };
     const mkV = (id: string, dec: string, sum: string, x: Record<string, unknown> = {}) => ({ schema_version: 1, run_id: id, nonce: "11111111-1111-1111-1111-111111111111", gate: "release-qa", head_sha: "b".repeat(40), decision: dec, summary: sum, findings: [], safety_facts: [], ...x });
@@ -1396,9 +1412,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
         : okCli(a[0] ?? "ok")),
     }, { workspaces: [{ id: "ws-local", hostId: "local", path: "/local-repo" }] });
     expect(await snap(fake, "env:Gcp")).toMatchObject({ cliVersion: "0.1.0-canary.6", cliUpdateAvailable: true });
-    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: "0.2.0", updateAvailable: true });
-    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: "v0.2.0" })).ok, iTags]).toEqual([false, true, ["Gcp:v0.2.0"]]);
-    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: "0.2.0", cliUpdateAvailable: false });
+    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: "0.2.1", updateAvailable: true });
+    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: "v0.2.1" })).ok, iTags]).toEqual([false, true, ["Gcp:v0.2.1"]]);
+    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: "0.2.1", cliUpdateAvailable: false });
     expect(await call(fake, "verdict.get", { hostId: "env:Gcp", runId: "r-remote" })).toMatchObject({ ok: true, detail: { runId: "r-remote", events: [{ evidenceRef: "src/app.ts:42" }] } });
     expect(await vOpen(fake, "env:Gcp", "r-remote")).toMatchObject({ ok: false, error: expect.stringContaining("未打开对应") });
     expect(fake.openedEditors).toHaveLength(0);
@@ -1460,7 +1476,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const ndf = mkE("QaUp", { installPairedEnvCli: async (_e, t) => ((ic += 1), (cv = (t ?? "").replace(/^v/, "")), okM), runRemote: rr(verCli(() => cv)) });
     const sbu = await snap(ndf, "env:QaUp");
     expect(sbu.cliUpdateAvailable).toBe(true);
-    cv = "0.2.0";
+    cv = "0.2.1";
     expect([(await inst(ndf, "env:QaUp", { versionTag: `v${sbu.latestCliVersion}` })).ok, ic]).toEqual([true, 0]);
     expect([isSshCliMissingError({ code: 127, stderr: "" }), isSshCliMissingError({ code: 1, stderr: "sh: owlgate: command not found" }), isSshCliMissingError({ code: 255, stderr: "Connection timed out" })]).toEqual([true, true, false]);
 
@@ -1487,10 +1503,15 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await withEnv("OWLGATE_CONFIG_DIR", async (d) => {
       const lp = join(d, "ledger.sqlite"), l = new SqliteLedger(lp);
       try {
-        seedRun(l, "esc-old-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN");
-        for (let i = 1; i <= 22; i += 1) seedRun(l, `done-${i}`, `2026-12-06T00:${String(i).padStart(2, "0")}:00Z`, "APPROVED");
+        seedRun(l, "esc-old-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN", "feat/blocked");
+        seedRun(l, "esc-stale-1", "2026-12-01T00:00:00Z", "ESCALATE_HUMAN", "main");
+        for (let i = 1; i <= 22; i += 1) seedRun(l, `done-${i}`, `2026-12-06T00:${String(i).padStart(2, "0")}:00Z`, "APPROVED", "main");
       } finally { l.close(); }
-      expect((((await runCli(["config", "show", "--no-models=true", "--json"], { cwd: d, ledgerPath: lp })).output.data?.["runs"] as Array<{ run_id: string }> | undefined) ?? []).some((x) => x.run_id === "esc-old-1")).toBe(true);
+      const cfg = (await runCli(["config", "show", "--no-models=true", "--json"], { cwd: d, ledgerPath: lp })).output.data;
+      const runs = (cfg?.["runs"] as Array<{ run_id: string }> | undefined) ?? [];
+      expect(runs.some((x) => x.run_id === "esc-old-1")).toBe(true);
+      expect(runs.some((x) => x.run_id === "esc-stale-1")).toBe(false);
+      expect((cfg?.["ketchup"] as { pendingEscalations: number } | undefined)?.pendingEscalations).toBe(1);
     });
 
     let rv = "1.0.0";
@@ -1528,9 +1549,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const repf = mkE("ReproBox", { runRemote: rr(() => okCli("show", { run: { run_id: "qa-r1", repo: "demo", gate: "release-qa", decision: "REJECTED", status: "completed", head_sha: "a".repeat(40), updated_at: "2026-12-06T00:00:00Z" }, events: [], verdict: { summary: "r", findings: [{ id: "F1", severity: "P1", title: "R", file: "src/a.ts", line: 10, trace: [], repro: { cmd: "node r.mjs", files: [{ path: "r.mjs", content: "console.log(1)" }], expect: { exit: "nonzero" } } }], safety_facts: [{ fact: "ok", proof_level: 3, ref: "npm run verify" }], follow_ups: [{ title: "fu", category: "docs", details: "d", file: "README.md", line: 5 }] } })) });
     expect(await call(repf, "verdict.get", { hostId: "env:ReproBox", runId: "qa-r1" })).toMatchObject({ ok: true, detail: { findings: [{ reproCmd: "node r.mjs", reproExpect: "exit=nonzero", reproFiles: [{ path: "r.mjs", content: "console.log(1)" }] }], safetyFacts: [{ proofLevel: 3, ref: "npm run verify" }], followUps: [{ location: "README.md:5" }] } });
 
-    let liveVerR = "0.2.0";
+    let liveVerR = "0.2.1";
     const rTags: string[] = [], rFake = mkE("QaBox", { installPairedEnvCli: async (_e, t) => ((rTags.push(t ?? "")), okM), runRemote: rr(verCli(() => liveVerR)) });
-    expect([(await inst(rFake, "env:QaBox", { reinstall: true })).ok, rTags]).toEqual([true, ["v0.2.0"]]);
+    expect([(await inst(rFake, "env:QaBox", { reinstall: true })).ok, rTags]).toEqual([true, ["v0.2.1"]]);
     liveVerR = "";
     expect(await inst(rFake, "env:QaBox", { reinstall: true })).toMatchObject({ ok: false, message: expect.stringContaining("保留现有安装") });
 

@@ -164,6 +164,18 @@ export class SqliteLedger implements Store {
   }
 
   listRuns(): readonly RunRecord[] {
+    const staleDismissed = this.db
+      .prepare(
+        `SELECT 1 FROM events e JOIN runs r ON r.run_id = e.run_id
+         WHERE e.result = 'escalation_dismissed' AND r.status = 'completed' LIMIT 1`,
+      )
+      .get();
+    if (staleDismissed) {
+      if (!this.migrationState.readOnly && !this.inImmediateTx) {
+        return this.rebuildRuns();
+      }
+      return [...projectRunsFromEvents(this.listEvents()).values()].sort((a, b) => a.run_id.localeCompare(b.run_id));
+    }
     const rows = this.db.prepare("SELECT * FROM runs ORDER BY run_id ASC").all() as Array<
       Record<string, unknown>
     >;
@@ -585,6 +597,83 @@ export class SqliteLedger implements Store {
       settled_at: row["settled_at"] === null ? null : String(row["settled_at"]),
       updated_at: String(row["updated_at"]),
     };
+  }
+
+  dismissEscalation(
+    runId: string,
+    reason: string,
+    at: string,
+    repo?: string,
+  ):
+    | { readonly ok: true; readonly alreadyDismissed: boolean }
+    | { readonly ok: false; readonly code: "RUN_NOT_FOUND" | "NOT_ESCALATED" | "AMBIGUOUS_RUN_ID" } {
+    this.assertWritable();
+    return this.withImmediateTransaction(() => {
+      const run = this.getRun(runId);
+      const events = this.listEvents(runId);
+      if (!run && events.length === 0) {
+        return { ok: false, code: "RUN_NOT_FOUND" };
+      }
+      const normalizedRepo = typeof repo === "string" ? repo.trim() : "";
+      const escalatedEvents = events.filter(
+        (ev) =>
+          ev.result !== "escalation_dismissed" &&
+          (ev.kind === "escalated" || ev.phase === "escalated" || ev.decision === "ESCALATE_HUMAN"),
+      );
+      const isEscalated =
+        run?.status === "escalated" ||
+        run?.decision === "ESCALATE_HUMAN" ||
+        escalatedEvents.length > 0;
+      if (!isEscalated) {
+        return { ok: false, code: "NOT_ESCALATED" };
+      }
+      const repos = new Set<string>();
+      if (run?.repo) repos.add(run.repo);
+      for (const ev of escalatedEvents) {
+        const evRepo = typeof ev.payload["repo"] === "string" ? ev.payload["repo"].trim() : "";
+        if (evRepo) repos.add(evRepo);
+      }
+      if (repos.size > 1 && !normalizedRepo) {
+        return { ok: false, code: "AMBIGUOUS_RUN_ID" };
+      }
+      const targetRepo = normalizedRepo || (repos.size === 1 ? [...repos][0]! : "");
+      const relevantEscalated = targetRepo
+        ? escalatedEvents.filter((ev) => {
+            const evRepo = typeof ev.payload["repo"] === "string" ? ev.payload["repo"].trim() : "";
+            return !evRepo || evRepo === targetRepo;
+          })
+        : escalatedEvents;
+      const lastEscalatedSeq = relevantEscalated.reduce((max, ev) => Math.max(max, ev.seq), -1);
+      const alreadyDismissed = events.some((ev) => {
+        if (ev.result !== "escalation_dismissed" || ev.seq < lastEscalatedSeq) return false;
+        const evRepo = typeof ev.payload["repo"] === "string" ? ev.payload["repo"].trim() : "";
+        if (!targetRepo) return true;
+        return evRepo ? evRepo === targetRepo : repos.size <= 1;
+      });
+      if (alreadyDismissed) {
+        return { ok: true, alreadyDismissed: true };
+      }
+      this.db
+        .prepare(
+          `INSERT INTO events
+            (run_id, at, phase, kind, decision, reason, evidence_ref, result, rollback_plan, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          runId,
+          at,
+          run?.status ?? "escalated",
+          "state_changed",
+          "",
+          reason,
+          "",
+          "escalation_dismissed",
+          "",
+          JSON.stringify({ dismissed: true, ...(targetRepo ? { repo: targetRepo } : {}) }),
+        );
+      this.syncRunsTable();
+      return { ok: true, alreadyDismissed: false };
+    });
   }
 
   close(): void {

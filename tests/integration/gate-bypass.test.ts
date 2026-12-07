@@ -587,6 +587,8 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     for (let i = 0; i < 3; i++) {
       expect((await runCli(["submit", "--json"], { cwd: repo, ledgerPath })).output.error?.code).toBe("L2_REQUIRES_HUMAN");
     }
+    const beforeFixKetchup = await runCli(["ketchup", "--json"], { cwd: repo, ledgerPath });
+    expect((beforeFixKetchup.output.data?.["stats"] as { pending_escalations: number } | undefined)?.pending_escalations).toBe(1);
     runGit(repo, ["rm", "-q", "migrations/010.sql"]);
     runGit(repo, ["commit", "-q", "-m", "drop the migration"]);
     const head = commit("lib.js", "lib();\n");
@@ -598,7 +600,7 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     expect(runs.filter((r) => r.decision === "ESCALATE_HUMAN")).toHaveLength(3);
     const ketchup = await runCli(["ketchup", "--json"], { cwd: repo, ledgerPath });
     const kStats = ketchup.output.data?.["stats"] as { pending_escalations: number } | undefined;
-    expect(kStats?.pending_escalations).toBe(3);
+    expect(kStats?.pending_escalations).toBe(0);
   });
 
   it("direct execution of a standalone copied owlgate.mjs rejects an unattested commit", () => {

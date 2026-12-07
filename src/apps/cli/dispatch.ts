@@ -6,6 +6,7 @@ import { handleAttest, handleAudit, handleVerifyPush } from "./commands/attest-p
 import { handleConfig } from "./commands/config-cmd.js";
 import {
   handleDecision,
+  handleDismiss,
   handleDispute,
   handlePlanReview,
   handleShow,
@@ -29,7 +30,7 @@ import {
   handleTrail,
 } from "./commands/merge-ops.js";
 
-export const CLI_VERSION = "0.2.0";
+export const CLI_VERSION = "0.2.1";
 
 export const CLI_COMMANDS: Readonly<
   Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
@@ -42,6 +43,7 @@ export const CLI_COMMANDS: Readonly<
   dispute: { stability: "experimental", summary: "Dispute a QA finding and invoke arbitration" },
   status: { stability: "stable", summary: "List gate runs and current status" },
   show: { stability: "stable", summary: "Inspect run verdict (--open opens .owlgate view)" },
+  dismiss: { stability: "stable", summary: "Dismiss an escalated run from pending decisions" },
   "verify-push": { stability: "stable", summary: "pre-push hook verification entrypoint" },
   attest: { stability: "stable", summary: "Push, verify, GC, or manually issue attestations" },
   merge: { stability: "stable", summary: "Rebase-aware conditional merge with read-back check" },
@@ -136,6 +138,9 @@ export async function dispatchCli(
         break;
       case "show":
         res = handleShow(parsed, ctx);
+        break;
+      case "dismiss":
+        res = handleDismiss(parsed, ctx);
         break;
       case "merge":
         res = await handleMerge(parsed, ctx);
