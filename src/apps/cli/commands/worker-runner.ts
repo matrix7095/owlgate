@@ -96,7 +96,7 @@ export async function selectModelsForRole(input: {
       primary: {
         agent: input.explicitAgent,
         model: input.explicitModel,
-        effort: input.explicitEffort ?? "medium",
+        ...(input.explicitEffort ? { effort: input.explicitEffort } : {}),
         family,
       },
       fallbacks: [],
@@ -187,6 +187,34 @@ export function capEffort(
   // An agent's own default effort is unknown, so a capped run pins the cap instead of trusting it.
   if (!effort) return cap;
   return EFFORT_RANK[effort] > EFFORT_RANK[cap] ? cap : effort;
+}
+
+export function resolveEffectiveEffort(input: {
+  readonly agent: string;
+  readonly model: string;
+  readonly configuredEffort?: "low" | "medium" | "high" | "xhigh" | undefined;
+  readonly explicitEffort?: "low" | "medium" | "high" | "xhigh" | undefined;
+  readonly effortCap?: "low" | "medium" | "high" | "xhigh" | undefined;
+}): "low" | "medium" | "high" | "xhigh" | undefined {
+  if (input.explicitEffort) return input.configuredEffort;
+  if (input.agent === "opencode") {
+    const hashIdx = input.model.indexOf("#");
+    const inlineRaw = hashIdx > 0 ? input.model.slice(hashIdx + 1).trim().toLowerCase() : "";
+    // On uncapped runs with no separately configured effort, preserve inline variants such as #max or #ultra verbatim.
+    if (!input.configuredEffort && !input.effortCap) return undefined;
+    const inlineEffort =
+      inlineRaw === "low" || inlineRaw === "medium" || inlineRaw === "high" || inlineRaw === "xhigh"
+        ? inlineRaw
+        : inlineRaw === "max" || inlineRaw === "ultra" || inlineRaw.includes("high")
+          ? "xhigh"
+          : undefined;
+    const baseEffort = input.configuredEffort ?? inlineEffort;
+    if (!baseEffort) {
+      return inlineRaw && input.effortCap ? input.effortCap : undefined;
+    }
+    return capEffort(baseEffort, input.effortCap);
+  }
+  return capEffort(input.configuredEffort, input.effortCap);
 }
 
 export function loadPackagedPrompt(fileName: string): string | null {
@@ -295,7 +323,13 @@ export async function runGateWithModelFallback(
       });
     }
 
-    const effectiveEffort = input.explicitEffort ? target.effort : capEffort(target.effort, input.effortCap);
+    const effectiveEffort = resolveEffectiveEffort({
+      agent: target.agent,
+      model: target.model,
+      configuredEffort: target.effort,
+      explicitEffort: input.explicitEffort,
+      effortCap: input.effortCap,
+    });
     const prompt = buildGatePrompt({
       gate: input.gate,
       runId: input.runId,

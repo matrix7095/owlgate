@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decodeFrame } from "../../adapters/frame/codec.js";
 import { resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
-import { inferModelFamily } from "../../kernel/model-family.js";
+import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import type { ModelOptionView } from "./protocol.js";
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import type { CliTransportResult, RemoteCliOptions } from "./transport.js";
@@ -439,7 +439,7 @@ async function resolvePairedEnvWorktreeAsync(orcaBin: string, envName: string): 
   return p;
 }
 
-const GATE_AGENTS = ["claude", "codex"] as const;
+const FALLBACK_GATE_AGENTS = ["claude", "codex"] as const;
 const GATE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 
 export interface OrcaModelListRaw {
@@ -448,18 +448,40 @@ export interface OrcaModelListRaw {
   readonly result?: { readonly models?: ReadonlyArray<Record<string, unknown>> };
 }
 
+interface OrcaAgentInstalledRaw {
+  readonly ok?: boolean;
+  readonly result?: { readonly agents?: ReadonlyArray<{ readonly id?: unknown }> };
+}
+
 export async function listModelsViaOrca(
   environment: string | null,
   orcaBin = resolveOrcaCliBin(),
   runJson: (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>> = runOrcaJsonAsync,
 ): Promise<{ readonly models: readonly ModelOptionView[]; readonly error?: string }> {
+  const envArgs = environment ? ["--environment", environment] : [];
+  let targetAgents: readonly string[] = FALLBACK_GATE_AGENTS;
+  try {
+    const installed = (await runJson(orcaBin, ["agent", "installed", ...envArgs], 15_000)) as OrcaAgentInstalledRaw;
+    if (installed?.ok && Array.isArray(installed.result?.agents)) {
+      targetAgents = Array.from(
+        new Set(
+          installed.result.agents
+            .map((a) => (typeof a?.id === "string" ? a.id.trim() : ""))
+            .filter((id) => isSupportedGateAgent(id)),
+        ),
+      );
+    }
+  } catch {
+  }
+  if (targetAgents.length === 0) return { models: [] };
+
   const errors: string[] = [];
   const perAgent = await Promise.all(
-    GATE_AGENTS.map(async (agent) => {
+    targetAgents.map(async (agent) => {
       try {
         const res = (await runJson(
           orcaBin,
-          ["agent", "models", "--agent", agent, ...(environment ? ["--environment", environment] : [])],
+          ["agent", "models", "--agent", agent, ...envArgs],
           45_000,
         )) as OrcaModelListRaw;
         if (!res.ok) {
@@ -493,20 +515,23 @@ export function parseOrcaModelList(agent: string, res: OrcaModelListRaw): ModelO
     const model = rawId || rawResolved;
     if (!model || model === "default" || seen.has(model)) continue;
     seen.add(model);
-    const efforts = Array.from(
-      new Set(
-        (Array.isArray(m["efforts"]) ? m["efforts"] : [])
-          .map((e) => (e && typeof e === "object" ? (e as { value?: unknown }).value : undefined))
-          .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && GATE_EFFORTS.has(v)),
-      ),
-    );
+    const hasEffortsArray = Array.isArray(m["efforts"]);
+    const efforts = hasEffortsArray
+      ? Array.from(
+          new Set(
+            (m["efforts"] as unknown[])
+              .map((e) => (e && typeof e === "object" ? (e as { value?: unknown }).value : undefined))
+              .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && GATE_EFFORTS.has(v)),
+          ),
+        )
+      : undefined;
     out.push({
       id: `${agent}/${model}`,
       agent,
       model,
       family: inferModelFamily(model),
       ...(typeof m["label"] === "string" ? { label: m["label"] } : {}),
-      ...(efforts.length > 0 ? { efforts } : {}),
+      ...(efforts !== undefined ? { efforts } : {}),
     });
   }
   return out;

@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { inferModelFamily } from "../../kernel/model-family.js";
+import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import type { ModelCatalogEntry } from "../../kernel/seams.js";
 
 export const MIN_ORCA_VERSION = "1.4.290";
@@ -80,23 +80,35 @@ export function parseInstalledAgents(jsonRaw: string): readonly { readonly id: s
     .filter((a): a is { id: string; name: string } => typeof a.id === "string" && typeof a.name === "string");
 }
 
+const SUPPORTED_EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh"]);
+
 export function parseAgentModels(
   agentId: string,
   jsonRaw: string,
 ): readonly ModelCatalogEntry[] {
   const parsed = JSON.parse(jsonRaw) as {
     ok?: boolean;
-    result?: { models?: Array<{ id?: string; resolvedModel?: string }> };
+    result?: { models?: Array<{ id?: string; resolvedModel?: string; efforts?: Array<{ value?: unknown }> }> };
   };
   if (!parsed.ok || !Array.isArray(parsed.result?.models)) return [];
   const entries: ModelCatalogEntry[] = [];
   for (const m of parsed.result.models) {
     const id = m.id ?? m.resolvedModel;
-    if (!id || id.startsWith("group/") || id === "default") continue;
+    if (!id || id === "default" || id.split("/").includes("group")) continue;
+    const efforts = Array.isArray(m.efforts)
+      ? Array.from(
+          new Set(
+            m.efforts
+              .map((e) => (e && typeof e === "object" ? e.value : undefined))
+              .filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && SUPPORTED_EFFORT_VALUES.has(v)),
+          ),
+        )
+      : undefined;
     entries.push({
       agent: agentId,
       model: id,
       family: inferModelFamily(id),
+      ...(efforts !== undefined ? { efforts } : {}),
     });
   }
   return entries;
@@ -112,7 +124,7 @@ export function discoverOrcaModelCatalog(
   const agents = parseInstalledAgents(installedRaw);
   const catalog: ModelCatalogEntry[] = [];
   for (const agent of agents) {
-    if (agent.id !== "claude" && agent.id !== "codex") continue;
+    if (!isSupportedGateAgent(agent.id)) continue;
     const modelsRaw = execFn(["agent", "models", "--agent", agent.id, ...envArgs, "--json"]);
     if (!modelsRaw) continue;
     catalog.push(...parseAgentModels(agent.id, modelsRaw));
