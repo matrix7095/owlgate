@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+### Patch Changes
+
+- cca24e3: fix(plugin): wrap candidate `ListItem` in `List`, keep `Button` children text-only, and serve PNG brand icons for Orca `<Image>` compatibility
+
 ## 0.4.1
 
 ### Patch Changes
