@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { transformSync } from "esbuild";
@@ -47,7 +47,7 @@ function loadPanelModule(colorScheme: "dark" | "light" = "dark"): Record<string,
 }
 
 describe("Orca plugin visual & UX contracts", () => {
-  it("bundles valid theme-aware official brand SVG icons without currentColor", () => {
+  it("bundles valid theme-aware official brand PNG icons (with SVG sources without currentColor)", () => {
     const panel = loadPanelModule("dark");
     const modelIconPath = panel["modelIconPath"] as (agent: string, model: string, isDark: boolean) => string | null;
     const cases: Array<[string, string]> = [
@@ -64,9 +64,14 @@ describe("Orca plugin visual & UX contracts", () => {
       for (const isDark of [true, false]) {
         const rel = modelIconPath(agent, model, isDark);
         expect(rel, `${agent}/${model} dark=${isDark}`).toBeTruthy();
+        expect(rel, `${agent}/${model} dark=${isDark} must be PNG for Orca Image`).toMatch(/\.png$/i);
         const abs = join(process.cwd(), rel!);
         expect(existsSync(abs), `missing icon asset ${rel}`).toBe(true);
-        const svg = readFileSync(abs, "utf8");
+        const png = readFileSync(abs);
+        expect(png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+        const svgAbs = abs.replace(/\.png$/i, ".svg");
+        expect(existsSync(svgAbs), `missing SVG source ${svgAbs}`).toBe(true);
+        const svg = readFileSync(svgAbs, "utf8");
         expect(svg).toContain("<svg");
         expect(svg).not.toContain("currentColor");
       }
@@ -169,6 +174,146 @@ describe("Orca plugin visual & UX contracts", () => {
     expect(scenarios).toEqual(expect.arrayContaining(["idle", "needs_you", "history", "resting_scheduled", "resting_manual"]));
     for (const p of parsed.result?.panels ?? []) {
       expect(p.errors ?? [], `scenario ${p.scenario}`).toHaveLength(0);
+    }
+  });
+
+  it("renders Settings, model picker, Defense, System, and Verdict Detail with zero Orca refusals or warnings", () => {
+    let hasOrca = false;
+    try {
+      execFileSync("orca", ["--version"], { stdio: "ignore" });
+      hasOrca = true;
+    } catch {
+      hasOrca = false;
+    }
+    if (!hasOrca) return;
+    const base = mkdtempSync(join(tmpdir(), "owlgate-orca-panel-test-"));
+    try {
+      cpSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), join(base, "panel.tsx"));
+      cpSync(join(process.cwd(), "assets"), join(base, "assets"), { recursive: true });
+      writeFileSync(
+        join(base, "panel-interactive.test.ts"),
+        `import test from "node:test";
+import assert from "node:assert/strict";
+import { mount, mockHost } from "orca/testing";
+import * as panel from "./panel.tsx";
+
+const local = { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: "2026-12-07T09:50:30.000Z", errorMessage: null };
+const sampleModels = [
+  { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2-Astra", efforts: ["low", "medium", "high", "xhigh"] },
+  { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "anthropic", label: "Opus 5.5", efforts: ["low", "medium", "high"] },
+  { id: "antigravity/gemini-4-neon", agent: "antigravity", model: "gemini-4-neon", family: "google", label: "Gemini 4 Neon" },
+  { id: "opencode/deepseek-r1", agent: "opencode", model: "deepseek-r1", family: "deepseek", label: "DeepSeek R1" },
+];
+const baseSnap = {
+  hostId: "local",
+  hosts: [local],
+  repos: [{ path: "/repo", name: "matrix7095/owlgate" }],
+  selectedRepo: "/repo",
+  repoSlug: "matrix7095/owlgate",
+  repoInitialized: true,
+  configLoaded: true,
+  protocolCompatible: true,
+  protocolNotice: null,
+  cliMissing: false,
+  cliVersion: "0.4.0",
+  pluginVersion: "0.4.0",
+  localCliPath: "/usr/local/bin/owlgate",
+  connection: "本机 CLI",
+  discoverySummary: "1 host",
+  refreshedAt: "2026-12-07T09:50:30.000Z",
+  presenceMode: "online",
+  presenceSource: "manual",
+  presenceExpiresAt: null,
+  paused: false,
+  firstRoundPassRate7d: 0.86,
+  unauditedMergedCount: 1,
+  ketchupBanner: { mergedPrs: 4, delegatedDecisions: 2, pendingEscalations: 1 },
+  pendingEscalations: [
+    { id: "r-42", repo: "matrix7095/owlgate", tier: "L2", summary: "Needs human decision", runId: "r-42", orchestrationTaskId: null, branch: "feat/x", headSha: "abcdef12", gate: "release-qa", updatedAt: "2026-12-07T09:49:12.000Z", workspaceId: "ws-1", terminalId: "term-1" },
+  ],
+  activeRuns: [
+    { runId: "r-43", role: "Reviewer", gateLabel: "release-qa R1", agentModel: "auto", crossVendor: true, elapsedSec: 95, terminalId: "term-1", workspaceId: "ws-1", repo: "matrix7095/owlgate", branch: "feat/x" },
+  ],
+  recentRuns: [
+    { runId: "r-41", repo: "matrix7095/owlgate", branch: "feat/panel-ux", gate: "release-qa", decision: "REJECTED", status: "completed", model: "gpt-6.2-astra", findings: 1, tokens: 18200, durationMs: 84000, updatedAt: "2026-12-07T09:42:08.000Z" },
+  ],
+  overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "Asia/Shanghai", progressPct: 0 },
+  roleChains: {
+    reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] },
+    oracle: { crossFamily: true, chain: [] },
+  },
+  defense: { prePushHookInstalled: true, keyExists: true, keyModeOk: true, forgeTokenPresent: true, forgeType: "github" },
+  availableModels: sampleModels,
+};
+const sampleVerdict = {
+  ok: true,
+  detail: {
+    runId: "r-41", repo: "matrix7095/owlgate", gate: "release-qa", decision: "REJECTED", status: "completed",
+    branch: "feat/panel-ux", headSha: "abcdef123456", summary: "Found layout bug", updatedAt: "2026-12-07T09:42:08.000Z",
+    findings: [{ id: "F1", title: "Bad nesting", severity: "P1", location: "src/apps/plugin/panel.tsx:925", trace: ["ListItem outside List"], reproCmd: "orca plugin test", reproExpect: "no errors", reproFiles: [{ path: "repro.ts", content: "console.log(1);" }] }],
+    safetyFacts: [{ fact: "Verified", proofLevel: 5, ref: "panel.tsx:925" }],
+    followUps: [{ title: "Add test", category: "test", location: "tests/plugin", details: "Cover settings" }],
+    events: [{ seq: 1, at: "2026-12-07T09:42:08.000Z", kind: "verdict", decision: "REJECTED", reason: "Layout refused", evidenceRef: "panel.tsx:925", rollbackPlan: "revert" }],
+  },
+};
+
+test("all interactive views pass Orca runtime layout validation", async () => {
+  const host = mockHost({
+    capabilities: ["storage:own"],
+    requests: {
+      "snapshot.cached": { snapshot: baseSnap, hosts: baseSnap.hosts, models: sampleModels },
+      "snapshot.get": baseSnap,
+      "models.list": { ok: true, models: sampleModels, source: "orca" },
+      "diagnostics.list": { entries: [], reportText: "diag ok" },
+      "verdict.get": sampleVerdict,
+      "config.update": { ok: true },
+    },
+  });
+  const p = await mount(panel, { host });
+  try {
+    assert.deepEqual(p.errors, [], "overview errors");
+    assert.deepEqual(p.warnings, [], "overview warnings");
+    await p.press({ label: "设置" });
+    assert.deepEqual(p.errors, [], "settings errors");
+    assert.deepEqual(p.warnings, [], "settings warnings");
+    const addBtns = p.findAll({ type: "Button", text: /添加候选/ });
+    assert.equal(addBtns.length, 2);
+    await p.press(addBtns[0]!);
+    assert.deepEqual(p.errors, [], "add candidate picker errors");
+    assert.deepEqual(p.warnings, [], "add candidate picker warnings");
+    const claudeBtn = p.find({ type: "Button", text: /Claude/ });
+    assert.ok(claudeBtn);
+    await p.press(claudeBtn);
+    assert.deepEqual(p.errors, [], "agent filter errors");
+    assert.deepEqual(p.warnings, [], "agent filter warnings");
+    const searchInput = p.find({ type: "Input", label: /搜索模型/ });
+    assert.ok(searchInput);
+    await p.type(searchInput, "opus");
+    assert.deepEqual(p.errors, [], "search errors");
+    assert.deepEqual(p.warnings, [], "search warnings");
+    await p.select({ type: "Tabs", label: "设置项" }, "defense");
+    assert.deepEqual(p.errors, [], "defense errors");
+    assert.deepEqual(p.warnings, [], "defense warnings");
+    await p.select({ type: "Tabs", label: "设置项" }, "system");
+    assert.deepEqual(p.errors, [], "system errors");
+    assert.deepEqual(p.warnings, [], "system warnings");
+    await p.press({ type: "Button", text: /← 设置/ });
+    await p.select({ type: "Tabs", label: "视图" }, "history");
+    const firstRun = p.find({ type: "ListItem", label: /驳回/ });
+    assert.ok(firstRun);
+    await p.press(firstRun);
+    assert.deepEqual(p.errors, [], "verdict detail errors");
+    assert.deepEqual(p.warnings, [], "verdict detail warnings");
+  } finally {
+    await p.unmount();
+  }
+});
+`,
+        "utf8",
+      );
+      execFileSync("orca", ["plugin", "test", base], { encoding: "utf8", stdio: "pipe" });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

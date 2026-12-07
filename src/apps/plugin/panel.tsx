@@ -188,18 +188,18 @@ export function runSummaryLine(run: RecentRunView): string {
     .filter(Boolean)
     .join(" · ");
 }
-/** Resolve a bundled official SVG brand icon path for an agent/model, adapting monochrome marks to light/dark themes. */
+/** Resolve a bundled official brand PNG icon path for an agent/model, adapting monochrome marks to light/dark themes. */
 export function modelIconPath(agent: string, model: string, isDark: boolean): string | null {
   const a = agent.trim().toLowerCase();
   const m = model.trim().toLowerCase();
-  if (a === "antigravity") return "assets/icons/antigravity.svg";
-  if (a === "claude" || m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku")) return "assets/icons/claude.svg";
-  if (a === "codex" || m.includes("gpt") || m.includes("codex") || /(?:^|[/-])o[134](?:$|[.-])/.test(m)) return isDark ? "assets/icons/openai-dark.svg" : "assets/icons/openai-light.svg";
-  if (m.includes("gemini")) return "assets/icons/gemini.svg";
-  if (m.includes("deepseek")) return "assets/icons/deepseek.svg";
-  if (m.includes("qwen")) return "assets/icons/qwen.svg";
-  if (a === "grok" || m.includes("grok")) return isDark ? "assets/icons/grok-dark.svg" : "assets/icons/grok-light.svg";
-  if (a === "opencode") return isDark ? "assets/icons/opencode-dark.svg" : "assets/icons/opencode-light.svg";
+  if (a === "antigravity") return "assets/icons/antigravity.png";
+  if (a === "claude" || m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku")) return "assets/icons/claude.png";
+  if (a === "codex" || m.includes("gpt") || m.includes("codex") || /(?:^|[/-])o[134](?:$|[.-])/.test(m)) return isDark ? "assets/icons/openai-dark.png" : "assets/icons/openai-light.png";
+  if (m.includes("gemini")) return "assets/icons/gemini.png";
+  if (m.includes("deepseek")) return "assets/icons/deepseek.png";
+  if (m.includes("qwen")) return "assets/icons/qwen.png";
+  if (a === "grok" || m.includes("grok")) return isDark ? "assets/icons/grok-dark.png" : "assets/icons/grok-light.png";
+  if (a === "opencode") return isDark ? "assets/icons/opencode-dark.png" : "assets/icons/opencode-light.png";
   return null;
 }
 const AGENT_LABELS: Record<string, string> = {
@@ -922,22 +922,24 @@ export default function Panel() {
               <Row gap="xs" align="center">
                 <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
                 <Box grow minWidth={0} border={isOpen ? "accent" : true} radius="sm" background={isOpen ? "muted" : "card"}>
-                  <ListItem
-                    current={isOpen}
-                    disabled={locked}
-                    onPress={() => togglePicker(i, e)}
-                  >
-                    <Row {...RB} gap="xs">
-                      <Row {...RA}>
-                        {candIcon ? <Image src={candIcon} alt="" size="xs" /> : null}
-                        <Stack gap="none">
-                          <Text size="xs" weight="medium" truncate>{candModelName}</Text>
-                          <Text {...MX} truncate>{candMeta}</Text>
-                        </Stack>
+                  <List label={n}>
+                    <ListItem
+                      current={isOpen}
+                      disabled={locked}
+                      onPress={() => togglePicker(i, e)}
+                    >
+                      <Row {...RB} gap="xs">
+                        <Row {...RA}>
+                          {candIcon ? <Image src={candIcon} alt="" size="xs" /> : null}
+                          <Stack gap="none">
+                            <Text size="xs" weight="medium" truncate>{candModelName}</Text>
+                            <Text {...MX} truncate>{candMeta}</Text>
+                          </Stack>
+                        </Row>
+                        <Text {...MX}>{isOpen ? "收起" : "切换"}</Text>
                       </Row>
-                      <Text {...MX}>{isOpen ? "收起" : "切换"}</Text>
-                    </Row>
-                  </ListItem>
+                    </ListItem>
+                  </List>
                 </Box>
                 <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
                 <IconButton icon="delete" label="删除" tooltip="删除候选" {...BG} disabled={locked} onPress={() => removeEntry(i)} />
@@ -962,7 +964,6 @@ export default function Panel() {
                   <Row gap="xs" wrap align="center">
                     {orderedAgents.map((ag) => {
                       const active = !q && tabAgent === ag;
-                      const agIcon = modelIconPath(ag, "", isDarkTheme);
                       return (
                         <Button
                           key={ag}
@@ -971,10 +972,7 @@ export default function Panel() {
                           disabled={locked}
                           onPress={() => { set(pickerAgent, ag); set(pickerQuery, ""); }}
                         >
-                          <Row gap="xs" align="center">
-                            {agIcon ? <Image src={agIcon} alt="" size="xs" /> : null}
-                            <Text size="xs">{AGENT_LABELS[ag] ?? ag}</Text>
-                          </Row>
+                          {AGENT_LABELS[ag] ?? ag}
                         </Button>
                       );
                     })}
