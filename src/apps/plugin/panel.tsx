@@ -435,9 +435,8 @@ export function applySnapshot(next: CockpitSnapshot): void {
   const nextHostStale = Boolean(next.hosts.find((h) => h.hostId === next.hostId)?.stale);
   if (!next.fromCache) {
     const prevFresh = read(freshHosts);
-    const nextFreshVal = !nextHostStale;
-    if (Boolean(prevFresh[next.hostId]) !== nextFreshVal) {
-      set(freshHosts, { ...prevFresh, [next.hostId]: nextFreshVal });
+    if (!prevFresh[next.hostId]) {
+      set(freshHosts, { ...prevFresh, [next.hostId]: true });
     }
   }
   if (panelOpenAtMs !== null && !recordedFirstPaint) {
@@ -565,7 +564,10 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on("snapshot.updated", (payload) => {
       const next = payload as CockpitSnapshot;
-      if (next.hostId && next.hostId !== read(selectedHost)) return;
+      const prevHost = read(selectedHost);
+      const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
+      const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
+      if (hostChanged && (next.fromCache || (prevHost !== "local" && !prevHostPruned))) return;
       if (read(refreshing) && read(selectedRepo) && next.selectedRepo !== read(selectedRepo)) return;
       applySnapshot(next);
     }),
@@ -1434,7 +1436,7 @@ export default function Panel() {
               ]} />
               {snap?.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Text {...MX}>本机 CLI 随插件打包，请在 Orca 插件管理中更新插件</Text> : null}
               <Row gap="xs" wrap>
-                {snap?.cliMissing && canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || !hasFreshForHost || currentHostStale} onPress={() => installCli()}>{label("install", "安装 CLI", "安装中…")}</Button>
+                {snap?.cliMissing && canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || !hasFreshForHost} onPress={() => installCli()}>{label("install", "安装 CLI", "安装中…")}</Button>
                   : snap?.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || !liveReady} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", `升级至 v${targetCliVersion}`, "升级中…")}</Button> : null}
                 <Button {...BO} disabled={isBusy} onPress={() => void checkUpdate()}>{label("check-update", "检查更新", "检查中…")}</Button>
                 {canUpgrade && snap && !snap.cliMissing ? <Button {...BG} icon="download" disabled={isBusy || !liveReady} onPress={() => installCli({ reinstall: true })}>重装</Button> : null}
@@ -1583,7 +1585,7 @@ export default function Panel() {
       {snap && !setupDone && !inSettings ? (
         <Box {...CARD}>
           <Text size="xs" weight="semibold">初始化</Text>
-          <StepRow n={1} done={cliOk} title="安装 CLI" {...(!cliOk ? { hint: redactPanelText(snap.protocolNotice ?? "未检测到 owlgate") } : {})} action={<Button {...BS} disabled={isBusy || !hasFreshForHost || currentHostStale} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button>} />
+          <StepRow n={1} done={cliOk} title="安装 CLI" {...(!cliOk ? { hint: redactPanelText(snap.protocolNotice ?? "未检测到 owlgate") } : {})} action={<Button {...BS} disabled={isBusy || !hasFreshForHost} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button>} />
           <StepRow n={2} done={reviewerSet} title="配置审查模型" action={<Button {...BS} disabled={!cliOk} onPress={() => { set(settingsTab, "models"); set(settingsOpen, true); }}>去配置</Button>} />
         </Box>
       ) : null}
@@ -1595,7 +1597,7 @@ export default function Panel() {
           {snap?.cliMissing ? (
             <Row {...RA}>
               <Badge tone="danger">CLI 未安装</Badge>
-              {canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || !hasFreshForHost || currentHostStale} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button> : null}
+              {canUpgrade ? <Button {...BS} icon="download" disabled={isBusy || !hasFreshForHost} onPress={() => installCli()}>{label("install", "安装", "安装中…")}</Button> : null}
             </Row>
           ) : snap?.cliVersion ? (
             <Row {...RA}>

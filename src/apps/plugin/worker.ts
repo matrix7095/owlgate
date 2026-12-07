@@ -1,5 +1,5 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
+import { basename, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { defaultStateDir } from "../../adapters/fs/config.js";
 import { PROTOCOL_VERSION } from "../../kernel/ports.js";
@@ -41,6 +41,7 @@ import { DiagnosticRingBuffer, formatDiagnosticReport, redactSecrets } from "./d
 import { hostKeyLabel, hostKeyMatchesEffectiveHost, parseHostKey } from "./host-key.js";
 import { LatestRequestTracker } from "./request-tracker.js";
 import {
+  clearEnvWorktreeCache,
   clearOrcaCliHostsCache,
   compareSemver,
   copyToSystemClipboard,
@@ -77,6 +78,7 @@ import {
   resetPairedEnvChannel,
   runLocalCliAsync,
   runRemoteCliViaOrca,
+  setServeCloseHandler,
   setServeEventHandler,
   type CliTransportResult,
   type DiscoveredHostWorkspace,
@@ -257,10 +259,13 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   const envWorktreeChecked = new Set<string>();
   const installQueueByHost = new Map<string, Promise<unknown>>();
   const selectedRepoByHost = new Map<string, string>();
-  const lastLedgerRefreshByHost = new Map<string, number>();
+  const lastLedgerRefreshDoneByHost = new Map<string, number>();
+  const ledgerTrailingTimerByHost = new Map<string, NodeJS.Timeout>();
   const diagBuffer = new DiagnosticRingBuffer(150);
   let sessionsCache: { readonly atMs: number; readonly sessions: OrcaRunContext["sessions"] } | null = null;
   let localWatcherActive = false;
+  let localFetchInFlight = 0;
+  let lastLocalFetchDoneMs = 0;
   let hydrationReady: Promise<void> = Promise.resolve();
   // Escalation ids already seen per host; a host's first snapshot only seeds it, so a restart never replays the backlog.
   const seenEscalations = new Map<string, Set<string>>();
@@ -396,10 +401,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
   function parsePersistedSshAlias(raw: unknown): PersistedSshAlias | null {
     if (!raw || typeof raw !== "object") return null;
-    const obj = raw as { alias?: unknown; isWindows?: unknown; atMs?: unknown };
-    if (typeof obj.atMs !== "number") return null;
+    const obj = raw as { alias?: unknown; isWindows?: unknown; atMs?: unknown; targetHash?: unknown };
+    if (typeof obj.atMs !== "number" || typeof obj.targetHash !== "string" || !obj.targetHash) return null;
     const alias = typeof obj.alias === "string" && obj.alias ? obj.alias : null;
-    return { alias, isWindows: Boolean(obj.isWindows), atMs: obj.atMs };
+    return { alias, isWindows: Boolean(obj.isWindows), atMs: obj.atMs, targetHash: obj.targetHash };
   }
 
   async function readPersistedEnvWorktree(orca: OrcaWorkerApi, envName: string): Promise<PersistedEnvWorktree | null> {
@@ -423,12 +428,18 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca: OrcaWorkerApi,
     hostId: string,
     discovered: Awaited<ReturnType<typeof discoverOrcaHosts>>,
+    forceRefresh = false,
   ): Promise<readonly RepoOptionView[]> {
     if (hostId.startsWith(PAIRED_ENV_PREFIX)) {
       const envName = hostId.slice(PAIRED_ENV_PREFIX.length);
       await hydrationReady;
-      const persisted = await readPersistedEnvWorktree(orca, envName);
-      if (persisted) return persisted.repos;
+      if (forceRefresh) {
+        persistedEnvWorktrees.delete(envName);
+        if (!deps.listEnvRepos) clearEnvWorktreeCache(envName);
+      } else {
+        const persisted = await readPersistedEnvWorktree(orca, envName);
+        if (persisted) return persisted.repos;
+      }
       const repos = await getEnvRepos(envName);
       const cachedWt = getCachedEnvWorktree(envName);
       const toSave: PersistedEnvWorktree = cachedWt
@@ -507,7 +518,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca: OrcaWorkerApi,
     requestedHostId: string,
     requestedRepoPath?: string | null,
-    opts: { readonly force?: boolean; readonly publish?: boolean } = {},
+    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean } = {},
   ): Promise<CockpitSnapshot> {
     if (requestedRepoPath) selectedRepoByHost.set(requestedHostId, requestedRepoPath);
     const key = `${requestedHostId}|${requestedRepoPath ?? ""}`;
@@ -521,15 +532,16 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
       const hit = recent.get(key);
       if (hit && Date.now() - hit.atMs < reuseMs) {
-        const { seq } = snapshotTracker.begin(requestedHostId, key);
-        const stamped: CockpitSnapshot = { ...hit.snap, seq, liveEvents: isLiveEventsForHost(hit.snap.hostId) };
+        const reusedSeq = hit.snap.seq ?? snapshotTracker.begin(requestedHostId, key).seq;
+        const stamped: CockpitSnapshot = { ...hit.snap, seq: reusedSeq, liveEvents: isLiveEventsForHost(hit.snap.hostId) };
         latestResultByHost.set(requestedHostId, stamped);
         if (opts.publish) orca.panels.post("snapshot.updated", stamped);
         return Promise.resolve(stamped);
       }
     }
     const { seq } = snapshotTracker.begin(requestedHostId, key);
-    const p = fetchSnapshotUncached(orca, requestedHostId, requestedRepoPath, opts.force, seq)
+    if (requestedHostId === "local") localFetchInFlight += 1;
+    const p = fetchSnapshotUncached(orca, requestedHostId, requestedRepoPath, opts.force, seq, Boolean(opts.background))
       .then(({ snapshot: snap, discovered, timings, canAttachContext }) => {
         if (!isLatestSeq(seq, requestedHostId, key) || !isLatestSeq(seq, snap.hostId)) {
           const latest = latestResultByHost.get(snap.hostId);
@@ -549,11 +561,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         }
         if (!hostStale && !stamped.cliMissing) {
           lastSnapshotByHost.set(snap.hostId, stamped);
-          void orca.storage.set(ACTIVE_HOST_KEY, snap.hostId).catch(() => {});
+          if (!opts.background) void orca.storage.set(ACTIVE_HOST_KEY, snap.hostId).catch(() => {});
         }
         if (opts.publish) orca.panels.post("snapshot.updated", stamped);
         // A stale or CLI-less snapshot carries empty lists, which would read as "everything resolved".
-        if (!hostStale && !stamped.cliMissing) void onFreshSnapshot(orca, stamped);
+        if (!hostStale && !stamped.cliMissing && (!opts.background || snap.hostId === activeHostId)) void onFreshSnapshot(orca, stamped);
 
         if (canAttachContext && !hostStale && !stamped.cliMissing && discovered) {
           const ctxStart = Date.now();
@@ -593,6 +605,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         return stamped;
       })
       .finally(() => {
+        if (requestedHostId === "local") {
+          localFetchInFlight = Math.max(0, localFetchInFlight - 1);
+          lastLocalFetchDoneMs = Date.now();
+        }
         if (inFlight.get(key)?.seq === seq) inFlight.delete(key);
       });
     inFlight.set(key, { seq, promise: p });
@@ -612,6 +628,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     requestedRepoPath?: string | null,
     forceHosts = false,
     seq = Number.MAX_SAFE_INTEGER,
+    background = false,
   ): Promise<UncachedSnapshotResult> {
     const startedAt = Date.now();
     const nowIso = new Date().toISOString();
@@ -673,7 +690,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     };
 
     const tRepos = Date.now();
-    let repos = await resolveReposForHost(orca, hostId, discovered);
+    let repos = await resolveReposForHost(orca, hostId, discovered, forceHosts);
     let pickedRepo = pickRepo(hostId, repos);
     let reposMs = Date.now() - tRepos;
 
@@ -682,7 +699,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     if (hostId === "local" && !cfgRes.ok && /ENOENT/i.test(cfgRes.error ?? "") && remoteHostIds.length > 0) {
       const candidate = remoteHostIds[0]!;
       const tCandRepos = Date.now();
-      const candRepos = await resolveReposForHost(orca, candidate, discovered);
+      const candRepos = await resolveReposForHost(orca, candidate, discovered, forceHosts);
       reposMs += Date.now() - tCandRepos;
       const candPicked = pickRepo(candidate, candRepos);
       const candCfg = await callHostCli(orca, candidate, buildConfigShowArgs(candidate, candPicked));
@@ -694,7 +711,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     }
 
-    if (snapshotTracker.isGlobalLatest(seq)) activeHostId = hostId;
+    if (!background && snapshotTracker.isGlobalLatest(seq)) activeHostId = hostId;
 
     const discoverySummary = [
       `orca-hosts=${cliHostsRes.hosts.map((h) => h.label).join(",") || "none"}`,
@@ -821,33 +838,97 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
           alias: entry.alias,
           isWindows: entry.isWindows,
           atMs: entry.atMs,
+          targetHash: entry.targetHash,
         };
         void orca.storage.set(`sshAlias:${envName}`, sanitized).catch(() => {});
       },
     });
 
+    const notifyLiveEventsLost = (lostHostId: string): void => {
+      const latest = latestResultByHost.get(lostHostId);
+      if (!latest || !latest.liveEvents) return;
+      const updated: CockpitSnapshot = { ...latest, liveEvents: false };
+      latestResultByHost.set(lostHostId, updated);
+      orca.panels.post("snapshot.updated", updated);
+    };
+
+    const runLedgerRefresh = (changedHostId: string): void => {
+      const isBg = changedHostId !== activeHostId;
+      void fetchSnapshot(orca, changedHostId, selectedRepoByHost.get(changedHostId), {
+        force: true,
+        publish: true,
+        background: isBg,
+      })
+        .catch((err: unknown) => {
+          logDiag(orca, { level: "warn", event: "ledger.changed", hostId: changedHostId, detail: err instanceof Error ? err.message : String(err) });
+        })
+        .finally(() => {
+          lastLedgerRefreshDoneByHost.set(changedHostId, Date.now());
+        });
+    };
+
     const handleLedgerChanged = (changedHostId: string): void => {
       const now = Date.now();
-      const prev = lastLedgerRefreshByHost.get(changedHostId) ?? 0;
-      if (now - prev < LEDGER_EVENT_MIN_GAP_MS) return;
-      lastLedgerRefreshByHost.set(changedHostId, now);
-      void fetchSnapshot(orca, changedHostId, selectedRepoByHost.get(changedHostId), { force: true, publish: true }).catch((err: unknown) => {
-        logDiag(orca, { level: "warn", event: "ledger.changed", hostId: changedHostId, detail: err instanceof Error ? err.message : String(err) });
-      });
+      const prevDone = lastLedgerRefreshDoneByHost.get(changedHostId) ?? 0;
+      const elapsed = now - prevDone;
+      if (elapsed >= LEDGER_EVENT_MIN_GAP_MS) {
+        const existing = ledgerTrailingTimerByHost.get(changedHostId);
+        if (existing) {
+          clearTimeout(existing);
+          ledgerTrailingTimerByHost.delete(changedHostId);
+        }
+        lastLedgerRefreshDoneByHost.set(changedHostId, now);
+        runLedgerRefresh(changedHostId);
+        return;
+      }
+      if (!ledgerTrailingTimerByHost.has(changedHostId)) {
+        const waitMs = Math.max(50, LEDGER_EVENT_MIN_GAP_MS - elapsed);
+        const t = setTimeout(() => {
+          ledgerTrailingTimerByHost.delete(changedHostId);
+          lastLedgerRefreshDoneByHost.set(changedHostId, Date.now());
+          runLedgerRefresh(changedHostId);
+        }, waitMs);
+        t.unref?.();
+        ledgerTrailingTimerByHost.set(changedHostId, t);
+      }
     };
 
     setServeEventHandler((eventHostId, ev) => {
       if (ev.event === "ledger.changed") handleLedgerChanged(eventHostId);
+    });
+    setServeCloseHandler((closedHostId) => {
+      notifyLiveEventsLost(closedHostId);
     });
 
     const localWatchDir = deps.localStateDir !== undefined ? deps.localStateDir : defaultStateDir();
     if (localWatchDir && existsSync(localWatchDir)) {
       let localWatcher: FSWatcher | null = null;
       let localDebounce: NodeJS.Timeout | null = null;
+      const statLocalStamp = (file: string): { readonly size: number; readonly stamp: string } | null => {
+        try {
+          const st = statSync(join(localWatchDir, file));
+          return { size: st.size, stamp: `${st.mtimeMs}:${st.size}` };
+        } catch {
+          return null;
+        }
+      };
+      let lastLocalDbStamp = statLocalStamp("ledger.v1.sqlite")?.stamp ?? "";
+      let lastLocalWalStamp = statLocalStamp("ledger.v1.sqlite-wal")?.stamp ?? "";
       try {
         localWatcher = watch(localWatchDir, (_eventType, filename) => {
           const name = typeof filename === "string" ? filename : filename ? String(filename) : "";
           if (!name || !LEDGER_WATCH_FILES.has(basename(name))) return;
+          // Ignore WAL open/close noise produced by our own read-only config show snapshots.
+          if (localFetchInFlight > 0 || Date.now() - lastLocalFetchDoneMs < 600) return;
+          const db = statLocalStamp("ledger.v1.sqlite");
+          const wal = statLocalStamp("ledger.v1.sqlite-wal");
+          const dbStamp = db?.stamp ?? "";
+          const walStamp = wal?.stamp ?? "";
+          const walHasData = Boolean(wal && wal.size > 0 && walStamp !== lastLocalWalStamp);
+          const dbChanged = dbStamp !== lastLocalDbStamp;
+          if (!walHasData && !dbChanged) return;
+          lastLocalDbStamp = dbStamp;
+          lastLocalWalStamp = walStamp;
           if (localDebounce) clearTimeout(localDebounce);
           localDebounce = setTimeout(() => {
             localDebounce = null;
@@ -857,6 +938,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         });
         localWatcher.on("error", () => {
           localWatcherActive = false;
+          notifyLiveEventsLost("local");
         });
         localWatcher.unref?.();
         localWatcherActive = true;

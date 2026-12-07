@@ -1894,9 +1894,13 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       }),
     })(fake2.api);
 
-    const secondSnap = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:PersistBox", force: true })) as CockpitSnapshot;
+    const secondSnap = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:PersistBox" })) as CockpitSnapshot;
     expect(listCalls2).toBe(0);
     expect(secondSnap.repos).toEqual([{ path: "/srv/persisted-repo", name: "persisted-repo" }]);
+    // Explicit forced refresh re-discovers moved/new repos.
+    const forcedSnap = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:PersistBox", force: true })) as CockpitSnapshot;
+    expect(listCalls2).toBe(1);
+    expect(forcedSnap.repos).toEqual([{ path: "/srv/should-not-run", name: "nope" }]);
   });
 
   it("panel enables read-only buttons on cache, unlocks write buttons on fresh snapshot, keeps write buttons enabled during refreshing, and never overwrites fresh with cache", async () => {
@@ -2063,6 +2067,21 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       expect(diagEvents.filter((e) => e.event === "panel.firstPaint")).toHaveLength(1);
       expect(diagEvents.filter((e) => e.event === "panel.firstPaint")[0]!.detail).toContain("fromCache=true");
       expect(diagEvents.filter((e) => e.event === "panel.interactive")).toHaveLength(1);
+
+      // Fresh missing-CLI snapshot (marked stale by worker) must still enable Install buttons (F2).
+      const applySnapshot = mod.exports["applySnapshot"] as (s: CockpitSnapshot) => void;
+      applySnapshot(baseSnap({
+        hostId: "local",
+        hosts: [{ hostId: "local", label: "本地", reachable: false, stale: true, lastSuccessIso: null, errorMessage: "missing" }],
+        cliMissing: true,
+        cliVersion: null,
+        protocolCompatible: false,
+        cliCanUpgrade: true,
+      }));
+      const missingTree = Panel();
+      const installBtns = findNodes(missingTree, (n) => n.type === UI.Button && (textOf(n) === "安装" || textOf(n) === "安装 CLI"));
+      expect(installBtns.length).toBeGreaterThan(0);
+      expect(installBtns.every((b) => b.props["disabled"] === false)).toBe(true);
     } finally {
       for (const s of subs) s.dispose();
     }

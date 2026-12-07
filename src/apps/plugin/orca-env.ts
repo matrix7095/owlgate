@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -234,6 +235,7 @@ export interface PersistedSshAlias {
   readonly alias: string | null;
   readonly isWindows: boolean;
   readonly atMs: number;
+  readonly targetHash: string;
 }
 
 export interface EnvCacheListeners {
@@ -318,14 +320,21 @@ export function sshEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Pl
   return { ...env, PROGRAMDATA: `${env["SystemDrive"] ?? env["SYSTEMDRIVE"] ?? "C:"}\\ProgramData` };
 }
 
-/** ControlMaster multiplexing args for one-shot SSH commands; omitted on Windows where OpenSSH rejects them. */
+/** ControlMaster multiplexing args for one-shot SSH commands; omitted on Windows or if the socket dir cannot be verified private. */
 export function sshMuxArgs(platform: NodeJS.Platform = process.platform): readonly string[] {
   if (platform === "win32") return [];
   const dir = join(tmpdir(), "owlgate-ssh");
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return [];
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return [];
     chmodSync(dir, 0o700);
-  } catch {}
+    const verified = lstatSync(dir);
+    if (verified.isSymbolicLink() || !verified.isDirectory() || (verified.mode & 0o077) !== 0) return [];
+  } catch {
+    return [];
+  }
   return [
     "-o", "ControlMaster=auto",
     "-o", "ControlPersist=10m",
@@ -652,17 +661,21 @@ function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<Paire
 
 export const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
 export const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget | null; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly targetHash: string; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
+export function pairedTargetFingerprint(target: { readonly host: string; readonly runtimeId: string }): string {
+  return createHash("sha256").update(`${target.host}\0${target.runtimeId}`).digest("hex").slice(0, 16);
+}
+
 export function seedSshAliasCache(envName: string, entry: PersistedSshAlias, nowMs = Date.now()): boolean {
-  if (!envName || !entry || typeof entry !== "object" || typeof entry.atMs !== "number") return false;
+  if (!envName || !entry || typeof entry !== "object" || typeof entry.atMs !== "number" || typeof entry.targetHash !== "string" || !entry.targetHash) return false;
   const alias = typeof entry.alias === "string" && entry.alias ? entry.alias : null;
   const ttl = alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS;
   if (nowMs - entry.atMs >= ttl || entry.atMs > nowMs + 60_000) return false;
   sshAliasCache.set(envName, {
     atMs: entry.atMs,
-    target: null,
+    targetHash: entry.targetHash,
     alias,
     isWindows: Boolean(entry.isWindows),
     checked: 0,
@@ -706,9 +719,10 @@ function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: strin
     const detail = attempts.length > 0 ? attempts.join("; ") : "";
     const atMs = Date.now();
     const isWindows = alias ? sshAliasIsWindows.get(alias) === true : false;
-    sshAliasCache.set(envName, { atMs, target, alias, isWindows, checked: candidates.length, skipped: orcaHosts.skipped, detail });
+    const targetHash = pairedTargetFingerprint(target);
+    sshAliasCache.set(envName, { atMs, targetHash, alias, isWindows, checked: candidates.length, skipped: orcaHosts.skipped, detail });
     try {
-      envCacheListeners.onSshAlias?.(envName, { alias, isWindows, atMs });
+      envCacheListeners.onSshAlias?.(envName, { alias, isWindows, atMs, targetHash });
     } catch {}
     return alias;
   })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
@@ -724,7 +738,7 @@ export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrc
   const target = await currentPairedEnvTarget(envName, orcaBin);
   if (!target) return null;
   const hit = sshAliasCache.get(envName);
-  const current = hit && (hit.target === null || (hit.target.runtimeId === target.runtimeId && hit.target.host === target.host));
+  const current = hit && hit.targetHash === pairedTargetFingerprint(target);
   if (current && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return hit.alias;
   void lookupSshAlias(envName, target, orcaBin);
   return null;
@@ -928,9 +942,13 @@ async function runPairedTerminalCommand(
     )) as { readonly result?: { readonly terminal?: { readonly handle?: string } } };
     handle = created?.result?.terminal?.handle ?? "";
   } catch (err) {
+    envWorktreeCache.delete(envName);
     return { ok: false, error: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (!handle) return { ok: false, error: `主机 ${envName} 未返回终端句柄。` };
+  if (!handle) {
+    envWorktreeCache.delete(envName);
+    return { ok: false, error: `主机 ${envName} 未返回终端句柄。` };
+  }
 
   const deadline = Date.now() + opts.timeoutMs;
   try {

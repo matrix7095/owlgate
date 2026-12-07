@@ -284,6 +284,7 @@ export class SshServeChannel {
     spawnFn: SpawnLike = (c, a) => spawn(c, [...a], { stdio: ["pipe", "pipe", "pipe"], env: sshEnv() }),
     isWindows = false,
     private readonly onEvent?: ServeEventCallback,
+    private readonly onClose?: (target: string) => void,
   ) {
     this.ready = new Promise((r) => { this.settleReady = r; });
     this.child = spawnFn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", this.target, sshServeCommand(isWindows)]);
@@ -324,12 +325,16 @@ export class SshServeChannel {
 
   close(): void {
     if (this.closed) return;
+    const wasLive = this.readyOk;
     this.closed = true;
     this.settleReady(false);
     if (this.idleTimer) clearTimeout(this.idleTimer);
     for (const { resolve, timer } of this.pending.values()) { clearTimeout(timer); resolve({ ok: false, output: null, stale: true, error: `SSH connection to ${this.target} closed.` }); }
     this.pending.clear();
     try { this.child.kill(); } catch {}
+    if (wasLive) {
+      try { this.onClose?.(this.target); } catch {}
+    }
   }
 
   private touch(): void {
@@ -389,6 +394,7 @@ const sshBackoffByTarget = new Map<string, ServeBackoffState>();
 const hostsBySshTarget = new Map<string, Set<string>>();
 const hostStatsByHostId = new Map<string, { reconnects: number; fallbacks: number }>();
 let hostServeEventHandler: ((hostId: string, event: ServeEventPayload) => void) | null = null;
+let hostServeCloseHandler: ((hostId: string) => void) | null = null;
 
 function getBackoffState(target: string): ServeBackoffState {
   let state = sshBackoffByTarget.get(target);
@@ -430,6 +436,21 @@ function dispatchServeEvent(target: string, event: ServeEventPayload): void {
 
 export function setServeEventHandler(handler: ((hostId: string, event: ServeEventPayload) => void) | null): void {
   hostServeEventHandler = handler;
+}
+
+export function setServeCloseHandler(handler: ((hostId: string) => void) | null): void {
+  hostServeCloseHandler = handler;
+}
+
+function dispatchServeClose(target: string): void {
+  if (!hostServeCloseHandler) return;
+  const hostIds = hostsBySshTarget.get(target);
+  if (!hostIds || hostIds.size === 0) return;
+  for (const hostId of hostIds) {
+    try {
+      hostServeCloseHandler(hostId);
+    } catch {}
+  }
 }
 
 export function isRemoteServeChannelLive(hostId: string): boolean {
@@ -481,7 +502,7 @@ export async function trySshServe(
       if (opts.hostId) getHostStats(opts.hostId).reconnects += 1;
     }
     spawnedFresh = true;
-    channel = new SshServeChannel(sshTarget, opts.spawnFn, isWindows, dispatchServeEvent);
+    channel = new SshServeChannel(sshTarget, opts.spawnFn, isWindows, dispatchServeEvent, dispatchServeClose);
     sshChannels.set(sshTarget, channel);
   }
   const res = await channel.request([...args, ...(requestId ? ["--request-id", requestId] : [])], opts.timeoutMs ?? 20_000);

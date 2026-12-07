@@ -5,7 +5,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { serveCli, type CliExecutionResult } from "../../src/apps/cli/index.js";
+import { isReadOnlyServeCommand, serveCli, type CliExecutionResult } from "../../src/apps/cli/index.js";
 import {
   buildPairedEnvCommand,
   clipboardCommands,
@@ -103,6 +103,13 @@ describe("owlgate serve", () => {
     input.end(['{"id":"w1","args":["pause"]}', '{"id":"w2","args":["resume"]}', ""].join("\n"));
     await done;
     expect(timeline).toEqual(["start:pause", "end:pause", "start:resume", "end:resume"]);
+    // Write-capable subcommands/flags must NOT bypass the serialized write queue.
+    expect(isReadOnlyServeCommand(["ketchup"])).toBe(false);
+    expect(isReadOnlyServeCommand(["show", "r1", "--open"])).toBe(false);
+    expect(isReadOnlyServeCommand(["doctor", "--probe-remote"])).toBe(false);
+    expect(isReadOnlyServeCommand(["show", "r1"])).toBe(true);
+    expect(isReadOnlyServeCommand(["doctor"])).toBe(true);
+    expect(isReadOnlyServeCommand(["config", "show"])).toBe(true);
   });
 
   it("writes complete JSON-parseable lines atomically under concurrent load", async () => {

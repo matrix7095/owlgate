@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync, watch, type FSWatcher } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defaultStateDir } from "../../adapters/fs/config.js";
@@ -33,11 +33,8 @@ function readOptionalStdin(): string | undefined {
 const READONLY_SERVE_COMMANDS = new Set([
   "version",
   "status",
-  "show",
-  "ketchup",
   "trail",
   "insights",
-  "doctor",
 ]);
 const LEDGER_WATCH_FILES = new Set(["ledger.v1.sqlite", "ledger.v1.sqlite-wal"]);
 const LEDGER_EVENT_DEBOUNCE_MS = 500;
@@ -46,7 +43,10 @@ export function isReadOnlyServeCommand(args: readonly string[]): boolean {
   const cmd = args[0];
   if (!cmd) return false;
   if (READONLY_SERVE_COMMANDS.has(cmd)) return true;
-  return cmd === "config" && args[1] === "show";
+  if (cmd === "config" && args[1] === "show") return true;
+  if (cmd === "show") return !args.includes("--open");
+  if (cmd === "doctor") return !args.includes("--probe-remote");
+  return false;
 }
 
 export interface ServeCliOptions {
@@ -79,11 +79,31 @@ export async function serveCli(
   const debounceMs = opts.debounceMs ?? LEDGER_EVENT_DEBOUNCE_MS;
 
   if (watchDir && existsSync(watchDir)) {
+    const statStamp = (file: string): { readonly size: number; readonly stamp: string } | null => {
+      try {
+        const st = statSync(join(watchDir, file));
+        return { size: st.size, stamp: `${st.mtimeMs}:${st.size}` };
+      } catch {
+        return null;
+      }
+    };
+    let lastDbStamp = statStamp("ledger.v1.sqlite")?.stamp ?? "";
+    let lastWalStamp = statStamp("ledger.v1.sqlite-wal")?.stamp ?? "";
     try {
       watcher = watch(watchDir, (_eventType, filename) => {
         if (closed) return;
         const name = typeof filename === "string" ? filename : filename ? String(filename) : "";
         if (!name || !LEDGER_WATCH_FILES.has(basename(name))) return;
+        const db = statStamp("ledger.v1.sqlite");
+        const wal = statStamp("ledger.v1.sqlite-wal");
+        const dbStamp = db?.stamp ?? "";
+        const walStamp = wal?.stamp ?? "";
+        // Ignore transient 0-byte WAL open/close from read-only connections when the main DB is untouched.
+        const walHasData = Boolean(wal && wal.size > 0 && walStamp !== lastWalStamp);
+        const dbChanged = dbStamp !== lastDbStamp;
+        if (!walHasData && !dbChanged) return;
+        lastDbStamp = dbStamp;
+        lastWalStamp = walStamp;
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
