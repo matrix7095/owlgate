@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-07)
+
+### Minor Changes
+
+- 4eefc13: feat(kernel,cli,plugin): coalesce active escalations per branch, add `owlgate dismiss`, and route pending decisions back to the main session
+
+### Patch Changes
+
+- 9137eef: Fix Oracle and arbitration visibility, model role fallback, and extended round enforcement:
+
+  - Emit `run_created` (and failure events on errors) for `decision` and `plan-review` runs, and project `escalated` and top-level `events.decision` into the `runs` table so Oracle decisions, plan reviews, and arbitration verdicts appear accurately in `owlgate status` and the Orca panel.
+  - Persist `decision` in arbitration settlement payloads and display `EXTEND` (`延长复审`), `Arbitrator` / `Planner` active roles, and `ARBITRATION` escalation tiers in the cockpit snapshot.
+  - Fall back `arbitrator` to the configured `oracle` role and `planner` / `ketchup` to `oracle` -> `reviewer` in detailed model mode.
+  - Require a ledger arbitration `EXTEND` verdict for the current round before `owlgate submit --extended` unlocks an extended QA round beyond `maxQaRounds`.
+
+- 9df3ace: Fix remote connection to Windows Orca hosts: set `ELECTRON_RUN_AS_NODE=1` in generated CLI shims so `Orca.exe` runs in Node mode instead of hitting Electron's single-instance lock, report non-zero exit codes in Windows paired-terminal commands, and support Windows OpenSSH shells for paired-server SSH matching and `serve` channels.
+
 ## 0.2.1 (2026-12-07)
 
 ### Patch Changes
