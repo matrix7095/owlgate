@@ -63,19 +63,26 @@ function createFakeOrca(opts: {
 }
 
 describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
-  it("blocks dangerous fallback commands when workspace is absent and allows safe commands", () => {
+  it("keeps only the L2 default-branch force-push fallback rule when workspace is absent", () => {
+    const forceDeny = evaluateToolBeforeHook({
+      tool: "Bash",
+      input: { command: "git push --force origin main" },
+    })?.deny;
+    expect(forceDeny).toContain("L2");
+    expect(forceDeny).toContain("终端");
+
     expect(
       evaluateToolBeforeHook({
         tool: "Bash",
         input: { command: "git push --no-verify origin main" },
-      })?.deny,
-    ).toContain("owlgate review");
+      }),
+    ).toBeUndefined();
     expect(
       evaluateToolBeforeHook({
         tool: "Bash",
-        input: { command: "git push --force origin main" },
-      })?.deny,
-    ).toContain("force push");
+        input: { command: "git config core.hooksPath /dev/null" },
+      }),
+    ).toBeUndefined();
     expect(
       evaluateToolBeforeHook({
         tool: "Bash",

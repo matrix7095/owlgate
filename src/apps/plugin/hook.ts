@@ -5,16 +5,9 @@ import { evaluateLocalReviewGate } from "../shared/review-gate.js";
 
 const BLOCKED_FALLBACK_PATTERNS: readonly { readonly re: RegExp; readonly reason: string }[] = [
   {
-    re: /\bgit\s+push\b[^\n]*--no-verify\b/i,
-    reason: 'Blocked `git push --no-verify`; run `owlgate review` or `owlgate review --skip --reason "<原因>"`.',
-  },
-  {
     re: /\bgit\s+push\b[^\n]*(--force|-f\b|--force-with-lease)[^\n]*\b(main|master)\b/i,
-    reason: "Blocked force push to default branch (L2 protection).",
-  },
-  {
-    re: /\bgit\s+config\b[^\n]*core\.hooksPath\b/i,
-    reason: "Blocked modifying `core.hooksPath` to bypass client hooks.",
+    reason:
+      "owlgate: 禁止 Agent 强推默认分支（main/master），属于 L2 红线保护。如确需执行，请由你本人在自己的终端中直接运行。",
   },
 ];
 
