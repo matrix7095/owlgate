@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { serveCli } from "../../src/apps/cli/index.js";
-import { clipboardCommands, pairedEnvEndpointHost, parseSshConfigAliases, pickSshAliasForHost } from "../../src/apps/plugin/orca-env.js";
+import { clipboardCommands, pairedEnvTarget, parseSshConfigAliases, pickSshAliasForPairedEnv } from "../../src/apps/plugin/orca-env.js";
 import { SshServeChannel, sshEnv } from "../../src/apps/plugin/transport.js";
 
 function fakeSsh() {
@@ -87,21 +87,26 @@ describe("paired server to SSH alias", () => {
     expect(parseSshConfigAliases(cfg)).toEqual(["gcp-dev", "nas", "synology", "10.10.10.100", "web-1"]);
   });
 
-  it("reads the preferred endpoint host and skips loopback or unknown environments", () => {
-    const envs = [{ id: "e1", name: "box", preferredEndpointId: "b", endpoints: [{ id: "a", endpoint: "ws://10.0.0.1:1" }, { id: "b", endpoint: "ws://100.122.70.39:6768" }] },
-      { id: "e2", name: "tunnel", endpoints: [{ id: "a", endpoint: "ws://127.0.0.1:6768" }] }];
-    expect(pairedEnvEndpointHost(envs, "box")).toBe("100.122.70.39");
-    expect(pairedEnvEndpointHost(envs, "e1")).toBe("100.122.70.39");
-    expect(pairedEnvEndpointHost(envs, "tunnel")).toBeNull();
-    expect(pairedEnvEndpointHost(envs, "missing")).toBeNull();
-    expect(pairedEnvEndpointHost(null, "box")).toBeNull();
+  it("reads the preferred endpoint and runtime id, and skips loopback, unknown or id-less environments", () => {
+    const envs = [{ id: "e1", name: "box", runtimeId: "rt-1", preferredEndpointId: "b", endpoints: [{ id: "a", endpoint: "ws://10.0.0.1:1" }, { id: "b", endpoint: "ws://100.122.70.39:6768" }] },
+      { id: "e2", name: "tunnel", runtimeId: "rt-2", endpoints: [{ id: "a", endpoint: "ws://127.0.0.1:6768" }] },
+      { id: "e3", name: "noid", endpoints: [{ id: "a", endpoint: "ws://10.0.0.3:6768" }] }];
+    expect(pairedEnvTarget(envs, "box")).toEqual({ host: "100.122.70.39", runtimeId: "rt-1" });
+    expect(pairedEnvTarget(envs, "e1")).toEqual({ host: "100.122.70.39", runtimeId: "rt-1" });
+    expect(pairedEnvTarget(envs, "tunnel")).toBeNull();
+    expect(pairedEnvTarget(envs, "noid")).toBeNull();
+    expect(pairedEnvTarget(envs, "missing")).toBeNull();
+    expect(pairedEnvTarget(null, "box")).toBeNull();
   });
 
-  it("picks the alias whose HostName is that address, ignoring aliases that fail to resolve", async () => {
-    const names: Record<string, string> = { nas: "10.10.10.100", "gcp-dev": "100.122.70.39" };
-    const resolve = async (a: string) => { if (a === "broken") throw new Error("bad config"); return names[a] ?? a; };
-    expect(await pickSshAliasForHost("100.122.70.39", ["broken", "nas", "gcp-dev"], resolve)).toBe("gcp-dev");
-    expect(await pickSshAliasForHost("1.2.3.4", ["nas", "gcp-dev"], resolve)).toBeNull();
+  it("picks only an alias at that address whose account runs the same Orca runtime", async () => {
+    const target = { host: "host.example", runtimeId: "rt-paired" };
+    const hostOf = async (a: string) => { if (a === "broken") throw new Error("bad config"); return a === "nas" ? "10.10.10.100" : "host.example"; };
+    const runtimeOf = async (a: string) => ({ "other-account": "rt-other", "paired-account": "rt-paired" } as Record<string, string>)[a] ?? null;
+    expect(await pickSshAliasForPairedEnv(target, ["broken", "nas", "other-account", "paired-account"], hostOf, runtimeOf)).toBe("paired-account");
+    expect(await pickSshAliasForPairedEnv(target, ["other-account"], hostOf, runtimeOf)).toBeNull();
+    const unreachable = async () => { throw new Error("ssh failed"); };
+    expect(await pickSshAliasForPairedEnv(target, ["paired-account"], hostOf, unreachable)).toBeNull();
   });
 });
 

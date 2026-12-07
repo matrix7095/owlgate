@@ -12,8 +12,8 @@ import {
   buildCliInstallCommand,
   DEFAULT_RELEASE_TAG,
   execFileAsync,
-  findSshAliasForPairedEnv,
   forgetSshAliasForPairedEnv,
+  knownSshAliasForPairedEnv,
   INSTALL_ERR,
   INSTALL_OK,
   isValidReleaseTag,
@@ -463,11 +463,11 @@ export async function runRemoteCliViaOrca(
   if (hostId.startsWith(PAIRED_ENV_PREFIX)) {
     const envName = hostId.slice(PAIRED_ENV_PREFIX.length);
     // A paired server that is also an ~/.ssh/config host gets the one-round-trip channel; Orca's terminal path stays the fallback.
-    const alias = await findSshAliasForPairedEnv(envName);
+    const alias = knownSshAliasForPairedEnv(envName);
     const fast = alias ? await trySshServe(alias, args, requestId, opts) : null;
     if (fast) { note(`SSH 长连接 · ${alias}（按配对地址自动匹配）`); return fast; }
     const res = await runCliOnPairedEnv(envName, args, requestId, opts);
-    note(alias ? `Orca 配对终端（SSH ${alias} 暂不可用，5 分钟后重试）` : "Orca 配对终端（~/.ssh/config 里没有指向同一地址的主机）");
+    note(alias ? `Orca 配对终端（SSH ${alias} 暂不可用，5 分钟后重试）` : "Orca 配对终端（~/.ssh/config 里没有能以同一账号登录这台 Orca 服务器的主机，或仍在查找）");
     return res;
   }
   if (hostId.startsWith(DIRECT_SSH_PREFIX)) {

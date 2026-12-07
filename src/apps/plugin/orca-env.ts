@@ -344,25 +344,37 @@ export function parseSshConfigAliases(text: string): string[] {
   return [...out];
 }
 
-/** The host part of a paired environment's preferred WebSocket endpoint; null when it is loopback or not a URL. */
-export function pairedEnvEndpointHost(envs: unknown, envName: string): string | null {
+/** Address and runtime id of a paired environment's preferred WebSocket endpoint; null when loopback, unknown or without a runtime id. */
+export function pairedEnvTarget(envs: unknown, envName: string): { readonly host: string; readonly runtimeId: string } | null {
   const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
   const env = list.find((e) => e["name"] === envName || e["id"] === envName);
+  const runtimeId = typeof env?.["runtimeId"] === "string" ? env["runtimeId"] : "";
   const endpoints = Array.isArray(env?.["endpoints"]) ? (env["endpoints"] as Array<Record<string, unknown>>) : [];
   const ep = endpoints.find((e) => e["id"] === env?.["preferredEndpointId"]) ?? endpoints[0];
   try {
     const host = new URL(String(ep?.["endpoint"] ?? "")).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return !host || host === "localhost" || host === "::1" || host.startsWith("127.") ? null : host;
+    return !runtimeId || !host || host === "localhost" || host === "::1" || host.startsWith("127.") ? null : { host, runtimeId };
   } catch {
     return null;
   }
 }
 
-/** The first alias whose resolved `HostName` is the paired server's address: the same machine, reachable over SSH. */
-export async function pickSshAliasForHost(host: string, aliases: readonly string[], resolveHostName: (alias: string) => Promise<string | null>): Promise<string | null> {
+/**
+ * The first alias that reaches the paired server's address AND whose account runs that same Orca runtime.
+ * The address alone is not enough: an alias can log in as another account, whose CLI state is not this server's.
+ */
+export async function pickSshAliasForPairedEnv(
+  target: { readonly host: string; readonly runtimeId: string },
+  aliases: readonly string[],
+  resolveHostName: (alias: string) => Promise<string | null>,
+  readRuntimeId: (alias: string) => Promise<string | null>,
+): Promise<string | null> {
   const names = await Promise.all(aliases.map((a) => resolveHostName(a).catch(() => null)));
-  const i = names.findIndex((n) => n?.toLowerCase() === host);
-  return i >= 0 ? aliases[i]! : null;
+  for (const [i, alias] of aliases.entries()) {
+    if (names[i]?.toLowerCase() !== target.host) continue;
+    if ((await readRuntimeId(alias).catch(() => null)) === target.runtimeId) return alias;
+  }
+  return null;
 }
 
 async function sshConfigHostName(alias: string): Promise<string | null> {
@@ -371,7 +383,18 @@ async function sshConfigHostName(alias: string): Promise<string | null> {
   return /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? null;
 }
 
-const SSH_ALIAS_TTL_MS = 10 * 60_000;
+// Where Orca puts its CLI for the account that runs it; a non-interactive SSH shell has none of these on PATH.
+const REMOTE_ORCA_STATUS = `PATH="$HOME/.config/orca/cli/bin:$HOME/Library/Application Support/orca/cli/bin:$HOME/.local/bin:$PATH"; orca status --json </dev/null 2>/dev/null`;
+
+async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
+  const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", alias, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 15_000, env: sshEnv() });
+  const parsed = JSON.parse(stdout) as { _meta?: { runtimeId?: unknown }; result?: { runtime?: { runtimeId?: unknown } } };
+  const id = parsed.result?.runtime?.runtimeId ?? parsed._meta?.runtimeId;
+  return typeof id === "string" && id !== "local" ? id : null;
+}
+
+const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
+const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
 const sshAliasCache = new Map<string, { readonly atMs: number; readonly alias: string | null }>();
 
 export function forgetSshAliasForPairedEnv(envName: string): string | null {
@@ -380,21 +403,36 @@ export function forgetSshAliasForPairedEnv(envName: string): string | null {
   return alias;
 }
 
-/** An `~/.ssh/config` alias that reaches the same address as paired environment `envName`, or null. */
-export async function findSshAliasForPairedEnv(envName: string, orcaBin = resolveOrcaCliBin()): Promise<string | null> {
+const sshAliasInFlight = new Map<string, Promise<string | null>>();
+
+/** An `~/.ssh/config` alias proven to reach paired environment `envName` as the account running it, or null. */
+export function findSshAliasForPairedEnv(envName: string, orcaBin = resolveOrcaCliBin()): Promise<string | null> {
   const hit = sshAliasCache.get(envName);
-  if (hit && Date.now() - hit.atMs < SSH_ALIAS_TTL_MS) return hit.alias;
-  let alias: string | null = null;
-  try {
-    const listed = (await runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)) as { result?: { environments?: unknown } };
-    const host = pairedEnvEndpointHost(listed.result?.environments, envName);
-    const config = host ? readFileSync(join(homedir(), ".ssh", "config"), "utf8") : "";
-    if (host) alias = await pickSshAliasForHost(host, parseSshConfigAliases(config), sshConfigHostName);
-  } catch {
-    alias = null;
-  }
-  sshAliasCache.set(envName, { atMs: Date.now(), alias });
-  return alias;
+  if (hit && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return Promise.resolve(hit.alias);
+  const running = sshAliasInFlight.get(envName);
+  if (running) return running;
+  const p = (async () => {
+    let alias: string | null = null;
+    try {
+      const listed = (await runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)) as { result?: { environments?: unknown } };
+      const target = pairedEnvTarget(listed.result?.environments, envName);
+      const config = target ? readFileSync(join(homedir(), ".ssh", "config"), "utf8") : "";
+      if (target) alias = await pickSshAliasForPairedEnv(target, parseSshConfigAliases(config), sshConfigHostName, sshOrcaRuntimeId);
+    } catch {
+      alias = null;
+    }
+    sshAliasCache.set(envName, { atMs: Date.now(), alias });
+    return alias;
+  })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
+  sshAliasInFlight.set(envName, p);
+  return p;
+}
+
+/** The alias known now. A missing or expired answer is looked up in the background, so no command waits for the SSH probes. */
+export function knownSshAliasForPairedEnv(envName: string): string | null {
+  const hit = sshAliasCache.get(envName);
+  if (!hit || Date.now() - hit.atMs >= (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) void findSshAliasForPairedEnv(envName);
+  return hit?.alias ?? null;
 }
 
 function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
