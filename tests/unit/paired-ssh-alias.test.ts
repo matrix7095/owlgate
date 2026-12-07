@@ -1,10 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-const state = { runtime: "rt-A", calls: [] as string[] };
+const state = { runtime: "rt-A", stamp: 1 as number | null, calls: [] as string[] };
 
 vi.mock("node:fs", async (orig) => {
   const real = await orig<typeof import("node:fs")>();
-  return { ...real, readFileSync: (p: unknown, ...rest: unknown[]) => (String(p).endsWith(`.ssh${process.platform === "win32" ? "\\" : "/"}config`) ? "Host box\n" : (real.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)) };
+  const isFile = (p: unknown, name: string) => String(p).replace(/\\/g, "/").endsWith(name);
+  return {
+    ...real,
+    readFileSync: (p: unknown, ...rest: unknown[]) => (isFile(p, ".ssh/config") ? "Host box\n" : (real.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)),
+    statSync: (p: unknown, ...rest: unknown[]) => {
+      if (!isFile(p, "orca/orca-environments.json")) return (real.statSync as (...a: unknown[]) => unknown)(p, ...rest);
+      if (state.stamp === null) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return { mtimeMs: state.stamp, size: 100 };
+    },
+  };
 });
 
 vi.mock("node:child_process", async (orig) => {
@@ -23,21 +32,30 @@ vi.mock("node:child_process", async (orig) => {
 
 const { sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
 const settle = () => new Promise((r) => setTimeout(r, 20));
+const lists = () => state.calls.filter((c) => c.startsWith("orca environment")).length;
 
 describe("sshAliasForPairedEnv", () => {
-  afterEach(() => vi.useRealTimers());
-
-  it("proves the alias in the background, then drops it once the name is paired to another runtime", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+  it("proves the alias in the background and drops it as soon as the name is re-paired", async () => {
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
     await settle();
     expect(await sshAliasForPairedEnv("srv", "orca")).toBe("box");
     expect(state.calls.some((c) => c.startsWith("ssh -n") && c.includes("orca status"))).toBe(true);
+    const before = lists();
+    expect(await sshAliasForPairedEnv("srv", "orca")).toBe("box");
+    expect(lists()).toBe(before); // unchanged file: no re-read
 
     state.runtime = "rt-B";
-    vi.setSystemTime(Date.now() + 11_000);
+    state.stamp = 2; // Orca rewrote its environments file
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
     await settle();
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
+  });
+
+  it("re-reads the pairing on every lookup when Orca's environments file cannot be found", async () => {
+    state.stamp = null;
+    const before = lists();
+    await sshAliasForPairedEnv("srv", "orca");
+    await sshAliasForPairedEnv("srv", "orca");
+    expect(lists()).toBe(before + 2);
   });
 });

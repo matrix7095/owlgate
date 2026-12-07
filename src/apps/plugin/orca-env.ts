@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -395,22 +395,40 @@ async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
 
 type PairedEnvTarget = { readonly host: string; readonly runtimeId: string };
 
-// Re-read the pairing this often, so a name re-paired to another server stops using the old alias.
-const ENV_TARGET_MAX_AGE_MS = 10_000;
-const envTargetCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget | null }>();
+/** Where Orca keeps its paired servers; it rewrites the file whenever a pairing changes. */
+export function orcaEnvironmentsFile(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  if (platform === "win32") return join(env["APPDATA"] ?? join(home, "AppData", "Roaming"), "orca", "orca-environments.json");
+  if (platform === "darwin") return join(home, "Library", "Application Support", "orca", "orca-environments.json");
+  return join(env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "orca", "orca-environments.json");
+}
+
+function environmentsFileStamp(): string | null {
+  try {
+    const st = statSync(orcaEnvironmentsFile());
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+// The pairing is re-read whenever Orca's environments file changes, so a re-paired name never reaches its old server.
+// Without the file, every lookup re-reads it.
+const envTargetCache = new Map<string, { readonly stamp: string | null; readonly target: PairedEnvTarget | null }>();
 const envTargetInFlight = new Map<string, Promise<PairedEnvTarget | null>>();
 
 function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<PairedEnvTarget | null> {
+  const stamp = environmentsFileStamp();
   const hit = envTargetCache.get(envName);
-  if (hit && Date.now() - hit.atMs < ENV_TARGET_MAX_AGE_MS) return Promise.resolve(hit.target);
-  const running = envTargetInFlight.get(envName);
+  if (hit && stamp !== null && hit.stamp === stamp) return Promise.resolve(hit.target);
+  const key = `${envName}|${stamp ?? ""}`;
+  const running = envTargetInFlight.get(key);
   if (running) return running;
   const p = runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)
     .then((listed) => pairedEnvTarget((listed as { result?: { environments?: unknown } }).result?.environments, envName))
     .catch(() => null)
-    .then((target) => { envTargetCache.set(envName, { atMs: Date.now(), target }); return target; })
-    .finally(() => { if (envTargetInFlight.get(envName) === p) envTargetInFlight.delete(envName); });
-  envTargetInFlight.set(envName, p);
+    .then((target) => { envTargetCache.set(envName, { stamp, target }); return target; })
+    .finally(() => { if (envTargetInFlight.get(key) === p) envTargetInFlight.delete(key); });
+  envTargetInFlight.set(key, p);
   return p;
 }
 
