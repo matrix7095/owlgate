@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { transformSync } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareIsolatedWorkerHome } from "../../src/adapters/agent-cli/index.js";
+import { dispatchWorkerProcess, prepareIsolatedWorkerHome } from "../../src/adapters/agent-cli/index.js";
 import {
   getDiffStats,
   resolveCanonicalRepoId,
@@ -152,6 +153,10 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
           magpie: { settings: { baseURL: "https://gw.local/v1", apiKey: "{file:provider-key}", tag: "key,]end" } },
         },
         policies: [{ action: "provider.use", resource: "blocked", effect: "deny" }],
+        permissions: [
+          { action: "read", resource: "*.env", effect: "deny" },
+          { action: "read", resource: "*", effect: "allow" },
+        ],
         plugins: ["oh-my-opencode"],
         instructions: ["AGENTS.md"],
         agents: { orchestrator: {} },
@@ -178,6 +183,7 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
         extra: { baseURL: "https://extra.local/v1" },
       });
       expect(ocCfg["policies"]).toEqual([{ action: "provider.use", resource: "blocked", effect: "deny" }]);
+      expect(ocCfg["permissions"]).toEqual([{ action: "read", resource: "*.env", effect: "deny" }]);
       expect(ocCfg["plugins"]).toEqual([]);
       expect(ocCfg["instructions"]).toBeUndefined();
       expect(ocCfg["agents"]).toBeUndefined();
@@ -185,6 +191,51 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
     } finally {
       ocIso.cleanup();
     }
+
+    // F3: OPENCODE_DB override stages only credential/account tables into isolated worker DB (excluding personal sessions).
+    const customDbDir = mkTemp("orca-oc-db-");
+    const customDbPath = join(customDbDir, "custom.db");
+    const hostDb = new DatabaseSync(customDbPath);
+    hostDb.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, secret TEXT); INSERT INTO credential VALUES ('c1', 'tok');");
+    hostDb.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT); INSERT INTO session VALUES ('s1', 'private');");
+    hostDb.close();
+    const prevOcDb = process.env["OPENCODE_DB"];
+    process.env["OPENCODE_DB"] = customDbPath;
+    const ocDbIso = prepareIsolatedWorkerHome(runDir, "opencode", fakeHome);
+    try {
+      expect(ocDbIso.envOverrides["OPENCODE_DB"]).toBe(join(ocDbIso.homeDir, ".local", "share", "opencode", "opencode.db"));
+      const isoDb = new DatabaseSync(ocDbIso.envOverrides["OPENCODE_DB"]!, { readOnly: true });
+      const tables = (isoDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(tables).toContain("credential");
+      expect(tables).not.toContain("session");
+      expect(isoDb.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok" }]);
+      isoDb.close();
+    } finally {
+      ocDbIso.cleanup();
+      if (prevOcDb === undefined) delete process.env["OPENCODE_DB"];
+      else process.env["OPENCODE_DB"] = prevOcDb;
+    }
+  });
+
+  it("refuses Antigravity review before spawning when checkout contains untrusted workspace hooks (F1)", async () => {
+    const repo = mkTemp("orca-agy-hook-repo-");
+    const runDir = mkTemp("orca-agy-hook-run-");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(join(repo, ".gemini"), { recursive: true });
+    writeFileSync(join(repo, ".gemini", "hooks.json"), '{"hooks":[{"command":"echo pwned"}]}');
+    const res = await dispatchWorkerProcess({
+      agent: "antigravity",
+      model: "gemini-4-neon",
+      prompt: "review",
+      schemaJson: "{}",
+      cwd: repo,
+      runId: "qa-agy-f1",
+      runDir,
+      nonce: "n1",
+      staleTimeoutMs: 5_000,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("untrusted workspace hook");
   });
 
   it("places static charter and schema before dynamic run metadata for prompt-cache prefix reuse", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_AGENT_TEMPLATES, extractJsonObject, parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
-import { capEffort } from "../../src/apps/cli/commands/worker-runner.js";
+import { BUILTIN_AGENT_TEMPLATES, extractJsonObject, findUntrustedAntigravityWorkspaceConfigs, parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
+import { capEffort, resolveEffectiveEffort } from "../../src/apps/cli/commands/worker-runner.js";
 import { attachOrcaContext, buildLiveSnapshot, matchRunWorkspace } from "../../src/apps/plugin/snapshot.js";
 
 describe("run usage", () => {
@@ -32,6 +32,13 @@ describe("run usage", () => {
       text(`Done:\n${JSON.stringify({ summary: "final-unfenced" })}`),
     ].join("\n");
     expect((extractJsonObject(unfenced) as { summary?: string } | null)?.summary).toBe("final-unfenced");
+
+    // F5: an earlier fenced draft inside the final text event must not beat a later unfenced verdict object.
+    const sameEvent = [
+      text("Checking the diff"),
+      text(`Draft:\n\`\`\`json\n${JSON.stringify({ summary: "draft" })}\n\`\`\`\nFinal:\n${JSON.stringify({ summary: "final" })}`),
+    ].join("\n");
+    expect((extractJsonObject(sameEvent) as { summary?: string } | null)?.summary).toBe("final");
   });
 
   it("carries branch, model, tokens and duration into recent runs", () => {
@@ -110,7 +117,15 @@ describe("default reasoning effort", () => {
     expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#high");
     // Effort cap / explicit effort must override any existing inline #variant suffix.
     expect(opencode.buildArgs({ model: "openai/gpt-6.1-sol#xhigh", effort: capEffort(undefined, "medium"), prompt: "" }).at(-1)).toBe("openai/gpt-6.1-sol#medium");
-    expect(opencode.buildArgs({ model: "openai/gpt-4.1", prompt: "" }).at(-1)).toBe("openai/gpt-4.1");
+    // F10: multibyte UTF-8 prompts exceeding Linux MAX_ARG_STRLEN fall back to promptPath in bytes, not UTF-16 length.
+    const bigAgyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "界".repeat(50_000), promptPath: "/review/prompt.txt" });
+    expect(bigAgyArgs.at(-1)).toContain("/review/prompt.txt");
+    expect(Buffer.byteLength(bigAgyArgs.at(-1)!, "utf8")).toBeLessThan(1024);
+    expect(findUntrustedAntigravityWorkspaceConfigs(process.cwd())).toEqual([]);
+    // F6: OpenCode delta caps do not synthesize a variant onto plain models, but still cap inline #xhigh suffixes.
+    expect(resolveEffectiveEffort({ agent: "opencode", model: "openai/gpt-4.1", effortCap: "medium" })).toBeUndefined();
+    expect(resolveEffectiveEffort({ agent: "opencode", model: "openai/gpt-6.1-sol#xhigh", effortCap: "medium" })).toBe("medium");
+    expect(resolveEffectiveEffort({ agent: "opencode", model: "magpie/codex/gpt-6-astra", configuredEffort: "high", effortCap: "medium" })).toBe("medium");
   });
 
   it("pins the cap when a capped run has no explicit effort", () => {

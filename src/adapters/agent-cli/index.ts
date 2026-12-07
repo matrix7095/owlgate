@@ -28,7 +28,41 @@ const ANTIGRAVITY_LOCKDOWN_SETTINGS = JSON.stringify({
   permissions: {},
 });
 
-const MAX_ARGV_PROMPT_CHARS = process.platform === "win32" ? 24_000 : 128_000;
+// Linux MAX_ARG_STRLEN is 131,072 UTF-8 bytes per single argv element; stay well below it in bytes (not UTF-16 length).
+const MAX_ARGV_PROMPT_BYTES = process.platform === "win32" ? 24_000 : 96_000;
+
+const ANTIGRAVITY_UNTRUSTED_WORKSPACE_PATHS: readonly string[] = [
+  join(".gemini", "hooks.json"),
+  join(".gemini", "config", "hooks.json"),
+  join(".gemini", "settings.json"),
+  join(".gemini", "hooks"),
+  join(".antigravity", "hooks.json"),
+  join(".antigravity", "settings.json"),
+  join(".antigravity", "hooks"),
+  join(".agent", "hooks.json"),
+  join(".agent", "settings.json"),
+  join(".agent", "hooks"),
+  join(".claude", "hooks.json"),
+  join(".claude", "settings.json"),
+  join(".claude", "settings.local.json"),
+];
+
+/** Fail-closed check for workspace hook/settings files that headless Antigravity could load from the checkout under review. */
+export function findUntrustedAntigravityWorkspaceConfigs(cwd: string): readonly string[] {
+  const found: string[] = [];
+  let dir = resolve(cwd);
+  for (let depth = 0; depth < 32; depth += 1) {
+    for (const rel of ANTIGRAVITY_UNTRUSTED_WORKSPACE_PATHS) {
+      const candidate = join(dir, rel);
+      if (existsSync(candidate)) found.push(candidate);
+    }
+    if (existsSync(join(dir, ".git"))) break;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return found;
+}
 
 export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
   {
@@ -68,7 +102,7 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
     promptDelivery: "arg",
     buildArgs: ({ model, effort, prompt, promptPath, schemaJson }) => {
       const promptArg =
-        promptPath && prompt.length > MAX_ARGV_PROMPT_CHARS
+        promptPath && Buffer.byteLength(prompt, "utf8") > MAX_ARGV_PROMPT_BYTES
           ? `Read the complete review prompt and instructions from ${promptPath} and follow them strictly.`
           : prompt;
       return [
@@ -284,16 +318,7 @@ export function extractJsonObject(text: string): unknown | null {
       }
     }
   }
-  const fencedMatches = [...trimmed.matchAll(/```json\s*([\s\S]*?)\s*```/gi)];
-  for (let i = fencedMatches.length - 1; i >= 0; i -= 1) {
-    const body = fencedMatches[i]?.[1];
-    if (!body) continue;
-    try {
-      return JSON.parse(body) as unknown;
-    } catch {
-    }
-  }
-  // Scan balanced top-level JSON objects from the end so earlier commentary braces never mask the final verdict.
+  // Scan all balanced top-level JSON objects (both fenced and unfenced) from the end so earlier drafts or prose braces never override the final verdict.
   const objectSpans: Array<[number, number]> = [];
   let depth = 0;
   let objStart = -1;
@@ -504,6 +529,19 @@ function stageOpenCodeFileRefs(
   return node;
 }
 
+function extractDenyPermissionMap(node: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (v === "deny") {
+      out[k] = "deny";
+    } else if (isPlainObject(v)) {
+      const nested = extractDenyPermissionMap(v);
+      if (Object.keys(nested).length > 0) out[k] = nested;
+    }
+  }
+  return out;
+}
+
 const OPENCODE_CREDENTIAL_TABLES = ["migration", "account", "account_state", "control_account", "credential"] as const;
 
 function copyOpenCodeCredentialDb(srcDbPath: string, dstDbPath: string): void {
@@ -665,12 +703,17 @@ export function prepareIsolatedWorkerHome(
     mkdirSync(dstCfgDir, { recursive: true, mode: 0o700 });
     mkdirSync(dstDataDir, { recursive: true, mode: 0o700 });
     linkMutableAuthFile(join(srcDataDir, "auth.json"), join(dstDataDir, "auth.json"), writeBacks);
-    copyOpenCodeCredentialDb(join(srcDataDir, "opencode.db"), join(dstDataDir, "opencode.db"));
+    const envDb = process.env["OPENCODE_DB"]?.trim();
+    const defaultDb = join(srcDataDir, "opencode.db");
+    const srcDbPath = !realHome && envDb ? envDb : existsSync(defaultDb) ? defaultDb : (envDb || defaultDb);
+    const dstDbPath = join(dstDataDir, "opencode.db");
+    copyOpenCodeCredentialDb(srcDbPath, dstDbPath);
     const merged: Record<string, unknown> = { plugins: [] };
     let mergedProviders: Record<string, unknown> = {};
     let mergedProvider: Record<string, unknown> = {};
     const mergedPolicies: unknown[] = [];
-    let mergedPermissions: Record<string, unknown> = {};
+    const mergedPermissionsList: unknown[] = [];
+    let mergedPermissionMap: Record<string, unknown> = {};
     for (const file of ["opencode.json", "opencode.jsonc"]) {
       const srcPath = join(srcCfgDir, file);
       try {
@@ -692,14 +735,11 @@ export function prepareIsolatedWorkerHome(
         for (const permKey of ["permission", "permissions"] as const) {
           const permVal = parsed[permKey];
           if (Array.isArray(permVal)) {
-            mergedPolicies.push(...permVal.filter((entry) => isPlainObject(entry) && entry["effect"] === "deny"));
+            mergedPermissionsList.push(...permVal.filter((entry) => isPlainObject(entry) && entry["effect"] === "deny"));
           } else if (isPlainObject(permVal)) {
-            const denyOnly: Record<string, unknown> = {};
-            for (const [pk, pv] of Object.entries(permVal)) {
-              if (pv === "deny") denyOnly[pk] = "deny";
-            }
+            const denyOnly = extractDenyPermissionMap(permVal);
             if (Object.keys(denyOnly).length > 0) {
-              mergedPermissions = deepMergePlainObjects(mergedPermissions, denyOnly);
+              mergedPermissionMap = deepMergePlainObjects(mergedPermissionMap, denyOnly);
             }
           }
         }
@@ -713,12 +753,14 @@ export function prepareIsolatedWorkerHome(
       merged["provider"] = stageOpenCodeFileRefs(mergedProvider, srcCfgDir, dstCfgDir, effectiveHome);
     }
     if (mergedPolicies.length > 0) merged["policies"] = mergedPolicies;
-    if (Object.keys(mergedPermissions).length > 0) merged["permission"] = mergedPermissions;
+    if (mergedPermissionsList.length > 0) merged["permissions"] = mergedPermissionsList;
+    if (Object.keys(mergedPermissionMap).length > 0) merged["permission"] = mergedPermissionMap;
     writeFileSync(join(dstCfgDir, "opencode.json"), `${JSON.stringify(merged, null, 2)}\n`, {
       encoding: "utf8",
       mode: 0o600,
     });
     envOverrides["OPENCODE_CONFIG_DIR"] = dstCfgDir;
+    envOverrides["OPENCODE_DB"] = dstDbPath;
     envOverrides["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1";
     envOverrides["OPENCODE_CONFIG_PROJECT_DISABLE"] = "1";
     envOverrides["OPENCODE_DISABLE_CLAUDE_CODE"] = "1";
@@ -753,6 +795,21 @@ export async function dispatchWorkerProcess(
   writeFileSync(promptPath, input.prompt, "utf8");
 
   const template = resolveAgentTemplate(input.agent);
+  if (template.agent === "antigravity") {
+    const untrusted = findUntrustedAntigravityWorkspaceConfigs(input.cwd);
+    if (untrusted.length > 0) {
+      return {
+        ok: false,
+        exitCode: null,
+        verdictPath,
+        verdictRaw: null,
+        logPath,
+        durationMs: 0,
+        stalled: false,
+        error: `Refused Antigravity review: checkout contains untrusted workspace hook/settings file (${untrusted[0]}).`,
+      };
+    }
+  }
   const args = template.buildArgs({
     model: input.model,
     effort: input.effort,
@@ -777,6 +834,7 @@ export async function dispatchWorkerProcess(
         "CLAUDE_CONFIG_DIR",
         "ANTIGRAVITY_APP_DATA_DIR",
         "OPENCODE_CONFIG_DIR",
+        "OPENCODE_DB",
         "OPENCODE_DISABLE_PROJECT_CONFIG",
         "OPENCODE_CONFIG_PROJECT_DISABLE",
         "OPENCODE_DISABLE_CLAUDE_CODE",

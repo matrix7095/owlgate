@@ -189,6 +189,29 @@ export function capEffort(
   return EFFORT_RANK[effort] > EFFORT_RANK[cap] ? cap : effort;
 }
 
+export function resolveEffectiveEffort(input: {
+  readonly agent: string;
+  readonly model: string;
+  readonly configuredEffort?: "low" | "medium" | "high" | "xhigh" | undefined;
+  readonly explicitEffort?: "low" | "medium" | "high" | "xhigh" | undefined;
+  readonly effortCap?: "low" | "medium" | "high" | "xhigh" | undefined;
+}): "low" | "medium" | "high" | "xhigh" | undefined {
+  if (input.explicitEffort) return input.configuredEffort;
+  if (input.agent === "opencode") {
+    const hashIdx = input.model.indexOf("#");
+    const inlineRaw = hashIdx > 0 ? input.model.slice(hashIdx + 1).trim().toLowerCase() : "";
+    const inlineEffort =
+      inlineRaw === "low" || inlineRaw === "medium" || inlineRaw === "high" || inlineRaw === "xhigh"
+        ? inlineRaw
+        : undefined;
+    const baseEffort = input.configuredEffort ?? inlineEffort;
+    // OpenCode rejects unknown #variant suffixes; never synthesize a cap variant onto a plain model with no configured/inline variant.
+    if (!baseEffort) return undefined;
+    return capEffort(baseEffort, input.effortCap);
+  }
+  return capEffort(input.configuredEffort, input.effortCap);
+}
+
 export function loadPackagedPrompt(fileName: string): string | null {
   if (!/^[A-Za-z0-9._-]+$/.test(fileName)) return null;
   const asset = resolvePackagedAsset("prompts", fileName);
@@ -295,7 +318,13 @@ export async function runGateWithModelFallback(
       });
     }
 
-    const effectiveEffort = input.explicitEffort ? target.effort : capEffort(target.effort, input.effortCap);
+    const effectiveEffort = resolveEffectiveEffort({
+      agent: target.agent,
+      model: target.model,
+      configuredEffort: target.effort,
+      explicitEffort: input.explicitEffort,
+      effortCap: input.effortCap,
+    });
     const prompt = buildGatePrompt({
       gate: input.gate,
       runId: input.runId,
