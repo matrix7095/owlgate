@@ -52,6 +52,7 @@ export interface ModelCatalogEntry {
   readonly agent: string;
   readonly model: string;
   readonly family: string;
+  readonly efforts?: readonly ("low" | "medium" | "high" | "xhigh")[];
 }
 
 export interface ModelSelectionRequest {

@@ -13,10 +13,13 @@ import {
 
 export { inferModelFamily };
 
+type EffortLevel = NonNullable<ModelSelection["primary"]["effort"]>;
+const EFFORT_RANK: Readonly<Record<EffortLevel, number>> = { low: 1, medium: 2, high: 3, xhigh: 4 };
+
 function effortForBudget(
   role: ModelSelection["role"],
   budget: OwlGateConfig["models"]["budget"],
-): NonNullable<ModelSelection["primary"]["effort"]> {
+): EffortLevel {
   if (budget === "small") {
     return role === "arbitrator" ? "medium" : "low";
   }
@@ -24,6 +27,20 @@ function effortForBudget(
     return role === "arbitrator" || role === "oracle" ? "xhigh" : "high";
   }
   return role === "arbitrator" ? "high" : "medium";
+}
+
+function pickEffortForEntry(entry: ModelCatalogEntry, desired: EffortLevel): EffortLevel | undefined {
+  if (entry.efforts === undefined) {
+    // OpenCode rejects unknown #variant suffixes; omit effort when no catalog variants were advertised.
+    return entry.agent === "opencode" ? undefined : desired;
+  }
+  if (entry.efforts.length === 0) return undefined;
+  if (entry.efforts.includes(desired)) return desired;
+  const desiredRank = EFFORT_RANK[desired];
+  const atOrBelow = entry.efforts
+    .filter((e) => EFFORT_RANK[e] <= desiredRank)
+    .sort((a, b) => EFFORT_RANK[b] - EFFORT_RANK[a]);
+  return atOrBelow[0];
 }
 
 export function createOrcaCatalogModelProvider(
@@ -64,21 +81,25 @@ export function createOrcaCatalogModelProvider(
         );
       }
 
+      const primaryEffort = pickEffortForEntry(primaryEntry, effort);
       const selection: ModelSelection = {
         schema_version: 1,
         role: req.role,
         primary: {
           agent: primaryEntry.agent,
           model: primaryEntry.model,
-          effort,
+          ...(primaryEffort ? { effort: primaryEffort } : {}),
           family: primaryEntry.family,
         },
-        fallbacks: fallbackEntries.map((f) => ({
-          agent: f.agent,
-          model: f.model,
-          effort,
-          family: f.family,
-        })),
+        fallbacks: fallbackEntries.map((f) => {
+          const fbEffort = pickEffortForEntry(f, effort);
+          return {
+            agent: f.agent,
+            model: f.model,
+            ...(fbEffort ? { effort: fbEffort } : {}),
+            family: f.family,
+          };
+        }),
         same_family: sameFamily,
         ...(warnings.length > 0 ? { warnings } : {}),
       };

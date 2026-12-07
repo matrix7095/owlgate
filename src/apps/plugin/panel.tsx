@@ -1,6 +1,6 @@
 import {
-  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Heading, IconButton, Input,
-  KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Spinner, Stack, Switch, Tab, Tabs, Text,
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Heading, IconButton, Image, Input,
+  KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Slider, Spinner, Stack, Switch, Tab, Tabs, Text,
   type PanelContext,
 } from "orca";
 import type {
@@ -55,6 +55,9 @@ const draftChains = atom<Record<GateRole, RoleChainView>>({ reviewer: EMPTY_ROLE
 const touchedRoles = atom<Record<GateRole, boolean>>(NO_TOUCHED_ROLES);
 const orcaModels = atom<readonly ModelOptionView[]>([]);
 const modelsState = atom<{ loading: boolean; error: string | null }>({ loading: false, error: null });
+const openPicker = atom<{ readonly role: GateRole; readonly index: number } | null>(null);
+const pickerAgent = atom<string>("");
+const pickerQuery = atom<string>("");
 const verdictState = atom<VerdictViewState | null>(null);
 const diagState = atom<{ hostId: string | null; loading: boolean; count: number; reportText: string }>({
   hostId: null,
@@ -65,9 +68,17 @@ const diagState = atom<{ hostId: string | null; loading: boolean; count: number;
 const panelLogTail: DiagnosticLogEntry[] = [];
 
 const AGENTS = [
-  { value: "claude", label: "Claude Code" },
+  { value: "claude", label: "Claude" },
   { value: "codex", label: "Codex" },
+  { value: "antigravity", label: "Antigravity" },
+  { value: "opencode", label: "OpenCode" },
 ];
+const AGENT_ICONS: Readonly<Record<string, string>> = {
+  claude: "assets/agents/claude.png",
+  codex: "assets/agents/codex.png",
+  antigravity: "assets/agents/antigravity.png",
+  opencode: "assets/agents/opencode.png",
+};
 const EFFORTS = [
   { value: "low", label: "低" },
   { value: "medium", label: "中" },
@@ -114,18 +125,30 @@ export function runSummaryLine(run: RecentRunView): string {
     .filter(Boolean)
     .join(" · ");
 }
-const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const AGENT_LABELS: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+};
+const EFFORT_LABELS: Record<string, string> = { default: "默认", low: "低", medium: "中", high: "高", xhigh: "超高" };
 type Effort = NonNullable<ChainEntryView["effort"]>;
 const DEFAULT_EFFORT = "default";
 type ModelKind = "model" | "alias" | "group";
-/** Versioned models first, then "latest" aliases (opus, sonnet…), then routing groups. */
-export const modelKind = (m: ModelOptionView): ModelKind => (m.model.startsWith("group/") ? "group" : /\d/.test(m.model) ? "model" : "alias");
+/** Versioned/named models first, then bare "latest" aliases (opus, sonnet…), then routing groups. */
+export const modelKind = (m: ModelOptionView): ModelKind =>
+  m.model.startsWith("group/") || m.model.includes("/group/")
+    ? "group"
+    : !/\d/.test(m.model) && !m.model.includes("-") && !m.model.includes("/")
+      ? "alias"
+      : "model";
 const KIND_ORDER: Record<ModelKind, number> = { model: 0, alias: 1, group: 2 };
 export const sortModels = (list: readonly ModelOptionView[]) => [...list].sort((a, b) => KIND_ORDER[modelKind(a)] - KIND_ORDER[modelKind(b)]);
 /** Short display name: the catalog label without its id or "routing group" suffix. */
 export const modelName = (m: ModelOptionView) => (m.label ?? m.model).replace(/\s*·\s*routing group$/i, "").replace(/^Group\s+/i, "").trim() || m.model;
+const KIND_BADGES: Record<ModelKind, string | undefined> = { model: undefined, alias: "跟随最新", group: "路由组" };
 const KIND_HEADINGS: Record<ModelKind, string> = { model: "", alias: "── 跟随最新 ──", group: "── 路由组 ──" };
-/** One agent's models, grouped with disabled heading rows (Select has no option groups). */
+/** One agent's models, grouped with disabled heading rows (kept for programmatic compatibility). */
 export function modelSelectOptions(list: readonly ModelOptionView[], current: string): { value: string; label: string; disabled?: boolean }[] {
   const out: { value: string; label: string; disabled?: boolean }[] = [];
   let lastKind: ModelKind | null = null;
@@ -136,6 +159,33 @@ export function modelSelectOptions(list: readonly ModelOptionView[], current: st
     out.push({ value: m.model, label: modelName(m) });
   }
   return current && !out.some((o) => o.value === current) ? [{ value: current, label: `${current}（当前）` }, ...out] : out;
+}
+/** Filter models for the unified Bot-style picker: empty query narrows to activeAgent, non-empty searches all agents & models. */
+export function filterModelsForPicker(
+  allModels: readonly ModelOptionView[],
+  activeAgent: string,
+  query: string,
+): readonly ModelOptionView[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return sortModels(allModels.filter((m) => m.agent === activeAgent));
+  return sortModels(
+    allModels.filter((m) => {
+      const aLabel = (AGENT_LABELS[m.agent] ?? m.agent).toLowerCase();
+      return (
+        m.agent.toLowerCase().includes(q) ||
+        aLabel.includes(q) ||
+        m.model.toLowerCase().includes(q) ||
+        modelName(m).toLowerCase().includes(q)
+      );
+    }),
+  );
+}
+export function candidateSummary(entryView: ChainEntryView, catalog: readonly ModelOptionView[]): string {
+  const found = catalog.find((m) => m.agent === entryView.agent && m.model === entryView.model);
+  const name = found ? modelName(found) : entryView.model || "选择模型";
+  const aLabel = AGENT_LABELS[entryView.agent] ?? entryView.agent;
+  const eLabel = EFFORT_LABELS[entryView.effort ?? DEFAULT_EFFORT] ?? entryView.effort ?? "默认";
+  return `${aLabel} · ${name} · ${eLabel}`;
 }
 const AGENT_STATE_LABELS: Record<string, string> = { working: "工作中", blocked: "等待处理", waiting: "等待处理", done: "已完成" };
 /** Active run line: branch, the coding agent Orca sees there, and how long the run has been going. */
@@ -263,6 +313,8 @@ function applySnapshot(next: CockpitSnapshot): void {
     set(selectedHost, next.hostId);
     set(orcaModels, []);
     set(modelsState, { loading: false, error: null });
+    set(openPicker, null);
+    set(pickerQuery, "");
     set(touchedRoles, NO_TOUCHED_ROLES);
     verdictReqSeq += 1;
     set(verdictState, null);
@@ -536,6 +588,8 @@ export default function Panel() {
     set(draftChains, { reviewer: EMPTY_ROLE, oracle: EMPTY_ROLE });
     set(orcaModels, []);
     set(modelsState, { loading: false, error: null });
+    set(openPicker, null);
+    set(pickerQuery, "");
     set(diagState, { hostId: next, loading: true, count: 0, reportText: "" });
     set(loading, true);
     void loadCachedSnapshot(next);
@@ -637,32 +691,75 @@ export default function Panel() {
 
   const agentModels = (agent: string) => models.filter((m) => m.agent === agent);
   const defaultModel = (agent: string) => sortModels(agentModels(agent))[0]?.model ?? "";
-  const effortOptions = (agent: string, model: string, current?: Effort) => {
-    const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    const listed = allowed && allowed.length > 0 ? EFFORTS.filter((e) => allowed.includes(e.value as Effort)) : EFFORTS;
-    const extra = current && !listed.some((e) => e.value === current) ? EFFORTS.filter((e) => e.value === current) : [];
-    return [{ value: DEFAULT_EFFORT, label: "默认" }, ...extra, ...listed];
+  const effortOptions = (agent: string, model: string, _current?: Effort) => {
+    const entryMeta = models.find((m) => m.agent === agent && m.model === model);
+    const allowed = entryMeta?.efforts;
+    // OpenCode rejects unknown #variant suffixes; only offer variants explicitly advertised by discovery.
+    const listed =
+      allowed !== undefined
+        ? EFFORTS.filter((e) => allowed.includes(e.value as Effort))
+        : agent === "opencode"
+          ? []
+          : EFFORTS;
+    return [{ value: DEFAULT_EFFORT, label: "默认" }, ...listed];
   };
   // Keep the chosen effort only if the new model supports it; otherwise fall back to the agent's default.
   const keepEffort = (agent: string, model: string, effort?: Effort): Effort | undefined => {
     const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    return effort && (!allowed || allowed.length === 0 || allowed.includes(effort)) ? effort : undefined;
+    if (!effort) return undefined;
+    if (allowed !== undefined) return allowed.includes(effort) ? effort : undefined;
+    return agent === "opencode" ? undefined : effort;
   };
   const entry = (agent: string, model: string, effort?: Effort): ChainEntryView => ({ agent, model, ...(effort ? { effort } : {}) });
 
   const ChainEditor = (role: GateRole, title: string) => {
     const rc = chains[role];
     const locked = !configOk || isBusy;
+    const activePicker = read(openPicker);
+    const curPickerAgent = read(pickerAgent);
+    const curQuery = read(pickerQuery);
     const setEntry = (i: number, next: ChainEntryView) =>
       editChain(role, (p) => ({ ...p, chain: p.chain.map((e, j) => (j === i ? next : e)) }));
-    const moveUp = (i: number) =>
+    const moveUp = (i: number) => {
+      if (activePicker && activePicker.role === role) {
+        if (activePicker.index === i) set(openPicker, { role, index: i - 1 });
+        else if (activePicker.index === i - 1) set(openPicker, { role, index: i });
+      }
       editChain(role, (p) => {
         const next = [...p.chain];
         [next[i - 1], next[i]] = [next[i]!, next[i - 1]!];
         return { ...p, chain: next };
       });
+    };
+    const removeEntry = (i: number) => {
+      if (activePicker && activePicker.role === role) {
+        if (activePicker.index === i) set(openPicker, null);
+        else if (activePicker.index > i) set(openPicker, { role, index: activePicker.index - 1 });
+      }
+      editChain(role, (p) => ({ ...p, chain: p.chain.filter((_, j) => j !== i) }));
+    };
+    const togglePicker = (i: number, e: ChainEntryView) => {
+      if (activePicker && activePicker.role === role && activePicker.index === i) {
+        set(openPicker, null);
+        set(pickerQuery, "");
+      } else {
+        set(openPicker, { role, index: i });
+        set(pickerAgent, e.agent);
+        set(pickerQuery, "");
+      }
+    };
     const catalogEmpty = models.length === 0 && !mState.loading;
-    const agentOptions = [...new Set([...AGENTS.map((a) => a.value), ...models.map((m) => m.agent)])].map((a) => ({ value: a, label: AGENT_LABELS[a] ?? a }));
+    const discoveredAgents = Array.from(new Set(models.map((m) => m.agent)));
+    const orderedAgents = Array.from(
+      new Set([
+        ...(discoveredAgents.length > 0 ? discoveredAgents : AGENTS.map((a) => a.value)),
+        ...rc.chain.map((e) => e.agent),
+      ]),
+    ).sort((a, b) => {
+      const ia = AGENTS.findIndex((x) => x.value === a);
+      const ib = AGENTS.findIndex((x) => x.value === b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
     return (
       <Stack key={role} gap="xs">
         <Row {...RB} gap="xs">
@@ -674,34 +771,170 @@ export default function Panel() {
         </Row>
         {rc.chain.map((e, i) => {
           const n = `${title} 候选 ${i + 1}`;
-          const modelOpts = modelSelectOptions(agentModels(e.agent), e.model);
+          const isOpen = Boolean(activePicker && activePicker.role === role && activePicker.index === i);
+          const tabAgent = curPickerAgent || e.agent;
+          const q = curQuery.trim();
+          const filtered = isOpen ? filterModelsForPicker(models, tabAgent, curQuery) : [];
+          const levels = effortOptions(e.agent, e.model, e.effort);
+          const effortIdx = Math.max(0, levels.findIndex((lv) => lv.value === (e.effort ?? DEFAULT_EFFORT)));
+          const iconSrc = AGENT_ICONS[e.agent];
+          const hasCurrentInList = filtered.some((m) => m.agent === e.agent && m.model === e.model);
           return (
-            <Row key={`${role}-${i}`} gap="xs" align="center">
-              <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
-              <Box width={84} shrink={false}>
-                <Select label={`${n} Agent`} labelHidden value={e.agent} disabled={locked} options={agentOptions} onChange={(v: string) => { const m = defaultModel(v); setEntry(i, entry(v, m, keepEffort(v, m, e.effort))); }} />
-              </Box>
-              <Box grow minWidth={0}>
-                {catalogEmpty ? (
-                  <Input label={`${n} 模型 ID`} labelHidden value={e.model} placeholder="模型 ID" disabled={locked} onChange={(v: string) => setEntry(i, entry(e.agent, v.trim(), e.effort))} />
-                ) : (
-                  <Select label={`${n} 模型`} labelHidden value={e.model} placeholder={mState.loading ? "读取中…" : "选择模型"} disabled={locked || modelOpts.length === 0} options={modelOpts} onChange={(v: string) => setEntry(i, entry(e.agent, v, keepEffort(e.agent, v, e.effort)))} />
-                )}
-              </Box>
-              <Box width={72} shrink={false}>
-                <Select label={`${n} 强度`} labelHidden value={e.effort ?? DEFAULT_EFFORT} disabled={locked} options={effortOptions(e.agent, e.model, e.effort)} onChange={(v: string) => setEntry(i, entry(e.agent, e.model, v === DEFAULT_EFFORT ? undefined : (v as Effort)))} />
-              </Box>
-              <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
-              <IconButton icon="delete" label="删除" tooltip="删除候选" {...BG} disabled={locked} onPress={() => editChain(role, (p) => ({ ...p, chain: p.chain.filter((_, j) => j !== i) }))} />
-            </Row>
+            <Stack key={`${role}-${i}`} gap="xs">
+              <Row gap="xs" align="center">
+                <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
+                {iconSrc ? <Image src={iconSrc} alt={AGENT_LABELS[e.agent] ?? e.agent} size="xs" fit="contain" rounded /> : null}
+                <Box grow minWidth={0}>
+                  <Button
+                    size="xs"
+                    variant={isOpen ? "solid" : "outline"}
+                    tooltip={`${n}：点击展开模型选择器`}
+                    disabled={locked}
+                    onPress={() => togglePicker(i, e)}
+                  >
+                    {`${candidateSummary(e, models)} ${isOpen ? "▴" : "▾"}`}
+                  </Button>
+                </Box>
+                <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
+                <IconButton icon="delete" label="删除" tooltip="删除候选" {...BG} disabled={locked} onPress={() => removeEntry(i)} />
+              </Row>
+              {isOpen ? (
+                <Box {...CARD}>
+                  <Row gap="xs" align="center">
+                    <Box grow minWidth={0}>
+                      <Input
+                        type="search"
+                        label={`${n} 搜索模型`}
+                        labelHidden
+                        value={curQuery}
+                        placeholder="搜索所有 Agent 和模型…"
+                        disabled={locked}
+                        onChange={(v: string) => set(pickerQuery, v)}
+                      />
+                    </Box>
+                    <IconButton icon="refresh" label="刷新模型" tooltip="重新读取模型目录" {...BG} disabled={mState.loading} onPress={() => void loadModels(true)} />
+                    <IconButton icon="close" label="收起选择器" tooltip="收起" {...BG} onPress={() => { set(openPicker, null); set(pickerQuery, ""); }} />
+                  </Row>
+                  <Row gap="xs" wrap align="center">
+                    {orderedAgents.map((ag) => {
+                      const agIcon = AGENT_ICONS[ag];
+                      const active = !q && tabAgent === ag;
+                      return (
+                        <Row key={ag} gap="xs" align="center">
+                          {agIcon ? <Image src={agIcon} alt={AGENT_LABELS[ag] ?? ag} size="xs" fit="contain" rounded /> : null}
+                          <Button
+                            size="xs"
+                            variant={active ? "solid" : "ghost"}
+                            disabled={locked}
+                            onPress={() => { set(pickerAgent, ag); set(pickerQuery, ""); }}
+                          >
+                            {AGENT_LABELS[ag] ?? ag}
+                          </Button>
+                        </Row>
+                      );
+                    })}
+                  </Row>
+                  {catalogEmpty ? (
+                    <Stack gap="xs">
+                      <Input
+                        label={`${n} 模型 ID`}
+                        labelHidden
+                        value={e.model}
+                        placeholder="输入模型 ID"
+                        disabled={locked}
+                        onChange={(v: string) => setEntry(i, entry(tabAgent, v.trim(), e.effort))}
+                      />
+                    </Stack>
+                  ) : (
+                    <Box maxHeight={200} scroll="y">
+                      {filtered.length === 0 && (q || !e.model) ? (
+                        <Text {...MX}>{mState.loading ? "读取模型中…" : "无匹配模型"}</Text>
+                      ) : (
+                        <List label={`${n} 模型`}>
+                          {!q && tabAgent === e.agent && e.model && !hasCurrentInList ? (
+                            <ListItem
+                              key={`cur-${e.agent}-${e.model}`}
+                              title={e.model}
+                              description="当前配置"
+                              icon="check"
+                              current
+                              disabled={locked}
+                              onPress={() => setEntry(i, entry(e.agent, e.model, e.effort))}
+                            />
+                          ) : null}
+                          {filtered.map((m) => {
+                            const selected = m.agent === e.agent && m.model === e.model;
+                            const badge = KIND_BADGES[modelKind(m)];
+                            const desc = q
+                              ? [AGENT_LABELS[m.agent] ?? m.agent, badge].filter(Boolean).join(" · ")
+                              : badge;
+                            return (
+                              <ListItem
+                                key={m.id}
+                                title={modelName(m)}
+                                {...(desc ? { description: desc } : {})}
+                                icon={selected ? "check" : "bot"}
+                                current={selected}
+                                disabled={locked}
+                                onPress={() => setEntry(i, entry(m.agent, m.model, keepEffort(m.agent, m.model, e.effort)))}
+                              />
+                            );
+                          })}
+                        </List>
+                      )}
+                    </Box>
+                  )}
+                  <Separator />
+                  <Stack gap="none">
+                    <Row {...RA}>
+                      <Text {...MX}>思考强度</Text>
+                      <Text size="xs" weight="semibold">{levels[effortIdx]?.label ?? "默认"}</Text>
+                      <Box grow minWidth={0}>
+                        <Slider
+                          label={`${n} 强度`}
+                          labelHidden
+                          min={0}
+                          max={Math.max(0, levels.length - 1)}
+                          step={1}
+                          value={effortIdx}
+                          disabled={locked || levels.length <= 1}
+                          onChange={(idx: number) => {
+                            const picked = levels[Math.round(idx)];
+                            if (picked) setEntry(i, entry(e.agent, e.model, picked.value === DEFAULT_EFFORT ? undefined : (picked.value as Effort)));
+                          }}
+                        />
+                      </Box>
+                    </Row>
+                    <Row {...RB}>
+                      {levels.map((lv) => (
+                        <Text
+                          key={lv.value}
+                          size="xs"
+                          muted={lv.value !== (e.effort ?? DEFAULT_EFFORT)}
+                          weight={lv.value === (e.effort ?? DEFAULT_EFFORT) ? "semibold" : "regular"}
+                        >
+                          {lv.label}
+                        </Text>
+                      ))}
+                    </Row>
+                  </Stack>
+                </Box>
+              ) : null}
+            </Stack>
           );
         })}
         <Row>
-          <Button {...BG} icon="add" disabled={locked} onPress={() => editChain(role, (p) => {
-            const last = p.chain[p.chain.length - 1];
-            const agent = last?.agent === "claude" ? "codex" : "claude";
-            return { ...p, chain: [...p.chain, entry(agent, defaultModel(agent))] };
-          })}>添加候选</Button>
+          <Button {...BG} icon="add" disabled={locked} onPress={() => {
+            const pool = discoveredAgents.length > 0 ? discoveredAgents : ["claude", "codex"];
+            const last = rc.chain[rc.chain.length - 1];
+            const lastIdx = last ? pool.indexOf(last.agent) : -1;
+            const nextAgent = pool[(lastIdx + 1) % pool.length] ?? "claude";
+            const nextIndex = rc.chain.length;
+            editChain(role, (p) => ({ ...p, chain: [...p.chain, entry(nextAgent, defaultModel(nextAgent))] }));
+            set(openPicker, { role, index: nextIndex });
+            set(pickerAgent, nextAgent);
+            set(pickerQuery, "");
+          }}>添加候选</Button>
         </Row>
       </Stack>
     );
@@ -818,7 +1051,7 @@ export default function Panel() {
   const renderSettings = () => (
     <Stack gap="sm">
       <Row {...RB} gap="xs">
-        <Button {...BG} onPress={() => set(settingsOpen, false)}>← 设置</Button>
+        <Button {...BG} onPress={() => { set(settingsOpen, false); set(openPicker, null); set(pickerQuery, ""); }}>← 设置</Button>
         {chainsDirty || windowDirty ? <Badge tone="accent">未保存</Badge> : null}
       </Row>
       <Tabs label="设置项" value={sTab} onChange={(v: string) => { const nextTab = v as SettingsTab; set(settingsTab, nextTab); if (nextTab === "system") void loadDiagnostics(); }}>
@@ -1035,7 +1268,7 @@ export default function Panel() {
               <IconButton icon={snap.paused ? "play" : "pause"} label={snap.paused ? "恢复派发" : "暂停派发"} tooltip={snap.paused ? "恢复派发" : "暂停派发"} variant={snap.paused ? "solid" : "ghost"} tone={snap.paused ? "warning" : "neutral"} size="xs" disabled={isBusy || staleOrCached} onPress={togglePause} />
             </Row>
           ) : null}
-          <IconButton icon="settings" label="设置" tooltip={inSettings ? "返回主界面" : "设置"} variant={inSettings ? "solid" : "ghost"} tone={chainsDirty || windowDirty ? "accent" : "neutral"} size="xs" onPress={() => { const nextOpen = !inSettings; set(settingsOpen, nextOpen); if (nextOpen && read(settingsTab) === "system") void loadDiagnostics(); }} />
+          <IconButton icon="settings" label="设置" tooltip={inSettings ? "返回主界面" : "设置"} variant={inSettings ? "solid" : "ghost"} tone={chainsDirty || windowDirty ? "accent" : "neutral"} size="xs" onPress={() => { const nextOpen = !inSettings; set(settingsOpen, nextOpen); if (!nextOpen) { set(openPicker, null); set(pickerQuery, ""); } if (nextOpen && read(settingsTab) === "system") void loadDiagnostics(); }} />
         </Row>
       </Row>
     </Box>

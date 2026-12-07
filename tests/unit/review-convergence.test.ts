@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { transformSync } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareIsolatedWorkerHome } from "../../src/adapters/agent-cli/index.js";
+import { dispatchWorkerProcess, prepareIsolatedWorkerHome } from "../../src/adapters/agent-cli/index.js";
 import {
   getDiffStats,
   resolveCanonicalRepoId,
@@ -93,6 +94,175 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
       claudeIso.cleanup();
     }
     expect(readFileSync(join(fakeHome, ".claude.json"), "utf8")).toContain("newer-host");
+
+    // Antigravity isolation: keep auth & stripped settings, exclude personal GEMINI.md, hooks, skills, MCP.
+    mkdirSync(join(fakeHome, ".gemini", "antigravity-cli", "brain"), { recursive: true });
+    mkdirSync(join(fakeHome, ".gemini", "config", "skills"), { recursive: true });
+    writeFileSync(join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), '{"access":"agy-1"}\n');
+    writeFileSync(join(fakeHome, ".gemini", "antigravity-cli", "installation_id"), "inst-123\n");
+    writeFileSync(
+      join(fakeHome, ".gemini", "antigravity-cli", "settings.json"),
+      JSON.stringify({
+        theme: "dark",
+        hooks: { x: 1 },
+        plugins: ["p"],
+        mcpServers: { m: {} },
+        trustedWorkspaces: ["/repo"],
+        toolPermission: "allow",
+        permissions: { bash: "allow" },
+        autoApprove: true,
+      }),
+    );
+    writeFileSync(join(fakeHome, ".gemini", "config", "config.json"), '{"region":"us"}\n');
+    writeFileSync(join(fakeHome, ".gemini", "config", "GEMINI.md"), "# personal gemini rules\n");
+    writeFileSync(join(fakeHome, ".gemini", "config", "hooks.json"), '{"hooks":[]}\n');
+
+    const agyIso = prepareIsolatedWorkerHome(runDir, "antigravity", fakeHome);
+    try {
+      expect(agyIso.envOverrides["ANTIGRAVITY_APP_DATA_DIR"]).toBe(join(agyIso.homeDir, ".gemini", "antigravity-cli"));
+      expect(existsSync(join(agyIso.homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token"))).toBe(true);
+      expect(existsSync(join(agyIso.homeDir, ".gemini", "antigravity-cli", "installation_id"))).toBe(true);
+      expect(existsSync(join(agyIso.homeDir, ".gemini", "config", "config.json"))).toBe(true);
+      expect(existsSync(join(agyIso.homeDir, ".gemini", "config", "GEMINI.md"))).toBe(false);
+      expect(existsSync(join(agyIso.homeDir, ".gemini", "config", "hooks.json"))).toBe(false);
+      expect(existsSync(join(agyIso.homeDir, ".gemini", "config", "skills"))).toBe(false);
+      const agySettings = JSON.parse(readFileSync(join(agyIso.homeDir, ".gemini", "antigravity-cli", "settings.json"), "utf8")) as Record<string, unknown>;
+      expect(agySettings["theme"]).toBe("dark");
+      expect(agySettings["hooks"]).toBeUndefined();
+      expect(agySettings["plugins"]).toBeUndefined();
+      expect(agySettings["mcpServers"]).toBeUndefined();
+      expect(agySettings["trustedWorkspaces"]).toEqual([]);
+      expect(agySettings["toolPermission"]).toBeUndefined();
+      expect(agySettings["permissions"]).toEqual({});
+      expect(agySettings["autoApprove"]).toBeUndefined();
+    } finally {
+      agyIso.cleanup();
+    }
+
+    // OpenCode isolation: deep-merge providers from .json + .jsonc, stage {file:...} refs, preserve deny policies, copy only credential tables from SQLite, and disable project config/plugins.
+    mkdirSync(join(fakeHome, ".config", "opencode", "skills"), { recursive: true });
+    mkdirSync(join(fakeHome, ".local", "share", "opencode"), { recursive: true });
+    writeFileSync(join(fakeHome, ".local", "share", "opencode", "auth.json"), '{"token":"oc-1"}\n');
+    writeFileSync(join(fakeHome, ".config", "opencode", "provider-key"), "fixture-only");
+    writeFileSync(join(fakeHome, ".config", "opencode", "AGENTS.md"), "# personal opencode rules\n");
+    writeFileSync(
+      join(fakeHome, ".config", "opencode", "opencode.json"),
+      JSON.stringify({
+        shell: "/bin/bash",
+        providers: {
+          magpie: { settings: { baseURL: "https://gw.local/v1", apiKey: "{file:provider-key}", tag: "key,]end" } },
+        },
+        policies: [{ action: "provider.use", resource: "blocked", effect: "deny" }],
+        permissions: [
+          { action: "read", resource: "*.env", effect: "deny" },
+          { action: "read", resource: "*", effect: "allow" },
+        ],
+        plugins: ["oh-my-opencode"],
+        instructions: ["AGENTS.md"],
+        agents: { orchestrator: {} },
+      }),
+    );
+    writeFileSync(
+      join(fakeHome, ".config", "opencode", "opencode.jsonc"),
+      '// comment with https://example.com\n{\n  "providers": { "magpie": { "models": { "local": {} } }, "extra": { "baseURL": "https://extra.local/v1" } },\n  "mcp": { "web": {} },\n}\n',
+    );
+
+    const ocIso = prepareIsolatedWorkerHome(runDir, "opencode", fakeHome);
+    try {
+      expect(ocIso.envOverrides["XDG_DATA_HOME"]).toBe(join(ocIso.homeDir, ".local", "share"));
+      expect(ocIso.envOverrides["OPENCODE_DISABLE_PROJECT_CONFIG"]).toBe("1");
+      expect(ocIso.envOverrides["OPENCODE_CONFIG_PROJECT_DISABLE"]).toBe("1");
+      expect(existsSync(join(ocIso.homeDir, ".local", "share", "opencode", "auth.json"))).toBe(true);
+      expect(existsSync(join(ocIso.homeDir, ".config", "opencode", "provider-key"))).toBe(true);
+      expect(existsSync(join(ocIso.homeDir, ".config", "opencode", "AGENTS.md"))).toBe(false);
+      expect(existsSync(join(ocIso.homeDir, ".config", "opencode", "skills"))).toBe(false);
+      const ocCfg = JSON.parse(readFileSync(join(ocIso.homeDir, ".config", "opencode", "opencode.json"), "utf8")) as Record<string, unknown>;
+      expect(ocCfg["shell"]).toBe("/bin/bash");
+      expect(ocCfg["providers"]).toEqual({
+        magpie: { settings: { baseURL: "https://gw.local/v1", apiKey: "{file:provider-key}", tag: "key,]end" }, models: { local: {} } },
+        extra: { baseURL: "https://extra.local/v1" },
+      });
+      expect(ocCfg["policies"]).toEqual(
+        expect.arrayContaining([
+          { action: "provider.use", resource: "blocked", effect: "deny" },
+          { action: "tool.use", resource: "bash:*", effect: "deny" },
+        ]),
+      );
+      expect(ocCfg["permissions"]).toEqual(
+        expect.arrayContaining([
+          { action: "read", resource: "*.env", effect: "deny" },
+          { action: "bash", resource: "*", effect: "deny" },
+        ]),
+      );
+      expect(ocCfg["permission"]).toMatchObject({ bash: "deny", shell: "deny", edit: "deny", write: "deny" });
+      expect(ocCfg["plugins"]).toEqual([]);
+      expect(ocCfg["instructions"]).toBeUndefined();
+      expect(ocCfg["agents"]).toBeUndefined();
+      expect(ocCfg["mcp"]).toBeUndefined();
+    } finally {
+      ocIso.cleanup();
+    }
+
+    // F3 + F4 + F10 + F13: OPENCODE_DB override recreates full empty schema (including FK order account_state before account with ON DELETE SET NULL, plus session table for bootstrap), copies only credential rows, and persists rotated tokens without clearing active_account_id.
+    const customDbDir = mkTemp("orca-oc-db-");
+    const customDbPath = join(customDbDir, "custom.db");
+    const hostDb = new DatabaseSync(customDbPath);
+    hostDb.exec("PRAGMA foreign_keys = OFF;");
+    hostDb.exec("CREATE TABLE account_state (id INTEGER PRIMARY KEY, active_account_id TEXT REFERENCES account(id) ON DELETE SET NULL); INSERT INTO account_state VALUES (1, 'a1');");
+    hostDb.exec("CREATE TABLE account (id TEXT PRIMARY KEY, access_token TEXT); INSERT INTO account VALUES ('a1', 'old');");
+    hostDb.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, secret TEXT); INSERT INTO credential VALUES ('c1', 'tok');");
+    hostDb.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT); INSERT INTO session VALUES ('s1', 'private');");
+    hostDb.close();
+    const prevOcDb = process.env["OPENCODE_DB"];
+    process.env["OPENCODE_DB"] = customDbPath;
+    const ocDbIso = prepareIsolatedWorkerHome(runDir, "opencode", fakeHome);
+    try {
+      expect(ocDbIso.envOverrides["OPENCODE_DB"]).toBe(join(ocDbIso.homeDir, ".local", "share", "opencode", "opencode.db"));
+      const isoDb = new DatabaseSync(ocDbIso.envOverrides["OPENCODE_DB"]!);
+      const tables = (isoDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(tables).toContain("credential");
+      expect(tables).toContain("session");
+      expect(isoDb.prepare("SELECT * FROM session").all()).toEqual([]);
+      expect(isoDb.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok" }]);
+      // Simulate OAuth refresh rotation inside worker DB on both credential and account tables.
+      isoDb.exec("UPDATE credential SET secret = 'tok-rotated' WHERE id = 'c1'");
+      isoDb.exec("UPDATE account SET access_token = 'new' WHERE id = 'a1'");
+      isoDb.close();
+    } finally {
+      ocDbIso.cleanup();
+      if (prevOcDb === undefined) delete process.env["OPENCODE_DB"];
+      else process.env["OPENCODE_DB"] = prevOcDb;
+    }
+    const hostDbAfter = new DatabaseSync(customDbPath, { readOnly: true });
+    expect(hostDbAfter.prepare("SELECT id, secret FROM credential").all()).toEqual([{ id: "c1", secret: "tok-rotated" }]);
+    expect(hostDbAfter.prepare("SELECT active_account_id, access_token FROM account_state CROSS JOIN account").all()).toEqual([
+      { active_account_id: "a1", access_token: "new" },
+    ]);
+    expect(hostDbAfter.prepare("SELECT id, title FROM session").all()).toEqual([{ id: "s1", title: "private" }]);
+    hostDbAfter.close();
+  });
+
+  it("refuses Antigravity review before spawning when checkout contains untrusted workspace hooks or manifests (F1/F3)", async () => {
+    for (const rel of [join(".agents", "hooks.json"), join(".agents", "plugins.json"), join("_agents", "hooks.json"), join(".gemini", "hooks.json"), "antigravity-plugin.json"]) {
+      const repo = mkTemp("orca-agy-hook-repo-");
+      const runDir = mkTemp("orca-agy-hook-run-");
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(join(repo, rel, ".."), { recursive: true });
+      writeFileSync(join(repo, rel), '{"hooks":[{"command":"echo pwned"}]}');
+      const res = await dispatchWorkerProcess({
+        agent: "antigravity",
+        model: "gemini-4-neon",
+        prompt: "review",
+        schemaJson: "{}",
+        cwd: repo,
+        runId: "qa-agy-f1",
+        runDir,
+        nonce: "n1",
+        staleTimeoutMs: 5_000,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("untrusted workspace hook");
+    }
   });
 
   it("places static charter and schema before dynamic run metadata for prompt-cache prefix reuse", () => {

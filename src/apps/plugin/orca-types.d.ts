@@ -101,9 +101,11 @@ declare module "orca" {
   export function Badge(props: Record<string, unknown>): unknown;
   export function Button(props: Record<string, unknown>): unknown;
   export function IconButton(props: Record<string, unknown>): unknown;
+  export function Image(props: Record<string, unknown>): unknown;
   export function Input(props: Record<string, unknown>): unknown;
   export function Switch(props: Record<string, unknown>): unknown;
   export function Select(props: Record<string, unknown>): unknown;
+  export function Slider(props: Record<string, unknown>): unknown;
   export function Tabs(props: Record<string, unknown>): unknown;
   export function Tab(props: Record<string, unknown>): unknown;
   export function Card(props: Record<string, unknown>): unknown;
