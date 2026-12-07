@@ -4,9 +4,16 @@ import { capEffort } from "../../src/apps/cli/commands/worker-runner.js";
 import { attachOrcaContext, buildLiveSnapshot, matchRunWorkspace } from "../../src/apps/plugin/snapshot.js";
 
 describe("run usage", () => {
-  it("parses token totals from Claude JSON and Codex output", () => {
+  it("parses token totals from Claude, Antigravity, OpenCode NDJSON and Codex output", () => {
     const claude = JSON.stringify({ result: "{}", usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 5, cache_creation_input_tokens: 0 } });
     expect(parseTokenUsage(claude, "")).toBe(125);
+    const agy = JSON.stringify({ status: "OK", response: "{}", usage: { input_tokens: 80, output_tokens: 20, thinking_tokens: 50, total_tokens: 150 } });
+    expect(parseTokenUsage(agy, "")).toBe(150);
+    const opencode = [
+      JSON.stringify({ type: "text", part: { text: "{}" } }),
+      JSON.stringify({ type: "step_finish", part: { tokens: { input: 200, output: 40, reasoning: 10, cache: { read: 50, write: 5 } } } }),
+    ].join("\n");
+    expect(parseTokenUsage(opencode, "")).toBe(305);
     expect(parseTokenUsage("done", "tokens used\n12,345\n")).toBe(12345);
     expect(parseTokenUsage("no usage here", "")).toBeNull();
   });
@@ -65,9 +72,25 @@ describe("default reasoning effort", () => {
   it("passes no effort flag when the chain entry leaves effort unset", () => {
     const claude = BUILTIN_AGENT_TEMPLATES.find((t) => t.agent === "claude")!;
     const codex = BUILTIN_AGENT_TEMPLATES.find((t) => t.agent === "codex")!;
+    const agy = BUILTIN_AGENT_TEMPLATES.find((t) => t.agent === "antigravity")!;
+    const opencode = BUILTIN_AGENT_TEMPLATES.find((t) => t.agent === "opencode")!;
     expect(claude.buildArgs({ model: "opus", prompt: "" })).not.toContain("--effort");
     expect(codex.buildArgs({ model: "gpt-6.2-sol", prompt: "" }).join(" ")).not.toContain("model_reasoning_effort");
     expect(claude.buildArgs({ model: "opus", effort: "high", prompt: "" })).toContain("high");
+    const agyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "" });
+    expect(agy.binary).toBe("agy");
+    expect(agyArgs).toContain("--mode");
+    expect(agyArgs).toContain("plan");
+    expect(agyArgs.slice(-2)).toEqual(["-p", "-"]);
+    expect(agyArgs).not.toContain("--effort");
+    expect(agy.buildArgs({ model: "gemini-4-neon", effort: "high", prompt: "" })).toContain("--effort");
+    const ocDefault = opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", prompt: "" });
+    expect(opencode.binary).toBe("opencode");
+    expect(ocDefault).toContain("--standalone");
+    expect(ocDefault).toContain("plan");
+    expect(ocDefault).toContain("magpie/codex/gpt-6-astra");
+    expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#high");
+    expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra#low", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#low");
   });
 
   it("pins the cap when a capped run has no explicit effort", () => {

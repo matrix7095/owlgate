@@ -3,10 +3,11 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, s
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildWorkerEnvironment } from "../../kernel/defense.js";
+import type { SupportedGateAgent } from "../../kernel/model-family.js";
 import { isWorkerStalled } from "../../kernel/prompts.js";
 
 export interface AgentCommandTemplate {
-  readonly agent: "claude" | "codex";
+  readonly agent: SupportedGateAgent;
   readonly binary: string;
   buildArgs(input: {
     readonly model: string;
@@ -51,6 +52,38 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
       "-",
     ],
   },
+  {
+    agent: "antigravity",
+    binary: "agy",
+    buildArgs: ({ model, effort, schemaJson }) => [
+      "--mode",
+      "plan",
+      "--disable-slash-commands",
+      "--output-format",
+      "json",
+      "--model",
+      model,
+      ...(effort ? ["--effort", effort] : []),
+      ...(schemaJson ? ["--json-schema", schemaJson] : []),
+      "-p",
+      "-",
+    ],
+  },
+  {
+    agent: "opencode",
+    binary: "opencode",
+    buildArgs: ({ model, effort }) => [
+      "run",
+      "--standalone",
+      "--agent",
+      "plan",
+      "--format",
+      "json",
+      "--archived",
+      "--model",
+      effort && !model.includes("#") ? `${model}#${effort}` : model,
+    ],
+  },
 ];
 
 export function resolveAgentTemplate(agent: string): AgentCommandTemplate {
@@ -91,16 +124,50 @@ export interface DispatchWorkerResult {
   readonly tokens?: number;
 }
 
-/** Best-effort token total: Claude `--output-format json` carries `usage`; Codex prints "tokens used N". */
+function sumUsageObject(usage: Record<string, unknown>): number {
+  const directTotal = usage["total_tokens"] ?? usage["totalTokens"];
+  if (typeof directTotal === "number" && directTotal > 0) return directTotal;
+  const keys = [
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "inputTokens",
+    "outputTokens",
+    "input",
+    "output",
+    "reasoning",
+  ];
+  let total = keys.reduce((sum, k) => sum + (typeof usage[k] === "number" ? (usage[k] as number) : 0), 0);
+  const cache = usage["cache"];
+  if (cache && typeof cache === "object") {
+    const c = cache as Record<string, unknown>;
+    if (typeof c["read"] === "number") total += c["read"];
+    if (typeof c["write"] === "number") total += c["write"];
+  }
+  return total;
+}
+
+/** Best-effort token total: Claude/Antigravity JSON `usage`, OpenCode NDJSON `part.tokens`, or Codex "tokens used N". */
 export function parseTokenUsage(stdout: string, stderr: string): number | null {
   try {
-    const usage = (JSON.parse(stdout.trim()) as { usage?: Record<string, unknown> }).usage;
-    if (usage && typeof usage === "object") {
-      const keys = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
-      const total = keys.reduce((sum, k) => sum + (typeof usage[k] === "number" ? (usage[k] as number) : 0), 0);
+    const parsed = JSON.parse(stdout.trim()) as { usage?: Record<string, unknown> };
+    if (parsed?.usage && typeof parsed.usage === "object") {
+      const total = sumUsageObject(parsed.usage);
       if (total > 0) return total;
     }
   } catch {}
+  let ndjsonTotal = 0;
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(trimmed) as { usage?: Record<string, unknown>; part?: { tokens?: Record<string, unknown> } };
+      if (obj?.usage && typeof obj.usage === "object") ndjsonTotal += sumUsageObject(obj.usage);
+      else if (obj?.part?.tokens && typeof obj.part.tokens === "object") ndjsonTotal += sumUsageObject(obj.part.tokens);
+    } catch {}
+  }
+  if (ndjsonTotal > 0) return ndjsonTotal;
   const m = /tokens used[:\s]*([\d,]+)/i.exec(`${stderr}\n${stdout}`);
   const n = m ? Number(m[1]!.replace(/,/g, "")) : NaN;
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -116,6 +183,7 @@ const DEFAULT_WORKER_ENV_KEYS: readonly string[] = [
   "XDG_CONFIG_HOME",
   "XDG_CACHE_HOME",
   "XDG_STATE_HOME",
+  "XDG_DATA_HOME",
   "HTTPS_PROXY",
   "HTTP_PROXY",
   "NO_PROXY",
@@ -147,9 +215,46 @@ function extractJsonObject(text: string): unknown | null {
         const inner = extractJsonObject(parsed["result"]);
         if (inner) return inner;
       }
+      if ("response" in parsed && typeof parsed["response"] === "string") {
+        const inner = extractJsonObject(parsed["response"]);
+        if (inner) return inner;
+        if (parsed["status"] === "ERROR") return null;
+      }
       return parsed;
     }
   } catch {
+  }
+  if (trimmed.includes("\n")) {
+    const textParts: string[] = [];
+    const parsedLines: Record<string, unknown>[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t.startsWith("{")) continue;
+      try {
+        const obj = JSON.parse(t) as Record<string, unknown>;
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsedLines.push(obj);
+          const part = obj["part"] as { text?: unknown } | undefined;
+          if (obj["type"] === "text" && typeof part?.text === "string") textParts.push(part.text);
+        }
+      } catch {}
+    }
+    if (textParts.length > 0) {
+      const fromText = extractJsonObject(textParts.join("\n"));
+      if (fromText) return fromText;
+    }
+    for (let i = parsedLines.length - 1; i >= 0; i -= 1) {
+      const obj = parsedLines[i]!;
+      if (obj["structured_output"] && typeof obj["structured_output"] === "object") return obj["structured_output"];
+      if (typeof obj["result"] === "string") {
+        const inner = extractJsonObject(obj["result"]);
+        if (inner) return inner;
+      }
+      if (typeof obj["response"] === "string") {
+        const inner = extractJsonObject(obj["response"]);
+        if (inner) return inner;
+      }
+    }
   }
   const fenced = /```json\s*([\s\S]*?)\s*```/i.exec(trimmed);
   if (fenced?.[1]) {
@@ -222,6 +327,43 @@ function linkMutableAuthFile(src: string, dst: string, writeBacks: Array<() => v
   }
 }
 
+function parseJsoncObject(raw: string): Record<string, unknown> | null {
+  let out = "";
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    const next = raw[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+    } else if (ch === "/" && next === "/") {
+      i += 1;
+      while (i + 1 < raw.length && raw[i + 1] !== "\n") i += 1;
+    } else if (ch === "/" && next === "*") {
+      i += 1;
+      while (i + 1 < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
+      i += 1;
+    } else {
+      out += ch;
+    }
+  }
+  const cleaned = out.replace(/,\s*([}\]])/g, "$1");
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Isolate worker HOME so headless reviewers keep auth/model config without loading personal AGENTS.md, CLAUDE.md, skills, hooks, or memory.
 export function prepareIsolatedWorkerHome(
   runDir: string,
@@ -233,9 +375,11 @@ export function prepareIsolatedWorkerHome(
   const xdgConfig = join(homeDir, ".config");
   const xdgCache = join(homeDir, ".cache");
   const xdgState = join(homeDir, ".local", "state");
+  const xdgData = join(homeDir, ".local", "share");
   mkdirSync(xdgConfig, { recursive: true, mode: 0o700 });
   mkdirSync(xdgCache, { recursive: true, mode: 0o700 });
   mkdirSync(xdgState, { recursive: true, mode: 0o700 });
+  mkdirSync(xdgData, { recursive: true, mode: 0o700 });
   const writeBacks: Array<() => void> = [];
 
   const envOverrides: Record<string, string> = {
@@ -243,6 +387,7 @@ export function prepareIsolatedWorkerHome(
     XDG_CONFIG_HOME: xdgConfig,
     XDG_CACHE_HOME: xdgCache,
     XDG_STATE_HOME: xdgState,
+    XDG_DATA_HOME: xdgData,
   };
   if (process.platform === "win32") {
     envOverrides["USERPROFILE"] = homeDir;
@@ -284,6 +429,83 @@ export function prepareIsolatedWorkerHome(
     } catch {
     }
     envOverrides["CLAUDE_CONFIG_DIR"] = dstClaude;
+  } else if (agent === "antigravity") {
+    const srcGemini = join(effectiveHome, ".gemini");
+    const srcApp = realHome
+      ? join(srcGemini, "antigravity-cli")
+      : (process.env["ANTIGRAVITY_APP_DATA_DIR"] ?? join(srcGemini, "antigravity-cli"));
+    const dstGemini = join(homeDir, ".gemini");
+    const dstApp = join(dstGemini, "antigravity-cli");
+    const dstCfg = join(dstGemini, "config");
+    mkdirSync(dstApp, { recursive: true, mode: 0o700 });
+    mkdirSync(dstCfg, { recursive: true, mode: 0o700 });
+    linkMutableAuthFile(join(srcApp, "antigravity-oauth-token"), join(dstApp, "antigravity-oauth-token"), writeBacks);
+    for (const file of ["installation_id", "jetski_state.pbtxt"]) {
+      copyIfFile(join(srcApp, file), join(dstApp, file));
+    }
+    copyIfFile(join(srcGemini, "config", "config.json"), join(dstCfg, "config.json"));
+    const srcSettings = join(srcApp, "settings.json");
+    try {
+      if (existsSync(srcSettings) && statSync(srcSettings).isFile()) {
+        const parsed = parseJsoncObject(readFileSync(srcSettings, "utf8"));
+        if (parsed) {
+          const stripped: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k === "hooks" || k === "plugins" || k === "enabledPlugins" || k === "mcpServers" || k === "mcp") {
+              continue;
+            }
+            stripped[k] = v;
+          }
+          writeFileSync(join(dstApp, "settings.json"), `${JSON.stringify(stripped, null, 2)}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          });
+        }
+      }
+    } catch {
+    }
+    envOverrides["ANTIGRAVITY_APP_DATA_DIR"] = dstApp;
+  } else if (agent === "opencode") {
+    const srcCfgDir = realHome
+      ? join(effectiveHome, ".config", "opencode")
+      : join(process.env["XDG_CONFIG_HOME"] ?? join(effectiveHome, ".config"), "opencode");
+    const srcDataDir = realHome
+      ? join(effectiveHome, ".local", "share", "opencode")
+      : join(process.env["XDG_DATA_HOME"] ?? join(effectiveHome, ".local", "share"), "opencode");
+    const dstCfgDir = join(xdgConfig, "opencode");
+    const dstDataDir = join(xdgData, "opencode");
+    mkdirSync(dstCfgDir, { recursive: true, mode: 0o700 });
+    mkdirSync(dstDataDir, { recursive: true, mode: 0o700 });
+    linkMutableAuthFile(join(srcDataDir, "auth.json"), join(dstDataDir, "auth.json"), writeBacks);
+    const merged: Record<string, unknown> = {};
+    const mergedProviders: Record<string, unknown> = {};
+    const mergedProvider: Record<string, unknown> = {};
+    for (const file of ["opencode.json", "opencode.jsonc"]) {
+      const srcPath = join(srcCfgDir, file);
+      try {
+        if (!existsSync(srcPath) || !statSync(srcPath).isFile()) continue;
+        const parsed = parseJsoncObject(readFileSync(srcPath, "utf8"));
+        if (!parsed) continue;
+        for (const key of ["$schema", "shell"]) {
+          if (key in parsed) merged[key] = parsed[key];
+        }
+        if (parsed["providers"] && typeof parsed["providers"] === "object" && !Array.isArray(parsed["providers"])) {
+          Object.assign(mergedProviders, parsed["providers"]);
+        }
+        if (parsed["provider"] && typeof parsed["provider"] === "object" && !Array.isArray(parsed["provider"])) {
+          Object.assign(mergedProvider, parsed["provider"]);
+        }
+      } catch {
+      }
+    }
+    if (Object.keys(mergedProviders).length > 0) merged["providers"] = mergedProviders;
+    if (Object.keys(mergedProvider).length > 0) merged["provider"] = mergedProvider;
+    if (Object.keys(merged).length > 0) {
+      writeFileSync(join(dstCfgDir, "opencode.json"), `${JSON.stringify(merged, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    }
   }
 
   return {
@@ -333,6 +555,7 @@ export async function dispatchWorkerProcess(
         ...DEFAULT_WORKER_ENV_KEYS,
         "CODEX_HOME",
         "CLAUDE_CONFIG_DIR",
+        "ANTIGRAVITY_APP_DATA_DIR",
         ...(input.allowedEnvKeys ?? []),
       ],
     },

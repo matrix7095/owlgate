@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { inferModelFamily } from "../../kernel/model-family.js";
+import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import type { ModelCatalogEntry } from "../../kernel/seams.js";
 
 export const MIN_ORCA_VERSION = "1.4.290";
@@ -106,7 +106,7 @@ export function discoverOrcaModelCatalog(
   const agents = parseInstalledAgents(installedRaw);
   const catalog: ModelCatalogEntry[] = [];
   for (const agent of agents) {
-    if (agent.id !== "claude" && agent.id !== "codex") continue;
+    if (!isSupportedGateAgent(agent.id)) continue;
     const modelsRaw = execFn(["agent", "models", "--agent", agent.id, ...envArgs, "--json"]);
     if (!modelsRaw) continue;
     catalog.push(...parseAgentModels(agent.id, modelsRaw));

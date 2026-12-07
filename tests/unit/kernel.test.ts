@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame } from "../../src/adapters/frame/codec.js";
 import { inferModelFamily } from "../../src/extensions/model-providers/index.js";
 import { assertNever } from "../../src/kernel/assert-never.js";
+import { isSupportedGateAgent } from "../../src/kernel/model-family.js";
 import { selectReviewIntensity } from "../../src/kernel/review-intensity.js";
 import { assertSupportedApiVersion } from "../../src/kernel/seams.js";
 
@@ -50,6 +51,17 @@ describe("Kernel unit & property tests", () => {
     expect(inferModelFamily("haiku")).toBe("claude");
     expect(inferModelFamily("gpt-6-luna")).toBe("openai");
     expect(inferModelFamily("gemini-2.5-pro")).toBe("gemini");
+    expect(inferModelFamily("gemini-pro-orchestrator-neon")).toBe("gemini");
+    expect(inferModelFamily("magpie/codex/gpt-6-astra")).toBe("openai");
+    expect(inferModelFamily("magpie/codex/gpt-6-astra#high")).toBe("openai");
+    expect(inferModelFamily("magpie/claude/claude-opus-5-5")).toBe("claude");
+    expect(inferModelFamily("google/gemini-4-neon")).toBe("gemini");
+    expect(inferModelFamily("magpie/group/oracle")).toBe("unknown");
+    expect(isSupportedGateAgent("claude")).toBe(true);
+    expect(isSupportedGateAgent("codex")).toBe(true);
+    expect(isSupportedGateAgent("antigravity")).toBe(true);
+    expect(isSupportedGateAgent("opencode")).toBe(true);
+    expect(isSupportedGateAgent("unknown-agent")).toBe(false);
   });
 
   it("assertNever throws when invoked with unexpected value", () => {
