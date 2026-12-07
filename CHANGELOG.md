@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0
+
+### Minor Changes
+
+- d0b4f34: Improve Orca cockpit panel usability, model icons, execution record readability, and cross-timezone scheduled autopilot:
+
+  - Render all panel timestamps in the viewing machine's local timezone with second-level precision (`MM-DD HH:mm:ss`, plus `YYYY-MM-DD HH:mm:ss (UTC±H)` in verdict details).
+  - Resolve primary repository names instead of linked worktree folder names when `origin` is absent, and surface decision outcome, blocking count, repository, and branch in execution record titles.
+  - Bundle MIT-licensed official provider/agent SVG icons (`assets/icons/`), left-align candidate model rows with their brand icon, and replace generic robot icons in the model picker list.
+  - Make in-progress runs in Overview always clickable to open their live detail view, with a jump-to-session button when bound to a workspace or terminal.
+  - Rename overnight autopilot in the UI to Scheduled Autopilot (`定时托管`), add an `overnightWindow.enabled` toggle and explicit IANA `timezone` selector (with one-click local timezone sync) persisted in user settings and evaluated consistently across remote hosts.
+
+### Patch Changes
+
+- f999cb5: Prevent overlapping `owlgate submit --extended` runs from consuming an extended QA round while the preceding round is still active:
+
+  - Require the preceding round to have explicitly failed (`status = 'failed'` with no decision), been abandoned (exited local owner process or exceeded stale timeout), completed an unattested approval, or received an arbitration `EXTEND` verdict before `reserveReleaseQaRound` grants an extended round, rejecting live in-progress rounds with `ROUND_IN_PROGRESS`.
+  - Record a `failed` ledger event in `owlgate submit` when worker dispatch, settlement validation, or an unexpected error terminates a reserved release-QA run before settlement, and persist `repo`/`patch_id` on `settled` release-QA events so `owlgate submit` can resume attestation via reuse after a tag-write failure.
+
+- 221f7bd: Fix Windows paired-terminal `--roles-json` quoting in PowerShell 5.1 and broaden paired-server SSH auto-matching across `Include`d SSH configs, multiple endpoints, and `runtimeId`-verified fallback probes with concrete failure diagnostics.
+- f801c46: Improve release-qa review convergence and first/second-pass efficiency:
+
+  - Filter trusted base-commit `linguist-generated` artifacts (such as `bin/owlgate.bundle.mjs`) out of inlined review diffs, prioritize `.gitattributes` and source files ahead of tests/docs, and raise inline diff caps to 48 KB while keeping CI verification of generated bundles clean.
+  - Close the `NOT_ADDRESSED` re-injection bypass in settlement when the kernel has already verified a prior repro fixed on `head`, while escalating inconclusive prior repros on both `APPROVED` and `REJECTED` paths.
+  - Inject commit intent (or `--intent`) and optional `--fix-report` into review prompts, and return a structured fix brief (`verdictPath`, `blockingFindings`, `downgradedFindings`, `repeatedBlockingIds`) on rejected/escalated `submit` runs.
+  - Reset branch rejection history after an `APPROVED` or `WAIVE_AND_MERGE` round, record `findingCategories` on settled rejections for `owlgate insights`, and normalize leading PCRE inline regex flags (`(?m)`, `(?i)`, `(?s)`) in sandbox repro verification.
+
+- 2fd4c8f: Polish Orca panel layout and expand Orca visual QA coverage:
+
+  - Replace the wrapping 7-day metric strip with a 2-column muted grid and add a clean empty state when idle.
+  - Upgrade model candidate rows to a two-tier hierarchy with official brand icons on both candidate rows and agent filter pills.
+  - Rename the settings tab to `托管与防线` with a live status badge and compact footer schedule label at 360px.
+  - Expand `panel.check.ts` to 5 deterministic scenarios, upgrade `tools/panel-shots.ps1` for all 5 views + scenario mode, and add automated Orca visual contract tests.
+
 ## 0.3.0 (2026-12-07)
 
 ### Minor Changes
