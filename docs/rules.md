@@ -5,7 +5,7 @@ Per Section 6.11 (P13/P14), every project rule carries its fix layer (1 = Archit
 
 | ID | Layer | Rule | Enforcer |
 |---|---|---|---|
-| `R-01` | 1 | Layering dependencies only point downward (`apps -> adapters/extensions -> kernel -> contracts`) | `tests/arch/layering.test.ts, tools/arch-check.ts` |
+| `R-01` | 1 | Layering dependencies only point downward (`apps -> adapters/extensions -> kernel -> ports -> contracts`) | `tests/arch/layering.test.ts, tools/arch-check.ts` |
 | `R-02` | 1 | Pure kernel forbids `node:*`, `Date.now`, `new Date()`, `Math.random`, `process.env` | `tests/arch/layering.test.ts, tools/arch-check.ts` |
 | `R-03` | 2 | TypeScript strict nullability, indexed access, and exact optional properties | `tsconfig:strict, tsconfig:noUncheckedIndexedAccess, tsconfig:exactOptionalPropertyTypes` |
 | `R-04` | 2 | Discriminated unions use exhaustive `assertNever` | `src/kernel/assert-never.ts, npm:typecheck` |

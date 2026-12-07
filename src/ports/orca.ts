@@ -1,0 +1,155 @@
+export type OrcaEffort = "low" | "medium" | "high" | "xhigh";
+
+export interface OrcaAgentInfo {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface OrcaModelInfo {
+  readonly agent: string;
+  readonly model: string;
+  readonly family: string;
+  readonly efforts?: readonly OrcaEffort[];
+}
+
+export interface OrcaWorktreeAgent {
+  readonly agent: string;
+  readonly model?: string | null;
+  readonly state?: string;
+  readonly paneKey?: string;
+  readonly title?: string;
+  readonly orcaSessionId?: string;
+  readonly sessionId?: string;
+}
+
+export interface OrcaWorkerStartRequest {
+  readonly specPath: string;
+  readonly agent: string;
+  readonly model?: string;
+  readonly effort?: OrcaEffort;
+  readonly worktree?: string;
+  readonly terminal?: string;
+  readonly runId?: string;
+  readonly taskId?: string;
+  readonly retryOf?: string;
+  readonly retryRequestId?: string;
+  readonly keepOpen?: boolean;
+  readonly fromTerminal?: string;
+  readonly environment?: string;
+  readonly cwd?: string;
+  readonly timeoutMs?: number;
+}
+
+export type OrcaReceiptStatus = "ready" | "failed" | "unknown";
+
+export interface OrcaWorkerStartResult {
+  readonly status: OrcaReceiptStatus;
+  readonly recoverableStartUnknown: boolean;
+  readonly runId?: string;
+  readonly taskId?: string;
+  readonly dispatchId?: string;
+  readonly terminal?: string;
+  readonly workspace?: string;
+  readonly state?: string;
+  readonly keptOpen?: boolean;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+  readonly notes: readonly string[];
+}
+
+export interface OrcaWorkerReadRequest {
+  readonly dispatchId: string;
+  readonly source?: "auto" | "transcript" | "terminal";
+  readonly cursor?: string | number;
+  readonly limit?: number;
+  readonly environment?: string;
+}
+
+export interface OrcaWorkerReadResult {
+  readonly ok: boolean;
+  readonly dispatchId: string;
+  readonly workerState?: string;
+  readonly dispatchState?: string;
+  readonly activity?: string;
+  readonly outcome?: "succeeded" | "failed" | string | null;
+  readonly liveness?: string;
+  readonly terminalState?: string;
+  readonly attention: readonly string[];
+  readonly sourceIdentity?: string | null;
+  readonly autoReleaseAt?: string | null;
+  readonly errorMessage?: string;
+}
+
+export interface OrcaSendMessageRequest {
+  readonly to: string;
+  readonly type: "handoff" | "worker_done" | "escalation" | "message";
+  readonly body: string;
+  readonly subject?: string;
+  readonly fromTerminal?: string;
+  readonly taskId?: string;
+  readonly dispatchId?: string;
+  readonly outcome?: "succeeded" | "failed";
+}
+
+export interface OrcaSendMessageResult {
+  readonly ok: boolean;
+  readonly messageId?: string;
+  readonly errorMessage?: string;
+}
+
+export interface OrcaInboxMessage {
+  readonly id: string;
+  readonly type: string;
+  readonly fromHandle?: string;
+  readonly subject?: string;
+  readonly body: string;
+  readonly options?: readonly string[];
+  readonly taskId?: string;
+  readonly dispatchId?: string;
+  readonly deliveredAt?: string | null;
+}
+
+export interface OrcaReplyMessageRequest {
+  readonly messageId: string;
+  readonly body: string;
+  readonly runId: string;
+  readonly fromTerminal?: string;
+}
+
+export interface OrcaReplyMessageResult {
+  readonly ok: boolean;
+  readonly messageId?: string;
+  readonly errorMessage?: string;
+}
+
+export interface OrcaTerminalInfo {
+  readonly handle: string;
+  readonly tabId?: string;
+  readonly leafId?: string;
+  readonly paneKey?: string;
+  readonly worktreeId?: string;
+  readonly status?: string;
+}
+
+export interface OrcaCloseTerminalResult {
+  readonly ok: boolean;
+  readonly handle: string;
+  readonly errorMessage?: string;
+}
+
+export interface OrcaPort {
+  version(): Promise<string | null>;
+  listInstalledAgents(environment?: string): Promise<readonly OrcaAgentInfo[]>;
+  listModels(agent: string, environment?: string): Promise<readonly OrcaModelInfo[]>;
+  listAgents(worktree?: string): Promise<readonly OrcaWorktreeAgent[]>;
+  workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult>;
+  workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult>;
+  sendMessage(req: OrcaSendMessageRequest): Promise<OrcaSendMessageResult>;
+  readInbox(terminal: string): Promise<readonly OrcaInboxMessage[]>;
+  replyMessage(req: OrcaReplyMessageRequest): Promise<OrcaReplyMessageResult>;
+  showTerminal(terminal: string): Promise<OrcaTerminalInfo | null>;
+  closeTerminal(
+    terminal: string,
+    options?: { readonly tab?: boolean },
+  ): Promise<OrcaCloseTerminalResult>;
+}
