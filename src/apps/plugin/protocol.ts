@@ -241,6 +241,7 @@ export interface JumpRequest {
 export interface EscalationDismissRequest {
   readonly hostId: string;
   readonly runId: string;
+  readonly repo?: string | null;
   readonly repoPath?: string | null;
   readonly reason?: string;
 }

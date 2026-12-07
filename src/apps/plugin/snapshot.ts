@@ -261,7 +261,7 @@ export function matchRunWorkspace(ctx: OrcaRunContext, repo: string, branch: str
   return named.length === 1 ? named[0]!.id : null;
 }
 
-/** Strict repo+branch match for interactive escalation handoff: never bind a fork or same-named repo by basename alone. */
+/** Strict repo+branch match for interactive escalation handoff: requires verified owner/repo identity, never local folder names. */
 export function matchEscalationWorkspace(ctx: OrcaRunContext, repo: string, branch: string | undefined): string | null {
   if (!branch || branch === "HEAD") return null;
   const sameBranch = ctx.workspaces.filter((w) => w.branch === branch);
@@ -269,14 +269,11 @@ export function matchEscalationWorkspace(ctx: OrcaRunContext, repo: string, bran
   const slug = repo.trim().toLowerCase();
   if (!slug) return null;
   if (!slug.includes("/")) return matchRunWorkspace(ctx, repo, branch);
-  const [owner, name] = slug.split("/");
   const verified = sameBranch.filter((w) => {
     const wsSlug = (w.repoSlug ?? "").trim().toLowerCase();
     if (wsSlug) return wsSlug === slug;
     const project = (w.project ?? "").trim().toLowerCase();
-    if (project.includes("/")) return project === slug;
-    const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).map((p) => p.toLowerCase());
-    return parts.length >= 2 && parts.at(-2) === owner && parts.at(-1) === name;
+    return project.includes("/") && project === slug;
   });
   return verified.length === 1 ? verified[0]!.id : null;
 }

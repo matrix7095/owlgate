@@ -947,7 +947,12 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca.panels.handle<EscalationDismissRequest, { ok: boolean; error?: string }>("escalation.dismiss", async (req) => {
       if (!req?.runId) return { ok: false, error: "缺少 runId" };
       const t0 = Date.now();
-      const args = ["dismiss", req.runId, ...(req.reason ? ["--reason", req.reason] : [])];
+      const args = [
+        "dismiss",
+        req.runId,
+        ...(req.repo ? ["--repo", req.repo] : []),
+        ...(req.reason ? ["--reason", req.reason] : []),
+      ];
       const res = await callHostCli(orca, req.hostId, args, undefined, { timeoutMs: ACTION_TIMEOUT_MS });
       if (!res.ok) {
         const isUnknownCmd = res.output?.error?.code === "UNKNOWN_COMMAND";

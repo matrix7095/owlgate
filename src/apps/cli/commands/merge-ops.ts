@@ -38,9 +38,16 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function realPrBranch(candidate: string | null | undefined): string {
+function forgePrBranch(candidate: string | null | undefined): string {
   const b = typeof candidate === "string" ? candidate.trim() : "";
-  if (!b || b === "HEAD" || /^pr-\d+$/i.test(b)) return "";
+  return !b || b === "HEAD" ? "" : b;
+}
+
+function realPrBranch(candidate: string | null | undefined, prRef?: string): string {
+  const b = forgePrBranch(candidate);
+  if (!b) return "";
+  if (prRef && b.toLowerCase() === `pr-${prRef.toLowerCase()}`) return "";
+  if (!prRef && /^pr-\d+$/i.test(b)) return "";
   return b;
 }
 
@@ -51,23 +58,25 @@ function resolveMergeSourceBranch(
   repoRoot: string,
   expectedHeadSha: string,
   defaultBranch: string,
-): string {
-  const fromForge = realPrBranch(prHeadBranch);
-  if (fromForge) return fromForge;
+  prRef: string,
+): { readonly branch: string; readonly fromForge: boolean } {
+  // Authoritative PR source branch from the forge (valid even if literally named pr-42).
+  const fromForge = forgePrBranch(prHeadBranch);
+  if (fromForge) return { branch: fromForge, fromForge: true };
   if (tagRunId) {
-    const fromRun = realPrBranch(ledger.getRun(tagRunId)?.branch);
-    if (fromRun) return fromRun;
+    const fromRun = realPrBranch(ledger.getRun(tagRunId)?.branch, prRef);
+    if (fromRun) return { branch: fromRun, fromForge: false };
   }
   try {
-    const localBranch = realPrBranch(resolveCurrentBranch(repoRoot));
-    if (!localBranch || localBranch === defaultBranch) return "";
+    const localBranch = realPrBranch(resolveCurrentBranch(repoRoot), prRef);
+    if (!localBranch || localBranch === defaultBranch) return { branch: "", fromForge: false };
     if (existsSync(join(repoRoot, ".git"))) {
       const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
-      if (expectedHeadSha && localHead !== expectedHeadSha) return "";
+      if (expectedHeadSha && localHead !== expectedHeadSha) return { branch: "", fromForge: false };
     }
-    return localBranch;
+    return { branch: localBranch, fromForge: false };
   } catch {
-    return "";
+    return { branch: "", fromForge: false };
   }
 }
 
@@ -159,13 +168,14 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
             mergedRefs.push(item.prRef);
             const mergedAt = new Date().toISOString();
             const meta = prByRef.get(item.prRef);
-            const mergedBranch = resolveMergeSourceBranch(
+            const mergedBranchInfo = resolveMergeSourceBranch(
               rb.headBranch ?? meta?.headBranch,
               meta?.tagRunId,
               stackLedger,
               repoRoot,
               item.headSha,
               defaultBranch,
+              item.prRef,
             );
             stackLedger.setKv(`merge:${item.prRef}`, JSON.stringify({ headSha: item.headSha, mergedAt }));
             stackLedger.appendEvent({
@@ -177,11 +187,12 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
               reason: `PR #${item.prRef} confirmed merged into ${defaultBranch}`,
               evidence_ref: `pr:${item.prRef}`,
               result: "merged_confirmed",
-              rollback_plan: `git revert -m 1 ${item.headSha}`,
+              rollback_plan: `Revert the squash commit for PR #${item.prRef} on ${defaultBranch} (git revert <squash_commit_sha>)`,
               payload: {
                 prRef: item.prRef,
                 repo: repoSlug,
-                ...(mergedBranch ? { branch: mergedBranch } : {}),
+                ...(mergedBranchInfo.branch ? { branch: mergedBranchInfo.branch } : {}),
+                ...(mergedBranchInfo.fromForge ? { branch_from_forge: true } : {}),
                 head_sha: item.headSha,
                 targetBranch: defaultBranch,
               },
@@ -239,13 +250,14 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
 
     if (prep.action === "stop_unattested" || prep.action === "escalate_human") {
       if (prep.action === "escalate_human") {
-        const mergeBranch = resolveMergeSourceBranch(
+        const mergeBranchInfo = resolveMergeSourceBranch(
           pr.headBranch,
           tag?.attestation.run_id,
           ledger,
           repoRoot,
           pr.headSha,
           defaultBranch,
+          prRef!,
         );
         ledger.appendEvent({
           run_id: newMergeRunId(prRef!),
@@ -260,7 +272,8 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
           payload: {
             gate: "merge",
             repo: repoSlug,
-            ...(mergeBranch ? { branch: mergeBranch } : {}),
+            ...(mergeBranchInfo.branch ? { branch: mergeBranchInfo.branch } : {}),
+            ...(mergeBranchInfo.fromForge ? { branch_from_forge: true } : {}),
             head_sha: pr.headSha,
             prRef,
             rebaseCount: rebaseCount + 1,
@@ -352,13 +365,14 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
     }
 
     const mergedAt = new Date().toISOString();
-    const mergedBranch = resolveMergeSourceBranch(
+    const mergedBranchInfo = resolveMergeSourceBranch(
       pr.headBranch,
       tag?.attestation.run_id,
       ledger,
       repoRoot,
       pr.headSha,
       defaultBranch,
+      prRef!,
     );
     ledger.setKv(`merge:${prRef}`, JSON.stringify({ headSha: pr.headSha, mergedAt }));
     ledger.appendEvent({
@@ -370,11 +384,12 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
       reason: `PR #${prRef} confirmed merged into ${defaultBranch}`,
       evidence_ref: `pr:${prRef}`,
       result: "merged_confirmed",
-      rollback_plan: `git revert -m 1 ${pr.headSha}`,
+      rollback_plan: `Revert the squash commit for PR #${prRef} on ${defaultBranch} (git revert <squash_commit_sha>)`,
       payload: {
         prRef,
         repo: repoSlug,
-        ...(mergedBranch ? { branch: mergedBranch } : {}),
+        ...(mergedBranchInfo.branch ? { branch: mergedBranchInfo.branch } : {}),
+        ...(mergedBranchInfo.fromForge ? { branch_from_forge: true } : {}),
         head_sha: pr.headSha,
         targetBranch: defaultBranch,
       },

@@ -190,12 +190,33 @@ describe("evaluateEscalations read model", () => {
   it("handles colliding legacy merge IDs, detached HEAD checkouts, strict merge branch matching, and standalone DECIDE retries (R2 F1/F3/F4/F6)", () => {
     const sha1 = "1".repeat(40);
     const sha2 = "2".repeat(40);
-    // R2 F1: colliding legacy merge-7 across two repos stays distinct; earlier dismissal does not suppress a later escalation.
-    const colliding = evaluateEscalations([], [
+    // R2 F1 & R3 F1: colliding legacy merge-7 across two repos stays distinct; unscoped dismissal fails closed, repo-scoped dismissal clears only the target repo.
+    const collidingEvents: EscalationResolutionEvent[] = [
       { seq: 1, at: "2026-12-07T01:00:00Z", run_id: "merge-7", kind: "escalated", payload: { repo: "a/project", branch: "work", head_sha: sha1, gate: "merge", prRef: "7" } },
       { seq: 2, at: "2026-12-07T01:01:00Z", run_id: "merge-7", kind: "escalated", payload: { repo: "b/project", branch: "work", head_sha: sha2, gate: "merge", prRef: "7" } },
-    ]);
-    expect(colliding.active.map((x) => x.repo).sort()).toEqual(["a/project", "b/project"]);
+    ];
+    expect(evaluateEscalations([], collidingEvents).active.map((x) => x.repo).sort()).toEqual(["a/project", "b/project"]);
+    expect(
+      evaluateEscalations([], [
+        ...collidingEvents,
+        { seq: 3, at: "2026-12-07T01:02:00Z", run_id: "merge-7", kind: "state_changed", result: "escalation_dismissed", payload: { dismissed: true } },
+      ]).active,
+    ).toHaveLength(2);
+    expect(
+      evaluateEscalations([], [
+        ...collidingEvents,
+        { seq: 3, at: "2026-12-07T01:02:00Z", run_id: "merge-7", kind: "state_changed", result: "escalation_dismissed", payload: { dismissed: true, repo: "a/project" } },
+      ]).active.map((x) => x.repo),
+    ).toEqual(["b/project"]);
+
+    // R3 F4: forge-sourced branch literally named pr-42 resolves only pr-42, never staging.
+    const realPr42 = makeRun({ run_id: "d-pr42", repo: "org/app", branch: "pr-42", head_sha: sha1, gate: "decision", updated_at: "2026-12-07T01:00:00Z" });
+    const staging = makeRun({ run_id: "d-staging", repo: "org/app", branch: "staging", head_sha: sha1, gate: "decision", updated_at: "2026-12-07T01:00:00Z" });
+    expect(
+      evaluateEscalations([realPr42, staging], [
+        { seq: 2, at: "2026-12-07T01:05:00Z", run_id: "merge-7", kind: "settled", result: "merged_confirmed", payload: { prRef: "7", repo: "org/app", branch: "pr-42", branch_from_forge: true, head_sha: sha1 } },
+      ]).active.map((x) => x.runId),
+    ).toEqual(["d-staging"]);
 
     // R2 F3: detached HEAD checkouts are never coalesced as one branch named HEAD.
     const detached = evaluateEscalations([], [
@@ -450,6 +471,14 @@ describe("plugin escalation context, jump fallback, and dismiss handler", () => 
       sessions: [],
     });
     expect(forkRepo.pendingEscalations[0]).toMatchObject({ workspaceId: null, terminalId: null });
+
+    // R3 F8: even a fork cloned under an upstream-looking folder path must NOT match without verified repoSlug.
+    const spoofedPathFork = attachOrcaContext(snap, {
+      workspaces: [{ id: "spoof", path: "/work/matrix7095/owlgate", branch: "feat/stuck", project: "owlgate" }],
+      agentsByWorkspace: new Map([["spoof", [{ terminalId: "spoof-terminal", agent: "codex", state: "working" }]]]),
+      sessions: [],
+    });
+    expect(spoofedPathFork.pendingEscalations[0]).toMatchObject({ workspaceId: null, terminalId: null });
 
     const multiAgent = attachOrcaContext(snap, {
       workspaces: [{ id: "ws-stuck", path: "/repo/stuck", branch: "feat/stuck", project: "owlgate", repoSlug: "matrix7095/owlgate" }],

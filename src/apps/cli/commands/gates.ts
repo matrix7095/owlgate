@@ -227,32 +227,49 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
     const quad = computeWorktreeQuad(repoRoot);
     const runId = `dec-${randomUUID().slice(0, 8)}`;
-    const dispatchedAt = new Date().toISOString();
-    ledger.appendEvent({
-      run_id: runId,
-      at: dispatchedAt,
-      phase: "running",
-      kind: "run_created",
-      decision: "",
-      reason: question,
-      evidence_ref: "",
-      result: "dispatched",
-      rollback_plan: "",
-      payload: {
-        repo: repoSlug,
-        branch,
-        base_sha: "",
-        head_sha: quad.head_sha,
-        gate: "decision",
-        round: 1,
-        question,
-        options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
-      },
-    });
     let verdict: Verdict;
     let modelFamily: string | null = null;
     let usage: Record<string, unknown> = {};
     const verdictFile = stringFlag(args.flags, "verdict-file");
+
+    const recordDecisionCreated = () => {
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: question,
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: {
+          repo: repoSlug,
+          branch,
+          base_sha: "",
+          head_sha: quad.head_sha,
+          gate: "decision",
+          round: 1,
+          question,
+          options: options.map((o) => ({ id: o.id, ...(o.label ? { label: o.label } : {}) })),
+        },
+      });
+    };
+
+    const recordDecisionFailed = (code: string, reason: string) => {
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason,
+        evidence_ref: verdictFile ?? "",
+        result: code,
+        rollback_plan: "",
+        payload: { gate: "decision", repo: repoSlug, branch, head_sha: quad.head_sha },
+      });
+    };
 
     if (verdictFile) {
       const loaded = JSON.parse(readFileSync(verdictFile, "utf8")) as Record<string, unknown>;
@@ -268,7 +285,9 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         return errorOutput("decision", "VERDICT_SCHEMA_INVALID", checked.issues.map((i) => i.message).join("; "), 1);
       }
       verdict = checked.value;
+      recordDecisionCreated();
     } else {
+      recordDecisionCreated();
       const expAgent = stringFlag(args.flags, "agent");
       const expModel = stringFlag(args.flags, "model");
       const ran = await runGateWithModelFallback({
@@ -290,6 +309,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         ...(expModel ? { explicitModel: expModel } : {}),
       });
       if (!ran.ok || !ran.verdict) {
+        recordDecisionFailed("WORKER_FAILED", ran.error ?? "oracle worker failed");
         return errorOutput("decision", "WORKER_FAILED", ran.error ?? "oracle worker failed", 1);
       }
       verdict = ran.verdict;
@@ -299,10 +319,12 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
     if (verdict.decision === "DECIDE") {
       if (!verdict.option_id || !validOptionIds.has(verdict.option_id) || !verdict.rollback_plan?.trim()) {
+        const msg = "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.";
+        recordDecisionFailed("INVALID_ORACLE_DECISION", msg);
         return errorOutput(
           "decision",
           "INVALID_ORACLE_DECISION",
-          "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.",
+          msg,
           1,
         );
       }
@@ -436,15 +458,18 @@ export function handleDismiss(args: ParsedArgs, ctx: CliRuntimeContext) {
     return errorOutput("dismiss", "RECURSIVE_GATE_BLOCKED", initiation.reason, 1);
   }
   const runId = args.positionals[1];
-  if (!runId) return errorOutput("dismiss", "MISSING_RUN_ID", "Usage: owlgate dismiss <run_id> [--reason <text>]", 1);
+  if (!runId) return errorOutput("dismiss", "MISSING_RUN_ID", "Usage: owlgate dismiss <run_id> [--repo <owner/name>] [--reason <text>]", 1);
   const reason = stringFlag(args.flags, "reason")?.trim() || "Dismissed by operator";
+  const repo = stringFlag(args.flags, "repo")?.trim() || undefined;
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
   try {
-    const res = ledger.dismissEscalation(runId, reason, new Date().toISOString());
+    const res = ledger.dismissEscalation(runId, reason, new Date().toISOString(), repo);
     if (!res.ok) {
-      return res.code === "RUN_NOT_FOUND"
-        ? errorOutput("dismiss", "RUN_NOT_FOUND", `Run ${runId} not found.`, 1)
-        : errorOutput("dismiss", "NOT_ESCALATED", `Run ${runId} is not an escalated run.`, 1);
+      if (res.code === "RUN_NOT_FOUND") return errorOutput("dismiss", "RUN_NOT_FOUND", `Run ${runId} not found.`, 1);
+      if (res.code === "AMBIGUOUS_RUN_ID") {
+        return errorOutput("dismiss", "AMBIGUOUS_RUN_ID", `Run ${runId} matches multiple repositories; pass --repo <owner/name>.`, 1);
+      }
+      return errorOutput("dismiss", "NOT_ESCALATED", `Run ${runId} is not an escalated run.`, 1);
     }
     return okOutput("dismiss", { runId, dismissed: true, alreadyDismissed: res.alreadyDismissed });
   } finally {

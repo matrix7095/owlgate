@@ -1321,7 +1321,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(jumpRequests).toEqual([{ terminalId: "term-9", workspaceId: "ws-9" }]);
     press(btnByText(Panel(), "标记已处理"));
     await flush();
-    expect(dismissRequests).toEqual([{ hostId: "local", runId: "esc-9", repoPath: "/repo-b" }]);
+    expect(dismissRequests).toEqual([{ hostId: "local", runId: "esc-9", repo: "matrix7095/owlgate", repoPath: "/repo-b" }]);
 
     listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), selectedRepo: "/repo-b", hosts: [{ hostId: "local", label: "本地", reachable: false, stale: true, lastSuccessIso: "2026-12-06T08:00:00Z", errorMessage: "timeout" }, ...makeSnap("local", []).hosts.slice(1)] });
     const st = Panel();

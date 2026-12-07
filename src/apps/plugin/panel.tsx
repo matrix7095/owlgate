@@ -656,11 +656,11 @@ export default function Panel() {
       "已跳转到主会话",
     );
 
-  const dismissEscalation = (runId: string) =>
+  const dismissEscalation = (runId: string, repo?: string) =>
     void runAction(
       `dismiss-${runId}`,
       async () => {
-        const res = await req("escalation.dismiss", { hostId, runId, repoPath: snap?.selectedRepo ?? null });
+        const res = await req("escalation.dismiss", { hostId, runId, ...(repo ? { repo } : {}), repoPath: snap?.selectedRepo ?? null });
         if (res.ok && read(verdictState)?.runId === runId) {
           verdictReqSeq += 1;
           set(verdictState, null);
@@ -989,7 +989,7 @@ export default function Panel() {
               {label(`jump-${activeEsc.runId}`, "回到主会话", "跳转中…")}
             </Button>
           ) : null}
-          <Button {...BO} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(activeEsc.runId)}>
+          <Button {...BO} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(activeEsc.runId, activeEsc.repo)}>
             {label(`dismiss-${activeEsc.runId}`, "标记已处理", "处理中…")}
           </Button>
         </Row>
@@ -1235,7 +1235,7 @@ export default function Panel() {
                             </Button>
                           ) : null}
                           <Button {...BO} disabled={isBusy} onPress={() => void openVerdict(esc.runId, true)}>查看详情</Button>
-                          <Button {...BG} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(esc.runId)}>
+                          <Button {...BG} disabled={isBusy || staleOrCached} onPress={() => dismissEscalation(esc.runId, esc.repo)}>
                             {label(`dismiss-${esc.runId}`, "标记已处理", "处理中…")}
                           </Button>
                         </Row>

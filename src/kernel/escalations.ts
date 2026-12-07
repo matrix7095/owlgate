@@ -169,11 +169,13 @@ export function evaluateEscalations(
   const latestSeqByRun = new Map<string, number>();
   const reasonByRunId = new Map<string, string>();
   const settledDecisionByRun = new Map<string, string>();
-  const dismissedByRun = new Map<string, { readonly seq?: number; readonly at: string }>();
+  const dismissedByRunRepo = new Map<string, { readonly seq?: number; readonly at: string }>();
+  const dismissedUnscopedByRun = new Map<string, { readonly seq?: number; readonly at: string }>();
   const attestations: Array<{ readonly repo: string; readonly headSha: string; readonly seq?: number; readonly at: string }> = [];
   const merges: Array<{
     readonly repo: string;
     readonly branch: string;
+    readonly branchFromForge: boolean;
     readonly prRef: string;
     readonly headSha: string;
     readonly seq?: number;
@@ -204,12 +206,15 @@ export function evaluateEscalations(
       createdAtByRun.set(ev.run_id, ev.at);
     }
     if (ev.result === "escalation_dismissed") {
-      const prev = dismissedByRun.get(ev.run_id);
+      const dismissRepo = nonEmpty(typeof ev.payload?.["repo"] === "string" ? ev.payload["repo"] : "");
+      const targetMap = dismissRepo ? dismissedByRunRepo : dismissedUnscopedByRun;
+      const targetKey = dismissRepo ? `${ev.run_id}\0${dismissRepo}` : ev.run_id;
+      const prev = targetMap.get(targetKey);
       if (
         !prev ||
         (ev.seq !== undefined && prev.seq !== undefined ? ev.seq >= prev.seq : ev.at >= prev.at)
       ) {
-        dismissedByRun.set(ev.run_id, { ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
+        targetMap.set(targetKey, { ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
       }
     }
     if (ev.kind === "settled") {
@@ -231,10 +236,11 @@ export function evaluateEscalations(
     if (ev.result === "merged_confirmed") {
       const repo = nonEmpty(typeof ev.payload?.["repo"] === "string" ? ev.payload["repo"] : "");
       const branch = normalizeBranch(typeof ev.payload?.["branch"] === "string" ? ev.payload["branch"] : "");
+      const branchFromForge = ev.payload?.["branch_from_forge"] === true;
       const prRef = nonEmpty(typeof ev.payload?.["prRef"] === "string" ? ev.payload["prRef"] : "");
       const headSha = nonEmpty(typeof ev.payload?.["head_sha"] === "string" ? ev.payload["head_sha"] : "");
       if (repo && (branch || prRef || headSha)) {
-        merges.push({ repo, branch, prRef, headSha, ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
+        merges.push({ repo, branch, branchFromForge, prRef, headSha, ...(ev.seq !== undefined ? { seq: ev.seq } : {}), at: ev.at });
       }
     }
     // Synthesize standalone run records for escalated or settled gate events recorded without run_created (decision, L2 stop, merge).
@@ -278,6 +284,12 @@ export function evaluateEscalations(
   }
 
   const allCandidates: readonly EscalationCandidateRun[] = [...runs, ...standaloneRuns.values()];
+  const reposPerRunId = new Map<string, Set<string>>();
+  for (const candidate of allCandidates) {
+    const repoSet = reposPerRunId.get(candidate.run_id) ?? new Set<string>();
+    repoSet.add(nonEmpty(candidate.repo));
+    reposPerRunId.set(candidate.run_id, repoSet);
+  }
   const supersededByRunId = new Map<string, EscalationSupersedeReason>();
   const active: ActiveEscalationProjection[] = [];
 
@@ -289,7 +301,10 @@ export function evaluateEscalations(
     const escBranch = normalizeBranch(run.branch);
     const escSha = nonEmpty(run.head_sha);
 
-    const dismissal = dismissedByRun.get(run.run_id);
+    const scopedDismissal = escRepo ? dismissedByRunRepo.get(`${run.run_id}\0${escRepo}`) : undefined;
+    const unscopedDismissal =
+      (reposPerRunId.get(run.run_id)?.size ?? 0) <= 1 ? dismissedUnscopedByRun.get(run.run_id) : undefined;
+    const dismissal = scopedDismissal ?? unscopedDismissal;
     const dismissedThisEpisode =
       run.superseded_reason === "dismissed" ||
       Boolean(
@@ -309,7 +324,7 @@ export function evaluateEscalations(
 
     const merged = merges.some((m) => {
       if (!escRepo || m.repo !== escRepo) return false;
-      const mIsSyntheticPr = Boolean(m.branch && SYNTHETIC_PR_BRANCH_RE.test(m.branch));
+      const mIsSyntheticPr = !m.branchFromForge && Boolean(m.branch && SYNTHETIC_PR_BRANCH_RE.test(m.branch));
       const mHasRealBranch = Boolean(m.branch && !mIsSyntheticPr);
       const prAlias = m.prRef ? `pr-${m.prRef}` : "";
       let matchesBranch = false;
