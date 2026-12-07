@@ -10,8 +10,10 @@ import {
   buildPairedEnvCommand,
   clipboardCommands,
   pairedEnvTarget,
+  pairedTargetFingerprint,
   parseSshConfigAliases,
   parseSshConfigIncludes,
+  parseSshGDestinationSpec,
   pickSshAliasForPairedEnv,
   readSshConfigAliasesFromFile,
   sameHostAddress,
@@ -407,6 +409,54 @@ describe("trySshServe backoff and sshMuxArgs", () => {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
     expect(describeHostConnection("local")).toBe("本机 CLI");
+  });
+
+  it("retires an open SSH serve channel when destinationKey changes and includes ProxyCommand in destination spec (F20, F25)", async () => {
+    const target = "dest-key-test-box";
+    resetDirectSshChannel(target);
+    let spawns = 0;
+    const spawned: Array<{ readonly kill: ReturnType<typeof vi.fn> }> = [];
+    const spawnFn = () => {
+      spawns += 1;
+      const f = fakeSsh();
+      const killSpy = vi.fn(() => { (f.child as unknown as EventEmitter).emit("close"); });
+      (f.child as unknown as { kill: () => void }).kill = killSpy;
+      spawned.push({ kill: killSpy });
+      queueMicrotask(() => f.reply({ ready: true }));
+      let buf = "";
+      f.child.stdin.on("data", (d) => {
+        buf += d.toString("utf8");
+        let i: number;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const req = JSON.parse(buf.slice(0, i)) as { id: string };
+          buf = buf.slice(i + 1);
+          f.reply({ id: req.id, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { spawn: spawns } } });
+        }
+      });
+      return f.child;
+    };
+    try {
+      const specA = parseSshGDestinationSpec("hostname 10.0.0.1\nuser alice\nport 22\nproxyjump none\nproxycommand ssh -W %h:%p bastion-a\n");
+      const specB = parseSshGDestinationSpec("hostname 10.0.0.1\nuser alice\nport 22\nproxyjump none\nproxycommand ssh -W %h:%p bastion-b\n");
+      expect(specA).not.toBe(specB);
+      expect(pairedTargetFingerprint({ host: "10.0.0.1", runtimeId: "rt-1" }, specA)).not.toBe(
+        pairedTargetFingerprint({ host: "10.0.0.1", runtimeId: "rt-1" }, specB),
+      );
+      const r1 = await trySshServe(target, ["version"], undefined, { spawnFn, destinationKey: specA });
+      expect(r1?.ok).toBe(true);
+      expect(spawns).toBe(1);
+      // Same destinationKey reuses open channel.
+      const r2 = await trySshServe(target, ["version"], undefined, { spawnFn, destinationKey: specA });
+      expect(r2?.ok).toBe(true);
+      expect(spawns).toBe(1);
+      // Changed destinationKey closes the old channel and opens a new one.
+      const r3 = await trySshServe(target, ["version"], undefined, { spawnFn, destinationKey: specB });
+      expect(r3?.ok).toBe(true);
+      expect(spawns).toBe(2);
+      expect(spawned[0]!.kill).toHaveBeenCalled();
+    } finally {
+      resetDirectSshChannel(target);
+    }
   });
 });
 

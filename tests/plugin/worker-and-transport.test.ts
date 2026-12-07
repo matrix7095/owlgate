@@ -2666,4 +2666,198 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       for (const s of subs) s.dispose();
     }
   });
+
+  it("rejects remote push over confirmed local before first live snapshot, loads cache before workspace.host resolves, invalidates re-paired envWorktree, and keeps foreground host active across background refreshes (F21-F24)", async () => {
+    // F22: re-pairing env:Box under the same name (while running and across worker restart) discards previous repo paths.
+    const pairStorage = new Map<string, unknown>();
+    let activePair = [{ id: "pair-1", name: "Box", runtimeId: "rt-1" }];
+    let activeRepos = [{ path: "/first", name: "first" }];
+    const f22a = createFakeOrca({ storage: pairStorage });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:Box", label: "Box", envName: "Box", envId: activePair[0]!.id }] }),
+      listPairedEnvironments: () => activePair,
+      listEnvRepos: () => activeRepos,
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: PLUGIN_VERSION, protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(f22a.api);
+    const snapBeforeRepair = (await f22a.handlers.get("snapshot.get")!({ hostId: "env:Box" })) as CockpitSnapshot;
+    expect(snapBeforeRepair.repos).toEqual([{ path: "/first", name: "first" }]);
+    expect((pairStorage.get("envWorktree:Box") as { identity?: string }).identity).toBe("pair-1|rt-1");
+
+    // Re-pair while running -> immediately picks up /second without force.
+    activePair = [{ id: "pair-2", name: "Box", runtimeId: "rt-2" }];
+    activeRepos = [{ path: "/second", name: "second" }];
+    const snapAfterRunningRepair = (await f22a.handlers.get("snapshot.get")!({ hostId: "env:Box" })) as CockpitSnapshot;
+    expect(snapAfterRunningRepair.repos).toEqual([{ path: "/second", name: "second" }]);
+
+    // Re-pair while stopped -> storage still holds pair-2|rt-2, new worker sees pair-3|rt-3 and discards stale storage.
+    clearEnvWorktreeCache("Box");
+    activePair = [{ id: "pair-3", name: "Box", runtimeId: "rt-3" }];
+    activeRepos = [{ path: "/third", name: "third" }];
+    const f22b = createFakeOrca({ storage: pairStorage });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:Box", label: "Box", envName: "Box", envId: activePair[0]!.id }] }),
+      listPairedEnvironments: () => activePair,
+      listEnvRepos: () => activeRepos,
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: PLUGIN_VERSION, protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(f22b.api);
+    const snapAfterStoppedRepair = (await f22b.handlers.get("snapshot.get")!({ hostId: "env:Box" })) as CockpitSnapshot;
+    if (snapAfterStoppedRepair.fromCache) {
+      await vi.waitFor(() => {
+        const updates = f22b.posted.filter((p) => p.event === "snapshot.updated");
+        expect(updates.length).toBeGreaterThan(0);
+        expect((updates.at(-1)!.payload as CockpitSnapshot).repos).toEqual([{ path: "/third", name: "third" }]);
+      });
+    } else {
+      expect(snapAfterStoppedRepair.repos).toEqual([{ path: "/third", name: "third" }]);
+    }
+    expect((pairStorage.get("envWorktree:Box") as { identity?: string; repos?: unknown }).identity).toBe("pair-3|rt-3");
+
+    // F24: automated agent.status.changed refresh on A while foreground selection for B is pending must not block B from becoming activeHostId.
+    const f24Events: Record<string, (p?: unknown) => Promise<void>> = {};
+    const f24 = createFakeOrca({});
+    (f24.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = {
+      on: (ev, fn) => { f24Events[ev] = fn; },
+    };
+    const hostBDeferred = Promise.withResolvers<void>();
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({
+        hosts: [
+          { kind: "environment", hostId: "env:HostA", label: "HostA", envName: "HostA" },
+          { kind: "environment", hostId: "env:HostB", label: "HostB", envName: "HostB" },
+        ],
+      }),
+      listEnvRepos: () => [],
+      runRemote: async (_o, hostId) => {
+        if (hostId === "env:HostB") await hostBDeferred.promise;
+        return {
+          ok: true,
+          output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: PLUGIN_VERSION, protocolRange: ">=1 <2", runs: [] } },
+        };
+      },
+    })(f24.api);
+    await f24.handlers.get("snapshot.get")!({ hostId: "env:HostA" });
+    const hostBPending = f24.handlers.get("snapshot.get")!({ hostId: "env:HostB", force: true });
+    // Background agent.status.changed fires on HostA while HostB is still in flight.
+    await f24Events["agent.status.changed"]?.();
+    hostBDeferred.resolve();
+    const hostBSnap = (await hostBPending) as CockpitSnapshot;
+    expect(hostBSnap.hostId).toBe("env:HostB");
+    expect(((await f24.handlers.get("snapshot.get")!({})) as CockpitSnapshot).hostId).toBe("env:HostB");
+
+    // F21 & F23: panel starts snapshot.cached before slow workspace.host resolves, and rejects unsolicited remote push over confirmed local before live local resolves.
+    const panelSrc = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
+    const { code } = transformSync(panelSrc, { loader: "tsx", format: "cjs", jsxFactory: "h", jsxFragment: "Fragment", target: "es2022" });
+    const mk = (name: string) => Object.assign((props: Record<string, unknown>) => ({ type: name, props, children: [] }), { displayName: name });
+    const UI = {
+      Badge: mk("Badge"), Box: mk("Box"), Button: mk("Button"), Callout: mk("Callout"), Code: mk("Code"),
+      CodeView: mk("CodeView"), Collapsible: mk("Collapsible"), EmptyState: mk("EmptyState"), Grid: mk("Grid"),
+      Heading: mk("Heading"), IconButton: mk("IconButton"), Image: mk("Image"), Input: mk("Input"),
+      KeyValue: mk("KeyValue"), List: mk("List"), ListItem: mk("ListItem"), Row: mk("Row"), Select: mk("Select"),
+      Separator: mk("Separator"), Slider: mk("Slider"), Spinner: mk("Spinner"), Stack: mk("Stack"),
+      Switch: mk("Switch"), Tab: mk("Tab"), Tabs: mk("Tabs"), Text: mk("Text"),
+    };
+    const mkSnap = (hostId: string, cliVersion = PLUGIN_VERSION): CockpitSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: "2026-12-07T00:00:00Z", errorMessage: null },
+        { hostId: "env:Saved", label: "Saved", reachable: true, stale: false, lastSuccessIso: "2026-12-07T00:00:00Z", errorMessage: null },
+      ],
+      repos: [],
+      selectedRepo: null,
+      repoInitialized: true,
+      configLoaded: true,
+      protocolCompatible: true,
+      protocolNotice: null,
+      defenseTier: "detect",
+      defenseDetail: { prePushHookInstalled: true, keyExists: true, keyModeOk: true, forgeType: "github", forgeTokenPresent: true },
+      afkPrerequisites: { unlocked: false, missing: [] },
+      presenceMode: "online",
+      presenceExpiresAt: null,
+      paused: false,
+      overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "UTC", progressPct: 0 },
+      roleChains: { reviewer: { crossFamily: true, chain: [] }, oracle: { crossFamily: true, chain: [] } },
+      availableModels: [],
+      firstRoundPassRate7d: 1,
+      unauditedMergedCount: 0,
+      ketchupBanner: { mergedPrs: 0, delegatedDecisions: 0, pendingEscalations: 0 },
+      pendingEscalations: [],
+      activeRuns: [],
+      recentRuns: [],
+      cliVersion,
+      pluginVersion: PLUGIN_VERSION,
+      refreshedAt: "2026-12-07T00:00:00Z",
+    });
+
+    const listeners = new Map<string, (p: unknown) => void>();
+    const wsHostDeferred = Promise.withResolvers<WorkspaceHostResponse>();
+    const localSnapDeferred = Promise.withResolvers<CockpitSnapshot>();
+    let cachedRequestsBeforeWsHost = 0;
+    const selectedHostAtom = { value: "local" };
+    const fakeUi = {
+      ...UI,
+      atom: <T,>(kOrInit: unknown, init?: T) => (kOrInit === "host" ? selectedHostAtom : { value: init === undefined ? kOrInit : init }),
+      read: <T,>(a: { value: T }) => a.value,
+      set: <T,>(a: { value: T }, v: T) => { a.value = v; },
+      env: { locale: "zh-CN", theme: { colorScheme: "dark" }, client: "desktop" },
+      files: { saveAs: () => Promise.resolve({ status: "cancelled" }) },
+      plugin: {
+        request: (method: string) => {
+          if (method === "workspace.host") return wsHostDeferred.promise;
+          if (method === "snapshot.cached") {
+            cachedRequestsBeforeWsHost += 1;
+            return Promise.resolve({ snapshot: mkSnap("local", "0.4.0"), hosts: [], models: [] });
+          }
+          if (method === "snapshot.get") return localSnapDeferred.promise;
+          if (method === "models.list") return Promise.resolve({ ok: true, source: "orca", models: [] });
+          return Promise.resolve({ ok: true, entries: [], reportText: "" });
+        },
+        on: (ev: string, cb: (p: unknown) => void) => {
+          listeners.set(ev, cb);
+          return { dispose: () => { listeners.delete(ev); } };
+        },
+      },
+    };
+    const mod = { exports: {} as Record<string, unknown> };
+    new Function("require", "module", "exports", "h", "Fragment", code)(
+      (id: string) => { if (id === "orca") return fakeUi; throw new Error(`unexpected ${id}`); },
+      mod,
+      mod.exports,
+      (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children }),
+      Symbol.for("Fragment"),
+    );
+    const setupFn = mod.exports["setup"] as (ctx: { visible: { value: boolean }; subscriptions: Array<{ dispose(): void }> }) => void;
+    const subs: Array<{ dispose(): void }> = [];
+    const flush = () => new Promise<void>((r) => setImmediate(r));
+    setupFn({ visible: { value: true }, subscriptions: subs });
+    try {
+      // F23: snapshot.cached runs immediately without waiting on slow workspace.host.
+      expect(cachedRequestsBeforeWsHost).toBe(1);
+      // Unsolicited remote push while startup workspace.host is still pending must be ignored.
+      listeners.get("snapshot.updated")?.(mkSnap("env:Saved"));
+      expect(selectedHostAtom.value).toBe("local");
+      // workspace.host confirms local; live local snapshot is still pending.
+      wsHostDeferred.resolve({ hostId: "local", workspaceId: "ws-local", hostLabel: "本地" });
+      await flush();
+      // Unsolicited remote push while confirmed local only has disk cache must NOT replace local.
+      listeners.get("snapshot.updated")?.(mkSnap("env:Saved"));
+      expect(selectedHostAtom.value).toBe("local");
+      localSnapDeferred.resolve(mkSnap("local", PLUGIN_VERSION));
+      await flush();
+      expect(selectedHostAtom.value).toBe("local");
+    } finally {
+      for (const s of subs) s.dispose();
+    }
+  });
 });

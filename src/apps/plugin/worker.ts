@@ -529,14 +529,19 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
   function parsePersistedEnvWorktree(raw: unknown): PersistedEnvWorktree | null {
     if (!raw || typeof raw !== "object") return null;
-    const obj = raw as { selector?: unknown; isWindows?: unknown; repos?: unknown };
+    const obj = raw as { selector?: unknown; isWindows?: unknown; repos?: unknown; identity?: unknown };
     if (!Array.isArray(obj.repos)) return null;
     const repos = obj.repos
       .filter((r): r is { path: string; name: string } => Boolean(r) && typeof r === "object" && typeof (r as { path?: unknown }).path === "string" && typeof (r as { name?: unknown }).name === "string")
       .map((r) => ({ path: r.path, name: r.name }));
     const selector = typeof obj.selector === "string" ? obj.selector : "";
     if (repos.length === 0 && !selector) return null;
-    return { selector, isWindows: Boolean(obj.isWindows), repos };
+    return {
+      selector,
+      isWindows: Boolean(obj.isWindows),
+      repos,
+      ...(typeof obj.identity === "string" && obj.identity ? { identity: obj.identity } : {}),
+    };
   }
 
   function parsePersistedSshAlias(raw: unknown): PersistedSshAlias | null {
@@ -547,14 +552,35 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     return { alias, isWindows: Boolean(obj.isWindows), atMs: obj.atMs, targetHash: obj.targetHash };
   }
 
+  function isPersistedWorktreeFreshForEnv(envName: string, wt: PersistedEnvWorktree): boolean {
+    const expectedIdentity = pairedIdentityByHost.get(`${PAIRED_ENV_PREFIX}${envName}`);
+    if (!expectedIdentity) return true;
+    return wt.identity === expectedIdentity;
+  }
+
+  function invalidatePersistedEnvWorktree(envName: string, orca?: OrcaWorkerApi): void {
+    persistedEnvWorktrees.delete(envName);
+    envWorktreeChecked.add(envName);
+    clearEnvWorktreeCache(envName);
+    if (orca) void orca.storage.set(`envWorktree:${envName}`, null).catch(() => {});
+  }
+
   async function readPersistedEnvWorktree(orca: OrcaWorkerApi, envName: string): Promise<PersistedEnvWorktree | null> {
     const mem = persistedEnvWorktrees.get(envName);
-    if (mem) return mem;
+    if (mem) {
+      if (isPersistedWorktreeFreshForEnv(envName, mem)) return mem;
+      invalidatePersistedEnvWorktree(envName, orca);
+      return null;
+    }
     if (envWorktreeChecked.has(envName)) return null;
     envWorktreeChecked.add(envName);
     try {
       const parsed = parsePersistedEnvWorktree(await orca.storage.get(`envWorktree:${envName}`));
       if (parsed) {
+        if (!isPersistedWorktreeFreshForEnv(envName, parsed)) {
+          invalidatePersistedEnvWorktree(envName, orca);
+          return null;
+        }
         persistedEnvWorktrees.set(envName, parsed);
         seedEnvWorktreeCache(envName, parsed);
       }
@@ -582,16 +608,19 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
       const repos = await getEnvRepos(envName);
       const cachedWt = getCachedEnvWorktree(envName);
+      const identity = pairedIdentityByHost.get(`${PAIRED_ENV_PREFIX}${envName}`);
       const toSave: PersistedEnvWorktree = cachedWt
         ? {
             selector: cachedWt.selector,
             isWindows: cachedWt.isWindows,
             repos: cachedWt.repos.map((r) => ({ path: r.path, name: r.name })),
+            ...(identity ? { identity } : {}),
           }
         : {
             selector: "",
             isWindows: false,
             repos: repos.map((r) => ({ path: r.path, name: r.name })),
+            ...(identity ? { identity } : {}),
           };
       if (toSave.repos.length > 0 || toSave.selector) {
         persistedEnvWorktrees.set(envName, toSave);
@@ -659,7 +688,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     readonly canAttachContext: boolean;
   }
 
-  function reconcilePairedHostIdentities(pairedEnvs: readonly PairedEnvironmentMeta[], preserveSeqForHost?: string): void {
+  function reconcilePairedHostIdentities(
+    pairedEnvs: readonly PairedEnvironmentMeta[],
+    orca?: OrcaWorkerApi,
+    preserveSeqForHost?: string,
+  ): void {
     const counts = new Map<string, number>();
     for (const e of pairedEnvs) counts.set(e.name, (counts.get(e.name) ?? 0) + 1);
     for (const e of pairedEnvs) {
@@ -668,8 +701,17 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       const identity = `${e.id}|${e.runtimeId}`;
       const prev = pairedIdentityByHost.get(hostKey);
       pairedIdentityByHost.set(hostKey, identity);
+      const existingWt = persistedEnvWorktrees.get(e.name);
+      if (existingWt && existingWt.identity !== identity) {
+        invalidatePersistedEnvWorktree(e.name, orca);
+      }
       if (prev !== undefined && prev !== identity) {
-        if (hostKey.startsWith(PAIRED_ENV_PREFIX)) resetPairedEnvChannel(hostKey.slice(PAIRED_ENV_PREFIX.length));
+        resetPairedEnvChannel(e.name);
+        invalidatePersistedEnvWorktree(e.name, orca);
+        if (orca) {
+          void orca.storage.set(`sshAlias:${e.name}`, null).catch(() => {});
+          void orca.storage.set(`snapshot:${hostKey}`, null).catch(() => {});
+        }
         if (hostKey !== preserveSeqForHost) snapshotTracker.invalidate(hostKey);
         for (const k of recent.keys()) {
           if (k.startsWith(`${hostKey}|`)) recent.delete(k);
@@ -685,10 +727,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca: OrcaWorkerApi,
     requestedHostId: string,
     requestedRepoPath?: string | null,
-    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean; readonly allowLocalFallback?: boolean } = {},
+    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean; readonly allowLocalFallback?: boolean; readonly selectHost?: boolean } = {},
   ): Promise<CockpitSnapshot> {
     if (requestedRepoPath) selectedRepoByHost.set(requestedHostId, requestedRepoPath);
-    const selSeq = ++hostSelectionSeq;
+    const selectHost = opts.selectHost ?? !opts.background;
+    const selSeq = selectHost ? ++hostSelectionSeq : -1;
     const key = `${requestedHostId}|${requestedRepoPath ?? ""}`;
     const reuseMs = requestedHostId === "local" ? LOCAL_SNAPSHOT_REUSE_MS : REMOTE_SNAPSHOT_REUSE_MS;
     const allowLocalFallback = opts.allowLocalFallback !== false && focusedHostId === null;
@@ -698,7 +741,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       const running = inFlight.get(key);
       if (running && isLatestSeq(running.seq, requestedHostId, key) && (!running.allowLocalFallback || allowLocalFallback)) {
         return running.promise.then((s) => {
-          if (selSeq === hostSelectionSeq) activeHostId = s.hostId;
+          if (selectHost && selSeq === hostSelectionSeq) activeHostId = s.hostId;
           if (opts.publish && isLatestSeq(running.seq, s.hostId)) orca.panels.post("snapshot.updated", s);
           return s;
         });
@@ -709,10 +752,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         const stamped: CockpitSnapshot = { ...hit.snap, seq: reusedSeq, liveEvents: isLiveEventsForHost(hit.snap.hostId) };
         latestResultByHost.set(requestedHostId, stamped);
         if (!opts.background) {
-          if (selSeq === hostSelectionSeq) activeHostId = stamped.hostId;
+          if (selectHost && selSeq === hostSelectionSeq) activeHostId = stamped.hostId;
           const hostStale = Boolean(stamped.hosts.find((h) => h.hostId === stamped.hostId)?.stale);
           if (!hostStale && !stamped.cliMissing) {
-            void orca.storage.set(ACTIVE_HOST_KEY, stamped.hostId).catch(() => {});
+            if (selectHost) void orca.storage.set(ACTIVE_HOST_KEY, stamped.hostId).catch(() => {});
             void onFreshSnapshot(orca, stamped);
           }
         }
@@ -721,7 +764,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     }
     const { seq } = snapshotTracker.begin(requestedHostId, key);
-    const p = fetchSnapshotUncached(orca, requestedHostId, requestedRepoPath, opts.force, seq, Boolean(opts.background), allowLocalFallback, selSeq)
+    const p = fetchSnapshotUncached(orca, requestedHostId, requestedRepoPath, opts.force, seq, Boolean(opts.background), allowLocalFallback, selSeq, selectHost)
       .then(({ snapshot: snap, discovered, timings, canAttachContext }) => {
         if (!isLatestSeq(seq, requestedHostId, key) || !isLatestSeq(seq, snap.hostId)) {
           const latest = latestResultByHost.get(snap.hostId);
@@ -741,7 +784,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         }
         if (!hostStale && !stamped.cliMissing) {
           lastSnapshotByHost.set(snap.hostId, stamped);
-          if (!opts.background) void orca.storage.set(ACTIVE_HOST_KEY, snap.hostId).catch(() => {});
+          if (selectHost && selSeq === hostSelectionSeq) void orca.storage.set(ACTIVE_HOST_KEY, snap.hostId).catch(() => {});
         }
         if (opts.publish && (!opts.background || snap.hostId === activeHostId)) orca.panels.post("snapshot.updated", stamped);
         // A stale or CLI-less snapshot carries empty lists, which would read as "everything resolved".
@@ -807,6 +850,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     background = false,
     allowLocalFallback = true,
     selSeq = hostSelectionSeq,
+    selectHost = !background,
   ): Promise<UncachedSnapshotResult> {
     const startedAt = Date.now();
     const nowIso = new Date().toISOString();
@@ -823,9 +867,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     const hasRuntimeHosts =
       requestedHostId.startsWith("runtime:") ||
       requestedHostId.startsWith(PAIRED_ENV_PREFIX) ||
-      discovered.hostIds.some((id) => id.startsWith("runtime:"));
+      discovered.hostIds.some((id) => id.startsWith("runtime:")) ||
+      cliHostsRes.hosts.some((h) => h.kind === "environment");
     const pairedEnvs = hasRuntimeHosts ? await getPairedEnvironments(forceHosts) : [];
-    if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs, requestedHostId);
+    if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs, orca, requestedHostId);
 
     const isAmbiguousEnvName = (envName: string | undefined): boolean => {
       if (!envName) return true;
@@ -915,7 +960,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     }
 
-    if (!background && (snapshotTracker.isGlobalLatest(seq) || selSeq === hostSelectionSeq)) activeHostId = hostId;
+    if (selectHost && (snapshotTracker.isGlobalLatest(seq) || selSeq === hostSelectionSeq)) activeHostId = hostId;
 
     const discoverySummary = [
       `orca-hosts=${cliHostsRes.hosts.map((h) => h.label).join(",") || "none"}`,
@@ -1053,7 +1098,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       getCliHosts(false),
       getPairedEnvironments(false),
     ]);
-    if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs);
+    if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs, orca);
     const isAmbiguousEnvName = (envName: string | undefined): boolean => {
       if (!envName) return true;
       const cliCount = cliHostsRes.hosts.filter((h) => h.kind === "environment" && h.envName === envName).length;
@@ -1094,10 +1139,12 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
     setEnvCacheListeners({
       onEnvWorktree: (envName, info) => {
+        const identity = pairedIdentityByHost.get(`${PAIRED_ENV_PREFIX}${envName}`) ?? info.identity;
         const sanitized: PersistedEnvWorktree = {
           selector: info.selector,
           isWindows: info.isWindows,
           repos: info.repos.map((r) => ({ path: r.path, name: r.name })),
+          ...(identity ? { identity } : {}),
         };
         persistedEnvWorktrees.set(envName, sanitized);
         envWorktreeChecked.add(envName);
@@ -1133,6 +1180,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         force: true,
         publish: true,
         background: isBg,
+        selectHost: false,
       })
         .catch((err: unknown) => {
           logDiag(orca, { level: "warn", event: "ledger.changed", hostId: changedHostId, detail: err instanceof Error ? err.message : String(err) });
@@ -1307,7 +1355,13 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       const reuseMs = targetHost === "local" ? LOCAL_SNAPSHOT_REUSE_MS : REMOTE_SNAPSHOT_REUSE_MS;
       const recentHit = recent.get(key);
       if (recentHit && Date.now() - recentHit.atMs < reuseMs) {
-        return fetchSnapshot(orca, targetHost, requestedRepo, fallbackOpt);
+        if (targetHost.startsWith(PAIRED_ENV_PREFIX)) {
+          const pairedEnvs = await getPairedEnvironments(false);
+          if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs, orca);
+        }
+        if (recent.has(key)) {
+          return fetchSnapshot(orca, targetHost, requestedRepo, fallbackOpt);
+        }
       }
 
       let cached: CockpitSnapshot | undefined = latestResultByHost.get(targetHost) ?? lastSnapshotByHost.get(targetHost);
@@ -1715,7 +1769,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     const refreshActive = async () => {
       if (Date.now() - lastEventRefreshMs < EVENT_REFRESH_MIN_GAP_MS) return;
       lastEventRefreshMs = Date.now();
-      await fetchSnapshot(orca, activeHostId, selectedRepoByHost.get(activeHostId), { publish: true });
+      await fetchSnapshot(orca, activeHostId, selectedRepoByHost.get(activeHostId), { publish: true, selectHost: false });
     };
     const onWorkspaceChanged = async (payload: unknown) => {
       if (!payload || typeof payload !== "object" || !("context" in payload)) {
@@ -1794,10 +1848,11 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
     void hydrationReady
       .then(async () => {
+        if (hostSelectionSeq > 0 || focusedHostId !== null) return;
         const savedHost = await orca.storage.get(ACTIVE_HOST_KEY).catch(() => null);
         if (typeof savedHost !== "string" || !savedHost) return;
-        activeHostId = savedHost;
-        await fetchSnapshot(orca, savedHost, null, { publish: true });
+        if (hostSelectionSeq > 0 || focusedHostId !== null) return;
+        await fetchSnapshot(orca, savedHost, null, { publish: false, background: true, selectHost: false });
       })
       .catch((err: unknown) => {
         logDiag(orca, { level: "warn", event: "worker.warmup", detail: err instanceof Error ? err.message : String(err) });

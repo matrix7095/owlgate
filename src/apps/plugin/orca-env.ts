@@ -260,6 +260,7 @@ export interface PersistedEnvWorktree {
   readonly isWindows: boolean;
   readonly repos: readonly { readonly path: string; readonly name: string }[];
   readonly stamp?: string | null;
+  readonly identity?: string;
 }
 
 export interface PersistedSshAlias {
@@ -291,6 +292,7 @@ export function seedEnvWorktreeCache(envName: string, info: PersistedEnvWorktree
       .filter((r): r is { path: string; name: string } => Boolean(r) && typeof r.path === "string" && typeof r.name === "string")
       .map((r) => ({ path: r.path, name: r.name })),
     stamp: environmentsFileStamp(),
+    ...(typeof info.identity === "string" && info.identity ? { identity: info.identity } : {}),
   };
   envWorktreeCache.set(envName, sanitized);
 }
@@ -574,14 +576,19 @@ async function sshConfigHostName(alias: string): Promise<string | null> {
   return /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? null;
 }
 
-async function sshConfigDestinationSpec(alias: string): Promise<string | null> {
+export function parseSshGDestinationSpec(stdout: string): string {
+  const hostName = /^hostname\s+(\S+)/mi.exec(stdout)?.[1] ?? "";
+  const user = /^user\s+(\S+)/mi.exec(stdout)?.[1] ?? "";
+  const port = /^port\s+(\S+)/mi.exec(stdout)?.[1] ?? "";
+  const proxyJump = /^proxyjump\s+(.+)$/mi.exec(stdout)?.[1]?.trim() ?? "";
+  const proxyCommand = /^proxycommand\s+(.+)$/mi.exec(stdout)?.[1]?.trim() ?? "";
+  return `${hostName}\0${user}\0${port}\0${proxyJump}\0${proxyCommand}`;
+}
+
+export async function sshConfigDestinationSpec(alias: string): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync("ssh", ["-G", alias], { encoding: "utf8", timeout: 5_000, env: sshEnv() });
-    const hostName = /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? "";
-    const user = /^user\s+(\S+)/m.exec(stdout)?.[1] ?? "";
-    const port = /^port\s+(\S+)/m.exec(stdout)?.[1] ?? "";
-    const proxyJump = /^proxyjump\s+(.+)$/m.exec(stdout)?.[1]?.trim() ?? "";
-    return `${hostName}\0${user}\0${port}\0${proxyJump}`;
+    return parseSshGDestinationSpec(stdout);
   } catch {
     return null;
   }
@@ -759,7 +766,7 @@ function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<Paire
 
 export const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
 export const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly targetHash: string; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly targetHash: string; readonly destSpec?: string; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
 export function pairedTargetFingerprint(
@@ -822,7 +829,7 @@ function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: strin
     const isWindows = alias ? sshAliasIsWindows.get(alias) === true : false;
     const destSpec = alias ? ((await sshConfigDestinationSpec(alias)) ?? "") : "";
     const targetHash = pairedTargetFingerprint(target, destSpec);
-    sshAliasCache.set(envName, { atMs, targetHash, alias, isWindows, checked: candidates.length, skipped: orcaHosts.skipped, detail });
+    sshAliasCache.set(envName, { atMs, targetHash, destSpec, alias, isWindows, checked: candidates.length, skipped: orcaHosts.skipped, detail });
     try {
       envCacheListeners.onSshAlias?.(envName, { alias, isWindows, atMs, targetHash });
     } catch {}
@@ -842,7 +849,10 @@ export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrc
   const hit = sshAliasCache.get(envName);
   if (hit && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) {
     const destSpec = hit.alias ? await sshConfigDestinationSpec(hit.alias) : "";
-    if (destSpec !== null && hit.targetHash === pairedTargetFingerprint(target, destSpec)) return hit.alias;
+    if (destSpec !== null && hit.targetHash === pairedTargetFingerprint(target, destSpec)) {
+      if (hit.destSpec !== destSpec) sshAliasCache.set(envName, { ...hit, destSpec });
+      return hit.alias;
+    }
   }
   void lookupSshAlias(envName, target, orcaBin);
   return null;
@@ -863,6 +873,10 @@ export function pairedEnvSshNote(envName: string): string {
 
 export function pairedEnvSshIsWindows(envName: string): boolean {
   return sshAliasCache.get(envName)?.isWindows === true;
+}
+
+export function pairedEnvSshDestinationKey(envName: string): string | undefined {
+  return sshAliasCache.get(envName)?.destSpec || undefined;
 }
 
 export function forgetSshAliasForPairedEnv(envName: string): string | null {

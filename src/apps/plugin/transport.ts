@@ -14,9 +14,11 @@ import {
   DEFAULT_RELEASE_TAG,
   execFileAsync,
   forgetSshAliasForPairedEnv,
+  pairedEnvSshDestinationKey,
   pairedEnvSshIsWindows,
   pairedEnvSshNote,
   sshAliasForPairedEnv,
+  sshConfigDestinationSpec,
   INSTALL_ERR,
   INSTALL_OK,
   isValidReleaseTag,
@@ -289,6 +291,7 @@ export class SshServeChannel {
     isWindows = false,
     private readonly onEvent?: ServeEventCallback,
     private readonly onClose?: (target: string) => void,
+    readonly destinationKey?: string,
   ) {
     this.ready = new Promise((r) => { this.settleReady = r; });
     this.child = spawnFn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", this.target, sshServeCommand(isWindows)]);
@@ -498,7 +501,7 @@ export async function trySshServe(
   sshTarget: string,
   args: readonly string[],
   requestId: string | undefined,
-  opts: RemoteCliOptions & { readonly spawnFn?: SpawnLike; readonly hostId?: string } = {},
+  opts: RemoteCliOptions & { readonly spawnFn?: SpawnLike; readonly hostId?: string; readonly destinationKey?: string } = {},
   isWindows = false,
 ): Promise<CliTransportResult | null> {
   if (!isValidSshTarget(sshTarget)) return null;
@@ -506,6 +509,11 @@ export async function trySshServe(
   if (Date.now() < state.retryAtMs) return null;
   if (opts.hostId) bindHostToSshTarget(opts.hostId, sshTarget);
   let channel = sshChannels.get(sshTarget);
+  if (channel && !channel.closed && opts.destinationKey !== undefined && channel.destinationKey !== opts.destinationKey) {
+    channel.close();
+    sshChannels.delete(sshTarget);
+    channel = undefined;
+  }
   let spawnedFresh = false;
   if (!channel || channel.closed) {
     if (state.connectedOnce || state.failures > 0) {
@@ -513,7 +521,7 @@ export async function trySshServe(
       if (opts.hostId) getHostStats(opts.hostId).reconnects += 1;
     }
     spawnedFresh = true;
-    channel = new SshServeChannel(sshTarget, opts.spawnFn, isWindows, dispatchServeEvent, dispatchServeClose);
+    channel = new SshServeChannel(sshTarget, opts.spawnFn, isWindows, dispatchServeEvent, dispatchServeClose, opts.destinationKey);
     sshChannels.set(sshTarget, channel);
   }
   const res = await channel.request([...args, ...(requestId ? ["--request-id", requestId] : [])], opts.timeoutMs ?? 20_000);
@@ -538,7 +546,8 @@ export async function trySshServe(
 }
 
 export async function runDirectSshCliAsync(sshTarget: string, args: readonly string[], requestId?: string, opts: RemoteCliOptions = {}): Promise<CliTransportResult> {
-  const fast = await trySshServe(sshTarget, args, requestId, opts);
+  const destKey = await sshConfigDestinationSpec(sshTarget);
+  const fast = await trySshServe(sshTarget, args, requestId, { ...opts, ...(destKey ? { destinationKey: destKey } : {}) });
   if (fast) return fast;
   const res = await runSshOnce(sshTarget, args, requestId);
   if (res.cliMissing) recordServeLongCooldown(sshTarget);
@@ -605,7 +614,10 @@ export async function runRemoteCliViaOrca(
     const envName = hostId.slice(PAIRED_ENV_PREFIX.length);
     // A paired server that is also an ~/.ssh/config host gets the one-round-trip channel; Orca's terminal path stays the fallback.
     const alias = await sshAliasForPairedEnv(envName);
-    const fast = alias ? await trySshServe(alias, args, requestId, { ...opts, hostId }, pairedEnvSshIsWindows(envName)) : null;
+    const destKey = alias ? pairedEnvSshDestinationKey(envName) : undefined;
+    const fast = alias
+      ? await trySshServe(alias, args, requestId, { ...opts, hostId, ...(destKey ? { destinationKey: destKey } : {}) }, pairedEnvSshIsWindows(envName))
+      : null;
     if (fast) { note(`SSH 长连接 · ${alias}（按配对地址自动匹配）`); return fast; }
     if (alias) getHostStats(hostId).fallbacks += 1;
     const res = await runCliOnPairedEnv(envName, args, requestId, opts);
@@ -615,7 +627,8 @@ export async function runRemoteCliViaOrca(
   }
   if (hostId.startsWith(DIRECT_SSH_PREFIX)) {
     const target = hostId.slice(DIRECT_SSH_PREFIX.length);
-    const fast = await trySshServe(target, args, requestId, { ...opts, hostId });
+    const destKey = await sshConfigDestinationSpec(target);
+    const fast = await trySshServe(target, args, requestId, { ...opts, hostId, ...(destKey ? { destinationKey: destKey } : {}) });
     if (fast) { note(`SSH 长连接 · ${target}`); return fast; }
     getHostStats(hostId).fallbacks += 1;
     const res = await runSshOnce(target, args, requestId);

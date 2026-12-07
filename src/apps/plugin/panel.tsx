@@ -427,6 +427,26 @@ function buildFallbackDiagText(hostId: string, snap: CockpitSnapshot | null): st
   return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
 }
 
+function shouldRejectCrossHostSnapshot(next: CockpitSnapshot, unsolicited: boolean): boolean {
+  const prevHost = read(selectedHost);
+  if (!next.hostId || next.hostId === prevHost) return false;
+  if (next.fromCache) return true;
+  const prevHostPruned = Boolean(next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
+  if (prevHost !== "local") return !prevHostPruned;
+  const currentSnap = read(snapshot);
+  const localHealthy = Boolean(
+    currentSnap &&
+      currentSnap.hostId === "local" &&
+      !currentSnap.fromCache &&
+      !currentSnap.cliMissing &&
+      currentSnap.protocolCompatible &&
+      !currentSnap.hosts.find((h) => h.hostId === "local")?.stale,
+  );
+  if (localHealthy || lastSyncedHostId === "local" || manualPinnedWorkspaceId !== null) return true;
+  if (unsolicited && (!startupHostResolved || read(refreshing))) return true;
+  return false;
+}
+
 export function applySnapshot(next: CockpitSnapshot): void {
   const currentSnap = read(snapshot);
   if (next.fromCache === true && currentSnap && currentSnap.hostId === next.hostId && currentSnap.fromCache !== true) {
@@ -434,17 +454,7 @@ export function applySnapshot(next: CockpitSnapshot): void {
   }
   const prevHost = read(selectedHost);
   const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
-  const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
-  const localHealthy = Boolean(
-    prevHost === "local" &&
-      currentSnap &&
-      currentSnap.hostId === "local" &&
-      !currentSnap.fromCache &&
-      !currentSnap.cliMissing &&
-      currentSnap.protocolCompatible &&
-      !currentSnap.hosts.find((h) => h.hostId === "local")?.stale,
-  );
-  if (hostChanged && (next.fromCache || (prevHost !== "local" && !prevHostPruned) || localHealthy)) return;
+  if (shouldRejectCrossHostSnapshot(next, false)) return;
   if (!next.fromCache && typeof next.seq === "number") {
     if (next.seq < (lastSnapSeqByHost.get(next.hostId) ?? 0)) return;
     lastSnapSeqByHost.set(next.hostId, next.seq);
@@ -663,6 +673,8 @@ async function initPanelHost(): Promise<void> {
   const startSeq = hostSyncSeq;
   let initialHost = read(selectedHost);
   let resolvedHostLabel: string | null | undefined = undefined;
+  // Start local disk-cache paint concurrently so workspace discovery never blocks first paint.
+  void loadCachedSnapshot(initialHost);
   try {
     const resolved = await plugin.request<WorkspaceHostResponse>("workspace.host", {}, { timeoutMs: 20_000 });
     startupHostResolved = true;
@@ -735,20 +747,7 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on("snapshot.updated", (payload) => {
       const next = payload as CockpitSnapshot;
-      const prevHost = read(selectedHost);
-      const cur = read(snapshot);
-      const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
-      const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
-      const localHealthy = Boolean(
-        prevHost === "local" &&
-          cur &&
-          cur.hostId === "local" &&
-          !cur.fromCache &&
-          !cur.cliMissing &&
-          cur.protocolCompatible &&
-          !cur.hosts.find((h) => h.hostId === "local")?.stale,
-      );
-      if (hostChanged && (next.fromCache || (prevHost !== "local" && !prevHostPruned) || localHealthy)) return;
+      if (shouldRejectCrossHostSnapshot(next, true)) return;
       if (read(refreshing) && read(selectedRepo) && next.selectedRepo !== read(selectedRepo)) return;
       applySnapshot(next);
     }),
