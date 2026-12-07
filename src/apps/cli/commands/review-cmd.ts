@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput, ReviewerConclusion } from "../../../contracts/index.js";
+import {
+  formatReviewStatusDescription,
+  OWLGATE_REVIEW_CONTEXT,
+  resolveRepoForgePort,
+} from "../../../adapters/forge/status-port.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import {
@@ -28,6 +33,7 @@ import {
   formatFindingsForDisplay,
   validateReviewerConclusionSemantics,
 } from "../../../kernel/roles.js";
+import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -125,6 +131,58 @@ function persistFindingsFromConclusion(
   }
 }
 
+interface ForgeStatusWriteSummary {
+  readonly written: boolean;
+  readonly kind: ForgeKind;
+  readonly state: CommitStatusState;
+  readonly message?: string;
+}
+
+async function resolveForge(ctx: CliRuntimeContext, repoRoot: string): Promise<ForgePort> {
+  if (ctx.forge) return ctx.forge;
+  try {
+    const resolved = await resolveRepoForgePort(repoRoot);
+    return resolved.forge;
+  } catch {
+    return {
+      kind: "generic-git",
+      setCommitStatus: async () => ({ ok: false, message: "forge unavailable" }),
+      getCommitStatus: async () => null,
+      requireStatus: async () => ({ configured: false, manualSteps: [] }),
+      getPullRequest: async () => null,
+    };
+  }
+}
+
+async function writeCommitStatusSafe(
+  forge: ForgePort,
+  sha: string,
+  state: CommitStatusState,
+  description: string,
+): Promise<ForgeStatusWriteSummary> {
+  try {
+    const res = await forge.setCommitStatus({
+      sha,
+      context: OWLGATE_REVIEW_CONTEXT,
+      state,
+      description,
+    });
+    return {
+      written: res.ok,
+      kind: forge.kind,
+      state,
+      ...(res.message ? { message: res.message } : {}),
+    };
+  } catch (err) {
+    return {
+      written: false,
+      kind: forge.kind,
+      state,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function handleReview(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
@@ -134,6 +192,7 @@ export async function handleReview(
   const branch = resolveCurrentBranch(repoRoot);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
+  const forge = await resolveForge(ctx, repoRoot);
 
   try {
     // Step 0: --skip --reason <text>
@@ -193,13 +252,16 @@ export async function handleReview(
       if (prevHandle) {
         await orca.closeTerminal(prevHandle, { tab: true }).catch(() => {});
       }
+      const skipDesc = `用户跳过：${reason}`;
+      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", skipDesc);
       const ok = okOutput("review", {
         caseId,
         status: "skipped",
         headSha,
-        description: `用户跳过：${reason}`,
+        description: skipDesc,
+        forgeStatus,
       });
-      return { ...ok, plainText: `owlgate review: 用户跳过：${reason} (${caseId}, ${headSha.slice(0, 7)})\n` };
+      return { ...ok, plainText: `owlgate review: ${skipDesc} (${caseId}, ${headSha.slice(0, 7)})\n` };
     }
 
     // Step 1: Precondition checks
@@ -212,7 +274,13 @@ export async function handleReview(
       );
     }
     const headSha = runGit(repoRoot, ["rev-parse", "HEAD"]);
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, stringFlag(args.flags, "base"));
+    let explicitBase = stringFlag(args.flags, "base");
+    const prRef = stringFlag(args.flags, "pr");
+    if (!explicitBase && prRef) {
+      const prInfo = await forge.getPullRequest(prRef).catch(() => null);
+      if (prInfo?.baseBranch) explicitBase = prInfo.baseBranch;
+    }
+    const baseSha = resolveReviewBaseSha(repoRoot, headSha, explicitBase);
     if (!baseSha) {
       return failReview(
         "BASE_UNRESOLVABLE",
@@ -302,8 +370,12 @@ export async function handleReview(
         sessionId: null, result: JSON.stringify({ skipped: true, policySkip: true }),
         startedAt: now, endedAt: now,
       });
-      const ok = okOutput("review", { caseId, status: "skipped", headSha, reason: decision.reason });
-      return { ...ok, plainText: `owlgate review: 策略跳过：${decision.reason}\n` };
+      const policySkipDesc = `策略跳过：${decision.reason}`;
+      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", policySkipDesc);
+      const ok = okOutput("review", {
+        caseId, status: "skipped", headSha, reason: decision.reason, forgeStatus,
+      });
+      return { ...ok, plainText: `owlgate review: ${policySkipDesc}\n` };
     }
 
     if (decision.action === "human") {
@@ -320,8 +392,14 @@ export async function handleReview(
         orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
         sessionId: null, result: null, startedAt: now, endedAt: now,
       });
+      const forgeStatus = await writeCommitStatusSafe(
+        forge,
+        headSha,
+        "pending",
+        formatReviewStatusDescription(`需人工处理：${decision.reason}`, caseId),
+      );
       return failReview("ESCALATE_HUMAN", `Requires human review: ${decision.reason}`, 3, {
-        caseId, ruleIndex: decision.ruleIndex, risk: riskAssessment.tier,
+        caseId, ruleIndex: decision.ruleIndex, risk: riskAssessment.tier, forgeStatus,
       });
     }
 
@@ -630,6 +708,12 @@ export async function handleReview(
           lastReviewedSha: headSha,
           updatedAt: endIso,
         });
+        const forgeStatus = await writeCommitStatusSafe(
+          forge,
+          headSha,
+          "success",
+          formatReviewStatusDescription(conclusion.summary, caseId, decision.pick.crossFamily),
+        );
         if (verdictStep.action.closeTerminal) {
           await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
         }
@@ -647,6 +731,7 @@ export async function handleReview(
           crossFamily: decision.pick.crossFamily,
           terminalHandle: activeTerminal,
           reusedSession: startStep.action.kind === "dispatch_reuse",
+          forgeStatus,
         });
         return {
           ...ok,
@@ -661,6 +746,12 @@ export async function handleReview(
           lastReviewedSha: headSha,
           updatedAt: endIso,
         });
+        const forgeStatus = await writeCommitStatusSafe(
+          forge,
+          headSha,
+          "failure",
+          formatReviewStatusDescription(conclusion.summary, caseId),
+        );
         if (verdictStep.action.closeTerminal) {
           await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
         }
@@ -668,7 +759,7 @@ export async function handleReview(
           "MAX_ROUNDS_REACHED",
           verdictStep.action.reason,
           3,
-          { caseId, round, verdict: "BLOCK", findings: conclusion.findings },
+          { caseId, round, verdict: "BLOCK", findings: conclusion.findings, forgeStatus },
           [conclusion.summary, formatFindingsForDisplay(conclusion.findings)],
         );
       }
@@ -680,6 +771,12 @@ export async function handleReview(
         lastReviewedSha: headSha,
         updatedAt: endIso,
       });
+      const forgeStatus = await writeCommitStatusSafe(
+        forge,
+        headSha,
+        "failure",
+        formatReviewStatusDescription(conclusion.summary, caseId),
+      );
       const blockPayload = okOutput("review", {
         caseId,
         round,
@@ -695,6 +792,7 @@ export async function handleReview(
         terminalHandle: activeTerminal,
         reusedSession: startStep.action.kind === "dispatch_reuse",
         arbitrationPending: verdictStep.action.kind === "trigger_arbitration",
+        forgeStatus,
         skipCommand: SKIP_ESCAPE_COMMAND,
       });
       return {

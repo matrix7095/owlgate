@@ -1,0 +1,269 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CliOutput } from "../../../contracts/index.js";
+import {
+  OWLGATE_REVIEW_CONTEXT,
+  resolveRepoForgePort,
+} from "../../../adapters/forge/status-port.js";
+import { defaultLedgerPath } from "../../../adapters/fs/config.js";
+import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
+import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import {
+  installPrePushHook,
+  resolveDefaultBranch,
+  resolveGitDir,
+  resolveRepoRoot,
+} from "../../../adapters/git/index.js";
+import {
+  discoverOrcaModelCatalog,
+  getOrcaVersion,
+  isOrcaVersionSupported,
+  MIN_ORCA_VERSION,
+} from "../../../adapters/orca-cli/index.js";
+import { pickModel } from "../../../kernel/policy.js";
+import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
+import type { CliRuntimeContext } from "./init-doctor.js";
+
+const ZERO_SHA = "0000000000000000000000000000000000000000";
+
+export interface PushRefUpdate {
+  readonly localRef: string;
+  readonly localSha: string;
+  readonly remoteRef: string;
+  readonly remoteSha: string;
+}
+
+export function parsePrePushStdin(stdinText: string | undefined): readonly PushRefUpdate[] {
+  if (!stdinText) return [];
+  const out: PushRefUpdate[] = [];
+  for (const rawLine of stdinText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 4) continue;
+    out.push({
+      localRef: parts[0]!,
+      localSha: parts[1]!,
+      remoteRef: parts[2]!,
+      remoteSha: parts[3]!,
+    });
+  }
+  return out;
+}
+
+export function handleCheckPush(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const updates = parsePrePushStdin(ctx.stdinText);
+  const nonDeleteUpdates = updates.filter((u) => u.localSha !== ZERO_SHA);
+
+  if (updates.length > 0 && nonDeleteUpdates.length === 0) {
+    return okOutput("check-push", {
+      allowed: true,
+      reason: "branch_deletion_only",
+    });
+  }
+
+  const targetHeadSha = nonDeleteUpdates[0]?.localSha;
+  const gate = evaluateLocalReviewGate({
+    repoRoot,
+    event: "push",
+    ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
+    ...(targetHeadSha ? { targetHeadSha } : {}),
+  });
+
+  if (gate.decision === "allow") {
+    const warnings: string[] = [];
+    if (gate.notifyBody) warnings.push(gate.notifyBody);
+    const ok = okOutput(
+      "check-push",
+      {
+        allowed: true,
+        reason: gate.reason,
+        ...(gate.headSha ? { headSha: gate.headSha } : {}),
+        elapsedMs: gate.elapsedMs,
+      },
+      warnings,
+    );
+    return {
+      ...ok,
+      ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
+    };
+  }
+
+  const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
+  const err = errorOutput(
+    "check-push",
+    "UNREVIEWED_HEAD",
+    msg,
+    1,
+    'owlgate review --skip --reason "<原因>"',
+    {
+      ...(gate.headSha ? { headSha: gate.headSha } : {}),
+      elapsedMs: gate.elapsedMs,
+    },
+  );
+  return {
+    ...err,
+    plainText: `${msg}\n`,
+  };
+}
+
+function readDefaultPolicyTemplate(repoRoot: string): string {
+  const repoDefault = join(repoRoot, "policy", "default.yaml");
+  if (existsSync(repoDefault)) return readFileSync(repoDefault, "utf8");
+  const packaged = resolvePackagedAsset("policy", "default.yaml");
+  if (packaged && existsSync(packaged)) return readFileSync(packaged, "utf8");
+  return [
+    "version: 1",
+    "enforce: true",
+    "roles:",
+    "  oracle:",
+    "    - { agent: claude, model: claude-opus-5-5, effort: xhigh }",
+    "  reviewer:",
+    "    - { agent: codex, model: gpt-6.2-astra, effort: high }",
+    "    - { agent: claude, model: claude-opus-5-5, effort: high }",
+    "rules:",
+    "  - when: { risk: L2 }",
+    "    then: { action: human }",
+    "  - default:",
+    "    then: { action: review }",
+    "",
+  ].join("\n");
+}
+
+export async function handleV1Init(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const defaultBranch = resolveDefaultBranch(repoRoot);
+  const policyPath = join(repoRoot, POLICY_REL_PATH);
+  let policyCreated = false;
+
+  if (!existsSync(policyPath)) {
+    mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
+    writeFileSync(policyPath, readDefaultPolicyTemplate(repoRoot), "utf8");
+    policyCreated = true;
+  }
+
+  const hook = installPrePushHook(repoRoot);
+  const forgeRes = ctx.forge
+    ? { forge: ctx.forge, remoteUrl: null, hasToken: true }
+    : await resolveRepoForgePort(repoRoot);
+  const reqStatus = await forgeRes.forge.requireStatus(defaultBranch, OWLGATE_REVIEW_CONTEXT);
+
+  const warnings: string[] = [];
+  if (!reqStatus.configured && reqStatus.manualSteps.length > 0) {
+    warnings.push(...reqStatus.manualSteps);
+  }
+
+  return okOutput(
+    "init",
+    {
+      repoRoot,
+      defaultBranch,
+      policyPath,
+      policyCreated,
+      prePushHook: hook,
+      forgeKind: forgeRes.forge.kind,
+      requiredStatusContext: OWLGATE_REVIEW_CONTEXT,
+      requiredStatusConfigured: reqStatus.configured,
+      manualSteps: reqStatus.manualSteps,
+    },
+    warnings,
+  );
+}
+
+export async function handleV1Doctor(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const warnings: string[] = [];
+  const checks: Record<string, unknown> = {};
+
+  const orcaVersion = ctx.orca?.version ? await ctx.orca.version() : getOrcaVersion();
+  const orcaOk = Boolean(orcaVersion && isOrcaVersionSupported(orcaVersion));
+  checks["orca"] = { version: orcaVersion, minimum: MIN_ORCA_VERSION, ok: orcaOk };
+  if (!orcaOk) {
+    warnings.push(`Orca CLI >= ${MIN_ORCA_VERSION} is required (detected: ${orcaVersion ?? "none"}).`);
+  }
+
+  const inOrcaTerminal = Boolean(process.env["ORCA_TERMINAL_HANDLE"]?.trim());
+  checks["orcaTerminal"] = { active: inOrcaTerminal };
+  if (!inOrcaTerminal) {
+    warnings.push(
+      "ORCA_TERMINAL_HANDLE is not set: `owlgate review` must run inside an Orca terminal (or pass `--from <handle>`).",
+    );
+  }
+
+  const loadedPolicy = loadPolicy(repoRoot);
+  checks["policy"] = loadedPolicy.ok
+    ? { ok: true, source: loadedPolicy.source, path: loadedPolicy.path, enforce: loadedPolicy.policy.enforce ?? true }
+    : { ok: false, path: loadedPolicy.path, error: loadedPolicy.error };
+  if (!loadedPolicy.ok) {
+    warnings.push(loadedPolicy.error);
+  }
+
+  let available: { agent: string; model: string; family: string }[] = [];
+  if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
+    const installed = await ctx.orca.listInstalledAgents();
+    for (const a of installed) {
+      const models = await ctx.orca.listModels(a.id);
+      for (const m of models) available.push({ agent: m.agent, model: m.model, family: m.family });
+    }
+  } else {
+    available = discoverOrcaModelCatalog().map((m) => ({
+      agent: m.agent,
+      model: m.model,
+      family: m.family,
+    }));
+  }
+
+  if (loadedPolicy.ok) {
+    const oraclePick = pickModel(loadedPolicy.policy.roles.oracle, available, null, "xhigh");
+    const reviewerPick = pickModel(loadedPolicy.policy.roles.reviewer, available, null, "high");
+    checks["models"] = {
+      availableCount: available.length,
+      oracleAvailable: Boolean(oraclePick),
+      reviewerAvailable: Boolean(reviewerPick),
+    };
+    if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
+    if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
+  }
+
+  const forgeRes = ctx.forge
+    ? { forge: ctx.forge, remoteUrl: null, hasToken: true }
+    : await resolveRepoForgePort(repoRoot);
+  checks["forge"] = {
+    kind: forgeRes.forge.kind,
+    hasToken: forgeRes.hasToken,
+    softOnly: forgeRes.forge.kind === "generic-git",
+  };
+  if (forgeRes.forge.kind === "generic-git") {
+    warnings.push("纯 git 远端（generic-git）不支持平台必需状态检查，只能软拦截（依赖本地 pre-push）。");
+  } else if (!forgeRes.hasToken) {
+    warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
+  }
+
+  const gitDir = resolveGitDir(repoRoot);
+  const hookPath = join(gitDir, "hooks", "pre-push");
+  const hookInstalled =
+    existsSync(hookPath) && readFileSync(hookPath, "utf8").includes("owlgate check-push");
+  checks["prePushHook"] = { installed: hookInstalled, path: hookPath };
+  if (!hookInstalled) {
+    warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
+  }
+
+  const legacyLedger = ctx.ledgerPath ?? defaultLedgerPath();
+  if (existsSync(legacyLedger)) {
+    checks["legacyLedger"] = { exists: true, path: legacyLedger };
+    warnings.push(`旧版台账 ${legacyLedger} 在 v1 中不再读取或迁移，可手动删除。`);
+  }
+
+  return okOutput("doctor", { repoRoot, checks, ok: warnings.length === 0 }, warnings);
+}

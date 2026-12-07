@@ -3,6 +3,7 @@ import { encodeFrame } from "../../adapters/frame/codec.js";
 import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/ports.js";
 import { errorOutput, okOutput, parseCliArgs } from "./args.js";
 import { handleAttest, handleAudit, handleVerifyPush } from "./commands/attest-push.js";
+import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
 import {
   handleDecision,
@@ -14,9 +15,7 @@ import {
   handleSubmit,
 } from "./commands/gates.js";
 import {
-  handleDoctor,
   handleForge,
-  handleInit,
   handleKey,
   handleSelf,
   type CliRuntimeContext,
@@ -48,6 +47,7 @@ export const CLI_COMMANDS: Readonly<
   show: { stability: "stable", summary: "Inspect run verdict (--open opens .owlgate view)" },
   dismiss: { stability: "stable", summary: "Dismiss an escalated run from pending decisions" },
   "verify-push": { stability: "stable", summary: "pre-push hook verification entrypoint" },
+  "check-push": { stability: "stable", summary: "v1 pre-push hook check (reads git push refs from stdin)" },
   attest: { stability: "stable", summary: "Push, verify, GC, or manually issue attestations" },
   merge: { stability: "stable", summary: "Rebase-aware conditional merge with read-back check" },
   audit: { stability: "stable", summary: "Audit default branch commits for valid attestations" },
@@ -101,10 +101,10 @@ export async function dispatchCli(
         res = okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
         break;
       case "init":
-        res = await handleInit(parsed, ctx);
+        res = await handleV1Init(parsed, ctx);
         break;
       case "doctor":
-        res = await handleDoctor(parsed, ctx);
+        res = await handleV1Doctor(parsed, ctx);
         break;
       case "forge":
         res = await handleForge(parsed, ctx);
@@ -129,6 +129,9 @@ export async function dispatchCli(
         break;
       case "verify-push":
         res = handleVerifyPush(parsed, ctx);
+        break;
+      case "check-push":
+        res = handleCheckPush(parsed, ctx);
         break;
       case "attest":
         res = handleAttest(parsed, ctx);

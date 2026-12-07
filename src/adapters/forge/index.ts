@@ -13,6 +13,7 @@ export * from "./github/index.js";
 export * from "./gitlab/index.js";
 export * from "./http.js";
 export * from "./protect.js";
+export * from "./status-port.js";
 
 export function createForgeAdapter(input: {
   readonly type: DetectedForgeType;

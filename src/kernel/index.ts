@@ -5,6 +5,7 @@ export * from "./classify.js";
 export * from "./defense.js";
 export * from "./escalations.js";
 export * from "./events.js";
+export * from "./hook-match.js";
 export * from "./merge.js";
 export * from "./model-family.js";
 export * from "./policy.js";

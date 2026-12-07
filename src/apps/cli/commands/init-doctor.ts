@@ -39,6 +39,7 @@ import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import { createOrcaCatalogModelProvider } from "../../../extensions/model-providers/index.js";
 import { computeProbedDefenseTier } from "../../../kernel/defense.js";
 import { evaluateAfkPrerequisites } from "../../../kernel/presence.js";
+import type { ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 
@@ -50,6 +51,7 @@ export interface CliRuntimeContext {
   readonly pollIntervalMs?: number;
   readonly stdinText?: string;
   readonly orca?: Partial<OrcaPort>;
+  readonly forge?: ForgePort;
 }
 
 export interface CliTestHarnessContext extends CliRuntimeContext {

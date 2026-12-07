@@ -926,7 +926,13 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
   return function activate(orca: OrcaWorkerApi): void {
     if (!deps.skipAutoInstallLocal) localCliPath = ensureLocalCliAutoInstalled().installedPath;
-    orca.hooks.on("agent.tool.before", (ev) => evaluateToolBeforeHook(ev));
+    orca.hooks.on("agent.tool.before", (ev) =>
+      evaluateToolBeforeHook(ev, {
+        onNotify: (title, body) => {
+          void orca.host.call("notifications.show", { title, body }).catch(() => {});
+        },
+      }),
+    );
 
     let lastObservedFocusKey: string | null | undefined = undefined;
     let lastPostedFocusKey: string | null | undefined = undefined;

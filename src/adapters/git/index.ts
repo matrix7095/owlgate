@@ -1034,8 +1034,8 @@ export function installPrePushHook(repoRoot: string): {
   const lefthookPath = join(repoRoot, "lefthook.yml");
   if (existsSync(lefthookPath)) {
     const raw = readFileSync(lefthookPath, "utf8");
-    if (!raw.includes("owlgate verify-push")) {
-      const addition = `\npre-push:\n  commands:\n    owlgate:\n      run: owlgate verify-push --stdin\n`;
+    if (!raw.includes("owlgate check-push")) {
+      const addition = `\npre-push:\n  commands:\n    owlgate:\n      run: owlgate check-push --stdin\n`;
       writeFileSync(lefthookPath, `${raw.trimEnd()}${addition}`, "utf8");
     }
     return { mode: "lefthook", path: lefthookPath };
@@ -1045,7 +1045,7 @@ export function installPrePushHook(repoRoot: string): {
   const hooksDir = join(gitDir, "hooks");
   mkdirSync(hooksDir, { recursive: true });
   const hookPath = join(hooksDir, "pre-push");
-  const script = `#!/bin/sh\nexec owlgate verify-push --stdin "$@"\n`;
+  const script = `#!/bin/sh\nexec owlgate check-push --stdin "$@"\n`;
   writeFileSync(hookPath, script, { encoding: "utf8", mode: 0o755 });
   chmodSync(hookPath, 0o755);
   return { mode: "git-hook", path: hookPath };
