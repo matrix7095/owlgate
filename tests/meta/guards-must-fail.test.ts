@@ -183,6 +183,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
           "      - run: VERSION=$(npm run print-versoin)",
           "      - run: echo \"version=$(npm run print-versoin)\"",
           "      - run: node --import tsx tools/missing-tool.ts",
+          "      - run: npx vitest run tests/integration/m3-goals.test.ts",
           "      - run: echo ${{ github.event.pull_request.title }}",
         ].join("\n"),
         "utf8",
@@ -194,6 +195,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.errors.some((e) => e.includes("missing-script"))).toBe(true);
       expect(res.errors.filter((e) => e.includes("print-versoin"))).toHaveLength(2);
       expect(res.errors.some((e) => e.includes("tools/missing-tool.ts"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("tests/integration/m3-goals.test.ts"))).toBe(true);
       expect(res.errors.some((e) => e.includes("untrusted GitHub event expression"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths:
       - "prompts/**"
-      - "src/extensions/gates/**"
-      - "src/extensions/model-providers/**"
+      - "policy/**"
+      - "src/kernel/**"
       - "tests/evals/**"
   schedule:
     - cron: "0 4 * * 0"
@@ -36,4 +36,4 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Verify eval baseline and threshold scorer
-        run: npx vitest run tests/integration/m3-goals.test.ts
+        run: npx vitest run tests/evals/baseline.test.ts
