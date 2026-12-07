@@ -1,29 +1,30 @@
 # Security & Correctness Invariants
 
-Every invariant below maps 1:1 to `tests/invariants/INV-xx.test.ts` (enforced by `npm run check:invariants`).
-Adding, removing, or modifying any invariant requires an ADR under `docs/adr/` and approval from 2 maintainers.
+Every active (non-retired) invariant below maps 1:1 to `tests/invariants/INV-xx.test.ts` (enforced by `npm run check:invariants`).
+Rows marked `v1 已废止` were formally retired in [ADR-0003](./adr/0003-oracle-reviewer-policy-layer.md) and are skipped by `check:invariants`.
+Adding, removing, or modifying any invariant requires an ADR under `docs/adr/` and maintainer review.
 
 | ID | Invariant |
 |---|---|
-| `INV-01` | 证明只来自三种来源：结算为 `APPROVED`/`WAIVE_AND_MERGE` 的运行、`patch-id` 相同的复用、人工签发（4.3） |
-| `INV-02` | 命中 `l2-rules.yaml` 的变更永远不会被自动决策 |
-| `INV-03` | 模型输出不能调低分级 |
-| `INV-04` | 有未解决 P0 或高风险标记时，`WAIVE_AND_MERGE` 必改判 `ESCALATE_HUMAN` |
-| `INV-05` | 四元组变化后，旧裁决不能结算 |
-| `INV-06` | 同一运行并发结算只生效一次 |
-| `INV-07` | `OWLGATE_ACTIVE=1` 时不能发起新门禁 |
-| `INV-08` | 台账迁移不丢任何 `events` 行 |
-| `INV-09` | 证明校验对标签指向、SHA、`mac` 任一不符都返回失败 |
-| `INV-10` | `runs` 从 `events` 重建的结果与当前 `runs` 完全一致 |
-| `INV-11` | `doctor` 报告的防线等级不高于实际探测成功的等级 |
-| `INV-12` | 适配器声明 `conditionalMerge: false` 时，`strict-guard` 模板不会自动合并 |
-| `INV-13` | `pre-receive` 钩子对受保护分支上没有有效证明的更新一律拒绝，钩子自身出错时也拒绝 |
-| `INV-14` | 审查者会话与作者会话相同的运行，不会结算出任何证明 |
-| `INV-15` | 阻断结论里的每一条带 `repro` 的问题，都在 head 上复现且在 base 上不复现（或命中"新增调用"例外） |
-| `INV-16` | 复用证明时，新旧 SHA 的 `patch-id --stable` 必然相同 |
-| `INV-17` | 合并只在回读状态为"已合并、目标为默认分支"后记为完成 |
-| `INV-18` | 放宽门禁的配置变更不会被自动决策 |
-| `INV-19` | worker 环境中不存在证明密钥和平台令牌 |
-| `INV-20` | 人工签发在 `OWLGATE_ACTIVE=1`（门禁 worker 内）或缺少 `--reason` 时一律拒绝 |
-| `INV-21` | `receive`/`detect` 只按 4.8 的三条规则认定主干提交有证明，不认任何其他依据 |
-| `INV-22` | `repro.files` 不会覆盖已被 Git 跟踪的文件，也不会写到工作树之外 |
+| `INV-01` | **v1 已废止**（见 ADR-0003）：v1 取消 HMAC 证明与 `owlgate/attest` 标签，改用平台 `owlgate/review` 提交状态。 |
+| `INV-02` | 命中 `policy/l2-rules.yaml` 的变更永远不会被自动决策（`kernel/risk.ts` 确定性判定 L2，`kernel/policy.ts` 输出 `action: human`）。 |
+| `INV-03` | 模型输出不能调低确定性分级（`kernel/risk.ts` 保持确定性 L2 上限，不接受模型降级）。 |
+| `INV-04` | **v1 已废止**（见 ADR-0003）：v1 删除 `WAIVE_AND_MERGE` 与独立 `arbitrator` 角色，由 Oracle 逐条 `upheld`/`overruled` 裁决取代。 |
+| `INV-05` | **v1 已废止**（见 ADR-0003）：v1 取消四元组结算模型，改用事后核验 `HEAD === head_sha` 且 `git status --porcelain` 为空（退出码 5）。 |
+| `INV-06` | **v1 已废止**（见 ADR-0003）：v1 删除 `settle.ts` 租约结算，防重复派活由重试 UUID 与 `rounds` 主键保证。 |
+| `INV-07` | `OWLGATE_ACTIVE=1` 时不能发起新的审查或 Oracle 派活（`kernel/review-loop.ts#canInitiateGate`）。 |
+| `INV-08` | **v1 已废止**（见 ADR-0003）：v1 启用全新 `owlgate.v1.sqlite`，不读取也不迁移旧版 `ledger.v1.sqlite`。 |
+| `INV-09` | **v1 已废止**（见 ADR-0003）：v1 无本地签名标签与 HMAC-SHA256 校验。 |
+| `INV-10` | **v1 已废止**（见 ADR-0003）：v1 不使用事件溯源 `events`/`runs` 表，直接持久化 `cases`/`rounds`/`findings`/`settings`。 |
+| `INV-11` | **v1 已废止**（见 ADR-0003）：v1 取消 `server`/`receive`/`detect` 三级防线探测。 |
+| `INV-12` | **v1 已废止**（见 ADR-0003）：v1 不接管 PR 合并，也取消 `strict-guard` 预设。 |
+| `INV-13` | **v1 已废止**（见 ADR-0003）：v1 取消服务端 `pre-receive` 证明校验钩子，改用平台 `owlgate/review` 必需状态检查。 |
+| `INV-14` | **v1 已废止**（见 ADR-0003）：v1 不签发证明，且 `reviewer_family: prefer_cross` 在无跨家族可用时允许降级同家族并显式标注。 |
+| `INV-15` | **v1 已废止**（见 ADR-0003）：v1 删除 `preflight.ts` 与双副本复现，改由 Reviewer 在会话中自行按 `repro` 执行复现。 |
+| `INV-16` | **v1 已废止**（见 ADR-0003）：v1 无基于 `patch-id --stable` 的证明复用机制。 |
+| `INV-17` | **v1 已废止**（见 ADR-0003）：v1 不执行合并，合入由代码平台完成。 |
+| `INV-18` | 放宽门禁的配置变更（`.owlgate/policy.yaml`、`policy/l2-rules.yaml` 等策略文件改动）永远不会被自动决策（`kernel/risk.ts` 判为 L2）。 |
+| `INV-19` | **v1 已废止**（见 ADR-0003）：v1 取消 worker `HOME` 隔离与环境变量白名单，也不存在本地签名密钥。 |
+| `INV-20` | 人工跳过（`owlgate review --skip`）在 `OWLGATE_ACTIVE=1` 或缺少非空 `--reason` 时一律拒绝（退出码 2）。 |
+| `INV-21` | **v1 已废止**（见 ADR-0003）：v1 取消 `receive`/`detect` 防线与主干证明认定规则。 |
+| `INV-22` | **v1 已废止**（见 ADR-0003）：v1 内核不再向工作树物化 `repro.files`，工作区篡改由事后核验（退出码 5）兜底。 |

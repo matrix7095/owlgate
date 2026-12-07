@@ -14,10 +14,13 @@ export interface InvariantSyncResult {
 
 export function extractDocInvariantIds(markdown: string): string[] {
   const ids = new Set<string>();
-  const rowRe = /^\|\s*`(INV-\d{2})`\s*\|/gm;
+  const rowRe = /^\|\s*`(INV-\d{2})`\s*\|(.*)$/gm;
   let match: RegExpExecArray | null;
   while ((match = rowRe.exec(markdown)) !== null) {
-    if (match[1]) ids.add(match[1]);
+    const id = match[1];
+    const rest = match[2] ?? "";
+    if (rest.includes("v1 已废止")) continue;
+    if (id) ids.add(id);
   }
   return [...ids].sort();
 }

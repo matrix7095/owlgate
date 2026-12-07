@@ -43,7 +43,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     }
   });
 
-  it("checkInvariantSync fails when an invariant test file is deleted", () => {
+  it("checkInvariantSync fails when an active invariant test file is deleted and skips v1 已废止 rows", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-inv-"));
     try {
       const docPath = join(dir, "invariants.md");
@@ -51,13 +51,14 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       mkdirSync(testsDir, { recursive: true });
       writeFileSync(
         docPath,
-        "| `INV-01` | Rule 1 |\n| `INV-02` | Rule 2 |\n",
+        "| `INV-01` | **v1 已废止**：retired |\n| `INV-02` | Rule 2 |\n| `INV-03` | Rule 3 |\n",
         "utf8",
       );
-      writeFileSync(join(testsDir, "INV-01.test.ts"), "", "utf8");
+      writeFileSync(join(testsDir, "INV-02.test.ts"), "", "utf8");
       const res = checkInvariantSync(docPath, testsDir);
       expect(res.ok).toBe(false);
-      expect(res.missingTests).toEqual(["INV-02"]);
+      expect(res.docIds).toEqual(["INV-02", "INV-03"]);
+      expect(res.missingTests).toEqual(["INV-03"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

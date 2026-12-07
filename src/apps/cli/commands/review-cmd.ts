@@ -26,7 +26,7 @@ import {
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
-import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import {
   buildReviewerSpec,
@@ -37,7 +37,7 @@ import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/for
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
-import type { CliRuntimeContext } from "./init-doctor.js";
+import type { CliRuntimeContext } from "../context.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   collectRangeChangedFiles,
@@ -188,6 +188,10 @@ export async function handleReview(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
 ): Promise<ReviewCommandResult> {
+  const gateCheck = canInitiateGate(ctx.env ?? process.env);
+  if (!gateCheck.allowed) {
+    return failReview("RECURSIVE_GATE_BLOCKED", gateCheck.reason, 2);
+  }
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const branch = resolveCurrentBranch(repoRoot);

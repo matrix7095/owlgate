@@ -34,12 +34,12 @@ import {
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
-import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import type { ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
-import type { CliRuntimeContext } from "./init-doctor.js";
+import type { CliRuntimeContext } from "../context.js";
 import {
   isWorktreeTampered,
   pollWorkerUntilDone,
@@ -605,6 +605,10 @@ export async function handleOracle(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+  const gateCheck = canInitiateGate(ctx.env ?? process.env);
+  if (!gateCheck.allowed) {
+    return errorOutput("oracle", "RECURSIVE_GATE_BLOCKED", gateCheck.reason, 2);
+  }
   const sub = args.positionals[1];
   const target = args.positionals[2];
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);

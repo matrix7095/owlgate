@@ -1,5 +1,5 @@
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
-import { PROTOCOL_VERSION } from "../../kernel/ports.js";
+import { PROTOCOL_VERSION } from "../../kernel/index.js";
 
 export interface ParsedArgs {
   readonly positionals: readonly string[];

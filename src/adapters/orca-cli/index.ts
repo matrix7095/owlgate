@@ -3,8 +3,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
-import type { ModelCatalogEntry } from "../../kernel/seams.js";
-import type { OrcaWorktreeAgent } from "../../ports/orca.js";
+import type { OrcaModelInfo, OrcaWorktreeAgent } from "../../ports/orca.js";
+
+export type ModelCatalogEntry = OrcaModelInfo;
 
 export const MIN_ORCA_VERSION = "1.4.290";
 

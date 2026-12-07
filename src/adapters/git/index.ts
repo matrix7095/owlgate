@@ -1,11 +1,7 @@
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import picomatch from "picomatch";
-import type { Attestation } from "../../contracts/index.js";
-import { ATTESTATION_TAG_PREFIX, attestationTagForSha } from "../../kernel/attestation.js";
-import type { WorktreeQuad } from "../../kernel/ports.js";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -254,21 +250,6 @@ export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: str
   } catch {
   }
   return `local/${fallbackName}`;
-}
-
-export function computeWorktreeQuad(repoRoot: string): WorktreeQuad {
-  const head_sha = runGit(repoRoot, ["rev-parse", "HEAD"]);
-  const tree_sha = runGit(repoRoot, ["rev-parse", "HEAD^{tree}"]);
-  const statusOut = runGitRaw(repoRoot, ["status", "--porcelain=v2"]);
-  const status_hash = createHash("sha256").update(statusOut, "utf8").digest("hex");
-  let stashOut = "";
-  try {
-    stashOut = runGitRaw(repoRoot, ["stash", "list", "--format=%H"]);
-  } catch {
-    stashOut = "";
-  }
-  const stash_hash = createHash("sha256").update(stashOut, "utf8").digest("hex");
-  return { head_sha, tree_sha, status_hash, stash_hash };
 }
 
 export function computePatchId(repoRoot: string, baseSha: string, headSha: string): string {
@@ -959,59 +940,6 @@ export function readCommitIntentSummary(
 export function listTrackedFiles(repoRoot: string): ReadonlySet<string> {
   const out = runGitRaw(repoRoot, ["ls-files", "-z"]);
   return new Set(out.split("\0").filter(Boolean));
-}
-
-export function writeAttestationTag(
-  repoRoot: string,
-  headSha: string,
-  attestation: Attestation,
-): string {
-  const fullRef = attestationTagForSha(headSha);
-  const shortTag = fullRef.replace(/^refs\/tags\//, "");
-  runGit(repoRoot, ["tag", "-f", "-a", shortTag, headSha, "-m", JSON.stringify(attestation)]);
-  return fullRef;
-}
-
-export function readAttestationTag(
-  gitDirOrRepo: string,
-  headSha: string,
-): { readonly tagName: string; readonly tagTargetSha: string; readonly attestation: Attestation } | null {
-  const tagName = attestationTagForSha(headSha);
-  try {
-    const out = runGitRaw(gitDirOrRepo, [
-      "for-each-ref",
-      "--format=%(*objectname)%0a%(contents)",
-      tagName,
-    ]);
-    if (!out) return null;
-    const nl = out.indexOf("\n");
-    if (nl === -1) return null;
-    const tagTargetSha = out.slice(0, nl).trim();
-    const rawMsg = out.slice(nl + 1).trim();
-    if (!/^[0-9a-f]{40}$/.test(tagTargetSha) || !rawMsg) return null;
-    const attestation = JSON.parse(rawMsg) as Attestation;
-    return { tagName, tagTargetSha, attestation };
-  } catch {
-    return null;
-  }
-}
-
-export function pushAttestationTag(repoRoot: string, remote: string, headSha: string): void {
-  const tagName = attestationTagForSha(headSha);
-  runGit(repoRoot, ["push", "--no-verify", remote, tagName]);
-}
-
-export function listLocalAttestationShas(gitDirOrRepo: string): readonly string[] {
-  const out = runGit(gitDirOrRepo, [
-    "for-each-ref",
-    "--format=%(refname)",
-    `${ATTESTATION_TAG_PREFIX}*`,
-  ]);
-  return out
-    .split("\n")
-    .filter(Boolean)
-    .map((ref) => ref.slice(ATTESTATION_TAG_PREFIX.length))
-    .filter((sha) => /^[0-9a-f]{40}$/.test(sha));
 }
 
 export function ensureGitInfoExclude(repoRoot: string, entry = ".owlgate/"): boolean {

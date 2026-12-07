@@ -47,7 +47,6 @@ export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
   "Verify (macos-latest · Node 26)",
   "Verify (windows-latest · Node 24)",
   "Verify (windows-latest · Node 26)",
-  "Formal Verification (TLA+ / TLC)",
   "PR Governance (ADR & Changeset)",
 ];
 

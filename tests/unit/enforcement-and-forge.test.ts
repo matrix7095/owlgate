@@ -13,7 +13,7 @@ import {
 } from "../../src/adapters/forge/status-port.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { evaluateToolBeforeHook } from "../../src/apps/plugin/transport.js";
+import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
@@ -375,7 +375,7 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       writeFileSync(legacyLedger, "legacy", "utf8");
       const docRes = await runCli(["doctor", "--json"], {
         cwd: dir,
-        ledgerPath: legacyLedger,
+        stateDir,
         forge: new GenericGitForgePort(),
         orca: {
           version: async () => "1.4.292",

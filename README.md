@@ -1,57 +1,95 @@
-# owlgate
+# OwlGate
 
-Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot for [Orca](https://orca.dev).
+> [中文文档](./README.zh-CN.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node >= 24](https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg)](package.json)
+**OwlGate v1** is a thin **policy layer and Orca plugin** for multi-agent **Oracle + Reviewer** workflows.
 
-> **Release status**: `0.1.0` (Public MIT Open Source) — M0 (Stability Skeleton), M1 (Kernel, 4 Gates, 4 Forge Adapters, Worktree Pool, Empirical Sandbox, Full CLI), M2 (Orca Trusted-Worker Plugin, Cockpit Panel, `.owlgate` Verdict Editor), and M3 (Documentation & G1–G5 Verification) are implemented with cross-platform GitHub Actions CI (`Linux` / `macOS` / `Windows` × Node `24` / `26`) and TLA+ TLC verification.
+OwlGate does not run its own agent sandbox, worktree pool, signing keys, or PR merger. Instead, it delegates execution to **Orca** (`>= 1.4.292`) and delegates merge blocking to your **Git forge** via the `owlgate/review` commit status, focusing solely on three decisions:
 
-## Quick Start (< 60 s, Zero Required Config)
+1. **When to review** (declarative rules in `.owlgate/policy.yaml` + deterministic L2 guardrails in `policy/l2-rules.yaml`).
+2. **Which role to dispatch** (**Oracle** vs **Reviewer**).
+3. **Which agent and model to use** (ordered candidate chains with `prefer_cross` / `require_cross` / `any` family control).
 
-Requires Node.js `>= 24.0.0` (uses built-in `node:sqlite` WAL).
+## Two Roles
 
-```sh
-npm ci
-npm run build
-node bin/owlgate.mjs init --json
-node bin/owlgate.mjs doctor --json
-node bin/owlgate.mjs submit --json
+| Role | Responsibility | Model Selection | Session Lifecycle |
+|---|---|---|---|
+| **Oracle** | Pre-coding plan review (`oracle plan`), L1 proxy decisions while resting (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` (default effort `xhigh`, no family exclusion) | One session per question/case |
+| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `review.reviewer_family` (`prefer_cross` default) | Reused per branch via `--terminal` until `rotate_after_rounds` / `rotate_after_tokens`, closed on `PASS` |
+
+## Quick Start
+
+Requirements: **Node.js >= 24.0.0** and **Orca >= 1.4.292**.
+
+```bash
+# 1. Initialize .owlgate/policy.yaml, install local pre-push hook, and set `owlgate/review` as required status check
+owlgate init
+
+# 2. Verify Orca version, available models, candidate chains, forge permissions, and hooks
+owlgate doctor
+
+# 3. Dry-run your policy against the current diff (no dispatch, no status write)
+owlgate policy test
+
+# 4. Run Reviewer on the current HEAD (inside an Orca terminal)
+owlgate review
+
+# 5. Inspect why a rule/model was chosen
+owlgate why HEAD
 ```
 
-See [Getting Started Guide](docs/guide/getting-started.md) for single-vendor and multi-vendor setups.
+### Escape Hatches (Never Deadlocking)
 
-## Key Capabilities
+- Every non-zero exit of `owlgate review` prints a ready-to-run skip command on its last line:
+  ```bash
+  owlgate review --skip --reason "<reason>"
+  ```
+- Set `enforce: false` in `.owlgate/policy.yaml` (or run `owlgate config set enforce false`) to downgrade hooks and `check-push` to warn-only.
+- If `.owlgate/policy.yaml` has a syntax/schema error, `git push` is **not** blocked; Orca notifies you to fix the config.
 
-- **Platform-Independent Cryptographic Attestations**: RFC 8785 canonicalized HMAC-SHA256 signed annotated Git tags (`refs/tags/owlgate/attest/<head_sha>`) verified server-side across three defense tiers (`server` / `receive` / `detect`).
-- **Four Built-In Forge Adapters**: `github` (github.com & GHES), `gitlab` (SaaS & self-managed CE/EE), `gitea` (Gitea & Forgejo), and `generic-git` (bare repos / `pre-receive`).
-- **Empirical Verification (`INV-15`)**: Every blocking P0/P1 finding with a `repro` command is re-executed twice on `head` and once on `base` inside a 2-slot isolated worktree pool (`.owlgate/pool/{a,b}`). Pre-existing `base` failures downgrade to follow-ups instead of blocking unrelated PRs.
-- **Deterministic L2 Guardrails (`INV-02`, `INV-03`, `INV-18`)**: Sensitive paths (`policy/l2-rules.yaml`), destructive commands, and gate-relaxation config diffs are deterministically L2. Models can only escalate risk, never downgrade.
-- **Overnight Autopilot & Morning `ketchup`**: Delegates reversible L1 forks with mandatory `rollback_plan` when resting; pauses on L2; produces schema-validated `ketchup` morning briefings, TSV decision trails, and P13 fix-hierarchy `insights`.
-- **Orca Cockpit Plugin (M2)**: `trusted-worker` plugin with 360 px right-sidebar cockpit (`总览` / `运行` / `记录` / `设置`), remote host synchronization over Orca's terminal channel (`--frame` base64 + SHA-256, zero SSH setup), `agent.tool.before` early guard, and `.owlgate` split-pane verdict editor.
+## CLI Reference (v1)
 
-## Guides & Reference
+| Command | Description |
+|---|---|
+| `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
+| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE`, models, candidate chains, forge token, and hooks |
+| `owlgate review [--pr <n>] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
+| `owlgate review --skip --reason <text>` | Explicitly approve current HEAD (`owlgate/review = success`, description prefixed with `用户跳过`) |
+| `owlgate oracle plan <file>` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
+| `owlgate oracle decide <file>` | L1 proxy decision while `resting` (`DECIDE` with non-empty `rollback_plan` / `ESCALATE_HUMAN`) |
+| `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
+| `owlgate dispute <case_id> <finding_id> --reason <text>` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
+| `owlgate policy test [--event <e>] [--json]` | Dry-run policy rules and model selection on current diff |
+| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
+| `owlgate status [--json]` | List current branch review states and recent Oracle cases |
+| `owlgate report [--since <iso>] [--json]` | Period/morning summary for Orca automations |
+| `owlgate presence online\|resting` | Set presence state (governs `oracle decide`) |
+| `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
+| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
+| `owlgate config show\|set\|path` | Inspect or edit `.owlgate/policy.yaml` |
+| `owlgate version` | Print CLI version and protocol range |
 
-- [中文说明 (README.zh-CN.md)](README.zh-CN.md)
-- [Getting Started](docs/guide/getting-started.md)
-- [Forge & Server-Side Enforcement](docs/guide/forges.md)
-- [Overnight Autopilot & Ketchup](docs/guide/overnight-autopilot.md)
-- [Extending owlgate (1 Dir + 1 PR)](docs/guide/extending.md)
-- [Architecture](ARCHITECTURE.md)
-- [Security Invariants (`INV-01`..`INV-22`)](docs/invariants.md)
-- [Rules & Enforcers](docs/rules.md)
-- [Stability & Forge Support Matrix](docs/stability.md)
-- [Wire Protocol & Framing](docs/protocol.md)
-- [Dependencies Policy](docs/dependencies.md)
-- [ADR-0001](docs/adr/0001-architecture-and-decisions.md)
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
+### Unified Exit Codes
 
-## Local Verification (Equals PR CI)
+`0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
 
-```sh
-npm run verify
-```
+### Removed v0 Commands
 
-## License
+Invoking any removed v0 command (`submit`, `plan-review`, `decision`, `show`, `dismiss`, `verify-push`, `attest`, `merge`, `audit`, `ketchup`, `trail`, `insights`, `key`, `forge`, `self`) exits with code `1` (`未知命令`) and prints the exact v1 replacement command.
 
-MIT — see [LICENSE](LICENSE).
+## Orca Plugin Panel
+
+The sidebar panel (`src/apps/plugin/panel.tsx`) exposes three read-only tabs without duplicating conversation logs:
+
+- **Reviewer**: branch, verdict, round count, arbitration/same-family badges, model, `totalTokens` (read from Orca `agent.listSessions`). Clicking a row focuses a running terminal, resumes an ended session via `agent.resume`, or opens the worktree if history is gone.
+- **Oracle**: plan/decision/arbitration cases with conclusion, model, `totalTokens`, and session jump.
+- **Policy**: candidate chains, rule list, and a live **"用当前改动试跑"** button.
+
+## Documentation
+
+- [Getting Started](./docs/guide/getting-started.md)
+- [Forge Integrations (GitHub / GitLab / Gitea / generic-git)](./docs/guide/forges.md)
+- [Resting Mode & Automations](./docs/guide/overnight-autopilot.md)
+- [Architecture & Extending Policy](./docs/guide/extending.md)
+- [Protocol, Schemas & Storage](./docs/protocol.md)
+- [ADR-0003: Oracle + Reviewer Policy Layer](./docs/adr/0003-oracle-reviewer-policy-layer.md)

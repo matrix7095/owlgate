@@ -1,32 +1,57 @@
-# Overnight Autopilot, Presence & Ketchup
+# Resting Mode & Automated Briefings (OwlGate v1)
 
-## Risk Tiers (Section 3.2)
+OwlGate v1 supports unattended work through two lightweight mechanisms: **Presence-gated Oracle L1 decisions** and **`owlgate report` morning summaries**.
 
-1. **Deterministic L2 (`policy/l2-rules.yaml` + built-in gate-relaxation detection)**: Always stops and waits for a human (`INV-02`, `INV-18`). Models can never downgrade L2 (`INV-03`).
-2. **Reversible L1**:
-   - When **online**: `owlgate decision` returns `ask_human`.
-   - When **resting**: delegates to Oracle, returning `DECIDE <option_id>` with a mandatory non-empty `rollback_plan` (or `ESCALATE_HUMAN`).
-3. **Local L0**: Proceeds without blocking.
+## 1. Presence (`online` vs `resting`)
 
-## Presence Resolution Order (Section 3.5)
+```bash
+# Check current state
+owlgate presence
 
-1. Manual override: `owlgate presence set online|resting --for 8h` (stored with TTL in `kv.presence_override`).
-2. `afk-autopilot` preset (all-day resting **only** if all 4 prerequisites pass; otherwise automatically falls back to `balanced-overnight`).
-3. Configured `overnightWindow` (default `23:00–09:00` in your configured timezone).
-4. Default: `online`.
+# Enable resting mode (allows Oracle L1 proxy decisions)
+owlgate presence resting
 
-### Unlocking `afk-autopilot` (P10)
-
-All 4 metrics must hold per repository (inspected via `owlgate doctor --json`):
-1. At least 1 `preflight` command configured and passing on default branch within 7 days.
-2. At least 10 online completed gate runs within 14 days.
-3. Human override rate `<= 20%` across those runs.
-4. Defense tier is `server` or `receive`.
-
-## Morning Review Commands
-
-```sh
-owlgate ketchup --json          # Structured morning brief (< 60 s read, unmerged action items)
-owlgate trail --since 2026-12-05T23:00:00Z --json  # Append-only TSV decision trail
-owlgate insights --days 7 --json # Recurring rejection clusters ranked by P13 fix hierarchy
+# Return to online mode (all L1 forks ask the human directly)
+owlgate presence online
 ```
+
+- When `presence` is **`online`** (default): `owlgate oracle decide <options.yaml>` does **not** dispatch an Orca worker and exits with code `3` (`ask_human`).
+- When `presence` is **`resting`**: `owlgate oracle decide <options.yaml>` dispatches Oracle (first available model in `roles.oracle`) to choose among `>= 2` reversible options.
+  - Every `DECIDE` response **must** include a non-empty `rollback_plan` (validated against `oracle-conclusion.schema.json`).
+  - L2 changes (`policy/l2-rules.yaml`) are **never** auto-decided regardless of presence state.
+
+### Options File Format (`options.yaml`)
+
+```yaml
+question: Which cache eviction policy should we adopt for local index reads?
+context: Both options are isolated to src/cache.ts and fully reversible.
+options:
+  - id: lru_256
+    label: LRU (256 entries)
+    description: Bounded memory with simple eviction.
+  - id: ttl_60s
+    label: TTL (60 seconds)
+    description: Automatic staleness expiry without size tracking.
+```
+
+## 2. Pause & Resume New Dispatches
+
+```bash
+owlgate pause
+owlgate resume
+```
+
+While paused, `owlgate review` and `owlgate oracle` refuse new dispatches (exit code `2`) while `owlgate review --skip --reason <text>` remains available.
+
+## 3. Morning / Periodic Report (Orca Automation)
+
+```bash
+owlgate report --since 2026-12-07T00:00:00Z
+owlgate report --since 2026-12-07T00:00:00Z --json
+```
+
+Summarizes all cases in `owlgate.v1.sqlite` updated since `--since` (defaults to last 24 hours):
+- Reviewer totals (`PASS`, `BLOCK`, `skipped`, `tampered`, same-family fallbacks)
+- Explicit skip list with reasons
+- Oracle totals (`plan`, `decide`, `arbitrate`)
+- Items awaiting human attention (`status = human`)

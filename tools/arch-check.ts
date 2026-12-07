@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 
-export type ArchLayer = "contracts" | "ports" | "kernel" | "extensions" | "adapters" | "apps";
+export type ArchLayer = "contracts" | "ports" | "kernel" | "adapters" | "apps";
 
 export interface ArchViolation {
   readonly rule: "layering" | "kernel-purity";
@@ -28,35 +28,9 @@ const ALLOWED_DOWNWARD_LAYERS: Readonly<Record<ArchLayer, ReadonlySet<ArchLayer>
   contracts: new Set(["contracts"]),
   ports: new Set(["contracts", "ports"]),
   kernel: new Set(["contracts", "ports", "kernel"]),
-  extensions: new Set(["contracts", "ports", "kernel", "extensions"]),
   adapters: new Set(["contracts", "ports", "kernel", "adapters"]),
-  apps: new Set(["contracts", "ports", "kernel", "extensions", "adapters", "apps"]),
+  apps: new Set(["contracts", "ports", "kernel", "adapters", "apps"]),
 };
-
-const NODE_BUILTINS = new Set([
-  "assert",
-  "buffer",
-  "child_process",
-  "crypto",
-  "dns",
-  "events",
-  "fs",
-  "http",
-  "https",
-  "net",
-  "os",
-  "path",
-  "perf_hooks",
-  "process",
-  "readline",
-  "sqlite",
-  "stream",
-  "timers",
-  "tls",
-  "url",
-  "util",
-  "worker_threads",
-]);
 
 const MAX_SOFT_LINES = 400;
 
@@ -81,19 +55,12 @@ function classifyLayer(relFromSrc: string): ArchLayer | null {
     top === "contracts" ||
     top === "ports" ||
     top === "kernel" ||
-    top === "extensions" ||
     top === "adapters" ||
     top === "apps"
   ) {
     return top;
   }
   return null;
-}
-
-function isNodeSpecifier(spec: string): boolean {
-  if (spec.startsWith("node:")) return true;
-  const root = spec.split("/")[0] ?? "";
-  return NODE_BUILTINS.has(root);
 }
 
 export function analyzeArchitecture(srcRoot: string): ArchReport {
@@ -182,13 +149,6 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
           file: `src/${relFromSrc}`,
           line,
           message: `Contracts layer must not import external package "${spec}".`,
-        });
-      } else if (layer === "extensions" && isNodeSpecifier(spec)) {
-        violations.push({
-          rule: "layering",
-          file: `src/${relFromSrc}`,
-          line,
-          message: `Extensions layer must not import Node I/O module "${spec}".`,
         });
       }
     };

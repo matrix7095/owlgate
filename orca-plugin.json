@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "description": "Policy layer for Oracle + Reviewer workflows on Orca.",
   "author": {
     "name": "matrix7095",
@@ -13,10 +13,10 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate wordmark with an owl mark beside the sidebar panel: run status, review stats, and recent records with branch, model, token usage and duration."
+    "alt": "OwlGate sidebar panel with Reviewer, Oracle, and Policy tabs."
   },
   "engines": {
-    "orca": ">=1.4.290"
+    "orca": ">=1.4.292"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -32,17 +32,6 @@
         },
         "entry": "src/apps/plugin/panel.tsx",
         "ui": "components"
-      }
-    ],
-    "customEditors": [
-      {
-        "id": "owlgate-verdict",
-        "title": "OwlGate Verdict",
-        "extensions": [
-          ".owlgate"
-        ],
-        "entry": "src/apps/plugin/verdict-editor.ts",
-        "frame": "isolated"
       }
     ],
     "hooks": [
@@ -81,15 +70,6 @@
         "tooltip": "OwlGate: toggle the sidebar",
         "command": "owlgate.toggle"
       }
-    ],
-    "settings": [
-      {
-        "key": "notifyNeedsYou",
-        "title": "Desktop notification for Needs You",
-        "description": "Show a desktop notification when a new escalation needs your decision. Escalations from an Orca orchestration task go to its decision gate instead.",
-        "type": "boolean",
-        "default": true
-      }
     ]
   },
   "capabilities": [
@@ -100,12 +80,6 @@
       "kind": "workspace:write"
     },
     {
-      "kind": "terminal:send"
-    },
-    {
-      "kind": "terminal:read"
-    },
-    {
       "kind": "agent:read"
     },
     {
@@ -113,12 +87,6 @@
     },
     {
       "kind": "history:read"
-    },
-    {
-      "kind": "storage:own"
-    },
-    {
-      "kind": "settings:own"
     },
     {
       "kind": "notifications:show"

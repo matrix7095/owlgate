@@ -275,7 +275,6 @@ describe("release workflow wiring", () => {
     const nodeList = (nodeRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
     const expectedCiChecks = [
       ...osList.flatMap((os) => nodeList.map((node) => `Verify (${os} · Node ${node})`)),
-      "Formal Verification (TLA+ / TLC)",
       "PR Governance (ADR & Changeset)",
     ];
     expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);

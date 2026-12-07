@@ -2,19 +2,23 @@ import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
-import { classifyRisk } from "../../src/kernel/classify.js";
+import { loadPolicy } from "../../src/adapters/fs/policy.js";
+import { decide } from "../../src/kernel/policy.js";
+import { assessRisk } from "../../src/kernel/risk.js";
 
 describe("INV-02: changes matching l2-rules.yaml are never auto-decided", () => {
   const rules = loadL2RulesFromYaml(join(process.cwd(), "policy", "l2-rules.yaml"));
   const glob = new PicomatchGlobMatcher();
+  const loadedPolicy = loadPolicy(process.cwd());
+  if (!loadedPolicy.ok) throw new Error(loadedPolicy.error);
 
-  it("forbids auto-decision whenever any L2 path, command, or change_type hits", () => {
+  it("classifies L2 hits deterministically and policy outputs action=human", () => {
     fc.assert(
       fc.property(
         fc.constantFrom("db/migrations/001.ts", "auth/login.ts", "billing/charge.ts", "schema.sql"),
         fc.constantFrom("L0" as const, "L1" as const, "L2" as const),
         (l2Path, modelTier) => {
-          const result = classifyRisk(
+          const risk = assessRisk(
             {
               changedPaths: [l2Path],
               commands: [],
@@ -24,8 +28,23 @@ describe("INV-02: changes matching l2-rules.yaml are never auto-decided", () => 
             rules,
             glob,
           );
-          expect(result.tier).toBe("L2");
-          expect(result.autoDecisionAllowed).toBe(false);
+          expect(risk.tier).toBe("L2");
+          expect(risk.autoDecisionAllowed).toBe(false);
+
+          const decision = decide(
+            loadedPolicy.policy,
+            {
+              event: "push",
+              changedFiles: [{ path: l2Path, added: 5, deleted: 2 }],
+              risk: risk.tier,
+              authorAgent: "claude",
+              authorFamily: "claude",
+              available: [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+              reviewState: null,
+            },
+            glob,
+          );
+          expect(decision.action).toBe("human");
         },
       ),
     );

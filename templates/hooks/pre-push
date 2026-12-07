@@ -1,0 +1,3 @@
+#!/bin/sh
+# OwlGate v1 local pre-push hook (installed by `owlgate init`).
+exec owlgate check-push --stdin "$@"

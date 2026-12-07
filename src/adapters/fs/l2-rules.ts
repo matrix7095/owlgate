@@ -1,8 +1,7 @@
 import { readFileSync } from "node:fs";
 import picomatch from "picomatch";
 import { parse as parseYaml } from "yaml";
-import type { L2RuleSet } from "../../kernel/classify.js";
-import type { GlobMatcher } from "../../kernel/ports.js";
+import type { GlobMatcher, L2RuleSet } from "../../kernel/risk.js";
 
 export class PicomatchGlobMatcher implements GlobMatcher {
   match(pattern: string, path: string): boolean {

@@ -1,7 +1,36 @@
 import type { OwlGatePolicy } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
-import type { L2RuleSet } from "./classify.js";
-import type { GlobMatcher, RiskTier } from "./ports.js";
+
+export type RiskTier = "L0" | "L1" | "L2";
+
+export interface GlobMatcher {
+  match(pattern: string, path: string): boolean;
+}
+
+export interface L2PathRule {
+  readonly id: string;
+  readonly pattern: string;
+  readonly reason: string;
+}
+
+export interface L2CommandRule {
+  readonly id: string;
+  readonly regex: string;
+  readonly reason: string;
+}
+
+export interface L2ChangeTypeRule {
+  readonly id: string;
+  readonly type: RiskChangeType;
+  readonly reason: string;
+}
+
+export interface L2RuleSet {
+  readonly version: number;
+  readonly path_globs: readonly L2PathRule[];
+  readonly command_patterns: readonly L2CommandRule[];
+  readonly change_types: readonly L2ChangeTypeRule[];
+}
 
 export type RiskChangeType =
   | "schema_change"

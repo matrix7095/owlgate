@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
-import type { L2RuleSet } from "../../kernel/classify.js";
+import type { L2RuleSet } from "../../kernel/risk.js";
 import { loadL2RulesFromYaml } from "./l2-rules.js";
 import { resolvePackagedAsset } from "./package-asset.js";
 

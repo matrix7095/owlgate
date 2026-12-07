@@ -2,6 +2,19 @@ import type { ReviewerConclusion } from "../contracts/index.js";
 import type { FindingSeverity, FindingStatus } from "../ports/store.js";
 import { assertNever } from "./assert-never.js";
 
+/** INV-07 / INV-20: Prevent recursive gate/skip initiation inside an active OwlGate worker. */
+export function canInitiateGate(
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly allowed: true } | { readonly allowed: false; readonly reason: string } {
+  if (env["OWLGATE_ACTIVE"] === "1") {
+    return {
+      allowed: false,
+      reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1.",
+    };
+  }
+  return { allowed: true };
+}
+
 export interface ReviewerSessionRef {
   readonly agent: string;
   readonly model: string;

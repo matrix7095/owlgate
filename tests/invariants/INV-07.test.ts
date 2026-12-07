@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canInitiateGate } from "../../src/kernel/events.js";
+import { canInitiateGate } from "../../src/kernel/review-loop.js";
 
 describe("INV-07: new gate initiation is blocked when OWLGATE_ACTIVE=1", () => {
   it("blocks initiation when OWLGATE_ACTIVE=1", () => {

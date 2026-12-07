@@ -7,7 +7,7 @@ import type {
 import type { OrcaEffort } from "../ports/orca.js";
 import { assertNever } from "./assert-never.js";
 import { inferModelFamily, isProvenCrossFamily } from "./model-family.js";
-import type { GlobMatcher, RiskTier } from "./ports.js";
+import type { GlobMatcher, RiskTier } from "./risk.js";
 
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
 

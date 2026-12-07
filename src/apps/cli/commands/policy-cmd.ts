@@ -27,7 +27,7 @@ import {
 import { assessRisk } from "../../../kernel/risk.js";
 import type { OrcaWorktreeAgent } from "../../../ports/orca.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
-import type { CliRuntimeContext } from "./init-doctor.js";
+import type { CliRuntimeContext } from "../context.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 

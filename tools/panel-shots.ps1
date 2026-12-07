@@ -2,14 +2,14 @@
 # Run in an interactive desktop session so Orca's window can be minimized before --act / --theme captures.
 #
 #   powershell -File tools\panel-shots.ps1 -Plugin local.owlgate -Out $env:TEMP\og-shots
-#   powershell -File tools\panel-shots.ps1 -Mode scenario -Views 'idle,needs_you,history,resting_scheduled'
+#   powershell -File tools\panel-shots.ps1 -Mode scenario -Views 'reviewer_empty,reviewer_data,oracle_empty,oracle_data,policy_data,jump_missing'
 #
 # Captures all core views across dark/light themes and 360/480px widths, then restores Orca's window.
 param(
   [string]$Plugin = 'local.owlgate',
   [ValidateSet('live', 'scenario')][string]$Mode = 'live',
   [string]$Out = "$env:TEMP\og-shots\$(Get-Date -Format yyyyMMdd-HHmmss)",
-  [string]$Views = 'main,history,models,defense,system',
+  [string]$Views = 'reviewer,oracle,policy',
   [string]$Themes = 'dark,light',
   [string]$Widths = '360,480'
 )
@@ -41,11 +41,9 @@ public static class W {
 '@
 # PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI: escape both.
 $acts = @{
-  'main' = $null
-  'history' = '[{\"select\":{\"label\":\"\u89c6\u56fe\"},\"value\":\"history\"}]'
-  'models' = '[{\"press\":{\"label\":\"\u8bbe\u7f6e\"}}]'
-  'defense' = '[{\"press\":{\"label\":\"\u8bbe\u7f6e\"}},{\"select\":{\"label\":\"\u8bbe\u7f6e\u9879\"},\"value\":\"defense\"}]'
-  'system' = '[{\"press\":{\"label\":\"\u8bbe\u7f6e\"}},{\"select\":{\"label\":\"\u8bbe\u7f6e\u9879\"},\"value\":\"system\"}]'
+  'reviewer' = $null
+  'oracle' = '[{\"select\":{\"label\":\"OwlGate \u89c6\u56fe\"},\"value\":\"oracle\"}]'
+  'policy' = '[{\"select\":{\"label\":\"OwlGate \u89c6\u56fe\"},\"value\":\"policy\"}]'
 }
 $orcaPids = [System.Collections.Generic.HashSet[uint32]]::new([uint32[]](Get-Process -Name Orca -EA SilentlyContinue | % { [uint32]$_.Id }))
 $wins = [W]::FindByPids($orcaPids)

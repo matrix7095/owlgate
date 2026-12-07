@@ -1,21 +1,60 @@
-# Extending owlgate (1 Directory + 1 PR)
+# Architecture & Extending Policy (OwlGate v1)
 
-`owlgate` exposes exactly three stable extension seams (`src/kernel/seams.ts`), each with an integer `apiVersion` and mandatory conformance tests (`tests/conformance/seams.test.ts`):
+## Clean Layering
 
-1. **`GateHandler`** (`src/extensions/gates/`) — defines a gate's prompt context, allowed verdict decisions, and push-blocking behavior.
-2. **`ModelProvider`** (`src/extensions/model-providers/`) — lists models and chooses primary + fallback targets honoring cross-family preference.
-3. **`ForgeAdapter`** (`src/adapters/forge/<platform>/`) — declares `ForgeCapabilities` and implements PR status read, conditional SHA merge, deduplicated follow-up issue creation, and check re-run.
+OwlGate enforces strict downward dependencies via `tools/arch-check.ts` and `tests/arch/layering.test.ts`:
 
-## Adding a New Preset
+```text
+apps  ->  adapters  ->  kernel  ->  ports  ->  contracts
+```
 
-1. Add the preset enum value to `contracts/schemas/config.schema.json` (additive enum change is backward-compatible).
-2. Run `npm run contracts:generate` to update `src/contracts/`.
-3. Add the preset entry in `src/extensions/presets/index.ts`.
-4. Run `npm run verify` and attach a changeset via `npx changeset`.
+| Layer | Directory | Rules |
+|---|---|---|
+| **Contracts** | `src/contracts/` | Auto-generated from `contracts/schemas/*.schema.json`; zero runtime external imports |
+| **Ports** | `src/ports/` | Pure TypeScript interfaces (`OrcaPort`, `ForgePort`, `StorePort`); zero `node:*` or external imports |
+| **Kernel** | `src/kernel/` | Pure deterministic logic (`policy.ts`, `risk.ts`, `roles.ts`, `oracle-roles.ts`, `review-loop.ts`, `hook-match.ts`, `model-family.ts`); zero I/O, clock, randomness, or `process.env` |
+| **Adapters** | `src/adapters/` | Concrete I/O implementations (`orca-cli/`, `forge/`, `git/`, `fs/`, `sqlite/`) |
+| **Apps** | `src/apps/` | CLI (`cli/`), shared local gate (`shared/`), and Orca plugin (`plugin/`) |
 
-## Adding a Community `ForgeAdapter`
+All `orca` CLI invocations live strictly in `src/adapters/orca-cli/`, and all Orca Host API calls live strictly in `src/apps/plugin/`.
 
-1. Create `src/adapters/forge/<name>/index.ts` implementing `ForgeAdapter` (`apiVersion: 1`).
-2. Register it in `src/adapters/forge/index.ts` and `src/adapters/forge/detect.ts`.
-3. Add recorded HTTP transcripts under `tests/fixtures/forge-transcripts/` and include your adapter in `tests/conformance/seams.test.ts`.
-4. Ensure `npm run verify` passes with zero layering violations (`adapters/` may import `kernel/` and `contracts/`, never `extensions/` or `apps/`).
+## Customizing `.owlgate/policy.yaml`
+
+Place `.owlgate/policy.yaml` in your repository root (or run `owlgate init`). Rules are evaluated top-to-bottom; first match wins.
+
+```yaml
+version: 1
+enforce: true
+
+roles:
+  oracle:
+    - { agent: claude, model: claude-opus-5-5, effort: xhigh }
+    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }
+  reviewer:
+    - { agent: codex, model: gpt-6.2-astra, effort: high }
+    - { agent: claude, model: claude-opus-5-5, effort: high }
+
+review:
+  reviewer_family: prefer_cross # prefer_cross | require_cross | any
+  arbitrate_after: 3
+  max_rounds: 6
+  rotate_after_rounds: 3
+  rotate_after_tokens: 150000
+  timeout_minutes: 15
+
+rules:
+  - when: { risk: L2 }
+    then: { action: human }
+  - when: { paths: ["**/*.md", "docs/**"], only: true }
+    then: { action: skip }
+  - when: { lines_changed: "< 20", event: push }
+    then: { action: review, effort: medium }
+  - default:
+    then: { action: review }
+```
+
+Test any edit immediately with `owlgate policy test`.
+
+## Deterministic L2 Guardrails (`policy/l2-rules.yaml`)
+
+High-risk paths (`db/migrations/**`, `auth/**`, `billing/**`, `**/*.sql`, `policy/l2-rules.yaml`, `.env*`), destructive commands, and policy relaxations are classified as `L2` by `src/kernel/risk.ts`. Model outputs cannot downgrade deterministic `L2` classifications (`INV-02`, `INV-03`, `INV-18`).

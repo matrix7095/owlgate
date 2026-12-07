@@ -1,43 +1,30 @@
-# owlgate/attest template for GitHub Actions (Section 4.3 & 4.8)
-# Uses pull_request_target WITHOUT checking out or running untrusted PR code,
-# so fork PRs can safely verify maintainer-issued attestation tags.
-name: owlgate/attest
+# OwlGate v1 — GitHub Actions commit status check (optional mirror of required status `owlgate/review`)
+# Recommended: configure `owlgate/review` directly as a Required Status Check on your default branch
+# via `owlgate init` or GitHub Branch Protection / Rulesets.
+name: OwlGate Review Status Check
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
+  statuses: read
 
 jobs:
-  attest:
-    name: owlgate/attest
+  check-owlgate-review:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - name: Verify signed attestation tag (no PR code checkout)
+      - name: Verify owlgate/review commit status is success
         env:
-          OWLGATE_ATTEST_KEY: ${{ secrets.OWLGATE_ATTEST_KEY }}
-          OWLGATE_ATTEST_KEY_PREV: ${{ secrets.OWLGATE_ATTEST_KEY_PREV }}
-          OWLGATE_BIN_URL: ${{ vars.OWLGATE_BIN_URL }}
-          OWLGATE_BIN_SHA256: ${{ vars.OWLGATE_BIN_SHA256 }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REPO_URL: https://github.com/${{ github.repository }}.git
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
         run: |
-          set -eu
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "$WORK_DIR"' EXIT
-          cd "$WORK_DIR"
-          git init --bare repo.git >/dev/null
-          git --git-dir=repo.git fetch --no-tags "$REPO_URL" \
-            "refs/tags/owlgate/attest/${PR_HEAD_SHA}:refs/tags/owlgate/attest/${PR_HEAD_SHA}"
-          if [ -n "${OWLGATE_BIN_URL:-}" ]; then
-            curl -fsSL "$OWLGATE_BIN_URL" -o owlgate.mjs
-            if [ -n "${OWLGATE_BIN_SHA256:-}" ]; then
-              printf '%s  owlgate.mjs\n' "$OWLGATE_BIN_SHA256" | sha256sum -c -
-            fi
-            node owlgate.mjs attest verify --git-dir repo.git --sha "$PR_HEAD_SHA"
-          else
-            owlgate attest verify --git-dir repo.git --sha "$PR_HEAD_SHA"
+          STATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/status" \
+            --jq '.statuses[] | select(.context == "owlgate/review") | .state' | head -n 1)
+          echo "owlgate/review state for ${HEAD_SHA}: ${STATE:-missing}"
+          if [ "${STATE}" != "success" ]; then
+            echo "Commit ${HEAD_SHA} does not have owlgate/review=success. Run 'owlgate review' locally."
+            exit 1
           fi
