@@ -1,5 +1,5 @@
 import {
-  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, env, files, Heading, IconButton, Image, Input,
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, env, files, Grid, Heading, IconButton, Image, Input,
   KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Slider, Spinner, Stack, Switch, Tab, Tabs, Text,
   type PanelContext,
 } from "orca";
@@ -141,11 +141,13 @@ export function formatFullTime(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())} (${formatUtcOffset(d)})`;
 }
-export function formatLocalClock(iso: string): string {
+export function formatLocalClock(iso: string, includeSeconds = true): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  return includeSeconds
+    ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+    : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 function formatTimezoneLabel(tz: string): string {
   try {
@@ -912,6 +914,9 @@ export default function Panel() {
           const effortIdx = Math.max(0, levels.findIndex((lv) => lv.value === (e.effort ?? DEFAULT_EFFORT)));
           const hasCurrentInList = filtered.some((m) => m.agent === e.agent && m.model === e.model);
           const candIcon = modelIconPath(e.agent, e.model, isDarkTheme);
+          const candFound = models.find((m) => m.agent === e.agent && m.model === e.model);
+          const candModelName = candFound ? modelName(candFound) : e.model || "选择模型";
+          const candMeta = `${AGENT_LABELS[e.agent] ?? e.agent} · ${EFFORT_LABELS[e.effort ?? DEFAULT_EFFORT] ?? e.effort ?? "默认"}`;
           return (
             <Stack key={`${role}-${i}`} gap="xs">
               <Row gap="xs" align="center">
@@ -925,9 +930,12 @@ export default function Panel() {
                     <Row {...RB} gap="xs">
                       <Row {...RA}>
                         {candIcon ? <Image src={candIcon} alt="" size="xs" /> : null}
-                        <Text size="xs" truncate>{candidateSummary(e, models)}</Text>
+                        <Stack gap="none">
+                          <Text size="xs" weight="medium" truncate>{candModelName}</Text>
+                          <Text {...MX} truncate>{candMeta}</Text>
+                        </Stack>
                       </Row>
-                      <Text {...MX}>{isOpen ? "▲" : "▼"}</Text>
+                      <Text {...MX}>{isOpen ? "收起" : "切换"}</Text>
                     </Row>
                   </ListItem>
                 </Box>
@@ -954,6 +962,7 @@ export default function Panel() {
                   <Row gap="xs" wrap align="center">
                     {orderedAgents.map((ag) => {
                       const active = !q && tabAgent === ag;
+                      const agIcon = modelIconPath(ag, "", isDarkTheme);
                       return (
                         <Button
                           key={ag}
@@ -962,7 +971,10 @@ export default function Panel() {
                           disabled={locked}
                           onPress={() => { set(pickerAgent, ag); set(pickerQuery, ""); }}
                         >
-                          {AGENT_LABELS[ag] ?? ag}
+                          <Row gap="xs" align="center">
+                            {agIcon ? <Image src={agIcon} alt="" size="xs" /> : null}
+                            <Text size="xs">{AGENT_LABELS[ag] ?? ag}</Text>
+                          </Row>
                         </Button>
                       );
                     })}
@@ -1243,19 +1255,16 @@ export default function Panel() {
             {!chainsValid ? <Text {...MX} tone="warning">每个候选都需要选择模型</Text> : null}
           </Stack>
         </Tab>
-        <Tab value="defense" icon="layers" label={windowDirty ? "防线 •" : "防线"}>
+        <Tab value="defense" icon="layers" label={windowDirty ? "托管与防线 •" : "托管与防线"}>
           <Stack gap="sm">
             <Box {...CARD}>
-              <Row {...RB}>
+              <Row {...RB} gap="xs">
                 <Text size="xs" weight="semibold">定时托管</Text>
-                <Text {...MX}>
-                  {snap
-                    ? snap.overnightWindow.enabled !== false
-                      ? `${snap.overnightWindow.start}–${snap.overnightWindow.end} · ${snap.overnightWindow.timezone || "UTC"}`
-                      : "已关闭"
-                    : "—"}
-                </Text>
+                <Badge tone={read(draftScheduleEnabled) ? "accent" : "neutral"}>
+                  {read(draftScheduleEnabled) ? `${read(draftStart)}–${read(draftEnd)}` : "已关闭"}
+                </Badge>
               </Row>
+              <Text {...MX}>设定时段内自动代理可逆 L1 决策，L2 风险仍停下等人。</Text>
               <Switch
                 label="启用定时托管"
                 checked={read(draftScheduleEnabled)}
@@ -1425,15 +1434,30 @@ export default function Panel() {
               <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${runDisplayRepo(run) ? `${runDisplayRepo(run)} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" onPress={() => void openVerdict(run.runId, true)} />)}</List>
             </Box>
           ) : null}
-          {snap && cliOk && snap.activeRuns.length === 0 ? <Text {...MX}>当前没有审查在运行</Text> : null}
           {snap && cliOk ? (
-            <Row gap="xs" wrap>
-              <Text {...MX}>7 天首轮通过</Text>
-              <Text size="xs" weight="semibold" {...(snap.firstRoundPassRate7d >= 0.8 ? { tone: "success" } : {})}>{Math.round(snap.firstRoundPassRate7d * 100)}%</Text>
-              <Text {...MX}>· 合入</Text><Text size="xs" weight="semibold">{snap.ketchupBanner.mergedPrs}</Text>
-              <Text {...MX}>· 代理决策</Text><Text size="xs" weight="semibold">{snap.ketchupBanner.delegatedDecisions}</Text>
-              <Text {...MX}>· 未审查合入</Text><Text size="xs" weight="semibold" {...(snap.unauditedMergedCount > 0 ? { tone: "warning" } : {})}>{snap.unauditedMergedCount}</Text>
-            </Row>
+            <Box background="muted" radius="md" padding="sm">
+              <Grid columns={2} gap="md">
+                <Row {...RB}>
+                  <Text {...MX}>7 天首轮通过</Text>
+                  <Text size="xs" weight="semibold" {...(snap.firstRoundPassRate7d >= 0.8 ? { tone: "success" } : {})}>{Math.round(snap.firstRoundPassRate7d * 100)}%</Text>
+                </Row>
+                <Row {...RB}>
+                  <Text {...MX}>已合入</Text>
+                  <Text size="xs" weight="semibold">{snap.ketchupBanner.mergedPrs}</Text>
+                </Row>
+                <Row {...RB}>
+                  <Text {...MX}>代理决策</Text>
+                  <Text size="xs" weight="semibold">{snap.ketchupBanner.delegatedDecisions}</Text>
+                </Row>
+                <Row {...RB}>
+                  <Text {...MX}>未审查合入</Text>
+                  <Text size="xs" weight="semibold" {...(snap.unauditedMergedCount > 0 ? { tone: "warning" } : {})}>{snap.unauditedMergedCount}</Text>
+                </Row>
+              </Grid>
+            </Box>
+          ) : null}
+          {snap && cliOk && snap.activeRuns.length === 0 && snap.recentRuns.length === 0 && snap.pendingEscalations.length === 0 ? (
+            <EmptyState icon="check" title="当前空闲" description="触发审查或门禁后，运行进度和执行记录会显示在这里。" />
           ) : null}
           {snap && cliOk && snap.recentRuns.length > 0 ? (
             <Box {...CARD}>
@@ -1523,7 +1547,7 @@ export default function Panel() {
                   >
                     {label(
                       "presence-online",
-                      snap.presenceExpiresAt ? `托管中 · 至 ${formatLocalClock(snap.presenceExpiresAt)}` : snap.presenceSource === "overnight_window" ? "定时托管中" : "托管中",
+                      snap.presenceExpiresAt ? `托管至 ${formatLocalClock(snap.presenceExpiresAt, false)}` : snap.presenceSource === "overnight_window" ? "定时托管中" : "托管中",
                     )}
                   </Button>
                 )
