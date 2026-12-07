@@ -325,7 +325,11 @@ export class SqliteLedger implements Store {
             ORDER BY e.seq ASC LIMIT 1) AS created_payload_json,
            EXISTS (
              SELECT 1 FROM events e
-             WHERE e.run_id = r.run_id AND e.kind = 'attestation_issued'
+             WHERE e.kind = 'attestation_issued'
+               AND (
+                 e.run_id = r.run_id
+                 OR json_extract(e.payload_json, '$.reused_from_run') = r.run_id
+               )
            ) AS has_attestation
          FROM runs r
          WHERE r.repo = ? AND r.branch = ? AND r.base_sha = ?

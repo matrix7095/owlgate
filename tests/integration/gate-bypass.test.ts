@@ -1357,5 +1357,14 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     expect(resumed.output.data?.["intensity"]).toBe("reuse");
     expect(resumed.output.data?.["attested"]).toBe(true);
     expect(resumed.output.data?.["reusedFromRun"]).toBe("qa-settled-unattested");
+
+    // Once attestation recovery completes via reuse, a subsequent new patch on the same branch/base must NOT bypass arbitration.
+    const nextHead = commit("resume-next.js", "export const next = 2;\n");
+    const blockedAfterRecovery = await runCliForTests(
+      ["submit", "--extended", "--no-push-tag", "--verdict-file", approvedVerdict(nextHead), "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(blockedAfterRecovery.exitCode).toBe(1);
+    expect(blockedAfterRecovery.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
   });
 });

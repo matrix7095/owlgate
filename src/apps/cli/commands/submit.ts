@@ -369,7 +369,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       staleAfterMs: activeRoundStaleMs,
       event: {
         run_id: runId,
-        at: nowIso,
+        at: new Date().toISOString(),
         phase: "running",
         kind: "run_created",
         decision: "",
