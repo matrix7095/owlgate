@@ -1,7 +1,6 @@
 {
   "manifestVersion": 2,
   "id": "owlgate",
-  "publisher": "matrix7095",
   "name": "OwlGate",
   "version": "0.1.1",
   "description": "Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot cockpit for Orca.",
@@ -50,6 +49,24 @@
     "events": [
       { "on": "agent.status.changed" },
       { "on": "workspace.changed" }
+    ],
+    "commands": [
+      { "id": "owlgate.toggle", "title": "OwlGate: Toggle the right sidebar", "action": "sidebar.right.toggle" }
+    ],
+    "keybindings": [
+      { "command": "owlgate.toggle", "key": "Mod+Alt+G" }
+    ],
+    "statusBarItems": [
+      { "id": "owlgate", "text": "OwlGate", "icon": "gauge", "tone": "neutral", "tooltip": "OwlGate: toggle the sidebar", "command": "owlgate.toggle" }
+    ],
+    "settings": [
+      {
+        "key": "notifyNeedsYou",
+        "title": "Desktop notification for Needs You",
+        "description": "Show a desktop notification when a new escalation needs your decision. Escalations from an Orca orchestration task go to its decision gate instead.",
+        "type": "boolean",
+        "default": true
+      }
     ]
   },
   "capabilities": [
@@ -60,7 +77,6 @@
     { "kind": "agent:read" },
     { "kind": "history:read" },
     { "kind": "storage:own" },
-    { "kind": "secrets:own" },
     { "kind": "settings:own" },
     { "kind": "notifications:show" }
   ]

@@ -363,8 +363,9 @@ export function setup(ctx: PanelContext): void {
       applySnapshot(next);
     }),
   );
+  // Idle, the worker pushes snapshot.updated on agent and workspace events; only a running review's elapsed time needs polling.
   const timer = setInterval(() => {
-    if (read(ctx.visible) && !read(pendingAction)) void refreshSnapshot();
+    if (read(ctx.visible) && !read(pendingAction) && read(snapshot)?.activeRuns.length) void refreshSnapshot();
   }, 30_000);
   ctx.subscriptions.push({ dispose: () => clearInterval(timer) });
   const initialHost = read(selectedHost);

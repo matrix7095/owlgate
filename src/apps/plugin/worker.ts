@@ -208,6 +208,30 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   const selectedRepoByHost = new Map<string, string>();
   const diagBuffer = new DiagnosticRingBuffer(150);
   let sessionsCache: { readonly atMs: number; readonly sessions: OrcaRunContext["sessions"] } | null = null;
+  // Escalation ids already seen per host; a host's first snapshot only seeds it, so a restart never replays the backlog.
+  const seenEscalations = new Map<string, Set<string>>();
+  let lastBadge = "";
+
+  async function onFreshSnapshot(orca: OrcaWorkerApi, snap: CockpitSnapshot): Promise<void> {
+    const needs = snap.pendingEscalations.length, running = snap.activeRuns.length;
+    const badge = needs > 0
+      ? { id: "owlgate", text: `Needs You ${needs}`, icon: "bell", tone: "warning", tooltip: `OwlGate: ${needs} escalation(s) need your decision` }
+      : running > 0
+        ? { id: "owlgate", text: `OwlGate · ${running} running`, icon: "activity", tone: "accent", tooltip: `OwlGate: ${running} review(s) running` }
+        : { id: "owlgate", text: "OwlGate", icon: "gauge", tone: "neutral", tooltip: "OwlGate: toggle the sidebar" };
+    const key = JSON.stringify(badge);
+    if (key !== lastBadge) {
+      try { await orca.host.call("statusBar.update", badge); lastBadge = key; }
+      catch (err) { logDiag(orca, { level: "warn", event: "statusBar.update", detail: err instanceof Error ? err.message : String(err) }); }
+    }
+    const seen = seenEscalations.get(snap.hostId);
+    seenEscalations.set(snap.hostId, new Set(snap.pendingEscalations.map((e) => e.id)));
+    const fresh = seen ? snap.pendingEscalations.filter((e) => !seen.has(e.id)) : [];
+    if (!fresh.length) return;
+    const notify = await Promise.resolve(orca.settings?.get("notifyNeedsYou")).catch(() => undefined);
+    if (notify === false) return;
+    for (const item of fresh) await presentL2Escalation(orca, item);
+  }
 
   /** Agent Session History is per computer and needs `history:read`; without it, author usage just stays empty. */
   async function listAgentSessions(orca: OrcaWorkerApi): Promise<OrcaRunContext["sessions"]> {
@@ -392,6 +416,8 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         const hostStale = Boolean(stamped.hosts.find((h) => h.hostId === stamped.hostId)?.stale);
         if (!hostStale || stamped.cliMissing) void orca.storage.set(`snapshot:${snap.hostId}`, stamped).catch(() => {});
         if (opts.publish) orca.panels.post("snapshot.updated", stamped);
+        // A stale or CLI-less snapshot carries empty lists, which would read as "everything resolved".
+        if (!hostStale && !stamped.cliMissing) void onFreshSnapshot(orca, stamped);
         return stamped;
       })
       .finally(() => {
