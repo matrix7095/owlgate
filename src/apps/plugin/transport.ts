@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type {
   OrcaProjectInfo,
   OrcaToolBeforeEvent,
@@ -12,13 +12,18 @@ import {
   buildCliInstallCommand,
   DEFAULT_RELEASE_TAG,
   execFileAsync,
+  findSshAliasForPairedEnv,
+  forgetSshAliasForPairedEnv,
   INSTALL_ERR,
   INSTALL_OK,
   isValidReleaseTag,
   PAIRED_ENV_PREFIX,
   resolveBundledCliEntry,
   runCliOnPairedEnv,
+  sshEnv,
 } from "./orca-env.js";
+
+export { sshEnv };
 
 export const DIRECT_SSH_PREFIX = "direct-ssh:";
 
@@ -249,6 +254,8 @@ export async function runLocalCliAsync(args: readonly string[], cliBin?: string,
   }
 }
 
+/** Orca starts plugin workers without PROGRAMDATA, and Windows OpenSSH then exits 255 before printing anything. */
+
 export function isSshCliMissingError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as { code?: unknown; stderr?: unknown; message?: unknown };
@@ -257,10 +264,127 @@ export function isSshCliMissingError(err: unknown): boolean {
   return /\bowlgate\b.*(?:not found|not recognized)|command not found/i.test(`${stderr}\n${typeof e.message === "string" ? e.message : ""}`);
 }
 
-export async function runDirectSshCliAsync(sshTarget: string, args: readonly string[], requestId?: string): Promise<CliTransportResult> {
+// Asks the remote CLI whether it has `serve` without touching stdin, which an older CLI would block on.
+const SERVE_COMMAND = `PATH="$HOME/.local/bin:$PATH"; owlgate version --json </dev/null 2>/dev/null | grep -q '"serve"' && exec owlgate serve; echo '{"serve":false}'`;
+const SERVE_CONNECT_TIMEOUT_MS = 20_000;
+const SERVE_IDLE_CLOSE_MS = 10 * 60_000;
+
+export type SpawnLike = (cmd: string, args: readonly string[]) => ChildProcessWithoutNullStreams;
+
+/** One long-lived `ssh target owlgate serve`: each request then costs one round trip instead of a connect and a Node start. */
+export class SshServeChannel {
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly pending = new Map<string, { readonly resolve: (r: CliTransportResult) => void; readonly timer: NodeJS.Timeout }>();
+  private readonly ready: Promise<boolean>;
+  private settleReady!: (ok: boolean) => void;
+  private buf = "";
+  private seq = 0;
+  private idleTimer: NodeJS.Timeout | null = null;
+  closed = false;
+
+  constructor(readonly target: string, spawnFn: SpawnLike = (c, a) => spawn(c, [...a], { stdio: ["pipe", "pipe", "pipe"], env: sshEnv() })) {
+    this.ready = new Promise((r) => { this.settleReady = r; });
+    this.child = spawnFn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", this.target, SERVE_COMMAND]);
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
+    this.child.stderr.resume();
+    this.child.on("error", () => this.close());
+    this.child.on("close", () => this.close());
+    const connectTimer = setTimeout(() => this.close(), SERVE_CONNECT_TIMEOUT_MS);
+    void this.ready.then(() => clearTimeout(connectTimer));
+  }
+
+  /** null: the channel never came up (no `serve` on the host, or no connection), so the caller should use per-call SSH. */
+  async request(args: readonly string[], timeoutMs: number): Promise<CliTransportResult | null> {
+    if (!(await this.ready) || this.closed) return null;
+    this.touch();
+    const id = String(++this.seq);
+    return new Promise((resolve) => {
+      // A timed-out command would keep the sequential server busy; drop the channel so the next call starts clean.
+      const timer = setTimeout(() => { this.pending.delete(id); resolve({ ok: false, output: null, stale: true, error: `SSH serve timeout after ${timeoutMs}ms` }); this.close(); }, timeoutMs);
+      this.pending.set(id, { resolve, timer });
+      this.child.stdin.write(`${JSON.stringify({ id, args })}\n`);
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.settleReady(false);
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    for (const { resolve, timer } of this.pending.values()) { clearTimeout(timer); resolve({ ok: false, output: null, stale: true, error: `SSH connection to ${this.target} closed.` }); }
+    this.pending.clear();
+    try { this.child.kill(); } catch {}
+  }
+
+  private touch(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.close(), SERVE_IDLE_CLOSE_MS);
+    this.idleTimer.unref?.();
+  }
+
+  private onData(chunk: string): void {
+    this.buf += chunk;
+    let nl: number;
+    while ((nl = this.buf.indexOf("\n")) >= 0) {
+      const line = this.buf.slice(0, nl).trim();
+      this.buf = this.buf.slice(nl + 1);
+      if (line) this.onLine(line);
+    }
+  }
+
+  private onLine(line: string): void {
+    let msg: { ready?: unknown; serve?: unknown; id?: unknown; output?: unknown; error?: unknown };
+    try { msg = JSON.parse(line) as typeof msg; } catch { return; }
+    if (msg.ready === true) { this.settleReady(true); return; }
+    if (msg.serve === false) { this.close(); return; }
+    const entry = typeof msg.id === "string" ? this.pending.get(msg.id) : undefined;
+    if (!entry) return;
+    this.pending.delete(msg.id as string);
+    clearTimeout(entry.timer);
+    if (typeof msg.error === "string") { entry.resolve({ ok: false, output: null, stale: true, error: msg.error }); return; }
+    const checked = validateCliOutput(msg.output);
+    entry.resolve(checked.ok ? { ok: checked.value.ok, output: checked.value } : { ok: false, output: null, stale: true, error: "Remote SSH JSON failed schema validation." });
+  }
+}
+
+const sshChannels = new Map<string, SshServeChannel>();
+// Hosts whose channel never came up use per-call SSH until this time (or until their CLI is reinstalled).
+const sshServeRetryAt = new Map<string, number>();
+const SERVE_RETRY_MS = 5 * 60_000;
+
+/** After a CLI install on a paired server: look the SSH alias up again and retry its channel now. */
+export function resetPairedEnvChannel(envName: string): void {
+  const alias = forgetSshAliasForPairedEnv(envName);
+  if (alias) resetDirectSshChannel(alias);
+}
+
+export function resetDirectSshChannel(sshTarget: string): void {
+  sshChannels.get(sshTarget)?.close();
+  sshChannels.delete(sshTarget);
+  sshServeRetryAt.delete(sshTarget);
+}
+
+/** null: no `serve` channel to this target right now; the caller picks a slower path. */
+async function trySshServe(sshTarget: string, args: readonly string[], requestId: string | undefined, opts: RemoteCliOptions): Promise<CliTransportResult | null> {
+  if (!isValidSshTarget(sshTarget) || Date.now() < (sshServeRetryAt.get(sshTarget) ?? 0)) return null;
+  let channel = sshChannels.get(sshTarget);
+  if (!channel || channel.closed) sshChannels.set(sshTarget, (channel = new SshServeChannel(sshTarget)));
+  const res = await channel.request([...args, ...(requestId ? ["--request-id", requestId] : [])], opts.timeoutMs ?? 20_000);
+  if (res) return res;
+  if (sshChannels.get(sshTarget) === channel) sshChannels.delete(sshTarget);
+  sshServeRetryAt.set(sshTarget, Date.now() + SERVE_RETRY_MS);
+  return null;
+}
+
+export async function runDirectSshCliAsync(sshTarget: string, args: readonly string[], requestId?: string, opts: RemoteCliOptions = {}): Promise<CliTransportResult> {
+  return (await trySshServe(sshTarget, args, requestId, opts)) ?? runSshOnce(sshTarget, args, requestId);
+}
+
+async function runSshOnce(sshTarget: string, args: readonly string[], requestId?: string): Promise<CliTransportResult> {
   if (!isValidSshTarget(sshTarget)) return { ok: false, output: null, stale: true, error: `Invalid SSH target: "${sshTarget}"` };
   try {
-    const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", sshTarget, formatRemoteCliCommand(args, requestId)], { encoding: "utf8", timeout: 20_000 });
+    const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", sshTarget, formatRemoteCliCommand(args, requestId)], { encoding: "utf8", timeout: 20_000, env: sshEnv() });
     const checked = validateCliOutput(JSON.parse(decodeFrame(stdout).payload) as unknown);
     if (!checked.ok) return { ok: false, output: null, stale: true, error: "Remote SSH JSON failed schema validation." };
     return { ok: checked.value.ok, output: checked.value };
@@ -283,7 +407,7 @@ export function runDirectSshCli(
     const raw = execFileSync(
       "ssh",
       ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", sshTarget, cmd],
-      { encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"] },
+      { encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"], env: sshEnv() },
     );
     const decoded = decodeFrame(raw);
     const parsed = JSON.parse(decoded.payload) as unknown;
@@ -306,7 +430,7 @@ export async function installCliOverSsh(sshTarget: string, versionTag = DEFAULT_
   if (!isValidSshTarget(sshTarget)) return { ok: false, message: `SSH 目标无效：${sshTarget}` };
   if (!isValidReleaseTag(versionTag)) return { ok: false, message: `版本标签无效：${versionTag}` };
   try {
-    const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", sshTarget, buildCliInstallCommand(false, versionTag)], { encoding: "utf8", timeout: 60_000 });
+    const { stdout } = await execFileAsync("ssh", ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", sshTarget, buildCliInstallCommand(false, versionTag)], { encoding: "utf8", timeout: 60_000, env: sshEnv() });
     const lines = stdout.split(/\r?\n/);
     if (lines.some((l) => l.trim() === INSTALL_OK)) return { ok: true, message: `${sshTarget} CLI 已更新至 ${versionTag}` };
     const errLine = lines.find((l) => INSTALL_ERR.test(l.trim()));
@@ -320,6 +444,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const connectionByHost = new Map<string, string>();
+
+/** How the last command reached `hostId`, for Settings → System and the diagnostics report. */
+export function describeHostConnection(hostId: string): string | null {
+  return hostId === "local" ? "本机 CLI" : (connectionByHost.get(hostId) ?? null);
+}
+
 export async function runRemoteCliViaOrca(
   orca: OrcaWorkerApi,
   hostId: string,
@@ -327,12 +458,27 @@ export async function runRemoteCliViaOrca(
   requestId?: string,
   opts: RemoteCliOptions = {},
 ): Promise<CliTransportResult> {
+  const startedAt = Date.now();
+  const note = (how: string): void => { connectionByHost.set(hostId, `${how} · 最近一次 ${((Date.now() - startedAt) / 1000).toFixed(2)}s`); };
   if (hostId.startsWith(PAIRED_ENV_PREFIX)) {
-    return runCliOnPairedEnv(hostId.slice(PAIRED_ENV_PREFIX.length), args, requestId, opts);
+    const envName = hostId.slice(PAIRED_ENV_PREFIX.length);
+    // A paired server that is also an ~/.ssh/config host gets the one-round-trip channel; Orca's terminal path stays the fallback.
+    const alias = await findSshAliasForPairedEnv(envName);
+    const fast = alias ? await trySshServe(alias, args, requestId, opts) : null;
+    if (fast) { note(`SSH 长连接 · ${alias}（按配对地址自动匹配）`); return fast; }
+    const res = await runCliOnPairedEnv(envName, args, requestId, opts);
+    note(alias ? `Orca 配对终端（SSH ${alias} 暂不可用，5 分钟后重试）` : "Orca 配对终端（~/.ssh/config 里没有指向同一地址的主机）");
+    return res;
   }
   if (hostId.startsWith(DIRECT_SSH_PREFIX)) {
-    return runDirectSshCliAsync(hostId.slice(DIRECT_SSH_PREFIX.length), args, requestId);
+    const target = hostId.slice(DIRECT_SSH_PREFIX.length);
+    const fast = await trySshServe(target, args, requestId, opts);
+    if (fast) { note(`SSH 长连接 · ${target}`); return fast; }
+    const res = await runSshOnce(target, args, requestId);
+    note(`SSH 单次连接 · ${target}（远端 CLI 无 serve 或连接失败）`);
+    return res;
   }
+  connectionByHost.set(hostId, "Orca SSH 终端");
   if (!orca.host) {
     return { ok: false, output: null, stale: true, error: "Orca Host API unavailable." };
   }
@@ -396,9 +542,7 @@ export async function runRemoteCliViaOrca(
       error: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    try {
-      await orca.host.call("terminal.close", { terminalId });
-    } catch {
-    }
+    // The output is already read; waiting for the close only adds a round trip.
+    void Promise.resolve().then(() => orca.host.call("terminal.close", { terminalId })).catch(() => {});
   }
 }

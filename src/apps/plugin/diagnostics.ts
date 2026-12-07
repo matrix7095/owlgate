@@ -92,7 +92,7 @@ export class DiagnosticRingBuffer {
 export function formatDiagnosticReport(meta: {
   readonly generatedAt: string; readonly pluginVersion: string; readonly platform: string; readonly nodeVersion: string;
   readonly activeHostId: string; readonly cliVersion: string | null; readonly protocolCompatible: boolean | null;
-  readonly hostsSummary: string; readonly discoverySummary: string | null; readonly entries: readonly DiagnosticLogEntry[];
+  readonly hostsSummary: string; readonly discoverySummary: string | null; readonly connection?: string | null; readonly entries: readonly DiagnosticLogEntry[];
 }): string {
   const header = [
     "=== OwlGate Diagnostics ===", `Generated: ${meta.generatedAt}`, `Plugin: v${meta.pluginVersion}`,
@@ -100,6 +100,7 @@ export function formatDiagnosticReport(meta: {
     `Active Host: ${meta.activeHostId} (CLI=${meta.cliVersion ?? "unknown"}, compatible=${meta.protocolCompatible === null ? "unknown" : String(meta.protocolCompatible)})`,
     `Hosts: ${redactSecrets(meta.hostsSummary || "none")}`,
     ...(meta.discoverySummary ? [`Discovery: ${redactSecrets(meta.discoverySummary)}`] : []),
+    ...(meta.connection ? [`Connection: ${redactSecrets(meta.connection)}`] : []),
     "", `--- Events (${meta.entries.length}) ---`,
   ];
   const lines = meta.entries.map((e) => {

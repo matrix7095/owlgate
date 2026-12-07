@@ -149,6 +149,8 @@ export interface CockpitSnapshot {
   readonly seq?: number;
   readonly localCliPath?: string | null;
   readonly discoverySummary?: string;
+  /** How the last command reached this host, e.g. "SSH 长连接 · gcp-dev · 最近一次 0.41s". */
+  readonly connection?: string;
   readonly refreshedAt: string;
 }
 
@@ -159,6 +161,7 @@ export interface SnapshotCachedRequest {
 export interface SnapshotCachedResponse { readonly snapshot: CockpitSnapshot | null; readonly hosts: readonly HostStatusView[]; readonly models: readonly ModelOptionView[] }
 export interface DiagnosticLogEntry { readonly at: string; readonly level: "info" | "warn" | "error"; readonly source: "worker" | "panel"; readonly event: string; readonly hostId?: string; readonly durationMs?: number; readonly detail: string }
 export interface DiagnosticsListRequest { readonly hostId?: string }
+export interface DiagnosticsCopyRequest { readonly text: string }
 export interface DiagnosticsListResponse { readonly entries: readonly DiagnosticLogEntry[]; readonly reportText: string }
 export interface DiagnosticsRecordRequest { readonly level: "info" | "warn" | "error"; readonly event: string; readonly hostId?: string; readonly durationMs?: number; readonly detail: string }
 

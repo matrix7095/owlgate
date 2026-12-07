@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CliRuntimeContext } from "./commands/init-doctor.js";
 import {
@@ -28,7 +29,42 @@ function readOptionalStdin(): string | undefined {
   }
 }
 
+/**
+ * `owlgate serve`: prints `{"ready":true}`, then answers each stdin line `{"id","args"}` with one `{"id","output"}` line.
+ * Lets a client keep a single SSH session open instead of paying a connect and a Node start per command.
+ */
+export async function serveCli(
+  input: NodeJS.ReadableStream,
+  write: (line: string) => void,
+  ctx: CliRuntimeContext = { cwd: process.cwd() },
+): Promise<void> {
+  write(`${JSON.stringify({ ready: true })}\n`);
+  let chain = Promise.resolve();
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    if (!line.trim()) continue;
+    chain = chain.then(async () => {
+      let id: unknown = null;
+      try {
+        const req = JSON.parse(line) as { id?: unknown; args?: unknown };
+        id = req.id ?? null;
+        const args = req.args;
+        if (!Array.isArray(args) || !args.every((a): a is string => typeof a === "string") || args[0] === "serve") {
+          throw new Error("args must be a string array of one owlgate command");
+        }
+        write(`${JSON.stringify({ id, output: (await runCli(args, ctx)).output })}\n`);
+      } catch (err) {
+        write(`${JSON.stringify({ id, error: err instanceof Error ? err.message : String(err) })}\n`);
+      }
+    });
+  }
+  await chain;
+}
+
 export async function runCliMain(): Promise<void> {
+  if (process.argv[2] === "serve") {
+    await serveCli(process.stdin, (l) => process.stdout.write(l));
+    process.exit(0);
+  }
   const stdinText = readOptionalStdin();
   const res = await runCli(process.argv.slice(2), {
     cwd: process.cwd(),

@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -277,7 +277,7 @@ function runOrcaJson(orcaBin: string, args: readonly string[], timeoutMs = 10_00
 export function execFileAsync(
   file: string,
   args: readonly string[],
-  opts: { readonly encoding: "utf8"; readonly timeout: number; readonly maxBuffer?: number },
+  opts: { readonly encoding: "utf8"; readonly timeout: number; readonly maxBuffer?: number; readonly env?: NodeJS.ProcessEnv },
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = execFile(file, [...args], { maxBuffer: 16 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
@@ -297,6 +297,104 @@ export function execFileAsync(
 async function runOrcaJsonAsync(orcaBin: string, args: readonly string[], timeoutMs: number): Promise<Record<string, unknown>> {
   const { stdout } = await execFileAsync(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs });
   return JSON.parse(stdout) as Record<string, unknown>;
+}
+
+/** Orca's plugin worker on Windows has no PROGRAMDATA, and Windows OpenSSH then exits 255 without a word. */
+export function sshEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (platform !== "win32" || env["PROGRAMDATA"] || env["ProgramData"]) return env;
+  return { ...env, PROGRAMDATA: `${env["SystemDrive"] ?? env["SYSTEMDRIVE"] ?? "C:"}\\ProgramData` };
+}
+
+/** Programs that put stdin on the system clipboard, in the order to try them. */
+export function clipboardCommands(platform: NodeJS.Platform = process.platform): ReadonlyArray<readonly [string, readonly string[]]> {
+  if (platform === "win32") {
+    // clip.exe reads stdin in the console code page and garbles UTF-8; PowerShell can be told to read UTF-8.
+    return [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"]]];
+  }
+  if (platform === "darwin") return [["pbcopy", []]];
+  return [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
+}
+
+/** Puts `text` on the clipboard of the machine the worker runs on; the panel API has no clipboard. */
+export async function copyToSystemClipboard(text: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  for (const [cmd, args] of clipboardCommands(platform)) {
+    const ok = await new Promise<boolean>((resolve) => {
+      const child = spawn(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      const timer = setTimeout(() => { child.kill(); resolve(false); }, 5_000);
+      child.on("error", () => { clearTimeout(timer); resolve(false); });
+      child.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
+      child.stdin.on("error", () => {});
+      child.stdin.end(text, "utf8");
+    });
+    if (ok) return true;
+  }
+  return false;
+}
+
+const SSH_ALIAS_RE = /^[A-Za-z0-9_][A-Za-z0-9._@-]*$/;
+
+/** Concrete `Host` aliases of an ssh config; patterns (`*`, `?`, `!`) name no single host. */
+// shortcut: `Include`d files are not followed; follow them if people keep hosts there.
+export function parseSshConfigAliases(text: string): string[] {
+  const out = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*Host(?:\s+|\s*=\s*)(.+)$/i.exec(line);
+    for (const alias of m ? m[1]!.trim().split(/\s+/) : []) if (SSH_ALIAS_RE.test(alias)) out.add(alias);
+  }
+  return [...out];
+}
+
+/** The host part of a paired environment's preferred WebSocket endpoint; null when it is loopback or not a URL. */
+export function pairedEnvEndpointHost(envs: unknown, envName: string): string | null {
+  const list = Array.isArray(envs) ? (envs as Array<Record<string, unknown>>) : [];
+  const env = list.find((e) => e["name"] === envName || e["id"] === envName);
+  const endpoints = Array.isArray(env?.["endpoints"]) ? (env["endpoints"] as Array<Record<string, unknown>>) : [];
+  const ep = endpoints.find((e) => e["id"] === env?.["preferredEndpointId"]) ?? endpoints[0];
+  try {
+    const host = new URL(String(ep?.["endpoint"] ?? "")).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return !host || host === "localhost" || host === "::1" || host.startsWith("127.") ? null : host;
+  } catch {
+    return null;
+  }
+}
+
+/** The first alias whose resolved `HostName` is the paired server's address: the same machine, reachable over SSH. */
+export async function pickSshAliasForHost(host: string, aliases: readonly string[], resolveHostName: (alias: string) => Promise<string | null>): Promise<string | null> {
+  const names = await Promise.all(aliases.map((a) => resolveHostName(a).catch(() => null)));
+  const i = names.findIndex((n) => n?.toLowerCase() === host);
+  return i >= 0 ? aliases[i]! : null;
+}
+
+async function sshConfigHostName(alias: string): Promise<string | null> {
+  // `ssh -G` only prints the resolved config; it does not connect.
+  const { stdout } = await execFileAsync("ssh", ["-G", alias], { encoding: "utf8", timeout: 5_000, env: sshEnv() });
+  return /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? null;
+}
+
+const SSH_ALIAS_TTL_MS = 10 * 60_000;
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly alias: string | null }>();
+
+export function forgetSshAliasForPairedEnv(envName: string): string | null {
+  const alias = sshAliasCache.get(envName)?.alias ?? null;
+  sshAliasCache.delete(envName);
+  return alias;
+}
+
+/** An `~/.ssh/config` alias that reaches the same address as paired environment `envName`, or null. */
+export async function findSshAliasForPairedEnv(envName: string, orcaBin = resolveOrcaCliBin()): Promise<string | null> {
+  const hit = sshAliasCache.get(envName);
+  if (hit && Date.now() - hit.atMs < SSH_ALIAS_TTL_MS) return hit.alias;
+  let alias: string | null = null;
+  try {
+    const listed = (await runOrcaJsonAsync(orcaBin, ["environment", "list"], 10_000)) as { result?: { environments?: unknown } };
+    const host = pairedEnvEndpointHost(listed.result?.environments, envName);
+    const config = host ? readFileSync(join(homedir(), ".ssh", "config"), "utf8") : "";
+    if (host) alias = await pickSshAliasForHost(host, parseSshConfigAliases(config), sshConfigHostName);
+  } catch {
+    alias = null;
+  }
+  sshAliasCache.set(envName, { atMs: Date.now(), alias });
+  return alias;
 }
 
 function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
@@ -519,10 +617,8 @@ async function runPairedTerminalCommand(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
-    try {
-      await runOrcaJsonAsync(orcaBin, ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"], 6_000);
-    } catch {
-    }
+    // Each `orca --environment` call reconnects (~1.5-2s over a WAN); the output is already read, so do not wait for the close.
+    void runOrcaJsonAsync(orcaBin, ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"], 6_000).catch(() => {});
   }
 }
 

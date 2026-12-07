@@ -22,6 +22,25 @@ describe("resolveOrcaCliBin", () => {
       if (saved.data !== undefined) process.env["ORCA_USER_DATA_PATH"] = saved.data;
     }
   });
+
+  it("finds the Windows installer's CLI under LOCALAPPDATA", () => {
+    const home = mkdtempSync(join(tmpdir(), "orca-bin-win-"));
+    const saved = { app: process.env["APPDATA"], local: process.env["LOCALAPPDATA"], data: process.env["ORCA_USER_DATA_PATH"] };
+    process.env["APPDATA"] = join(home, "Roaming");
+    process.env["LOCALAPPDATA"] = join(home, "Local");
+    delete process.env["ORCA_USER_DATA_PATH"];
+    try {
+      expect(resolveOrcaCliBin("win32", home)).toBe("orca");
+      const bin = join(home, "Local", "Programs", "orca", "resources", "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "orca.exe"), "");
+      expect(resolveOrcaCliBin("win32", home)).toBe(join(bin, "orca.exe"));
+    } finally {
+      for (const [k, v] of [["APPDATA", saved.app], ["LOCALAPPDATA", saved.local], ["ORCA_USER_DATA_PATH", saved.data]] as const) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
 });
 
 describe("orderRoleChain", () => {

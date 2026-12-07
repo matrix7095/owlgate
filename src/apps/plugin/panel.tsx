@@ -242,7 +242,7 @@ async function loadDiagnostics(): Promise<void> {
 
 function buildFallbackDiagText(hostId: string, snap: CockpitSnapshot | null): string {
   const scoped = panelLogTail.filter((e) => !e.hostId || e.hostId === hostId);
-  const header = ["=== OwlGate Diagnostics (panel fallback) ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${redactPanelText(hostId)} (CLI=${snap?.cliVersion ?? "unknown"})`, ...(snap?.discoverySummary ? [`Discovery: ${redactPanelText(snap.discoverySummary)}`] : []), "", `--- Panel Events (${scoped.length}) ---`];
+  const header = ["=== OwlGate Diagnostics (panel fallback) ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${redactPanelText(hostId)} (CLI=${snap?.cliVersion ?? "unknown"})`, ...(snap?.discoverySummary ? [`Discovery: ${redactPanelText(snap.discoverySummary)}`] : []), ...(snap?.connection ? [`Connection: ${redactPanelText(snap.connection)}`] : []), "", `--- Panel Events (${scoped.length}) ---`];
   const lines = scoped.map((e) => `${e.at} [${e.level.toUpperCase()}] [panel] ${e.event}${e.hostId ? ` (${redactPanelText(e.hostId)})` : ""}: ${redactPanelText(e.detail)}`);
   return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
 }
@@ -552,6 +552,13 @@ export default function Panel() {
     void files.saveAs({ suggestedName, mimeType: "text/plain", data: reportData })
       .then((res) => { if (res?.status === "saved" && read(selectedHost) === exportHost) set(feedback, { tone: "success", text: `已导出日志（${suggestedName}）` }); })
       .catch((err) => { if (read(selectedHost) === exportHost) set(feedback, { tone: "danger", text: `导出失败：${err instanceof Error ? err.message : String(err)}` }); });
+  };
+
+  const copyDiagnostics = () => {
+    const text = (diag.hostId === hostId ? diag.reportText : "") || buildFallbackDiagText(hostId, snap);
+    void plugin.request<{ ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
+      .then((res) => set(feedback, res?.ok ? { tone: "success", text: "日志已复制到剪贴板" } : { tone: "warning", text: "复制失败：这台电脑没有可用的剪贴板程序，请改用导出。" }))
+      .catch((err) => set(feedback, { tone: "danger", text: `复制失败：${err instanceof Error ? err.message : String(err)}` }));
   };
 
   const installCli = (opts?: { readonly versionTag?: string; readonly reinstall?: boolean }) =>
@@ -901,6 +908,7 @@ export default function Panel() {
                 { label: "插件", value: `v${snap?.pluginVersion ?? "—"}` },
                 { label: "CLI", value: snap?.cliMissing ? "未安装" : snap?.cliVersion ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}` : "—" },
                 ...(snap?.localCliPath ? [{ label: "路径", value: snap.localCliPath, code: true }] : []),
+                ...(snap?.connection ? [{ label: "连接", value: snap.connection }] : []),
               ]} />
               {snap?.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Text {...MX}>本机 CLI 随插件打包，请在 Orca 插件管理中更新插件</Text> : null}
               <Row gap="xs" wrap>
@@ -914,6 +922,7 @@ export default function Panel() {
               <Stack gap="xs">
                 <Row gap="xs" align="center">
                   <Button {...BO} icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={exportDiagnostics}>导出</Button>
+                  <Button {...BO} icon="copy" disabled={diag.loading && diag.hostId !== hostId} onPress={copyDiagnostics}>复制</Button>
                   <IconButton icon="refresh" label="刷新日志" {...BG} disabled={diag.loading} onPress={() => void loadDiagnostics()} />
                   <IconButton icon="delete" label="清空日志" {...BG} disabled={diag.count === 0} onPress={() => { for (let i = panelLogTail.length - 1; i >= 0; i -= 1) { if (!panelLogTail[i]!.hostId || panelLogTail[i]!.hostId === hostId) panelLogTail.splice(i, 1); } void plugin.request("diagnostics.clear", { hostId }).then(() => void loadDiagnostics()); }} />
                 </Row>

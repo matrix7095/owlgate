@@ -84,6 +84,7 @@ export async function dispatchCli(
           protocolVersion: PROTOCOL_VERSION,
           protocolRange: PROTOCOL_RANGE,
           nodeVersion: process.version,
+          features: ["serve"],
         });
         break;
       case "help":
