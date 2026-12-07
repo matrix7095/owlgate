@@ -56,6 +56,7 @@
     "changeset": "changeset",
     "version:sync": "node --import tsx tools/sync-version.ts",
     "version-packages": "changeset version && npm run version:sync",
+    "version-packages:ci": "npm run version-packages && npm run verify",
     "release:publish-github": "node --import tsx tools/publish-github-release.ts",
     "release:auto-merge": "node tools/release-window.ts"
   },

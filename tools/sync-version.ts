@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url";
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 export interface SyncVersionOptions {
-  readonly date?: string;
   readonly skipBuild?: boolean;
 }
 
@@ -61,7 +60,6 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
     throw new Error(`Invalid package.json version: "${version}"`);
   }
   const tag = `v${version}`;
-  const date = options.date ?? new Date().toISOString().slice(0, 10);
   const updatedFiles: string[] = [];
 
   const orcaManifest = join(root, "orca-plugin.json");
@@ -113,19 +111,11 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
     updatedFiles.push("tests/contract/cli-golden.test.ts");
   }
 
-  const changelogPath = join(root, "CHANGELOG.md");
-  if (existsSync(changelogPath)) {
-    const before = readFileSync(changelogPath, "utf8");
-    const headingRe = new RegExp(`^## ${version.replace(/\./g, "\\.")}(?! \\(\\d{4}-\\d{2}-\\d{2}\\))$`, "m");
-    if (headingRe.test(before)) {
-      writeFileSync(changelogPath, before.replace(headingRe, `## ${version} (${date})`), "utf8");
-      updatedFiles.push("CHANGELOG.md");
-    }
-  }
-
   if (!options.skipBuild) {
-    const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
-    execFileSync(npmBin, ["run", "build"], { cwd: root, stdio: "inherit" });
+    execFileSync(process.execPath, ["--import", "tsx", join(root, "tools/build.ts")], {
+      cwd: root,
+      stdio: "inherit",
+    });
     const bundleOut = execFileSync(process.execPath, [join(root, "bin/owlgate.bundle.mjs"), "version", "--json"], {
       cwd: root,
       encoding: "utf8",

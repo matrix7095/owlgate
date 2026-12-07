@@ -1,10 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+export type GithubReleaseState = "missing" | "draft" | "published";
+
+export function isPrereleaseVersion(version: string): boolean {
+  return version.includes("-");
+}
+
+export function classifyGithubReleaseState(
+  view: { readonly tagName?: string; readonly isDraft?: boolean } | null,
+): GithubReleaseState {
+  if (!view?.tagName) return "missing";
+  return view.isDraft ? "draft" : "published";
+}
+
 export function extractChangelogSection(changelog: string, version: string): string {
-  const escaped = version.replace(/\./g, "\\.");
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const startRe = new RegExp(`^## ${escaped}(?: \\([^)]+\\))?\\s*$`, "m");
   const startMatch = startRe.exec(changelog);
   if (!startMatch || startMatch.index === undefined) {
@@ -16,6 +31,44 @@ export function extractChangelogSection(changelog: string, version: string): str
   return body || `Release v${version}`;
 }
 
+function assertBundleReportsVersion(bundlePath: string, expectedVersion: string, cwd: string): void {
+  const bundleOut = execFileSync(process.execPath, [bundlePath, "version", "--json"], {
+    cwd,
+    encoding: "utf8",
+  });
+  const parsed = JSON.parse(bundleOut) as { ok?: boolean; data?: { version?: string } };
+  if (!parsed.ok || parsed.data?.version !== expectedVersion) {
+    throw new Error(`${bundlePath} reported "${String(parsed.data?.version)}" instead of "${expectedVersion}".`);
+  }
+}
+
+function verifyCommittedBundle(ref: string, expectedVersion: string, cwd: string): void {
+  const content = execFileSync("git", ["show", `${ref}:bin/owlgate.bundle.mjs`], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  const scratchDir = mkdtempSync(join(tmpdir(), "owlgate-release-verify-"));
+  try {
+    const tmpBundle = join(scratchDir, "owlgate.bundle.mjs");
+    writeFileSync(tmpBundle, content, "utf8");
+    assertBundleReportsVersion(tmpBundle, expectedVersion, cwd);
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+  }
+}
+
+function assertCleanReleaseFiles(cwd: string): void {
+  const dirty = execFileSync(
+    "git",
+    ["status", "--porcelain", "--", "bin/owlgate.bundle.mjs", "package.json", "orca-plugin.json"],
+    { cwd, encoding: "utf8" },
+  ).trim();
+  if (dirty) {
+    throw new Error(`Committed release files diverge from working tree:\n${dirty}`);
+  }
+}
+
 function remoteTagExists(tag: string, cwd: string): boolean {
   const out = execFileSync("git", ["ls-remote", "--tags", "origin", `refs/tags/${tag}`], {
     cwd,
@@ -24,13 +77,46 @@ function remoteTagExists(tag: string, cwd: string): boolean {
   return out.length > 0;
 }
 
-function githubReleaseExists(tag: string, cwd: string): boolean {
+function fetchAndResolveRemoteTagCommit(tag: string, cwd: string): string {
+  execFileSync("git", ["fetch", "--no-tags", "origin", `refs/tags/${tag}`], {
+    cwd,
+    stdio: "inherit",
+  });
+  return execFileSync("git", ["rev-parse", "FETCH_HEAD^{commit}"], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
+}
+
+function getGithubReleaseState(tag: string, cwd: string): GithubReleaseState {
   try {
-    execFileSync("gh", ["release", "view", tag, "--json", "tagName"], { cwd, stdio: "ignore" });
-    return true;
+    const out = execFileSync("gh", ["release", "view", tag, "--json", "tagName,isDraft,publishedAt"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(out) as { tagName?: string; isDraft?: boolean };
+    return classifyGithubReleaseState(parsed);
   } catch {
-    return false;
+    return "missing";
   }
+}
+
+function buildOfflineReleaseAssets(root: string, version: string): { readonly bundlePath: string; readonly shaPath: string } {
+  const builtDist = join(root, "dist/owlgate.mjs");
+  if (!existsSync(builtDist)) {
+    execFileSync(process.execPath, ["--import", "tsx", join(root, "tools/build.ts")], {
+      cwd: root,
+      stdio: "inherit",
+    });
+  }
+  assertBundleReportsVersion(builtDist, version, root);
+  const versionedBundle = join(root, `dist/owlgate-${version}.mjs`);
+  copyFileSync(builtDist, versionedBundle);
+  const digest = createHash("sha256").update(readFileSync(versionedBundle)).digest("hex");
+  const shaPath = `${versionedBundle}.sha256`;
+  writeFileSync(shaPath, `${digest}  dist/owlgate-${version}.mjs\n`, "utf8");
+  return { bundlePath: versionedBundle, shaPath };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
@@ -40,34 +126,72 @@ if (isMain) {
   const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
   if (!version) throw new Error("Missing package.json version.");
   const tag = `v${version}`;
-
-  const bundleOut = execFileSync(process.execPath, [join(root, "bin/owlgate.bundle.mjs"), "version", "--json"], {
-    cwd: root,
-    encoding: "utf8",
-  });
-  const parsed = JSON.parse(bundleOut) as { ok?: boolean; data?: { version?: string } };
-  if (!parsed.ok || parsed.data?.version !== version) {
-    throw new Error(`bin/owlgate.bundle.mjs reported "${String(parsed.data?.version)}" instead of "${version}".`);
-  }
+  const headCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
 
   const hasTag = remoteTagExists(tag, root);
-  const hasRelease = githubReleaseExists(tag, root);
-  if (hasTag && hasRelease) {
-    console.log(`Tag ${tag} and GitHub release already exist; skipping.`);
-    process.exit(0);
-  }
+  const releaseState = getGithubReleaseState(tag, root);
 
-  if (!hasTag) {
+  if (hasTag) {
+    const tagCommit = fetchAndResolveRemoteTagCommit(tag, root);
+    verifyCommittedBundle("FETCH_HEAD", version, root);
+    if (releaseState === "published") {
+      console.log(`Tag ${tag} (${tagCommit}) and GitHub release already published with verified bundle; skipping.`);
+      process.exit(0);
+    }
+    if (tagCommit !== headCommit) {
+      throw new Error(`Remote tag ${tag} points to ${tagCommit}, which does not match HEAD ${headCommit}.`);
+    }
+  } else {
+    assertCleanReleaseFiles(root);
+    verifyCommittedBundle("HEAD", version, root);
     execFileSync("git", ["tag", "-a", tag, "HEAD", "-m", tag], { cwd: root, stdio: "inherit" });
     execFileSync("git", ["push", "origin", tag], { cwd: root, stdio: "inherit" });
   }
-  if (!hasRelease) {
-    const changelog = readFileSync(join(root, "CHANGELOG.md"), "utf8");
-    const notes = extractChangelogSection(changelog, version);
-    execFileSync("gh", ["release", "create", tag, "--title", tag, "--notes", notes], {
+
+  const assets = buildOfflineReleaseAssets(root, version);
+  const changelog = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+  const notes = extractChangelogSection(changelog, version);
+  const prereleaseArgs = isPrereleaseVersion(version) ? ["--prerelease"] : [];
+
+  if (releaseState === "draft") {
+    execFileSync("gh", ["release", "upload", tag, assets.bundlePath, assets.shaPath, "--clobber"], {
       cwd: root,
       stdio: "inherit",
     });
+    execFileSync(
+      "gh",
+      ["release", "edit", tag, "--draft=false", "--title", tag, "--notes", notes, ...prereleaseArgs],
+      { cwd: root, stdio: "inherit" },
+    );
+  } else {
+    execFileSync(
+      "gh",
+      [
+        "release",
+        "create",
+        tag,
+        assets.bundlePath,
+        assets.shaPath,
+        "--title",
+        tag,
+        "--notes",
+        notes,
+        ...prereleaseArgs,
+      ],
+      { cwd: root, stdio: "inherit" },
+    );
   }
+
+  if (process.env["NPM_TOKEN"]?.trim()) {
+    const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+    execFileSync(npmBin, ["publish", "--provenance"], {
+      cwd: root,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+    });
+  } else {
+    console.log("NPM_TOKEN not set; skipping npm publish (GitHub Release published).");
+  }
+
   console.log(`Published GitHub release ${tag}.`);
 }
