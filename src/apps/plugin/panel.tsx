@@ -20,6 +20,8 @@ import type {
   SnapshotCachedResponse,
   VerdictDetailView,
   VerdictGetResponse,
+  WorkspaceHostChangedEvent,
+  WorkspaceHostResponse,
 } from "./protocol.js";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
@@ -302,6 +304,14 @@ let modelsReqHost: string | null = null;
 let verdictReqSeq = 0;
 let diagReqSeq = 0;
 let actionSeq = 0;
+let hostSyncSeq = 0;
+let currentWorkspaceId: string | null = null;
+let lastSyncedWorkspaceId: string | null = null;
+let lastSyncedHostId: string | null = null;
+let manualPinnedWorkspaceId: string | null = null;
+let startupHostResolved = false;
+let manualOverrideBeforeStartup = false;
+let deferredHostChange: WorkspaceHostChangedEvent | null = null;
 const lastSnapSeqByHost = new Map<string, number>();
 
 // Keep panel.tsx free of relative runtime imports (Orca compiles panel as a standalone single file).
@@ -446,7 +456,11 @@ async function loadCachedSnapshot(hostId: string): Promise<void> {
   } catch {}
 }
 
-async function refreshSnapshot(repoOverride?: string | null, force = false): Promise<void> {
+async function refreshSnapshot(
+  repoOverride?: string | null,
+  force = false,
+  opts: { readonly allowLocalFallback?: boolean } = {},
+): Promise<void> {
   const hostId = read(selectedHost);
   if (!force && read(refreshing) && snapshotReqHost === hostId) return;
   const seq = ++snapshotReqSeq;
@@ -456,7 +470,12 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
     const repoPath = repoOverride !== undefined ? repoOverride : read(selectedRepo) || null;
     const next = await plugin.request<CockpitSnapshot>(
       "snapshot.get",
-      { hostId, repoPath, ...(force ? { force: true } : {}) },
+      {
+        hostId,
+        repoPath,
+        ...(force ? { force: true } : {}),
+        ...(opts.allowLocalFallback !== undefined ? { allowLocalFallback: opts.allowLocalFallback } : {}),
+      },
       { timeoutMs: SNAPSHOT_TIMEOUT_MS },
     );
     if (seq !== snapshotReqSeq || read(selectedHost) !== hostId) return;
@@ -501,7 +520,148 @@ async function loadModels(force = false): Promise<void> {
   }
 }
 
+function ensureKnownHost(hostId: string, hostLabel?: string | null): void {
+  const cur = read(knownHosts);
+  if (cur.some((h) => h.hostId === hostId)) return;
+  const fallback = hostId === "local" ? "本地" : hostId.replace(/^(?:env:|direct-ssh:|ssh:)/, "");
+  const label = hostLabel?.trim() || fallback;
+  set(knownHosts, [...cur, { hostId, label, reachable: true, stale: false, lastSuccessIso: null, errorMessage: null }]);
+}
+
+async function switchHost(
+  next: string,
+  opts: { readonly manual?: boolean; readonly hostLabel?: string | null } = {},
+): Promise<void> {
+  if (opts.manual) {
+    hostSyncSeq += 1;
+    if (currentWorkspaceId) {
+      manualPinnedWorkspaceId = currentWorkspaceId;
+      manualOverrideBeforeStartup = false;
+      deferredHostChange = null;
+    } else if (!startupHostResolved) {
+      manualOverrideBeforeStartup = true;
+      deferredHostChange = null;
+    }
+  }
+  if (opts.hostLabel) ensureKnownHost(next, opts.hostLabel);
+  if (
+    next === read(selectedHost) &&
+    ((read(snapshot)?.hostId === next && !read(snapshot)?.fromCache) || (read(refreshing) && snapshotReqHost === next))
+  ) {
+    return;
+  }
+  set(selectedHost, next);
+  set(snapshot, null);
+  set(selectedRepo, "");
+  set(pendingAction, null);
+  set(feedback, null);
+  set(confirmForge, null);
+  verdictReqSeq += 1;
+  set(verdictState, null);
+  set(touchedRoles, NO_TOUCHED_ROLES);
+  set(draftChains, { reviewer: EMPTY_ROLE, oracle: EMPTY_ROLE });
+  set(orcaModels, []);
+  set(modelsState, { loading: false, error: null });
+  set(openPicker, null);
+  set(pickerQuery, "");
+  set(diagState, { hostId: next, loading: true, count: 0, reportText: "" });
+  set(loading, true);
+  void loadCachedSnapshot(next);
+  void loadDiagnostics();
+  void loadModels();
+  // Not forced: reuse the worker's host list, CLI version and recent-snapshot caches; the cached snapshot paints first.
+  await refreshSnapshot(null, false, { allowLocalFallback: false });
+}
+
+function applyWorkspaceHostEvent(ev: WorkspaceHostChangedEvent): void {
+  const nextWs = typeof ev.workspaceId === "string" && ev.workspaceId ? ev.workspaceId : null;
+  if (!ev.hostId) {
+    if (nextWs !== currentWorkspaceId) {
+      currentWorkspaceId = nextWs;
+      lastSyncedWorkspaceId = null;
+      lastSyncedHostId = null;
+      manualPinnedWorkspaceId = null;
+    }
+    return;
+  }
+  if (nextWs && nextWs === manualPinnedWorkspaceId) return;
+  if (nextWs && nextWs === lastSyncedWorkspaceId && ev.hostId === lastSyncedHostId) return;
+  currentWorkspaceId = nextWs;
+  lastSyncedWorkspaceId = nextWs;
+  lastSyncedHostId = ev.hostId;
+  manualPinnedWorkspaceId = null;
+  hostSyncSeq += 1;
+  void switchHost(ev.hostId, { manual: false, ...(ev.hostLabel !== undefined ? { hostLabel: ev.hostLabel } : {}) });
+}
+
+async function initPanelHost(): Promise<void> {
+  const startSeq = hostSyncSeq;
+  let initialHost = read(selectedHost);
+  let resolvedHostLabel: string | null | undefined = undefined;
+  try {
+    const resolved = await plugin.request<WorkspaceHostResponse>("workspace.host", {}, { timeoutMs: 20_000 });
+    startupHostResolved = true;
+    const startupWsId = resolved && typeof resolved === "object" && typeof resolved.workspaceId === "string" && resolved.workspaceId
+      ? resolved.workspaceId
+      : null;
+    const startupHostId = resolved && typeof resolved === "object" && typeof resolved.hostId === "string" && resolved.hostId
+      ? resolved.hostId
+      : null;
+    if (manualOverrideBeforeStartup) {
+      const pendingEv = deferredHostChange;
+      deferredHostChange = null;
+      manualOverrideBeforeStartup = false;
+      const pinWs = startupWsId ?? (pendingEv && typeof pendingEv.workspaceId === "string" && pendingEv.workspaceId ? pendingEv.workspaceId : null);
+      if (pinWs && currentWorkspaceId === null) currentWorkspaceId = pinWs;
+      if (pinWs && manualPinnedWorkspaceId === null) manualPinnedWorkspaceId = pinWs;
+      if (pinWs && lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = pinWs;
+      if (pendingEv && startupWsId !== null && pendingEv.workspaceId !== startupWsId) {
+        applyWorkspaceHostEvent(pendingEv);
+      }
+      return;
+    }
+    if (hostSyncSeq !== startSeq) return;
+    currentWorkspaceId = startupWsId;
+    if (startupHostId) {
+      lastSyncedWorkspaceId = startupWsId;
+      lastSyncedHostId = startupHostId;
+      resolvedHostLabel = resolved.hostLabel;
+      initialHost = startupHostId;
+    }
+  } catch {
+    startupHostResolved = true;
+    const pendingEv = deferredHostChange;
+    deferredHostChange = null;
+    const wasManual = manualOverrideBeforeStartup;
+    manualOverrideBeforeStartup = false;
+    if (wasManual) {
+      const pinWs = pendingEv && typeof pendingEv.workspaceId === "string" && pendingEv.workspaceId ? pendingEv.workspaceId : null;
+      if (pinWs && currentWorkspaceId === null) currentWorkspaceId = pinWs;
+      if (pinWs && manualPinnedWorkspaceId === null) manualPinnedWorkspaceId = pinWs;
+      if (pinWs && lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = pinWs;
+    }
+    if (hostSyncSeq !== startSeq) return;
+  }
+  if (hostSyncSeq !== startSeq) return;
+  if (read(selectedHost) !== initialHost) {
+    await switchHost(initialHost, { manual: false, ...(resolvedHostLabel !== undefined ? { hostLabel: resolvedHostLabel } : {}) });
+    return;
+  }
+  if (resolvedHostLabel) ensureKnownHost(initialHost, resolvedHostLabel);
+  void loadCachedSnapshot(initialHost);
+  void loadDiagnostics();
+  void refreshSnapshot();
+  void loadModels();
+}
+
 export function setup(ctx: PanelContext): void {
+  currentWorkspaceId = null;
+  lastSyncedWorkspaceId = null;
+  lastSyncedHostId = null;
+  manualPinnedWorkspaceId = null;
+  startupHostResolved = false;
+  manualOverrideBeforeStartup = false;
+  deferredHostChange = null;
   ctx.subscriptions.push(
     plugin.on("snapshot.updated", (payload) => {
       const next = payload as CockpitSnapshot;
@@ -509,17 +669,22 @@ export function setup(ctx: PanelContext): void {
       if (read(refreshing) && read(selectedRepo) && next.selectedRepo !== read(selectedRepo)) return;
       applySnapshot(next);
     }),
+    plugin.on("workspace.host.changed", (payload) => {
+      const ev = payload as WorkspaceHostChangedEvent | null;
+      if (!ev || typeof ev !== "object") return;
+      if (manualOverrideBeforeStartup) {
+        deferredHostChange = ev;
+        return;
+      }
+      applyWorkspaceHostEvent(ev);
+    }),
   );
   // Idle, the worker pushes snapshot.updated on agent and workspace events; only a running review's elapsed time needs polling.
   const timer = setInterval(() => {
     if (read(ctx.visible) && !read(pendingAction) && read(snapshot)?.activeRuns.length) void refreshSnapshot();
   }, 30_000);
   ctx.subscriptions.push({ dispose: () => clearInterval(timer) });
-  const initialHost = read(selectedHost);
-  void loadCachedSnapshot(initialHost);
-  void loadDiagnostics();
-  void refreshSnapshot();
-  void loadModels();
+  void initPanelHost();
 }
 
 async function runAction(key: string, fn: () => Promise<ActionResult>, okText: string): Promise<boolean> {
@@ -668,31 +833,6 @@ export default function Panel() {
   const req = (method: string, payload: Record<string, unknown>) =>
     plugin.request<ActionResult>(method, payload, { timeoutMs: ACTION_TIMEOUT_MS });
   const label = (key: string, idle: string, busyText = "处理中…") => (pending === key ? busyText : idle);
-
-  const switchHost = async (next: string) => {
-    if (next === read(selectedHost) && read(snapshot)?.hostId === next && !read(snapshot)?.fromCache) return;
-    set(selectedHost, next);
-    set(snapshot, null);
-    set(selectedRepo, "");
-    set(pendingAction, null);
-    set(feedback, null);
-    set(confirmForge, null);
-    verdictReqSeq += 1;
-    set(verdictState, null);
-    set(touchedRoles, NO_TOUCHED_ROLES);
-    set(draftChains, { reviewer: EMPTY_ROLE, oracle: EMPTY_ROLE });
-    set(orcaModels, []);
-    set(modelsState, { loading: false, error: null });
-    set(openPicker, null);
-    set(pickerQuery, "");
-    set(diagState, { hostId: next, loading: true, count: 0, reportText: "" });
-    set(loading, true);
-    void loadCachedSnapshot(next);
-    void loadDiagnostics();
-    void loadModels();
-    // Not forced: reuse the worker's host list, CLI version and recent-snapshot caches; the cached snapshot paints first.
-    await refreshSnapshot(null);
-  };
 
   const exportDiagnostics = () => {
     const exportHost = hostId, reportData = (diag.hostId === exportHost ? diag.reportText : "") || buildFallbackDiagText(exportHost, snap);
@@ -1486,7 +1626,7 @@ export default function Panel() {
         </Row>
         <Row gap="none" align="center">
           <Box maxWidth={140}>
-            <Select label="主机" labelHidden value={hostId} options={hostOptions.some((o) => o.value === hostId) ? hostOptions : [{ value: hostId, label: hostButtonLabel }, ...hostOptions]} onChange={(v: string) => void switchHost(v)} />
+            <Select label="主机" labelHidden value={hostId} options={hostOptions.some((o) => o.value === hostId) ? hostOptions : [{ value: hostId, label: hostButtonLabel }, ...hostOptions]} onChange={(v: string) => void switchHost(v, { manual: true })} />
           </Box>
           <IconButton icon="refresh" label="刷新" tooltip="刷新" {...BG} disabled={isBusy || read(refreshing)} onPress={() => void refreshSnapshot(undefined, true)} />
         </Row>

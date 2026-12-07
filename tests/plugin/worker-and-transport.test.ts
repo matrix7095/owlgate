@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { transformSync } from "esbuild";
-import type { OrcaProjectInfo, OrcaWorkerApi, OrcaWorkspaceInfo } from "orca/worker";
+import type { OrcaProjectInfo, OrcaWorkerApi, OrcaWorkspaceContext, OrcaWorkspaceInfo } from "orca/worker";
 import { describe, expect, it, vi } from "vitest";
 import { encodeFrame } from "../../src/adapters/frame/codec.js";
 import { runGit } from "../../src/adapters/git/index.js";
@@ -16,8 +16,10 @@ import {
   fetchLatestReleaseTag,
   isValidReleaseTag,
   listModelsViaOrca,
+  orcaEnvironmentsFile,
   parseOrcaHostListJson,
   parseOrcaModelList,
+  parsePairedEnvironments,
   PLUGIN_VERSION,
   runCliOnPairedEnv,
 } from "../../src/apps/plugin/orca-env.js";
@@ -28,6 +30,8 @@ import type {
   HostCheckUpdateResponse,
   SnapshotCachedResponse,
   VerdictGetResponse,
+  WorkspaceHostChangedEvent,
+  WorkspaceHostResponse,
 } from "../../src/apps/plugin/protocol.js";
 import {
   discoverOrcaHosts,
@@ -50,6 +54,7 @@ function createFakeOrca(opts: {
   readonly remotePollOutputs?: readonly string[];
   readonly workspaces?: readonly OrcaWorkspaceInfo[];
   readonly projects?: readonly OrcaProjectInfo[];
+  readonly activeContext?: OrcaWorkspaceContext | null | (() => OrcaWorkspaceContext | null);
   readonly settings?: Record<string, unknown>;
 }) {
   const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
@@ -77,6 +82,8 @@ function createFakeOrca(opts: {
         switch (method) {
           case "workspace.list":
             return { workspaces, truncated: false };
+          case "workspace.readContext":
+            return typeof opts.activeContext === "function" ? opts.activeContext() : (opts.activeContext ?? null);
           case "project.list":
             return { projects, truncated: false };
           case "workspace.open":
@@ -924,6 +931,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const flush = () => new Promise<void>((r) => setImmediate(r));
     const subs: Array<{ dispose(): void }> = [];
     setup({ visible: { value: true }, subscriptions: subs });
+    await flush();
     expect(modelCalls).toEqual(["local"]);
 
     const treeBefore = Panel();
@@ -1694,5 +1702,545 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     failCustom = true;
     const s17b = await snap(f17, "direct-ssh:build", { force: true });
     expect([s17b.hostId, hostsOf(s17b).includes("direct-ssh:build")]).toEqual(["direct-ssh:build", true]);
+  });
+
+  it("defaults panel host to the open project's machine and follows workspace switches without overriding manual choices", async () => {
+    const cliHosts = parseOrcaHostListJson(
+      JSON.stringify({
+        ok: true,
+        result: {
+          hosts: [
+            { kind: "local", name: "this machine", id: "local", machineName: "MacBook" },
+            { kind: "environment", name: "Gcp", id: "env-gcp-id", selector: "--environment Gcp" },
+            { kind: "environment", name: "WinNas", id: "env-winnas-id", selector: "--environment WinNas" },
+            { kind: "environment", name: "Mini", id: "env-mini-id", selector: "--environment Mini" },
+          ],
+        },
+      }),
+    );
+    expect(cliHosts.find((h) => h.hostId === "env:Gcp")?.envId).toBe("env-gcp-id");
+    const pairedEnvs = parsePairedEnvironments([
+      { id: "env-gcp-id", name: "Gcp", runtimeId: "rt-gcp-52a8" },
+      { id: "env-mini-id", name: "Mini", runtimeId: "rt-mini-9911" },
+    ]);
+
+    let activeContext: OrcaWorkspaceContext | null = {
+      workspaceId: "ws-soapfish",
+      branch: "matrix7095/feat-default-project-machine",
+      displayName: "soapfish",
+      terminals: [{ id: "t-1", title: "antigravity" }],
+    };
+    const workerEvents: Record<string, (payload?: unknown) => Promise<void>> = {};
+    const fake = createFakeOrca({
+      workspaces: [
+        { id: "ws-local", hostId: "local", path: "/Users/me/local-repo", branch: "main", name: "local-repo" },
+        { id: "ws-soapfish", projectId: "proj-owlgate-gcp", hostId: null, path: "/home/Administrator/orca/workspaces/owlgate/soapfish", branch: "matrix7095/feat-default-project-machine", name: "soapfish" },
+        { id: "ws-winnas", hostId: "runtime:env-winnas-id", path: "C:\\work\\fix-paired", branch: "fix/paired", name: "fix-paired" },
+        { id: "ws-mini", hostId: "runtime:rt-mini-9911", path: "/Users/mini/gaea-fund", branch: "review/gtool", name: "gtool" },
+        { id: "ws-ssh", hostId: "ssh:dev-box", path: "/srv/ssh-repo", branch: "feat/ssh", name: "ssh-repo" },
+        { id: "ws-dup-a", hostId: "local", path: "/a/shared", branch: "shared-branch", name: "shared" },
+        { id: "ws-dup-b", hostId: "runtime:rt-gcp-52a8", path: "/b/shared", branch: "shared-branch", name: "shared" },
+      ],
+      projects: [
+        { id: "proj-owlgate-gcp", name: "owlgate", hostId: "runtime:rt-gcp-52a8", path: "/home/Administrator/orca/workspaces/owlgate" },
+      ],
+      activeContext: () => activeContext,
+    });
+    (fake.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = {
+      on: (ev, fn) => { workerEvents[ev] = fn; },
+    };
+
+    const okCli = (command: string, data: Record<string, unknown> = {}) => ({
+      ok: true as const,
+      output: { schema_version: 1 as const, ok: true, command, protocol_version: 1 as const, data },
+    });
+    const activate = createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: cliHosts }),
+      listPairedEnvironments: () => pairedEnvs,
+      listEnvRepos: () => [{ path: "/home/Administrator/orca/workspaces/owlgate/soapfish", name: "soapfish" }],
+      runLocal: (a) => okCli(a[0] ?? "version", a[0] === "version" ? { version: PLUGIN_VERSION, protocolRange: ">=1 <2" } : { runs: [] }),
+      runRemote: async (_o, _h, a) => okCli(a[0] ?? "version", a[0] === "version" ? { version: PLUGIN_VERSION, protocolRange: ">=1 <2" } : { runs: [] }),
+    });
+    activate(fake.api);
+
+    // 1. workspace.host resolves runtime:<runtimeId> via project.list + pairedEnvs -> env:Gcp
+    const wsHostGcp = (await fake.handlers.get("workspace.host")!({})) as WorkspaceHostResponse;
+    expect(wsHostGcp).toEqual({ hostId: "env:Gcp", workspaceId: "ws-soapfish", hostLabel: "Gcp" });
+
+    // snapshot.get deduplicates mapped runtime: hosts so dropdown doesn't list both "Gcp" and "remote:rt-gcp-52"
+    const snapGcp = (await fake.handlers.get("snapshot.get")!({ hostId: "env:Gcp" })) as CockpitSnapshot;
+    expect(snapGcp.hosts.some((h) => h.hostId === "env:Gcp")).toBe(true);
+    expect(snapGcp.hosts.some((h) => h.hostId === "runtime:rt-gcp-52a8")).toBe(false);
+    expect(snapGcp.hosts.some((h) => h.hostId === "runtime:env-winnas-id")).toBe(false);
+
+    // 2. runtime:<envId> resolves via cliHosts envId -> env:WinNas
+    expect(await fake.handlers.get("workspace.host")!({ workspaceId: "ws-winnas" })).toEqual({
+      hostId: "env:WinNas",
+      workspaceId: "ws-winnas",
+      hostLabel: "WinNas",
+    });
+
+    // 3. local and ssh hosts resolve directly
+    expect(await fake.handlers.get("workspace.host")!({ workspaceId: "ws-local" })).toEqual({
+      hostId: "local",
+      workspaceId: "ws-local",
+      hostLabel: "本地",
+    });
+    expect(await fake.handlers.get("workspace.host")!({ workspaceId: "ws-ssh" })).toEqual({
+      hostId: "ssh:dev-box",
+      workspaceId: "ws-ssh",
+      hostLabel: "dev-box",
+    });
+
+    // 4. Branch fallback works when unambiguous, and returns null when ambiguous across two hosts
+    expect(await fake.handlers.get("workspace.host")!({ branch: "refs/heads/review/gtool", displayName: "gtool" })).toEqual({
+      hostId: "env:Mini",
+      workspaceId: "ctx:gtool|review/gtool",
+      hostLabel: "Mini",
+    });
+    expect(await fake.handlers.get("workspace.host")!({ branch: "shared-branch", displayName: "shared" })).toEqual({
+      hostId: null,
+      workspaceId: "ctx:shared|shared-branch",
+    });
+
+    // 5. Null focused context degrades cleanly to hostId: null
+    activeContext = null;
+    expect(await fake.handlers.get("workspace.host")!({})).toEqual({ hostId: null, workspaceId: null });
+
+    // 6. workspace.changed posts workspace.host.changed on real workspace switches, ignores same-workspace terminal noise
+    const hostChangeEvents = () => fake.posted.filter((p) => p.event === "workspace.host.changed").map((p) => p.payload as WorkspaceHostChangedEvent);
+    await workerEvents["workspace.changed"]?.({ context: { workspaceId: "ws-soapfish", branch: "matrix7095/feat-default-project-machine", displayName: "soapfish", terminals: [{ id: "t-1" }, { id: "t-2" }] } });
+    // ws-soapfish was already seeded by initial workspace.host call, so terminal change in same workspace must not emit host switch
+    expect(hostChangeEvents()).toHaveLength(0);
+
+    // Switching to ws-winnas immediately posts workspace.host.changed -> env:WinNas (not gated by 20s refresh throttle)
+    await workerEvents["workspace.changed"]?.({ context: { workspaceId: "ws-winnas", branch: "fix/paired", displayName: "fix-paired", terminals: [] } });
+    expect(hostChangeEvents().at(-1)).toEqual({ hostId: "env:WinNas", workspaceId: "ws-winnas", hostLabel: "WinNas" });
+
+    // Switching immediately to ws-mini also posts without waiting 20s
+    await workerEvents["workspace.changed"]?.({ context: { workspaceId: "ws-mini", branch: "review/gtool", displayName: "gtool", terminals: [] } });
+    expect(hostChangeEvents().at(-1)).toEqual({ hostId: "env:Mini", workspaceId: "ws-mini", hostLabel: "Mini" });
+    const countAfterMini = hostChangeEvents().length;
+
+    // Terminal open/close in ws-mini does not emit workspace.host.changed
+    await workerEvents["workspace.changed"]?.({ context: { workspaceId: "ws-mini", branch: "review/gtool", displayName: "gtool", terminals: [{ id: "t-new" }] } });
+    expect(hostChangeEvents()).toHaveLength(countAfterMini);
+
+    // 7. Panel startup uses workspace.host instead of stale persisted host, follows workspace.host.changed, and preserves manual overrides
+    interface FakeNode { type: unknown; props: Record<string, unknown>; children: unknown[] }
+    const stubEl = (type: string) => (props: Record<string, unknown>) => ({ type, props, children: [] });
+    const panelListeners = new Map<string, (payload: unknown) => void>();
+    const requestedSnapshots: string[] = [];
+    const requestedSnapshotPayloads: Array<{ hostId?: string; repoPath?: string | null }> = [];
+    const requestedModels: string[] = [];
+    let panelWorkspaceHostRes: Promise<WorkspaceHostResponse> = Promise.resolve({ hostId: "env:Gcp", workspaceId: "ws-soapfish", hostLabel: "Gcp" });
+    const makePanelSnap = (hostId: string): CockpitSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+        { hostId: "env:Gcp", label: "Gcp", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+        { hostId: "env:WinNas", label: "WinNas", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+        { hostId: "env:Mini", label: "Mini", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+      ],
+      repos: [],
+      selectedRepo: null,
+      repoInitialized: false,
+      configLoaded: true,
+      protocolCompatible: true,
+      protocolNotice: null,
+      defenseTier: "detect",
+      defenseDetail: { prePushHookInstalled: false, keyExists: false, keyModeOk: false, forgeType: "auto", forgeTokenPresent: false },
+      afkPrerequisites: { unlocked: false, missing: [] },
+      presenceMode: "online",
+      presenceExpiresAt: null,
+      paused: false,
+      overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "UTC", progressPct: 0 },
+      roleChains: { reviewer: { crossFamily: true, chain: [] }, oracle: { crossFamily: true, chain: [] } },
+      availableModels: [],
+      firstRoundPassRate7d: 1,
+      unauditedMergedCount: 0,
+      ketchupBanner: { mergedPrs: 0, delegatedDecisions: 0, pendingEscalations: 0 },
+      pendingEscalations: [],
+      activeRuns: [],
+      recentRuns: [],
+      cliVersion: PLUGIN_VERSION,
+      pluginVersion: PLUGIN_VERSION,
+      refreshedAt: "2026-12-07T00:00:00.000Z",
+    });
+
+    const loadPanelHarness = (persistedHost: string) => {
+      panelListeners.clear();
+      const fakeUi = {
+        atom: <T,>(a: unknown, b?: unknown) => ({ value: (a === "host" ? persistedHost : b !== undefined ? b : a) as T }),
+        read: <T,>(a: { value: T }) => a.value,
+        set: <T,>(a: { value: T }, v: T) => { a.value = v; },
+        update: <T,>(a: { value: T }, fn: (p: T) => T) => { a.value = fn(a.value); },
+        plugin: {
+          request: (method: string, payload?: unknown) => {
+            const h = (payload as { hostId?: string } | undefined)?.hostId ?? "";
+            if (method === "workspace.host") return panelWorkspaceHostRes;
+            if (method === "snapshot.get") {
+              requestedSnapshots.push(h);
+              requestedSnapshotPayloads.push((payload ?? {}) as { hostId?: string; repoPath?: string | null });
+              return Promise.resolve(makePanelSnap(h));
+            }
+            if (method === "models.list") { requestedModels.push(h); return Promise.resolve({ ok: true, models: [], source: "orca" }); }
+            if (method === "snapshot.cached") return Promise.resolve({ snapshot: null, hosts: [], models: [] });
+            return Promise.resolve({ ok: true, entries: [], reportText: "" });
+          },
+          on: (ev: string, cb: (payload: unknown) => void) => { panelListeners.set(ev, cb); return { dispose: () => panelListeners.delete(ev) }; },
+        },
+        files: { saveAs: async () => ({ status: "cancelled" as const }) },
+        Badge: stubEl("Badge"), Box: stubEl("Box"), Button: stubEl("Button"), Callout: stubEl("Callout"),
+        Card: stubEl("Card"), Code: stubEl("Code"), CodeView: stubEl("CodeView"), Collapsible: stubEl("Collapsible"),
+        EmptyState: stubEl("EmptyState"), Grid: stubEl("Grid"), Heading: stubEl("Heading"), IconButton: stubEl("IconButton"),
+        Image: stubEl("Image"), Input: stubEl("Input"), KeyValue: stubEl("KeyValue"), List: stubEl("List"),
+        ListItem: stubEl("ListItem"), Row: stubEl("Row"), Select: stubEl("Select"), Separator: stubEl("Separator"),
+        Slider: stubEl("Slider"), Spinner: stubEl("Spinner"), Stack: stubEl("Stack"), Switch: stubEl("Switch"),
+        Tab: stubEl("Tab"), Tabs: stubEl("Tabs"), Text: stubEl("Text"),
+      };
+      const transformed = transformSync(readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8"), {
+        loader: "tsx", format: "cjs", jsx: "transform", jsxFactory: "h",
+      });
+      const exp: Record<string, unknown> = {}, mod = { exports: exp };
+      (new Function("require", "module", "exports", "h", transformed.code) as (...a: unknown[]) => void)(
+        (spec: string) => { if (spec === "orca") return fakeUi; throw new Error(`Unexpected import: ${spec}`); },
+        mod, exp, (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children }),
+      );
+      const Panel = mod.exports["default"] as () => FakeNode;
+      const setup = mod.exports["setup"] as (ctx: { visible: { value: boolean }; subscriptions: Array<{ dispose(): void }> }) => void;
+      const findSelect = (node: unknown): FakeNode | undefined => {
+        if (!node || typeof node !== "object") return undefined;
+        if (Array.isArray(node)) { for (const x of node) { const hit = findSelect(x); if (hit) return hit; } return undefined; }
+        const n = node as FakeNode;
+        if (n.type === fakeUi.Select && n.props["label"] === "主机") return n;
+        return findSelect(n.props["children"]) ?? findSelect(n.children);
+      };
+      return { Panel, setup, hostSelect: () => findSelect(Panel())! };
+    };
+
+    const flush = () => new Promise<void>((r) => setImmediate(r));
+    const p1 = loadPanelHarness("env:WinNas");
+    const subs1: Array<{ dispose(): void }> = [];
+    p1.setup({ visible: { value: true }, subscriptions: subs1 });
+    await flush();
+    await flush();
+
+    // Persisted host was WinNas, open project is on Gcp -> panel selects Gcp and never queries WinNas
+    expect(p1.hostSelect().props["value"]).toBe("env:Gcp");
+    expect(requestedSnapshots).toEqual(["env:Gcp"]);
+    expect(requestedModels).toEqual(["env:Gcp"]);
+
+    // Live workspace switch to Mini -> panel switches to Mini
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Mini", workspaceId: "ws-mini", hostLabel: "Mini" });
+    await flush();
+    expect(p1.hostSelect().props["value"]).toBe("env:Mini");
+
+    // Manual override to WinNas while still in ws-mini
+    (p1.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    await flush();
+    expect(p1.hostSelect().props["value"]).toBe("env:WinNas");
+
+    // Replayed workspace.host.changed for the same ws-mini (e.g. worker restart) must NOT undo manual override
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Mini", workspaceId: "ws-mini", hostLabel: "Mini" });
+    await flush();
+    expect(p1.hostSelect().props["value"]).toBe("env:WinNas");
+
+    // Switching to a genuinely different workspace (ws-local) switches host again
+    panelListeners.get("workspace.host.changed")?.({ hostId: "local", workspaceId: "ws-local", hostLabel: "本地" });
+    await flush();
+    expect(p1.hostSelect().props["value"]).toBe("local");
+    for (const s of subs1) s.dispose();
+
+    // Manual selection while startup workspace.host is still in flight wins over BOTH delayed initial event and startup reply (F4)
+    const slowStartup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = slowStartup.promise;
+    const p2 = loadPanelHarness("local");
+    const subs2: Array<{ dispose(): void }> = [];
+    p2.setup({ visible: { value: true }, subscriptions: subs2 });
+    (p2.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Gcp", workspaceId: "ws-soapfish", hostLabel: "Gcp" });
+    slowStartup.resolve({ hostId: "env:Gcp", workspaceId: "ws-soapfish", hostLabel: "Gcp" });
+    await flush();
+    await flush();
+    expect(p2.hostSelect().props["value"]).toBe("env:WinNas");
+    // A subsequent switch to a genuinely different workspace still switches
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Mini", workspaceId: "ws-mini", hostLabel: "Mini" });
+    await flush();
+    expect(p2.hostSelect().props["value"]).toBe("env:Mini");
+    for (const s of subs2) s.dispose();
+
+    // Regression coverage for F1, F2, F3, F4 (null-focus race), and F5 (reused paired name / missing CLI host)
+    const regWorkspaces: OrcaWorkspaceInfo[] = [
+      { id: "repo::/work", hostId: "local", path: "/work", branch: "main", name: "local-work" },
+      { id: "ws-paired-box", hostId: "runtime:rt-box", path: "/repo", branch: "feat/box", name: "box-repo" },
+      { id: "ws-old-reused", hostId: "runtime:rt-old", path: "/old", branch: "feat/old", name: "old-repo" },
+      { id: "ws-unlisted-cli", hostId: "runtime:rt-nocli", path: "/nocli", branch: "feat/nocli", name: "nocli" },
+    ];
+    const regEvents: Record<string, (p?: unknown) => Promise<void>> = {};
+    const regFake = createFakeOrca({
+      workspaces: regWorkspaces,
+      projects: [{ id: "p-box", name: "box", hostId: "runtime:box", path: "/remote" }],
+      activeContext: { workspaceId: "ws-delayed", branch: "feat/delayed", displayName: "delayed", terminals: [] },
+    });
+    (regFake.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = {
+      on: (ev, fn) => { regEvents[ev] = fn; },
+    };
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({
+        hosts: [
+          { kind: "environment", hostId: "env:Box", envName: "Box", envId: "pair-box", label: "Box" },
+          { kind: "environment", hostId: "env:Build", envName: "Build", envId: "pair-new", label: "Build" },
+        ],
+      }),
+      listPairedEnvironments: () => [
+        { id: "pair-box", name: "Box", runtimeId: "rt-box" },
+        { id: "pair-old", name: "Build", runtimeId: "rt-old" },
+        { id: "pair-nocli", name: "NoCli", runtimeId: "rt-nocli" },
+      ],
+      runLocal: (a) => okCli(a[0] ?? "version", a[0] === "version" ? { version: PLUGIN_VERSION, protocolRange: ">=1 <2" } : { runs: [] }),
+      runRemote: async (_o, _h, a) => okCli(a[0] ?? "version", {
+        run: { repo: "org/repo" },
+        repoSlug: "org/repo",
+        repoRoot: "/repo",
+        exportedPath: "/repo/.owlgate/r.owlgate",
+        version: PLUGIN_VERSION,
+        protocolRange: ">=1 <2",
+      }),
+    })(regFake.api);
+
+    // F1: explicit runtime prefix beats unqualified suffix match on local
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "runtime:box::repo::/work" }) as WorkspaceHostResponse).hostId).toBe("runtime:box");
+    // F1: unlisted workspace with different displayName must not match local repo on same branch
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "unlisted-id", branch: "main", displayName: "remote-other" }) as WorkspaceHostResponse).hostId).toBeNull();
+    // F2: paired host resolved from runtime:<runtimeId> can open its own verdict in editor
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "ws-paired-box" }) as WorkspaceHostResponse).hostId).toBe("env:Box");
+    expect((await regFake.handlers.get("verdict.open")!({ hostId: "env:Box", runId: "r" }) as { ok: boolean }).ok).toBe(true);
+    // F2 inverse: when CLI host list omits paired alias, workspace.host keeps raw runtime:<id> (consistent with snapshot hostOrder)
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "ws-unlisted-cli" }) as WorkspaceHostResponse).hostId).toBe("runtime:rt-nocli");
+    // F5 (round 1): reused paired name with different pairing ID must not route old runtime to new env:Build
+    expect((await regFake.handlers.get("workspace.host")!({ workspaceId: "ws-old-reused" }) as WorkspaceHostResponse).hostId).toBe("runtime:rt-old");
+    // F3 (round 1): failed first lookup (hostId: null) must not suppress later recovery on same workspace
+    expect((await regFake.handlers.get("workspace.host")!({}) as WorkspaceHostResponse).hostId).toBeNull();
+    regWorkspaces.push({ id: "ws-delayed", hostId: "ssh:recovered", path: "/delayed", branch: "feat/delayed", name: "delayed" });
+    await regEvents["workspace.changed"]?.({ context: { workspaceId: "ws-delayed", branch: "feat/delayed", displayName: "delayed", terminals: [] } });
+    expect(regFake.posted.filter((p) => p.event === "workspace.host.changed").map((p) => (p.payload as WorkspaceHostChangedEvent).hostId)).toContain("ssh:recovered");
+
+    // Round 2 regression coverage: F1 (A->slow B->A race), F4 (saved runtime:p snapshot), F5 (truncated list), F6 (exact row null host with prefix), F7 (stale CLI host row), F9 (ssh label no-rewrite), F10 (background refresh)
+    let holdCli: Promise<void> | null = null;
+    let bgReads = 0;
+    const r2Events: Record<string, (p?: unknown) => Promise<void>> = {};
+    const r2Workspaces: OrcaWorkspaceInfo[] = [
+      { id: "A", hostId: "local", path: "/a", branch: "main", name: "api" },
+      { id: "B", hostId: "ssh:build", path: "/b", branch: "feat/b", name: "b" },
+      { id: "runtime:pair-box::w", hostId: null, projectId: "missing-proj", path: "/w" },
+      { id: "ws-stale-cli", hostId: "runtime:pair-stale", path: "/stale" },
+      { id: "ws-saved-rt", hostId: "runtime:pair-box", path: "/box" },
+    ];
+    let r2Truncated = false;
+    const r2Fake = createFakeOrca({ workspaces: r2Workspaces, activeContext: { workspaceId: "A", branch: "main", displayName: "api", terminals: [] } });
+    const origR2Call = r2Fake.api.host.call;
+    r2Fake.api.host.call = async (m, p) => (m === "workspace.list" ? { workspaces: r2Workspaces, truncated: r2Truncated } : origR2Call(m, p));
+    (r2Fake.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = { on: (ev, fn) => { r2Events[ev] = fn; } };
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: async () => {
+        const p = holdCli; holdCli = null; if (p) await p;
+        return {
+          hosts: [
+            { kind: "environment", hostId: "env:Box", envName: "Box", envId: "pair-box", label: "Box" },
+            { kind: "environment", hostId: "env:Build", envName: "Build", envId: "pair-stale", label: "Build" },
+            { kind: "ssh", hostId: "ssh:id1", label: "build" },
+            { kind: "ssh", hostId: "ssh:id2", label: "build" },
+          ],
+        };
+      },
+      listPairedEnvironments: () => [
+        { id: "pair-box", name: "Box", runtimeId: "rt-box" },
+        { id: "pair-new", name: "Build", runtimeId: "rt-new" },
+      ],
+      listEnvRepos: () => [],
+      runLocal: () => ((bgReads += 1), { ok: false, output: null, error: "offline" }),
+      runRemote: async () => ((bgReads += 1), { ok: false, output: null, error: "offline" }),
+    })(r2Fake.api);
+
+    // F1: A -> slow B -> A cancels B so B is never posted after returning to A
+    await r2Fake.handlers.get("workspace.host")!({});
+    const slowB = Promise.withResolvers<void>();
+    holdCli = slowB.promise;
+    const bTask = r2Events["workspace.changed"]!({ context: { workspaceId: "B", branch: "feat/b", displayName: "b", terminals: [] } });
+    await r2Events["workspace.changed"]!({ context: { workspaceId: "A", branch: "main", displayName: "api", terminals: [] } });
+    slowB.resolve();
+    await bTask;
+    expect(r2Fake.posted.filter((p) => p.event === "workspace.host.changed").map((p) => (p.payload as WorkspaceHostChangedEvent).workspaceId)).toEqual(["A"]);
+
+    // F4: saved runtime:pair-box resolves to env:Box instead of redirecting to local
+    expect(((await r2Fake.handlers.get("snapshot.get")!({ hostId: "runtime:pair-box" })) as CockpitSnapshot).hostId).toBe("env:Box");
+    // F5: truncated workspace.list does not attribute omitted remote workspace to local api checkout
+    r2Truncated = true;
+    expect(((await r2Fake.handlers.get("workspace.host")!({ workspaceId: "remote-omitted", branch: "main", displayName: "api" })) as WorkspaceHostResponse).hostId).toBeNull();
+    r2Truncated = false;
+    // F6: exact row with null effectiveHostId still resolves via its explicit host prefix
+    expect(((await r2Fake.handlers.get("workspace.host")!({ workspaceId: "runtime:pair-box::w" })) as WorkspaceHostResponse).hostId).toBe("env:Box");
+    // F7: stale CLI host row contradicted by current pairedEnvs must not route old pairing to env:Build
+    expect(((await r2Fake.handlers.get("workspace.host")!({ workspaceId: "ws-stale-cli" })) as WorkspaceHostResponse).hostId).toBe("runtime:pair-stale");
+    // F9 & F10: ssh:build keeps exact ssh:build id, refreshes in background on cross-host switch, and preserves its repo list
+    const sshHostRes = (await r2Fake.handlers.get("workspace.host")!({ workspaceId: "B" })) as WorkspaceHostResponse;
+    expect(sshHostRes.hostId).toBe("ssh:build");
+    const readsBeforeBg = bgReads;
+    await r2Events["workspace.changed"]!({ context: { workspaceId: "B", branch: "feat/b", displayName: "b", terminals: [] } });
+    expect(bgReads).toBeGreaterThan(readsBeforeBg);
+    expect(((await r2Fake.handlers.get("snapshot.get")!({ hostId: "ssh:build" })) as CockpitSnapshot).repos).toHaveLength(1);
+
+    // Round 2 panel regressions: F2 (manual during startup + move to B) & F3 (startup push repo leak)
+    const p3Startup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = p3Startup.promise;
+    const p3 = loadPanelHarness("env:Saved");
+    const subs3: Array<{ dispose(): void }> = [];
+    p3.setup({ visible: { value: true }, subscriptions: subs3 });
+    (p3.hostSelect().props["onChange"] as (v: string) => void)("local");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "ssh:B", workspaceId: "B", hostLabel: "B" });
+    p3Startup.resolve({ hostId: "env:Saved", workspaceId: "A", hostLabel: "Saved" });
+    await flush();
+    await flush();
+    expect(p3.hostSelect().props["value"]).toBe("ssh:B");
+    for (const s of subs3) s.dispose();
+
+    const p4Startup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = p4Startup.promise;
+    requestedSnapshotPayloads.length = 0;
+    const p4 = loadPanelHarness("env:Saved");
+    const subs4: Array<{ dispose(): void }> = [];
+    p4.setup({ visible: { value: true }, subscriptions: subs4 });
+    panelListeners.get("snapshot.updated")?.({ ...makePanelSnap("env:Saved"), selectedRepo: "/old-repo" });
+    p4Startup.resolve({ hostId: "ssh:B", workspaceId: "B", hostLabel: "B" });
+    await flush();
+    await flush();
+    expect(p4.hostSelect().props["value"]).toBe("ssh:B");
+    expect(requestedSnapshotPayloads.find((p) => p.hostId === "ssh:B")).toEqual({ hostId: "ssh:B", repoPath: null, allowLocalFallback: false });
+    for (const s of subs4) s.dispose();
+
+    // Round 3 regressions: F2 (pipe-qualified keys), F3 (unresolved sibling blocks unique match), F4 (terminal event during startup), F5 (null startup preserves manual override), F7 (ORCA_USER_DATA_PATH), F8 (duplicate env names stay distinct), F9 (pairing rename on focused workspace), F10 (confirmed local stays local on ENOENT), F11 (recent cache hit updates activeHostId)
+    expect(orcaEnvironmentsFile("linux", { ORCA_USER_DATA_PATH: "/profiles/work" }, "/user")).toBe(join("/profiles/work", "orca-environments.json"));
+
+    const r3Events: Record<string, (p?: unknown) => Promise<void>> = {};
+    const r3Pairs = [
+      { id: "dup-1", name: "Dup", runtimeId: "rt-dup-1" },
+      { id: "dup-2", name: "Dup", runtimeId: "rt-dup-2" },
+      { id: "ren-1", name: "Build", runtimeId: "rt-ren-1" },
+      { id: "ren-2", name: "Other", runtimeId: "rt-ren-2" },
+    ];
+    let r3ReadCtx: () => Promise<OrcaWorkspaceContext | null> | OrcaWorkspaceContext | null = () => ({ workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [] });
+    const r3Workspaces: OrcaWorkspaceInfo[] = [
+      { id: "repo::/work", hostId: "ssh:a", path: "/work" },
+      { id: "local::w", hostId: "local", path: "/a/app", branch: "main", name: "app" },
+      { id: "other::w", hostId: null, projectId: "omitted", path: "/b/app", branch: "main", name: "app" },
+      { id: "ws-dup-1", hostId: "runtime:dup-1", path: "/dup1" },
+      { id: "ws-dup-2", hostId: "runtime:dup-2", path: "/dup2" },
+      { id: "ws-ren", hostId: "runtime:ren-1", path: "/ren" },
+      { id: "ws-local-only", hostId: "local", path: "/local-only" },
+    ];
+    const r3Fake = createFakeOrca({ workspaces: r3Workspaces });
+    const origR3Call = r3Fake.api.host.call;
+    r3Fake.api.host.call = async (m, p) => {
+      if (m === "workspace.readContext") return r3ReadCtx();
+      if (m === "project.list") return { projects: [], truncated: true };
+      return origR3Call(m, p);
+    };
+    (r3Fake.api as unknown as { events: { on: (ev: string, fn: (p?: unknown) => Promise<void>) => void } }).events = { on: (ev, fn) => { r3Events[ev] = fn; } };
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: r3Pairs.map((p) => ({ kind: "environment" as const, envId: p.id, envName: p.name, hostId: `env:${p.name}`, label: p.name })) }),
+      listPairedEnvironments: () => r3Pairs,
+      listEnvRepos: () => [],
+      runLocal: () => ({ ok: false, output: null, error: "ENOENT" }),
+      runRemote: async () => ({ ok: true, output: { schema_version: 1 as const, ok: true, command: "version", protocol_version: 1 as const, data: { version: PLUGIN_VERSION, protocolRange: ">=1 <2" } } }),
+    })(r3Fake.api);
+
+    // F2: pipe-qualified keys
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ssh:a|repo::/work" })) as WorkspaceHostResponse).hostId).toBe("ssh:a");
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ssh:a|folder:123" })) as WorkspaceHostResponse).hostId).toBe("ssh:a");
+    // F3: unresolved sibling row prevents false unique match
+    expect(((await r3Fake.handlers.get("workspace.host")!({ branch: "main", displayName: "app" })) as WorkspaceHostResponse).hostId).toBeNull();
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "w" })) as WorkspaceHostResponse).hostId).toBeNull();
+    // F8: duplicate paired names keep distinct runtime IDs
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ws-dup-1" })) as WorkspaceHostResponse).hostId).toBe("runtime:dup-1");
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ws-dup-2" })) as WorkspaceHostResponse).hostId).toBe("runtime:dup-2");
+    // F4: terminal event on same focused workspace during startup read does not drop startup reply
+    expect(((await r3Fake.handlers.get("workspace.host")!({})) as WorkspaceHostResponse).hostId).toBe("env:Build");
+    const delayedRead = Promise.withResolvers<OrcaWorkspaceContext | null>();
+    r3ReadCtx = () => delayedRead.promise;
+    const startupLookup = r3Fake.handlers.get("workspace.host")!({}) as Promise<WorkspaceHostResponse>;
+    await r3Events["workspace.changed"]!({ context: { workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [{ id: "t2" }] } });
+    delayedRead.resolve({ workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [] });
+    expect((await startupLookup).hostId).toBe("env:Build");
+    // F9: pairing rename within focused workspace updates host on next terminal event
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "env:Build" });
+    r3Pairs[2]!.name = "Renamed";
+    r3Pairs[3]!.name = "Build";
+    await r3Events["workspace.changed"]!({ context: { workspaceId: "ws-ren", branch: "main", displayName: "ren", terminals: [{ id: "t3" }] } });
+    expect(r3Fake.posted.filter((p) => p.event === "workspace.host.changed").at(-1)?.payload).toMatchObject({ hostId: "env:Renamed", workspaceId: "ws-ren" });
+    // F10: confirmed local workspace stays on local even when local CLI returns ENOENT
+    expect(((await r3Fake.handlers.get("workspace.host")!({ workspaceId: "ws-local-only" })) as WorkspaceHostResponse).hostId).toBe("local");
+    expect(((await r3Fake.handlers.get("snapshot.get")!({ hostId: "local" })) as CockpitSnapshot).hostId).toBe("local");
+    // F11: recent cache hit updates activeHostId for subsequent background agent.status.changed refresh
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" });
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "local" });
+    await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" });
+    expect(((await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" })) as CockpitSnapshot).hostId).toBe("ssh:a");
+
+    // F5 (round 3): null startup reply must not apply deferred event over manual startup choice
+    const p5Startup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = p5Startup.promise;
+    const p5 = loadPanelHarness("local");
+    const subs5: Array<{ dispose(): void }> = [];
+    p5.setup({ visible: { value: true }, subscriptions: subs5 });
+    (p5.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Gcp", workspaceId: "A", hostLabel: "Gcp" });
+    p5Startup.resolve({ hostId: null, workspaceId: null });
+    await flush();
+    await flush();
+    expect(p5.hostSelect().props["value"]).toBe("env:WinNas");
+    for (const s of subs5) s.dispose();
+
+    // Round 4 regressions: F2 (renamed pairing ID vs reused name + duplicate CLI host omitted), F3 (manual Local stays Local in remote workspace), F4 (unknown runtime prefix not emitted when hostOrder omits it), F5 (observed A -> manual -> B -> null startup selects B), F6 (re-paired name invalidates recent snapshot), F7 (in-flight A->B->A restores activeHostId=A)
+    const p6Startup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = p6Startup.promise;
+    const p6 = loadPanelHarness("local");
+    const subs6: Array<{ dispose(): void }> = [];
+    p6.setup({ visible: { value: true }, subscriptions: subs6 });
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Gcp", workspaceId: "A", hostLabel: "Gcp" });
+    (p6.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Mini", workspaceId: "B", hostLabel: "Mini" });
+    p6Startup.resolve({ hostId: null, workspaceId: null });
+    await flush();
+    await flush();
+    expect(p6.hostSelect().props["value"]).toBe("env:Mini");
+    for (const s of subs6) s.dispose();
+
+    const r4Pairs = [
+      { id: "P", name: "New", runtimeId: "r1" },
+      { id: "Q", name: "Old", runtimeId: "r2" },
+    ];
+    const r4Fake = createFakeOrca({
+      workspaces: [{ id: "w-p", hostId: "runtime:r1", path: "/repo" }, { id: "w-ssh", hostId: "ssh:B", path: "/b" }],
+      activeContext: { workspaceId: "w-ssh", branch: "main", displayName: "b", terminals: [] },
+    });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", envId: "P", envName: "Old", hostId: "env:Old", label: "Old" }] }),
+      listPairedEnvironments: () => r4Pairs,
+      runLocal: () => ({ ok: false, output: null, error: "ENOENT", cliMissing: true }),
+      runRemote: async () => okCli("version", { version: PLUGIN_VERSION, protocolRange: ">=1 <2" }),
+    })(r4Fake.api);
+    // F2: renamed pairing P must NOT resolve to env:Old (now owned by Q)
+    expect(((await r4Fake.handlers.get("workspace.host")!({ workspaceId: "w-p" })) as WorkspaceHostResponse).hostId).toBe("runtime:r1");
+    // F3: manual Local snapshot in a focused remote workspace stays on local
+    expect(((await r4Fake.handlers.get("workspace.host")!({})) as WorkspaceHostResponse).hostId).toBe("ssh:B");
+    expect(((await r4Fake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: null })) as CockpitSnapshot).hostId).toBe("local");
+    // F4: runtime prefix known only in pairedEnvs (absent from cliHosts and workspace.list) returns null instead of falling back to local
+    expect(((await r4Fake.handlers.get("workspace.host")!({ workspaceId: "runtime:Q|repo" })) as WorkspaceHostResponse).hostId).toBeNull();
   });
 });

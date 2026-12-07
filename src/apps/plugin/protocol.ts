@@ -213,6 +213,25 @@ export interface SnapshotGetRequest {
   readonly hostId: string;
   readonly repoPath?: string | null;
   readonly force?: boolean;
+  readonly allowLocalFallback?: boolean;
+}
+
+export interface WorkspaceHostRequest {
+  readonly workspaceId?: string | null;
+  readonly branch?: string | null;
+  readonly displayName?: string | null;
+}
+
+export interface WorkspaceHostResponse {
+  readonly hostId: string | null;
+  readonly workspaceId: string | null;
+  readonly hostLabel?: string | null;
+}
+
+export interface WorkspaceHostChangedEvent {
+  readonly hostId: string | null;
+  readonly workspaceId: string | null;
+  readonly hostLabel?: string | null;
 }
 
 export interface PresenceSetRequest {
