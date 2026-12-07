@@ -279,24 +279,41 @@ export class SqliteLedger implements Store {
     return Number(row?.n ?? 0);
   }
 
+  hasRejectedRoundAt(repo: string, branch: string, baseSha: string, round: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS ok FROM runs
+         WHERE repo = ? AND branch = ? AND base_sha = ?
+           AND gate = 'release-qa' AND round = ? AND decision = 'REJECTED'
+         LIMIT 1`,
+      )
+      .get(repo, branch, baseSha, round) as { ok?: number } | undefined;
+    return row?.ok === 1;
+  }
+
   hasApprovedExtensionForRound(repo: string, branch: string, baseSha: string, minRound: number): boolean {
     const row = this.db
       .prepare(
-        `SELECT 1 AS ok FROM runs r
+        `SELECT
+           COALESCE(
+             NULLIF(r.decision, ''),
+             (SELECT e.decision FROM events e
+              WHERE e.run_id = r.run_id AND e.kind IN ('settled', 'escalated') AND e.decision <> ''
+              ORDER BY e.seq DESC LIMIT 1)
+           ) AS effective_decision
+         FROM runs r
          WHERE r.repo = ? AND r.branch = ? AND r.base_sha = ?
            AND r.gate = 'arbitration'
            AND r.round >= ?
-           AND (
-             r.decision = 'EXTEND'
-             OR EXISTS (
-               SELECT 1 FROM events e
-               WHERE e.run_id = r.run_id AND e.kind = 'settled' AND e.decision = 'EXTEND'
-             )
-           )
+           AND r.status IN ('completed', 'escalated')
+         ORDER BY (
+           SELECT MAX(e.seq) FROM events e
+           WHERE e.run_id = r.run_id AND e.kind IN ('settled', 'escalated')
+         ) DESC, r.updated_at DESC
          LIMIT 1`,
       )
-      .get(repo, branch, baseSha, minRound) as { ok?: number } | undefined;
-    return row?.ok === 1;
+      .get(repo, branch, baseSha, minRound) as { effective_decision?: string | null } | undefined;
+    return row?.effective_decision === "EXTEND";
   }
 
   reserveReleaseQaRound(input: {
@@ -325,7 +342,10 @@ export class SqliteLedger implements Store {
           rollback();
           return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
         }
-        if (!this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)) {
+        if (
+          this.hasRejectedRoundAt(input.repo, input.branch, input.baseSha, prevRounds) &&
+          !this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)
+        ) {
           rollback();
           return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
         }

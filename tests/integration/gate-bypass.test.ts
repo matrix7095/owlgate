@@ -1056,6 +1056,48 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     } finally {
       ledger.close();
     }
+    // F2 (plan-review): approving a plan on the same branch must never supersede an unresolved release-qa escalation.
+    const { evaluateEscalations } = await import("../../src/kernel/escalations.js");
+    const { projectRunsFromEvents } = await import("../../src/kernel/events.js");
+    const planScope = { repo: "acme/widget", branch: "feature", base_sha: head, head_sha: head };
+    const escEvents = [
+      { seq: 1, run_id: "qa-l2-stop", at: "2026-12-07T00:00:00Z", phase: "preflight" as const, kind: "run_created" as const, decision: "", reason: "L2", evidence_ref: "", result: "L2_REQUIRES_HUMAN", rollback_plan: "", payload: { ...planScope, gate: "release-qa", round: 0 } },
+      { seq: 2, run_id: "qa-l2-stop", at: "2026-12-07T00:00:01Z", phase: "escalated" as const, kind: "settled" as const, decision: "ESCALATE_HUMAN", reason: "L2 stop", evidence_ref: "", result: "L2_REQUIRES_HUMAN", rollback_plan: "", payload: { ...planScope, gate: "release-qa", decision: "ESCALATE_HUMAN" } },
+      { seq: 3, run_id: "plan-after", at: "2026-12-07T00:01:00Z", phase: "running" as const, kind: "run_created" as const, decision: "", reason: "plan", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: { ...planScope, gate: "plan-review", round: 1 } },
+      { seq: 4, run_id: "plan-after", at: "2026-12-07T00:01:05Z", phase: "completed" as const, kind: "settled" as const, decision: "APPROVED", reason: "ok", evidence_ref: "", result: "plan_approved", rollback_plan: "", payload: { ...planScope, gate: "plan-review", decision: "APPROVED" } },
+    ];
+    expect(evaluateEscalations([...projectRunsFromEvents(escEvents).values()], escEvents).active.map((a) => a.runId)).toEqual(["qa-l2-stop"]);
+
+    // F1 (worker retry) & F4 (later ESCALATE_HUMAN overrides earlier EXTEND):
+    const mem = new SqliteLedger(":memory:");
+    try {
+      const scope = { repo: "repo", branch: "retry-b", base_sha: "base", head_sha: "head", gate: "release-qa" };
+      const r1 = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: false,
+        event: { run_id: "qa-fail", at: "2026-12-07T00:00:00Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(r1.ok).toBe(true);
+      // Worker failed before settlement: --extended retry is allowed so branch is not stranded.
+      const retry = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-retry", at: "2026-12-07T00:00:05Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(retry.ok).toBe(true);
+      // Settle round 2 as REJECTED, then settle EXTEND followed by ESCALATE_HUMAN -> EXTEND is superseded.
+      mem.appendEvent({ run_id: "qa-retry", at: "2026-12-07T00:00:10Z", phase: "completed", kind: "settled", decision: "REJECTED", reason: "bad", evidence_ref: "", result: "SETTLED_REJECTED", rollback_plan: "", payload: { gate: "release-qa", decision: "REJECTED" } });
+      mem.appendEvent({ run_id: "arb-1", at: "2026-12-07T00:00:11Z", phase: "running", kind: "run_created", decision: "", reason: "a1", evidence_ref: "qa-retry", result: "dispatched", rollback_plan: "", payload: { ...scope, gate: "arbitration", round: 2 } });
+      mem.appendEvent({ run_id: "arb-1", at: "2026-12-07T00:00:12Z", phase: "completed", kind: "settled", decision: "EXTEND", reason: "ext", evidence_ref: "qa-retry", result: "SETTLED_EXTEND", rollback_plan: "", payload: { gate: "arbitration", decision: "EXTEND" } });
+      mem.appendEvent({ run_id: "arb-2", at: "2026-12-07T00:00:13Z", phase: "running", kind: "run_created", decision: "", reason: "a2", evidence_ref: "qa-retry", result: "dispatched", rollback_plan: "", payload: { ...scope, gate: "arbitration", round: 2 } });
+      mem.appendEvent({ run_id: "arb-2", at: "2026-12-07T00:00:14Z", phase: "escalated", kind: "settled", decision: "ESCALATE_HUMAN", reason: "esc", evidence_ref: "qa-retry", result: "SETTLED_ESCALATED", rollback_plan: "", payload: { gate: "arbitration", decision: "ESCALATE_HUMAN" } });
+      const blocked = mem.reserveReleaseQaRound({
+        repo: scope.repo, branch: scope.branch, baseSha: scope.base_sha, maxRounds: 1, maxExtendedRounds: 3, extended: true,
+        event: { run_id: "qa-r3", at: "2026-12-07T00:00:15Z", phase: "running", kind: "run_created", decision: "", reason: "QA", evidence_ref: "", result: "dispatched", rollback_plan: "", payload: scope },
+      });
+      expect(blocked).toEqual({ ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds: 2 });
+    } finally {
+      mem.close();
+    }
+
     const reopened = new SqliteLedger(ledgerPath);
     try {
       expect(reopened.getRun("arb-legacy-1")?.decision).toBe("WAIVE_AND_MERGE");

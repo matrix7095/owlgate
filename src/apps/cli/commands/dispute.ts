@@ -100,6 +100,14 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
         `owlgate attest --manual --sha ${quad.head_sha} --reason <text>`,
       );
     }
+    if (targetRun.repo !== repoSlug) {
+      return errorOutput(
+        "dispute",
+        "INVALID_DISPUTE_TARGET",
+        `Run ${runId} belongs to repo "${targetRun.repo}", not "${repoSlug}".`,
+        1,
+      );
+    }
 
     const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
     const branchRounds = ledger.countRoundsForBranchBase(targetRun.repo, targetRun.branch, targetRun.base_sha);

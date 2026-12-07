@@ -228,7 +228,10 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
     if (initialRounds >= maxExtendedRounds) return roundCapError("MAX_EXTENDED_ROUNDS_EXCEEDED", initialRounds);
     if (initialRounds >= maxRounds) {
       if (!isExtended) return roundCapError("MAX_ROUNDS_EXCEEDED", initialRounds);
-      if (!ledger.hasApprovedExtensionForRound(repoSlug, branch, baseSha, initialRounds)) {
+      if (
+        ledger.hasRejectedRoundAt(repoSlug, branch, baseSha, initialRounds) &&
+        !ledger.hasApprovedExtensionForRound(repoSlug, branch, baseSha, initialRounds)
+      ) {
         return roundCapError("EXTENSION_REQUIRES_ARBITRATION", initialRounds);
       }
     }

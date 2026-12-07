@@ -147,6 +147,8 @@ function runSupersedesEscalation(
   if (nonEmpty(other.repo) !== nonEmpty(esc.repo) || normalizeBranch(other.branch) !== escBranch) return false;
   if (!isStrictlyNewerRun(other, esc, createdSeqByRun, createdAtByRun)) return false;
 
+  if (other.gate === "plan-review" && esc.gate !== "plan-review") return false;
+
   // Coalesce to at most one active escalation per (repo, branch): any newer settled escalation supersedes older ones.
   if (isEscalatedRun(other, settledDecisionByRun)) return true;
   if (other.gate === esc.gate) return true;
