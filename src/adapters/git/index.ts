@@ -88,6 +88,41 @@ export function resolveCurrentBranch(cwd: string): string {
   return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
 }
 
+function readLinkedGitDirs(repoRoot: string): { readonly gitDir: string; readonly commonDir: string } | null {
+  const dotGit = join(repoRoot, ".git");
+  try {
+    if (!existsSync(dotGit)) return null;
+    const st = statSync(dotGit);
+    if (!st.isFile()) return null;
+    const content = readFileSync(dotGit, "utf8");
+    const m = /^gitdir:\s*(.+)$/m.exec(content);
+    if (!m?.[1]) return null;
+    const gitDir = resolve(repoRoot, m[1].trim());
+    const commonDirFile = join(gitDir, "commondir");
+    const commonDir = existsSync(commonDirFile)
+      ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim())
+      : gitDir;
+    return { gitDir, commonDir };
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePrimaryWorktreeRoot(repoRoot: string): string | null {
+  const linked = readLinkedGitDirs(repoRoot);
+  if (!linked) return null;
+  // Require strict linked-worktree geometry (`<primary>/.git/worktrees/<id>` with commondir `<primary>/.git`)
+  // so submodules (`modules/<name>`) and bare repos never inherit an unrelated checkout's config.
+  if (
+    basename(linked.commonDir) === ".git" &&
+    basename(dirname(linked.gitDir)) === "worktrees" &&
+    resolve(dirname(dirname(linked.gitDir))) === linked.commonDir
+  ) {
+    return dirname(linked.commonDir);
+  }
+  return null;
+}
+
 function resolveGitConfigPath(cwd: string): string | null {
   const dotGit = join(cwd, ".git");
   if (existsSync(dotGit)) {
@@ -97,15 +132,9 @@ function resolveGitConfigPath(cwd: string): string | null {
       return existsSync(cfg) ? cfg : null;
     }
     if (st.isFile()) {
-      const content = readFileSync(dotGit, "utf8");
-      const m = /^gitdir:\s*(.+)$/m.exec(content);
-      if (!m?.[1]) return null;
-      const gitDir = resolve(cwd, m[1].trim());
-      const commonDirFile = join(gitDir, "commondir");
-      const baseDir = existsSync(commonDirFile)
-        ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim())
-        : gitDir;
-      const cfg = join(baseDir, "config");
+      const linked = readLinkedGitDirs(cwd);
+      if (!linked) return null;
+      const cfg = join(linked.commonDir, "config");
       return existsSync(cfg) ? cfg : null;
     }
   }
@@ -149,21 +178,12 @@ export function resolvePrimaryRepoName(repoRoot: string): string {
   const dotGit = join(repoRoot, ".git");
   try {
     if (existsSync(dotGit)) {
-      const st = statSync(dotGit);
-      if (st.isFile()) {
-        const content = readFileSync(dotGit, "utf8");
-        const m = /^gitdir:\s*(.+)$/m.exec(content);
-        if (m?.[1]) {
-          const gitDir = resolve(repoRoot, m[1].trim());
-          const commonDirFile = join(gitDir, "commondir");
-          const commonDir = existsSync(commonDirFile)
-            ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim())
-            : gitDir;
-          const base = basename(commonDir);
-          if (base === ".git") return basename(dirname(commonDir)) || basename(repoRoot);
-          if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
-          return base || basename(repoRoot);
-        }
+      const linked = readLinkedGitDirs(repoRoot);
+      if (linked) {
+        const base = basename(linked.commonDir);
+        if (base === ".git") return basename(dirname(linked.commonDir)) || basename(repoRoot);
+        if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
+        return base || basename(repoRoot);
       }
     } else {
       const base = basename(repoRoot);
@@ -287,15 +307,73 @@ export function computeCommitFirstParentPatchId(gitDir: string, commitSha: strin
   }
 }
 
-export function getMergeBase(repoRoot: string, targetRef: string, headRef = "HEAD"): string {
-  const candidates = targetRef.includes("/") ? [targetRef] : [targetRef, `refs/remotes/origin/${targetRef}`];
-  for (const ref of candidates) {
+export function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): boolean {
+  try {
+    runGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDefaultTargetRef(repoRoot: string, targetRef: string): string {
+  if (targetRef.includes("/")) return targetRef;
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  const shortRemoteRef = `origin/${targetRef}`;
+  let localSha: string | null = null;
+  let remoteSha: string | null = null;
+  try {
+    localSha = runGit(repoRoot, ["rev-parse", "--verify", `refs/heads/${targetRef}^{commit}`]);
+  } catch {
     try {
-      return runGit(repoRoot, ["merge-base", ref, headRef]);
+      localSha = runGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`]);
     } catch {
     }
   }
-  throw new Error(`Cannot find the merge-base of ${headRef} with ${candidates.join(" or ")}; fetch the default branch first.`);
+  try {
+    remoteSha = runGit(repoRoot, ["rev-parse", "--verify", `${remoteRef}^{commit}`]);
+  } catch {
+  }
+  if (localSha && remoteSha) {
+    if (localSha === remoteSha) return targetRef;
+    if (isCommitAncestor(repoRoot, localSha, remoteSha)) return shortRemoteRef;
+    if (isCommitAncestor(repoRoot, remoteSha, localSha)) return targetRef;
+    // When local and origin default branches have diverged, prefer origin so PRs align with the remote target.
+    return shortRemoteRef;
+  }
+  if (remoteSha) return shortRemoteRef;
+  return targetRef;
+}
+
+export function getMergeBase(repoRoot: string, targetRef: string, headRef = "HEAD"): string {
+  if (targetRef.includes("/")) {
+    try {
+      return runGit(repoRoot, ["merge-base", targetRef, headRef]);
+    } catch {
+      throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
+    }
+  }
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  let localMb: string | null = null;
+  let remoteMb: string | null = null;
+  try {
+    localMb = runGit(repoRoot, ["merge-base", targetRef, headRef]);
+  } catch {
+  }
+  try {
+    remoteMb = runGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  } catch {
+  }
+  if (localMb && remoteMb) {
+    if (localMb === remoteMb) return localMb;
+    if (isCommitAncestor(repoRoot, localMb, remoteMb)) return remoteMb;
+    if (isCommitAncestor(repoRoot, remoteMb, localMb)) return localMb;
+    // When local and origin default branches have diverged, prefer origin so PRs align with the remote target.
+    return remoteMb;
+  }
+  if (remoteMb) return remoteMb;
+  if (localMb) return localMb;
+  throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
 }
 
 const TEST_FILE_RE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[jt]sx?$/i;
@@ -560,6 +638,11 @@ const AGENT_INSTRUCTION_FILE = /(^|\/)(CLAUDE|AGENTS|GEMINI|SKILL)\.md$/i;
 
 export function isPlainDocPath(path: string): boolean {
   return /\.(md|txt|rst)$/i.test(path) && !AGENT_INSTRUCTION_DIR.test(path) && !AGENT_INSTRUCTION_FILE.test(path);
+}
+
+export function isTestFilePath(path: string): boolean {
+  const norm = path.replace(/\\/g, "/");
+  return TEST_FILE_RE.test(norm) && !AGENT_INSTRUCTION_DIR.test(norm) && !AGENT_INSTRUCTION_FILE.test(norm);
 }
 
 const LOCKFILE_OR_CHANGELOG_RE = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|CHANGELOG\.md)$|^\.changeset\//i;

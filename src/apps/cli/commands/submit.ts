@@ -12,6 +12,9 @@ import {
   computeWorktreeQuad,
   getDiffStats,
   getMergeBase,
+  isCommitAncestor,
+  isPlainDocPath,
+  isTestFilePath,
   parseRepoSlugFromUrl,
   readCommitIntentSummary,
   resolvePrimaryRepoName,
@@ -105,6 +108,15 @@ export function reconcilePriorFindings(
   return byId;
 }
 
+export function isIncrementalNonProdOnly(stats: {
+  readonly changedPaths: readonly string[];
+  readonly docsOrCommentsOnly: boolean;
+}): boolean {
+  if (stats.changedPaths.length === 0) return false;
+  if (stats.docsOrCommentsOnly) return true;
+  return stats.changedPaths.every((p) => isTestFilePath(p) || isPlainDocPath(p));
+}
+
 export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, allowVerdictInjection?: boolean) {
   const injected = rejectInjectionFlags("submit", args, allowVerdictInjection);
   if (injected) return injected;
@@ -138,10 +150,12 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
   }
   const patchId = computePatchId(repoRoot, baseSha, quad.head_sha);
   const diffStats = getDiffStats(repoRoot, baseSha, quad.head_sha);
+  const l2Rules = loadDefaultL2Rules(repoRoot);
+  const l2Matcher = new PicomatchGlobMatcher();
   const risk = classifyRisk(
     { changedPaths: diffStats.changedPaths, commands: [], changeTypes: [] },
-    loadDefaultL2Rules(repoRoot),
-    new PicomatchGlobMatcher(),
+    l2Rules,
+    l2Matcher,
   );
 
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
@@ -372,11 +386,43 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
     const priorRejectedRun = branchHistory.latestRejectedRun;
     const priorVerdict = priorRejectedRun ? loadFinalVerdict(priorRejectedRun.run_id) : null;
     const isDeltaEligible = Boolean(priorRejectedRun && priorVerdict);
+
+    // Post-approval incremental diff_review: when the branch already has a settled APPROVED/WAIVE_AND_MERGE head on
+    // the same baseSha (with no newer rejection) and the increment touches only docs, comments, or tests (non-L2),
+    // narrow the fresh settled release-qa run to diff_review over approvedHead..head instead of full_review.
+    let incrementalApprovedBase: {
+      readonly runId: string;
+      readonly headSha: string;
+      readonly verdict: "APPROVED" | "WAIVE_AND_MERGE";
+    } | null = null;
+    if (!isDeltaEligible && intensity === "full_review") {
+      const latestApproved = ledger.findLatestApprovedHeadForBranchBase(repoSlug, branch, baseSha);
+      if (
+        latestApproved &&
+        latestApproved.headSha !== quad.head_sha &&
+        isCommitAncestor(repoRoot, baseSha, latestApproved.headSha)
+      ) {
+        try {
+          const incStats = getDiffStats(repoRoot, latestApproved.headSha, quad.head_sha);
+          const incRisk = classifyRisk(
+            { changedPaths: incStats.changedPaths, commands: [], changeTypes: [] },
+            l2Rules,
+            l2Matcher,
+          );
+          if (incRisk.tier !== "L2" && isIncrementalNonProdOnly(incStats)) {
+            incrementalApprovedBase = latestApproved;
+          }
+        } catch {
+          // If the previously approved commit is unreachable, fall back cleanly to full review.
+        }
+      }
+    }
+
     const reviewScope: ReviewScopeMode = isDeltaEligible
       ? branchHistory.rejectedRuns.length + 1 >= 3
         ? "convergence"
         : "delta"
-      : intensity === "diff_review"
+      : intensity === "diff_review" || incrementalApprovedBase !== null
         ? "diff_review"
         : "full";
 
@@ -514,7 +560,22 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
 
       const untrustedSections: { readonly label: string; readonly content: string }[] = [];
       const explicitIntent = stringFlag(args.flags, "intent")?.trim();
-      const changeIntent = explicitIntent || readCommitIntentSummary(repoRoot, baseSha, quad.head_sha, 4_000);
+      const rawChangeIntent =
+        explicitIntent ||
+        readCommitIntentSummary(
+          repoRoot,
+          incrementalApprovedBase ? incrementalApprovedBase.headSha : baseSha,
+          quad.head_sha,
+          4_000,
+        );
+      const changeIntent = incrementalApprovedBase
+        ? [
+            `Incremental review against previously settled ${incrementalApprovedBase.verdict} run ${incrementalApprovedBase.runId} (${incrementalApprovedBase.headSha.slice(0, 12)}..${quad.head_sha.slice(0, 12)}); this increment modifies only docs, comments, or tests.`,
+            rawChangeIntent,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : rawChangeIntent;
       if (changeIntent) {
         untrustedSections.push({ label: "change_intent", content: changeIntent.slice(0, 4_000) });
       }
@@ -586,10 +647,11 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         untrustedSections.push({ label: "fix_diff", content: fixDiffPack.content });
       } else {
         const FULL_DIFF_CAP = 48_000;
+        const diffFromSha = incrementalApprovedBase ? incrementalApprovedBase.headSha : baseSha;
         const fullDiffPack = buildPrioritizedReviewDiff({
           repoRoot,
           baseSha,
-          fromSha: baseSha,
+          fromSha: diffFromSha,
           toSha: quad.head_sha,
           maxChars: FULL_DIFF_CAP,
         });

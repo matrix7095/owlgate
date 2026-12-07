@@ -1,5 +1,5 @@
 import { execFileSync, execSync } from "node:child_process";
-import { getMergeBase, runGit } from "./index.js";
+import { resolveDefaultTargetRef, runGit } from "./index.js";
 import { WorktreePool } from "./pool.js";
 
 const LOCKFILE_SET = new Set([
@@ -35,15 +35,21 @@ export function inspectMainBranchDivergence(
   defaultBranch: string,
   headSha: string,
 ): MainDivergenceInfo {
-  let targetRef = defaultBranch;
+  let targetRef: string;
   try {
     runGit(repoRoot, ["fetch", "origin", defaultBranch]);
-    runGit(repoRoot, ["rev-parse", "--verify", `origin/${defaultBranch}`]);
+    runGit(repoRoot, ["rev-parse", "--verify", `refs/remotes/origin/${defaultBranch}^{commit}`]);
     targetRef = `origin/${defaultBranch}`;
   } catch {
+    targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
   }
 
-  const mergeBase = getMergeBase(repoRoot, targetRef, headSha);
+  let mergeBase: string;
+  try {
+    mergeBase = runGit(repoRoot, ["merge-base", targetRef, headSha]);
+  } catch {
+    throw new Error(`Cannot find the merge-base of ${headSha} with ${targetRef}; fetch the default branch first.`);
+  }
   const prTouchedFiles = runGit(repoRoot, ["diff", "--name-only", mergeBase, headSha])
     .split("\n")
     .filter(Boolean);

@@ -5,6 +5,7 @@ import {
   validateOwlGateConfig,
   type OwlGateConfig,
 } from "../../contracts/index.js";
+import { resolvePrimaryWorktreeRoot } from "../git/index.js";
 
 export const CONFIG_REL_PATH = ".owlgate/config.json";
 export const CURRENT_DEFAULTS_VERSION = 1;
@@ -113,8 +114,17 @@ export function createDefaultConfig(input: {
 }
 
 export function loadRepoConfig(repoRoot: string): OwlGateConfig | null {
-  const configPath = join(repoRoot, CONFIG_REL_PATH);
-  if (!existsSync(configPath)) return null;
+  const localPath = join(repoRoot, CONFIG_REL_PATH);
+  let configPath: string | null = existsSync(localPath) ? localPath : null;
+  if (!configPath) {
+    // Linked worktrees do not share gitignored .owlgate/ files; inherit the primary checkout's config when present.
+    const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
+    if (primaryRoot && primaryRoot !== repoRoot) {
+      const primaryPath = join(primaryRoot, CONFIG_REL_PATH);
+      if (existsSync(primaryPath)) configPath = primaryPath;
+    }
+  }
+  if (!configPath) return null;
   const raw = JSON.parse(readFileSync(configPath, "utf8")) as unknown;
   const checked = validateOwlGateConfig(raw);
   if (!checked.ok) {

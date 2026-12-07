@@ -9,6 +9,7 @@ import { checkInvariantSync } from "../../tools/check-invariants.js";
 import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { diffSchemas } from "../../tools/check-schema-compat.js";
+import { checkWorkflows } from "../../tools/check-workflows.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
@@ -159,5 +160,42 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     });
     expect(res.ok).toBe(false);
     expect(res.errors[0]).toContain("docs/adr/");
+  });
+
+  it("checkWorkflows fails on unpinned action tag, malformed SHA, missing npm/tool scripts, and run: event interpolation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-wf-"));
+    try {
+      mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { verify: "echo ok" } }), "utf8");
+      writeFileSync(
+        join(dir, ".github", "workflows", "bad.yml"),
+        [
+          "name: Bad",
+          "on: pull_request",
+          "jobs:",
+          "  check:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - uses: actions/checkout@v7",
+          "      - uses: actions/setup-node@1234bad",
+          "      - run: npm run missing-script",
+          "      - run: VERSION=$(npm run print-versoin)",
+          "      - run: echo \"version=$(npm run print-versoin)\"",
+          "      - run: node --import tsx tools/missing-tool.ts",
+          "      - run: echo ${{ github.event.pull_request.title }}",
+        ].join("\n"),
+        "utf8",
+      );
+      const res = checkWorkflows(dir);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes("actions/checkout@v7"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("actions/setup-node@1234bad"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("missing-script"))).toBe(true);
+      expect(res.errors.filter((e) => e.includes("print-versoin"))).toHaveLength(2);
+      expect(res.errors.some((e) => e.includes("tools/missing-tool.ts"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("untrusted GitHub event expression"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

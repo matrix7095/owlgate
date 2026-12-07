@@ -273,6 +273,45 @@ export function loadDefaultL2Rules(repoRoot: string): L2RuleSet {
   };
 }
 
+function formatPreflightFailure(cmd: string, err: unknown): string {
+  const e = err as {
+    status?: number | null;
+    signal?: string | null;
+    stdout?: Buffer | string;
+    stderr?: Buffer | string;
+    message?: string;
+  };
+  const stdout = (
+    typeof e?.stdout === "string"
+      ? e.stdout
+      : Buffer.isBuffer(e?.stdout)
+        ? e.stdout.toString("utf8")
+        : ""
+  ).trim();
+  const stderr = (
+    typeof e?.stderr === "string"
+      ? e.stderr
+      : Buffer.isBuffer(e?.stderr)
+        ? e.stderr.toString("utf8")
+        : ""
+  ).trim();
+  let tail: string;
+  if (stderr && stdout) {
+    tail = `stderr: ${stderr.slice(-350)}\nstdout: ${stdout.slice(-450)}`;
+  } else if (stderr || stdout) {
+    tail = (stderr || stdout).slice(-800);
+  } else {
+    tail = String(e?.message ?? err).slice(-800);
+  }
+  const status =
+    typeof e?.status === "number"
+      ? `exit ${e.status}`
+      : typeof e?.signal === "string"
+        ? `signal ${e.signal}`
+        : "error";
+  return `preflight failed (${cmd}, ${status}): ${tail}`;
+}
+
 export function runPreflightCached(
   ledger: SqliteLedger,
   repoRoot: string,
@@ -286,14 +325,14 @@ export function runPreflightCached(
   }
   const cmdHash = createHash("sha256").update(commands.join("\n")).digest("hex");
   const hit = ledger.getPreflightCache({ repoRoot, baseSha, headSha, treeSha, cmdHash });
-  if (hit) {
-    return { passed: hit.passed, summary: hit.outputSummary, cached: true };
+  if (hit && hit.passed) {
+    return { passed: true, summary: hit.outputSummary, cached: true };
   }
   for (const cmd of commands) {
     try {
-      execSync(cmd, { cwd: repoRoot, stdio: "pipe", timeout: 300_000 });
+      execSync(cmd, { cwd: repoRoot, stdio: "pipe", timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
     } catch (err) {
-      const summary = `preflight failed (${cmd}): ${String(err).slice(0, 400)}`;
+      const summary = formatPreflightFailure(cmd, err);
       ledger.setPreflightCache({
         repoRoot,
         baseSha,
