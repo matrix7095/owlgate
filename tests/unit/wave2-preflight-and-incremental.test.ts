@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -51,7 +51,9 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
     const wtDir = join(mkTemp("owlgate-wt-parent-"), "linked");
     runGit(repo, ["worktree", "add", "-b", "feat/wt-test", wtDir]);
     try {
-      expect(resolvePrimaryWorktreeRoot(wtDir)).toBe(repo);
+      const resolvedPrimary = resolvePrimaryWorktreeRoot(wtDir);
+      expect(resolvedPrimary).not.toBeNull();
+      expect(realpathSync(resolvedPrimary!)).toBe(realpathSync(repo));
       const inherited = loadRepoConfig(wtDir);
       expect(inherited?.preflight.commands).toEqual(["npm run verify"]);
 
@@ -207,7 +209,47 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
       addRun("qa-rej", 3, baseA, h2, "REJECTED", false);
       expect(ledger.findLatestApprovedHeadForBranchBase("o/r", "feat", baseA)).toBeNull();
 
-      // Matching WAIVE_AND_MERGE arbitration restores the waived head as approved baseline.
+      // F1: arbitration whose run_created head_sha differs from the disputed QA run (while settled omits head_sha)
+      // must NOT turn the rejected QA run into an approved incremental baseline.
+      ledger.appendEvent({
+        run_id: "arb-other-head",
+        at: "2026-12-07T00:03:45Z",
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "arbitration on newer commit",
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: "o/r", branch: "feat", base_sha: baseA, head_sha: "9".repeat(40), gate: "arbitration", round: 1 },
+      });
+      ledger.appendEvent({
+        run_id: "arb-other-head",
+        at: "2026-12-07T00:03:50Z",
+        phase: "completed",
+        kind: "settled",
+        decision: "WAIVE_AND_MERGE",
+        reason: "waived different commit",
+        evidence_ref: "",
+        result: "SETTLED_WAIVE_AND_MERGE",
+        rollback_plan: "",
+        payload: { gate: "arbitration", disputed_run_id: "qa-rej", can_issue_attestation: true },
+      });
+      expect(ledger.findLatestApprovedHeadForBranchBase("o/r", "feat", baseA)).toBeNull();
+
+      // Matching WAIVE_AND_MERGE arbitration (with matching run_created repo/head_sha) restores the waived head as approved baseline.
+      ledger.appendEvent({
+        run_id: "arb-waive",
+        at: "2026-12-07T00:03:55Z",
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "arbitration on matching commit",
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: "o/r", branch: "feat", base_sha: baseA, head_sha: h2, gate: "arbitration", round: 1 },
+      });
       ledger.appendEvent({
         run_id: "arb-waive",
         at: "2026-12-07T00:04:00Z",
@@ -218,7 +260,7 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
         evidence_ref: "",
         result: "SETTLED_WAIVE_AND_MERGE",
         rollback_plan: "",
-        payload: { repo: "o/r", gate: "arbitration", disputed_run_id: "qa-rej", head_sha: h2, can_issue_attestation: true },
+        payload: { gate: "arbitration", disputed_run_id: "qa-rej", can_issue_attestation: true },
       });
       expect(ledger.findLatestApprovedHeadForBranchBase("o/r", "feat", baseA)).toEqual({
         runId: "qa-rej",
@@ -301,9 +343,30 @@ describe("Wave 2: linked-worktree config inheritance, fresher merge-base, increm
     }
   });
 
-  it("passes checkWorkflows on the repository's own GitHub workflows", () => {
+  it("passes checkWorkflows on the repository's own GitHub workflows and handles npm run flags (F2)", () => {
     const res = checkWorkflows(process.cwd());
     expect(res.ok, res.errors.join("\n")).toBe(true);
     expect(res.checkedFiles).toBeGreaterThanOrEqual(5);
+
+    const dir = mkTemp("owlgate-wf-flags-");
+    mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "check:rules": "echo ok" } }), "utf8");
+    writeFileSync(
+      join(dir, ".github", "workflows", "flags.yml"),
+      [
+        "name: Flags",
+        "on: pull_request",
+        "jobs:",
+        "  ok:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: npm run --silent check:rules",
+        "      - run: npm run -s check:rules",
+        "      - run: npm run --if-present check:rules",
+      ].join("\n"),
+      "utf8",
+    );
+    const flagRes = checkWorkflows(dir);
+    expect(flagRes.ok, flagRes.errors.join("\n")).toBe(true);
   });
 });

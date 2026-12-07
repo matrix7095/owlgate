@@ -5,8 +5,25 @@ import YAML from "yaml";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PINNED_SHA_USES_RE = /^[^@\s]+@[0-9a-f]{40}$/;
-const NPM_RUN_RE = /\bnpm\s+run\s+([A-Za-z0-9:_-]+)/g;
+const NPM_RUN_SEGMENT_RE = /\bnpm\s+(?:run|run-script)\s+([^\n;&|]+)/g;
+const NPM_VALUE_FLAGS = new Set(["-w", "--workspace", "--prefix", "-C", "--loglevel"]);
 const NODE_TOOLS_RE = /\bnode(?:\s+--[A-Za-z0-9-]+(?:\s+[A-Za-z0-9._-]+)?)*\s+(tools\/[A-Za-z0-9._/-]+\.[cm]?[jt]s)\b/g;
+
+function extractNpmRunScriptName(argSegment: string): string | null {
+  const tokens = argSegment.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if (tok === "--") return null;
+    if (NPM_VALUE_FLAGS.has(tok)) {
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith("-")) continue;
+    const cleaned = tok.replace(/^["']|["']$/g, "");
+    return /^[A-Za-z0-9:_-]+$/.test(cleaned) ? cleaned : null;
+  }
+  return null;
+}
 const UNTRUSTED_RUN_EXPR_RE =
   /\$\{\{\s*github\.(?:head_ref|event\.(?:pull_request\.(?:title|body|head\.ref|head\.label)|issue\.(?:title|body)|comment\.body|review\.body|discussion\.(?:title|body)))\b/;
 
@@ -32,8 +49,8 @@ function checkScriptReferences(
   errors: string[],
   checkRunInjection: boolean,
 ): void {
-  for (const m of text.matchAll(NPM_RUN_RE)) {
-    const scriptName = m[1];
+  for (const m of text.matchAll(NPM_RUN_SEGMENT_RE)) {
+    const scriptName = m[1] ? extractNpmRunScriptName(m[1]) : null;
     if (scriptName && !scripts.has(scriptName)) {
       errors.push(`${location}: referenced npm script "${scriptName}" does not exist in package.json.`);
     }
