@@ -699,6 +699,27 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     );
     expect(merged.map((m) => m.id)).toEqual(["claude/claude-opus-5-5", "codex/gpt-6.2-sol"]);
 
+    const modelSelectOptions = modObj.exports["modelSelectOptions"] as (
+      list: ReadonlyArray<{ id: string; agent: string; model: string; family: string; label?: string }>,
+      current: string,
+    ) => Array<{ value: string; label: string; disabled?: boolean }>;
+    const grouped = modelSelectOptions(
+      [
+        { id: "codex/group/oracle", agent: "codex", model: "group/oracle", family: "openai", label: "Group Oracle · routing group" },
+        { id: "claude/opus", agent: "claude", model: "opus", family: "anthropic", label: "Opus" },
+        { id: "claude/claude-sonnet-4-6", agent: "claude", model: "claude-sonnet-4-6", family: "anthropic", label: "Sonnet 4.6" },
+      ],
+      "claude-sonnet-4-6",
+    );
+    expect(grouped).toEqual([
+      { value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+      { value: "__heading_alias", label: "── 跟随最新 ──", disabled: true },
+      { value: "opus", label: "Opus" },
+      { value: "__heading_group", label: "── 路由组 ──", disabled: true },
+      { value: "group/oracle", label: "Oracle" },
+    ]);
+    expect(modelSelectOptions([], "custom-model")).toEqual([{ value: "custom-model", label: "custom-model（当前）" }]);
+
     const findNodes = (node: unknown, pred: (n: FakeNode) => boolean, out: FakeNode[] = []): FakeNode[] => {
       if (!node || typeof node !== "object") return out;
       if (Array.isArray(node)) {
@@ -829,8 +850,8 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect(hostSelect().props["value"]).toBe("env:Paired");
     const modelSelects = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Select && String(n.props["label"]).endsWith("模型"));
     const optionValues = ((modelSelects[0]?.props["options"] as Array<{ value: string }>) ?? []).map((o) => o.value);
-    expect(optionValues).toContain("codex::codex-on-host");
-    expect(optionValues).not.toContain("codex::local-only");
+    expect(optionValues).toContain("codex-on-host");
+    expect(optionValues).not.toContain("local-only");
     const warnings = findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Callout && n.props["tone"] === "warning");
     expect(warnings.some((w) => String(w.props["title"]).includes("未读全"))).toBe(true);
 
@@ -1162,7 +1183,8 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await flush();
     expect(verdictGets).toEqual([{ hostId: "local", runId: "run-42" }]);
     const dt = Panel();
-    for (const c of ["src/panel.tsx:10", "src/worker.ts:42", "node qa-repro.mjs", "tsc --noEmit"]) expect(nodes(dt, UI.Code, (n) => n.children.includes(c))).toHaveLength(1);
+    for (const c of ["src/panel.tsx:10", "src/worker.ts:42", "tsc --noEmit"]) expect(nodes(dt, UI.CodeView, (n) => n.props["code"] === c)).toHaveLength(1);
+    expect(nodes(dt, UI.Code, (n) => n.children.includes("node qa-repro.mjs"))).toHaveLength(1);
     expect(nodes(dt, UI.Collapsible, (n) => n.props["title"] === "qa-repro.mjs")).toHaveLength(1);
     press(nodes(dt, UI.IconButton, (n) => n.props["icon"] === "open-external")[0]!);
     await flush();

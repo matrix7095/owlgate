@@ -36,7 +36,7 @@
     "SelectedModel": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["agent", "model", "effort"],
+      "required": ["agent", "model"],
       "properties": {
         "agent": {
           "type": "string",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
+import { BUILTIN_AGENT_TEMPLATES, parseTokenUsage } from "../../src/adapters/agent-cli/index.js";
+import { capEffort } from "../../src/apps/cli/commands/worker-runner.js";
 import { attachOrcaContext, buildLiveSnapshot, matchRunWorkspace } from "../../src/apps/plugin/snapshot.js";
 
 describe("run usage", () => {
@@ -57,5 +58,21 @@ describe("Orca run context", () => {
     const snap = attachOrcaContext(base, ctx);
     expect(snap.activeRuns[0]).toMatchObject({ workspaceId: "w1", terminalId: "t9", authorAgent: "claude", authorState: "working", elapsedSec: 600 });
     expect(snap.recentRuns.find((r) => r.runId === "d1")).toMatchObject({ authorTokens: 3000, authorMessages: 10, authorSessions: 1 });
+  });
+});
+
+describe("default reasoning effort", () => {
+  it("passes no effort flag when the chain entry leaves effort unset", () => {
+    const claude = BUILTIN_AGENT_TEMPLATES.find((t) => t.agent === "claude")!;
+    const codex = BUILTIN_AGENT_TEMPLATES.find((t) => t.agent === "codex")!;
+    expect(claude.buildArgs({ model: "opus", prompt: "" })).not.toContain("--effort");
+    expect(codex.buildArgs({ model: "gpt-6.2-sol", prompt: "" }).join(" ")).not.toContain("model_reasoning_effort");
+    expect(claude.buildArgs({ model: "opus", effort: "high", prompt: "" })).toContain("high");
+  });
+
+  it("pins the cap when a capped run has no explicit effort", () => {
+    expect(capEffort(undefined)).toBeUndefined();
+    expect(capEffort(undefined, "medium")).toBe("medium");
+    expect(capEffort("xhigh", "medium")).toBe("medium");
   });
 });

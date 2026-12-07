@@ -94,7 +94,7 @@ export interface OwlGateConfig {
 export interface RoleModelConfig {
   agent: string;
   model: string;
-  effort: "low" | "medium" | "high" | "xhigh";
+  effort?: "low" | "medium" | "high" | "xhigh";
   fallbacks?: ModelTarget[];
   /**
    * Try chain entries whose model family differs from the author first, keeping their order.
@@ -104,7 +104,7 @@ export interface RoleModelConfig {
 export interface ModelTarget {
   agent: string;
   model: string;
-  effort: "low" | "medium" | "high" | "xhigh";
+  effort?: "low" | "medium" | "high" | "xhigh";
 }
 
 // Source: contracts/schemas/frame.schema.json
@@ -162,7 +162,7 @@ export interface ModelSelection {
 export interface SelectedModel {
   agent: string;
   model: string;
-  effort: "low" | "medium" | "high" | "xhigh";
+  effort?: "low" | "medium" | "high" | "xhigh";
   family?: string;
 }
 

@@ -127,7 +127,7 @@ export async function selectModelsForRole(input: {
   const roleCfg = models.mode === "detailed" ? models.roles?.[input.role] : undefined;
   if (roleCfg) {
     const chain = orderRoleChain(
-      [roleCfg, ...(roleCfg.fallbacks ?? [])].map((t) => ({ agent: t.agent, model: t.model, effort: t.effort, family: inferModelFamily(t.model) })),
+      [roleCfg, ...(roleCfg.fallbacks ?? [])].map((t) => ({ agent: t.agent, model: t.model, ...(t.effort ? { effort: t.effort } : {}), family: inferModelFamily(t.model) })),
       input.authorFamily,
       roleCfg.crossFamily === true,
     );
@@ -180,10 +180,12 @@ const EFFORT_RANK: Readonly<Record<"low" | "medium" | "high" | "xhigh", number>>
 };
 
 export function capEffort(
-  effort: "low" | "medium" | "high" | "xhigh",
+  effort: "low" | "medium" | "high" | "xhigh" | undefined,
   cap?: "low" | "medium" | "high" | "xhigh",
-): "low" | "medium" | "high" | "xhigh" {
+): "low" | "medium" | "high" | "xhigh" | undefined {
   if (!cap) return effort;
+  // An agent's own default effort is unknown, so a capped run pins the cap instead of trusting it.
+  if (!effort) return cap;
   return EFFORT_RANK[effort] > EFFORT_RANK[cap] ? cap : effort;
 }
 
