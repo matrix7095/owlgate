@@ -136,11 +136,13 @@ export async function serveCli(
     }
   }
 
+  const queuedWriteIds = new Set<string>();
   const cancelledIds = new Set<string>();
 
   const executeRequest = async (id: unknown, args: readonly string[], isWrite: boolean): Promise<void> => {
-    if (isWrite && typeof id === "string" && cancelledIds.delete(id)) {
-      return;
+    if (isWrite && typeof id === "string") {
+      queuedWriteIds.delete(id);
+      if (cancelledIds.delete(id)) return;
     }
     try {
       const res = await exec(args, ctx);
@@ -163,7 +165,7 @@ export async function serveCli(
       try {
         const req = JSON.parse(line) as { id?: unknown; args?: unknown; cancel?: unknown };
         if (typeof req.cancel === "string" && req.cancel && req.args === undefined) {
-          cancelledIds.add(req.cancel);
+          if (queuedWriteIds.has(req.cancel)) cancelledIds.add(req.cancel);
           isCancel = true;
         } else {
           id = req.id ?? null;
@@ -193,6 +195,7 @@ export async function serveCli(
       } else {
         const reqId = id;
         const reqArgs = args;
+        if (typeof reqId === "string") queuedWriteIds.add(reqId);
         chain = chain.then(() => executeRequest(reqId, reqArgs, true));
       }
     }

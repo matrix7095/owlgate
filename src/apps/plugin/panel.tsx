@@ -328,6 +328,7 @@ let actionSeq = 0;
 let panelOpenAtMs: number | null = null;
 let recordedFirstPaint = false;
 let recordedInteractive = false;
+let lastPresenceExpiryRefreshKey = "";
 const lastSnapSeqByHost = new Map<string, number>();
 
 // Keep panel.tsx free of relative runtime imports (Orca compiles panel as a standalone single file).
@@ -593,7 +594,18 @@ export function setup(ctx: PanelContext): void {
   );
   // Local 1s clock updates active run elapsed time and "更新于 N 秒前" without remote polling.
   const clockTimer = setInterval(() => {
-    if (read(ctx.visible) && read(snapshot)) set(nowTick, Date.now());
+    const cur = read(snapshot);
+    if (!read(ctx.visible) || !cur) return;
+    const now = Date.now();
+    set(nowTick, now);
+    if (cur.presenceExpiresAt && !read(pendingAction)) {
+      const expMs = Date.parse(cur.presenceExpiresAt);
+      const expKey = `${cur.hostId}|${cur.presenceExpiresAt}`;
+      if (Number.isFinite(expMs) && now >= expMs && lastPresenceExpiryRefreshKey !== expKey) {
+        lastPresenceExpiryRefreshKey = expKey;
+        void refreshSnapshot(undefined, true);
+      }
+    }
   }, 1_000);
   ctx.subscriptions.push({ dispose: () => clearInterval(clockTimer) });
   // Only poll when live event channel is down (backoff / one-shot SSH fallback); write buttons stay enabled.
@@ -617,7 +629,11 @@ async function runAction(key: string, fn: () => Promise<ActionResult>, okText: s
   try {
     const res = await fn();
     if (!res.ok) {
-      recordPanelLog("error", `action.${key}`, res.message ?? res.error ?? "操作失败", actionHost);
+      const errMsg = res.message ?? res.error ?? "操作失败";
+      recordPanelLog("error", `action.${key}`, errMsg, actionHost);
+      if (/timeout|超时/i.test(errMsg) && read(selectedHost) === actionHost) {
+        void refreshSnapshot(undefined, true);
+      }
     }
     if (read(selectedHost) === actionHost) {
       set(

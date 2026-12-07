@@ -711,7 +711,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       reposMs += Date.now() - tCandRepos;
       const candPicked = pickRepo(candidate, candRepos);
       const candCfg = await callHostCli(orca, candidate, buildConfigShowArgs(candidate, candPicked));
-      if (candCfg.ok) {
+      if (candCfg.ok || (!candCfg.cliMissing && !/ENOENT/i.test(candCfg.error ?? ""))) {
         hostId = candidate;
         repos = candRepos;
         pickedRepo = candPicked;
