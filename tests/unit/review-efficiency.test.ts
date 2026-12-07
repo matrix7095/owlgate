@@ -10,6 +10,7 @@ import {
 } from "../../src/adapters/git/index.js";
 import { compileOutputRegex } from "../../src/adapters/sandbox/index.js";
 import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
+import { reconcilePriorFindings } from "../../src/apps/cli/commands/submit.js";
 import { analyzeInsights } from "../../src/kernel/analytics.js";
 import { detectRepeatedBlockers, evaluateSettlement } from "../../src/kernel/settle.js";
 import { runCliForTests } from "../helpers/run-cli-for-tests.js";
@@ -99,7 +100,9 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
     writeFileSync(join(repo, "src", "auth.ts"), "export const allow = false;\n");
     const baseSha = commit("chore: base");
 
-    // Malicious/accidental PR tries to mark src/** as linguist-generated in head.
+    // Malicious/accidental PR tries to mark src/** as linguist-generated in head,
+    // AND repo-local .git/info/attributes marks src/auth.ts as linguist-generated (F8).
+    writeFileSync(join(repo, ".git", "info", "attributes"), "src/auth.ts linguist-generated=true\n");
     writeFileSync(join(repo, ".gitattributes"), "* text=auto eol=lf\nsrc/** linguist-generated=true\n");
     writeFileSync(join(repo, "src", "auth.ts"), "export const allow = true;\n");
     const headSha = commit("feat: attempt to hide auth.ts");
@@ -256,6 +259,45 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
 
     expect(detectRepeatedBlockers(["F1", "F2"], ["F2", "F3", "F2"])).toEqual(["F2"]);
     expect(detectRepeatedBlockers(["F1"], ["F2"])).toEqual([]);
+
+    // F2: status-only carry-overs preserve earlier repro, but a newer P0 trace under the same ID drops the stale repro.
+    const r1WithRepro = makeApprovedVerdict({
+      decision: "REJECTED",
+      findings: [
+        {
+          id: "F1",
+          severity: "P1",
+          category: "bug",
+          title: "initial empirical bug",
+          proof_type: "command_output",
+          repro: { cmd: "true", expect: { exit: 1 } },
+        },
+      ],
+    });
+    const statusOnlyCarryOver = makeApprovedVerdict({
+      decision: "REJECTED",
+      findings: [],
+      prior_finding_statuses: [{ id: "F1", status: "NOT_ADDRESSED" }],
+    });
+    expect(reconcilePriorFindings([r1WithRepro, statusOnlyCarryOver]).get("F1")?.repro?.cmd).toBe("true");
+
+    const r2NewP0Trace = makeApprovedVerdict({
+      decision: "REJECTED",
+      findings: [
+        {
+          id: "F1",
+          severity: "P0",
+          category: "security",
+          title: "newer P0 static trace",
+          proof_type: "file_line_trace",
+          trace: ["src/auth.ts:10"],
+          risk_flags: ["security"],
+        },
+      ],
+    });
+    const reconciledAfterP0 = reconcilePriorFindings([r1WithRepro, r2NewP0Trace, statusOnlyCarryOver]);
+    expect(reconciledAfterP0.get("F1")?.severity).toBe("P0");
+    expect(reconciledAfterP0.get("F1")?.repro).toBeUndefined();
   });
 
   it("normalizes PCRE inline regex flags in sandbox matcher without silently accepting unknown flags", () => {
@@ -322,6 +364,36 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
       const afterNewReject = ledger.listBranchReleaseQaHistory("o/r", "feat", base);
       expect(afterNewReject.rejectedRuns.map((r) => r.run_id)).toEqual(["qa-r3"]);
       expect(afterNewReject.latestRejectedBlockingIds).toEqual(["F9"]);
+
+      // F3: a WAIVE_AND_MERGE arbitration run linked by disputed_run_id must also clear the disputed QA rejection.
+      ledger.appendEvent({
+        run_id: "arb-r3",
+        at: "2026-12-07T00:04:00.000Z",
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "arbitration",
+        evidence_ref: "",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: "o/r", branch: "feat", base_sha: base, head_sha: "3".repeat(40), gate: "arbitration", round: 1, disputed_run_id: "qa-r3" },
+      });
+      ledger.appendEvent({
+        run_id: "arb-r3",
+        at: "2026-12-07T00:04:10.000Z",
+        phase: "completed",
+        kind: "settled",
+        decision: "WAIVE_AND_MERGE",
+        reason: "waived",
+        evidence_ref: "",
+        result: "SETTLED_WAIVE_AND_MERGE",
+        rollback_plan: "",
+        payload: { repo: "o/r", branch: "feat", base_sha: base, head_sha: "3".repeat(40), gate: "arbitration", disputed_run_id: "qa-r3", waived_finding_ids: ["F9"] },
+      });
+      const afterArbitrationWaive = ledger.listBranchReleaseQaHistory("o/r", "feat", base);
+      expect(afterArbitrationWaive.rejectedRuns).toEqual([]);
+      expect(afterArbitrationWaive.latestRejectedRun).toBeNull();
+      expect(afterArbitrationWaive.latestRejectedBlockingIds).toEqual([]);
 
       const insights = analyzeInsights(ledger.listEvents());
       expect(insights.length).toBeGreaterThan(0);
@@ -408,6 +480,44 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
       expect(r2.exitCode, JSON.stringify(r2.output)).toBe(0);
       expect(r2.output.data?.["repeatedBlockingIds"]).toEqual(["F1"]);
       expect(r2.output.warnings?.some((w) => w.includes("Repeated blocker(s)"))).toBe(true);
+
+      // F1: EXTEND arbitration listing protected P0 F1 in waived_finding_ids must NOT let submit waive F1 in settlement.
+      const r2RunId = String(r2.output.data?.["runId"]);
+      const ledger = new SqliteLedger(ledgerPath);
+      try {
+        ledger.appendEvent({
+          run_id: "arb-protect-f1",
+          at: new Date().toISOString(),
+          phase: "completed",
+          kind: "settled",
+          decision: "EXTEND",
+          reason: "extend with invalid P0 waiver",
+          evidence_ref: "",
+          result: "SETTLED_EXTEND",
+          rollback_plan: "",
+          payload: {
+            gate: "arbitration",
+            disputed_run_id: r2RunId,
+            waived_finding_ids: ["F1"],
+          },
+        });
+      } finally {
+        ledger.close();
+      }
+      const v3Path = join(stateDir, "v3.json");
+      const { run_id: _d3r, nonce: _d3n, ...v3Fixture } = makeApprovedVerdict({
+        head_sha: headSha,
+        decision: "APPROVED",
+        findings: [],
+        prior_finding_statuses: [{ id: "F1", status: "NOT_ADDRESSED", note: "P0 still open" }],
+      });
+      writeFileSync(v3Path, JSON.stringify(v3Fixture));
+      const r3 = await runCliForTests(
+        ["submit", "--verdict-file", v3Path, "--reviewer-session", "rev-brief-3", "--no-push-tag"],
+        { cwd: repo, ledgerPath, allowVerdictInjection: true },
+      );
+      expect(r3.exitCode).toBe(1);
+      expect(r3.output.error?.code).toBe("APPROVED_WITH_OPEN_BLOCKERS");
     } finally {
       if (prevState === undefined) delete process.env["OWLGATE_STATE_DIR"];
       else process.env["OWLGATE_STATE_DIR"] = prevState;

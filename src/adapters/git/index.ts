@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import picomatch from "picomatch";
 import type { Attestation } from "../../contracts/index.js";
 import { ATTESTATION_TAG_PREFIX, attestationTagForSha } from "../../kernel/attestation.js";
 import type { WorktreeQuad } from "../../kernel/ports.js";
@@ -572,6 +573,54 @@ export function classifyReviewDiffTier(relPath: string): 0 | 1 | 2 | 3 {
   return 1;
 }
 
+function parseGitattributesLine(line: string): { readonly pattern: string; readonly generated: boolean } | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!") || trimmed.startsWith("[attr]")) {
+    return null;
+  }
+  let pattern = "";
+  let rest = "";
+  if (trimmed.startsWith('"')) {
+    let i = 1;
+    let unescaped = "";
+    while (i < trimmed.length) {
+      const ch = trimmed[i]!;
+      if (ch === "\\" && i + 1 < trimmed.length) {
+        unescaped += trimmed[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        i += 1;
+        break;
+      }
+      unescaped += ch;
+      i += 1;
+    }
+    pattern = unescaped;
+    rest = trimmed.slice(i).trim();
+  } else {
+    const ws = /\s/.exec(trimmed);
+    if (!ws || ws.index <= 0) return null;
+    pattern = trimmed.slice(0, ws.index);
+    rest = trimmed.slice(ws.index).trim();
+  }
+  if (!pattern || !rest) return null;
+  let generated: boolean | null = null;
+  for (const token of rest.split(/\s+/)) {
+    if (token === "linguist-generated" || token === "linguist-generated=true") {
+      generated = true;
+    } else if (
+      token === "-linguist-generated" ||
+      token === "!linguist-generated" ||
+      token === "linguist-generated=false"
+    ) {
+      generated = false;
+    }
+  }
+  return generated === null ? null : { pattern, generated };
+}
+
 export function listBaseLinguistGeneratedPaths(
   repoRoot: string,
   baseSha: string,
@@ -579,25 +628,45 @@ export function listBaseLinguistGeneratedPaths(
 ): ReadonlySet<string> {
   if (paths.length === 0) return new Set();
   try {
-    // Anchor attribute lookup strictly to trusted baseSha so an authored PR cannot hide files via head .gitattributes.
-    const raw = runGitRaw(
-      repoRoot,
-      ["check-attr", `--source=${baseSha}`, "--stdin", "-z", "linguist-generated"],
-      `${paths.join("\0")}\0`,
-    );
-    const parts = raw.split("\0");
-    const generated = new Set<string>();
-    for (let i = 0; i + 2 < parts.length; i += 3) {
-      const filePath = parts[i];
-      const attr = parts[i + 1];
-      const value = parts[i + 2];
-      if (filePath && attr === "linguist-generated" && (value === "set" || value === "true")) {
-        generated.add(filePath);
+    // Read committed .gitattributes strictly from baseSha's Git tree so neither head working tree
+    // nor host/repo-local info/attributes or global core.attributesFile can influence review visibility.
+    const treeOut = runGitRaw(repoRoot, ["ls-tree", "-r", "-z", "--name-only", baseSha]);
+    const attrFiles = treeOut
+      .split("\0")
+      .filter((p) => p === ".gitattributes" || p.endsWith("/.gitattributes"))
+      .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+    if (attrFiles.length === 0) return new Set();
+
+    const state = new Map<string, boolean>();
+    const normalizedPaths = paths.map((p) => ({ raw: p, norm: p.replace(/\\/g, "/") }));
+    for (const attrFile of attrFiles) {
+      const content = readGitFileAtRef(repoRoot, baseSha, attrFile);
+      if (content === null) continue;
+      const dirPrefix = attrFile === ".gitattributes" ? "" : attrFile.slice(0, -".gitattributes".length);
+      for (const line of content.split(/\r?\n/)) {
+        const rule = parseGitattributesLine(line);
+        if (!rule) continue;
+        const hasSlash = rule.pattern.includes("/");
+        const pat = rule.pattern.startsWith("/") ? rule.pattern.slice(1) : rule.pattern;
+        if (!pat) continue;
+        const matcher = picomatch(pat, { dot: true });
+        for (const item of normalizedPaths) {
+          if (dirPrefix && !item.norm.startsWith(dirPrefix)) continue;
+          const rel = dirPrefix ? item.norm.slice(dirPrefix.length) : item.norm;
+          const target = hasSlash ? rel : basename(rel);
+          if (matcher(target)) {
+            state.set(item.raw, rule.generated);
+          }
+        }
       }
+    }
+    const generated = new Set<string>();
+    for (const [p, isGen] of state) {
+      if (isGen) generated.add(p);
     }
     return generated;
   } catch {
-    // Fail closed toward reviewer visibility when git does not support --source or base lookup fails.
+    // Fail closed toward reviewer visibility when base tree lookup fails.
     return new Set();
   }
 }

@@ -51,6 +51,25 @@ import {
   runGateWithModelFallback,
 } from "./worker-runner.js";
 
+export function reconcilePriorFindings(
+  verdictsChronological: readonly (Verdict | null)[],
+): Map<string, Verdict["findings"][number]> {
+  const byId = new Map<string, Verdict["findings"][number]>();
+  for (const v of verdictsChronological) {
+    if (!v) continue;
+    for (const f of v.findings) {
+      if (f.resolved === true) {
+        byId.delete(f.id);
+      } else if (f.severity === "P0" || f.severity === "P1") {
+        // Replace verbatim: status-only carry-overs retain the prior entry (with its repro), while a newer
+        // finding entry replaces it without inheriting an older repro onto independent P0/static evidence (F2).
+        byId.set(f.id, f);
+      }
+    }
+  }
+  return byId;
+}
+
 export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, allowVerdictInjection?: boolean) {
   const injected = rejectInjectionFlags("submit", args, allowVerdictInjection);
   if (injected) return injected;
@@ -326,36 +345,33 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         ? "diff_review"
         : "full";
 
-    // Reconcile full details (including carried-over repro specs) for all active prior blocking IDs.
-    const priorFindingDetailsById = new Map<string, Verdict["findings"][number]>();
-    if (isDeltaEligible && priorRejectedRun && priorVerdict) {
-      for (const r of branchHistory.rejectedRuns) {
-        const v = r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id);
-        if (!v) continue;
-        for (const f of v.findings) {
-          if (f.resolved !== true && (f.severity === "P0" || f.severity === "P1")) {
-            const prev = priorFindingDetailsById.get(f.id);
-            priorFindingDetailsById.set(f.id, prev?.repro && !f.repro ? { ...f, repro: prev.repro } : f);
-          }
-        }
-      }
-    }
+    const priorFindingDetailsById =
+      isDeltaEligible && priorRejectedRun && priorVerdict
+        ? reconcilePriorFindings(
+            branchHistory.rejectedRuns.map((r) =>
+              r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id),
+            ),
+          )
+        : new Map<string, Verdict["findings"][number]>();
+
+    // Derive effective waivers once: never waive P0, risk-flagged, or unknown findings across replay, prompt, or settlement (F1).
+    const effectiveWaivedFindingIds = branchHistory.waivedFindingIds.filter((id) => {
+      const f = priorFindingDetailsById.get(id) ?? priorVerdict?.findings.find((item) => item.id === id);
+      if (!f) return false;
+      return f.severity !== "P0" && (f.risk_flags?.length ?? 0) === 0;
+    });
 
     let verifiedPriorReproIds: readonly string[] = [];
     let inconclusivePriorReproIds: readonly string[] = [];
     if (!verdictFile && isDeltaEligible && priorVerdict) {
-      const waivedSet = new Set(branchHistory.waivedFindingIds);
+      const waivedSet = new Set(effectiveWaivedFindingIds);
       const effectivePriorBlockingIds = (
         branchHistory.latestRejectedBlockingIds.length > 0
           ? branchHistory.latestRejectedBlockingIds
           : priorVerdict.findings
               .filter((f) => f.resolved !== true && (f.severity === "P0" || f.severity === "P1"))
               .map((f) => f.id)
-      ).filter((id) => {
-        if (!waivedSet.has(id)) return true;
-        const f = priorFindingDetailsById.get(id) ?? priorVerdict.findings.find((item) => item.id === id);
-        return Boolean(f && (f.severity === "P0" || (f.risk_flags?.length ?? 0) > 0));
-      });
+      ).filter((id) => !waivedSet.has(id));
       const priorReproCheck = verifyPriorReprosFixed({
         repoRoot,
         headSha: quad.head_sha,
@@ -450,7 +466,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         scope: reviewScope,
         round: reserved.round,
         ...(config?.preflight.commands.length ? { preflightSummary: preflight.summary } : {}),
-        ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
+        ...(effectiveWaivedFindingIds.length > 0 ? { waivedFindingIds: effectiveWaivedFindingIds } : {}),
         ...(verifiedPriorReproIds.length > 0 ? { verifiedPriorReproIds } : {}),
         ...(inconclusivePriorReproIds.length > 0 ? { inconclusivePriorReproIds } : {}),
       });
@@ -614,7 +630,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       minSafetyProofLevel: preset.minSafetyProofLevel,
       empiricalChecks,
       owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
-      ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
+      ...(effectiveWaivedFindingIds.length > 0 ? { waivedFindingIds: effectiveWaivedFindingIds } : {}),
       ...(verifiedPriorReproIds.length > 0 ? { verifiedPriorReproIds } : {}),
       ...(inconclusivePriorReproIds.length > 0 ? { inconclusivePriorReproIds } : {}),
     });

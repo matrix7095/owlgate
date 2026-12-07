@@ -655,15 +655,30 @@ export class SqliteLedger implements Store {
     const runs = this.listRuns()
       .filter((r) => r.repo === repo && r.branch === branch && r.base_sha === baseSha && r.gate === "release-qa" && r.round > PRE_DISPATCH_ROUND)
       .sort((a, b) => a.round - b.round);
+    const events = this.listEvents();
+    const qaRoundByRunId = new Map<string, number>();
     let lastApprovedRound = 0;
     for (const r of runs) {
+      qaRoundByRunId.set(r.run_id, r.round);
       if (r.decision === "APPROVED" || r.decision === "WAIVE_AND_MERGE") {
         lastApprovedRound = Math.max(lastApprovedRound, r.round);
       }
     }
+    // A WAIVE_AND_MERGE arbitration settles on its own arbitration run linked via disputed_run_id; clear that QA round too.
+    for (const ev of events) {
+      if (ev.kind !== "settled") continue;
+      if (ev.payload["gate"] === "arbitration" && ev.decision === "WAIVE_AND_MERGE") {
+        const disputedId = typeof ev.payload["disputed_run_id"] === "string" ? ev.payload["disputed_run_id"] : null;
+        if (disputedId !== null) {
+          const disputedRound = qaRoundByRunId.get(disputedId);
+          if (disputedRound !== undefined) {
+            lastApprovedRound = Math.max(lastApprovedRound, disputedRound);
+          }
+        }
+      }
+    }
     const activeCycleRuns = runs.filter((r) => r.round > lastApprovedRound);
     const runIds = new Set(activeCycleRuns.map((r) => r.run_id));
-    const events = this.listEvents();
     const blockingIdsByRun = new Map<string, readonly string[]>();
     const blockingCountByRun = new Map<string, number>();
     const waived = new Set<string>();
