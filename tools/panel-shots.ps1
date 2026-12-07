@@ -5,17 +5,18 @@
 #
 #   powershell -File tools\panel-shots.ps1 -Plugin local.owlgate-dev -Out $env:TEMP\og-shots
 #
-# Orca 1.4.29x: a multi-step --act ends on the panel's first view, so only views one press away are shot.
+# Orca 1.4.29x: --act can report ok while the capture still shows the first view. Check each PNG shows its view.
 param(
   [string]$Plugin = 'local.owlgate-dev',
-  [string]$Out = "$env:TEMP\og-shots",
+  [string]$Out = "$env:TEMP\og-shots\$(Get-Date -Format yyyyMMdd-HHmmss)",
   [string]$Views = 'main,models',
   [string]$Themes = 'dark,light',
   [string]$Widths = '360,480'
 )
 $ErrorActionPreference = 'Continue'
 $log = "$Out\run.log"
-Remove-Item -Recurse -Force $Out -EA SilentlyContinue; New-Item -ItemType Directory $Out | Out-Null
+# Never clear $Out: earlier shots (the "before" set) must survive. Each run gets its own folder by default.
+New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public struct WP { public int length, flags, showCmd; public int minX, minY, maxX, maxY; public int l, t, r, b; }
@@ -28,7 +29,7 @@ public static class W {
 # PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI: escape both.
 $acts = @{
   'main' = $null
-  'models' = '[{\"press\":{\"label\":\"设置\"}}]'
+  'models' = '[{\"press\":{\"label\":\"\u8bbe\u7f6e\"}}]'
 }
 $wins = @(Get-Process -Name Orca -EA SilentlyContinue | ? { $_.MainWindowHandle -ne 0 } | % { $_.MainWindowHandle })
 $saved = @{}

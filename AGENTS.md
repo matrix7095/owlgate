@@ -16,7 +16,7 @@ Look at the panel as Orca draws it before you call the change done:
 2. On Windows, run `tools/panel-shots.ps1` in the desktop session. It shoots each view in the dark and light themes at 360 and 480 px, with Orca's window minimized for the moment, then restores the window. Elsewhere, run `orca plugin shot <key> --panel owlgate --theme <t> --width <w>` with the window hidden.
 3. Read every PNG, compare it with the shots from before the change, and show the user the before and after.
 
-Orca 1.4.29x ends a multi-step `--act` on the panel's first view, so views more than one press away (the Defense and System tabs, an open model picker) still need a unit test on the rendered tree.
+Check that each PNG shows the view its name says. On Orca 1.4.29x, `--act` often reports success but the capture still shows the panel's first view, so views behind a press (the Settings tabs, an open model picker) may need a unit test on the rendered tree instead. Say which views you could not capture.
 
 ## After the pull request is merged
 
