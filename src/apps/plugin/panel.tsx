@@ -305,9 +305,12 @@ let verdictReqSeq = 0;
 let diagReqSeq = 0;
 let actionSeq = 0;
 let hostSyncSeq = 0;
+let currentWorkspaceId: string | null = null;
 let lastSyncedWorkspaceId: string | null = null;
+let manualPinnedWorkspaceId: string | null = null;
 let startupHostResolved = false;
 let manualOverrideBeforeStartup = false;
+let deferredHostChange: WorkspaceHostChangedEvent | null = null;
 const lastSnapSeqByHost = new Map<string, number>();
 
 // Keep panel.tsx free of relative runtime imports (Orca compiles panel as a standalone single file).
@@ -521,7 +524,12 @@ async function switchHost(
 ): Promise<void> {
   if (opts.manual) {
     hostSyncSeq += 1;
-    if (!startupHostResolved) manualOverrideBeforeStartup = true;
+    if (!startupHostResolved) {
+      manualOverrideBeforeStartup = true;
+      deferredHostChange = null;
+    } else if (currentWorkspaceId) {
+      manualPinnedWorkspaceId = currentWorkspaceId;
+    }
   }
   if (opts.hostLabel) ensureKnownHost(next, opts.hostLabel);
   if (
@@ -553,35 +561,71 @@ async function switchHost(
   await refreshSnapshot(null);
 }
 
+function applyWorkspaceHostEvent(ev: WorkspaceHostChangedEvent): void {
+  const nextWs = typeof ev.workspaceId === "string" && ev.workspaceId ? ev.workspaceId : null;
+  if (!ev.hostId) {
+    if (nextWs !== currentWorkspaceId) {
+      currentWorkspaceId = nextWs;
+      lastSyncedWorkspaceId = null;
+      manualPinnedWorkspaceId = null;
+    }
+    return;
+  }
+  if (nextWs && (nextWs === lastSyncedWorkspaceId || nextWs === manualPinnedWorkspaceId)) return;
+  currentWorkspaceId = nextWs;
+  lastSyncedWorkspaceId = nextWs;
+  manualPinnedWorkspaceId = null;
+  hostSyncSeq += 1;
+  void switchHost(ev.hostId, { manual: false, ...(ev.hostLabel !== undefined ? { hostLabel: ev.hostLabel } : {}) });
+}
+
 async function initPanelHost(): Promise<void> {
   const startSeq = hostSyncSeq;
   let initialHost = read(selectedHost);
+  let resolvedHostLabel: string | null | undefined = undefined;
   try {
-    const resolved = await plugin.request<WorkspaceHostResponse>("workspace.host", {}, { timeoutMs: 12_000 });
+    const resolved = await plugin.request<WorkspaceHostResponse>("workspace.host", {}, { timeoutMs: 20_000 });
     startupHostResolved = true;
-    if (resolved && typeof resolved === "object" && typeof resolved.workspaceId === "string" && resolved.workspaceId) {
-      if (hostSyncSeq !== startSeq) {
-        if (lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = resolved.workspaceId;
-        manualOverrideBeforeStartup = false;
-        return;
-      }
-      if (typeof resolved.hostId === "string" && resolved.hostId) {
-        lastSyncedWorkspaceId = resolved.workspaceId;
-        ensureKnownHost(resolved.hostId, resolved.hostLabel);
-        initialHost = resolved.hostId;
-        if (read(selectedHost) !== initialHost) set(selectedHost, initialHost);
-      }
-    } else if (hostSyncSeq !== startSeq) {
+    const startupWsId = resolved && typeof resolved === "object" && typeof resolved.workspaceId === "string" && resolved.workspaceId
+      ? resolved.workspaceId
+      : null;
+    const startupHostId = resolved && typeof resolved === "object" && typeof resolved.hostId === "string" && resolved.hostId
+      ? resolved.hostId
+      : null;
+    if (manualOverrideBeforeStartup) {
+      const pendingEv = deferredHostChange;
+      deferredHostChange = null;
       manualOverrideBeforeStartup = false;
+      if (startupWsId && currentWorkspaceId === null) currentWorkspaceId = startupWsId;
+      if (startupWsId && manualPinnedWorkspaceId === null) manualPinnedWorkspaceId = startupWsId;
+      if (startupWsId && lastSyncedWorkspaceId === null) lastSyncedWorkspaceId = startupWsId;
+      if (pendingEv && (!startupWsId || pendingEv.workspaceId !== startupWsId)) {
+        applyWorkspaceHostEvent(pendingEv);
+      }
       return;
     }
-    manualOverrideBeforeStartup = false;
+    if (hostSyncSeq !== startSeq) return;
+    currentWorkspaceId = startupWsId;
+    if (startupHostId) {
+      lastSyncedWorkspaceId = startupWsId;
+      resolvedHostLabel = resolved.hostLabel;
+      initialHost = startupHostId;
+    }
   } catch {
     startupHostResolved = true;
+    const pendingEv = deferredHostChange;
+    deferredHostChange = null;
+    const wasManual = manualOverrideBeforeStartup;
     manualOverrideBeforeStartup = false;
+    if (wasManual && pendingEv) applyWorkspaceHostEvent(pendingEv);
     if (hostSyncSeq !== startSeq) return;
   }
   if (hostSyncSeq !== startSeq) return;
+  if (read(selectedHost) !== initialHost) {
+    await switchHost(initialHost, { manual: false, ...(resolvedHostLabel !== undefined ? { hostLabel: resolvedHostLabel } : {}) });
+    return;
+  }
+  if (resolvedHostLabel) ensureKnownHost(initialHost, resolvedHostLabel);
   void loadCachedSnapshot(initialHost);
   void loadDiagnostics();
   void refreshSnapshot();
@@ -589,8 +633,12 @@ async function initPanelHost(): Promise<void> {
 }
 
 export function setup(ctx: PanelContext): void {
+  currentWorkspaceId = null;
+  lastSyncedWorkspaceId = null;
+  manualPinnedWorkspaceId = null;
   startupHostResolved = false;
   manualOverrideBeforeStartup = false;
+  deferredHostChange = null;
   ctx.subscriptions.push(
     plugin.on("snapshot.updated", (payload) => {
       const next = payload as CockpitSnapshot;
@@ -600,16 +648,12 @@ export function setup(ctx: PanelContext): void {
     }),
     plugin.on("workspace.host.changed", (payload) => {
       const ev = payload as WorkspaceHostChangedEvent | null;
-      if (!ev || typeof ev.hostId !== "string" || !ev.hostId) return;
+      if (!ev || typeof ev !== "object") return;
       if (manualOverrideBeforeStartup) {
-        if (lastSyncedWorkspaceId === null && ev.workspaceId) lastSyncedWorkspaceId = ev.workspaceId;
-        manualOverrideBeforeStartup = false;
+        deferredHostChange = ev;
         return;
       }
-      if (ev.workspaceId && ev.workspaceId === lastSyncedWorkspaceId) return;
-      if (ev.workspaceId) lastSyncedWorkspaceId = ev.workspaceId;
-      hostSyncSeq += 1;
-      void switchHost(ev.hostId, { manual: false, ...(ev.hostLabel !== undefined ? { hostLabel: ev.hostLabel } : {}) });
+      applyWorkspaceHostEvent(ev);
     }),
   );
   // Idle, the worker pushes snapshot.updated on agent and workspace events; only a running review's elapsed time needs polling.

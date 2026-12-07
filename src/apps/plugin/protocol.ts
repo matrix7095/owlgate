@@ -228,7 +228,7 @@ export interface WorkspaceHostResponse {
 }
 
 export interface WorkspaceHostChangedEvent {
-  readonly hostId: string;
+  readonly hostId: string | null;
   readonly workspaceId: string | null;
   readonly hostLabel?: string | null;
 }
