@@ -329,6 +329,8 @@ ReviewState = {
 
 ### 10.1 插件钩子 `agent.tool.before`
 
+钩子对 Orca 中所有工作区生效。仓库没有 `.owlgate/policy.yaml` 时使用 `policy/default.yaml`。不需要先执行 `owlgate init`。
+
 匹配 Agent 的 shell 工具调用，命令以下列开头时检查：
 
 - `git push`
