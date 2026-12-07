@@ -526,27 +526,32 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
     }
   });
 
-  it("supports root [attr] macros, literal POSIX/bracket filenames, and bounded generated-file headers (F4/F5/F6)", () => {
+  it("supports root [attr] macros (including forward refs and -macro), literal filenames, and bounded headers (F4/F5/F6/F7/F8)", () => {
     const { repo, commit } = initGitRepo();
     mkdirSync(join(repo, "sub"), { recursive: true });
     mkdirSync(join(repo, "generated"), { recursive: true });
     writeFileSync(
       join(repo, ".gitattributes"),
-      "[attr]handwritten -linguist-generated\n*.ts linguist-generated\nmanual.ts handwritten\n",
+      "*.ts linguist-generated\nmanual.ts handwritten\nunset-macro.js -handwritten\n[attr]handwritten -linguist-generated\n",
     );
     writeFileSync(join(repo, "sub", ".gitattributes"), "keep.ts handwritten\n");
     writeFileSync(join(repo, "manual.ts"), "export const m = 1;\n");
+    writeFileSync(join(repo, "unset-macro.js"), "export const u = 1;\n");
     writeFileSync(join(repo, "sub", "keep.ts"), "export const k = 1;\n");
     writeFileSync(join(repo, "sub", "auto.ts"), "export const a = 1;\n");
     const baseSha = commit("chore: base with macro attributes");
 
-    // F4: root and nested macro rules must restore handwritten files to visibility.
+    // F4 + F7: forward-referenced root macro and nested macro restore handwritten files; -macro must NOT invert to generated.
     writeFileSync(join(repo, "manual.ts"), "export const m = 2;\n");
+    writeFileSync(join(repo, "unset-macro.js"), "export const u = 2;\n");
     writeFileSync(join(repo, "sub", "keep.ts"), "export const k = 2;\n");
     writeFileSync(join(repo, "sub", "auto.ts"), "export const a = 2;\n");
-    // F5: literal POSIX `:(draft).ts` and bracketed `[id].ts` filenames must not fail or match siblings.
-    writeFileSync(join(repo, ":(draft).ts"), "export const draft = true;\n");
-    writeFileSync(join(repo, "sub", "[id].ts"), "export const route = 1;\n");
+    // F5 + F8: test bracketed `[id].js` on all platforms and POSIX colon-magic `:(draft).js` only off Windows
+    // (using .js so they are not excluded by `*.ts linguist-generated` and exercise --literal-pathspecs in git diff).
+    if (process.platform !== "win32") {
+      writeFileSync(join(repo, ":(draft).js"), "export const draft = true;\n");
+    }
+    writeFileSync(join(repo, "sub", "[id].js"), "export const route = 1;\n");
     // F6: many generated files must never cause content.length to exceed maxChars.
     for (let i = 0; i < 60; i++) {
       writeFileSync(join(repo, "generated", `Component${i}.ts`), `export const c${i} = ${i};\n`);
@@ -555,10 +560,12 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
 
     const genSet = listBaseLinguistGeneratedPaths(repo, baseSha, [
       "manual.ts",
+      "unset-macro.js",
       "sub/keep.ts",
       "sub/auto.ts",
     ]);
     expect(genSet.has("manual.ts")).toBe(false);
+    expect(genSet.has("unset-macro.js")).toBe(false);
     expect(genSet.has("sub/keep.ts")).toBe(false);
     expect(genSet.has("sub/auto.ts")).toBe(true);
 
@@ -573,7 +580,10 @@ describe("Wave 1 review efficiency and convergence hardening", () => {
     expect(packed.truncated).toBe(true);
     expect(packed.content).toContain("manual.ts");
     expect(packed.content).toContain("sub/keep.ts");
-    expect(packed.content).toContain(":(draft).ts");
+    expect(packed.content).toContain("diff --git a/sub/[id].js");
+    if (process.platform !== "win32") {
+      expect(packed.content).toContain("diff --git a/:(draft).js");
+    }
     expect(packed.content).toContain("(+");
   });
 

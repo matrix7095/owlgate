@@ -622,25 +622,6 @@ function parseGitattributesRawLine(line: string): ParsedAttrLine | null {
   return { kind: "rule", pattern, tokens: rest.split(/\s+/).filter(Boolean) };
 }
 
-function invertAttrToken(token: string): string {
-  if (token.startsWith("!")) return token;
-  if (token.startsWith("-")) return token.slice(1);
-  const eqIdx = token.indexOf("=");
-  if (eqIdx > 0) {
-    const name = token.slice(0, eqIdx);
-    const val = token.slice(eqIdx + 1);
-    return val === "false" ? name : `-${name}`;
-  }
-  return `-${token}`;
-}
-
-function unsetAttrToken(token: string): string {
-  const stripped = token.replace(/^[-!]/, "");
-  const eqIdx = stripped.indexOf("=");
-  const name = eqIdx > 0 ? stripped.slice(0, eqIdx) : stripped;
-  return `!${name}`;
-}
-
 function resolveLinguistGeneratedFromTokens(
   tokens: readonly string[],
   macros: ReadonlyMap<string, readonly string[]>,
@@ -660,19 +641,13 @@ function resolveLinguistGeneratedFromTokens(
       generated = false;
       continue;
     }
-    const mode = token.startsWith("-") ? "invert" : token.startsWith("!") ? "unset" : "direct";
-    const macroName = mode === "direct" ? token : token.slice(1);
-    const expansion = macros.get(macroName);
-    if (!expansion || visited.has(macroName)) continue;
+    // Per gitattributes(5), only positive macro references expand; -macro and !macro affect only the macro attribute itself (F7).
+    if (token.startsWith("-") || token.startsWith("!")) continue;
+    const expansion = macros.get(token);
+    if (!expansion || visited.has(token)) continue;
     const nextVisited = new Set(visited);
-    nextVisited.add(macroName);
-    const expandedTokens =
-      mode === "invert"
-        ? expansion.map(invertAttrToken)
-        : mode === "unset"
-          ? expansion.map(unsetAttrToken)
-          : expansion;
-    const nested = resolveLinguistGeneratedFromTokens(expandedTokens, macros, nextVisited);
+    nextVisited.add(token);
+    const nested = resolveLinguistGeneratedFromTokens(expansion, macros, nextVisited);
     if (nested !== null) generated = nested;
   }
   return generated;
@@ -694,24 +669,36 @@ export function listBaseLinguistGeneratedPaths(
       .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
     if (attrFiles.length === 0) return new Set();
 
+    const parsedFiles = attrFiles
+      .map((attrFile) => {
+        const content = readGitFileAtRef(repoRoot, baseSha, attrFile);
+        if (content === null) return null;
+        const lines = content
+          .split(/\r?\n/)
+          .map(parseGitattributesRawLine)
+          .filter((x): x is ParsedAttrLine => x !== null);
+        return { attrFile, isRootAttr: attrFile === ".gitattributes", lines };
+      })
+      .filter((x): x is { attrFile: string; isRootAttr: boolean; lines: ParsedAttrLine[] } => x !== null);
+
+    // Pass 1: collect all top-level [attr] macro definitions before evaluating any rules (supports forward references, F4).
     const macros = new Map<string, readonly string[]>();
+    for (const file of parsedFiles) {
+      if (!file.isRootAttr) continue;
+      for (const parsed of file.lines) {
+        if (parsed.kind === "macro") {
+          macros.set(parsed.name, parsed.tokens);
+        }
+      }
+    }
+
+    // Pass 2: evaluate attribute rules from shallowest to deepest .gitattributes.
     const state = new Map<string, boolean>();
     const normalizedPaths = paths.map((p) => ({ raw: p, norm: p.replace(/\\/g, "/") }));
-    for (const attrFile of attrFiles) {
-      const content = readGitFileAtRef(repoRoot, baseSha, attrFile);
-      if (content === null) continue;
-      const isRootAttr = attrFile === ".gitattributes";
-      const dirPrefix = isRootAttr ? "" : attrFile.slice(0, -".gitattributes".length);
-      for (const line of content.split(/\r?\n/)) {
-        const parsed = parseGitattributesRawLine(line);
-        if (!parsed) continue;
-        if (parsed.kind === "macro") {
-          // Per gitattributes(5), [attr] macro definitions are valid only in the top-level .gitattributes.
-          if (isRootAttr) {
-            macros.set(parsed.name, parsed.tokens);
-          }
-          continue;
-        }
+    for (const file of parsedFiles) {
+      const dirPrefix = file.isRootAttr ? "" : file.attrFile.slice(0, -".gitattributes".length);
+      for (const parsed of file.lines) {
+        if (parsed.kind !== "rule") continue;
         const generated = resolveLinguistGeneratedFromTokens(parsed.tokens, macros);
         if (generated === null) continue;
         const hasSlash = parsed.pattern.includes("/");
