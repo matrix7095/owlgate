@@ -276,6 +276,7 @@ export class SshServeChannel {
   private idleTimer: NodeJS.Timeout | null = null;
   private consecutiveTimeouts = 0;
   private readyOk = false;
+  private watchUnavailable = false;
   serveUnsupported = false;
   closed = false;
 
@@ -299,7 +300,7 @@ export class SshServeChannel {
   }
 
   get isLive(): boolean {
-    return this.readyOk && !this.closed;
+    return this.readyOk && !this.closed && !this.watchUnavailable;
   }
 
   /** null: the channel never came up (no `serve` on the host, or no connection), so the caller should use per-call SSH. */
@@ -313,6 +314,8 @@ export class SshServeChannel {
         if (!entry) return;
         this.pending.delete(id);
         this.consecutiveTimeouts += 1;
+        // Cancel queued writes on the server so a timed-out request cannot execute later.
+        try { this.child.stdin.write(`${JSON.stringify({ cancel: id })}\n`); } catch {}
         entry.resolve({ ok: false, output: null, stale: true, error: `SSH serve timeout after ${timeoutMs}ms` });
         if (this.consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_CLOSE_THRESHOLD) {
           this.close();
@@ -362,6 +365,11 @@ export class SshServeChannel {
     if (msg.serve === false) { this.serveUnsupported = true; this.close(); return; }
     if (typeof msg.event === "string") {
       this.touch();
+      if (msg.event === "ledger.watch.unavailable") {
+        this.watchUnavailable = true;
+        try { this.onClose?.(this.target); } catch {}
+        return;
+      }
       try { this.onEvent?.(this.target, msg as ServeEventPayload); } catch {}
       return;
     }

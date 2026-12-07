@@ -541,6 +541,19 @@ async function sshConfigHostName(alias: string): Promise<string | null> {
   return /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? null;
 }
 
+async function sshConfigDestinationSpec(alias: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("ssh", ["-G", alias], { encoding: "utf8", timeout: 5_000, env: sshEnv() });
+    const hostName = /^hostname\s+(\S+)/m.exec(stdout)?.[1] ?? "";
+    const user = /^user\s+(\S+)/m.exec(stdout)?.[1] ?? "";
+    const port = /^port\s+(\S+)/m.exec(stdout)?.[1] ?? "";
+    const proxyJump = /^proxyjump\s+(.+)$/m.exec(stdout)?.[1]?.trim() ?? "";
+    return `${hostName}\0${user}\0${port}\0${proxyJump}`;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveAddresses(name: string): Promise<string[]> {
   try {
     return (await lookup(name, { all: true })).map((a) => a.address);
@@ -664,8 +677,11 @@ export const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
 const sshAliasCache = new Map<string, { readonly atMs: number; readonly targetHash: string; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
 
-export function pairedTargetFingerprint(target: { readonly host: string; readonly runtimeId: string }): string {
-  return createHash("sha256").update(`${target.host}\0${target.runtimeId}`).digest("hex").slice(0, 16);
+export function pairedTargetFingerprint(
+  target: { readonly host: string; readonly runtimeId: string },
+  sshDestSpec = "",
+): string {
+  return createHash("sha256").update(`${target.host}\0${target.runtimeId}\0${sshDestSpec}`).digest("hex").slice(0, 16);
 }
 
 export function seedSshAliasCache(envName: string, entry: PersistedSshAlias, nowMs = Date.now()): boolean {
@@ -719,7 +735,8 @@ function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: strin
     const detail = attempts.length > 0 ? attempts.join("; ") : "";
     const atMs = Date.now();
     const isWindows = alias ? sshAliasIsWindows.get(alias) === true : false;
-    const targetHash = pairedTargetFingerprint(target);
+    const destSpec = alias ? ((await sshConfigDestinationSpec(alias)) ?? "") : "";
+    const targetHash = pairedTargetFingerprint(target, destSpec);
     sshAliasCache.set(envName, { atMs, targetHash, alias, isWindows, checked: candidates.length, skipped: orcaHosts.skipped, detail });
     try {
       envCacheListeners.onSshAlias?.(envName, { alias, isWindows, atMs, targetHash });
@@ -738,8 +755,10 @@ export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrc
   const target = await currentPairedEnvTarget(envName, orcaBin);
   if (!target) return null;
   const hit = sshAliasCache.get(envName);
-  const current = hit && hit.targetHash === pairedTargetFingerprint(target);
-  if (current && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return hit.alias;
+  if (hit && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) {
+    const destSpec = hit.alias ? await sshConfigDestinationSpec(hit.alias) : "";
+    if (destSpec !== null && hit.targetHash === pairedTargetFingerprint(target, destSpec)) return hit.alias;
+  }
   void lookupSshAlias(envName, target, orcaBin);
   return null;
 }

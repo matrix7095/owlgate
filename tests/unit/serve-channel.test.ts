@@ -103,13 +103,47 @@ describe("owlgate serve", () => {
     input.end(['{"id":"w1","args":["pause"]}', '{"id":"w2","args":["resume"]}', ""].join("\n"));
     await done;
     expect(timeline).toEqual(["start:pause", "end:pause", "start:resume", "end:resume"]);
-    // Write-capable subcommands/flags must NOT bypass the serialized write queue.
+    // Write-capable subcommands/flags (including aliases and =true forms) must NOT bypass the serialized write queue.
     expect(isReadOnlyServeCommand(["ketchup"])).toBe(false);
     expect(isReadOnlyServeCommand(["show", "r1", "--open"])).toBe(false);
+    expect(isReadOnlyServeCommand(["show", "r1", "--open=true"])).toBe(false);
     expect(isReadOnlyServeCommand(["doctor", "--probe-remote"])).toBe(false);
+    expect(isReadOnlyServeCommand(["doctor", "--probe-remote=true"])).toBe(false);
+    expect(isReadOnlyServeCommand(["doctor", "--reprobe"])).toBe(false);
     expect(isReadOnlyServeCommand(["show", "r1"])).toBe(true);
     expect(isReadOnlyServeCommand(["doctor"])).toBe(true);
     expect(isReadOnlyServeCommand(["config", "show"])).toBe(true);
+  });
+
+  it("skips a queued write when the client sends a cancel frame before it starts", async () => {
+    const input = new PassThrough();
+    const ran: string[] = [];
+    const releaseFirst = Promise.withResolvers<void>();
+    const startedFirst = Promise.withResolvers<void>();
+    const done = serveCli(
+      input,
+      () => {},
+      { cwd: process.cwd() },
+      {
+        watchDir: null,
+        run: async (args) => {
+          ran.push(args[0] ?? "");
+          if (args[0] === "pause") {
+            startedFirst.resolve();
+            await releaseFirst.promise;
+          }
+          return mkCliRes(args[0] ?? "ok");
+        },
+      },
+    );
+    input.write('{"id":"w1","args":["pause"]}\n');
+    input.write('{"id":"w2","args":["resume"]}\n');
+    await startedFirst.promise;
+    input.write('{"cancel":"w2"}\n');
+    releaseFirst.resolve();
+    input.end();
+    await done;
+    expect(ran).toEqual(["pause"]);
   });
 
   it("writes complete JSON-parseable lines atomically under concurrent load", async () => {
@@ -146,6 +180,7 @@ describe("owlgate serve", () => {
     await missingDone;
     expect(missingLines.map((l) => JSON.parse(l))).toEqual([
       { ready: true },
+      { event: "ledger.watch.unavailable" },
       expect.objectContaining({ id: "1", output: expect.objectContaining({ ok: true }) }),
     ]);
 

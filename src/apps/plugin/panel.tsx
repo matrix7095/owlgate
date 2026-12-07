@@ -424,7 +424,16 @@ export function applySnapshot(next: CockpitSnapshot): void {
   const prevHost = read(selectedHost);
   const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
   const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
-  if (hostChanged && prevHost !== "local" && !prevHostPruned) return;
+  const localHealthy = Boolean(
+    prevHost === "local" &&
+      currentSnap &&
+      currentSnap.hostId === "local" &&
+      !currentSnap.fromCache &&
+      !currentSnap.cliMissing &&
+      currentSnap.protocolCompatible &&
+      !currentSnap.hosts.find((h) => h.hostId === "local")?.stale,
+  );
+  if (hostChanged && (next.fromCache || (prevHost !== "local" && !prevHostPruned) || localHealthy)) return;
   if (!next.fromCache && typeof next.seq === "number") {
     if (next.seq < (lastSnapSeqByHost.get(next.hostId) ?? 0)) return;
     lastSnapSeqByHost.set(next.hostId, next.seq);
@@ -565,9 +574,19 @@ export function setup(ctx: PanelContext): void {
     plugin.on("snapshot.updated", (payload) => {
       const next = payload as CockpitSnapshot;
       const prevHost = read(selectedHost);
+      const cur = read(snapshot);
       const hostChanged = Boolean(next.hostId && next.hostId !== prevHost);
       const prevHostPruned = Boolean(!next.fromCache && next.hosts.length > 0 && !next.hosts.some((h) => h.hostId === prevHost));
-      if (hostChanged && (next.fromCache || (prevHost !== "local" && !prevHostPruned))) return;
+      const localHealthy = Boolean(
+        prevHost === "local" &&
+          cur &&
+          cur.hostId === "local" &&
+          !cur.fromCache &&
+          !cur.cliMissing &&
+          cur.protocolCompatible &&
+          !cur.hosts.find((h) => h.hostId === "local")?.stale,
+      );
+      if (hostChanged && (next.fromCache || (prevHost !== "local" && !prevHostPruned) || localHealthy)) return;
       if (read(refreshing) && read(selectedRepo) && next.selectedRepo !== read(selectedRepo)) return;
       applySnapshot(next);
     }),

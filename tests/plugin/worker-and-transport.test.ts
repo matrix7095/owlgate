@@ -1897,10 +1897,34 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const secondSnap = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:PersistBox" })) as CockpitSnapshot;
     expect(listCalls2).toBe(0);
     expect(secondSnap.repos).toEqual([{ path: "/srv/persisted-repo", name: "persisted-repo" }]);
-    // Explicit forced refresh re-discovers moved/new repos.
+    // Explicit forced refresh re-discovers moved/new repos, and an empty result clears stale storage (F4).
     const forcedSnap = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:PersistBox", force: true })) as CockpitSnapshot;
     expect(listCalls2).toBe(1);
     expect(forcedSnap.repos).toEqual([{ path: "/srv/should-not-run", name: "nope" }]);
+
+    // Switching A -> B -> A within recent cache updates activeHostId and persisted activeHost (F15).
+    const swStorage = new Map<string, unknown>();
+    const swFake = createFakeOrca({ storage: swStorage });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({
+        hosts: [
+          { kind: "environment", hostId: "env:HostA", label: "HostA", envName: "HostA" },
+          { kind: "environment", hostId: "env:HostB", label: "HostB", envName: "HostB" },
+        ],
+      }),
+      listEnvRepos: () => [],
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: "0.4.2", protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(swFake.api);
+    await swFake.handlers.get("snapshot.get")!({ hostId: "env:HostA" });
+    await swFake.handlers.get("snapshot.get")!({ hostId: "env:HostB" });
+    await swFake.handlers.get("snapshot.get")!({ hostId: "env:HostA" });
+    expect((await swFake.handlers.get("snapshot.get")!({}) as CockpitSnapshot).hostId).toBe("env:HostA");
+    expect(swStorage.get("activeHost")).toBe("env:HostA");
   });
 
   it("panel enables read-only buttons on cache, unlocks write buttons on fresh snapshot, keeps write buttons enabled during refreshing, and never overwrites fresh with cache", async () => {
