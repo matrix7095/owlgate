@@ -52,8 +52,9 @@ export function buildStaleSnapshot(input: {
     defenseDetail: EMPTY_DEFENSE,
     afkPrerequisites: EMPTY_AFK,
     presenceMode: "online",
+    presenceExpiresAt: null,
     paused: false,
-    overnightWindow: { start: "23:00", end: "09:00", progressPct: 0 },
+    overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "UTC", progressPct: 0 },
     roleChains: { reviewer: EMPTY_CHAIN, oracle: EMPTY_CHAIN },
     availableModels: [],
     firstRoundPassRate7d: 0,
@@ -98,10 +99,15 @@ export function buildLiveSnapshot(input: {
   const modelsObj = (cfg["models"] as Record<string, unknown> | undefined) ?? {};
   type RawTarget = { agent?: string; model?: string; effort?: string };
   const rolesObj = (modelsObj["roles"] as Record<string, RawTarget & { crossFamily?: boolean; fallbacks?: RawTarget[] }> | undefined) ?? {};
-  const winObj = (cfg["overnightWindow"] as { start?: string; end?: string } | undefined) ?? {};
+  const winObj = (cfg["overnightWindow"] as { enabled?: boolean; start?: string; end?: string } | undefined) ?? {};
+  const tzVal = typeof cfg["timezone"] === "string" && cfg["timezone"].trim() ? cfg["timezone"].trim() : "UTC";
   const defObj = (d["defense"] as Record<string, unknown> | undefined) ?? {};
   const afkObj = (d["afkPrerequisites"] as { unlocked?: boolean; missing?: string[] } | undefined) ?? {};
-  const presObj = (d["presence"] as { mode?: "online" | "resting" } | undefined) ?? {};
+  const presObj = (d["presence"] as {
+    mode?: "online" | "resting";
+    source?: "manual_override" | "afk_autopilot" | "overnight_window" | "default_online";
+    expiresAt?: string | null;
+  } | undefined) ?? {};
   const ketObj = (d["ketchup"] as { mergedPrs?: number; delegatedDecisions?: number; pendingEscalations?: number } | undefined) ?? {};
   const runs = (d["runs"] as Array<Record<string, unknown>> | undefined) ?? input.fallbackRuns;
   const availableModels = ((d["discoveredModels"] as ModelOptionView[] | undefined) ?? []).filter(
@@ -211,8 +217,16 @@ export function buildLiveSnapshot(input: {
     },
     afkPrerequisites: { unlocked: Boolean(afkObj.unlocked), missing: afkObj.missing ?? [] },
     presenceMode: presObj.mode ?? "online",
+    ...(presObj.source ? { presenceSource: presObj.source } : {}),
+    presenceExpiresAt: presObj.expiresAt ?? null,
     paused: Boolean(d["paused"]),
-    overnightWindow: { start: winObj.start ?? "23:00", end: winObj.end ?? "09:00", progressPct: 0 },
+    overnightWindow: {
+      enabled: winObj.enabled !== false,
+      start: winObj.start ?? "23:00",
+      end: winObj.end ?? "09:00",
+      timezone: tzVal,
+      progressPct: 0,
+    },
     roleChains: { reviewer: toChain(rolesObj["reviewer"]), oracle: toChain(rolesObj["oracle"]) },
     availableModels,
     firstRoundPassRate7d: typeof d["firstRoundPassRate7d"] === "number" ? d["firstRoundPassRate7d"] : 0,
@@ -287,23 +301,44 @@ export function matchEscalationWorkspace(ctx: OrcaRunContext, repo: string, bran
 
 /** Fill what only Orca knows: the coding agent behind an active run, and the coding sessions' usage behind a finished one. */
 export function attachOrcaContext(snap: CockpitSnapshot, ctx: OrcaRunContext): CockpitSnapshot {
+  const wsById = new Map(ctx.workspaces.map((w) => [w.id, w]));
+  const projectDisplayFor = (repo: string | undefined, wsId: string | null): string | undefined => {
+    if (!wsId) return undefined;
+    const project = (wsById.get(wsId)?.project ?? "").trim();
+    if (!project) return undefined;
+    const raw = (repo ?? "").trim();
+    if (!raw || raw.startsWith("local/") || !raw.includes("/")) return project;
+    return undefined;
+  };
   const activeRuns = snap.activeRuns.map((run) => {
     const wsId = matchRunWorkspace(ctx, run.repo ?? "", run.branch);
     if (!wsId) return run;
     const agents = ctx.agentsByWorkspace.get(wsId) ?? [];
     const agent = agents.find((a) => a.state === "working") ?? agents[0];
-    return { ...run, workspaceId: wsId, ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : {}) };
+    const repoDisplay = projectDisplayFor(run.repo, wsId);
+    return {
+      ...run,
+      workspaceId: wsId,
+      ...(repoDisplay ? { repoDisplay } : {}),
+      ...(agent ? { terminalId: agent.terminalId, ...(agent.agent ? { authorAgent: agent.agent } : {}), authorState: agent.state } : {}),
+    };
   });
   const recentRuns = snap.recentRuns.map((run) => {
     const wsId = matchRunWorkspace(ctx, run.repo, run.branch);
+    const repoDisplay = projectDisplayFor(run.repo, wsId);
     const endMs = Date.parse(run.updatedAt);
     const sessions = wsId ? ctx.sessions.filter((s) => s.workspaceId === wsId && (!Number.isFinite(endMs) || (s.createdAt ?? s.updatedAt) <= endMs)) : [];
-    if (sessions.length === 0) return run;
+    if (sessions.length === 0 && !repoDisplay) return run;
     return {
       ...run,
-      authorTokens: sessions.reduce((n, s) => n + s.totalTokens, 0),
-      authorMessages: sessions.reduce((n, s) => n + s.messageCount, 0),
-      authorSessions: sessions.length,
+      ...(repoDisplay ? { repoDisplay } : {}),
+      ...(sessions.length > 0
+        ? {
+            authorTokens: sessions.reduce((n, s) => n + s.totalTokens, 0),
+            authorMessages: sessions.reduce((n, s) => n + s.messageCount, 0),
+            authorSessions: sessions.length,
+          }
+        : {}),
     };
   });
   const pendingEscalations = snap.pendingEscalations.map((esc) => {

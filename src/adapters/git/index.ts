@@ -144,6 +144,36 @@ function readOriginUrlFromConfigFile(
   return { found: false, url: null };
 }
 
+export function resolvePrimaryRepoName(repoRoot: string): string {
+  const dotGit = join(repoRoot, ".git");
+  try {
+    if (existsSync(dotGit)) {
+      const st = statSync(dotGit);
+      if (st.isFile()) {
+        const content = readFileSync(dotGit, "utf8");
+        const m = /^gitdir:\s*(.+)$/m.exec(content);
+        if (m?.[1]) {
+          const gitDir = resolve(repoRoot, m[1].trim());
+          const commonDirFile = join(gitDir, "commondir");
+          const commonDir = existsSync(commonDirFile)
+            ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim())
+            : gitDir;
+          const base = basename(commonDir);
+          if (base === ".git") return basename(dirname(commonDir)) || basename(repoRoot);
+          if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
+          return base || basename(repoRoot);
+        }
+      }
+    } else {
+      const base = basename(repoRoot);
+      if (base === ".git") return basename(dirname(repoRoot)) || base;
+      if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
+    }
+  } catch {
+  }
+  return basename(repoRoot);
+}
+
 export function resolveOriginUrl(cwd: string): string | null {
   if (
     !process.env["GIT_DIR"] &&

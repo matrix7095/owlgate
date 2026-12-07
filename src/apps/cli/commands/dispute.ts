@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { ensureRepoKey } from "../../../adapters/crypto/keys.js";
 import { defaultLedgerPath, loadRepoConfig } from "../../../adapters/fs/config.js";
@@ -10,6 +9,7 @@ import {
   getDiffStats,
   getMergeBase,
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   resolveDefaultBranch,
   resolveOriginUrl,
   resolveRepoRoot,
@@ -43,7 +43,7 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
   const preset = BUILTIN_PRESETS[config?.preset ?? "balanced-overnight"];
-  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
   const defaultBranch = config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
 

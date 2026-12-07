@@ -7,6 +7,7 @@ import {
 import { planMergePreparation, selectStackMergePrefix } from "../../src/kernel/merge.js";
 import {
   evaluateAfkPrerequisites,
+  isValidIanaTimezone,
   parseDurationMs,
   resolvePresence,
 } from "../../src/kernel/presence.js";
@@ -41,6 +42,40 @@ describe("M1 Kernel: presence, prompts, merge planning, and analytics", () => {
     });
     expect(nightResting.mode).toBe("resting");
     expect(nightResting.source).toBe("overnight_window");
+
+    const nightDisabled = resolvePresence({
+      nowMs: nightUtc,
+      preset: "balanced-overnight",
+      overnightWindow: { enabled: false, start: "23:00", end: "09:00" },
+      timezone: "UTC",
+      manualOverride: null,
+    });
+    expect(nightDisabled.mode).toBe("online");
+    expect(nightDisabled.source).toBe("default_online");
+
+    // 2026-12-06T16:00:00Z is 00:00 in Asia/Shanghai (inside 23:00-09:00) and 08:00 in America/Los_Angeles (inside 23:00-09:00)
+    // but 16:00 in UTC (outside 23:00-09:00).
+    const crossTzUtc = Date.parse("2026-12-06T16:00:00Z");
+    expect(
+      resolvePresence({
+        nowMs: crossTzUtc,
+        preset: "balanced-overnight",
+        overnightWindow: { enabled: true, start: "23:00", end: "09:00" },
+        timezone: "Asia/Shanghai",
+        manualOverride: null,
+      }).mode,
+    ).toBe("resting");
+    expect(
+      resolvePresence({
+        nowMs: crossTzUtc,
+        preset: "balanced-overnight",
+        overnightWindow: { enabled: true, start: "23:00", end: "09:00" },
+        timezone: "UTC",
+        manualOverride: null,
+      }).mode,
+    ).toBe("online");
+    expect(isValidIanaTimezone("Asia/Shanghai")).toBe(true);
+    expect(isValidIanaTimezone("Not/A_Zone")).toBe(false);
 
     const manualWins = resolvePresence({
       nowMs: nightUtc,

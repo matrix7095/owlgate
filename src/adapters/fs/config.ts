@@ -138,7 +138,9 @@ export function saveRepoConfig(repoRoot: string, config: OwlGateConfig): string 
   return configPath;
 }
 
-export type GateSettings = Pick<OwlGateConfig, "overnightWindow" | "models">;
+export type GateSettings = Pick<OwlGateConfig, "overnightWindow" | "models"> & {
+  readonly timezone?: string;
+};
 
 export function globalSettingsPath(): string {
   return join(defaultConfigDir(), "settings.json");
@@ -150,10 +152,11 @@ function validateSettings(raw: Partial<GateSettings>, source: string): Partial<G
   if (!checked.ok) {
     throw new Error(`Invalid ${source}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`);
   }
-  const out: Partial<GateSettings> = {};
-  if (raw.overnightWindow) out.overnightWindow = checked.value.overnightWindow;
-  if (raw.models) out.models = checked.value.models;
-  return out;
+  return {
+    ...(raw.overnightWindow ? { overnightWindow: checked.value.overnightWindow } : {}),
+    ...(raw.models ? { models: checked.value.models } : {}),
+    ...(typeof raw.timezone === "string" && raw.timezone.trim() ? { timezone: checked.value.timezone } : {}),
+  };
 }
 
 export function loadGlobalSettings(): Partial<GateSettings> {
@@ -170,10 +173,12 @@ export function saveGlobalSettings(settings: GateSettings): string {
   return p;
 }
 
-export function resolveGateSettings(config: OwlGateConfig | null): GateSettings {
+export function resolveGateSettings(config: OwlGateConfig | null): Required<GateSettings> {
   const g = loadGlobalSettings();
+  const fallbackTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   return {
     overnightWindow: g.overnightWindow ?? config?.overnightWindow ?? { start: "23:00", end: "09:00" },
     models: g.models ?? config?.models ?? { mode: "simple", budget: "medium" },
+    timezone: g.timezone ?? config?.timezone ?? fallbackTz,
   };
 }

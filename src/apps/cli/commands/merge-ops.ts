@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { NodeHmacSigner } from "../../../adapters/crypto/hmac.js";
 import { readRepoKeys } from "../../../adapters/crypto/keys.js";
@@ -8,6 +8,7 @@ import { createForgeAdapter, detectForge, resolveForgeToken } from "../../../ada
 import { defaultLedgerPath, loadRepoConfig } from "../../../adapters/fs/config.js";
 import {
   parseRepoSlugFromUrl,
+  resolvePrimaryRepoName,
   readAttestationTag,
   resolveCurrentBranch,
   resolveDefaultBranch,
@@ -95,7 +96,7 @@ export async function handleMerge(args: ParsedArgs, ctx: CliRuntimeContext) {
   const config = loadRepoConfig(repoRoot);
   const defaultBranch = config?.defaultBranch ?? resolveDefaultBranch(repoRoot);
   const originUrl = resolveOriginUrl(repoRoot);
-  const repoSlug = parseRepoSlugFromUrl(originUrl, basename(repoRoot));
+  const repoSlug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(repoRoot));
   const forgeInfo = await detectForge({
     ...(config ? { configuredType: config.forge.type } : {}),
     remoteUrl: originUrl,
