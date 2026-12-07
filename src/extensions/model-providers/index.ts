@@ -16,7 +16,7 @@ export { inferModelFamily };
 function effortForBudget(
   role: ModelSelection["role"],
   budget: OwlGateConfig["models"]["budget"],
-): ModelSelection["primary"]["effort"] {
+): NonNullable<ModelSelection["primary"]["effort"]> {
   if (budget === "small") {
     return role === "arbitrator" ? "medium" : "low";
   }

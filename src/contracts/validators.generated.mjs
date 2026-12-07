@@ -846,10 +846,10 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateOwlGateConfig = validate12;
-var schema13 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/config.schema.json", "title": "OwlGateConfig", "type": "object", "additionalProperties": false, "required": ["configVersion", "defaultsVersion", "preset", "timezone", "defaultBranch", "overnightWindow", "models", "preflight", "limits", "forge"], "properties": { "configVersion": { "const": 1 }, "defaultsVersion": { "type": "integer", "minimum": 1 }, "preset": { "type": "string", "enum": ["balanced-overnight", "afk-autopilot", "strict-guard", "lightweight-gate"] }, "timezone": { "type": "string", "minLength": 1 }, "defaultBranch": { "type": "string", "minLength": 1 }, "overnightWindow": { "type": "object", "additionalProperties": false, "required": ["start", "end"], "properties": { "start": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }, "end": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" } } }, "models": { "type": "object", "additionalProperties": false, "required": ["mode", "budget"], "properties": { "mode": { "type": "string", "enum": ["simple", "detailed"] }, "budget": { "type": "string", "enum": ["small", "medium", "large"] }, "roles": { "type": "object", "additionalProperties": { "$ref": "#/definitions/RoleModelConfig" } }, "externalRouterCommand": { "type": "string", "minLength": 1 } } }, "setup": { "type": "object", "additionalProperties": false, "properties": { "command": { "type": "string", "minLength": 1 }, "keep": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "env": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "preflight": { "type": "object", "additionalProperties": false, "required": ["commands"], "properties": { "commands": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "timeoutSec": { "type": "integer", "minimum": 1 } } }, "sandbox": { "type": "object", "additionalProperties": false, "properties": { "image": { "type": "string", "minLength": 1 }, "timeoutSec": { "type": "integer", "minimum": 1 } } }, "limits": { "type": "object", "additionalProperties": false, "required": ["maxQaRounds", "maxExtendedRounds", "maxWaiveFollowUps", "diffReviewMaxLines", "staleMultiplier", "defaultTimeoutMinutes"], "properties": { "maxQaRounds": { "type": "integer", "minimum": 1, "maximum": 5 }, "maxExtendedRounds": { "type": "integer", "minimum": 1, "maximum": 5 }, "maxWaiveFollowUps": { "type": "integer", "minimum": 0, "maximum": 10 }, "diffReviewMaxLines": { "type": "integer", "minimum": 1 }, "staleMultiplier": { "type": "number", "minimum": 1 }, "defaultTimeoutMinutes": { "type": "integer", "minimum": 1 } } }, "forge": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "type": "string", "enum": ["auto", "github", "gitlab", "gitea", "generic-git"] }, "baseUrl": { "type": "string", "minLength": 1 }, "apiBaseUrl": { "type": "string", "minLength": 1 }, "caFile": { "type": "string", "minLength": 1 } } }, "experimental": { "type": "object", "additionalProperties": { "type": "boolean" } } }, "definitions": { "ModelTarget": { "type": "object", "additionalProperties": false, "required": ["agent", "model", "effort"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } }, "RoleModelConfig": { "type": "object", "additionalProperties": false, "required": ["agent", "model", "effort"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/ModelTarget" } }, "crossFamily": { "type": "boolean", "description": "Try chain entries whose model family differs from the author first, keeping their order." } } } } };
+var schema13 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/config.schema.json", "title": "OwlGateConfig", "type": "object", "additionalProperties": false, "required": ["configVersion", "defaultsVersion", "preset", "timezone", "defaultBranch", "overnightWindow", "models", "preflight", "limits", "forge"], "properties": { "configVersion": { "const": 1 }, "defaultsVersion": { "type": "integer", "minimum": 1 }, "preset": { "type": "string", "enum": ["balanced-overnight", "afk-autopilot", "strict-guard", "lightweight-gate"] }, "timezone": { "type": "string", "minLength": 1 }, "defaultBranch": { "type": "string", "minLength": 1 }, "overnightWindow": { "type": "object", "additionalProperties": false, "required": ["start", "end"], "properties": { "start": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }, "end": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" } } }, "models": { "type": "object", "additionalProperties": false, "required": ["mode", "budget"], "properties": { "mode": { "type": "string", "enum": ["simple", "detailed"] }, "budget": { "type": "string", "enum": ["small", "medium", "large"] }, "roles": { "type": "object", "additionalProperties": { "$ref": "#/definitions/RoleModelConfig" } }, "externalRouterCommand": { "type": "string", "minLength": 1 } } }, "setup": { "type": "object", "additionalProperties": false, "properties": { "command": { "type": "string", "minLength": 1 }, "keep": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "env": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "preflight": { "type": "object", "additionalProperties": false, "required": ["commands"], "properties": { "commands": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "timeoutSec": { "type": "integer", "minimum": 1 } } }, "sandbox": { "type": "object", "additionalProperties": false, "properties": { "image": { "type": "string", "minLength": 1 }, "timeoutSec": { "type": "integer", "minimum": 1 } } }, "limits": { "type": "object", "additionalProperties": false, "required": ["maxQaRounds", "maxExtendedRounds", "maxWaiveFollowUps", "diffReviewMaxLines", "staleMultiplier", "defaultTimeoutMinutes"], "properties": { "maxQaRounds": { "type": "integer", "minimum": 1, "maximum": 5 }, "maxExtendedRounds": { "type": "integer", "minimum": 1, "maximum": 5 }, "maxWaiveFollowUps": { "type": "integer", "minimum": 0, "maximum": 10 }, "diffReviewMaxLines": { "type": "integer", "minimum": 1 }, "staleMultiplier": { "type": "number", "minimum": 1 }, "defaultTimeoutMinutes": { "type": "integer", "minimum": 1 } } }, "forge": { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "type": "string", "enum": ["auto", "github", "gitlab", "gitea", "generic-git"] }, "baseUrl": { "type": "string", "minLength": 1 }, "apiBaseUrl": { "type": "string", "minLength": 1 }, "caFile": { "type": "string", "minLength": 1 } } }, "experimental": { "type": "object", "additionalProperties": { "type": "boolean" } } }, "definitions": { "ModelTarget": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } }, "RoleModelConfig": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/ModelTarget" } }, "crossFamily": { "type": "boolean", "description": "Try chain entries whose model family differs from the author first, keeping their order." } } } } };
 var pattern6 = new RegExp("^([01][0-9]|2[0-3]):[0-5][0-9]$", "u");
-var schema14 = { "type": "object", "additionalProperties": false, "required": ["agent", "model", "effort"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/ModelTarget" } }, "crossFamily": { "type": "boolean", "description": "Try chain entries whose model family differs from the author first, keeping their order." } } };
-var schema15 = { "type": "object", "additionalProperties": false, "required": ["agent", "model", "effort"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } };
+var schema14 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/ModelTarget" } }, "crossFamily": { "type": "boolean", "description": "Try chain entries whose model family differs from the author first, keeping their order." } } };
+var schema15 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } };
 function validate13(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -872,22 +872,13 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
       }
       errors++;
     }
-    if (data.effort === void 0) {
-      const err2 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "effort" }, message: "must have required property 'effort'" };
-      if (vErrors === null) {
-        vErrors = [err2];
-      } else {
-        vErrors.push(err2);
-      }
-      errors++;
-    }
     for (const key0 in data) {
       if (!(key0 === "agent" || key0 === "model" || key0 === "effort" || key0 === "fallbacks" || key0 === "crossFamily")) {
-        const err3 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        const err2 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
-          vErrors = [err3];
+          vErrors = [err2];
         } else {
-          vErrors.push(err3);
+          vErrors.push(err2);
         }
         errors++;
       }
@@ -896,20 +887,20 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
       let data0 = data.agent;
       if (typeof data0 === "string") {
         if (func3(data0) < 1) {
-          const err4 = { instancePath: instancePath + "/agent", schemaPath: "#/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+          const err3 = { instancePath: instancePath + "/agent", schemaPath: "#/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
           if (vErrors === null) {
-            vErrors = [err4];
+            vErrors = [err3];
           } else {
-            vErrors.push(err4);
+            vErrors.push(err3);
           }
           errors++;
         }
       } else {
-        const err5 = { instancePath: instancePath + "/agent", schemaPath: "#/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        const err4 = { instancePath: instancePath + "/agent", schemaPath: "#/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
         if (vErrors === null) {
-          vErrors = [err5];
+          vErrors = [err4];
         } else {
-          vErrors.push(err5);
+          vErrors.push(err4);
         }
         errors++;
       }
@@ -918,20 +909,20 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
       let data1 = data.model;
       if (typeof data1 === "string") {
         if (func3(data1) < 1) {
-          const err6 = { instancePath: instancePath + "/model", schemaPath: "#/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+          const err5 = { instancePath: instancePath + "/model", schemaPath: "#/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
           if (vErrors === null) {
-            vErrors = [err6];
+            vErrors = [err5];
           } else {
-            vErrors.push(err6);
+            vErrors.push(err5);
           }
           errors++;
         }
       } else {
-        const err7 = { instancePath: instancePath + "/model", schemaPath: "#/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        const err6 = { instancePath: instancePath + "/model", schemaPath: "#/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
         if (vErrors === null) {
-          vErrors = [err7];
+          vErrors = [err6];
         } else {
-          vErrors.push(err7);
+          vErrors.push(err6);
         }
         errors++;
       }
@@ -939,20 +930,20 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.effort !== void 0) {
       let data2 = data.effort;
       if (typeof data2 !== "string") {
-        const err8 = { instancePath: instancePath + "/effort", schemaPath: "#/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        const err7 = { instancePath: instancePath + "/effort", schemaPath: "#/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
         if (vErrors === null) {
-          vErrors = [err8];
+          vErrors = [err7];
         } else {
-          vErrors.push(err8);
+          vErrors.push(err7);
         }
         errors++;
       }
       if (!(data2 === "low" || data2 === "medium" || data2 === "high" || data2 === "xhigh")) {
-        const err9 = { instancePath: instancePath + "/effort", schemaPath: "#/properties/effort/enum", keyword: "enum", params: { allowedValues: schema14.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+        const err8 = { instancePath: instancePath + "/effort", schemaPath: "#/properties/effort/enum", keyword: "enum", params: { allowedValues: schema14.properties.effort.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
-          vErrors = [err9];
+          vErrors = [err8];
         } else {
-          vErrors.push(err9);
+          vErrors.push(err8);
         }
         errors++;
       }
@@ -965,7 +956,16 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
           let data4 = data3[i0];
           if (data4 && typeof data4 == "object" && !Array.isArray(data4)) {
             if (data4.agent === void 0) {
-              const err10 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+              const err9 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+              if (vErrors === null) {
+                vErrors = [err9];
+              } else {
+                vErrors.push(err9);
+              }
+              errors++;
+            }
+            if (data4.model === void 0) {
+              const err10 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
               if (vErrors === null) {
                 vErrors = [err10];
               } else {
@@ -973,31 +973,13 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
               }
               errors++;
             }
-            if (data4.model === void 0) {
-              const err11 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
-              if (vErrors === null) {
-                vErrors = [err11];
-              } else {
-                vErrors.push(err11);
-              }
-              errors++;
-            }
-            if (data4.effort === void 0) {
-              const err12 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/required", keyword: "required", params: { missingProperty: "effort" }, message: "must have required property 'effort'" };
-              if (vErrors === null) {
-                vErrors = [err12];
-              } else {
-                vErrors.push(err12);
-              }
-              errors++;
-            }
             for (const key1 in data4) {
               if (!(key1 === "agent" || key1 === "model" || key1 === "effort")) {
-                const err13 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+                const err11 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
                 if (vErrors === null) {
-                  vErrors = [err13];
+                  vErrors = [err11];
                 } else {
-                  vErrors.push(err13);
+                  vErrors.push(err11);
                 }
                 errors++;
               }
@@ -1006,20 +988,20 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
               let data5 = data4.agent;
               if (typeof data5 === "string") {
                 if (func3(data5) < 1) {
-                  const err14 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/ModelTarget/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  const err12 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/ModelTarget/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
                   if (vErrors === null) {
-                    vErrors = [err14];
+                    vErrors = [err12];
                   } else {
-                    vErrors.push(err14);
+                    vErrors.push(err12);
                   }
                   errors++;
                 }
               } else {
-                const err15 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/ModelTarget/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err13 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/ModelTarget/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err15];
+                  vErrors = [err13];
                 } else {
-                  vErrors.push(err15);
+                  vErrors.push(err13);
                 }
                 errors++;
               }
@@ -1028,16 +1010,37 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
               let data6 = data4.model;
               if (typeof data6 === "string") {
                 if (func3(data6) < 1) {
-                  const err16 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/ModelTarget/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  const err14 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/ModelTarget/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
                   if (vErrors === null) {
-                    vErrors = [err16];
+                    vErrors = [err14];
                   } else {
-                    vErrors.push(err16);
+                    vErrors.push(err14);
                   }
                   errors++;
                 }
               } else {
-                const err17 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/ModelTarget/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err15 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/ModelTarget/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err15];
+                } else {
+                  vErrors.push(err15);
+                }
+                errors++;
+              }
+            }
+            if (data4.effort !== void 0) {
+              let data7 = data4.effort;
+              if (typeof data7 !== "string") {
+                const err16 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/ModelTarget/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err16];
+                } else {
+                  vErrors.push(err16);
+                }
+                errors++;
+              }
+              if (!(data7 === "low" || data7 === "medium" || data7 === "high" || data7 === "xhigh")) {
+                const err17 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/ModelTarget/properties/effort/enum", keyword: "enum", params: { allowedValues: schema15.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                 if (vErrors === null) {
                   vErrors = [err17];
                 } else {
@@ -1046,64 +1049,43 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
             }
-            if (data4.effort !== void 0) {
-              let data7 = data4.effort;
-              if (typeof data7 !== "string") {
-                const err18 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/ModelTarget/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                if (vErrors === null) {
-                  vErrors = [err18];
-                } else {
-                  vErrors.push(err18);
-                }
-                errors++;
-              }
-              if (!(data7 === "low" || data7 === "medium" || data7 === "high" || data7 === "xhigh")) {
-                const err19 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/ModelTarget/properties/effort/enum", keyword: "enum", params: { allowedValues: schema15.properties.effort.enum }, message: "must be equal to one of the allowed values" };
-                if (vErrors === null) {
-                  vErrors = [err19];
-                } else {
-                  vErrors.push(err19);
-                }
-                errors++;
-              }
-            }
           } else {
-            const err20 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            const err18 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/ModelTarget/type", keyword: "type", params: { type: "object" }, message: "must be object" };
             if (vErrors === null) {
-              vErrors = [err20];
+              vErrors = [err18];
             } else {
-              vErrors.push(err20);
+              vErrors.push(err18);
             }
             errors++;
           }
         }
       } else {
-        const err21 = { instancePath: instancePath + "/fallbacks", schemaPath: "#/properties/fallbacks/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err19 = { instancePath: instancePath + "/fallbacks", schemaPath: "#/properties/fallbacks/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err21];
+          vErrors = [err19];
         } else {
-          vErrors.push(err21);
+          vErrors.push(err19);
         }
         errors++;
       }
     }
     if (data.crossFamily !== void 0) {
       if (typeof data.crossFamily !== "boolean") {
-        const err22 = { instancePath: instancePath + "/crossFamily", schemaPath: "#/properties/crossFamily/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+        const err20 = { instancePath: instancePath + "/crossFamily", schemaPath: "#/properties/crossFamily/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
         if (vErrors === null) {
-          vErrors = [err22];
+          vErrors = [err20];
         } else {
-          vErrors.push(err22);
+          vErrors.push(err20);
         }
         errors++;
       }
     }
   } else {
-    const err23 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err21 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err23];
+      vErrors = [err21];
     } else {
-      vErrors.push(err23);
+      vErrors.push(err21);
     }
     errors++;
   }
@@ -3200,8 +3182,8 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateModelSelection = validate17;
-var schema19 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/model-selection.schema.json", "title": "ModelSelection", "type": "object", "additionalProperties": false, "required": ["schema_version", "role", "primary", "fallbacks", "same_family"], "properties": { "schema_version": { "const": 1 }, "role": { "type": "string", "enum": ["reviewer", "oracle", "arbitrator", "planner", "ketchup"] }, "primary": { "$ref": "#/definitions/SelectedModel" }, "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/SelectedModel" } }, "same_family": { "type": "boolean" }, "warnings": { "type": "array", "items": { "type": "string" } } }, "definitions": { "SelectedModel": { "type": "object", "additionalProperties": false, "required": ["agent", "model", "effort"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "family": { "type": "string", "minLength": 1 } } } } };
-var schema20 = { "type": "object", "additionalProperties": false, "required": ["agent", "model", "effort"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "family": { "type": "string", "minLength": 1 } } };
+var schema19 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/model-selection.schema.json", "title": "ModelSelection", "type": "object", "additionalProperties": false, "required": ["schema_version", "role", "primary", "fallbacks", "same_family"], "properties": { "schema_version": { "const": 1 }, "role": { "type": "string", "enum": ["reviewer", "oracle", "arbitrator", "planner", "ketchup"] }, "primary": { "$ref": "#/definitions/SelectedModel" }, "fallbacks": { "type": "array", "items": { "$ref": "#/definitions/SelectedModel" } }, "same_family": { "type": "boolean" }, "warnings": { "type": "array", "items": { "type": "string" } } }, "definitions": { "SelectedModel": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "family": { "type": "string", "minLength": 1 } } } } };
+var schema20 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "family": { "type": "string", "minLength": 1 } } };
 function validate17(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   ;
   let vErrors = null;
@@ -3316,22 +3298,13 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
           }
           errors++;
         }
-        if (data2.effort === void 0) {
-          const err11 = { instancePath: instancePath + "/primary", schemaPath: "#/definitions/SelectedModel/required", keyword: "required", params: { missingProperty: "effort" }, message: "must have required property 'effort'" };
-          if (vErrors === null) {
-            vErrors = [err11];
-          } else {
-            vErrors.push(err11);
-          }
-          errors++;
-        }
         for (const key1 in data2) {
           if (!(key1 === "agent" || key1 === "model" || key1 === "effort" || key1 === "family")) {
-            const err12 = { instancePath: instancePath + "/primary", schemaPath: "#/definitions/SelectedModel/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+            const err11 = { instancePath: instancePath + "/primary", schemaPath: "#/definitions/SelectedModel/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
-              vErrors = [err12];
+              vErrors = [err11];
             } else {
-              vErrors.push(err12);
+              vErrors.push(err11);
             }
             errors++;
           }
@@ -3340,20 +3313,20 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
           let data3 = data2.agent;
           if (typeof data3 === "string") {
             if (func3(data3) < 1) {
-              const err13 = { instancePath: instancePath + "/primary/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+              const err12 = { instancePath: instancePath + "/primary/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
               if (vErrors === null) {
-                vErrors = [err13];
+                vErrors = [err12];
               } else {
-                vErrors.push(err13);
+                vErrors.push(err12);
               }
               errors++;
             }
           } else {
-            const err14 = { instancePath: instancePath + "/primary/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            const err13 = { instancePath: instancePath + "/primary/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
-              vErrors = [err14];
+              vErrors = [err13];
             } else {
-              vErrors.push(err14);
+              vErrors.push(err13);
             }
             errors++;
           }
@@ -3362,20 +3335,20 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
           let data4 = data2.model;
           if (typeof data4 === "string") {
             if (func3(data4) < 1) {
-              const err15 = { instancePath: instancePath + "/primary/model", schemaPath: "#/definitions/SelectedModel/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+              const err14 = { instancePath: instancePath + "/primary/model", schemaPath: "#/definitions/SelectedModel/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
               if (vErrors === null) {
-                vErrors = [err15];
+                vErrors = [err14];
               } else {
-                vErrors.push(err15);
+                vErrors.push(err14);
               }
               errors++;
             }
           } else {
-            const err16 = { instancePath: instancePath + "/primary/model", schemaPath: "#/definitions/SelectedModel/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            const err15 = { instancePath: instancePath + "/primary/model", schemaPath: "#/definitions/SelectedModel/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
-              vErrors = [err16];
+              vErrors = [err15];
             } else {
-              vErrors.push(err16);
+              vErrors.push(err15);
             }
             errors++;
           }
@@ -3383,20 +3356,20 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
         if (data2.effort !== void 0) {
           let data5 = data2.effort;
           if (typeof data5 !== "string") {
-            const err17 = { instancePath: instancePath + "/primary/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            const err16 = { instancePath: instancePath + "/primary/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
-              vErrors = [err17];
+              vErrors = [err16];
             } else {
-              vErrors.push(err17);
+              vErrors.push(err16);
             }
             errors++;
           }
           if (!(data5 === "low" || data5 === "medium" || data5 === "high" || data5 === "xhigh")) {
-            const err18 = { instancePath: instancePath + "/primary/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err17 = { instancePath: instancePath + "/primary/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
-              vErrors = [err18];
+              vErrors = [err17];
             } else {
-              vErrors.push(err18);
+              vErrors.push(err17);
             }
             errors++;
           }
@@ -3405,30 +3378,30 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
           let data6 = data2.family;
           if (typeof data6 === "string") {
             if (func3(data6) < 1) {
-              const err19 = { instancePath: instancePath + "/primary/family", schemaPath: "#/definitions/SelectedModel/properties/family/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+              const err18 = { instancePath: instancePath + "/primary/family", schemaPath: "#/definitions/SelectedModel/properties/family/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
               if (vErrors === null) {
-                vErrors = [err19];
+                vErrors = [err18];
               } else {
-                vErrors.push(err19);
+                vErrors.push(err18);
               }
               errors++;
             }
           } else {
-            const err20 = { instancePath: instancePath + "/primary/family", schemaPath: "#/definitions/SelectedModel/properties/family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            const err19 = { instancePath: instancePath + "/primary/family", schemaPath: "#/definitions/SelectedModel/properties/family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
-              vErrors = [err20];
+              vErrors = [err19];
             } else {
-              vErrors.push(err20);
+              vErrors.push(err19);
             }
             errors++;
           }
         }
       } else {
-        const err21 = { instancePath: instancePath + "/primary", schemaPath: "#/definitions/SelectedModel/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err20 = { instancePath: instancePath + "/primary", schemaPath: "#/definitions/SelectedModel/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err21];
+          vErrors = [err20];
         } else {
-          vErrors.push(err21);
+          vErrors.push(err20);
         }
         errors++;
       }
@@ -3441,7 +3414,16 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
           let data8 = data7[i0];
           if (data8 && typeof data8 == "object" && !Array.isArray(data8)) {
             if (data8.agent === void 0) {
-              const err22 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+              const err21 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+              if (vErrors === null) {
+                vErrors = [err21];
+              } else {
+                vErrors.push(err21);
+              }
+              errors++;
+            }
+            if (data8.model === void 0) {
+              const err22 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
               if (vErrors === null) {
                 vErrors = [err22];
               } else {
@@ -3449,31 +3431,13 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
               }
               errors++;
             }
-            if (data8.model === void 0) {
-              const err23 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
-              if (vErrors === null) {
-                vErrors = [err23];
-              } else {
-                vErrors.push(err23);
-              }
-              errors++;
-            }
-            if (data8.effort === void 0) {
-              const err24 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/required", keyword: "required", params: { missingProperty: "effort" }, message: "must have required property 'effort'" };
-              if (vErrors === null) {
-                vErrors = [err24];
-              } else {
-                vErrors.push(err24);
-              }
-              errors++;
-            }
             for (const key2 in data8) {
               if (!(key2 === "agent" || key2 === "model" || key2 === "effort" || key2 === "family")) {
-                const err25 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" };
+                const err23 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" };
                 if (vErrors === null) {
-                  vErrors = [err25];
+                  vErrors = [err23];
                 } else {
-                  vErrors.push(err25);
+                  vErrors.push(err23);
                 }
                 errors++;
               }
@@ -3482,20 +3446,20 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
               let data9 = data8.agent;
               if (typeof data9 === "string") {
                 if (func3(data9) < 1) {
-                  const err26 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  const err24 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
                   if (vErrors === null) {
-                    vErrors = [err26];
+                    vErrors = [err24];
                   } else {
-                    vErrors.push(err26);
+                    vErrors.push(err24);
                   }
                   errors++;
                 }
               } else {
-                const err27 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err25 = { instancePath: instancePath + "/fallbacks/" + i0 + "/agent", schemaPath: "#/definitions/SelectedModel/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err27];
+                  vErrors = [err25];
                 } else {
-                  vErrors.push(err27);
+                  vErrors.push(err25);
                 }
                 errors++;
               }
@@ -3504,16 +3468,37 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
               let data10 = data8.model;
               if (typeof data10 === "string") {
                 if (func3(data10) < 1) {
-                  const err28 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/SelectedModel/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  const err26 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/SelectedModel/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
                   if (vErrors === null) {
-                    vErrors = [err28];
+                    vErrors = [err26];
                   } else {
-                    vErrors.push(err28);
+                    vErrors.push(err26);
                   }
                   errors++;
                 }
               } else {
-                const err29 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/SelectedModel/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err27 = { instancePath: instancePath + "/fallbacks/" + i0 + "/model", schemaPath: "#/definitions/SelectedModel/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err27];
+                } else {
+                  vErrors.push(err27);
+                }
+                errors++;
+              }
+            }
+            if (data8.effort !== void 0) {
+              let data11 = data8.effort;
+              if (typeof data11 !== "string") {
+                const err28 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err28];
+                } else {
+                  vErrors.push(err28);
+                }
+                errors++;
+              }
+              if (!(data11 === "low" || data11 === "medium" || data11 === "high" || data11 === "xhigh")) {
+                const err29 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                 if (vErrors === null) {
                   vErrors = [err29];
                 } else {
@@ -3522,19 +3507,20 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
             }
-            if (data8.effort !== void 0) {
-              let data11 = data8.effort;
-              if (typeof data11 !== "string") {
-                const err30 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                if (vErrors === null) {
-                  vErrors = [err30];
-                } else {
-                  vErrors.push(err30);
+            if (data8.family !== void 0) {
+              let data12 = data8.family;
+              if (typeof data12 === "string") {
+                if (func3(data12) < 1) {
+                  const err30 = { instancePath: instancePath + "/fallbacks/" + i0 + "/family", schemaPath: "#/definitions/SelectedModel/properties/family/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err30];
+                  } else {
+                    vErrors.push(err30);
+                  }
+                  errors++;
                 }
-                errors++;
-              }
-              if (!(data11 === "low" || data11 === "medium" || data11 === "high" || data11 === "xhigh")) {
-                const err31 = { instancePath: instancePath + "/fallbacks/" + i0 + "/effort", schemaPath: "#/definitions/SelectedModel/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+              } else {
+                const err31 = { instancePath: instancePath + "/fallbacks/" + i0 + "/family", schemaPath: "#/definitions/SelectedModel/properties/family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
                   vErrors = [err31];
                 } else {
@@ -3543,55 +3529,33 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
             }
-            if (data8.family !== void 0) {
-              let data12 = data8.family;
-              if (typeof data12 === "string") {
-                if (func3(data12) < 1) {
-                  const err32 = { instancePath: instancePath + "/fallbacks/" + i0 + "/family", schemaPath: "#/definitions/SelectedModel/properties/family/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
-                  if (vErrors === null) {
-                    vErrors = [err32];
-                  } else {
-                    vErrors.push(err32);
-                  }
-                  errors++;
-                }
-              } else {
-                const err33 = { instancePath: instancePath + "/fallbacks/" + i0 + "/family", schemaPath: "#/definitions/SelectedModel/properties/family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                if (vErrors === null) {
-                  vErrors = [err33];
-                } else {
-                  vErrors.push(err33);
-                }
-                errors++;
-              }
-            }
           } else {
-            const err34 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            const err32 = { instancePath: instancePath + "/fallbacks/" + i0, schemaPath: "#/definitions/SelectedModel/type", keyword: "type", params: { type: "object" }, message: "must be object" };
             if (vErrors === null) {
-              vErrors = [err34];
+              vErrors = [err32];
             } else {
-              vErrors.push(err34);
+              vErrors.push(err32);
             }
             errors++;
           }
         }
       } else {
-        const err35 = { instancePath: instancePath + "/fallbacks", schemaPath: "#/properties/fallbacks/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err33 = { instancePath: instancePath + "/fallbacks", schemaPath: "#/properties/fallbacks/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err35];
+          vErrors = [err33];
         } else {
-          vErrors.push(err35);
+          vErrors.push(err33);
         }
         errors++;
       }
     }
     if (data.same_family !== void 0) {
       if (typeof data.same_family !== "boolean") {
-        const err36 = { instancePath: instancePath + "/same_family", schemaPath: "#/properties/same_family/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+        const err34 = { instancePath: instancePath + "/same_family", schemaPath: "#/properties/same_family/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
         if (vErrors === null) {
-          vErrors = [err36];
+          vErrors = [err34];
         } else {
-          vErrors.push(err36);
+          vErrors.push(err34);
         }
         errors++;
       }
@@ -3602,31 +3566,31 @@ function validate17(data, { instancePath = "", parentData, parentDataProperty, r
         const len1 = data14.length;
         for (let i1 = 0; i1 < len1; i1++) {
           if (typeof data14[i1] !== "string") {
-            const err37 = { instancePath: instancePath + "/warnings/" + i1, schemaPath: "#/properties/warnings/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            const err35 = { instancePath: instancePath + "/warnings/" + i1, schemaPath: "#/properties/warnings/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
-              vErrors = [err37];
+              vErrors = [err35];
             } else {
-              vErrors.push(err37);
+              vErrors.push(err35);
             }
             errors++;
           }
         }
       } else {
-        const err38 = { instancePath: instancePath + "/warnings", schemaPath: "#/properties/warnings/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err36 = { instancePath: instancePath + "/warnings", schemaPath: "#/properties/warnings/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err38];
+          vErrors = [err36];
         } else {
-          vErrors.push(err38);
+          vErrors.push(err36);
         }
         errors++;
       }
     }
   } else {
-    const err39 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err37 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err39];
+      vErrors = [err37];
     } else {
-      vErrors.push(err39);
+      vErrors.push(err37);
     }
     errors++;
   }

@@ -330,7 +330,7 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
     const prevCfgDir = process.env["OWLGATE_CONFIG_DIR"];
     process.env["OWLGATE_CONFIG_DIR"] = mkTemp("orca-cb-cfg-");
     const ledger = new SqliteLedger(join(ledgerDir, "ledger.sqlite"));
-    const dispatched: Array<{ agent: string; model: string; effort: string }> = [];
+    const dispatched: Array<{ agent: string; model: string; effort?: string | undefined }> = [];
     try {
       const outcome = await runGateWithModelFallback({
         gate: "release-qa",

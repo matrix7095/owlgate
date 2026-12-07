@@ -86,7 +86,8 @@ export interface ModelsListResponse {
 export interface ChainEntryView {
   readonly agent: string;
   readonly model: string;
-  readonly effort: "low" | "medium" | "high" | "xhigh";
+  /** Absent: the agent's own default effort. */
+  readonly effort?: "low" | "medium" | "high" | "xhigh";
 }
 
 export interface RoleChainView {

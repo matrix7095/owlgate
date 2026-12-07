@@ -1,5 +1,5 @@
 import {
-  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Grid, Heading, IconButton, Input,
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, EmptyState, files, Heading, IconButton, Input,
   KeyValue, List, ListItem, plugin, read, Row, Select, Separator, set, Spinner, Stack, Switch, Tab, Tabs, Text,
   type PanelContext,
 } from "orca";
@@ -99,6 +99,7 @@ const DECISION_LABELS: Record<string, string> = {
   WAIVE_AND_MERGE: "豁免合入", RUNNING: "运行中", SETTLING: "结算中", COMPLETED: "完成", PENDING: "排队中",
 };
 export const gateLabel = (g: string) => GATE_LABELS[g] ?? g;
+export const repoName = (slug: string) => slug.split("/").pop() || slug;
 export const decisionLabel = (d: string) => (d.toUpperCase().startsWith("DECIDE") ? "已决策" : (DECISION_LABELS[d.toUpperCase()] ?? d));
 export const formatTokens = (n?: number) => (n === undefined ? null : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 export function formatDuration(ms?: number): string | null {
@@ -114,13 +115,34 @@ export function runSummaryLine(run: RecentRunView): string {
     .join(" · ");
 }
 const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+type Effort = NonNullable<ChainEntryView["effort"]>;
+const DEFAULT_EFFORT = "default";
+type ModelKind = "model" | "alias" | "group";
+/** Versioned models first, then "latest" aliases (opus, sonnet…), then routing groups. */
+export const modelKind = (m: ModelOptionView): ModelKind => (m.model.startsWith("group/") ? "group" : /\d/.test(m.model) ? "model" : "alias");
+const KIND_ORDER: Record<ModelKind, number> = { model: 0, alias: 1, group: 2 };
+export const sortModels = (list: readonly ModelOptionView[]) => [...list].sort((a, b) => KIND_ORDER[modelKind(a)] - KIND_ORDER[modelKind(b)]);
+/** Short display name: the catalog label without its id or "routing group" suffix. */
+export const modelName = (m: ModelOptionView) => (m.label ?? m.model).replace(/\s*·\s*routing group$/i, "").replace(/^Group\s+/i, "").trim() || m.model;
+const KIND_HEADINGS: Record<ModelKind, string> = { model: "", alias: "── 跟随最新 ──", group: "── 路由组 ──" };
+/** One agent's models, grouped with disabled heading rows (Select has no option groups). */
+export function modelSelectOptions(list: readonly ModelOptionView[], current: string): { value: string; label: string; disabled?: boolean }[] {
+  const out: { value: string; label: string; disabled?: boolean }[] = [];
+  let lastKind: ModelKind | null = null;
+  for (const m of sortModels(list)) {
+    const kind = modelKind(m);
+    if (kind !== lastKind && KIND_HEADINGS[kind] && out.length > 0) out.push({ value: `__heading_${kind}`, label: KIND_HEADINGS[kind], disabled: true });
+    lastKind = kind;
+    out.push({ value: m.model, label: modelName(m) });
+  }
+  return current && !out.some((o) => o.value === current) ? [{ value: current, label: `${current}（当前）` }, ...out] : out;
+}
 const AGENT_STATE_LABELS: Record<string, string> = { working: "工作中", blocked: "等待处理", waiting: "等待处理", done: "已完成" };
 /** Active run line: branch, the coding agent Orca sees there, and how long the run has been going. */
 export function activeRunLine(run: ActiveRunView): string {
   const author = run.authorAgent ? `${AGENT_LABELS[run.authorAgent] ?? run.authorAgent} ${AGENT_STATE_LABELS[run.authorState ?? ""] ?? run.authorState ?? ""}`.trim() : null;
   return [run.branch, author, run.elapsedSec > 0 ? `已运行 ${formatDuration(run.elapsedSec * 1000)}` : null].filter(Boolean).join(" · ") || "审查中";
 }
-const MODEL_SEP = "::";
 function decisionTone(d: string): Tone {
   const u = d.toUpperCase();
   return u === "APPROVED" || u.startsWith("DECIDE") || u === "PASS" ? "success" : u === "REJECTED" || u === "FAILED" || u === "DENY" ? "danger" : u === "ESCALATE_HUMAN" || u === "ESCALATED" ? "warning" : "neutral";
@@ -443,15 +465,6 @@ function CheckRow(props: { label: string; ok: boolean; badText?: string }) {
   );
 }
 
-function MetricTile(props: { label: string; value: string; tone?: Tone; mutedValue?: boolean }) {
-  return (
-    <Box direction="column" gap="none" border radius="md" background="card" padding="sm">
-      <Text muted size="xs">{props.label}</Text>
-      <Text size="md" weight="semibold" {...(props.tone ? { tone: props.tone } : {})} {...(props.mutedValue ? { muted: true } : {})}>{props.value}</Text>
-    </Box>
-  );
-}
-
 export default function Panel() {
   const rawSnap = read(snapshot);
   const tab = normalizeTab(read(activeTab));
@@ -621,37 +634,34 @@ export default function Panel() {
   };
   const windowDirty = Boolean(snap && configOk && (read(draftStart) !== snap.overnightWindow.start || read(draftEnd) !== snap.overnightWindow.end));
 
-  const defaultModel = (agent: string) => models.find((m) => m.agent === agent && !m.model.startsWith("group/"))?.model ?? models.find((m) => m.agent === agent)?.model ?? "";
-  const effortsFor = (agent: string, model: string, current?: ChainEntryView["effort"]) => {
+  const agentModels = (agent: string) => models.filter((m) => m.agent === agent);
+  const defaultModel = (agent: string) => sortModels(agentModels(agent))[0]?.model ?? "";
+  const effortOptions = (agent: string, model: string, current?: Effort) => {
     const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
-    const filtered = allowed && allowed.length > 0 ? EFFORTS.filter((e) => allowed.includes(e.value as ChainEntryView["effort"])) : EFFORTS;
-    if (current && !filtered.some((e) => e.value === current)) {
-      const existing = EFFORTS.find((e) => e.value === current);
-      if (existing) return [existing, ...filtered];
-    }
-    return filtered;
+    const listed = allowed && allowed.length > 0 ? EFFORTS.filter((e) => allowed.includes(e.value as Effort)) : EFFORTS;
+    const extra = current && !listed.some((e) => e.value === current) ? EFFORTS.filter((e) => e.value === current) : [];
+    return [{ value: DEFAULT_EFFORT, label: "默认" }, ...extra, ...listed];
   };
-  const fitEffort = (agent: string, model: string, effort: ChainEntryView["effort"]): ChainEntryView["effort"] => {
-    const opts = effortsFor(agent, model).map((e) => e.value as ChainEntryView["effort"]);
-    if (opts.includes(effort)) return effort;
-    return opts.includes("high") ? "high" : (opts[opts.length - 1] ?? "medium");
+  // Keep the chosen effort only if the new model supports it; otherwise fall back to the agent's default.
+  const keepEffort = (agent: string, model: string, effort?: Effort): Effort | undefined => {
+    const allowed = models.find((m) => m.agent === agent && m.model === model)?.efforts;
+    return effort && (!allowed || allowed.length === 0 || allowed.includes(effort)) ? effort : undefined;
   };
-  const modelLabel = (m: ModelOptionView) => (m.label && m.label !== m.model ? `${m.label} · ${m.model}` : m.model);
+  const entry = (agent: string, model: string, effort?: Effort): ChainEntryView => ({ agent, model, ...(effort ? { effort } : {}) });
 
   const ChainEditor = (role: GateRole, title: string) => {
     const rc = chains[role];
     const locked = !configOk || isBusy;
-    const setEntry = (i: number, patch: Partial<ChainEntryView>) =>
-      editChain(role, (p) => ({ ...p, chain: p.chain.map((e, j) => (j === i ? { ...e, ...patch } : e)) }));
+    const setEntry = (i: number, next: ChainEntryView) =>
+      editChain(role, (p) => ({ ...p, chain: p.chain.map((e, j) => (j === i ? next : e)) }));
     const moveUp = (i: number) =>
       editChain(role, (p) => {
         const next = [...p.chain];
         [next[i - 1], next[i]] = [next[i]!, next[i - 1]!];
         return { ...p, chain: next };
       });
-    // Agent and model share one dropdown (agent › model), so each candidate fits on one line with its effort.
-    const pairOptions = models.map((m) => ({ value: `${m.agent}${MODEL_SEP}${m.model}`, label: `${AGENT_LABELS[m.agent] ?? m.agent} › ${modelLabel(m)}` }));
     const catalogEmpty = models.length === 0 && !mState.loading;
+    const agentOptions = [...new Set([...AGENTS.map((a) => a.value), ...models.map((m) => m.agent)])].map((a) => ({ value: a, label: AGENT_LABELS[a] ?? a }));
     return (
       <Stack key={role} gap="xs">
         <Row {...RB} gap="xs">
@@ -662,35 +672,24 @@ export default function Panel() {
           <Switch label="跨家族优先" checked={rc.crossFamily} disabled={locked} onChange={(checked: boolean) => editChain(role, (p) => ({ ...p, crossFamily: checked }))} />
         </Row>
         {rc.chain.map((e, i) => {
-          const value = `${e.agent}${MODEL_SEP}${e.model}`;
-          const opts = e.model && !pairOptions.some((o) => o.value === value) ? [{ value, label: `${AGENT_LABELS[e.agent] ?? e.agent} › ${e.model}（当前）` }, ...pairOptions] : pairOptions;
-          const effortSelect = (
-            <Box width={72} shrink={false}>
-              <Select label={`${title} 候选 ${i + 1} 强度`} labelHidden value={e.effort} disabled={locked} options={effortsFor(e.agent, e.model, e.effort)} onChange={(v: string) => setEntry(i, { effort: v as ChainEntryView["effort"] })} />
-            </Box>
-          );
+          const n = `${title} 候选 ${i + 1}`;
+          const modelOpts = modelSelectOptions(agentModels(e.agent), e.model);
           return (
             <Row key={`${role}-${i}`} gap="xs" align="center">
               <Text {...MX} weight={i === 0 ? "semibold" : "regular"}>{i + 1}</Text>
-              {catalogEmpty ? (
-                [
-                  <Box key="agent" width={88} shrink={false}>
-                    <Select label={`${title} 候选 ${i + 1} Agent`} labelHidden value={e.agent} disabled={locked} options={AGENTS} onChange={(v: string) => setEntry(i, { agent: v, effort: fitEffort(v, e.model, e.effort) })} />
-                  </Box>,
-                  <Box key="model" grow minWidth={0}>
-                    <Input label={`${title} 候选 ${i + 1} 模型 ID`} labelHidden value={e.model} placeholder="模型 ID" disabled={locked} onChange={(v: string) => setEntry(i, { model: v.trim(), effort: fitEffort(e.agent, v.trim(), e.effort) })} />
-                  </Box>,
-                ]
-              ) : (
-                <Box grow minWidth={0}>
-                  <Select label={`${title} 候选 ${i + 1} 模型`} labelHidden value={e.model ? value : ""} placeholder={mState.loading ? "读取模型中…" : "选择模型"} disabled={locked || opts.length === 0} options={opts} onChange={(v: string) => {
-                    const cut = v.indexOf(MODEL_SEP);
-                    const agent = v.slice(0, cut), model = v.slice(cut + MODEL_SEP.length);
-                    setEntry(i, { agent, model, effort: fitEffort(agent, model, e.effort) });
-                  }} />
-                </Box>
-              )}
-              {effortSelect}
+              <Box width={84} shrink={false}>
+                <Select label={`${n} Agent`} labelHidden value={e.agent} disabled={locked} options={agentOptions} onChange={(v: string) => { const m = defaultModel(v); setEntry(i, entry(v, m, keepEffort(v, m, e.effort))); }} />
+              </Box>
+              <Box grow minWidth={0}>
+                {catalogEmpty ? (
+                  <Input label={`${n} 模型 ID`} labelHidden value={e.model} placeholder="模型 ID" disabled={locked} onChange={(v: string) => setEntry(i, entry(e.agent, v.trim(), e.effort))} />
+                ) : (
+                  <Select label={`${n} 模型`} labelHidden value={e.model} placeholder={mState.loading ? "读取中…" : "选择模型"} disabled={locked || modelOpts.length === 0} options={modelOpts} onChange={(v: string) => setEntry(i, entry(e.agent, v, keepEffort(e.agent, v, e.effort)))} />
+                )}
+              </Box>
+              <Box width={72} shrink={false}>
+                <Select label={`${n} 强度`} labelHidden value={e.effort ?? DEFAULT_EFFORT} disabled={locked} options={effortOptions(e.agent, e.model, e.effort)} onChange={(v: string) => setEntry(i, entry(e.agent, e.model, v === DEFAULT_EFFORT ? undefined : (v as Effort)))} />
+              </Box>
               <IconButton icon="collapse" label="上移" tooltip="上移一位" {...BG} disabled={locked || i === 0} onPress={() => moveUp(i)} />
               <IconButton icon="delete" label="删除" tooltip="删除候选" {...BG} disabled={locked} onPress={() => editChain(role, (p) => ({ ...p, chain: p.chain.filter((_, j) => j !== i) }))} />
             </Row>
@@ -700,8 +699,7 @@ export default function Panel() {
           <Button {...BG} icon="add" disabled={locked} onPress={() => editChain(role, (p) => {
             const last = p.chain[p.chain.length - 1];
             const agent = last?.agent === "claude" ? "codex" : "claude";
-            const model = defaultModel(agent);
-            return { ...p, chain: [...p.chain, { agent, model, effort: fitEffort(agent, model, "high") }] };
+            return { ...p, chain: [...p.chain, entry(agent, defaultModel(agent))] };
           })}>添加候选</Button>
         </Row>
       </Stack>
@@ -728,11 +726,12 @@ export default function Panel() {
         <Stack gap="sm">
           <Box {...CARD}>
             <Row {...RB} gap="xs">
-              <Text size="sm" weight="semibold" truncate>{vv.detail.repo} · {gateLabel(vv.detail.gate)}</Text>
+              <Text size="sm" weight="semibold" truncate>{repoName(vv.detail.repo)} · {gateLabel(vv.detail.gate)}</Text>
               <Badge tone={decisionTone(vv.detail.decision)}>{decisionLabel(vv.detail.decision)}</Badge>
             </Row>
             {vv.detail.summary ? <Text size="xs">{vv.detail.summary}</Text> : null}
             <KeyValue items={[
+              { label: "仓库", value: vv.detail.repo },
               { label: "状态", value: decisionLabel(vv.detail.status) },
               ...(run?.model ? [{ label: "模型", value: run.agent ? `${AGENT_LABELS[run.agent] ?? run.agent} · ${run.model}` : run.model }] : []),
               ...(tokens ? [{ label: "审查消耗", value: `${tokens} tokens` }] : []),
@@ -756,7 +755,7 @@ export default function Panel() {
                     <Text size="xs" weight="semibold">{f.id} · {f.title}</Text>
                     <Badge tone={f.severity === "P0" || f.severity === "P1" ? "danger" : "warning"}>{f.severity}</Badge>
                   </Row>
-                  {f.location ? <Code>{f.location}</Code> : null}
+                  {f.location ? <CodeView code={f.location} wrap /> : null}
                   {f.trace.map((line, idx) => <Text key={`${f.id}-t-${idx}`} {...MX}>{line}</Text>)}
                   {f.reproCmd ? <Code>{f.reproCmd}</Code> : null}
                   {f.reproExpect ? <Text {...MX}>预期：{f.reproExpect}</Text> : null}
@@ -770,8 +769,8 @@ export default function Panel() {
               <Text size="xs" weight="semibold">批准依据 ({vv.detail.safetyFacts!.length})</Text>
               {vv.detail.safetyFacts!.map((sf, idx) => (
                 <Box key={`sf-${idx}`} {...SUBCARD}>
-                  <Row {...RB} gap="xs"><Text size="xs">{sf.fact}</Text><Badge tone="success">L{sf.proofLevel}</Badge></Row>
-                  {sf.ref ? <Code>{sf.ref}</Code> : null}
+                  <Row {...RB} gap="xs"><Text size="xs">{sf.fact}</Text><Badge tone="success">证据 {sf.proofLevel}/5</Badge></Row>
+                  {sf.ref ? <CodeView code={sf.ref} wrap /> : null}
                 </Box>
               ))}
             </Stack>
@@ -782,7 +781,7 @@ export default function Panel() {
               {vv.detail.followUps!.map((fu, idx) => (
                 <Box key={`fu-${idx}`} {...SUBCARD}>
                   <Row {...RB} gap="xs"><Text size="xs" weight="semibold">{fu.title}</Text><Badge tone="neutral">{fu.category}</Badge></Row>
-                  {fu.location ? <Code>{fu.location}</Code> : null}
+                  {fu.location ? <CodeView code={fu.location} wrap /> : null}
                   {fu.details ? <Text {...MX}>{fu.details}</Text> : null}
                 </Box>
               ))}
@@ -802,7 +801,7 @@ export default function Panel() {
                     <Text {...MX}>{formatShortTime(ev.at)}</Text>
                   </Row>
                   {ev.reason ? <Text size="xs">{ev.reason}</Text> : null}
-                  {ev.evidenceRef ? <Code>{ev.evidenceRef}</Code> : null}
+                  {ev.evidenceRef ? <CodeView code={ev.evidenceRef} wrap /> : null}
                   {ev.rollbackPlan ? <Text {...MX}>回滚：{ev.rollbackPlan}</Text> : null}
                 </Box>
               ))}
@@ -939,27 +938,29 @@ export default function Panel() {
           {snap && snap.pendingEscalations.length > 0 ? (
             <Box {...CARD} border="warning">
               <Row {...RB}><Text size="xs" weight="semibold">待决定</Text><Badge tone="danger">{snap.pendingEscalations.length}</Badge></Row>
-              <List label="待决定">{snap.pendingEscalations.map((esc) => <ListItem key={esc.id} title={`${esc.repo} · ${esc.tier}`} description={esc.summary} icon="warning" onPress={() => void openVerdict(esc.runId, true)} />)}</List>
+              <List label="待决定">{snap.pendingEscalations.map((esc) => <ListItem key={esc.id} title={`${repoName(esc.repo)} · ${esc.tier}`} description={esc.summary} icon="warning" onPress={() => void openVerdict(esc.runId, true)} />)}</List>
             </Box>
           ) : null}
           {snap && snap.activeRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">运行中</Text><Badge tone="accent">{snap.activeRuns.length}</Badge></Row>
-              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${run.repo ? `${run.repo.split("/").pop()} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" disabled={!run.terminalId && !run.workspaceId} onPress={() => void req("jump.open", { terminalId: run.terminalId, workspaceId: run.workspaceId })} />)}</List>
+              <List label="运行中">{snap.activeRuns.map((run) => <ListItem key={run.runId} title={`${run.repo ? `${repoName(run.repo)} · ` : ""}${run.gateLabel}`} description={activeRunLine(run)} icon="activity" disabled={!run.terminalId && !run.workspaceId} onPress={() => void req("jump.open", { terminalId: run.terminalId, workspaceId: run.workspaceId })} />)}</List>
             </Box>
           ) : null}
+          {snap && cliOk && snap.activeRuns.length === 0 ? <Text {...MX}>当前没有审查在运行</Text> : null}
           {snap && cliOk ? (
-            <Grid columns={2} gap="xs">
-              <MetricTile label="7d 首轮通过" value={`${Math.round(snap.firstRoundPassRate7d * 100)}%`} tone={snap.firstRoundPassRate7d >= 0.8 ? "success" : "neutral"} />
-              <MetricTile label="已合入 PR" value={String(snap.ketchupBanner.mergedPrs)} />
-              <MetricTile label="代理决策" value={String(snap.ketchupBanner.delegatedDecisions)} />
-              <MetricTile label="未审查合入" value={String(snap.unauditedMergedCount)} {...(snap.unauditedMergedCount > 0 ? { tone: "warning" as Tone } : { mutedValue: true })} />
-            </Grid>
+            <Row gap="xs" wrap>
+              <Text {...MX}>7 天首轮通过</Text>
+              <Text size="xs" weight="semibold" {...(snap.firstRoundPassRate7d >= 0.8 ? { tone: "success" } : {})}>{Math.round(snap.firstRoundPassRate7d * 100)}%</Text>
+              <Text {...MX}>· 合入</Text><Text size="xs" weight="semibold">{snap.ketchupBanner.mergedPrs}</Text>
+              <Text {...MX}>· 代理决策</Text><Text size="xs" weight="semibold">{snap.ketchupBanner.delegatedDecisions}</Text>
+              <Text {...MX}>· 未审查合入</Text><Text size="xs" weight="semibold" {...(snap.unauditedMergedCount > 0 ? { tone: "warning" } : {})}>{snap.unauditedMergedCount}</Text>
+            </Row>
           ) : null}
           {snap && cliOk && snap.recentRuns.length > 0 ? (
             <Box {...CARD}>
               <Row {...RB}><Text size="xs" weight="semibold">最近记录</Text><Button {...BG} onPress={() => set(activeTab, "history")}>全部</Button></Row>
-              <List label="最近记录预览">{snap.recentRuns.slice(0, 3).map((run) => <ListItem key={run.runId} title={`${run.repo} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
+              <List label="最近记录预览">{snap.recentRuns.slice(0, 5).map((run) => <ListItem key={run.runId} title={`${repoName(run.repo)} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId, true)} />)}</List>
             </Box>
           ) : null}
         </Stack>
@@ -967,7 +968,7 @@ export default function Panel() {
       <Tab value="history" icon="file-text" label="记录">
         <Stack gap="sm">
           {verdictView ? renderVerdictDetail(verdictView) : snap && snap.recentRuns.length > 0 ? (
-            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={`${run.repo} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
+            <List label="最近记录">{snap.recentRuns.map((run) => <ListItem key={run.runId} title={`${repoName(run.repo)} · ${gateLabel(run.gate)}`} description={runSummaryLine(run)} icon={decisionIcon(run.decision)} onPress={() => void openVerdict(run.runId)} />)}</List>
           ) : <EmptyState icon="book" title="暂无记录" />}
         </Stack>
       </Tab>
@@ -1018,7 +1019,7 @@ export default function Panel() {
             </Row>
           ) : snap?.cliVersion ? (
             <Row {...RA}>
-              <Text {...MX}>CLI v{snap.cliVersion}</Text>
+              <Text {...MX}>· CLI v{snap.cliVersion}</Text>
               {snap.cliUpdateAvailable && canUpgrade && targetCliVersion ? <Button {...BS} tone="accent" icon="upload" disabled={isBusy || staleOrCached} onPress={() => installCli({ versionTag: `v${targetCliVersion}` })}>{label("install", "升级", "升级中…")}</Button>
                 : snap.cliUpdateAvailable && !canUpgrade && hostId === "local" ? <Badge tone="accent">有新版</Badge> : null}
             </Row>

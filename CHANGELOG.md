@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 (2026-12-07)
+
+### Patch Changes
+
+- d039eaa: Cockpit panel refresh: host switching reuses cached host/CLI data instead of a forced full resync; the host picker is a dropdown; footer with plugin and CLI versions stays pinned at the bottom; diagnostics log starts collapsed; settings put agent, model and effort on one line per candidate.
+
+  Run records now show status, branch, model, review token usage, duration and blocking findings. Review workers record agent, model, tokens and duration on every `settled` event, and `config show` returns them per run. From Orca (`agents.list`, `agent.listSessions`, new `history:read` capability) the panel shows the coding agent behind active runs (with a working jump to its terminal) and the coding sessions' token usage per run. "Open in editor" now only appears when the selected workspace is the run's repo, and no longer refuses when several worktrees of the same repo are open.
+
+- Model settings pick step by step: agent, then that agent's models (versioned first, then "latest" aliases, then routing groups), then effort with a new "default" option that leaves effort to the agent CLI. `effort` is now optional in config and model selection (older configs still load). Run records show the short repo name, wrap long evidence paths, and label safety facts as "证据 n/5". The overview uses a one-line stats summary and lists five recent runs. The plugin gets an owl icon, sidebar glyph and a cover image for Orca's plugin page.
+
 ## 0.1.0 (2026-12-06)
 
 Initial public release of **OwlGate** (`matrix7095/owlgate`) with unified repository, CLI (`owlgate`), and Orca Desktop plugin (`matrix7095.owlgate`) naming.

@@ -109,7 +109,7 @@ export function buildLiveSnapshot(input: {
     crossFamily: r?.crossFamily ?? true,
     chain: (r ? [r, ...(r.fallbacks ?? [])] : [])
       .filter((t) => t.agent && t.model)
-      .map((t) => ({ agent: t.agent!, model: t.model!, effort: (t.effort as RoleChainView["chain"][number]["effort"] | undefined) ?? "medium" })),
+      .map((t) => ({ agent: t.agent!, model: t.model!, ...(t.effort ? { effort: t.effort as NonNullable<RoleChainView["chain"][number]["effort"]> } : {}) })),
   });
 
   const nowMs = Date.parse(input.refreshedAt);

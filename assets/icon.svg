@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#12161E"/>
+  <g transform="translate(256 270)">
+    <!-- body: broad rounded owl with short outward ear tufts -->
+    <path d="M-132 -88 L-168 -150 L-96 -128 Q0 -158 96 -128 L168 -150 L132 -88 Q170 -20 150 70 Q118 170 0 178 Q-118 170 -150 70 Q-170 -20 -132 -88 Z" fill="#E8A33A"/>
+    <!-- facial disc -->
+    <path d="M-128 -40 Q-128 -110 -62 -112 Q-20 -112 0 -70 Q20 -112 62 -112 Q128 -110 128 -40 Q128 30 62 34 Q20 34 0 6 Q-20 34 -62 34 Q-128 30 -128 -40 Z" fill="#F3C676"/>
+    <!-- eyes -->
+    <circle cx="-62" cy="-40" r="50" fill="#12161E"/>
+    <circle cx="62" cy="-40" r="50" fill="#12161E"/>
+    <circle cx="-52" cy="-48" r="17" fill="#F6E7C8"/>
+    <circle cx="72" cy="-48" r="17" fill="#F6E7C8"/>
+    <!-- beak -->
+    <path d="M-18 10 L0 46 L18 10 Z" fill="#12161E"/>
+    <!-- chest feathers -->
+    <path d="M-60 92 L-40 108 L-20 92 M20 92 L40 108 L60 92 M-20 126 L0 142 L20 126" fill="none" stroke="#B87A22" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

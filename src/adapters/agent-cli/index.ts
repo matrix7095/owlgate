@@ -10,7 +10,8 @@ export interface AgentCommandTemplate {
   readonly binary: string;
   buildArgs(input: {
     readonly model: string;
-    readonly effort: "low" | "medium" | "high" | "xhigh";
+    /** Omitted: the agent CLI uses its own default reasoning effort. */
+    readonly effort?: "low" | "medium" | "high" | "xhigh" | undefined;
     readonly prompt: string;
     readonly schemaJson?: string;
     readonly schemaPath?: string;
@@ -31,8 +32,7 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
       "json",
       "--model",
       model,
-      "--effort",
-      effort,
+      ...(effort ? ["--effort", effort] : []),
       ...(schemaJson ? ["--json-schema", schemaJson] : []),
     ],
   },
@@ -46,8 +46,7 @@ export const BUILTIN_AGENT_TEMPLATES: readonly AgentCommandTemplate[] = [
       "--skip-git-repo-check",
       "--model",
       model,
-      "-c",
-      `model_reasoning_effort="${effort}"`,
+      ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
       ...(verdictPath ? ["-o", verdictPath] : []),
       "-",
     ],
@@ -67,7 +66,7 @@ export function resolveAgentTemplate(agent: string): AgentCommandTemplate {
 export interface DispatchWorkerInput {
   readonly agent: string;
   readonly model: string;
-  readonly effort: "low" | "medium" | "high" | "xhigh";
+  readonly effort?: "low" | "medium" | "high" | "xhigh" | undefined;
   readonly prompt: string;
   readonly schemaJson: string;
   readonly cwd: string;
