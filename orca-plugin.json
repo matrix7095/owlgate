@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "description": "Evidence-based multi-agent code gatekeeper, Oracle arbiter, and overnight autopilot cockpit for Orca.",
   "author": {
     "name": "matrix7095",
