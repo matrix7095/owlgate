@@ -1,6 +1,6 @@
 import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
 import { basename, join } from "node:path";
-import type { OrcaWorkerApi } from "orca/worker";
+import type { OrcaWorkerApi, OrcaWorkspaceChangedEvent, OrcaWorkspaceContext } from "orca/worker";
 import { defaultStateDir } from "../../adapters/fs/config.js";
 import { PROTOCOL_VERSION } from "../../kernel/ports.js";
 import type {
@@ -36,6 +36,9 @@ import type {
   VerdictGetRequest,
   VerdictGetResponse,
   VerdictOpenRequest,
+  WorkspaceHostChangedEvent,
+  WorkspaceHostRequest,
+  WorkspaceHostResponse,
 } from "./protocol.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, redactSecrets } from "./diagnostics.js";
 import { hostKeyLabel, hostKeyMatchesEffectiveHost, parseHostKey } from "./host-key.js";
@@ -53,6 +56,7 @@ import {
   isValidReleaseTag,
   listModelsViaOrca,
   listPairedEnvReposAsync,
+  listPairedEnvironmentsAsync,
   normalizeVersion,
   PAIRED_ENV_PREFIX,
   PLUGIN_VERSION,
@@ -60,6 +64,7 @@ import {
   seedSshAliasCache,
   setEnvCacheListeners,
   type OrcaCliHostEntry,
+  type PairedEnvironmentMeta,
   type PersistedEnvWorktree,
   type PersistedSshAlias,
 } from "./orca-env.js";
@@ -113,6 +118,9 @@ export interface WorkerDeps {
   readonly discoverCliHosts?: () =>
     | { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string }
     | Promise<{ readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string }>;
+  readonly listPairedEnvironments?: () =>
+    | readonly PairedEnvironmentMeta[]
+    | Promise<readonly PairedEnvironmentMeta[]>;
   readonly listEnvRepos?: (envName: string) => readonly RepoOptionView[] | Promise<readonly RepoOptionView[]>;
   readonly installPairedEnvCli?: (envName: string, versionTag?: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
   readonly installSshCli?: (target: string, versionTag?: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
@@ -238,11 +246,142 @@ function sanitizeSnapshot(s: CockpitSnapshot): CockpitSnapshot {
 
 const fallbackHostLabel = (id: string) => hostKeyLabel(id);
 
+function normalizeGitBranch(branch: string | null | undefined): string {
+  return (branch ?? "").trim().replace(/^refs\/heads\//, "");
+}
+
+function pathBasename(p: string): string {
+  const parts = p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? "";
+}
+
+function canonicalizeDiscoveredHostId(
+  rawHostId: string,
+  pairedEnvs: readonly PairedEnvironmentMeta[],
+  cliHosts: readonly OrcaCliHostEntry[],
+): string {
+  if (rawHostId === "local") return "local";
+  if (rawHostId.startsWith(PAIRED_ENV_PREFIX)) {
+    const rawName = rawHostId.slice(PAIRED_ENV_PREFIX.length);
+    const exact = cliHosts.find((h) => h.hostId === rawHostId);
+    if (exact) return exact.hostId;
+    const byName = cliHosts.find((h) => h.kind === "environment" && h.envName?.toLowerCase() === rawName.toLowerCase());
+    return byName?.hostId ?? rawHostId;
+  }
+  if (rawHostId.startsWith("runtime:")) {
+    const rawId = rawHostId.slice("runtime:".length);
+    const isAmbiguousEnvName = (envName: string | undefined): boolean => {
+      if (!envName) return true;
+      const cliCount = cliHosts.filter((h) => h.kind === "environment" && h.envName === envName).length;
+      const envCount = pairedEnvs.filter((e) => e.name === envName).length;
+      return cliCount > 1 || envCount > 1;
+    };
+    const matchedEnv =
+      pairedEnvs.find((e) => e.runtimeId === rawId) ??
+      pairedEnvs.find((e) => Boolean(e.id) && e.id === rawId);
+    if (matchedEnv) {
+      if (isAmbiguousEnvName(matchedEnv.name)) return rawHostId;
+      const cliMatch = cliHosts.find((h) => {
+        if (h.kind !== "environment" || h.envName !== matchedEnv.name) return false;
+        return !matchedEnv.id || !h.envId || h.envId === matchedEnv.id;
+      });
+      if (cliMatch && !isAmbiguousEnvName(cliMatch.envName)) return cliMatch.hostId;
+      return rawHostId;
+    }
+    const cliMatch = cliHosts.find((h) => h.kind === "environment" && Boolean(h.envId) && h.envId === rawId);
+    if (cliMatch && !isAmbiguousEnvName(cliMatch.envName)) {
+      const nameReused = pairedEnvs.some(
+        (e) => e.name === cliMatch.envName && ((Boolean(e.id) && e.id !== cliMatch.envId) || (Boolean(e.runtimeId) && e.runtimeId !== rawId)),
+      );
+      if (!nameReused) return cliMatch.hostId;
+    }
+    return rawHostId;
+  }
+  return rawHostId;
+}
+
+function extractHostPrefixFromWorkspaceId(workspaceId: string): string | null {
+  for (const sep of ["|", "::"]) {
+    const idx = workspaceId.indexOf(sep);
+    if (idx <= 0) continue;
+    const prefix = workspaceId.slice(0, idx);
+    if (prefix === "local" || prefix.startsWith("runtime:") || prefix.startsWith(PAIRED_ENV_PREFIX) || prefix.startsWith("ssh:")) {
+      return prefix;
+    }
+  }
+  return null;
+}
+
+function resolveRawHostForContext(
+  context: { readonly workspaceId?: string | null; readonly branch?: string | null; readonly displayName?: string | null },
+  workspaces: readonly DiscoveredHostWorkspace[],
+  opts: { readonly knownPrefixes?: ReadonlySet<string>; readonly discoveryFailed?: boolean } = {},
+): string | null {
+  const wsId = typeof context.workspaceId === "string" && context.workspaceId.trim() ? context.workspaceId.trim() : null;
+  if (wsId) {
+    const exact = workspaces.find((w) => w.id === wsId);
+    if (exact?.effectiveHostId) return exact.effectiveHostId;
+
+    const prefixed = extractHostPrefixFromWorkspaceId(wsId);
+    if (prefixed) {
+      return !opts.knownPrefixes || opts.knownPrefixes.has(prefixed) ? prefixed : null;
+    }
+
+    if (!opts.discoveryFailed) {
+      const suffixMatches = workspaces.filter(
+        (w) =>
+          w.id.endsWith(`|${wsId}`) ||
+          wsId.endsWith(`|${w.id}`) ||
+          w.id.endsWith(`::${wsId}`) ||
+          wsId.endsWith(`::${w.id}`),
+      );
+      if (suffixMatches.length > 0 && suffixMatches.every((w) => Boolean(w.effectiveHostId))) {
+        const suffixHosts = new Set(suffixMatches.map((w) => w.effectiveHostId!));
+        if (suffixHosts.size === 1) return [...suffixHosts][0]!;
+      }
+    }
+    return null;
+  }
+
+  if (opts.discoveryFailed) return null;
+  const normBranch = normalizeGitBranch(context.branch);
+  if (normBranch && normBranch !== "HEAD") {
+    let matches = workspaces.filter((w) => normalizeGitBranch(w.branch) === normBranch);
+    const displayName = (context.displayName ?? "").trim().toLowerCase();
+    if (displayName) {
+      matches = matches.filter(
+        (w) => (w.name ?? "").trim().toLowerCase() === displayName || pathBasename(w.path).toLowerCase() === displayName,
+      );
+    }
+    if (matches.length > 0 && matches.every((w) => Boolean(w.effectiveHostId))) {
+      const hosts = new Set(matches.map((w) => w.effectiveHostId!));
+      if (hosts.size === 1) return [...hosts][0]!;
+    }
+  }
+  return null;
+}
+
+function workspaceContextKey(
+  context: { readonly workspaceId?: string | null; readonly branch?: string | null; readonly displayName?: string | null },
+): string | null {
+  const wsId = typeof context.workspaceId === "string" && context.workspaceId.trim() ? context.workspaceId.trim() : null;
+  if (wsId) return wsId;
+  const branch = normalizeGitBranch(context.branch);
+  const displayName = (context.displayName ?? "").trim();
+  return branch || displayName ? `ctx:${displayName}|${branch}` : null;
+}
+
 export function createPluginWorker(deps: WorkerDeps = {}) {
   const execLocal = deps.runLocal ?? runLocalCliAsync;
   const execRemote = deps.runRemote ?? runRemoteCliViaOrca;
   const getCliHosts = (force = false) =>
     deps.discoverCliHosts ? Promise.resolve(deps.discoverCliHosts()) : discoverOrcaCliHostsAsync(undefined, { force });
+  const getPairedEnvironments = (force = false): Promise<readonly PairedEnvironmentMeta[]> =>
+    deps.listPairedEnvironments
+      ? Promise.resolve(deps.listPairedEnvironments())
+      : deps.discoverCliHosts
+        ? Promise.resolve([])
+        : listPairedEnvironmentsAsync(undefined, { force });
   const getEnvRepos = (envName: string) =>
     deps.listEnvRepos ? Promise.resolve(deps.listEnvRepos(envName)) : listPairedEnvReposAsync(envName);
   const installPaired = deps.installPairedEnvCli ?? installCliOnPairedEnv;
@@ -263,6 +402,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
   const ledgerTrailingTimerByHost = new Map<string, NodeJS.Timeout>();
   const ledgerInFlightHosts = new Set<string>();
   const ledgerPendingHosts = new Set<string>();
+  const pairedIdentityByHost = new Map<string, string>();
   const diagBuffer = new DiagnosticRingBuffer(150);
   let sessionsCache: { readonly atMs: number; readonly sessions: OrcaRunContext["sessions"] } | null = null;
   let localWatcherActive = false;
@@ -344,7 +484,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     installQueueByHost.set(hostId, cleanup);
     return next;
   }
-  let diagHydrated = false, latestRemoteVersion: string | null = null, localCliPath: string | null = null, activeHostId = "local";
+  let diagHydrated = false, latestRemoteVersion: string | null = null, localCliPath: string | null = null, activeHostId = "local", focusedHostId: string | null = null, hostSelectionSeq = 0;
 
   async function ensureDiagHydrated(orca: OrcaWorkerApi): Promise<void> {
     if (diagHydrated) return;
@@ -477,7 +617,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     return out;
   }
 
-  const inFlight = new Map<string, { readonly seq: number; readonly promise: Promise<CockpitSnapshot> }>();
+  const inFlight = new Map<string, { readonly seq: number; readonly allowLocalFallback: boolean; readonly promise: Promise<CockpitSnapshot> }>();
   const recent = new Map<string, { readonly atMs: number; readonly snap: CockpitSnapshot }>();
   const snapshotTracker = new LatestRequestTracker();
 
@@ -519,29 +659,57 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     readonly canAttachContext: boolean;
   }
 
+  function reconcilePairedHostIdentities(pairedEnvs: readonly PairedEnvironmentMeta[], preserveSeqForHost?: string): void {
+    const counts = new Map<string, number>();
+    for (const e of pairedEnvs) counts.set(e.name, (counts.get(e.name) ?? 0) + 1);
+    for (const e of pairedEnvs) {
+      if (!e.name || (counts.get(e.name) ?? 0) > 1) continue;
+      const hostKey = `${PAIRED_ENV_PREFIX}${e.name}`;
+      const identity = `${e.id}|${e.runtimeId}`;
+      const prev = pairedIdentityByHost.get(hostKey);
+      pairedIdentityByHost.set(hostKey, identity);
+      if (prev !== undefined && prev !== identity) {
+        if (hostKey.startsWith(PAIRED_ENV_PREFIX)) resetPairedEnvChannel(hostKey.slice(PAIRED_ENV_PREFIX.length));
+        if (hostKey !== preserveSeqForHost) snapshotTracker.invalidate(hostKey);
+        for (const k of recent.keys()) {
+          if (k.startsWith(`${hostKey}|`)) recent.delete(k);
+        }
+        selectedRepoByHost.delete(hostKey);
+        latestResultByHost.delete(hostKey);
+        lastSnapshotByHost.delete(hostKey);
+      }
+    }
+  }
+
   function fetchSnapshot(
     orca: OrcaWorkerApi,
     requestedHostId: string,
     requestedRepoPath?: string | null,
-    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean } = {},
+    opts: { readonly force?: boolean; readonly publish?: boolean; readonly background?: boolean; readonly allowLocalFallback?: boolean } = {},
   ): Promise<CockpitSnapshot> {
     if (requestedRepoPath) selectedRepoByHost.set(requestedHostId, requestedRepoPath);
+    const selSeq = ++hostSelectionSeq;
     const key = `${requestedHostId}|${requestedRepoPath ?? ""}`;
     const reuseMs = requestedHostId === "local" ? LOCAL_SNAPSHOT_REUSE_MS : REMOTE_SNAPSHOT_REUSE_MS;
+    const allowLocalFallback = opts.allowLocalFallback !== false && focusedHostId === null;
     if (opts.force) {
       for (const k of recent.keys()) if (k.startsWith(`${requestedHostId}|`)) recent.delete(k);
     } else {
       const running = inFlight.get(key);
-      if (running && isLatestSeq(running.seq, requestedHostId, key)) {
-        return opts.publish ? running.promise.then((s) => { if (isLatestSeq(running.seq, s.hostId)) orca.panels.post("snapshot.updated", s); return s; }) : running.promise;
+      if (running && isLatestSeq(running.seq, requestedHostId, key) && (!running.allowLocalFallback || allowLocalFallback)) {
+        return running.promise.then((s) => {
+          if (selSeq === hostSelectionSeq) activeHostId = s.hostId;
+          if (opts.publish && isLatestSeq(running.seq, s.hostId)) orca.panels.post("snapshot.updated", s);
+          return s;
+        });
       }
       const hit = recent.get(key);
-      if (hit && Date.now() - hit.atMs < reuseMs) {
+      if (hit && Date.now() - hit.atMs < reuseMs && (hit.snap.hostId === requestedHostId || allowLocalFallback)) {
         const reusedSeq = hit.snap.seq ?? snapshotTracker.begin(requestedHostId, key).seq;
         const stamped: CockpitSnapshot = { ...hit.snap, seq: reusedSeq, liveEvents: isLiveEventsForHost(hit.snap.hostId) };
         latestResultByHost.set(requestedHostId, stamped);
         if (!opts.background) {
-          activeHostId = stamped.hostId;
+          if (selSeq === hostSelectionSeq) activeHostId = stamped.hostId;
           const hostStale = Boolean(stamped.hosts.find((h) => h.hostId === stamped.hostId)?.stale);
           if (!hostStale && !stamped.cliMissing) {
             void orca.storage.set(ACTIVE_HOST_KEY, stamped.hostId).catch(() => {});
@@ -553,7 +721,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     }
     const { seq } = snapshotTracker.begin(requestedHostId, key);
-    const p = fetchSnapshotUncached(orca, requestedHostId, requestedRepoPath, opts.force, seq, Boolean(opts.background))
+    const p = fetchSnapshotUncached(orca, requestedHostId, requestedRepoPath, opts.force, seq, Boolean(opts.background), allowLocalFallback, selSeq)
       .then(({ snapshot: snap, discovered, timings, canAttachContext }) => {
         if (!isLatestSeq(seq, requestedHostId, key) || !isLatestSeq(seq, snap.hostId)) {
           const latest = latestResultByHost.get(snap.hostId);
@@ -619,7 +787,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       .finally(() => {
         if (inFlight.get(key)?.seq === seq) inFlight.delete(key);
       });
-    inFlight.set(key, { seq, promise: p });
+    inFlight.set(key, { seq, allowLocalFallback, promise: p });
     return p;
   }
 
@@ -637,6 +805,8 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     forceHosts = false,
     seq = Number.MAX_SAFE_INTEGER,
     background = false,
+    allowLocalFallback = true,
+    selSeq = hostSelectionSeq,
   ): Promise<UncachedSnapshotResult> {
     const startedAt = Date.now();
     const nowIso = new Date().toISOString();
@@ -650,6 +820,20 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     ]);
     const hostsMs = Date.now() - startedAt;
 
+    const hasRuntimeHosts =
+      requestedHostId.startsWith("runtime:") ||
+      requestedHostId.startsWith(PAIRED_ENV_PREFIX) ||
+      discovered.hostIds.some((id) => id.startsWith("runtime:"));
+    const pairedEnvs = hasRuntimeHosts ? await getPairedEnvironments(forceHosts) : [];
+    if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs, requestedHostId);
+
+    const isAmbiguousEnvName = (envName: string | undefined): boolean => {
+      if (!envName) return true;
+      const cliCount = cliHostsRes.hosts.filter((h) => h.kind === "environment" && h.envName === envName).length;
+      const envCount = pairedEnvs.filter((e) => e.name === envName).length;
+      return cliCount > 1 || envCount > 1;
+    };
+
     const labelByHost = new Map<string, string>(discovered.labelByHost);
     const hostOrder: string[] = [];
     const addHost = (id: string, label?: string): void => {
@@ -657,8 +841,17 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       if (label) labelByHost.set(id, label);
     };
     addHost("local", "本地");
-    for (const h of cliHostsRes.hosts) addHost(h.hostId, h.label);
-    for (const id of discovered.hostIds) addHost(id, labelByHost.get(id));
+    for (const h of cliHostsRes.hosts) {
+      if (h.kind === "environment" && isAmbiguousEnvName(h.envName)) continue;
+      addHost(h.hostId, h.label);
+    }
+    for (const id of discovered.hostIds) {
+      if (id.startsWith("runtime:")) {
+        const canonical = canonicalizeDiscoveredHostId(id, pairedEnvs, cliHostsRes.hosts);
+        if (canonical !== id && hostOrder.includes(canonical)) continue;
+      }
+      addHost(id, labelByHost.get(id));
+    }
     for (const t of customTargets.targets) addHost(`${DIRECT_SSH_PREFIX}${t}`, t);
     const canRestoreHost = (id: string): boolean =>
       (Boolean(cliHostsRes.error) && id.startsWith(PAIRED_ENV_PREFIX)) ||
@@ -671,7 +864,10 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     }
 
     const remoteHostIds = hostOrder.filter((id) => id !== "local");
-    let hostId = hostOrder.includes(requestedHostId) ? requestedHostId : "local";
+    const effectiveRequestedHostId = requestedHostId.startsWith("runtime:")
+      ? canonicalizeDiscoveredHostId(requestedHostId, pairedEnvs, cliHostsRes.hosts)
+      : requestedHostId;
+    let hostId = hostOrder.includes(effectiveRequestedHostId) ? effectiveRequestedHostId : "local";
 
     const buildConfigShowArgs = (targetHost: string, repo: string | null): string[] => {
       const hasFullModelCatalog = Boolean(modelCache.get(targetHost)?.models.length);
@@ -704,7 +900,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
 
     const tCli = Date.now();
     let cfgRes = await callHostCli(orca, hostId, buildConfigShowArgs(hostId, pickedRepo));
-    if (hostId === "local" && !cfgRes.ok && /ENOENT/i.test(cfgRes.error ?? "") && remoteHostIds.length > 0) {
+    if (hostId === "local" && allowLocalFallback && !cfgRes.ok && /ENOENT/i.test(cfgRes.error ?? "") && remoteHostIds.length > 0) {
       const candidate = remoteHostIds[0]!;
       const tCandRepos = Date.now();
       const candRepos = await resolveReposForHost(orca, candidate, discovered, forceHosts);
@@ -719,7 +915,7 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       }
     }
 
-    if (!background && snapshotTracker.isGlobalLatest(seq)) activeHostId = hostId;
+    if (!background && (snapshotTracker.isGlobalLatest(seq) || selSeq === hostSelectionSeq)) activeHostId = hostId;
 
     const discoverySummary = [
       `orca-hosts=${cliHostsRes.hosts.map((h) => h.label).join(",") || "none"}`,
@@ -809,7 +1005,16 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       cliVersion, pluginVersion: PLUGIN_VERSION, latestCliVersion: targetCliVersion, cliUpdateAvailable, cliCanUpgrade,
       liveEvents, localCliPath, discoverySummary, refreshedAt: nowIso,
     });
-    const hasHostWorkspaces = discovered.workspaces.some((w) => Boolean(w.path) && workspaceMatchesHost(hostId, w));
+    const canonicalWorkspaces = hasRuntimeHosts
+      ? discovered.workspaces.map((w) => ({
+          ...w,
+          effectiveHostId: w.effectiveHostId
+            ? canonicalizeDiscoveredHostId(w.effectiveHostId, pairedEnvs, cliHostsRes.hosts)
+            : null,
+        }))
+      : discovered.workspaces;
+    const canonicalDiscovered = { ...discovered, workspaces: canonicalWorkspaces };
+    const hasHostWorkspaces = canonicalWorkspaces.some((w) => Boolean(w.path) && workspaceMatchesHost(hostId, w));
     if (!hasHostWorkspaces) {
       logDiag(orca, {
         level: "info",
@@ -820,10 +1025,67 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     }
     return {
       snapshot: liveSnapshot,
-      discovered: hasHostWorkspaces ? discovered : null,
+      discovered: hasHostWorkspaces ? canonicalDiscovered : null,
       timings: { hostsMs, reposMs, cliMs },
       canAttachContext: hasHostWorkspaces,
     };
+  }
+
+  async function resolveFocusedWorkspaceHost(
+    orca: OrcaWorkerApi,
+    contextOverride?: { readonly workspaceId?: string | null; readonly branch?: string | null; readonly displayName?: string | null } | null,
+  ): Promise<WorkspaceHostResponse> {
+    let ctx = contextOverride;
+    if (ctx === undefined) {
+      if (orca.host.has && !orca.host.has("workspace.readContext")) {
+        return { hostId: null, workspaceId: null };
+      }
+      try {
+        ctx = (await orca.host.call("workspace.readContext", {})) as OrcaWorkspaceContext | null;
+      } catch {
+        return { hostId: null, workspaceId: null };
+      }
+    }
+    if (!ctx) return { hostId: null, workspaceId: null };
+    const focusKey = workspaceContextKey(ctx);
+    const [discovered, cliHostsRes, pairedEnvs] = await Promise.all([
+      discoverOrcaHosts(orca),
+      getCliHosts(false),
+      getPairedEnvironments(false),
+    ]);
+    if (pairedEnvs.length > 0) reconcilePairedHostIdentities(pairedEnvs);
+    const isAmbiguousEnvName = (envName: string | undefined): boolean => {
+      if (!envName) return true;
+      const cliCount = cliHostsRes.hosts.filter((h) => h.kind === "environment" && h.envName === envName).length;
+      const envCount = pairedEnvs.filter((e) => e.name === envName).length;
+      return cliCount > 1 || envCount > 1;
+    };
+    const usableCliHosts = cliHostsRes.hosts.filter((h) => h.kind !== "environment" || !isAmbiguousEnvName(h.envName));
+    const cliHostSet = new Set<string>(usableCliHosts.map((h) => h.hostId));
+    const discoveredSet = new Set<string>(discovered.hostIds);
+    const knownPrefixes = new Set<string>(["local", ...discovered.hostIds, ...usableCliHosts.map((h) => h.hostId)]);
+    for (const candidate of [
+      ...usableCliHosts.filter((h) => h.envId).map((h) => `runtime:${h.envId!}`),
+      ...pairedEnvs.filter((e) => e.runtimeId).map((e) => `runtime:${e.runtimeId}`),
+      ...pairedEnvs.filter((e) => e.id).map((e) => `runtime:${e.id}`),
+    ]) {
+      const canonical = canonicalizeDiscoveredHostId(candidate, pairedEnvs, cliHostsRes.hosts);
+      if (discoveredSet.has(candidate) || cliHostSet.has(canonical)) {
+        knownPrefixes.add(candidate);
+      }
+    }
+    const rawHostId = resolveRawHostForContext(ctx, discovered.workspaces, {
+      knownPrefixes,
+      discoveryFailed: Boolean(discovered.failed),
+    });
+    if (!rawHostId) return { hostId: null, workspaceId: focusKey };
+    const hostId = canonicalizeDiscoveredHostId(rawHostId, pairedEnvs, cliHostsRes.hosts);
+    if (hostId !== "local" && !discoveredSet.has(hostId) && !cliHostSet.has(hostId)) {
+      return { hostId: null, workspaceId: focusKey };
+    }
+    const cliLabel = cliHostsRes.hosts.find((h) => h.hostId === hostId)?.label;
+    const hostLabel = hostId === "local" ? "本地" : (cliLabel ?? discovered.labelByHost.get(hostId) ?? fallbackHostLabel(hostId));
+    return { hostId, workspaceId: focusKey, hostLabel };
   }
 
   return function activate(orca: OrcaWorkerApi): void {
@@ -1002,6 +1264,28 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       } catch {}
     })();
 
+    let lastObservedFocusKey: string | null | undefined = undefined;
+    let lastPostedFocusKey: string | null | undefined = undefined;
+    let lastPostedHostId: string | null = null;
+    let workspaceChangeSeq = 0;
+    let focusMutationSeq = 0;
+
+    orca.panels.handle<WorkspaceHostRequest, WorkspaceHostResponse>("workspace.host", async (req) => {
+      const hasOverride = Boolean(req && (req.workspaceId || req.branch || req.displayName));
+      const startMutationSeq = focusMutationSeq;
+      const startedAt = Date.now();
+      const res = await resolveFocusedWorkspaceHost(orca, hasOverride ? req : undefined);
+      if (!hasOverride && startMutationSeq !== focusMutationSeq) {
+        return { hostId: null, workspaceId: null };
+      }
+      if (res.hostId) focusedHostId = res.hostId;
+      if (!hasOverride && lastPostedFocusKey === undefined && res.hostId && res.workspaceId && Date.now() - startedAt < 18_000) {
+        lastObservedFocusKey = res.workspaceId;
+        lastPostedFocusKey = res.workspaceId;
+        lastPostedHostId = res.hostId;
+      }
+      return res;
+    });
     orca.panels.handle<SnapshotCachedRequest, SnapshotCachedResponse>("snapshot.cached", async (req) => {
       const hostId = req?.hostId ?? activeHostId;
       const [rawSnap, hosts, rawModels] = await Promise.all([orca.storage.get(`snapshot:${hostId}`).catch(() => null), loadCachedHosts(orca), orca.storage.get(`models:${hostId}`).catch(() => null)]);
@@ -1015,14 +1299,15 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
     orca.panels.handle<SnapshotGetRequest, CockpitSnapshot>("snapshot.get", async (req) => {
       const targetHost = req?.hostId ?? activeHostId;
       const requestedRepo = req?.repoPath;
+      const fallbackOpt = req?.allowLocalFallback !== undefined ? { allowLocalFallback: req.allowLocalFallback } : {};
       if (req?.force === true) {
-        return fetchSnapshot(orca, targetHost, requestedRepo, { force: true });
+        return fetchSnapshot(orca, targetHost, requestedRepo, { force: true, ...fallbackOpt });
       }
       const key = `${targetHost}|${requestedRepo ?? ""}`;
       const reuseMs = targetHost === "local" ? LOCAL_SNAPSHOT_REUSE_MS : REMOTE_SNAPSHOT_REUSE_MS;
       const recentHit = recent.get(key);
       if (recentHit && Date.now() - recentHit.atMs < reuseMs) {
-        return fetchSnapshot(orca, targetHost, requestedRepo);
+        return fetchSnapshot(orca, targetHost, requestedRepo, fallbackOpt);
       }
 
       let cached: CockpitSnapshot | undefined = latestResultByHost.get(targetHost) ?? lastSnapshotByHost.get(targetHost);
@@ -1034,12 +1319,12 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
         }
       }
       if (cached && (!requestedRepo || cached.selectedRepo === requestedRepo)) {
-        void fetchSnapshot(orca, targetHost, requestedRepo, { publish: true }).catch((err: unknown) => {
+        void fetchSnapshot(orca, targetHost, requestedRepo, { publish: true, ...fallbackOpt }).catch((err: unknown) => {
           logDiag(orca, { level: "warn", event: "snapshot.revalidate", hostId: targetHost, detail: err instanceof Error ? err.message : String(err) });
         });
         return sanitizeSnapshot({ ...cached, fromCache: true });
       }
-      return fetchSnapshot(orca, targetHost, requestedRepo);
+      return fetchSnapshot(orca, targetHost, requestedRepo, fallbackOpt);
     });
 
     orca.panels.handle<ModelsListRequest, ModelsListResponse>("models.list", async (req) => {
@@ -1351,7 +1636,18 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       const rawRun = metaRes.output.data["run"] as Record<string, unknown> | null | undefined;
       const runRepo = typeof rawRun?.["repo"] === "string" && rawRun["repo"].trim() ? rawRun["repo"].trim() : null;
       if (!runRepo) { logOpen("warn", `${req.runId}: missing run.repo`); return { ok: false, error: "无法确认裁决所属仓库，请在面板内查看" }; }
-      const hostWs = discovered.workspaces.filter((w) => Boolean(w.path) && workspaceMatchesHost(req.hostId, w));
+      const hasRuntimeWs = req.hostId.startsWith(PAIRED_ENV_PREFIX) && discovered.workspaces.some((w) => w.effectiveHostId?.startsWith("runtime:"));
+      let workspacesForOpen = discovered.workspaces;
+      if (hasRuntimeWs) {
+        const [cliHostsRes, pairedEnvs] = await Promise.all([getCliHosts(false), getPairedEnvironments(false)]);
+        workspacesForOpen = discovered.workspaces.map((w) => ({
+          ...w,
+          effectiveHostId: w.effectiveHostId?.startsWith("runtime:")
+            ? canonicalizeDiscoveredHostId(w.effectiveHostId, pairedEnvs, cliHostsRes.hosts)
+            : w.effectiveHostId,
+        }));
+      }
+      const hostWs = workspacesForOpen.filter((w) => Boolean(w.path) && workspaceMatchesHost(req.hostId, w));
       if (hostWs.length === 0) { logOpen("warn", `${req.runId}: no open workspace`); return { ok: false, error: "当前窗口未打开对应主机的该工作区，无法在编辑器打开" }; }
       const norm = (p: string) => p.replace(/[\\/]+$/, ""), pref = req.repoPath ?? selectedRepoByHost.get(req.hostId) ?? null, seen = new Set<string>();
       const candidates = [...(pref ? hostWs.filter((w) => norm(w.path) === norm(pref)) : []), ...hostWs].filter((w) => { const np = norm(w.path); return seen.has(np) ? false : (seen.add(np), true); });
@@ -1421,8 +1717,80 @@ export function createPluginWorker(deps: WorkerDeps = {}) {
       lastEventRefreshMs = Date.now();
       await fetchSnapshot(orca, activeHostId, selectedRepoByHost.get(activeHostId), { publish: true });
     };
+    const onWorkspaceChanged = async (payload: unknown) => {
+      if (!payload || typeof payload !== "object" || !("context" in payload)) {
+        await refreshActive();
+        return;
+      }
+      const ctx = (payload as OrcaWorkspaceChangedEvent).context ?? null;
+      const seq = ++workspaceChangeSeq;
+      if (!ctx) {
+        focusMutationSeq += 1;
+        focusedHostId = null;
+        const hadFocus = lastObservedFocusKey !== null || lastPostedFocusKey !== null;
+        lastObservedFocusKey = null;
+        lastPostedFocusKey = null;
+        lastPostedHostId = null;
+        if (hadFocus) {
+          orca.panels.post("workspace.host.changed", { hostId: null, workspaceId: null } satisfies WorkspaceHostChangedEvent);
+        }
+        return;
+      }
+      const focusKey = workspaceContextKey(ctx);
+      const sameResolvedWorkspace = Boolean(focusKey && focusKey === lastObservedFocusKey && focusKey === lastPostedFocusKey);
+      if (!sameResolvedWorkspace) {
+        focusMutationSeq += 1;
+        lastObservedFocusKey = focusKey;
+      }
+      const resolved = await resolveFocusedWorkspaceHost(orca, ctx);
+      if (seq !== workspaceChangeSeq) return;
+      if (sameResolvedWorkspace) {
+        if (resolved.hostId && resolved.hostId !== lastPostedHostId) {
+          const prevPostedHost = lastPostedHostId;
+          lastPostedHostId = resolved.hostId;
+          focusedHostId = resolved.hostId;
+          if (activeHostId === prevPostedHost) activeHostId = resolved.hostId;
+          const event: WorkspaceHostChangedEvent = {
+            hostId: resolved.hostId,
+            workspaceId: resolved.workspaceId ?? focusKey,
+            ...(resolved.hostLabel ? { hostLabel: resolved.hostLabel } : {}),
+          };
+          orca.panels.post("workspace.host.changed", event);
+          await fetchSnapshot(orca, activeHostId, null, { publish: true });
+          return;
+        }
+        await refreshActive();
+        return;
+      }
+      if (resolved.hostId) {
+        if (focusKey) lastPostedFocusKey = focusKey;
+        lastPostedHostId = resolved.hostId;
+        focusedHostId = resolved.hostId;
+        const prevHost = activeHostId;
+        activeHostId = resolved.hostId;
+        const event: WorkspaceHostChangedEvent = {
+          hostId: resolved.hostId,
+          workspaceId: resolved.workspaceId ?? focusKey,
+          ...(resolved.hostLabel ? { hostLabel: resolved.hostLabel } : {}),
+        };
+        orca.panels.post("workspace.host.changed", event);
+        if (resolved.hostId !== prevHost) {
+          await fetchSnapshot(orca, resolved.hostId, null, { publish: true });
+          return;
+        }
+      } else {
+        lastPostedFocusKey = null;
+        lastPostedHostId = null;
+        focusedHostId = null;
+        orca.panels.post("workspace.host.changed", {
+          hostId: null,
+          workspaceId: resolved.workspaceId ?? focusKey,
+        } satisfies WorkspaceHostChangedEvent);
+      }
+      await refreshActive();
+    };
     orca.events?.on("agent.status.changed", refreshActive);
-    orca.events?.on("workspace.changed", refreshActive);
+    orca.events?.on("workspace.changed", onWorkspaceChanged);
 
     void hydrationReady
       .then(async () => {

@@ -141,6 +141,7 @@ export async function discoverOrcaHosts(orca: OrcaWorkerApi): Promise<HostDiscov
   let rawProjects: readonly OrcaProjectInfo[] = [];
   let wsTruncated = false;
   let projectListOk = false;
+  let projectTruncated = false;
 
   await Promise.all([
     Promise.resolve()
@@ -161,8 +162,10 @@ export async function discoverOrcaHosts(orca: OrcaWorkerApi): Promise<HostDiscov
       .then((projRes) => {
         const typed = projRes as {
           readonly projects?: readonly OrcaProjectInfo[];
+          readonly truncated?: boolean;
         } | null;
         rawProjects = Array.isArray(typed?.projects) ? typed.projects : [];
+        projectTruncated = Boolean(typed?.truncated);
         projectListOk = true;
       })
       .catch((err: unknown) => {
@@ -215,7 +218,7 @@ export async function discoverOrcaHosts(orca: OrcaWorkerApi): Promise<HostDiscov
     `hosts=${hostIds.join(",")}`,
     ...notes,
   ];
-  return { workspaces, hostIds, labelByHost, diagnostic: diagParts.join(" · "), ...(notes.length > 0 || wsTruncated ? { failed: true } : {}) };
+  return { workspaces, hostIds, labelByHost, diagnostic: diagParts.join(" · "), ...(notes.length > 0 || wsTruncated || projectTruncated ? { failed: true } : {}) };
 }
 
 export async function runLocalCliAsync(args: readonly string[], cliBin?: string, platform: NodeJS.Platform = process.platform): Promise<CliTransportResult> {
