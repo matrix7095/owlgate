@@ -20,7 +20,7 @@ owlgate 是 Orca 插件。它只决定三件事：**什么时候审、派哪个�
 | 职责 | 审方案、做复杂判断、仲裁争议 | 检查某个 commit 的代码改动 |
 | 触发 | 开工前方案审查；托管期间的 L1 分叉；Reviewer 与作者僵持 | 推送、开 PR、合入前 |
 | 模型取向 | **最强**：推理深、视野广，默认 `xhigh` | **最严谨**：逐条按指令检查，不放过、不臆测 |
-| 家族约束 | 不强制跨家族 | **必须**与作者不同家族 |
+| 家族约束 | 不考虑家族，强度优先 | 由配置 `reviewer_family` 决定，默认优先跨家族，找不到时用同家族并注明 |
 | 输入 | 方案文档或选项列表 + 相关上下文 | `base..head` 改动 + 已批准方案（如有）+ 上一轮问题清单 |
 | 输出 | `APPROVE` / `REVISE` / `DECIDE <option_id>` / `ESCALATE_HUMAN` | `PASS` / `BLOCK` |
 | 会话 | 一个问题一个会话，可追问 | 一个分支一个会话，复审优先派回原会话 |
@@ -40,6 +40,7 @@ owlgate 是 Orca 插件。它只决定三件事：**什么时候审、派哪个�
 2. **策略是纯函数。** 输入事件和改动特征，输出一个决定。不读写外部状态，便于表驱动测试。
 3. **事后核验，不做事前隔离。** 审查员加载用户的全部个人规则。审查前后各检查一次工作区，不一致就作废这一轮。
 4. **Orca 访问收口在一个端口。** 所有 `orca` CLI 和宿主 API 调用都经过 `OrcaPort` 接口，测试用假实现。
+5. **辅助，不卡死。** owlgate 是辅助工具，最终决定权在用户。任何拦截都必须给出一条用户可以执行的放行路径（`owlgate review --skip`）。找不到理想模型时降级并注明，不报错停住。
 
 ## 4. 不做的事（非目标）
 
@@ -135,6 +136,7 @@ policy/
 
 ```yaml
 version: 1
+enforce: true              # false 时钩子和 check-push 只提醒、不拦截
 
 roles:
   oracle:                 # 按顺序选第一个可用的；「最强」由用户排序
@@ -145,6 +147,7 @@ roles:
     - { agent: claude, model: claude-opus-5-5, effort: high }
 
 review:
+  reviewer_family: prefer_cross   # prefer_cross（默认）| require_cross | any
   arbitrate_after: 3      # 连续 BLOCK 达到此轮数，交 Oracle 仲裁
   max_rounds: 6           # 达到此轮数仍 BLOCK，交给人
   rotate_after_rounds: 3  # 同一审查会话复用超过此轮数，换新会话
@@ -198,6 +201,8 @@ export type PolicyDecision =
   | { action: "arbitrate"; role: "oracle"; pick: ModelPick; reason: string }
   | { action: "no_model"; role: "oracle" | "reviewer"; reason: string };
 
+// ModelPick 增加 crossFamily: boolean | null，记录本次是否跨家族（null 表示作者家族未知）
+
 export interface ModelPick { agent: string; model: string; effort: string; family: string }
 
 export function decide(policy: Policy, input: PolicyInput): PolicyDecision;
@@ -207,8 +212,12 @@ export function pickModel(candidates: readonly Candidate[], available: PolicyInp
 选模型规则：
 
 1. 按候选表顺序遍历，跳过 `available` 里没有的组合。
-2. Reviewer 跳过 `family === authorFamily` 的候选。`authorFamily` 为 `null` 时不跳过，并在 `reason` 中写明「作者家族未知」。
-3. 全部跳过时返回 `no_model`。CLI 以非零码退出并说明原因，不降级到同家族模型。
+2. Reviewer 按 `review.reviewer_family` 处理家族：
+   - `prefer_cross`（默认）：先找与作者不同家族的第一个可用候选；找不到时取第一个可用候选（同家族），并在 `reason` 中写明「无可用跨家族模型，已用同家族 <model>」。
+   - `require_cross`：只接受跨家族候选；找不到时返回 `no_model`。
+   - `any`：不看家族，取第一个可用候选。
+   - `authorFamily` 为 `null` 时按 `any` 处理，并在 `reason` 中写明「作者家族未知」。
+3. 候选表中没有任何可用项（或 `require_cross` 下没有跨家族项）时返回 `no_model`。CLI 退出码 4，提示用户改候选表或用 `owlgate review --skip` 放行。
 
 `reuseSession` 的判断：存在活着的上一轮审查终端，且轮数小于 `rotate_after_rounds`，且该会话 `totalTokens` 小于 `rotate_after_tokens`。
 
@@ -218,11 +227,12 @@ export function pickModel(candidates: readonly Candidate[], available: PolicyInp
 
 由作者 Agent 在被审 worktree 中调用。命令阻塞，直到得到结论。
 
+0. **用户跳过**：带 `--skip --reason <text>` 时，不调用策略、不派活，直接写状态 `owlgate/review = success`，描述为「用户跳过：<原因>」，决策表记 `status = skipped`，退出码 0。`--reason` 必填。
 1. **前置检查**：`git status --porcelain` 为空，且 `HEAD` 已推送或可确定 `base`。否则退出码 2，提示先提交。
 2. **算 base**：PR 存在时用 PR 的 base；否则用 `git merge-base HEAD origin/<默认分支>`。
 3. **策略**：组装 `PolicyInput`，调用 `decide()`，结果写入决策表。
    - `skip`：写状态 `owlgate/review = success`，描述为「策略跳过：<原因>」，退出码 0。
-   - `human`：写状态 `pending`，发 Orca 通知，退出码 3。
+   - `human`：写状态 `pending`，发 Orca 通知，退出码 3。提示中给出 `--skip` 放行命令。
    - `no_model`：退出码 4。
 4. **组装任务说明**（spec 文件，放在 `<state>/cases/<case_id>/round-<n>/spec.md`）：
    - 角色说明和检查要求（`prompts/reviewer.md`）
@@ -328,8 +338,10 @@ ReviewState = {
 检查方法：读决策表中当前 worktree 分支的状态。`last_verdict === "PASS"` 且 `last_reviewed_sha === HEAD`，或策略对当前改动返回 `skip` 时放行；否则返回：
 
 ```
-{ deny: "owlgate: HEAD <sha7> 还没有通过 Reviewer。先运行 `owlgate review`，通过后再推送。" }
+{ deny: "owlgate: HEAD <sha7> 还没有通过 Reviewer。运行 `owlgate review` 审查；如需跳过，运行 `owlgate review --skip --reason \"<原因>\"`。" }
 ```
+
+另外，`.owlgate/policy.yaml` 中 `enforce: false` 时，钩子和 `check-push` 只提示、不拦截（返回 `undefined` 并在通知中提醒）。默认 `enforce: true`。
 
 钩子必须在 500 毫秒内返回，只读本地数据库和 `git rev-parse HEAD`，不调用网络、不派活。出错时放行（`onError: pass`），由平台必需状态兜底。
 
@@ -352,6 +364,7 @@ ReviewState = {
 | `owlgate init` | 生成 `.owlgate/policy.yaml`，安装 `pre-push`，设置必需检查 | 改写 |
 | `owlgate doctor` | 检查 Orca 版本、可用模型、候选表是否有可用项、平台权限、钩子 | 改写 |
 | `owlgate review [--pr <n>] [--timeout <min>] [--json]` | 8.1 | 取代 `submit` |
+| `owlgate review --skip --reason <text>` | 用户主动放行当前 HEAD（8.1 第 0 步） | 新增 |
 | `owlgate oracle plan <file>` | 9.1 | 取代 `plan-review` |
 | `owlgate oracle decide <file>` | 9.2 | 取代 `decision` |
 | `owlgate oracle arbitrate <case_id>` | 9.3 | 取代 `dispute` 的仲裁部分 |
@@ -490,7 +503,7 @@ S1、S2、S4 任一失败，停止实施，向设计方报告，不得自行改�
 
 - `kernel/policy.ts`、`kernel/risk.ts`、配置 schema、`policy/default.yaml`。
 - `owlgate policy test`、`owlgate why`（`why` 此时只支持 `policy test` 的输出格式）。
-- 单元测试：规则匹配顺序、`only: true`、`lines_changed`、L2 优先、候选表跳过不可用项、Reviewer 跳过同家族、作者家族未知、无可用模型。
+- 单元测试：规则匹配顺序、`only: true`、`lines_changed`、L2 优先、候选表跳过不可用项、`reviewer_family` 三种取值（含 `prefer_cross` 降级到同家族）、作者家族未知、无可用模型。
 
 ### 阶段 3：Reviewer
 
@@ -527,7 +540,10 @@ S1、S2、S4 任一失败，停止实施，向设计方报告，不得自行改�
 功能：
 
 - [ ] `owlgate review` 在当前 worktree 派出审查员，没有新建 worktree，Orca 中可以看到审查 tab。
-- [ ] 审查员与作者不同家族；候选表中没有可用的跨家族模型时，退出码 4，不降级。
+- [ ] `reviewer_family: prefer_cross`（默认）时优先选跨家族；没有跨家族可用时用同家族，`why` 和面板注明「同家族」。
+- [ ] `reviewer_family: require_cross` 且无跨家族可用时退出码 4，提示中包含 `--skip`。
+- [ ] `owlgate review --skip --reason ...` 直接写 `success`，决策表记 `skipped`；缺 `--reason` 时拒绝。
+- [ ] 钩子的拦截提示中包含 `--skip` 放行命令；`enforce: false` 时只提醒不拦截。
 - [ ] 审查员加载的是用户自己的配置，代码中不存在隔离 HOME 或环境变量白名单。
 - [ ] BLOCK 后修复再审，第 2 轮派回同一会话；超过 `rotate_after_rounds` 后换新会话。
 - [ ] 第 `arbitrate_after` 轮仍 BLOCK 时自动调用 Oracle 仲裁，全部撤销后状态变为 `success`。
@@ -560,3 +576,4 @@ S1、S2、S4 任一失败，停止实施，向设计方报告，不得自行改�
 | 会话复用导致审查员被上一轮结论带偏 | 漏掉新问题或揪住旧问题 | `rotate_after_rounds`、`rotate_after_tokens` 和 Oracle 仲裁 |
 | `dispatch → sessionId` 无稳定对应（S5） | 面板跳转不准 | 按时间就近匹配，找不到时打开 worktree 并提示 |
 | 纯 git 远端无法硬拦截 | 只能靠 `pre-push` | `doctor` 明确提示 |
+| 同家族审查或用户跳过削弱把关 | 部分问题可能漏审 | 定位是辅助；`why`、面板和平台状态描述都标明「同家族」或「用户跳过」，`report` 汇总跳过次数 |
