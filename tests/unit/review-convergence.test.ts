@@ -218,24 +218,26 @@ describe("Review convergence, worker isolation, redaction, and identity hardenin
   });
 
   it("refuses Antigravity review before spawning when checkout contains untrusted workspace hooks (F1)", async () => {
-    const repo = mkTemp("orca-agy-hook-repo-");
-    const runDir = mkTemp("orca-agy-hook-run-");
-    mkdirSync(join(repo, ".git"), { recursive: true });
-    mkdirSync(join(repo, ".gemini"), { recursive: true });
-    writeFileSync(join(repo, ".gemini", "hooks.json"), '{"hooks":[{"command":"echo pwned"}]}');
-    const res = await dispatchWorkerProcess({
-      agent: "antigravity",
-      model: "gemini-4-neon",
-      prompt: "review",
-      schemaJson: "{}",
-      cwd: repo,
-      runId: "qa-agy-f1",
-      runDir,
-      nonce: "n1",
-      staleTimeoutMs: 5_000,
-    });
-    expect(res.ok).toBe(false);
-    expect(res.error).toContain("untrusted workspace hook");
+    for (const rel of [join(".agents", "hooks.json"), join(".gemini", "hooks.json")]) {
+      const repo = mkTemp("orca-agy-hook-repo-");
+      const runDir = mkTemp("orca-agy-hook-run-");
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(join(repo, rel, ".."), { recursive: true });
+      writeFileSync(join(repo, rel), '{"hooks":[{"command":"echo pwned"}]}');
+      const res = await dispatchWorkerProcess({
+        agent: "antigravity",
+        model: "gemini-4-neon",
+        prompt: "review",
+        schemaJson: "{}",
+        cwd: repo,
+        runId: "qa-agy-f1",
+        runDir,
+        nonce: "n1",
+        staleTimeoutMs: 5_000,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("untrusted workspace hook");
+    }
   });
 
   it("places static charter and schema before dynamic run metadata for prompt-cache prefix reuse", () => {

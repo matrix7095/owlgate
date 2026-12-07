@@ -117,7 +117,11 @@ describe("default reasoning effort", () => {
     expect(opencode.buildArgs({ model: "magpie/codex/gpt-6-astra", effort: "high", prompt: "" })).toContain("magpie/codex/gpt-6-astra#high");
     // Effort cap / explicit effort must override any existing inline #variant suffix.
     expect(opencode.buildArgs({ model: "openai/gpt-6.1-sol#xhigh", effort: capEffort(undefined, "medium"), prompt: "" }).at(-1)).toBe("openai/gpt-6.1-sol#medium");
-    // F10: multibyte UTF-8 prompts exceeding Linux MAX_ARG_STRLEN fall back to promptPath in bytes, not UTF-16 length.
+    // F10: when promptPath is provided, Antigravity always passes the protected file reference rather than exposing prompt/nonce in process argv.
+    const protectedAgyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "secret diff nonce=123", promptPath: "/review/prompt.txt", schemaPath: "/review/schema.json" });
+    expect(protectedAgyArgs.at(-1)).toContain("/review/prompt.txt");
+    expect(protectedAgyArgs.join(" ")).not.toContain("nonce=123");
+    expect(protectedAgyArgs).toContain("/review/schema.json");
     const bigAgyArgs = agy.buildArgs({ model: "gemini-4-neon", prompt: "界".repeat(50_000), promptPath: "/review/prompt.txt" });
     expect(bigAgyArgs.at(-1)).toContain("/review/prompt.txt");
     expect(Buffer.byteLength(bigAgyArgs.at(-1)!, "utf8")).toBeLessThan(1024);
