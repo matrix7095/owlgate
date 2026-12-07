@@ -22,6 +22,7 @@ vi.mock("node:child_process", async (orig) => {
     state.calls.push(`${file === "ssh" ? "ssh" : "orca"} ${args.join(" ")}`);
     let out = "";
     if (args[0] === "environment") out = JSON.stringify({ result: { environments: [{ name: "srv", runtimeId: state.runtime, endpoints: [{ id: "w", endpoint: "ws://10.0.0.9:6768" }] }] } });
+    else if (args[0] === "host") out = JSON.stringify({ result: { hosts: [{ kind: "ssh", id: "t1", name: "Build box" }] } });
     else if (args[0] === "-G") out = "hostname 10.0.0.9\nuser me\n";
     else out = JSON.stringify({ result: { runtime: { runtimeId: "rt-A" } } });
     queueMicrotask(() => cb(null, out, ""));
@@ -30,15 +31,17 @@ vi.mock("node:child_process", async (orig) => {
   return { ...real, execFile };
 });
 
-const { sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
+const { pairedEnvSshNote, sshAliasForPairedEnv } = await import("../../src/apps/plugin/orca-env.js");
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const lists = () => state.calls.filter((c) => c.startsWith("orca environment")).length;
 
 describe("sshAliasForPairedEnv", () => {
   it("proves the alias in the background and drops it as soon as the name is re-paired", async () => {
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
+    expect(pairedEnvSshNote("srv")).toContain("正在查找");
     await settle();
     expect(await sshAliasForPairedEnv("srv", "orca")).toBe("box");
+    expect(pairedEnvSshNote("srv")).toContain("已找到 SSH 主机 box");
     expect(state.calls.some((c) => c.startsWith("ssh -n") && c.includes("orca status"))).toBe(true);
     const before = lists();
     expect(await sshAliasForPairedEnv("srv", "orca")).toBe("box");
@@ -49,6 +52,7 @@ describe("sshAliasForPairedEnv", () => {
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
     await settle();
     expect(await sshAliasForPairedEnv("srv", "orca")).toBeNull();
+    expect(pairedEnvSshNote("srv")).toMatch(/检查了 1 个 SSH 主机.*另有 1 个 Orca SSH 主机/);
   });
 
   it("re-reads the pairing on every lookup when Orca's environments file cannot be found", async () => {

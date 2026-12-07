@@ -953,13 +953,13 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
 
     const treeAfter = Panel();
     expect(hostSelect().props["value"]).toBe("env:Paired");
-    // Candidate row collapses to a single trigger button with local agent icon; clicking opens the unified inline picker.
+    // Candidate row collapses to a single trigger button naming the agent; clicking opens the unified inline picker.
     const triggerBtn = findNodes(
       treeAfter,
-      (n) => n.type === fakeOrcaUi.Button && String(n.props["tooltip"] ?? "").includes("点击展开模型选择器"),
+      (n) => n.type === fakeOrcaUi.Button && String(n.props["tooltip"] ?? "").includes("展开模型选择器"),
     )[0]!;
     expect(triggerBtn).toBeDefined();
-    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image && n.props["src"] === "assets/agents/codex.png").length).toBeGreaterThan(0);
+    expect(findNodes(treeAfter, (n) => n.type === fakeOrcaUi.Image)).toHaveLength(0);
     (triggerBtn.props["onPress"] as () => void)();
     const treeExpanded = Panel();
     const modelLists = findNodes(treeExpanded, (n) => n.type === fakeOrcaUi.List && String(n.props["label"]).endsWith("模型"));
@@ -1412,9 +1412,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
         : okCli(a[0] ?? "ok")),
     }, { workspaces: [{ id: "ws-local", hostId: "local", path: "/local-repo" }] });
     expect(await snap(fake, "env:Gcp")).toMatchObject({ cliVersion: "0.1.0-canary.6", cliUpdateAvailable: true });
-    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: "0.2.0", updateAvailable: true });
-    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: "v0.2.0" })).ok, iTags]).toEqual([false, true, ["Gcp:v0.2.0"]]);
-    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: "0.2.0", cliUpdateAvailable: false });
+    expect(await call(fake, "hosts.checkUpdate", { hostId: "env:Gcp" })).toMatchObject({ ok: true, latestVersion: "0.2.1", updateAvailable: true });
+    expect([(await inst(fake, "env:Gcp", { versionTag: "v1.0.0;id" })).ok, (await inst(fake, "env:Gcp", { versionTag: "v0.2.1" })).ok, iTags]).toEqual([false, true, ["Gcp:v0.2.1"]]);
+    expect(fake.posted.at(-1)?.payload).toMatchObject({ cliVersion: "0.2.1", cliUpdateAvailable: false });
     expect(await call(fake, "verdict.get", { hostId: "env:Gcp", runId: "r-remote" })).toMatchObject({ ok: true, detail: { runId: "r-remote", events: [{ evidenceRef: "src/app.ts:42" }] } });
     expect(await vOpen(fake, "env:Gcp", "r-remote")).toMatchObject({ ok: false, error: expect.stringContaining("未打开对应") });
     expect(fake.openedEditors).toHaveLength(0);
@@ -1476,7 +1476,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const ndf = mkE("QaUp", { installPairedEnvCli: async (_e, t) => ((ic += 1), (cv = (t ?? "").replace(/^v/, "")), okM), runRemote: rr(verCli(() => cv)) });
     const sbu = await snap(ndf, "env:QaUp");
     expect(sbu.cliUpdateAvailable).toBe(true);
-    cv = "0.2.0";
+    cv = "0.2.1";
     expect([(await inst(ndf, "env:QaUp", { versionTag: `v${sbu.latestCliVersion}` })).ok, ic]).toEqual([true, 0]);
     expect([isSshCliMissingError({ code: 127, stderr: "" }), isSshCliMissingError({ code: 1, stderr: "sh: owlgate: command not found" }), isSshCliMissingError({ code: 255, stderr: "Connection timed out" })]).toEqual([true, true, false]);
 
@@ -1549,9 +1549,9 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const repf = mkE("ReproBox", { runRemote: rr(() => okCli("show", { run: { run_id: "qa-r1", repo: "demo", gate: "release-qa", decision: "REJECTED", status: "completed", head_sha: "a".repeat(40), updated_at: "2026-12-06T00:00:00Z" }, events: [], verdict: { summary: "r", findings: [{ id: "F1", severity: "P1", title: "R", file: "src/a.ts", line: 10, trace: [], repro: { cmd: "node r.mjs", files: [{ path: "r.mjs", content: "console.log(1)" }], expect: { exit: "nonzero" } } }], safety_facts: [{ fact: "ok", proof_level: 3, ref: "npm run verify" }], follow_ups: [{ title: "fu", category: "docs", details: "d", file: "README.md", line: 5 }] } })) });
     expect(await call(repf, "verdict.get", { hostId: "env:ReproBox", runId: "qa-r1" })).toMatchObject({ ok: true, detail: { findings: [{ reproCmd: "node r.mjs", reproExpect: "exit=nonzero", reproFiles: [{ path: "r.mjs", content: "console.log(1)" }] }], safetyFacts: [{ proofLevel: 3, ref: "npm run verify" }], followUps: [{ location: "README.md:5" }] } });
 
-    let liveVerR = "0.2.0";
+    let liveVerR = "0.2.1";
     const rTags: string[] = [], rFake = mkE("QaBox", { installPairedEnvCli: async (_e, t) => ((rTags.push(t ?? "")), okM), runRemote: rr(verCli(() => liveVerR)) });
-    expect([(await inst(rFake, "env:QaBox", { reinstall: true })).ok, rTags]).toEqual([true, ["v0.2.0"]]);
+    expect([(await inst(rFake, "env:QaBox", { reinstall: true })).ok, rTags]).toEqual([true, ["v0.2.1"]]);
     liveVerR = "";
     expect(await inst(rFake, "env:QaBox", { reinstall: true })).toMatchObject({ ok: false, message: expect.stringContaining("保留现有安装") });
 
