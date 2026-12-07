@@ -2119,7 +2119,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await flush();
     await flush();
     expect(p4.hostSelect().props["value"]).toBe("ssh:B");
-    expect(requestedSnapshotPayloads.find((p) => p.hostId === "ssh:B")).toEqual({ hostId: "ssh:B", repoPath: null });
+    expect(requestedSnapshotPayloads.find((p) => p.hostId === "ssh:B")).toEqual({ hostId: "ssh:B", repoPath: null, allowLocalFallback: false });
     for (const s of subs4) s.dispose();
 
     // Round 3 regressions: F2 (pipe-qualified keys), F3 (unresolved sibling blocks unique match), F4 (terminal event during startup), F5 (null startup preserves manual override), F7 (ORCA_USER_DATA_PATH), F8 (duplicate env names stay distinct), F9 (pairing rename on focused workspace), F10 (confirmed local stays local on ENOENT), F11 (recent cache hit updates activeHostId)
@@ -2191,7 +2191,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" });
     expect(((await r3Fake.handlers.get("snapshot.get")!({ hostId: "ssh:a" })) as CockpitSnapshot).hostId).toBe("ssh:a");
 
-    // F5: null startup reply must not apply deferred event over manual startup choice
+    // F5 (round 3): null startup reply must not apply deferred event over manual startup choice
     const p5Startup = Promise.withResolvers<WorkspaceHostResponse>();
     panelWorkspaceHostRes = p5Startup.promise;
     const p5 = loadPanelHarness("local");
@@ -2204,5 +2204,43 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await flush();
     expect(p5.hostSelect().props["value"]).toBe("env:WinNas");
     for (const s of subs5) s.dispose();
+
+    // Round 4 regressions: F2 (renamed pairing ID vs reused name + duplicate CLI host omitted), F3 (manual Local stays Local in remote workspace), F4 (unknown runtime prefix not emitted when hostOrder omits it), F5 (observed A -> manual -> B -> null startup selects B), F6 (re-paired name invalidates recent snapshot), F7 (in-flight A->B->A restores activeHostId=A)
+    const p6Startup = Promise.withResolvers<WorkspaceHostResponse>();
+    panelWorkspaceHostRes = p6Startup.promise;
+    const p6 = loadPanelHarness("local");
+    const subs6: Array<{ dispose(): void }> = [];
+    p6.setup({ visible: { value: true }, subscriptions: subs6 });
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Gcp", workspaceId: "A", hostLabel: "Gcp" });
+    (p6.hostSelect().props["onChange"] as (v: string) => void)("env:WinNas");
+    panelListeners.get("workspace.host.changed")?.({ hostId: "env:Mini", workspaceId: "B", hostLabel: "Mini" });
+    p6Startup.resolve({ hostId: null, workspaceId: null });
+    await flush();
+    await flush();
+    expect(p6.hostSelect().props["value"]).toBe("env:Mini");
+    for (const s of subs6) s.dispose();
+
+    const r4Pairs = [
+      { id: "P", name: "New", runtimeId: "r1" },
+      { id: "Q", name: "Old", runtimeId: "r2" },
+    ];
+    const r4Fake = createFakeOrca({
+      workspaces: [{ id: "w-p", hostId: "runtime:r1", path: "/repo" }, { id: "w-ssh", hostId: "ssh:B", path: "/b" }],
+      activeContext: { workspaceId: "w-ssh", branch: "main", displayName: "b", terminals: [] },
+    });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", envId: "P", envName: "Old", hostId: "env:Old", label: "Old" }] }),
+      listPairedEnvironments: () => r4Pairs,
+      runLocal: () => ({ ok: false, output: null, error: "ENOENT", cliMissing: true }),
+      runRemote: async () => okCli("version", { version: PLUGIN_VERSION, protocolRange: ">=1 <2" }),
+    })(r4Fake.api);
+    // F2: renamed pairing P must NOT resolve to env:Old (now owned by Q)
+    expect(((await r4Fake.handlers.get("workspace.host")!({ workspaceId: "w-p" })) as WorkspaceHostResponse).hostId).toBe("runtime:r1");
+    // F3: manual Local snapshot in a focused remote workspace stays on local
+    expect(((await r4Fake.handlers.get("workspace.host")!({})) as WorkspaceHostResponse).hostId).toBe("ssh:B");
+    expect(((await r4Fake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: null })) as CockpitSnapshot).hostId).toBe("local");
+    // F4: runtime prefix known only in pairedEnvs (absent from cliHosts and workspace.list) returns null instead of falling back to local
+    expect(((await r4Fake.handlers.get("workspace.host")!({ workspaceId: "runtime:Q|repo" })) as WorkspaceHostResponse).hostId).toBeNull();
   });
 });

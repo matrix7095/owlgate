@@ -213,6 +213,7 @@ export interface SnapshotGetRequest {
   readonly hostId: string;
   readonly repoPath?: string | null;
   readonly force?: boolean;
+  readonly allowLocalFallback?: boolean;
 }
 
 export interface WorkspaceHostRequest {

@@ -241,6 +241,7 @@ export const clearOrcaCliHostsCache = (): void => {
 };
 
 export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts: { readonly force?: boolean } = {}): Promise<CliHostsRes> {
+  if (opts.force) discoveryCacheEpoch += 1;
   const stamp = environmentsFileStamp();
   const epoch = discoveryCacheEpoch;
   const stampMatches = cliHostsCache !== null && cliHostsCache.epoch === epoch && (stamp === null ? cliHostsCache.stamp === null : cliHostsCache.stamp === stamp);
@@ -658,6 +659,7 @@ export async function listPairedEnvironmentsAsync(
   orcaBin = resolveOrcaCliBin(),
   opts: { readonly force?: boolean } = {},
 ): Promise<readonly PairedEnvironmentMeta[]> {
+  if (opts.force) discoveryCacheEpoch += 1;
   const stamp = environmentsFileStamp();
   const epoch = discoveryCacheEpoch;
   if (!opts.force && pairedEnvsCache && pairedEnvsCache.epoch === epoch && stamp !== null && pairedEnvsCache.stamp === stamp) {
