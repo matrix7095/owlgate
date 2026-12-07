@@ -104,7 +104,7 @@ export async function dispatchCli(
         res = await handleForge(parsed, ctx);
         break;
       case "config":
-        res = await handleConfig(parsed, ctx);
+        res = await handleConfig(parsed, ctx, CLI_VERSION);
         break;
       case "key":
         res = handleKey(parsed, ctx);

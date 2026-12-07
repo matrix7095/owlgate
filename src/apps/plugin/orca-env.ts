@@ -1,7 +1,7 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decodeFrame } from "../../adapters/frame/codec.js";
@@ -201,22 +201,6 @@ export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntr
   return out;
 }
 
-export function discoverOrcaCliHosts(orcaBin = resolveOrcaCliBin()): {
-  readonly hosts: readonly OrcaCliHostEntry[];
-  readonly error?: string;
-} {
-  try {
-    const raw = execFileSync(orcaBin, ["host", "list", "--json"], {
-      encoding: "utf8",
-      timeout: 5_000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { hosts: parseOrcaHostListJson(raw) };
-  } catch (err) {
-    return { hosts: [], error: extractExecErrorDetail(err) };
-  }
-}
-
 const CLI_HOSTS_CACHE_TTL_MS = 2 * 60_000;
 type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
 let cliHostsCache: { readonly atMs: number; readonly result: CliHostsRes } | null = null;
@@ -240,14 +224,51 @@ export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), o
   return (cliHostsInFlight = run);
 }
 
-interface CachedEnvWorktree {
+export interface PersistedEnvWorktree {
   readonly selector: string;
   readonly isWindows: boolean;
   readonly repos: readonly { readonly path: string; readonly name: string }[];
 }
 
-const envWorktreeCache = new Map<string, CachedEnvWorktree>();
-const envWorktreeInFlight = new Map<string, Promise<CachedEnvWorktree | null>>();
+export interface PersistedSshAlias {
+  readonly alias: string | null;
+  readonly isWindows: boolean;
+  readonly atMs: number;
+}
+
+export interface EnvCacheListeners {
+  readonly onEnvWorktree?: (envName: string, info: PersistedEnvWorktree) => void;
+  readonly onSshAlias?: (envName: string, entry: PersistedSshAlias) => void;
+}
+
+const envWorktreeCache = new Map<string, PersistedEnvWorktree>();
+const envWorktreeInFlight = new Map<string, Promise<PersistedEnvWorktree | null>>();
+let envCacheListeners: EnvCacheListeners = {};
+
+export function setEnvCacheListeners(listeners: EnvCacheListeners): void {
+  envCacheListeners = listeners;
+}
+
+export function seedEnvWorktreeCache(envName: string, info: PersistedEnvWorktree): void {
+  if (!envName || !info || typeof info !== "object" || !Array.isArray(info.repos)) return;
+  const sanitized: PersistedEnvWorktree = {
+    selector: typeof info.selector === "string" ? info.selector : "",
+    isWindows: Boolean(info.isWindows),
+    repos: info.repos
+      .filter((r): r is { path: string; name: string } => Boolean(r) && typeof r.path === "string" && typeof r.name === "string")
+      .map((r) => ({ path: r.path, name: r.name })),
+  };
+  envWorktreeCache.set(envName, sanitized);
+}
+
+export function getCachedEnvWorktree(envName: string): PersistedEnvWorktree | null {
+  return envWorktreeCache.get(envName) ?? null;
+}
+
+export function clearEnvWorktreeCache(envName?: string): void {
+  if (envName) envWorktreeCache.delete(envName);
+  else envWorktreeCache.clear();
+}
 
 export function extractExecErrorDetail(err: unknown): string {
   if (!err || typeof err !== "object") return String(err);
@@ -264,15 +285,6 @@ export function extractExecErrorDetail(err: unknown): string {
   const first = s(e.stderr).split(/\r?\n/).find((l) => l.trim().length > 0);
   if (first) return first.trim();
   return (typeof e.message === "string" ? e.message.split("\n")[0]?.trim() : "") || String(err);
-}
-
-function runOrcaJson(orcaBin: string, args: readonly string[], timeoutMs = 10_000): Record<string, unknown> {
-  const raw = execFileSync(orcaBin, [...args, "--json"], {
-    encoding: "utf8",
-    timeout: timeoutMs,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  return JSON.parse(raw) as Record<string, unknown>;
 }
 
 export function execFileAsync(
@@ -304,6 +316,21 @@ async function runOrcaJsonAsync(orcaBin: string, args: readonly string[], timeou
 export function sshEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   if (platform !== "win32" || env["PROGRAMDATA"] || env["ProgramData"]) return env;
   return { ...env, PROGRAMDATA: `${env["SystemDrive"] ?? env["SYSTEMDRIVE"] ?? "C:"}\\ProgramData` };
+}
+
+/** ControlMaster multiplexing args for one-shot SSH commands; omitted on Windows where OpenSSH rejects them. */
+export function sshMuxArgs(platform: NodeJS.Platform = process.platform): readonly string[] {
+  if (platform === "win32") return [];
+  const dir = join(tmpdir(), "owlgate-ssh");
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+  } catch {}
+  return [
+    "-o", "ControlMaster=auto",
+    "-o", "ControlPersist=10m",
+    "-o", `ControlPath=${join(dir, "%C")}`,
+  ];
 }
 
 /** Programs that put stdin on the system clipboard, in the order to try them. */
@@ -567,7 +594,7 @@ function parseOrcaRuntimeIdJson(stdout: string): string | null {
 const sshAliasIsWindows = new Map<string, boolean>();
 
 async function sshOrcaRuntimeId(alias: string): Promise<string | null> {
-  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias];
+  const sshArgs = ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ...sshMuxArgs(), alias];
   try {
     const { stdout } = await execFileAsync("ssh", [...sshArgs, REMOTE_ORCA_STATUS], { encoding: "utf8", timeout: 12_000, env: sshEnv() });
     const id = parseOrcaRuntimeIdJson(stdout);
@@ -623,10 +650,38 @@ function currentPairedEnvTarget(envName: string, orcaBin: string): Promise<Paire
   return p;
 }
 
-const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
-const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
-const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
+export const SSH_ALIAS_HIT_TTL_MS = 60 * 60_000;
+export const SSH_ALIAS_MISS_TTL_MS = 10 * 60_000;
+const sshAliasCache = new Map<string, { readonly atMs: number; readonly target: PairedEnvTarget | null; readonly alias: string | null; readonly isWindows: boolean; readonly checked: number; readonly skipped: number; readonly detail: string }>();
 const sshAliasInFlight = new Map<string, Promise<string | null>>();
+
+export function seedSshAliasCache(envName: string, entry: PersistedSshAlias, nowMs = Date.now()): boolean {
+  if (!envName || !entry || typeof entry !== "object" || typeof entry.atMs !== "number") return false;
+  const alias = typeof entry.alias === "string" && entry.alias ? entry.alias : null;
+  const ttl = alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS;
+  if (nowMs - entry.atMs >= ttl || entry.atMs > nowMs + 60_000) return false;
+  sshAliasCache.set(envName, {
+    atMs: entry.atMs,
+    target: null,
+    alias,
+    isWindows: Boolean(entry.isWindows),
+    checked: 0,
+    skipped: 0,
+    detail: "",
+  });
+  return true;
+}
+
+export function cachedSshAliasForPairedEnv(envName: string, nowMs = Date.now()): string | null {
+  const hit = sshAliasCache.get(envName);
+  if (!hit || !hit.alias) return null;
+  return nowMs - hit.atMs < SSH_ALIAS_HIT_TTL_MS ? hit.alias : null;
+}
+
+export function clearSshAliasCache(envName?: string): void {
+  if (envName) sshAliasCache.delete(envName);
+  else sshAliasCache.clear();
+}
 
 function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: string): Promise<string | null> {
   const running = sshAliasInFlight.get(envName);
@@ -649,7 +704,12 @@ function lookupSshAlias(envName: string, target: PairedEnvTarget, orcaBin: strin
       alias = null;
     }
     const detail = attempts.length > 0 ? attempts.join("; ") : "";
-    sshAliasCache.set(envName, { atMs: Date.now(), target, alias, isWindows: alias ? sshAliasIsWindows.get(alias) === true : false, checked: candidates.length, skipped: orcaHosts.skipped, detail });
+    const atMs = Date.now();
+    const isWindows = alias ? sshAliasIsWindows.get(alias) === true : false;
+    sshAliasCache.set(envName, { atMs, target, alias, isWindows, checked: candidates.length, skipped: orcaHosts.skipped, detail });
+    try {
+      envCacheListeners.onSshAlias?.(envName, { alias, isWindows, atMs });
+    } catch {}
     return alias;
   })().finally(() => { if (sshAliasInFlight.get(envName) === p) sshAliasInFlight.delete(envName); });
   sshAliasInFlight.set(envName, p);
@@ -664,7 +724,7 @@ export async function sshAliasForPairedEnv(envName: string, orcaBin = resolveOrc
   const target = await currentPairedEnvTarget(envName, orcaBin);
   if (!target) return null;
   const hit = sshAliasCache.get(envName);
-  const current = hit && hit.target.runtimeId === target.runtimeId && hit.target.host === target.host;
+  const current = hit && (hit.target === null || (hit.target.runtimeId === target.runtimeId && hit.target.host === target.host));
   if (current && Date.now() - hit.atMs < (hit.alias ? SSH_ALIAS_HIT_TTL_MS : SSH_ALIAS_MISS_TTL_MS)) return hit.alias;
   void lookupSshAlias(envName, target, orcaBin);
   return null;
@@ -694,7 +754,7 @@ export function forgetSshAliasForPairedEnv(envName: string): string | null {
   return alias;
 }
 
-function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): CachedEnvWorktree | null {
+function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly isArchived?: boolean; readonly displayName?: string }> } }): PersistedEnvWorktree | null {
   const wts = parsed?.result?.worktrees ?? [], active = wts.filter((w) => w.id && w.path && !w.isArchived), target = active[0] ?? wts.find((w) => w.id);
   if (!target?.id) return null;
   const seen = new Set<string>(), repos: Array<{ path: string; name: string }> = [];
@@ -707,28 +767,18 @@ function parsePairedEnvWorktrees(parsed: { readonly result?: { readonly worktree
   return { selector: `id:${target.id}`, isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)), repos };
 }
 
-function resolvePairedEnvWorktree(orcaBin: string, envName: string): CachedEnvWorktree | null {
+async function resolvePairedEnvWorktreeAsync(orcaBin: string, envName: string): Promise<PersistedEnvWorktree | null> {
   const cached = envWorktreeCache.get(envName);
-  if (cached) return cached;
-  try {
-    const parsed = runOrcaJson(orcaBin, ["worktree", "list", "--environment", envName], 10_000) as Parameters<typeof parsePairedEnvWorktrees>[0];
-    const info = parsePairedEnvWorktrees(parsed);
-    if (info) envWorktreeCache.set(envName, info);
-    return info;
-  } catch {
-    return null;
-  }
-}
-
-async function resolvePairedEnvWorktreeAsync(orcaBin: string, envName: string): Promise<CachedEnvWorktree | null> {
-  const cached = envWorktreeCache.get(envName);
-  if (cached) return cached;
+  if (cached && cached.selector) return cached;
   const running = envWorktreeInFlight.get(envName);
   if (running) return running;
   const p = (async () => {
     try {
       const info = parsePairedEnvWorktrees((await runOrcaJsonAsync(orcaBin, ["worktree", "list", "--environment", envName], 10_000)) as Parameters<typeof parsePairedEnvWorktrees>[0]);
-      if (info) envWorktreeCache.set(envName, info);
+      if (info) {
+        envWorktreeCache.set(envName, info);
+        try { envCacheListeners.onEnvWorktree?.(envName, info); } catch {}
+      }
       return info;
     } catch { return null; }
   })().finally(() => { if (envWorktreeInFlight.get(envName) === p) envWorktreeInFlight.delete(envName); });
@@ -834,13 +884,6 @@ export function parseOrcaModelList(agent: string, res: OrcaModelListRaw): ModelO
   return out;
 }
 
-export function listPairedEnvRepos(
-  envName: string,
-  orcaBin = resolveOrcaCliBin(),
-): readonly { readonly path: string; readonly name: string }[] {
-  return resolvePairedEnvWorktree(orcaBin, envName)?.repos ?? [];
-}
-
 export async function listPairedEnvReposAsync(
   envName: string,
   orcaBin = resolveOrcaCliBin(),
@@ -866,7 +909,7 @@ function sleep(ms: number): Promise<void> {
 async function runPairedTerminalCommand(
   orcaBin: string,
   envName: string,
-  wt: CachedEnvWorktree,
+  wt: PersistedEnvWorktree,
   title: string,
   command: string,
   opts: { readonly timeoutMs: number; readonly pollIntervalMs: number; readonly isDone: (lines: readonly string[]) => boolean },

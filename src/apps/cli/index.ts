@@ -1,7 +1,8 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { defaultStateDir } from "../../adapters/fs/config.js";
 import type { CliRuntimeContext } from "./commands/init-doctor.js";
 import {
   CLI_COMMANDS,
@@ -29,35 +30,129 @@ function readOptionalStdin(): string | undefined {
   }
 }
 
+const READONLY_SERVE_COMMANDS = new Set([
+  "version",
+  "status",
+  "show",
+  "ketchup",
+  "trail",
+  "insights",
+  "doctor",
+]);
+const LEDGER_WATCH_FILES = new Set(["ledger.v1.sqlite", "ledger.v1.sqlite-wal"]);
+const LEDGER_EVENT_DEBOUNCE_MS = 500;
+
+export function isReadOnlyServeCommand(args: readonly string[]): boolean {
+  const cmd = args[0];
+  if (!cmd) return false;
+  if (READONLY_SERVE_COMMANDS.has(cmd)) return true;
+  return cmd === "config" && args[1] === "show";
+}
+
+export interface ServeCliOptions {
+  readonly run?: (args: readonly string[], ctx: CliRuntimeContext) => Promise<CliExecutionResult>;
+  readonly watchDir?: string | null;
+  readonly debounceMs?: number;
+}
+
 /**
  * `owlgate serve`: prints `{"ready":true}`, then answers each stdin line `{"id","args"}` with one `{"id","output"}` line.
- * Lets a client keep a single SSH session open instead of paying a connect and a Node start per command.
+ * Read-only commands execute concurrently; write commands stay serialized. Also emits `{"event":"ledger.changed"}` on ledger changes.
  */
 export async function serveCli(
   input: NodeJS.ReadableStream,
   write: (line: string) => void,
   ctx: CliRuntimeContext = { cwd: process.cwd() },
+  opts: ServeCliOptions = {},
 ): Promise<void> {
-  write(`${JSON.stringify({ ready: true })}\n`);
+  const exec = opts.run ?? runCli;
+  const emit = (payload: Record<string, unknown>): void => {
+    write(`${JSON.stringify(payload)}\n`);
+  };
+  emit({ ready: true });
+
+  let closed = false;
+  let watcher: FSWatcher | null = null;
+  let debounceTimer: NodeJS.Timeout | null = null;
+  const watchDir =
+    opts.watchDir !== undefined ? opts.watchDir : (ctx.ledgerPath ? dirname(ctx.ledgerPath) : defaultStateDir());
+  const debounceMs = opts.debounceMs ?? LEDGER_EVENT_DEBOUNCE_MS;
+
+  if (watchDir && existsSync(watchDir)) {
+    try {
+      watcher = watch(watchDir, (_eventType, filename) => {
+        if (closed) return;
+        const name = typeof filename === "string" ? filename : filename ? String(filename) : "";
+        if (!name || !LEDGER_WATCH_FILES.has(basename(name))) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          if (!closed) emit({ event: "ledger.changed" });
+        }, debounceMs);
+        debounceTimer.unref?.();
+      });
+      watcher.on("error", () => {});
+    } catch {
+      watcher = null;
+    }
+  }
+
+  const executeRequest = async (id: unknown, args: readonly string[]): Promise<void> => {
+    try {
+      const res = await exec(args, ctx);
+      emit({ id, output: res.output });
+    } catch (err) {
+      emit({ id, error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
   let chain = Promise.resolve();
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-    if (!line.trim()) continue;
-    chain = chain.then(async () => {
+  const inFlight = new Set<Promise<void>>();
+
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      if (!line.trim()) continue;
       let id: unknown = null;
+      let args: string[] | null = null;
+      let parseErr: string | null = null;
       try {
         const req = JSON.parse(line) as { id?: unknown; args?: unknown };
         id = req.id ?? null;
-        const args = req.args;
-        if (!Array.isArray(args) || !args.every((a): a is string => typeof a === "string") || args[0] === "serve") {
-          throw new Error("args must be a string array of one owlgate command");
+        if (!Array.isArray(req.args) || !req.args.every((a): a is string => typeof a === "string") || req.args[0] === "serve") {
+          parseErr = "args must be a string array of one owlgate command";
+        } else {
+          args = req.args;
         }
-        write(`${JSON.stringify({ id, output: (await runCli(args, ctx)).output })}\n`);
       } catch (err) {
-        write(`${JSON.stringify({ id, error: err instanceof Error ? err.message : String(err) })}\n`);
+        parseErr = err instanceof Error ? err.message : String(err);
       }
-    });
+
+      if (parseErr !== null || !args) {
+        const errId = id;
+        const errMsg = parseErr ?? "invalid request";
+        chain = chain.then(() => {
+          emit({ id: errId, error: errMsg });
+        });
+      } else if (isReadOnlyServeCommand(args)) {
+        const p = executeRequest(id, args).finally(() => {
+          inFlight.delete(p);
+        });
+        inFlight.add(p);
+      } else {
+        const reqId = id;
+        const reqArgs = args;
+        chain = chain.then(() => executeRequest(reqId, reqArgs));
+      }
+    }
+    await Promise.allSettled([...inFlight]);
+    await chain;
+  } finally {
+    closed = true;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    try {
+      watcher?.close();
+    } catch {}
   }
-  await chain;
 }
 
 export async function runCliMain(): Promise<void> {

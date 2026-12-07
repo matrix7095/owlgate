@@ -9,6 +9,7 @@ import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteLedger } from "../../src/adapters/sqlite/ledger.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import {
+  clearEnvWorktreeCache,
   compareSemver,
   DEFAULT_RELEASE_TAG,
   ensureLocalCliAutoInstalled,
@@ -51,6 +52,7 @@ function createFakeOrca(opts: {
   readonly workspaces?: readonly OrcaWorkspaceInfo[];
   readonly projects?: readonly OrcaProjectInfo[];
   readonly settings?: Record<string, unknown>;
+  readonly storage?: Map<string, unknown>;
 }) {
   const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
   const posted: Array<{ event: string; payload: unknown }> = [];
@@ -60,7 +62,7 @@ function createFakeOrca(opts: {
   const closedTerminals: string[] = [];
   const createdCommands: string[] = [];
   const statusBar: Array<Record<string, unknown>> = [];
-  const storage = new Map<string, unknown>();
+  const storage = opts.storage ?? new Map<string, unknown>();
   let readAttempt = 0;
   let hookHandler: ((ev: { agent?: string; tool?: string; input?: Record<string, unknown> }) => unknown) | null = null;
 
@@ -154,6 +156,7 @@ function createFakeOrca(opts: {
     closedTerminals,
     createdCommands,
     statusBar,
+    storage,
     getHook: () => hookHandler,
   };
 }
@@ -274,7 +277,10 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
           ok: true,
           command: args[0] ?? "version",
           protocol_version: 1,
-          data: args[0] === "version" ? { version: gcpVersion, protocolRange: ">=1 <2" } : { runs: [] },
+          data:
+            args[0] === "version"
+              ? { version: gcpVersion, protocolRange: ">=1 <2" }
+              : { cliVersion: gcpVersion, protocolRange: ">=1 <2", runs: [] },
         },
       }),
     });
@@ -514,7 +520,11 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
           ok: true,
           output: {
             schema_version: 1, ok: true, command: args[0] ?? "ok", protocol_version: 1,
-            data: args[0] === "version" ? { version: "0.1.1", protocolRange: ">=1 <2" } : args[0] === "config" ? { repoSlug: "repo", repoRoot: "/repo", runs } : {},
+            data: args[0] === "version"
+              ? { version: "0.1.1", protocolRange: ">=1 <2" }
+              : args[0] === "config"
+                ? { cliVersion: "0.1.1", protocolRange: ">=1 <2", repoSlug: "repo", repoRoot: "/repo", runs }
+                : {},
           },
         }),
       })(fake.api);
@@ -1220,7 +1230,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
             ok: true,
             command: args[0] ?? "ok",
             protocol_version: 1,
-            data: args[0] === "version" ? { protocolRange: ">=1 <2" } : {},
+            data: args[0] === "version" ? { protocolRange: ">=1 <2" } : { cliVersion: "0.4.1", protocolRange: ">=1 <2" },
           },
         };
       },
@@ -1228,14 +1238,14 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     closeActivate(closeFake.api);
     await closeFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: "/previously-open" });
     dynamicWorkspaces = [];
-    const afterClose = (await closeFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: null })) as {
+    const afterClose = (await closeFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: null, force: true })) as {
       selectedRepo: string | null;
     };
     expect(afterClose.selectedRepo).toBeNull();
     await closeFake.handlers.get("config.update")!({ hostId: "local", overnightStart: "22:00" });
     expect(lastConfigSetArgs).not.toContain("--repo-root");
 
-    let failVersion = false;
+    let failConfig = false;
     const stalePrevFake = createFakeOrca({
       workspaces: [
         { id: "ws-a", hostId: "local", path: "/repo-a" },
@@ -1246,7 +1256,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       skipAutoInstallLocal: true,
       discoverCliHosts: () => ({ hosts: [] }),
       runLocal: (args) => {
-        if (args[0] === "version" && failVersion) return { ok: false, output: null, error: "version timeout" };
+        if (failConfig) return { ok: false, output: null, error: "config timeout" };
         return {
           ok: true,
           output: {
@@ -1254,10 +1264,11 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
             ok: true,
             command: args[0] ?? "ok",
             protocol_version: 1,
-            data:
-              args[0] === "version"
-                ? { protocolRange: ">=1 <2" }
-                : { config: { models: { roles: { reviewer: { agent: "codex", model: "gpt-a", effort: "high" } } } } },
+            data: {
+              cliVersion: "0.4.1",
+              protocolRange: ">=1 <2",
+              config: { models: { roles: { reviewer: { agent: "codex", model: "gpt-a", effort: "high" } } } },
+            },
           },
         };
       },
@@ -1270,7 +1281,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     const origNow = Date.now;
     try {
       Date.now = () => origNow() + 6 * 60_000;
-      failVersion = true;
+      failConfig = true;
       const snapB = (await stalePrevFake.handlers.get("snapshot.get")!({ hostId: "local", repoPath: "/repo-b" })) as {
         selectedRepo: string | null;
         configLoaded: boolean;
@@ -1370,11 +1381,11 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     await flush();
     expect(hostSelect().props["value"]).toBe("local");
 
+    // Cached snapshot must NOT overwrite existing fresh snapshot for the same host (4.3).
     listeners.get("snapshot.updated")?.({ ...makeSnap("local", []), cliVersion: "0.1.0-canary.8", cliUpdateAvailable: true, cliCanUpgrade: true, fromCache: true });
     setSettingsOpen(true);
-    const cachedBtns = nodes(Panel(), UI.Button, (n) => n.children.some((c) => typeof c === "string" && (c === "重装" || c.startsWith("升级"))));
-    expect(cachedBtns.length).toBeGreaterThan(0);
-    expect(cachedBtns.every((b) => b.props["disabled"] === true)).toBe(true);
+    const afterIgnoredCache = Panel();
+    expect(nodes(afterIgnoredCache, UI.Button, (n) => n.children.some((c) => typeof c === "string" && c.startsWith("升级")))).toHaveLength(0);
     for (const s of subs) s.dispose();
   });
 
@@ -1383,7 +1394,12 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     type WD = Parameters<typeof createPluginWorker>[0];
     const okCli = (command: string, data: Record<string, unknown> = {}) => ({ ok: true as const, output: { schema_version: 1 as const, ok: true as const, command, protocol_version: 1 as const, data } });
     const ver = (v: string) => okCli("version", { version: v, protocolRange: ">=1 <2" });
-    const verCli = (getVer: () => string) => (a: readonly string[]) => a[0] === "version" ? ver(getVer()) : okCli(a[0] ?? "ok");
+    const verCli = (getVer: () => string) => (a: readonly string[]) =>
+      a[0] === "version"
+        ? ver(getVer())
+        : a[0] === "config"
+          ? okCli("config", { cliVersion: getVer(), protocolRange: ">=1 <2" })
+          : okCli(a[0] ?? "ok");
     const envH = (n: string) => ({ kind: "environment" as const, hostId: `env:${n}`, label: n, envName: n });
     const bind = (f: FO, d: WD) => (createPluginWorker({ skipAutoInstallLocal: true, discoverCliHosts: () => ({ hosts: [] }), listEnvRepos: () => [], ...d })(f.api), f);
     const mkW = (d: WD, o: Parameters<typeof createFakeOrca>[0] = {}) => bind(createFakeOrca(o), d);
@@ -1432,7 +1448,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
       listEnvRepos: () => [{ path: "/srv/gcp-repo", name: "gcp-repo" }],
       fetchLatestTag: async () => ({ ok: true, tag: "v0.2.0" }),
       installPairedEnvCli: async (e, t) => (iTags.push(`${e}:${t ?? ""}`), (rVer = (t ?? "").replace(/^v/, "")), okM),
-      runRemote: rr((a) => a[0] === "version" ? ver(rVer) : a[0] === "show"
+      runRemote: rr((a) => a[0] === "version" ? ver(rVer) : a[0] === "config" ? okCli("config", { cliVersion: rVer, protocolRange: ">=1 <2" }) : a[0] === "show"
         ? okCli("show", { run: { run_id: a[1], repo: "owlgate", branch: "main", gate: "release-qa", decision: "APPROVED", status: "completed", head_sha: "1234567890abcdef", updated_at: "2026-12-06T16:40:00Z" }, events: [{ seq: 1, at: "2026-12-06T16:40:00Z", kind: "verdict_recorded", decision: "APPROVED", reason: "ok", evidence_ref: "src/app.ts:42", rollback_plan: "git revert 12345678" }], ...(a.includes("--open") ? { exportedPath: "/srv/gcp-repo/.owlgate/review/r-remote.owlgate" } : {}) })
         : okCli(a[0] ?? "ok")),
     }, { workspaces: [{ id: "ws-local", hostId: "local", path: "/local-repo" }] });
@@ -1596,7 +1612,7 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect((await fetchLatestReleaseTag((async () => mkResp([{ name: `v1.0.${++op}` }], op < 11 ? `<https://api.github.com/repos/matrix7095/owlgate/tags?page=${op + 1}>; rel="next"` : undefined)) as typeof fetch)).ok).toBe(false);
 
     let ordP = false, fc = true;
-    const cs = pwr(), ch = pwr(), of = mkW({ runLocal: async ([c]) => { if (c === "pause") ordP = true; if (c === "config" && fc) { fc = false; cs.resolve(); await ch.promise; } return c === "version" ? ver("0.1.0") : okCli(c ?? "ok", { paused: ordP }); } });
+    const cs = pwr(), ch = pwr(), of = mkW({ runLocal: async ([c]) => { if (c === "pause") ordP = true; if (c === "config" && fc) { fc = false; cs.resolve(); await ch.promise; } return c === "version" ? ver("0.1.0") : okCli(c ?? "ok", { cliVersion: "0.1.0", protocolRange: ">=1 <2", paused: ordP }); } });
     const op0 = snap(of);
     await cs.promise;
     const pp0 = call(of, "dispatch.pause", { hostId: "local", action: "pause" });
@@ -1606,19 +1622,19 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     expect((await snap(of)).paused).toBe(true);
 
     let bf = false;
-    const df = mkE("DropBox", { runRemote: rr((a) => (a[0] === "version" ? verC9(a) : bf ? failR("lost") : okCli(a[0] ?? "ok", { paused: true, presenceMode: "resting" }))) });
+    const df = mkE("DropBox", { runRemote: rr((a) => (a[0] === "version" ? verC9(a) : bf ? failR("lost") : okCli(a[0] ?? "ok", { cliVersion: "0.1.0", protocolRange: ">=1 <2", paused: true, presenceMode: "resting" }))) });
     await snap(df, "env:DropBox");
     bf = true;
     expect(await snap(df, "env:DropBox", { repoPath: "/bust" })).toMatchObject({ paused: true, hosts: expect.arrayContaining([expect.objectContaining({ hostId: "env:DropBox", stale: true })]) });
 
     let m11: "on" | "hold" | "off" = "on", hdc = 0;
-    const s11 = pwr(), r11 = pwr(), f11 = mkW({ discoverCliHosts: () => ((hdc += 1), { hosts: [] }), runLocal: async ([c]) => (c === "version" ? ver("0.1.0-canary.9") : c === "pause" ? okCli("pause") : m11 === "hold" && c === "config" ? (s11.resolve(), await r11.promise, okCli("config", { paused: true })) : m11 === "off" ? failR("off") : okCli(c ?? "ok", { paused: false })) }, { workspaces: [{ id: "w11", path: "/repo", hostId: "local" }] });
+    const s11 = pwr(), r11 = pwr(), f11 = mkW({ discoverCliHosts: () => ((hdc += 1), { hosts: [] }), runLocal: async ([c]) => (c === "version" ? ver("0.1.0-canary.9") : c === "pause" ? okCli("pause") : m11 === "hold" && c === "config" ? (s11.resolve(), await r11.promise, okCli("config", { cliVersion: "0.1.0-canary.9", protocolRange: ">=1 <2", paused: true })) : m11 === "off" ? failR("off") : okCli(c ?? "ok", { cliVersion: "0.1.0-canary.9", protocolRange: ">=1 <2", paused: false })) }, { workspaces: [{ id: "w11", path: "/repo", hostId: "local" }] });
     await snap(f11);
     m11 = "hold";
     const pa11 = call(f11, "dispatch.pause", { hostId: "local", action: "pause" });
     await s11.promise;
     m11 = "off";
-    expect((await snap(f11, "local", { repoPath: "/repo" })).hosts[0]?.stale).toBe(true);
+    expect((await snap(f11, "local", { repoPath: "/repo", force: true })).hosts[0]?.stale).toBe(true);
     r11.resolve();
     await pa11;
     expect(f11.posted.some((p) => !(p.payload as { hosts: Array<{ stale: boolean }> }).hosts[0]?.stale)).toBe(false);
@@ -1645,25 +1661,26 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     let p14 = false;
     const s14 = pwr(), r14 = pwr(), f14 = createFakeOrca({}), hc14 = f14.api.host.call;
     f14.api.host.call = async (m, a) => (p14 && m === "workspace.list" ? (s14.resolve(), await r14.promise, hc14(m, a)) : hc14(m, a));
-    bind(f14, { runLocal: ([c]) => (c === "pause" && (p14 = true), c === "version" ? ver("1.0.0") : okCli(c ?? "ok", { paused: p14 })) });
+    bind(f14, { runLocal: ([c]) => (c === "pause" && (p14 = true), c === "version" ? ver("1.0.0") : okCli(c ?? "ok", { cliVersion: "1.0.0", protocolRange: ">=1 <2", paused: p14 })) });
     await snap(f14);
     const act14 = call(f14, "dispatch.pause", { hostId: "local", action: "pause" });
     await s14.promise;
     const poll14 = snap(f14);
     r14.resolve();
     await Promise.all([act14, poll14]);
+    await vi.waitFor(() => expect(f14.posted.length).toBeGreaterThan(0));
     expect([(f14.posted.at(-1)?.payload as { paused?: boolean } | undefined)?.paused, (await snap(f14)).paused]).toEqual([true, true]);
 
     let coldOff = false;
-    const f14Off = createFakeOrca({}), coldDeps: WD = { discoverCliHosts: envD("Cold"), runRemote: rr((a) => (coldOff ? failR("offline") : a[0] === "version" ? verC9(a) : okCli("config", { runs: [{ run_id: "r-old", repo: "d", gate: "release-qa", decision: "APPROVED", status: "completed", updated_at: "2026-12-05T00:00:00Z" }] }))) };
+    const f14Off = createFakeOrca({}), coldDeps: WD = { discoverCliHosts: envD("Cold"), runRemote: rr((a) => (coldOff ? failR("offline") : a[0] === "version" ? verC9(a) : okCli("config", { cliVersion: "0.1.0", protocolRange: ">=1 <2", runs: [{ run_id: "r-old", repo: "d", gate: "release-qa", decision: "APPROVED", status: "completed", updated_at: "2026-12-05T00:00:00Z" }] }))) };
     bind(f14Off, coldDeps);
     expect((await snap(f14Off, "env:Cold")).recentRuns).toHaveLength(1);
     coldOff = true;
     bind(f14Off, coldDeps);
-    expect([(await snap(f14Off, "env:Cold")).recentRuns.length, (await call(f14Off, "snapshot.cached", { hostId: "env:Cold" })).snapshot?.recentRuns.length]).toEqual([1, 1]);
+    expect([(await snap(f14Off, "env:Cold", { force: true })).recentRuns.length, (await call(f14Off, "snapshot.cached", { hostId: "env:Cold" })).snapshot?.recentRuns.length]).toEqual([1, 1]);
 
     let firstV = true;
-    const vs15 = pwr(), vr15 = pwr(), fv15 = mkW({ runLocal: async ([c]) => (c === "version" ? (firstV ? ((firstV = false), vs15.resolve(), await vr15.promise, ver("1.0.0")) : ver("1.0.1")) : okCli(c ?? "ok")) });
+    const vs15 = pwr(), vr15 = pwr(), fv15 = mkW({ runLocal: async ([c]) => (c === "config" ? (firstV ? ((firstV = false), vs15.resolve(), await vr15.promise, okCli("config", { cliVersion: "1.0.0", protocolRange: ">=1 <2" })) : okCli("config", { cliVersion: "1.0.1", protocolRange: ">=1 <2" })) : okCli(c ?? "ok")) });
     const oldV = snap(fv15);
     await vs15.promise;
     expect((await snap(fv15, "local", { force: true })).cliVersion).toBe("1.0.1");
@@ -1694,5 +1711,360 @@ describe("M2 Plugin: worker, remote framed channel, hooks, L2 presentation, and 
     failCustom = true;
     const s17b = await snap(f17, "direct-ssh:build", { force: true });
     expect([s17b.hostId, hostsOf(s17b).includes("direct-ssh:build")]).toEqual(["direct-ssh:build", true]);
+  });
+
+  it("returns cached snapshot immediately (SWR) and posts snapshot.updated once remote resolves", async () => {
+    const cachedSnap: CockpitSnapshot = {
+      hostId: "env:SwrBox",
+      hosts: [
+        { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: null, errorMessage: null },
+        { hostId: "env:SwrBox", label: "SwrBox", reachable: true, stale: false, lastSuccessIso: "2026-12-07T00:00:00Z", errorMessage: null },
+      ],
+      repos: [{ path: "/srv/app", name: "app" }],
+      selectedRepo: "/srv/app",
+      repoInitialized: true,
+      configLoaded: true,
+      protocolCompatible: true,
+      protocolNotice: null,
+      defenseTier: "detect",
+      defenseDetail: { prePushHookInstalled: true, keyExists: true, keyModeOk: true, forgeType: "github", forgeTokenPresent: true },
+      afkPrerequisites: { unlocked: false, missing: [] },
+      presenceMode: "online",
+      presenceExpiresAt: null,
+      paused: false,
+      overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "UTC", progressPct: 0 },
+      roleChains: { reviewer: { crossFamily: true, chain: [] }, oracle: { crossFamily: true, chain: [] } },
+      availableModels: [],
+      firstRoundPassRate7d: 1,
+      unauditedMergedCount: 0,
+      ketchupBanner: { mergedPrs: 0, delegatedDecisions: 0, pendingEscalations: 0 },
+      pendingEscalations: [],
+      activeRuns: [],
+      recentRuns: [],
+      cliVersion: "0.4.0",
+      pluginVersion: PLUGIN_VERSION,
+      refreshedAt: "2026-12-07T00:00:00Z",
+    };
+    const storage = new Map<string, unknown>([["snapshot:env:SwrBox", cachedSnap]]);
+    const fake = createFakeOrca({ storage });
+    const remoteDeferred = Promise.withResolvers<void>();
+    let remoteResolved = false;
+
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:SwrBox", label: "SwrBox", envName: "SwrBox" }] }),
+      listEnvRepos: () => [{ path: "/srv/app", name: "app" }],
+      runRemote: async () => {
+        await remoteDeferred.promise;
+        remoteResolved = true;
+        return {
+          ok: true,
+          output: {
+            schema_version: 1,
+            ok: true,
+            command: "config",
+            protocol_version: 1,
+            data: { cliVersion: "0.5.0", protocolRange: ">=1 <2", paused: true, runs: [] },
+          },
+        };
+      },
+    })(fake.api);
+
+    const immediate = (await fake.handlers.get("snapshot.get")!({ hostId: "env:SwrBox" })) as CockpitSnapshot;
+    expect(remoteResolved).toBe(false);
+    expect(immediate.fromCache).toBe(true);
+    expect(immediate.cliVersion).toBe("0.4.0");
+    expect(fake.posted.filter((p) => p.event === "snapshot.updated")).toHaveLength(0);
+
+    remoteDeferred.resolve();
+    await vi.waitFor(() => {
+      const updates = fake.posted.filter((p) => p.event === "snapshot.updated");
+      expect(updates).toHaveLength(1);
+      expect(updates[0]!.payload).toMatchObject({ hostId: "env:SwrBox", cliVersion: "0.5.0", paused: true });
+      expect((updates[0]!.payload as CockpitSnapshot).fromCache).not.toBe(true);
+    });
+  });
+
+  it("fetches remote snapshot in a single config show roundtrip without calling version, and falls back to status on config show failure", async () => {
+    const calls1: string[][] = [];
+    const fake1 = createFakeOrca({});
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:OneShot", label: "OneShot", envName: "OneShot" }] }),
+      listEnvRepos: () => [{ path: "/srv/repo", name: "repo" }],
+      runRemote: async (_o, _h, args) => {
+        calls1.push([...args]);
+        return {
+          ok: true,
+          output: {
+            schema_version: 1,
+            ok: true,
+            command: "config",
+            protocol_version: 1,
+            data: { cliVersion: "0.5.0", protocolRange: ">=1 <2", runs: [] },
+          },
+        };
+      },
+    })(fake1.api);
+
+    const snap1 = (await fake1.handlers.get("snapshot.get")!({ hostId: "env:OneShot", force: true })) as CockpitSnapshot;
+    expect(calls1).toHaveLength(1);
+    expect(calls1[0]!.slice(0, 2)).toEqual(["config", "show"]);
+    expect(calls1.some((c) => c[0] === "version")).toBe(false);
+    expect(snap1.cliVersion).toBe("0.5.0");
+    expect(snap1.protocolCompatible).toBe(true);
+
+    const calls2: string[][] = [];
+    const fake2 = createFakeOrca({});
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:CfgFail", label: "CfgFail", envName: "CfgFail" }] }),
+      listEnvRepos: () => [{ path: "/srv/repo", name: "repo" }],
+      runRemote: async (_o, _h, args) => {
+        calls2.push([...args]);
+        if (args[0] === "config") return { ok: false, output: null, error: "not initialized" };
+        return {
+          ok: true,
+          output: {
+            schema_version: 1,
+            ok: true,
+            command: "status",
+            protocol_version: 1,
+            data: { paused: true, runs: [] },
+          },
+        };
+      },
+    })(fake2.api);
+
+    const snap2 = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:CfgFail", force: true })) as CockpitSnapshot;
+    expect(calls2).toHaveLength(2);
+    expect(calls2[0]!.slice(0, 2)).toEqual(["config", "show"]);
+    expect(calls2[1]).toEqual(["status"]);
+    expect(snap2.configLoaded).toBe(false);
+    expect(snap2.paused).toBe(true);
+    expect(snap2.protocolCompatible).toBe(true);
+  });
+
+  it("persists paired-env repos in storage so a restarted worker skips listEnvRepos", async () => {
+    const sharedStorage = new Map<string, unknown>();
+    let listCalls1 = 0;
+    const fake1 = createFakeOrca({ storage: sharedStorage });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:PersistBox", label: "PersistBox", envName: "PersistBox" }] }),
+      listEnvRepos: () => {
+        listCalls1 += 1;
+        return [{ path: "/srv/persisted-repo", name: "persisted-repo" }];
+      },
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: "0.5.0", protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(fake1.api);
+
+    const firstSnap = (await fake1.handlers.get("snapshot.get")!({ hostId: "env:PersistBox", force: true })) as CockpitSnapshot;
+    expect(listCalls1).toBe(1);
+    expect(firstSnap.repos).toEqual([{ path: "/srv/persisted-repo", name: "persisted-repo" }]);
+    const savedWt = sharedStorage.get("envWorktree:PersistBox") as Record<string, unknown>;
+    expect(savedWt).toEqual({
+      selector: "",
+      isWindows: false,
+      repos: [{ path: "/srv/persisted-repo", name: "persisted-repo" }],
+    });
+
+    // Simulate full restart: clear module cache, construct brand new worker sharing the same storage.
+    clearEnvWorktreeCache("PersistBox");
+    let listCalls2 = 0;
+    const fake2 = createFakeOrca({ storage: sharedStorage });
+    createPluginWorker({
+      skipAutoInstallLocal: true,
+      localStateDir: null,
+      discoverCliHosts: () => ({ hosts: [{ kind: "environment", hostId: "env:PersistBox", label: "PersistBox", envName: "PersistBox" }] }),
+      listEnvRepos: () => {
+        listCalls2 += 1;
+        return [{ path: "/srv/should-not-run", name: "nope" }];
+      },
+      runRemote: async () => ({
+        ok: true,
+        output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { cliVersion: "0.5.0", protocolRange: ">=1 <2", runs: [] } },
+      }),
+    })(fake2.api);
+
+    const secondSnap = (await fake2.handlers.get("snapshot.get")!({ hostId: "env:PersistBox", force: true })) as CockpitSnapshot;
+    expect(listCalls2).toBe(0);
+    expect(secondSnap.repos).toEqual([{ path: "/srv/persisted-repo", name: "persisted-repo" }]);
+  });
+
+  it("panel enables read-only buttons on cache, unlocks write buttons on fresh snapshot, keeps write buttons enabled during refreshing, and never overwrites fresh with cache", async () => {
+    const panelSrc = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
+    const { code } = transformSync(panelSrc, { loader: "tsx", format: "cjs", jsxFactory: "h", jsxFragment: "Fragment", target: "es2022" });
+    type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+    const mk = (name: string) => Object.assign((props: Record<string, unknown>) => ({ type: name, props, children: [] }), { displayName: name });
+    const UI = {
+      Badge: mk("Badge"), Box: mk("Box"), Button: mk("Button"), Callout: mk("Callout"), Code: mk("Code"),
+      CodeView: mk("CodeView"), Collapsible: mk("Collapsible"), EmptyState: mk("EmptyState"), Grid: mk("Grid"),
+      Heading: mk("Heading"), IconButton: mk("IconButton"), Image: mk("Image"), Input: mk("Input"),
+      KeyValue: mk("KeyValue"), List: mk("List"), ListItem: mk("ListItem"), Row: mk("Row"), Select: mk("Select"),
+      Separator: mk("Separator"), Slider: mk("Slider"), Spinner: mk("Spinner"), Stack: mk("Stack"),
+      Switch: mk("Switch"), Tab: mk("Tab"), Tabs: mk("Tabs"), Text: mk("Text"),
+    };
+    const listeners = new Map<string, (payload: unknown) => void>();
+    const diagEvents: Array<{ event: string; detail: string }> = [];
+    let snapGetImpl: (payload: unknown) => Promise<unknown> = () => new Promise(() => {});
+    const fakeOrca = {
+      ...UI,
+      atom: <T,>(kOrInit: unknown, init?: T) => ({ value: init === undefined ? kOrInit : init }),
+      read: <T,>(a: { value: T }) => a.value,
+      set: <T,>(a: { value: T }, v: T) => { a.value = v; },
+      env: { locale: "zh-CN", theme: { colorScheme: "dark" }, client: "desktop" },
+      files: { saveAs: () => Promise.resolve({ status: "cancelled" }) },
+      plugin: {
+        request: (method: string, payload?: unknown) => {
+          if (method === "snapshot.get") return snapGetImpl(payload);
+          if (method === "snapshot.cached") return Promise.resolve({ snapshot: null, hosts: [], models: [] });
+          if (method === "models.list") return Promise.resolve({ ok: true, source: "orca", models: [] });
+          if (method === "diagnostics.list") return Promise.resolve({ entries: [], reportText: "" });
+          if (method === "diagnostics.record") {
+            const p = payload as { event?: string; detail?: string };
+            if (p.event) diagEvents.push({ event: p.event, detail: p.detail ?? "" });
+            return Promise.resolve({ ok: true });
+          }
+          return Promise.resolve({ ok: true });
+        },
+        on: (ev: string, cb: (p: unknown) => void) => {
+          listeners.set(ev, cb);
+          return { dispose: () => { listeners.delete(ev); } };
+        },
+      },
+    };
+    const mod = { exports: {} as Record<string, unknown> };
+    new Function("require", "module", "exports", "h", "Fragment", code)(
+      (id: string) => { if (id === "orca") return fakeOrca; throw new Error(`unexpected ${id}`); },
+      mod,
+      mod.exports,
+      (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children }),
+      Symbol.for("Fragment"),
+    );
+    const Panel = mod.exports["default"] as () => Node;
+    const setup = mod.exports["setup"] as (ctx: { visible: { value: boolean }; subscriptions: Array<{ dispose(): void }> }) => void;
+
+    const findNodes = (node: unknown, pred: (n: Node) => boolean, out: Node[] = []): Node[] => {
+      if (!node || typeof node !== "object") return out;
+      if (Array.isArray(node)) { for (const x of node) findNodes(x, pred, out); return out; }
+      const n = node as Node;
+      if (pred(n)) out.push(n);
+      if (n.props && "children" in n.props) findNodes(n.props["children"], pred, out);
+      if (Array.isArray(n.children)) findNodes(n.children, pred, out);
+      return out;
+    };
+    const textOf = (n: Node): string => n.children.filter((c): c is string => typeof c === "string").join("");
+    const btn = (tree: Node, label: string) => findNodes(tree, (n) => n.type === UI.Button && textOf(n).includes(label))[0]!;
+    const iconBtn = (tree: Node, label: string) => findNodes(tree, (n) => n.type === UI.IconButton && n.props["label"] === label)[0]!;
+
+    const baseSnap = (overrides: Partial<CockpitSnapshot> = {}): CockpitSnapshot => ({
+      hostId: "local",
+      hosts: [{ hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: "2026-12-07T00:00:00Z", errorMessage: null }],
+      repos: [{ path: "/repo", name: "owlgate" }],
+      selectedRepo: "/repo",
+      repoInitialized: true,
+      configLoaded: true,
+      protocolCompatible: true,
+      protocolNotice: null,
+      defenseTier: "detect",
+      defenseDetail: { prePushHookInstalled: true, keyExists: true, keyModeOk: true, forgeType: "github", forgeTokenPresent: true },
+      afkPrerequisites: { unlocked: false, missing: [] },
+      presenceMode: "online",
+      presenceExpiresAt: null,
+      paused: false,
+      overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "UTC", progressPct: 0 },
+      roleChains: { reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2", effort: "high" }] }, oracle: { crossFamily: true, chain: [] } },
+      availableModels: [{ id: "codex/gpt-6.2", agent: "codex", model: "gpt-6.2", family: "openai" }],
+      firstRoundPassRate7d: 1,
+      unauditedMergedCount: 0,
+      ketchupBanner: { mergedPrs: 0, delegatedDecisions: 0, pendingEscalations: 1 },
+      pendingEscalations: [{ id: "esc-1", repo: "owlgate", tier: "L2", summary: "need decision", runId: "esc-1", orchestrationTaskId: null, workspaceId: "ws-1", terminalId: "term-1" }],
+      activeRuns: [],
+      recentRuns: [],
+      cliVersion: "0.4.0",
+      pluginVersion: "0.5.0",
+      latestCliVersion: "0.5.0",
+      cliUpdateAvailable: true,
+      cliCanUpgrade: true,
+      liveEvents: true,
+      refreshedAt: new Date().toISOString(),
+      ...overrides,
+    });
+
+    const subs: Array<{ dispose(): void }> = [];
+    const flush = () => new Promise<void>((r) => setImmediate(r));
+    const initialDeferred = Promise.withResolvers<unknown>();
+    snapGetImpl = () => initialDeferred.promise;
+
+    setup({ visible: { value: true }, subscriptions: subs });
+    try {
+      // 1. Cached snapshot arrives first (fromCache: true).
+      listeners.get("snapshot.updated")?.(baseSnap({ fromCache: true, cliVersion: "0.4.0" }));
+      const cachedTree = Panel();
+      // Read-only buttons MUST be enabled while displaying cache.
+      expect(iconBtn(cachedTree, "刷新").props["disabled"]).toBeFalsy();
+      expect(btn(cachedTree, "查看详情").props["disabled"]).toBeFalsy();
+      expect(btn(cachedTree, "回到主会话").props["disabled"]).toBeFalsy();
+      // Write buttons MUST be disabled while displaying cache.
+      expect(btn(cachedTree, "标记已处理").props["disabled"]).toBe(true);
+      expect(btn(cachedTree, "托管 8h").props["disabled"]).toBe(true);
+      expect(iconBtn(cachedTree, "暂停派发").props["disabled"]).toBe(true);
+      expect(btn(cachedTree, "升级").props["disabled"]).toBe(true);
+      // Open Settings -> Defense to check repo write buttons & Check Update (read-only) & Model picker (read-only).
+      (iconBtn(cachedTree, "设置").props["onPress"] as () => void)();
+      const settingsCached = Panel();
+      const pickerItems = findNodes(settingsCached, (n) => n.type === UI.ListItem);
+      expect(pickerItems.length).toBeGreaterThan(0);
+      expect(pickerItems[0]!.props["disabled"]).toBeFalsy();
+      expect(btn(settingsCached, "检查更新").props["disabled"]).toBeFalsy();
+      expect(btn(settingsCached, "安装钩子").props["disabled"]).toBe(true);
+      expect(btn(settingsCached, "体检").props["disabled"]).toBe(true);
+
+      // 2. Fresh snapshot arrives (fromCache !== true) -> write buttons unlock.
+      initialDeferred.resolve(baseSnap({ cliVersion: "0.5.0", paused: false, cliUpdateAvailable: true }));
+      await flush();
+      const liveSettingsTree = Panel();
+      expect(btn(liveSettingsTree, "安装钩子").props["disabled"]).toBe(false);
+      expect(btn(liveSettingsTree, "体检").props["disabled"]).toBe(false);
+      // Return to overview to check overview/footer write buttons.
+      (iconBtn(liveSettingsTree, "设置").props["onPress"] as () => void)();
+      const liveTree = Panel();
+      expect(btn(liveTree, "标记已处理").props["disabled"]).toBe(false);
+      expect(btn(liveTree, "托管 8h").props["disabled"]).toBe(false);
+      expect(iconBtn(liveTree, "暂停派发").props["disabled"]).toBe(false);
+
+      // 3. Trigger a background refresh (refreshing === true) -> write buttons MUST STAY enabled.
+      const bgRefreshDeferred = Promise.withResolvers<unknown>();
+      snapGetImpl = () => bgRefreshDeferred.promise;
+      (iconBtn(liveTree, "刷新").props["onPress"] as () => void)();
+      const refreshingTree = Panel();
+      expect(btn(refreshingTree, "标记已处理").props["disabled"]).toBe(false);
+      expect(btn(refreshingTree, "托管 8h").props["disabled"]).toBe(false);
+      expect(iconBtn(refreshingTree, "暂停派发").props["disabled"]).toBe(false);
+      expect(findNodes(refreshingTree, (n) => n.type === UI.Spinner)).toHaveLength(1);
+      expect(findNodes(refreshingTree, (n) => n.type === UI.Text && textOf(n).startsWith("更新于 "))).toHaveLength(1);
+
+      // 4. Test 14: A stale cached snapshot (fromCache: true) arriving after fresh MUST NOT overwrite fresh snapshot.
+      listeners.get("snapshot.updated")?.(baseSnap({ fromCache: true, cliVersion: "0.3.0", paused: true }));
+      const afterLateCache = Panel();
+      expect(findNodes(afterLateCache, (n) => n.type === UI.Text && textOf(n).includes("CLI v0.5.0"))).toHaveLength(1);
+      expect(findNodes(afterLateCache, (n) => n.type === UI.Text && textOf(n).includes("CLI v0.3.0"))).toHaveLength(0);
+      expect(iconBtn(afterLateCache, "暂停派发")).toBeDefined();
+
+      // Timing logs recorded once each.
+      expect(diagEvents.filter((e) => e.event === "panel.firstPaint")).toHaveLength(1);
+      expect(diagEvents.filter((e) => e.event === "panel.firstPaint")[0]!.detail).toContain("fromCache=true");
+      expect(diagEvents.filter((e) => e.event === "panel.interactive")).toHaveLength(1);
+    } finally {
+      for (const s of subs) s.dispose();
+    }
   });
 });

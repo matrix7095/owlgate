@@ -26,6 +26,7 @@ import { SqliteLedger } from "../../../adapters/sqlite/ledger.js";
 import type { OwlGateConfig } from "../../../contracts/index.js";
 import { evaluateAfkPrerequisites, isValidIanaTimezone, resolvePresence, type PresenceOverride } from "../../../kernel/presence.js";
 import { evaluateEscalations } from "../../../kernel/escalations.js";
+import { PROTOCOL_RANGE } from "../../../kernel/ports.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
 
@@ -74,7 +75,7 @@ function parseAgentModelSpec(spec: string): { readonly agent: string; readonly m
   return { agent: spec.slice(0, idx).trim(), model: spec.slice(idx + 1).trim() };
 }
 
-export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
+export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion = "") {
   const sub = args.positionals[1] ?? "show";
   const rawRoot = stringFlag(args.flags, "repo-root") ?? ctx.cwd;
 
@@ -229,6 +230,8 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       ];
 
       return okOutput("config", {
+        cliVersion,
+        protocolRange: PROTOCOL_RANGE,
         repoRoot,
         repoSlug,
         initialized: loadedConfig !== null,

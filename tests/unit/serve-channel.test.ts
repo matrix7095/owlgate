@@ -1,11 +1,11 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
-import { serveCli } from "../../src/apps/cli/index.js";
+import { describe, expect, it, vi } from "vitest";
+import { serveCli, type CliExecutionResult } from "../../src/apps/cli/index.js";
 import {
   buildPairedEnvCommand,
   clipboardCommands,
@@ -16,7 +16,16 @@ import {
   readSshConfigAliasesFromFile,
   sameHostAddress,
 } from "../../src/apps/plugin/orca-env.js";
-import { SshServeChannel, sshEnv, sshServeCommand } from "../../src/apps/plugin/transport.js";
+import {
+  describeHostConnection,
+  resetDirectSshChannel,
+  SshServeChannel,
+  sshEnv,
+  sshMuxArgs,
+  sshServeCommand,
+  trySshServe,
+  type ServeEventPayload,
+} from "../../src/apps/plugin/transport.js";
 
 function fakeSsh() {
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
@@ -28,16 +37,133 @@ function fakeSsh() {
 }
 
 const okVersion = { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "9.9.9" } };
+const mkCliRes = (command: string, data: Record<string, unknown> = {}): CliExecutionResult => ({
+  exitCode: 0,
+  framed: false,
+  output: { schema_version: 1, ok: true, command, protocol_version: 1, data },
+});
 
 describe("owlgate serve", () => {
   it("answers each request line by id and refuses bad or nested requests", async () => {
     const input = new PassThrough(), lines: Record<string, unknown>[] = [];
-    const done = serveCli(input, (l) => lines.push(JSON.parse(l) as Record<string, unknown>), { cwd: process.cwd() });
+    const done = serveCli(input, (l) => lines.push(JSON.parse(l) as Record<string, unknown>), { cwd: process.cwd() }, { watchDir: null });
     input.end(['{"id":"a","args":["version"]}', "not json", '{"id":"b","args":["serve"]}', '{"id":"c","args":[1]}', ""].join("\n"));
     await done;
     expect(lines[0]).toEqual({ ready: true });
-    expect(lines[1]).toMatchObject({ id: "a", output: { ok: true, command: "version", data: { features: ["serve"] } } });
-    expect(lines.slice(2).map((l) => [l["id"], typeof l["error"]])).toEqual([[null, "string"], ["b", "string"], ["c", "string"]]);
+    expect(lines.find((l) => l["id"] === "a")).toMatchObject({ id: "a", output: { ok: true, command: "version", data: { features: ["serve"] } } });
+    const errs = lines.slice(1).filter((l) => typeof l["error"] === "string");
+    expect(errs.map((l) => l["id"])).toEqual([null, "b", "c"]);
+  });
+
+  it("runs read-only commands concurrently so a later fast request finishes before a slow 500ms one", async () => {
+    const input = new PassThrough();
+    const order: string[] = [];
+    const done = serveCli(
+      input,
+      (l) => {
+        const parsed = JSON.parse(l) as { id?: string };
+        if (parsed.id) order.push(parsed.id);
+      },
+      { cwd: process.cwd() },
+      {
+        watchDir: null,
+        run: async (args) => {
+          if (args[0] === "config" && args[1] === "show") {
+            await new Promise((r) => setTimeout(r, 500));
+            return mkCliRes("config", { slow: true });
+          }
+          await new Promise((r) => setTimeout(r, 10));
+          return mkCliRes(args[0] ?? "version", { fast: true });
+        },
+      },
+    );
+    input.end(['{"id":"slow","args":["config","show"]}', '{"id":"fast","args":["version"]}', ""].join("\n"));
+    await done;
+    expect(order).toEqual(["fast", "slow"]);
+  });
+
+  it("executes write commands serially in arrival order", async () => {
+    const input = new PassThrough();
+    const timeline: string[] = [];
+    const done = serveCli(
+      input,
+      () => {},
+      { cwd: process.cwd() },
+      {
+        watchDir: null,
+        run: async (args) => {
+          const cmd = args[0] ?? "";
+          timeline.push(`start:${cmd}`);
+          await new Promise((r) => setTimeout(r, cmd === "pause" ? 60 : 5));
+          timeline.push(`end:${cmd}`);
+          return mkCliRes(cmd);
+        },
+      },
+    );
+    input.end(['{"id":"w1","args":["pause"]}', '{"id":"w2","args":["resume"]}', ""].join("\n"));
+    await done;
+    expect(timeline).toEqual(["start:pause", "end:pause", "start:resume", "end:resume"]);
+  });
+
+  it("writes complete JSON-parseable lines atomically under concurrent load", async () => {
+    const input = new PassThrough();
+    const rawWrites: string[] = [];
+    const done = serveCli(
+      input,
+      (chunk) => rawWrites.push(chunk),
+      { cwd: process.cwd() },
+      {
+        watchDir: null,
+        run: async (args) => {
+          await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 15)));
+          return mkCliRes(args[0] ?? "status", { payload: "x".repeat(4_000), arg: args[1] ?? "" });
+        },
+      },
+    );
+    const reqs = Array.from({ length: 12 }, (_, i) => JSON.stringify({ id: `r-${i}`, args: ["status", String(i)] }));
+    input.end(`${reqs.join("\n")}\n`);
+    await done;
+    expect(rawWrites).toHaveLength(13); // 1 ready + 12 replies
+    for (const chunk of rawWrites) {
+      expect(chunk.endsWith("\n")).toBe(true);
+      expect(chunk.slice(0, -1)).not.toContain("\n");
+      expect(() => JSON.parse(chunk)).not.toThrow();
+    }
+  });
+
+  it("emits debounced ledger.changed event when ledger sqlite/wal changes and tolerates missing watchDir", async () => {
+    const missingInput = new PassThrough();
+    const missingLines: string[] = [];
+    const missingDone = serveCli(missingInput, (l) => missingLines.push(l), { cwd: process.cwd() }, { watchDir: "/nonexistent/owlgate-watch-dir-xyz" });
+    missingInput.end('{"id":"1","args":["version"]}\n');
+    await missingDone;
+    expect(missingLines.map((l) => JSON.parse(l))).toEqual([
+      { ready: true },
+      expect.objectContaining({ id: "1", output: expect.objectContaining({ ok: true }) }),
+    ]);
+
+    const dir = mkdtempSync(join(tmpdir(), "og-serve-watch-"));
+    try {
+      const input = new PassThrough();
+      const events: Record<string, unknown>[] = [];
+      const done = serveCli(
+        input,
+        (l) => {
+          const parsed = JSON.parse(l) as Record<string, unknown>;
+          if (parsed["event"]) events.push(parsed);
+        },
+        { cwd: process.cwd() },
+        { watchDir: dir, debounceMs: 50 },
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      writeFileSync(join(dir, "ledger.v1.sqlite-wal"), "change-1");
+      writeFileSync(join(dir, "ledger.v1.sqlite-wal"), "change-2");
+      await vi.waitFor(() => expect(events).toEqual([{ event: "ledger.changed" }]), { timeout: 2_000 });
+      input.end();
+      await done;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -63,21 +189,56 @@ describe("SshServeChannel", () => {
     f.reply({ serve: false });
     expect(await p).toBeNull();
     expect(ch.closed).toBe(true);
+    expect(ch.serveUnsupported).toBe(true);
   });
 
-  it("starts a queued request's deadline only when the requests ahead of it are answered", async () => {
+  it("keeps channel open on a single request timeout so the next request succeeds", async () => {
     const f = fakeSsh();
     const ch = new SshServeChannel("me@host", () => f.child);
     f.reply({ ready: true });
-    const action = ch.request(["pause"], 500), poll = ch.request(["status"], 30);
-    await new Promise((r) => setTimeout(r, 60));
-    f.reply({ id: "1", output: okVersion });
-    expect(await action).toMatchObject({ ok: true });
+    const slow = ch.request(["status"], 25);
+    expect(await slow).toMatchObject({ ok: false, stale: true, error: expect.stringContaining("timeout") });
     expect(ch.closed).toBe(false);
-    expect(await poll).toMatchObject({ ok: false, error: expect.stringContaining("timeout") });
+
+    const next = ch.request(["version"], 5_000);
+    await new Promise((r) => setTimeout(r, 10));
+    f.reply({ id: "2", output: okVersion });
+    expect(await next).toMatchObject({ ok: true, output: { data: { version: "9.9.9" } } });
+    expect(ch.closed).toBe(false);
+    ch.close();
   });
 
-  it("closes instead of crashing when the SSH input pipe breaks", async () => {
+  it("closes channel after 3 consecutive request timeouts with no output", async () => {
+    const f = fakeSsh();
+    const ch = new SshServeChannel("me@host", () => f.child);
+    f.reply({ ready: true });
+    expect(await ch.request(["status"], 15)).toMatchObject({ ok: false, stale: true });
+    expect(ch.closed).toBe(false);
+    expect(await ch.request(["status"], 15)).toMatchObject({ ok: false, stale: true });
+    expect(ch.closed).toBe(false);
+    expect(await ch.request(["status"], 15)).toMatchObject({ ok: false, stale: true });
+    expect(ch.closed).toBe(true);
+  });
+
+  it("dispatches event lines via onEvent without disturbing in-flight requests", async () => {
+    const f = fakeSsh();
+    const received: Array<{ target: string; event: ServeEventPayload }> = [];
+    const ch = new SshServeChannel("me@host", () => f.child, false, (target, event) => {
+      received.push({ target, event });
+    });
+    f.reply({ ready: true });
+    const pending = ch.request(["version"], 5_000);
+    await new Promise((r) => setTimeout(r, 10));
+    f.reply({ event: "ledger.changed" });
+    f.reply({ noise: "no-id" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(received).toEqual([{ target: "me@host", event: { event: "ledger.changed" } }]);
+    f.reply({ id: "1", output: okVersion });
+    expect(await pending).toMatchObject({ ok: true, output: { data: { version: "9.9.9" } } });
+    ch.close();
+  });
+
+  it("closes instead of crashing when the SSH input pipe breaks and fails pending requests on drop", async () => {
     const f = fakeSsh();
     const ch = new SshServeChannel("me@host", () => f.child);
     f.reply({ ready: true });
@@ -85,15 +246,6 @@ describe("SshServeChannel", () => {
     await new Promise((r) => setTimeout(r, 10));
     f.child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
     expect(await p).toMatchObject({ ok: false, error: expect.stringContaining("closed") });
-  });
-
-  it("fails pending requests when the connection drops and closes itself on a timeout", async () => {
-    const f = fakeSsh();
-    const ch = new SshServeChannel("me@host", () => f.child);
-    f.reply({ ready: true });
-    const slow = ch.request(["status"], 30);
-    expect(await slow).toMatchObject({ ok: false, error: expect.stringContaining("timeout") });
-    expect(ch.closed).toBe(true);
 
     const g = fakeSsh();
     const ch2 = new SshServeChannel("me@host", () => g.child);
@@ -104,10 +256,13 @@ describe("SshServeChannel", () => {
     expect(await pending).toMatchObject({ ok: false, error: expect.stringContaining("closed") });
   });
 
-  it("uses a cmd/findstr serve command when targeting a Windows SSH host", () => {
+  it("uses ServerAliveInterval=5 and a cmd/findstr serve command when targeting a Windows SSH host", () => {
     const f = fakeSsh();
-    let spawnedCmd = "";
-    const ch = new SshServeChannel("me@winnas", (_c, a) => { spawnedCmd = a[a.length - 1] ?? ""; return f.child; }, true);
+    let spawnedArgs: readonly string[] = [];
+    const ch = new SshServeChannel("me@winnas", (_c, a) => { spawnedArgs = a; return f.child; }, true);
+    expect(spawnedArgs).toContain("ServerAliveInterval=5");
+    expect(spawnedArgs).toContain("ServerAliveCountMax=3");
+    const spawnedCmd = spawnedArgs[spawnedArgs.length - 1] ?? "";
     expect(spawnedCmd).toBe(sshServeCommand(true));
     expect(spawnedCmd).toContain("cmd /d /c");
     expect(spawnedCmd).toContain("ELECTRON_RUN_AS_NODE=1");
@@ -120,6 +275,96 @@ describe("SshServeChannel", () => {
     const rolesJson = JSON.stringify({ reviewer: { agent: "codex", model: "gpt-5.4", effort: "high" } });
     const psConfigCmd = buildPairedEnvCommand(["config", "set", "--roles-json", rolesJson], "req-2", true);
     expect(psConfigCmd).toContain(`'{\\"reviewer\\":{\\"agent\\":\\"codex\\",\\"model\\":\\"gpt-5.4\\",\\"effort\\":\\"high\\"}}'`);
+  });
+});
+
+describe("trySshServe backoff and sshMuxArgs", () => {
+  it("backs off 1, 2, 4, 8, 16, 30, 30 s on failures, resets after success, and waits 5 min on serve:false", async () => {
+    vi.useFakeTimers();
+    const target = "backoff-test-host";
+    resetDirectSshChannel(target);
+    try {
+      let spawns = 0;
+      const failingSpawn = () => {
+        spawns += 1;
+        const f = fakeSsh();
+        queueMicrotask(() => f.child.emit("close"));
+        return f.child;
+      };
+
+      const expectedDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+      for (const delay of expectedDelays) {
+        const before = spawns;
+        expect(await trySshServe(target, ["version"], undefined, { spawnFn: failingSpawn })).toBeNull();
+        expect(spawns).toBe(before + 1);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(await trySshServe(target, ["version"], undefined, { spawnFn: failingSpawn })).toBeNull();
+        expect(spawns).toBe(before + 1); // still in backoff window
+        await vi.advanceTimersByTimeAsync(1);
+      }
+
+      // One successful connection resets backoff back to 1s.
+      let liveFake: ReturnType<typeof fakeSsh> | null = null;
+      const okSpawn = () => {
+        spawns += 1;
+        const f = fakeSsh();
+        liveFake = f;
+        queueMicrotask(() => {
+          f.reply({ ready: true });
+          f.child.stdin.once("data", () => f.reply({ id: "1", output: okVersion }));
+        });
+        return f.child;
+      };
+      const okRes = await trySshServe(target, ["version"], undefined, { spawnFn: okSpawn, hostId: `direct-ssh:${target}` });
+      expect(okRes).toMatchObject({ ok: true });
+      liveFake!.child.emit("close");
+
+      // After drop, next failure backs off by 1s (not 30s).
+      const beforeResetFail = spawns;
+      expect(await trySshServe(target, ["version"], undefined, { spawnFn: failingSpawn })).toBeNull();
+      expect(spawns).toBe(beforeResetFail + 1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(await trySshServe(target, ["version"], undefined, { spawnFn: failingSpawn })).toBeNull();
+      expect(spawns).toBe(beforeResetFail + 1);
+      await vi.advanceTimersByTimeAsync(1);
+
+      // serve:false triggers 5-minute cooldown.
+      const noServeSpawn = () => {
+        spawns += 1;
+        const f = fakeSsh();
+        queueMicrotask(() => f.reply({ serve: false }));
+        return f.child;
+      };
+      const beforeNoServe = spawns;
+      expect(await trySshServe(target, ["version"], undefined, { spawnFn: noServeSpawn })).toBeNull();
+      expect(spawns).toBe(beforeNoServe + 1);
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(await trySshServe(target, ["version"], undefined, { spawnFn: noServeSpawn })).toBeNull();
+      expect(spawns).toBe(beforeNoServe + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await trySshServe(target, ["version"], undefined, { spawnFn: noServeSpawn })).toBeNull();
+      expect(spawns).toBe(beforeNoServe + 2);
+    } finally {
+      resetDirectSshChannel(target);
+      vi.useRealTimers();
+    }
+  });
+
+  it("sshMuxArgs returns empty array on win32 and 3 -o ControlMaster pairs on linux", () => {
+    expect(sshMuxArgs("win32")).toEqual([]);
+    const linuxArgs = sshMuxArgs("linux");
+    expect(linuxArgs).toHaveLength(6);
+    expect(linuxArgs[0]).toBe("-o");
+    expect(linuxArgs[1]).toBe("ControlMaster=auto");
+    expect(linuxArgs[2]).toBe("-o");
+    expect(linuxArgs[3]).toBe("ControlPersist=10m");
+    expect(linuxArgs[4]).toBe("-o");
+    expect(linuxArgs[5]).toMatch(/^ControlPath=.*owlgate-ssh[\\/]%C$/);
+    if (process.platform !== "win32") {
+      const dir = join(tmpdir(), "owlgate-ssh");
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
+    expect(describeHostConnection("local")).toBe("本机 CLI");
   });
 });
 
