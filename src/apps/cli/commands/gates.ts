@@ -7,6 +7,7 @@ import {
   computeWorktreeQuad,
   listTrackedFiles,
   parseRepoSlugFromUrl,
+  resolveCurrentBranch,
   resolveOriginUrl,
   resolveRepoRoot,
 } from "../../../adapters/git/index.js";
@@ -36,11 +37,47 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const config = loadRepoConfig(repoRoot);
   const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+  const branch = resolveCurrentBranch(repoRoot);
+  const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
   const quad = computeWorktreeQuad(repoRoot);
   const runId = `plan-${randomUUID().slice(0, 8)}`;
   const ledger = new SqliteLedger(ctx.ledgerPath ?? defaultLedgerPath());
 
   try {
+    ledger.appendEvent({
+      run_id: runId,
+      at: new Date().toISOString(),
+      phase: "running",
+      kind: "run_created",
+      decision: "",
+      reason: `plan-review (${basename(planFile)})`,
+      evidence_ref: planFile,
+      result: "dispatched",
+      rollback_plan: "",
+      payload: {
+        repo: repoSlug,
+        branch,
+        base_sha: quad.head_sha,
+        head_sha: quad.head_sha,
+        gate: "plan-review",
+        round: 1,
+        author_session_id: authorSession,
+      },
+    });
+    const recordPlanFailure = (result: string, reason: string) =>
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason,
+        evidence_ref: planFile,
+        result,
+        rollback_plan: "",
+        payload: { repo: repoSlug, head_sha: quad.head_sha, gate: "plan-review", planFile },
+      });
+
     let verdict: Verdict;
     let modelFamily: string | null = null;
     let usage: Record<string, unknown> = {};
@@ -56,7 +93,9 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
         head_sha: quad.head_sha,
       });
       if (!checked.ok) {
-        return errorOutput("plan-review", "VERDICT_SCHEMA_INVALID", checked.issues.map((i) => i.message).join("; "), 1);
+        const msg = checked.issues.map((i) => i.message).join("; ");
+        recordPlanFailure("VERDICT_SCHEMA_INVALID", msg);
+        return errorOutput("plan-review", "VERDICT_SCHEMA_INVALID", msg, 1);
       }
       verdict = checked.value;
     } else {
@@ -82,6 +121,7 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
         ...(expModel ? { explicitModel: expModel } : {}),
       });
       if (!ran.ok || !ran.verdict) {
+        recordPlanFailure("WORKER_FAILED", ran.error ?? "plan-review worker failed");
         return errorOutput("plan-review", "WORKER_FAILED", ran.error ?? "plan-review worker failed", 1);
       }
       verdict = ran.verdict;
@@ -102,8 +142,10 @@ export async function handlePlanReview(args: ParsedArgs, ctx: CliRuntimeContext,
       rollback_plan: "",
       payload: {
         repo: repoSlug,
+        branch,
         head_sha: quad.head_sha,
         gate: "plan-review",
+        decision: verdict.decision,
         planFile,
         model_family: modelFamily,
         ...usage,
@@ -177,8 +219,45 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       });
     }
 
+    const repoSlug = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), basename(repoRoot));
+    const branch = resolveCurrentBranch(repoRoot);
+    const authorSession = stringFlag(args.flags, "author-session") ?? process.env["ORCA_SESSION_ID"] ?? "unknown";
     const quad = computeWorktreeQuad(repoRoot);
     const runId = `dec-${randomUUID().slice(0, 8)}`;
+    ledger.appendEvent({
+      run_id: runId,
+      at: new Date().toISOString(),
+      phase: "running",
+      kind: "run_created",
+      decision: "",
+      reason: question.slice(0, 120),
+      evidence_ref: "",
+      result: "dispatched",
+      rollback_plan: "",
+      payload: {
+        repo: repoSlug,
+        branch,
+        base_sha: quad.head_sha,
+        head_sha: quad.head_sha,
+        gate: "decision",
+        round: 1,
+        author_session_id: authorSession,
+      },
+    });
+    const recordDecisionFailure = (result: string, reason: string) =>
+      ledger.appendEvent({
+        run_id: runId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason,
+        evidence_ref: "",
+        result,
+        rollback_plan: "",
+        payload: { repo: repoSlug, branch, head_sha: quad.head_sha, gate: "decision", question },
+      });
+
     let verdict: Verdict;
     let modelFamily: string | null = null;
     let usage: Record<string, unknown> = {};
@@ -195,7 +274,9 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         head_sha: quad.head_sha,
       });
       if (!checked.ok) {
-        return errorOutput("decision", "VERDICT_SCHEMA_INVALID", checked.issues.map((i) => i.message).join("; "), 1);
+        const msg = checked.issues.map((i) => i.message).join("; ");
+        recordDecisionFailure("VERDICT_SCHEMA_INVALID", msg);
+        return errorOutput("decision", "VERDICT_SCHEMA_INVALID", msg, 1);
       }
       verdict = checked.value;
     } else {
@@ -220,6 +301,7 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         ...(expModel ? { explicitModel: expModel } : {}),
       });
       if (!ran.ok || !ran.verdict) {
+        recordDecisionFailure("WORKER_FAILED", ran.error ?? "oracle worker failed");
         return errorOutput("decision", "WORKER_FAILED", ran.error ?? "oracle worker failed", 1);
       }
       verdict = ran.verdict;
@@ -229,6 +311,10 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
 
     if (verdict.decision === "DECIDE") {
       if (!verdict.option_id || !validOptionIds.has(verdict.option_id) || !verdict.rollback_plan?.trim()) {
+        recordDecisionFailure(
+          "INVALID_ORACLE_DECISION",
+          "Oracle DECIDE verdict must select a closed option_id and provide non-empty rollback_plan.",
+        );
         return errorOutput(
           "decision",
           "INVALID_ORACLE_DECISION",
@@ -237,17 +323,29 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
         );
       }
       if (verdictFile) persistFinalVerdict(runId, verdict);
+      const decidedLabel = `DECIDE ${verdict.option_id}`;
       ledger.appendEvent({
         run_id: runId,
         at: new Date().toISOString(),
         phase: "completed",
         kind: "settled",
-        decision: `DECIDE ${verdict.option_id}`,
+        decision: decidedLabel,
         reason: verdict.summary,
         evidence_ref: verdictFile ?? "",
         result: "delegated",
         rollback_plan: verdict.rollback_plan,
-        payload: { gate: "decision", question, option_id: verdict.option_id, presence, model_family: modelFamily, ...usage },
+        payload: {
+          repo: repoSlug,
+          branch,
+          head_sha: quad.head_sha,
+          gate: "decision",
+          decision: decidedLabel,
+          question,
+          option_id: verdict.option_id,
+          presence,
+          model_family: modelFamily,
+          ...usage,
+        },
       });
       return okOutput("decision", {
         runId,
@@ -271,7 +369,17 @@ export async function handleDecision(args: ParsedArgs, ctx: CliRuntimeContext, a
       evidence_ref: verdictFile ?? "",
       result: "escalated",
       rollback_plan: "",
-      payload: { gate: "decision", question, presence, model_family: modelFamily, ...usage },
+      payload: {
+        repo: repoSlug,
+        branch,
+        head_sha: quad.head_sha,
+        gate: "decision",
+        decision: "ESCALATE_HUMAN",
+        question,
+        presence,
+        model_family: modelFamily,
+        ...usage,
+      },
     });
     return okOutput("decision", {
       runId,

@@ -1,5 +1,6 @@
 import type { DefenseTier } from "../../kernel/ports.js";
 import type {
+  ActiveRunView,
   AfkPrerequisitesView,
   CockpitSnapshot,
   DefenseDetailView,
@@ -117,7 +118,13 @@ export function buildLiveSnapshot(input: {
     .filter((r) => r["status"] === "running" || r["status"] === "settling")
     .map((r) => ({
       runId: String(r["run_id"] ?? ""),
-      role: (r["gate"] === "decision" ? "Oracle" : "Reviewer") as "Oracle" | "Reviewer",
+      role: (r["gate"] === "decision"
+        ? "Oracle"
+        : r["gate"] === "arbitration"
+          ? "Arbitrator"
+          : r["gate"] === "plan-review"
+            ? "Planner"
+            : "Reviewer") as ActiveRunView["role"],
       gateLabel: `${String(r["gate"] ?? "release-qa")} R${String(r["round"] ?? 1)}`,
       agentModel: "auto",
       crossVendor: true,
@@ -132,7 +139,7 @@ export function buildLiveSnapshot(input: {
     .map((r) => ({
       id: String(r["run_id"] ?? ""),
       repo: String(r["repo"] ?? "repo"),
-      tier: "L2" as const,
+      tier: (r["gate"] === "arbitration" ? "ARBITRATION" : "L2") as PendingEscalationView["tier"],
       summary: `Needs human decision (${String(r["gate"] ?? "gate")})`,
       runId: String(r["run_id"] ?? ""),
       orchestrationTaskId: null,

@@ -757,14 +757,61 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     });
     expect(capped3.output.error?.code).toBe("MAX_ROUNDS_EXCEEDED");
 
+    const unapprovedExt = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+      cwd: repo,
+      ledgerPath,
+      allowVerdictInjection: true,
+    });
+    expect(unapprovedExt.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
+
+    const writeExtendVerdict = (sha: string, suffix: string) => {
+      const p = join(root, `extend-${suffix}.json`);
+      writeFileSync(
+        p,
+        JSON.stringify({
+          schema_version: 1,
+          run_id: `arb-ext-${suffix}`,
+          nonce: "11111111-1111-1111-1111-111111111111",
+          gate: "arbitration",
+          head_sha: sha,
+          decision: "EXTEND",
+          summary: "allow one more round",
+          findings: [],
+          safety_facts: [],
+          follow_ups: [],
+        }),
+      );
+      return p;
+    };
+
+    let lastRejectedRunId = round1RunIds[2]!;
     for (let i = 4; i <= 5; i += 1) {
-      if (i > 4) head = commit(`f${i}.js`, `export const n${i} = ${i};\n`);
+      if (i > 4) {
+        head = commit(`f${i}.js`, `export const n${i} = ${i};\n`);
+        const needsSecondExt = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
+          cwd: repo,
+          ledgerPath,
+          allowVerdictInjection: true,
+        });
+        expect(needsSecondExt.output.error?.code).toBe("EXTENSION_REQUIRES_ARBITRATION");
+      }
+      const extArb = await runCliForTests(
+        ["dispute", lastRejectedRunId, "--finding", "F1", "--reason", `extend for round ${i}`, "--verdict-file", writeExtendVerdict(head, String(i)), "--json"],
+        { cwd: repo, ledgerPath, allowVerdictInjection: true },
+      );
+      expect(extArb.output.data?.["decision"]).toBe("EXTEND");
+      const extArbId = String(extArb.output.data?.["arbitrationRunId"]);
+      const stAfterExt = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+      const stRuns = (stAfterExt.output.data?.["runs"] as Array<{ run_id: string; decision: string | null; gate: string }> | undefined) ?? [];
+      expect(stRuns.find((r) => r.run_id === extArbId)).toMatchObject({ gate: "arbitration", decision: "EXTEND" });
+
       const res = await runCliForTests(["submit", "--extended", "--no-push-tag", "--verdict-file", rejectedVerdict(head), "--json"], {
         cwd: repo,
         ledgerPath,
         allowVerdictInjection: true,
       });
       expect(res.output.data?.["decision"]).toBe("REJECTED");
+      lastRejectedRunId = String(res.output.data?.["runId"]);
     }
 
     head = commit("f6.js", "export const n6 = 6;\n");
@@ -801,6 +848,10 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     expect(disp.output.data?.["decision"]).toBe("ESCALATE_HUMAN");
     expect(disp.output.data?.["attested"]).toBe(false);
     expect(tags()).toBe("");
+    const dispRunId = String(disp.output.data?.["arbitrationRunId"]);
+    const stAfterDisp = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+    const dispRuns = (stAfterDisp.output.data?.["runs"] as Array<{ run_id: string; decision: string | null; status: string }> | undefined) ?? [];
+    expect(dispRuns.find((r) => r.run_id === dispRunId)).toMatchObject({ decision: "ESCALATE_HUMAN", status: "escalated" });
 
     const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
     const l = new SqliteLedger(ledgerPath);
@@ -863,5 +914,123 @@ cp "${process.cwd()}/\${url#https://raw.githubusercontent.com/matrix7095/owlgate
     head = commit("s3.js", "export const s3 = 3;\n");
     const blocked3 = await runCliForTests(["submit", "--no-push-tag", "--verdict-file", approvedVerdict(head), "--json"], { cwd: repo, ledgerPath, allowVerdictInjection: true });
     expect(blocked3.output.error?.code).toBe("MAX_EXTENDED_ROUNDS_EXCEEDED");
+  });
+
+  it("projects decision, plan-review, and legacy arbitration events into runs, status, and config show", async () => {
+    runGit(repo, ["checkout", "-q", "-b", "oracle-visibility"]);
+    const head = commit("app.js", "export const ok = true;\n");
+    const planPath = join(root, "plan.md");
+    writeFileSync(planPath, "# Plan\nShip safely.\n", "utf8");
+
+    const planVerdictPath = join(root, "plan-verdict.json");
+    writeFileSync(
+      planVerdictPath,
+      JSON.stringify({
+        decision: "APPROVED",
+        summary: "Plan looks solid.",
+        findings: [],
+        safety_facts: [{ fact: "checked", proof_level: 3, ref: "plan.md" }],
+      }),
+      "utf8",
+    );
+    const planRes = await runCliForTests(
+      ["plan-review", "--plan", planPath, "--verdict-file", planVerdictPath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(planRes.exitCode).toBe(0);
+    const planRunId = String(planRes.output.data?.["runId"]);
+
+    await runCli(["presence", "set", "resting", "--for", "2h", "--json"], { cwd: repo, ledgerPath });
+    const decidePath = join(root, "oracle-decide.json");
+    writeFileSync(
+      decidePath,
+      JSON.stringify({
+        decision: "DECIDE",
+        option_id: "opt-a",
+        rollback_plan: "Revert option A",
+        summary: "Option A is safer.",
+        findings: [],
+      }),
+      "utf8",
+    );
+    const decRes = await runCliForTests(
+      ["decision", "--question", "Pick strategy", "--options", '[{"id":"opt-a"},{"id":"opt-b"}]', "--verdict-file", decidePath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(decRes.exitCode).toBe(0);
+    const decRunId = String(decRes.output.data?.["runId"]);
+
+    const escPath = join(root, "oracle-esc.json");
+    writeFileSync(
+      escPath,
+      JSON.stringify({
+        decision: "ESCALATE_HUMAN",
+        summary: "Needs owner judgment.",
+        findings: [],
+      }),
+      "utf8",
+    );
+    const escRes = await runCliForTests(
+      ["decision", "--question", "Change pricing?", "--options", '[{"id":"a"},{"id":"b"}]', "--verdict-file", escPath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(escRes.exitCode).toBe(0);
+    const escRunId = String(escRes.output.data?.["runId"]);
+
+    const badDecPath = join(root, "oracle-bad.json");
+    writeFileSync(badDecPath, JSON.stringify({ decision: "DECIDE", summary: "missing option", findings: [] }), "utf8");
+    const badDec = await runCliForTests(
+      ["decision", "--question", "Broken", "--options", '[{"id":"a"},{"id":"b"}]', "--verdict-file", badDecPath, "--json"],
+      { cwd: repo, ledgerPath, allowVerdictInjection: true },
+    );
+    expect(badDec.exitCode).toBe(1);
+
+    const statusRes = await runCli(["status", "--json"], { cwd: repo, ledgerPath });
+    const runs = (statusRes.output.data?.["runs"] as Array<{ run_id: string; gate: string; status: string; decision: string | null; branch: string }> | undefined) ?? [];
+    expect(runs.find((r) => r.run_id === planRunId)).toMatchObject({ gate: "plan-review", status: "completed", decision: "APPROVED", branch: "oracle-visibility" });
+    expect(runs.find((r) => r.run_id === decRunId)).toMatchObject({ gate: "decision", status: "completed", decision: "DECIDE opt-a", branch: "oracle-visibility" });
+    expect(runs.find((r) => r.run_id === escRunId)).toMatchObject({ gate: "decision", status: "escalated", decision: "ESCALATE_HUMAN", branch: "oracle-visibility" });
+    expect(runs.filter((r) => r.status === "running")).toEqual([]);
+    expect(runs.some((r) => r.gate === "decision" && r.status === "failed")).toBe(true);
+
+    const cfgShow = await runCli(["config", "show", "--no-models", "--json"], { cwd: repo, ledgerPath });
+    const visibleRuns = (cfgShow.output.data?.["runs"] as Array<{ run_id: string; gate: string; decision: string | null }> | undefined) ?? [];
+    expect(visibleRuns.some((r) => r.run_id === decRunId && r.decision === "DECIDE opt-a")).toBe(true);
+    expect(visibleRuns.some((r) => r.run_id === escRunId && r.decision === "ESCALATE_HUMAN")).toBe(true);
+    expect(visibleRuns.some((r) => r.run_id === planRunId && r.decision === "APPROVED")).toBe(true);
+    expect((cfgShow.output.data?.["ketchup"] as { pendingEscalations?: number } | undefined)?.pendingEscalations).toBeGreaterThanOrEqual(1);
+
+    const { SqliteLedger } = await import("../../src/adapters/sqlite/ledger.js");
+    const ledger = new SqliteLedger(ledgerPath);
+    try {
+      ledger.appendEvent({
+        run_id: "arb-legacy-1",
+        at: "2026-12-06T00:00:00Z",
+        phase: "running",
+        kind: "run_created",
+        decision: "",
+        reason: "legacy arbitration",
+        evidence_ref: "qa-1",
+        result: "dispatched",
+        rollback_plan: "",
+        payload: { repo: "local/repo", branch: "oracle-visibility", base_sha: head, head_sha: head, gate: "arbitration", round: 3, author_session_id: "a1" },
+      });
+      ledger.appendEvent({
+        run_id: "arb-legacy-1",
+        at: "2026-12-06T00:00:05Z",
+        phase: "completed",
+        kind: "settled",
+        decision: "WAIVE_AND_MERGE",
+        reason: "legacy without payload.decision",
+        evidence_ref: "qa-1",
+        result: "SETTLED_WAIVE_AND_MERGE",
+        rollback_plan: "",
+        payload: { gate: "arbitration" },
+      });
+      expect(ledger.getRun("arb-legacy-1")?.decision).toBe("WAIVE_AND_MERGE");
+      expect(ledger.rebuildRuns()).toEqual(ledger.listRuns());
+    } finally {
+      ledger.close();
+    }
   });
 });

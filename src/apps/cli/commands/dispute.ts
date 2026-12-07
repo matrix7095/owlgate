@@ -85,6 +85,9 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
       );
     }
 
+    const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
+    const branchRounds = ledger.countRoundsForBranchBase(targetRun.repo, targetRun.branch, targetRun.base_sha);
+    const effectiveRounds = Math.max(targetRun.round, branchRounds);
     const arbId = `arb-${randomUUID().slice(0, 8)}`;
     const priorFamily =
       (priorEvents.find((e) => typeof e.payload["model_family"] === "string")?.payload["model_family"] as
@@ -107,14 +110,25 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
         base_sha: targetRun.base_sha,
         head_sha: quad.head_sha,
         gate: "arbitration",
-        round: targetRun.round,
+        round: effectiveRounds,
         author_session_id: targetRun.author_session_id,
       },
     });
 
-    const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
-    const branchRounds = ledger.countRoundsForBranchBase(targetRun.repo, targetRun.branch, targetRun.base_sha);
-    const effectiveRounds = Math.max(targetRun.round, branchRounds);
+    const recordDisputeFailure = (result: string, errReason: string) =>
+      ledger.appendEvent({
+        run_id: arbId,
+        at: new Date().toISOString(),
+        phase: "failed",
+        kind: "failed",
+        decision: "",
+        reason: errReason,
+        evidence_ref: runId,
+        result,
+        rollback_plan: "",
+        payload: { gate: "arbitration", disputed_run_id: runId, finding_id: findingId, round: effectiveRounds },
+      });
+
     const allowedDecisions: readonly Verdict["decision"][] =
       effectiveRounds >= maxExtendedRounds ? ["ESCALATE_HUMAN"] : ["WAIVE_AND_MERGE", "EXTEND", "ESCALATE_HUMAN"];
 
@@ -149,6 +163,7 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
         ...(expModel ? { explicitModel: expModel } : {}),
       });
       if (!ran.ok || !ran.verdict) {
+        recordDisputeFailure("WORKER_FAILED", ran.error ?? "arbitration worker failed");
         return errorOutput("dispute", "WORKER_FAILED", ran.error ?? "arbitration worker failed", 1);
       }
       nonce = ran.nonce;
@@ -171,7 +186,10 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
       empiricalChecks: new Map(),
       owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
     });
-    if (!settled.ok) return errorOutput("dispute", settled.code, settled.reason, 1);
+    if (!settled.ok) {
+      recordDisputeFailure(settled.code, settled.reason);
+      return errorOutput("dispute", settled.code, settled.reason, 1);
+    }
     if (verdictFile) persistFinalVerdict(arbId, rawVerdict);
 
     const rawWaived =
@@ -202,7 +220,7 @@ export async function handleDispute(args: ParsedArgs, ctx: CliRuntimeContext, al
           gate: "arbitration",
           disputed_run_id: runId,
           finding_id: findingId,
-          round: targetRun.round,
+          round: effectiveRounds,
           ...usage,
           ...(rawWaived.length > 0 ? { waived_finding_ids: rawWaived } : {}),
         },

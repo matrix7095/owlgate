@@ -249,6 +249,26 @@ export class SqliteLedger implements Store {
     return Number(row?.n ?? 0);
   }
 
+  hasApprovedExtensionForRound(repo: string, branch: string, baseSha: string, minRound: number): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS ok FROM runs r
+         WHERE r.repo = ? AND r.branch = ? AND r.base_sha = ?
+           AND r.gate = 'arbitration'
+           AND r.round >= ?
+           AND (
+             r.decision = 'EXTEND'
+             OR EXISTS (
+               SELECT 1 FROM events e
+               WHERE e.run_id = r.run_id AND e.kind = 'settled' AND e.decision = 'EXTEND'
+             )
+           )
+         LIMIT 1`,
+      )
+      .get(repo, branch, baseSha, minRound) as { ok?: number } | undefined;
+    return row?.ok === 1;
+  }
+
   reserveReleaseQaRound(input: {
     readonly repo: string;
     readonly branch: string;
@@ -261,7 +281,7 @@ export class SqliteLedger implements Store {
     | { readonly ok: true; readonly round: number; readonly event: LedgerEvent }
     | {
         readonly ok: false;
-        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED";
+        readonly code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED" | "EXTENSION_REQUIRES_ARBITRATION";
         readonly prevRounds: number;
       } {
     return this.withImmediateTransaction((rollback) => {
@@ -270,9 +290,15 @@ export class SqliteLedger implements Store {
         rollback();
         return { ok: false, code: "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds };
       }
-      if (prevRounds >= input.maxRounds && !input.extended) {
-        rollback();
-        return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+      if (prevRounds >= input.maxRounds) {
+        if (!input.extended) {
+          rollback();
+          return { ok: false, code: "MAX_ROUNDS_EXCEEDED", prevRounds };
+        }
+        if (!this.hasApprovedExtensionForRound(input.repo, input.branch, input.baseSha, prevRounds)) {
+          rollback();
+          return { ok: false, code: "EXTENSION_REQUIRES_ARBITRATION", prevRounds };
+        }
       }
       const round = prevRounds + 1;
       const payload = { ...input.event.payload, round };
@@ -321,6 +347,7 @@ export class SqliteLedger implements Store {
           ? "ESCALATE_HUMAN"
           : input.candidateDecision;
       const phase = effectiveDecision === "ESCALATE_HUMAN" ? "escalated" : "completed";
+      const payload = { ...input.event.payload, decision: effectiveDecision };
       const info = this.db
         .prepare(
           `INSERT INTO events
@@ -337,7 +364,7 @@ export class SqliteLedger implements Store {
           input.event.evidence_ref,
           input.event.result,
           input.event.rollback_plan,
-          JSON.stringify(input.event.payload),
+          JSON.stringify(payload),
         );
       this.syncRunsTable();
       return { effectiveDecision, effectiveRounds, ledgerSeq: Number(info.lastInsertRowid) };

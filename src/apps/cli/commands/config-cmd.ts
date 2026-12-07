@@ -165,7 +165,7 @@ export async function handleConfig(args: ParsedArgs, ctx: CliRuntimeContext) {
       const settledByRun = new Map<string, Record<string, unknown>>();
       const createdAtByRun = new Map<string, string>();
       for (const e of allEvents) {
-        if (e.kind === "settled") settledByRun.set(e.run_id, e.payload);
+        if (e.kind === "settled" || e.kind === "escalated") settledByRun.set(e.run_id, e.payload);
         if (e.kind === "run_created" && !createdAtByRun.has(e.run_id)) createdAtByRun.set(e.run_id, e.at);
       }
       const visibleRuns = [...priorityRuns, ...recentOther].map((r) => {

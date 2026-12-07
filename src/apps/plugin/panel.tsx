@@ -107,7 +107,7 @@ const formatShortTime = (iso: string) => (!iso ? "—" : iso.length >= 16 ? `${i
 const GATE_LABELS: Record<string, string> = { "release-qa": "发布审查", "plan-review": "方案审查", decision: "决策", arbitration: "仲裁" };
 const DECISION_LABELS: Record<string, string> = {
   APPROVED: "通过", PASS: "通过", REJECTED: "驳回", DENY: "拒绝", FAILED: "失败", ESCALATE_HUMAN: "待人工", ESCALATED: "待人工",
-  WAIVE_AND_MERGE: "豁免合入", RUNNING: "运行中", SETTLING: "结算中", COMPLETED: "完成", PENDING: "排队中",
+  WAIVE_AND_MERGE: "豁免合入", EXTEND: "延长复审", RUNNING: "运行中", SETTLING: "结算中", COMPLETED: "完成", PENDING: "排队中",
 };
 export const gateLabel = (g: string) => GATE_LABELS[g] ?? g;
 export const repoName = (slug: string) => slug.split("/").pop() || slug;
@@ -195,11 +195,27 @@ export function activeRunLine(run: ActiveRunView): string {
 }
 function decisionTone(d: string): Tone {
   const u = d.toUpperCase();
-  return u === "APPROVED" || u.startsWith("DECIDE") || u === "PASS" ? "success" : u === "REJECTED" || u === "FAILED" || u === "DENY" ? "danger" : u === "ESCALATE_HUMAN" || u === "ESCALATED" ? "warning" : "neutral";
+  return u === "APPROVED" || u === "WAIVE_AND_MERGE" || u.startsWith("DECIDE") || u === "PASS"
+    ? "success"
+    : u === "REJECTED" || u === "FAILED" || u === "DENY"
+      ? "danger"
+      : u === "ESCALATE_HUMAN" || u === "ESCALATED"
+        ? "warning"
+        : u === "EXTEND"
+          ? "accent"
+          : "neutral";
 }
 function decisionIcon(d: string): string {
   const u = d.toUpperCase();
-  return u === "APPROVED" || u.startsWith("DECIDE") || u === "PASS" ? "check" : u === "REJECTED" || u === "FAILED" || u === "DENY" ? "error" : u === "ESCALATE_HUMAN" || u === "ESCALATED" ? "warning" : "file-text";
+  return u === "APPROVED" || u === "WAIVE_AND_MERGE" || u.startsWith("DECIDE") || u === "PASS"
+    ? "check"
+    : u === "REJECTED" || u === "FAILED" || u === "DENY"
+      ? "error"
+      : u === "ESCALATE_HUMAN" || u === "ESCALATED"
+        ? "warning"
+        : u === "EXTEND"
+          ? "refresh"
+          : "file-text";
 }
 
 let snapshotReqSeq = 0;

@@ -83,7 +83,12 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
         settle_token: String(ev.payload["settle_token"] ?? ""),
         updated_at: ev.at,
       });
-    } else if (ev.kind === "settled") {
+    } else if (ev.kind === "settled" || ev.kind === "escalated") {
+      const payloadDecision =
+        typeof ev.payload["decision"] === "string" && ev.payload["decision"].length > 0
+          ? ev.payload["decision"]
+          : null;
+      const eventDecision = ev.decision.length > 0 ? ev.decision : null;
       runs.set(ev.run_id, {
         ...existing,
         status: ev.phase,
@@ -91,10 +96,7 @@ export function projectRunsFromEvents(events: readonly LedgerEvent[]): Map<strin
           typeof ev.payload["reviewer_session_id"] === "string"
             ? ev.payload["reviewer_session_id"]
             : existing.reviewer_session_id,
-        decision:
-          typeof ev.payload["decision"] === "string"
-            ? (ev.payload["decision"] as RunRecord["decision"])
-            : existing.decision,
+        decision: ((payloadDecision ?? eventDecision) as RunRecord["decision"] | null) ?? existing.decision,
         settled_at: ev.at,
         updated_at: ev.at,
       });

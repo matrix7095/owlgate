@@ -194,7 +194,10 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
     const maxExtendedRounds = config?.limits.maxExtendedRounds ?? preset.limits.maxExtendedRounds;
     const maxRounds = Math.min(config?.limits.maxQaRounds ?? preset.limits.maxQaRounds, maxExtendedRounds);
     const isExtended = boolFlag(args.flags, "extended");
-    const roundCapError = (code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED", prevRounds: number) =>
+    const roundCapError = (
+      code: "MAX_ROUNDS_EXCEEDED" | "MAX_EXTENDED_ROUNDS_EXCEEDED" | "EXTENSION_REQUIRES_ARBITRATION",
+      prevRounds: number,
+    ) =>
       code === "MAX_EXTENDED_ROUNDS_EXCEEDED"
         ? errorOutput(
             "submit",
@@ -204,17 +207,31 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
             `owlgate attest --manual --sha ${quad.head_sha} --reason <text>`,
             { prevRounds, maxRounds, maxExtendedRounds, headSha: quad.head_sha },
           )
-        : errorOutput(
-            "submit",
-            "MAX_ROUNDS_EXCEEDED",
-            `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; invoke arbitration via \`owlgate dispute\`.`,
-            1,
-            "owlgate dispute",
-            { prevRounds, maxRounds, maxExtendedRounds },
-          );
+        : code === "EXTENSION_REQUIRES_ARBITRATION"
+          ? errorOutput(
+              "submit",
+              "EXTENSION_REQUIRES_ARBITRATION",
+              `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; \`--extended\` requires a prior arbitration \`EXTEND\` verdict for round ${prevRounds} via \`owlgate dispute\`.`,
+              1,
+              "owlgate dispute",
+              { prevRounds, maxRounds, maxExtendedRounds },
+            )
+          : errorOutput(
+              "submit",
+              "MAX_ROUNDS_EXCEEDED",
+              `Branch reached ${prevRounds}/${maxRounds} release-qa rounds; invoke arbitration via \`owlgate dispute\`.`,
+              1,
+              "owlgate dispute",
+              { prevRounds, maxRounds, maxExtendedRounds },
+            );
     const initialRounds = ledger.countRoundsForBranchBase(repoSlug, branch, baseSha);
     if (initialRounds >= maxExtendedRounds) return roundCapError("MAX_EXTENDED_ROUNDS_EXCEEDED", initialRounds);
-    if (initialRounds >= maxRounds && !isExtended) return roundCapError("MAX_ROUNDS_EXCEEDED", initialRounds);
+    if (initialRounds >= maxRounds) {
+      if (!isExtended) return roundCapError("MAX_ROUNDS_EXCEEDED", initialRounds);
+      if (!ledger.hasApprovedExtensionForRound(repoSlug, branch, baseSha, initialRounds)) {
+        return roundCapError("EXTENSION_REQUIRES_ARBITRATION", initialRounds);
+      }
+    }
 
     const preflight = runPreflightCached(
       ledger,
