@@ -79,6 +79,7 @@ export function verifyPriorReprosFixed(input: {
   readonly repoRoot: string;
   readonly headSha: string;
   readonly priorVerdict: Verdict;
+  readonly priorFindings?: readonly Verdict["findings"][number][];
   readonly priorBlockingIds?: readonly string[];
   readonly config: OwlGateConfig | null;
 }): {
@@ -90,7 +91,8 @@ export function verifyPriorReprosFixed(input: {
   if (filterSet !== null && filterSet.size === 0) {
     return { stillFailingIds: [], fixedIds: [], inconclusiveIds: [] };
   }
-  const targets = input.priorVerdict.findings.filter(
+  const sourceFindings = input.priorFindings ?? input.priorVerdict.findings;
+  const targets = sourceFindings.filter(
     (f) =>
       f.resolved !== true &&
       (f.severity === "P0" || f.severity === "P1") &&

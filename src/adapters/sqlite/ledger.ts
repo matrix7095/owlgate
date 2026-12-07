@@ -655,13 +655,20 @@ export class SqliteLedger implements Store {
     const runs = this.listRuns()
       .filter((r) => r.repo === repo && r.branch === branch && r.base_sha === baseSha && r.gate === "release-qa" && r.round > PRE_DISPATCH_ROUND)
       .sort((a, b) => a.round - b.round);
-    const runIds = new Set(runs.map((r) => r.run_id));
+    let lastApprovedRound = 0;
+    for (const r of runs) {
+      if (r.decision === "APPROVED" || r.decision === "WAIVE_AND_MERGE") {
+        lastApprovedRound = Math.max(lastApprovedRound, r.round);
+      }
+    }
+    const activeCycleRuns = runs.filter((r) => r.round > lastApprovedRound);
+    const runIds = new Set(activeCycleRuns.map((r) => r.run_id));
     const events = this.listEvents();
     const blockingIdsByRun = new Map<string, readonly string[]>();
     const blockingCountByRun = new Map<string, number>();
     const waived = new Set<string>();
 
-    const rejectedRuns = runs.filter((r) => r.decision === "REJECTED");
+    const rejectedRuns = activeCycleRuns.filter((r) => r.decision === "REJECTED");
     const latestRejectedRun = rejectedRuns.length > 0 ? rejectedRuns[rejectedRuns.length - 1]! : null;
     const latestRejectedRunId = latestRejectedRun?.run_id ?? null;
 

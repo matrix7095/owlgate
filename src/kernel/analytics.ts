@@ -147,19 +147,42 @@ export function analyzeInsights(events: readonly LedgerEvent[]): readonly Insigh
 
   for (const ev of events) {
     if (ev.decision !== "REJECTED") continue;
-    const rawCategory =
-      typeof ev.payload["category"] === "string" && ev.payload["category"].length > 0
-        ? ev.payload["category"]
-        : "uncategorized";
-    const cur = buckets.get(rawCategory);
-    if (!cur) {
-      buckets.set(rawCategory, {
-        count: 1,
-        sampleSeq: ev.seq,
-        sampleReason: ev.reason || "rejected finding",
-      });
-    } else {
-      cur.count += 1;
+    const rawList = Array.isArray(ev.payload["findingCategories"])
+      ? (ev.payload["findingCategories"] as unknown[])
+      : null;
+    const categories: string[] = [];
+    if (rawList && rawList.length > 0) {
+      for (const item of rawList) {
+        if (typeof item === "string" && item.trim().length > 0) {
+          categories.push(item.trim());
+        } else if (
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as Record<string, unknown>)["category"] === "string"
+        ) {
+          const c = String((item as Record<string, unknown>)["category"]).trim();
+          if (c.length > 0) categories.push(c);
+        }
+      }
+    }
+    if (categories.length === 0) {
+      const fallbackCategory =
+        typeof ev.payload["category"] === "string" && ev.payload["category"].length > 0
+          ? ev.payload["category"]
+          : "uncategorized";
+      categories.push(fallbackCategory);
+    }
+    for (const rawCategory of categories) {
+      const cur = buckets.get(rawCategory);
+      if (!cur) {
+        buckets.set(rawCategory, {
+          count: 1,
+          sampleSeq: ev.seq,
+          sampleReason: ev.reason || "rejected finding",
+        });
+      } else {
+        cur.count += 1;
+      }
     }
   }
 

@@ -561,6 +561,144 @@ export function isPlainDocPath(path: string): boolean {
   return /\.(md|txt|rst)$/i.test(path) && !AGENT_INSTRUCTION_DIR.test(path) && !AGENT_INSTRUCTION_FILE.test(path);
 }
 
+const LOCKFILE_OR_CHANGELOG_RE = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|CHANGELOG\.md)$|^\.changeset\//i;
+const GITATTRIBUTES_RE = /(^|\/)\.gitattributes$/i;
+
+export function classifyReviewDiffTier(relPath: string): 0 | 1 | 2 | 3 {
+  const norm = relPath.replace(/\\/g, "/");
+  if (GITATTRIBUTES_RE.test(norm)) return 0;
+  if (TEST_FILE_RE.test(norm)) return 2;
+  if (isPlainDocPath(norm) || LOCKFILE_OR_CHANGELOG_RE.test(norm)) return 3;
+  return 1;
+}
+
+export function listBaseLinguistGeneratedPaths(
+  repoRoot: string,
+  baseSha: string,
+  paths: readonly string[],
+): ReadonlySet<string> {
+  if (paths.length === 0) return new Set();
+  try {
+    // Anchor attribute lookup strictly to trusted baseSha so an authored PR cannot hide files via head .gitattributes.
+    const raw = runGitRaw(
+      repoRoot,
+      ["check-attr", `--source=${baseSha}`, "--stdin", "-z", "linguist-generated"],
+      `${paths.join("\0")}\0`,
+    );
+    const parts = raw.split("\0");
+    const generated = new Set<string>();
+    for (let i = 0; i + 2 < parts.length; i += 3) {
+      const filePath = parts[i];
+      const attr = parts[i + 1];
+      const value = parts[i + 2];
+      if (filePath && attr === "linguist-generated" && (value === "set" || value === "true")) {
+        generated.add(filePath);
+      }
+    }
+    return generated;
+  } catch {
+    // Fail closed toward reviewer visibility when git does not support --source or base lookup fails.
+    return new Set();
+  }
+}
+
+function diffPathsInChunks(
+  repoRoot: string,
+  fromSha: string,
+  toSha: string,
+  paths: readonly string[],
+): string {
+  if (paths.length === 0) return "";
+  const chunks: string[] = [];
+  const CHUNK_SIZE = 100;
+  for (let i = 0; i < paths.length; i += CHUNK_SIZE) {
+    const slice = paths.slice(i, i + CHUNK_SIZE);
+    const part = runGitRaw(repoRoot, ["diff", fromSha, toSha, "--", ...slice]);
+    if (part.length > 0) chunks.push(part);
+  }
+  return chunks.join("");
+}
+
+export function buildPrioritizedReviewDiff(input: {
+  readonly repoRoot: string;
+  readonly baseSha: string;
+  readonly fromSha: string;
+  readonly toSha: string;
+  readonly maxChars: number;
+}): {
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly totalChars: number;
+  readonly excludedGenerated: readonly string[];
+  readonly gitattributesChanged: boolean;
+} {
+  const rawNames = runGitRaw(input.repoRoot, ["diff", "-z", "--no-renames", "--name-only", input.fromSha, input.toSha]);
+  const changedPaths = [...new Set(rawNames.split("\0").filter(Boolean))];
+  if (changedPaths.length === 0) {
+    return { content: "", truncated: false, totalChars: 0, excludedGenerated: [], gitattributesChanged: false };
+  }
+
+  const gitattributesChanged = changedPaths.some((p) => GITATTRIBUTES_RE.test(p.replace(/\\/g, "/")));
+  const generatedSet = listBaseLinguistGeneratedPaths(input.repoRoot, input.baseSha, changedPaths);
+  const excludedGenerated: string[] = [];
+  const tierBuckets: [string[], string[], string[], string[]] = [[], [], [], []];
+  for (const p of changedPaths) {
+    if (generatedSet.has(p) && !GITATTRIBUTES_RE.test(p.replace(/\\/g, "/"))) {
+      excludedGenerated.push(p);
+    } else {
+      tierBuckets[classifyReviewDiffTier(p)].push(p);
+    }
+  }
+
+  const bodyParts: string[] = [];
+  for (const bucket of tierBuckets) {
+    if (bucket.length === 0) continue;
+    const part = diffPathsInChunks(input.repoRoot, input.fromSha, input.toSha, bucket);
+    if (part.length > 0) bodyParts.push(part);
+  }
+  const body = bodyParts.join("");
+  const totalChars = body.length;
+  const truncated = totalChars > input.maxChars;
+
+  const headerLines: string[] = [];
+  if (truncated || excludedGenerated.length > 0 || gitattributesChanged) {
+    const stat = runGitRaw(input.repoRoot, ["diff", "--stat", input.fromSha, input.toSha]).trim();
+    if (stat) headerLines.push(stat);
+  }
+  if (gitattributesChanged) {
+    headerLines.push(
+      `Note: .gitattributes changed in this diff; linguist-generated exclusions were resolved strictly from trusted base ${input.baseSha.slice(0, 12)}.`,
+    );
+  }
+  if (excludedGenerated.length > 0) {
+    headerLines.push(
+      `Excluded linguist-generated file(s) from inline diff (resolved from base ${input.baseSha.slice(0, 12)}): ${excludedGenerated.join(", ")}.`,
+    );
+  }
+
+  const clippedBody = truncated ? body.slice(0, input.maxChars) : body;
+  const content = headerLines.length > 0 ? `${headerLines.join("\n")}\n\n${clippedBody}` : clippedBody;
+  return { content, truncated, totalChars, excludedGenerated, gitattributesChanged };
+}
+
+export function readCommitIntentSummary(
+  repoRoot: string,
+  baseSha: string,
+  headSha: string,
+  maxChars = 4_000,
+): string {
+  try {
+    let raw = runGitRaw(repoRoot, ["log", "--no-merges", "--format=- %s%n%b", `${baseSha}..${headSha}`]).trim();
+    if (!raw) {
+      raw = runGitRaw(repoRoot, ["log", "--format=- %s%n%b", `${baseSha}..${headSha}`]).trim();
+    }
+    const normalized = raw.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    return normalized.length > maxChars ? `${normalized.slice(0, maxChars)}\n...` : normalized;
+  } catch {
+    return "";
+  }
+}
+
 export function listTrackedFiles(repoRoot: string): ReadonlySet<string> {
   const out = runGitRaw(repoRoot, ["ls-files", "-z"]);
   return new Set(out.split("\0").filter(Boolean));

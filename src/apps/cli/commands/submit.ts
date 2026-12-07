@@ -7,23 +7,24 @@ import { detectForge } from "../../../adapters/forge/index.js";
 import { defaultLedgerPath, loadRepoConfig } from "../../../adapters/fs/config.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import {
+  buildPrioritizedReviewDiff,
   computePatchId,
   computeWorktreeQuad,
   getDiffStats,
   getMergeBase,
   parseRepoSlugFromUrl,
+  readCommitIntentSummary,
   resolvePrimaryRepoName,
   resolveCurrentBranch,
   resolveDefaultBranch,
   resolveOriginUrl,
   resolveRepoRoot,
   runGit,
-  runGitRaw,
   writeAttestationTag,
 } from "../../../adapters/git/index.js";
 import { WorktreePool } from "../../../adapters/git/pool.js";
 import { SqliteLedger, type ReleaseQaRoundCapBlockCode } from "../../../adapters/sqlite/ledger.js";
-import type { Verdict } from "../../../contracts/index.js";
+import { validateVerdict, type Verdict } from "../../../contracts/index.js";
 import { BUILTIN_PRESETS } from "../../../extensions/presets/index.js";
 import { issueAttestation } from "../../../kernel/attestation.js";
 import { classifyRisk } from "../../../kernel/classify.js";
@@ -31,7 +32,7 @@ import { canInitiateGate } from "../../../kernel/events.js";
 import { inferModelFamily } from "../../../kernel/model-family.js";
 import { buildReviewScopeInstructions, type ReviewScopeMode } from "../../../kernel/prompts.js";
 import { selectReviewIntensity } from "../../../kernel/review-intensity.js";
-import { detectStagnation, evaluateSettlement } from "../../../kernel/settle.js";
+import { detectRepeatedBlockers, detectStagnation, evaluateSettlement } from "../../../kernel/settle.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, rejectInjectionFlags, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "./init-doctor.js";
 import {
@@ -43,6 +44,7 @@ import {
   verifyPriorReprosFixed,
 } from "./preflight.js";
 import {
+  finalVerdictPath,
   loadFinalVerdict,
   loadPackagedPrompt,
   persistFinalVerdict,
@@ -249,7 +251,6 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       staleAfterMs: activeRoundStaleMs,
     });
     if (!initialCap.ok) return roundCapError(initialCap.code, initialCap.prevRounds);
-    const initialRounds = initialCap.prevRounds;
 
     const preflight = runPreflightCached(
       ledger,
@@ -318,14 +319,30 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
     const priorVerdict = priorRejectedRun ? loadFinalVerdict(priorRejectedRun.run_id) : null;
     const isDeltaEligible = Boolean(priorRejectedRun && priorVerdict);
     const reviewScope: ReviewScopeMode = isDeltaEligible
-      ? initialRounds + 1 >= 3
+      ? branchHistory.rejectedRuns.length + 1 >= 3
         ? "convergence"
         : "delta"
       : intensity === "diff_review"
         ? "diff_review"
         : "full";
 
+    // Reconcile full details (including carried-over repro specs) for all active prior blocking IDs.
+    const priorFindingDetailsById = new Map<string, Verdict["findings"][number]>();
+    if (isDeltaEligible && priorRejectedRun && priorVerdict) {
+      for (const r of branchHistory.rejectedRuns) {
+        const v = r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id);
+        if (!v) continue;
+        for (const f of v.findings) {
+          if (f.resolved !== true && (f.severity === "P0" || f.severity === "P1")) {
+            const prev = priorFindingDetailsById.get(f.id);
+            priorFindingDetailsById.set(f.id, prev?.repro && !f.repro ? { ...f, repro: prev.repro } : f);
+          }
+        }
+      }
+    }
+
     let verifiedPriorReproIds: readonly string[] = [];
+    let inconclusivePriorReproIds: readonly string[] = [];
     if (!verdictFile && isDeltaEligible && priorVerdict) {
       const waivedSet = new Set(branchHistory.waivedFindingIds);
       const effectivePriorBlockingIds = (
@@ -336,13 +353,14 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
               .map((f) => f.id)
       ).filter((id) => {
         if (!waivedSet.has(id)) return true;
-        const f = priorVerdict.findings.find((item) => item.id === id);
+        const f = priorFindingDetailsById.get(id) ?? priorVerdict.findings.find((item) => item.id === id);
         return Boolean(f && (f.severity === "P0" || (f.risk_flags?.length ?? 0) > 0));
       });
       const priorReproCheck = verifyPriorReprosFixed({
         repoRoot,
         headSha: quad.head_sha,
         priorVerdict,
+        priorFindings: [...priorFindingDetailsById.values()],
         priorBlockingIds: effectivePriorBlockingIds,
         config,
       });
@@ -357,6 +375,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         );
       }
       verifiedPriorReproIds = priorReproCheck.fixedIds;
+      inconclusivePriorReproIds = priorReproCheck.inconclusiveIds;
     }
 
     const reserved = ledger.reserveReleaseQaRound({
@@ -433,22 +452,19 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         ...(config?.preflight.commands.length ? { preflightSummary: preflight.summary } : {}),
         ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
         ...(verifiedPriorReproIds.length > 0 ? { verifiedPriorReproIds } : {}),
+        ...(inconclusivePriorReproIds.length > 0 ? { inconclusivePriorReproIds } : {}),
       });
       const extraInstructions = [charter, scopeInstructions].filter(Boolean).join("\n\n");
 
       const untrustedSections: { readonly label: string; readonly content: string }[] = [];
+      const explicitIntent = stringFlag(args.flags, "intent")?.trim();
+      const changeIntent = explicitIntent || readCommitIntentSummary(repoRoot, baseSha, quad.head_sha, 4_000);
+      if (changeIntent) {
+        untrustedSections.push({ label: "change_intent", content: changeIntent.slice(0, 4_000) });
+      }
+      const fixReport = stringFlag(args.flags, "fix-report")?.trim();
+
       if (isDeltaEligible && priorRejectedRun && priorVerdict) {
-        // Reconcile full details for all active blocking IDs, including status-only carry-overs from earlier rejected rounds.
-        const findingDetailsById = new Map<string, Verdict["findings"][number]>();
-        for (const r of branchHistory.rejectedRuns) {
-          const v = r.run_id === priorRejectedRun.run_id ? priorVerdict : loadFinalVerdict(r.run_id);
-          if (!v) continue;
-          for (const f of v.findings) {
-            if (f.resolved !== true && (f.severity === "P0" || f.severity === "P1")) {
-              findingDetailsById.set(f.id, f);
-            }
-          }
-        }
         const activeIds =
           branchHistory.latestRejectedBlockingIds.length > 0
             ? branchHistory.latestRejectedBlockingIds
@@ -456,7 +472,7 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
                 .filter((f) => f.resolved !== true && (f.severity === "P0" || f.severity === "P1"))
                 .map((f) => f.id);
         const blockingFindings = activeIds.map((id) => {
-          const f = findingDetailsById.get(id);
+          const f = priorFindingDetailsById.get(id);
           if (f) {
             return {
               id: f.id,
@@ -482,39 +498,49 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
           blocking_findings: blockingFindings,
         };
         untrustedSections.push({ label: "prior_verdict", content: JSON.stringify(priorSummary, null, 2) });
+        if (fixReport) {
+          untrustedSections.push({ label: "fix_report", content: fixReport.slice(0, 8_000) });
+        }
 
-        let fixDiff = "";
+        const DELTA_DIFF_CAP = 48_000;
+        let fixDiffPack;
         try {
-          fixDiff = runGitRaw(repoRoot, ["diff", priorRejectedRun.head_sha, quad.head_sha]);
+          fixDiffPack = buildPrioritizedReviewDiff({
+            repoRoot,
+            baseSha,
+            fromSha: priorRejectedRun.head_sha,
+            toSha: quad.head_sha,
+            maxChars: DELTA_DIFF_CAP,
+          });
         } catch {
-          fixDiff = "";
+          fixDiffPack = null;
         }
-        if (fixDiff.trim().length === 0) {
-          fixDiff = runGitRaw(repoRoot, ["diff", baseSha, quad.head_sha]);
+        if (!fixDiffPack || fixDiffPack.content.trim().length === 0) {
+          fixDiffPack = buildPrioritizedReviewDiff({
+            repoRoot,
+            baseSha,
+            fromSha: baseSha,
+            toSha: quad.head_sha,
+            maxChars: DELTA_DIFF_CAP,
+          });
         }
-        const DELTA_DIFF_CAP = 24_000;
-        if (fixDiff.length > DELTA_DIFF_CAP) {
-          let stat = "";
-          try {
-            stat = runGitRaw(repoRoot, ["diff", "--stat", priorRejectedRun.head_sha, quad.head_sha]);
-          } catch {
-            stat = runGitRaw(repoRoot, ["diff", "--stat", baseSha, quad.head_sha]);
-          }
-          warnings.push(`Fix diff is ${fixDiff.length} chars; inlined --stat plus first ${DELTA_DIFF_CAP} chars.`);
-          untrustedSections.push({ label: "fix_diff", content: `${stat}\n${fixDiff.slice(0, DELTA_DIFF_CAP)}` });
-        } else {
-          untrustedSections.push({ label: "fix_diff", content: fixDiff });
+        if (fixDiffPack.truncated) {
+          warnings.push(`Fix diff is ${fixDiffPack.totalChars} chars (after excluding ${fixDiffPack.excludedGenerated.length} generated file(s)); inlined --stat plus first ${DELTA_DIFF_CAP} chars prioritized by source tier.`);
         }
+        untrustedSections.push({ label: "fix_diff", content: fixDiffPack.content });
       } else {
-        const diffText = runGitRaw(repoRoot, ["diff", baseSha, quad.head_sha]);
-        const FULL_DIFF_CAP = 16_000;
-        if (diffText.length > FULL_DIFF_CAP) {
-          const stat = runGitRaw(repoRoot, ["diff", "--stat", baseSha, quad.head_sha]);
-          warnings.push(`Diff is ${diffText.length} chars; inlined --stat plus first ${FULL_DIFF_CAP} chars, read remaining files selectively from worktree.`);
-          untrustedSections.push({ label: "git_diff", content: `${stat}\n${diffText.slice(0, FULL_DIFF_CAP)}` });
-        } else {
-          untrustedSections.push({ label: "git_diff", content: diffText });
+        const FULL_DIFF_CAP = 48_000;
+        const fullDiffPack = buildPrioritizedReviewDiff({
+          repoRoot,
+          baseSha,
+          fromSha: baseSha,
+          toSha: quad.head_sha,
+          maxChars: FULL_DIFF_CAP,
+        });
+        if (fullDiffPack.truncated) {
+          warnings.push(`Diff is ${fullDiffPack.totalChars} chars (after excluding ${fullDiffPack.excludedGenerated.length} generated file(s)); inlined --stat plus first ${FULL_DIFF_CAP} chars prioritized by source tier, read remaining files selectively from worktree.`);
         }
+        untrustedSections.push({ label: "git_diff", content: fullDiffPack.content });
       }
 
       const pool = new WorktreePool(repoRoot);
@@ -589,12 +615,48 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       empiricalChecks,
       owlgateActiveEnv: process.env["OWLGATE_ACTIVE"] === "1",
       ...(branchHistory.waivedFindingIds.length > 0 ? { waivedFindingIds: branchHistory.waivedFindingIds } : {}),
+      ...(verifiedPriorReproIds.length > 0 ? { verifiedPriorReproIds } : {}),
+      ...(inconclusivePriorReproIds.length > 0 ? { inconclusivePriorReproIds } : {}),
     });
     if (!settled.ok) {
       recordSubmitFailure(settled.code, settled.reason);
       return errorOutput("submit", settled.code, settled.reason, 1);
     }
     if (verdictFile) persistFinalVerdict(runId, rawVerdict);
+
+    const parsedFinalVerdict = validateVerdict(rawVerdict);
+    const currentFindingsById = new Map<string, Verdict["findings"][number]>();
+    if (parsedFinalVerdict.ok) {
+      for (const f of parsedFinalVerdict.value.findings) {
+        currentFindingsById.set(f.id, f);
+      }
+    }
+    const summarizeFinding = (id: string) => {
+      const f = currentFindingsById.get(id) ?? priorFindingDetailsById.get(id);
+      if (!f) return { id };
+      return {
+        id: f.id,
+        severity: f.severity,
+        category: f.category,
+        title: f.title,
+        ...(f.file ? { file: f.file } : {}),
+        ...(f.line ? { line: f.line } : {}),
+        ...(f.covers ? { covers: f.covers } : {}),
+        ...(f.repro?.cmd ? { reproCmd: f.repro.cmd } : {}),
+        ...(f.trace && f.trace.length > 0 ? { trace: f.trace } : {}),
+        ...(f.risk_flags && f.risk_flags.length > 0 ? { riskFlags: f.risk_flags } : {}),
+      };
+    };
+
+    const repeatedBlockingIds =
+      settled.effectiveDecision === "REJECTED"
+        ? detectRepeatedBlockers(branchHistory.latestRejectedBlockingIds, settled.blockingFindingIds)
+        : [];
+    if (repeatedBlockingIds.length > 0) {
+      warnings.push(
+        `Repeated blocker(s) across consecutive rounds (${repeatedBlockingIds.join(", ")}); stop patching symptoms, test the shared premise directly, or run \`owlgate dispute ${runId} --finding ${repeatedBlockingIds[0]} --reason "<rebuttal>"\`.`,
+      );
+    }
 
     const stagnated =
       settled.effectiveDecision === "REJECTED" &&
@@ -605,6 +667,14 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         `Stagnation detected (blocking count did not decrease across consecutive rejections); run \`owlgate dispute ${runId} --finding ${firstId} --reason "<rebuttal>"\` before pushing another fix.`,
       );
     }
+
+    const findingCategories = settled.blockingFindingIds
+      .map((id) => {
+        const f = currentFindingsById.get(id) ?? priorFindingDetailsById.get(id);
+        return f ? { id: f.id, category: f.category, ...(f.file ? { file: f.file } : {}) } : null;
+      })
+      .filter((x): x is { id: string; category: string; file?: string } => x !== null);
+    const primaryCategory = findingCategories[0]?.category;
 
     const settledAt = new Date().toISOString();
     ledger.appendEvent({
@@ -631,6 +701,9 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         ...(typeof workerMeta.tokens === "number" ? { tokens: workerMeta.tokens } : {}),
         blockingCount: settled.blockingFindingIds.length,
         blockingFindingIds: settled.blockingFindingIds,
+        ...(repeatedBlockingIds.length > 0 ? { repeatedBlockingIds } : {}),
+        ...(primaryCategory ? { category: primaryCategory } : {}),
+        ...(findingCategories.length > 0 ? { findingCategories } : {}),
         stagnated,
         dropped: settled.dropped,
         downgradedFollowUpIds: settled.downgradedFollowUpIds,
@@ -688,6 +761,9 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
       });
     }
 
+    const persistedPath = finalVerdictPath(runId);
+    const includeFixBrief =
+      settled.effectiveDecision === "REJECTED" || settled.effectiveDecision === "ESCALATE_HUMAN";
     return okOutput(
       "submit",
       {
@@ -704,6 +780,14 @@ export async function handleSubmit(args: ParsedArgs, ctx: CliRuntimeContext, all
         downgradedFollowUpIds: settled.downgradedFollowUpIds,
         dropped: settled.dropped,
         inconclusiveIds: settled.inconclusiveIds,
+        ...(repeatedBlockingIds.length > 0 ? { repeatedBlockingIds } : {}),
+        ...(includeFixBrief && persistedPath ? { verdictPath: persistedPath } : {}),
+        ...(includeFixBrief && settled.blockingFindingIds.length > 0
+          ? { blockingFindings: settled.blockingFindingIds.map(summarizeFinding) }
+          : {}),
+        ...(includeFixBrief && settled.downgradedFollowUpIds.length > 0
+          ? { downgradedFindings: settled.downgradedFollowUpIds.map(summarizeFinding) }
+          : {}),
       },
       warnings,
     );

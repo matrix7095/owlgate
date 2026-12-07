@@ -42,6 +42,23 @@ export function planSandbox(input: {
   };
 }
 
+export function compileOutputRegex(pattern: string): RegExp {
+  if (pattern.length > 256) throw new Error("repro expect.output_regex longer than 256 chars");
+  const flagSet = new Set<string>(["m"]);
+  let body = pattern;
+  while (true) {
+    const m = /^\(\?([ims]+)\)/.exec(body);
+    if (!m?.[1]) break;
+    for (const ch of m[1]) flagSet.add(ch);
+    body = body.slice(m[0].length);
+  }
+  if (body.length === 0) {
+    throw new Error("repro expect.output_regex cannot consist only of inline flags");
+  }
+  const flags = ["i", "m", "s"].filter((f) => flagSet.has(f)).join("");
+  return new RegExp(body, flags);
+}
+
 function matchesExpectation(
   exitCode: number | null,
   combinedOutput: string,
@@ -52,8 +69,7 @@ function matchesExpectation(
     expect.exit === "nonzero" ? exitCode !== 0 : exitCode === expect.exit;
   if (!exitMatches) return false;
   if (expect.output_regex) {
-    if (expect.output_regex.length > 256) throw new Error("repro expect.output_regex longer than 256 chars");
-    const re = new RegExp(expect.output_regex, "m");
+    const re = compileOutputRegex(expect.output_regex);
     return re.test(combinedOutput);
   }
   return true;

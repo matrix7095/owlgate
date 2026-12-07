@@ -25,6 +25,8 @@ export interface SettlementInput {
   readonly empiricalChecks: ReadonlyMap<string, EmpiricalReproCheck>;
   readonly owlgateActiveEnv: boolean;
   readonly waivedFindingIds?: readonly string[];
+  readonly verifiedPriorReproIds?: readonly string[];
+  readonly inconclusivePriorReproIds?: readonly string[];
 }
 
 export function detectStagnation(rejectedBlockingCounts: readonly number[]): boolean {
@@ -32,6 +34,15 @@ export function detectStagnation(rejectedBlockingCounts: readonly number[]): boo
   const last = rejectedBlockingCounts[rejectedBlockingCounts.length - 1]!;
   const prev = rejectedBlockingCounts[rejectedBlockingCounts.length - 2]!;
   return last > 0 && last >= prev;
+}
+
+export function detectRepeatedBlockers(
+  priorBlockingIds: readonly string[],
+  currentBlockingIds: readonly string[],
+): readonly string[] {
+  if (priorBlockingIds.length === 0 || currentBlockingIds.length === 0) return [];
+  const priorSet = new Set(priorBlockingIds);
+  return [...new Set(currentBlockingIds.filter((id) => priorSet.has(id)))];
 }
 
 export interface DroppedFinding {
@@ -276,6 +287,22 @@ export function evaluateSettlement(input: SettlementInput): SettlementDecision {
         reason: `Highest safety_facts proof_level (${maxProofLevel}) < required (${input.minSafetyProofLevel}).`,
       };
     }
+    const unresolvedInconclusivePrior = [
+      ...new Set((input.inconclusivePriorReproIds ?? []).filter((id) => !waivedPriorSet.has(id))),
+    ];
+    if (unresolvedInconclusivePrior.length > 0) {
+      return {
+        ok: true,
+        code: "PRIOR_REPRO_INCONCLUSIVE_ESCALATED",
+        effectiveDecision: "ESCALATE_HUMAN",
+        canIssueAttestation: false,
+        blockingFindingIds: [],
+        downgradedFollowUpIds: [],
+        dropped: [],
+        inconclusiveIds: unresolvedInconclusivePrior,
+        reason: `${unresolvedInconclusivePrior.length} prior blocking repro(s) could not be verified on head (${unresolvedInconclusivePrior.join(", ")}); escalated to a human.`,
+      };
+    }
     return {
       ok: true,
       code: "SETTLED_APPROVED",
@@ -346,15 +373,52 @@ export function evaluateSettlement(input: SettlementInput): SettlementDecision {
       }
     }
 
-    // Reconcile delta/convergence prior_finding_statuses: an explicit NOT_ADDRESSED prior blocker must keep REJECTED blocking.
+    // Reconcile delta/convergence prior_finding_statuses against kernel-verified prior repro results.
     const waivedPriorSet = new Set(input.waivedFindingIds ?? []);
+    const verifiedPriorReproSet = new Set(input.verifiedPriorReproIds ?? []);
+    const inconclusivePriorReproSet = new Set(input.inconclusivePriorReproIds ?? []);
+    const droppedIdSet = new Set(dropped.map((d) => d.findingId));
+    const removeFromDowngraded = (id: string) => {
+      let idx = downgradedFollowUpIds.indexOf(id);
+      while (idx !== -1) {
+        downgradedFollowUpIds.splice(idx, 1);
+        idx = downgradedFollowUpIds.indexOf(id);
+      }
+    };
+
     for (const priorStatus of verdict.prior_finding_statuses ?? []) {
-      if (
-        priorStatus.status === "NOT_ADDRESSED" &&
-        !waivedPriorSet.has(priorStatus.id) &&
-        !blockingFindingIds.includes(priorStatus.id)
-      ) {
+      if (priorStatus.status !== "NOT_ADDRESSED" || waivedPriorSet.has(priorStatus.id)) {
+        continue;
+      }
+      if (blockingFindingIds.includes(priorStatus.id)) {
+        continue;
+      }
+      if (verifiedPriorReproSet.has(priorStatus.id)) {
+        // Kernel already verified the original repro passes cleanly on head; require a new verified blocker to re-block.
+        if (!droppedIdSet.has(priorStatus.id) && !downgradedFollowUpIds.includes(priorStatus.id)) {
+          downgradedFollowUpIds.push(priorStatus.id);
+        }
+        continue;
+      }
+      if (inconclusivePriorReproSet.has(priorStatus.id)) {
+        removeFromDowngraded(priorStatus.id);
+        if (!inconclusiveIds.includes(priorStatus.id)) {
+          inconclusiveIds.push(priorStatus.id);
+        }
+        continue;
+      }
+      removeFromDowngraded(priorStatus.id);
+      if (!inconclusiveIds.includes(priorStatus.id)) {
         blockingFindingIds.push(priorStatus.id);
+      }
+    }
+
+    // Any non-waived inconclusive prior repro must escalate rather than silently clearing into APPROVED.
+    for (const id of inconclusivePriorReproSet) {
+      if (waivedPriorSet.has(id) || blockingFindingIds.includes(id)) continue;
+      removeFromDowngraded(id);
+      if (!inconclusiveIds.includes(id)) {
+        inconclusiveIds.push(id);
       }
     }
 
