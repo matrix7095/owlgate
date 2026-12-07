@@ -363,7 +363,8 @@ export function sshMuxArgs(platform: NodeJS.Platform = process.platform): readon
     if (typeof process.getuid === "function" && st.uid !== process.getuid()) return [];
     chmodSync(dir, 0o700);
     const verified = lstatSync(dir);
-    if (verified.isSymbolicLink() || !verified.isDirectory() || (verified.mode & 0o077) !== 0) return [];
+    if (verified.isSymbolicLink() || !verified.isDirectory()) return [];
+    if (process.platform !== "win32" && (verified.mode & 0o077) !== 0) return [];
   } catch {
     return [];
   }
