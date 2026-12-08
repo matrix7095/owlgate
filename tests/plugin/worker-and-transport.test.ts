@@ -320,7 +320,9 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(saveLocal.ok).toBe(true);
       const written = readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8");
       expect(written).toContain("enforce: false");
-      expect(written).toContain("reviewer_family: any");
+      expect(written).toContain("cross_family:");
+      expect(written).toContain("reviewer: any");
+      expect(written).not.toContain("reviewer_family:");
 
       // 2. Local presence & pause persist into SQLite settings
       await fake.handlers.get("v1.presence.set")!({ hostId: "local", mode: "resting" });
@@ -1376,9 +1378,11 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       // Package C1: scoped v1.config.show / save (--expect-hash + POLICY_CONFLICT) / unset / promote (local + remote)
       const prevXdg = process.env["XDG_CONFIG_HOME"];
+      const prevGlobalPolicyEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       const xdgDir = mkdtempSync(join(tmpdir(), "owlgate-c1-xdg-"));
       try {
         process.env["XDG_CONFIG_HOME"] = xdgDir;
+        process.env["OWLGATE_GLOBAL_POLICY_PATH"] = join(xdgDir, "owlgate", "policy.yaml");
         const c1Fake = createFakeOrca({ workspaces: [{ id: `ws::${dir}`, path: dir }], activeWorkspaceId: `ws::${dir}` });
         const remoteCmds: string[][] = [];
         let remoteConflict = false;
@@ -1395,7 +1399,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               if (args[0] === "config" && args[1] === "show") {
                 return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/u/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } } } };
               }
-              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.2.0", reviewers: [], oracles: [] } } };
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.5.0", reviewers: [], oracles: [] } } };
             },
           },
         })(c1Fake.api);
@@ -1439,7 +1443,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           const noopUnsetAbsent = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, keys: ["enforce"] })) as { ok: boolean };
           expect(noopUnsetAbsent.ok).toBe(true);
           expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml"))).toBe(false);
-          const badPatch = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { review: { arbitrate_after: 5, max_rounds: 2 } } })) as { ok: boolean; error?: string };
+          const badPatch = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { review: { max_rounds: 0 } } })) as { ok: boolean; error?: string };
           expect(badPatch.ok).toBe(false);
           expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml"))).toBe(false);
           await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", patch: { enforce: false } });
@@ -1493,8 +1497,35 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(setCmd).not.toContain("--scope");
         expect(setCmd).not.toContain("--expect-hash");
         expect(setCmd[setCmd.indexOf("--patch") + 1]).toContain("reviewer_family");
+
+        // Regression: 1.4.0 remote CLI (pre-B3) rejects global/unset/promote but allows repo cross_family.oracle without --scope/--expect-hash
+        const v14Fake = createFakeOrca({ workspaces: [] });
+        const v14Cmds: string[][] = [];
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp14", label: "Gcp14", kind: "environment", envName: "Gcp14" }] }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/r", name: "r" }],
+            runRemote: async (_e, args) => {
+              v14Cmds.push([...args]);
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.4.0", reviewers: [], oracles: [] } } };
+            },
+          },
+        })(v14Fake.api);
+        await v14Fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp14", repoRoot: "/r" });
+        v14Cmds.length = 0;
+        const v14Global = (await v14Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp14", scope: "global", patch: { enforce: false } })) as { ok: boolean; error?: string };
+        expect(v14Global.ok).toBe(false);
+        expect(v14Global.error).toContain("1.5.0");
+        const v14OracleRepo = (await v14Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp14", scope: "repo", repoRoot: "/r", expectHash: "h1", patch: { cross_family: { oracle: "require_cross" } } })) as { ok: boolean };
+        expect(v14OracleRepo.ok).toBe(true);
+        const v14SetCmd = v14Cmds.find((c) => c[0] === "config" && c[1] === "set")!;
+        expect(v14SetCmd).not.toContain("--scope");
+        expect(v14SetCmd).not.toContain("--expect-hash");
+        expect(v14SetCmd[v14SetCmd.indexOf("--patch") + 1]).toContain("cross_family");
       } finally {
         if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"]; else process.env["XDG_CONFIG_HOME"] = prevXdg;
+        if (prevGlobalPolicyEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalPolicyEnv;
         rmSync(xdgDir, { recursive: true, force: true });
       }
     } finally {

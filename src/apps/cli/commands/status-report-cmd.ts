@@ -113,6 +113,7 @@ export function handleV1Status(
           planPath: c.planPath,
           agent: last?.agent ?? null,
           model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+          sameFamily: isSameFamilyReason(last?.reason),
           sessionId: last?.sessionId ?? null,
           terminalHandle: last?.terminalHandle ?? null,
           startedAt: last?.startedAt ?? c.createdAt,
@@ -127,9 +128,18 @@ export function handleV1Status(
     if (includePolicy) {
       const targetRoot = resolvedRepoRoot ?? allCases[0]?.worktreePath ?? null;
       if (targetRoot) {
-        const loaded = loadPolicy(targetRoot);
+        const loaded = loadPolicy(targetRoot, ctx.env ? { env: ctx.env } : undefined);
         policyPayload = loaded.ok
-          ? { ok: true, source: loaded.source, path: loaded.path, policy: loaded.policy }
+          ? {
+              ok: true,
+              source: loaded.source,
+              path: loaded.path,
+              layers: loaded.layers,
+              fieldSources: loaded.fieldSources,
+              hashes: loaded.hashes,
+              ...(loaded.warnings.length > 0 ? { warnings: loaded.warnings } : {}),
+              policy: loaded.policy,
+            }
           : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
       }
     }

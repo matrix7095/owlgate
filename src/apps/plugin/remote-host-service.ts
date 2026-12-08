@@ -331,7 +331,8 @@ export async function buildPairedEnvSnapshot(
   };
 }
 
-export const LAYERED_POLICY_MIN_CLI_VERSION = "1.2.0";
+export const ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
+export const LAYERED_POLICY_MIN_CLI_VERSION = "1.5.0";
 
 export function toLegacyPolicyPatch(
   patch: PolicySavePatch,
@@ -339,11 +340,11 @@ export function toLegacyPolicyPatch(
   cliVersion: string,
 ): { readonly ok: true; readonly patch: PolicySavePatch } | { readonly ok: false; readonly error: string } {
   if (patch.cross_family?.oracle !== undefined) {
-    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持 Oracle 跨家族策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。` };
+    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持 Oracle 跨家族策略，请在「系统」页升级 CLI 至 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+。` };
   }
   const hasDisabled = [...(patch.roles?.oracle ?? []), ...(patch.roles?.reviewer ?? [])].some((c) => c.enabled === false);
   if (hasDisabled) {
-    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持停用候选模型，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。` };
+    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持停用候选模型，请在「系统」页升级 CLI 至 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+。` };
   }
   const nextReview = patch.cross_family?.reviewer
     ? { ...(patch.review ?? {}), reviewer_family: patch.cross_family.reviewer }

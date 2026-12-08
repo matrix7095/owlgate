@@ -10,14 +10,12 @@ import {
   resolveRepoRoot,
   runGitRaw,
 } from "../../../adapters/git/index.js";
-import {
-  discoverOrcaModelCatalog,
-  listOrcaWorktreeAgents,
-} from "../../../adapters/orca-cli/index.js";
+import { discoverOrcaModelCatalog } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
-  inferAuthorFamily,
+  pickOracleModel,
+  resolveCrossFamilyConfig,
   totalLinesChanged,
   type AvailableModel,
   type ChangedFileStat,
@@ -25,9 +23,9 @@ import {
   type PolicyEvent,
 } from "../../../kernel/policy.js";
 import { assessRisk } from "../../../kernel/risk.js";
-import type { OrcaWorktreeAgent } from "../../../ports/orca.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { resolveAuthor, resolvePreviewPolicyDiff } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 
@@ -157,39 +155,6 @@ async function resolveAvailableModels(ctx: CliRuntimeContext): Promise<readonly 
   }
 }
 
-async function resolveAuthor(
-  ctx: CliRuntimeContext,
-): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
-  let agents: readonly OrcaWorktreeAgent[] = [];
-  if (ctx.orca?.listAgents) {
-    try {
-      agents = await ctx.orca.listAgents("current");
-    } catch {
-      agents = [];
-    }
-  } else {
-    try {
-      agents = listOrcaWorktreeAgents("current");
-    } catch {
-      agents = [];
-    }
-  }
-
-  if (agents.length === 0) {
-    return { authorAgent: null, authorFamily: null };
-  }
-
-  const callerPane = process.env["ORCA_PANE_KEY"]?.trim();
-  const matched =
-    (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
-    agents.find((a) => a.state === "working") ??
-    agents[0];
-
-  const authorAgent = matched?.agent ?? null;
-  const authorFamily = inferAuthorFamily(authorAgent, matched?.model ?? null);
-  return { authorAgent, authorFamily };
-}
-
 function decisionToPayloadFields(decision: PolicyDecision): Record<string, unknown> {
   if (decision.action === "review" || decision.action === "arbitrate") {
     return {
@@ -213,7 +178,14 @@ function decisionToPayloadFields(decision: PolicyDecision): Record<string, unkno
 
 function buildHumanSummary(data: Record<string, unknown>): string {
   const action = typeof data["action"] === "string" ? data["action"] : "unknown";
-  const ruleIndex = typeof data["ruleIndex"] === "number" ? `#${data["ruleIndex"]}` : "无";
+  const ruleIndex =
+    typeof data["ruleIndex"] === "number"
+      ? data["ruleIndex"] >= 0
+        ? `#${data["ruleIndex"]}`
+        : action === "human"
+          ? "内核L2强制"
+          : "默认规则"
+      : "无";
   const reason = typeof data["reason"] === "string" ? data["reason"] : "";
   const agent = typeof data["agent"] === "string" ? data["agent"] : null;
   const model = typeof data["model"] === "string" ? data["model"] : null;
@@ -236,7 +208,7 @@ async function evaluatePolicyForRepo(
   repoRootOverride?: string,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd);
-  const loaded = loadPolicy(repoRoot);
+  const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   if (!loaded.ok) {
     return errorOutput(commandName, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, {
       path: loaded.path,
@@ -248,8 +220,13 @@ async function evaluatePolicyForRepo(
   const changedFiles = collectChangedFileStats(repoRoot);
   const glob = new PicomatchGlobMatcher();
   const l2Rules = loadBundledL2Rules(repoRoot);
+  const policyDiff = resolvePreviewPolicyDiff(
+    repoRoot,
+    loaded.policy,
+    ctx.env ? { env: ctx.env } : undefined,
+  );
   const riskAssessment = assessRisk(
-    { changedPaths: changedFiles.map((f) => f.path) },
+    { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
     l2Rules,
     glob,
   );
@@ -270,9 +247,30 @@ async function evaluatePolicyForRepo(
     glob,
   );
 
+  const oraclePick = pickOracleModel(loaded.policy, available, { authorFamily });
+  const oracleMode = resolveCrossFamilyConfig(loaded.policy).oracle;
+  const oracle = oraclePick
+    ? {
+        agent: oraclePick.agent,
+        model: oraclePick.model,
+        effort: oraclePick.effort,
+        family: oraclePick.family,
+        crossFamily: oraclePick.crossFamily,
+      }
+    : {
+        action: "no_model",
+        role: "oracle",
+        reason:
+          oracleMode === "require_cross" && authorFamily
+            ? `cross_family.oracle=require_cross，无可用跨家族 Oracle 模型（作者家族：${authorFamily}）`
+            : "候选表中无可用 Oracle 模型",
+      };
+
   const data: Record<string, unknown> = {
     policySource: loaded.source,
     policyPath: loaded.path,
+    policyLayers: loaded.layers,
+    fieldSources: loaded.fieldSources,
     enforce: loaded.policy.enforce ?? true,
     event,
     risk: riskAssessment.tier,
@@ -283,9 +281,10 @@ async function evaluatePolicyForRepo(
     authorAgent,
     authorFamily,
     ...decisionToPayloadFields(decision),
+    oracle,
   };
 
-  return okOutput(commandName, data);
+  return okOutput(commandName, data, loaded.warnings);
 }
 
 function parseEventFlag(args: ParsedArgs): PolicyEvent | null {

@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.4.0
+
+### Minor Changes
+
+- 1c7de36: Implement three-layer policy loading (`default` < global `~/.config/owlgate/policy.yaml` / `%APPDATA%\owlgate\policy.yaml` < repo `.owlgate/policy.yaml`) with partial overlay schema validation (`policy-overlay.schema.json`, requires OwlGate `>= 1.3.0`), per-field provenance (`fieldSources`), `layers`, canonical `cross_family` normalization, fail-closed hook handling on malformed global files, overlay-aware commit policy diff detection, Oracle cross-family output in `policy test`, and `status --include-policy` layer provenance and hashes.
+
+## 1.3.0
+
+### Minor Changes
+
+- 3e73c7c: Add role-level `cross_family` (`reviewer` and `oracle`, both defaulting to `prefer_cross`), optional `RoleCandidate.enabled` toggle, Oracle cross-family dispatch wiring (`oracle plan`/`decide`/`arbitrate`), session-reuse invalidation when a selected model changes or is disabled, and kernel-level L2 short-circuiting.
+
+  **Upgrade note**: `cross_family.oracle` defaults to `prefer_cross` (preferring a model outside the author's family when available). Older CLI/plugin versions (`< 1.3.0`, including `1.1.x` and `1.2.0`) reject policies containing `cross_family` or `RoleCandidate.enabled`, and on those versions `resolvePolicyForHook` / `evaluateLocalReviewGate` returns `passThrough: true` (`allow`) on invalid policy files — so all enforcing hosts MUST upgrade CLI and plugin together to `>= 1.3.0` before committing a shared policy that uses either key.
+
+## 1.2.0
+
+### Minor Changes
+
+- aae8cf1: Remove default `effort: xhigh` overrides from `policy/default.yaml` so Reviewer honors the user's configured model effort (with explicit effort provenance and `owlgate doctor` warnings for repo policy overrides), and reactivate `INV-16` (ADR-0005) with whitespace-sensitive clean-sync `PASS` carry-forward for `owlgate review` and `owlgate check-push` across unrelated `main` merges/rebases (with `--force` opt-out). Also harden overruled finding ID-collision handling and block arbitration on superseded review cases.
+
+## 1.1.5
+
+### Patch Changes
+
+- 331d6a3: Fix v1 review convergence and arbitration regressions: restore baseline regression and round-2 freeze guardrails in Reviewer prompts, exclude generated bundles/lockfiles from review effort escalation and incremental diff truncation, pass Oracle upheld and branch-level overruled context into subsequent review rounds (while ignoring re-raised overruled findings), restrict Oracle arbitration gating to `blocker` findings, and pace second auto-arbitration instead of immediately escalating at round 4.
+
+## 1.1.4
+
+### Patch Changes
+
+- dc237d5: Keep the Orca plugin responsive on remote host switches by serving cached snapshots immediately with write-action protection and >1m stale red banners, deduplicating in-flight snapshots with 1m cooldown and exponential backoff up to 5m, deferring model catalog fetches to Settings, and preserving host/worktree caches on manual refresh.
+
 ## 1.1.3
 
 ### Patch Changes

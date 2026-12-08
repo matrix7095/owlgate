@@ -1,23 +1,34 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { loadBundledL2Rules, loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
+import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
+import {
+  EMBEDDED_DEFAULT_POLICY_PATH,
+  getEmbeddedDefaultPolicyRaw,
+  loadBundledL2Rules,
+  loadPolicy,
+  POLICY_REL_PATH,
+  resolvePolicyForHook,
+  type PolicyLayerRawOverride,
+} from "../../adapters/fs/policy.js";
+import { applyPolicyPatch } from "../../adapters/fs/policy-writer.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
-import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
+import type { OwlGatePolicy } from "../../contracts/index.js";
 import {
   DEFAULT_REVIEW_CONFIG,
   decide,
   inferAuthorFamily,
+  resolveCrossFamilyConfig,
   resolveReviewConfig,
   type ChangedFileStat,
 } from "../../kernel/policy.js";
-import { assessRisk } from "../../kernel/risk.js";
+import { assessRisk, type PolicyRelaxationInput } from "../../kernel/risk.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import {
@@ -479,13 +490,15 @@ export function policyObjectToSummaryView(
   path: string,
 ): PolicySummaryView {
   const cfg = resolveReviewConfig(policy);
+  const cf = resolveCrossFamilyConfig(policy);
   return {
     source,
     path,
     enforce: policy.enforce ?? true,
-    reviewerFamily: cfg.reviewer_family,
+    reviewerFamily: cf.reviewer,
+    crossFamily: cf,
     review: {
-      reviewer_family: cfg.reviewer_family,
+      reviewer_family: cf.reviewer,
       arbitrate_after: cfg.arbitrate_after,
       max_rounds: cfg.max_rounds,
       rotate_after_rounds: cfg.rotate_after_rounds,
@@ -496,11 +509,13 @@ export function policyObjectToSummaryView(
       agent: c.agent,
       model: c.model,
       effort: c.effort ?? "xhigh",
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
     reviewerCandidates: policy.roles.reviewer.map((c) => ({
       agent: c.agent,
       model: c.model,
       effort: c.effort ?? "high",
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
@@ -609,52 +624,98 @@ export function saveLocalPolicyPatch(
 
     const baseObj = existsSync(policyPath)
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
-    const nextObj = structuredClone(baseObj);
+      : {};
+    const currentReview = resolveReviewConfig(loaded.policy);
+    const currentEnforce = loaded.policy.enforce ?? true;
+    const sameCandidates = (
+      a: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
+      b: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
+      defaultEffort: string,
+    ): boolean =>
+      a.length === b.length &&
+      a.every((x, i) => {
+        const y = b[i]!;
+        return (
+          x.agent === y.agent &&
+          x.model === y.model &&
+          (x.effort ?? defaultEffort) === (y.effort ?? defaultEffort) &&
+          (x.enabled !== false) === (y.enabled !== false)
+        );
+      });
 
-    if (typeof patch.enforce === "boolean") {
-      nextObj["enforce"] = patch.enforce;
+    const filteredPatch: Record<string, unknown> = {};
+    if (
+      typeof patch.enforce === "boolean" &&
+      (baseObj["enforce"] !== undefined || patch.enforce !== currentEnforce)
+    ) {
+      filteredPatch["enforce"] = patch.enforce;
     }
     if (patch.roles) {
-      const prevRoles =
-        nextObj["roles"] && typeof nextObj["roles"] === "object" && !Array.isArray(nextObj["roles"])
-          ? { ...(nextObj["roles"] as Record<string, unknown>) }
+      const baseRoles =
+        baseObj["roles"] && typeof baseObj["roles"] === "object" && !Array.isArray(baseObj["roles"])
+          ? (baseObj["roles"] as Record<string, unknown>)
           : {};
-      if (patch.roles.oracle) {
-        prevRoles["oracle"] = patch.roles.oracle.map((c) => ({
+      const nextRoles: Record<string, unknown> = {};
+      if (
+        patch.roles.oracle &&
+        (baseRoles["oracle"] !== undefined ||
+          !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))
+      ) {
+        nextRoles["oracle"] = patch.roles.oracle.map((c) => ({
           agent: c.agent,
           model: c.model,
           ...(c.effort ? { effort: c.effort } : {}),
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      if (patch.roles.reviewer) {
-        prevRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
+      if (
+        patch.roles.reviewer &&
+        (baseRoles["reviewer"] !== undefined ||
+          !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))
+      ) {
+        nextRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
           agent: c.agent,
           model: c.model,
           ...(c.effort ? { effort: c.effort } : {}),
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      nextObj["roles"] = prevRoles;
+      if (Object.keys(nextRoles).length > 0) filteredPatch["roles"] = nextRoles;
     }
     if (patch.review) {
-      const prevReview =
-        nextObj["review"] && typeof nextObj["review"] === "object" && !Array.isArray(nextObj["review"])
-          ? { ...(nextObj["review"] as Record<string, unknown>) }
+      const baseReview =
+        baseObj["review"] && typeof baseObj["review"] === "object" && !Array.isArray(baseObj["review"])
+          ? (baseObj["review"] as Record<string, unknown>)
           : {};
+      const baseCf =
+        baseObj["cross_family"] && typeof baseObj["cross_family"] === "object" && !Array.isArray(baseObj["cross_family"])
+          ? (baseObj["cross_family"] as Record<string, unknown>)
+          : null;
+      const nextReview: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(patch.review)) {
-        if (v !== undefined) prevReview[k] = v;
+        if (v === undefined || k === "reviewer_family") continue;
+        const currentVal = (currentReview as unknown as Record<string, unknown>)[k];
+        if (baseReview[k] !== undefined || v !== currentVal) {
+          nextReview[k] = v;
+        }
       }
-      nextObj["review"] = prevReview;
+      if (
+        patch.review.reviewer_family !== undefined &&
+        ((baseCf && baseCf["reviewer"] !== undefined) ||
+          baseReview["reviewer_family"] !== undefined ||
+          patch.review.reviewer_family !== currentReview.reviewer_family)
+      ) {
+        nextReview["reviewer_family"] = patch.review.reviewer_family;
+      }
+      if (Object.keys(nextReview).length > 0) filteredPatch["review"] = nextReview;
     }
 
-    const validated = validateOwlGatePolicy(nextObj);
-    if (!validated.ok) {
-      const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-      return { ok: false, error: `策略配置无效：${detail}` };
-    }
-    mkdirSync(dirname(policyPath), { recursive: true });
-    writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
-    return { ok: true, path: policyPath };
+    const written = applyPolicyPatch({
+      repoRoot,
+      scope: "repo",
+      patch: filteredPatch,
+    });
+    return written.ok ? { ok: true, path: written.path } : { ok: false, error: written.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -1099,7 +1160,13 @@ function countBufferLines(buf: Buffer): number {
   return buf[buf.length - 1] === 0x0a ? count - 1 : count;
 }
 
-async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly ChangedFileStat[]> {
+async function collectChangedFileStatsAsync(
+  repoRoot: string,
+): Promise<{
+  readonly changedFiles: readonly ChangedFileStat[];
+  readonly baseRef: string | null;
+  readonly targetRef: "WORKING" | "HEAD" | null;
+}> {
   const statusRaw = (await execGitAsync(repoRoot, ["status", "--porcelain"])).trim();
   if (statusRaw.length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
@@ -1115,7 +1182,11 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly 
       const buf = await readFile(join(repoRoot, rel)).catch(() => Buffer.alloc(0));
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
-    return Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted }));
+    return {
+      changedFiles: Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted })),
+      baseRef: hasHead ? "HEAD" : null,
+      targetRef: "WORKING",
+    };
   }
   const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
   const refMap = new Map<string, { readonly sym: string; readonly sha: string }>();
@@ -1147,7 +1218,136 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly 
     }
   }
   const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
-  return baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
+}
+
+async function readGitFileAtRefAsync(repoRoot: string, ref: string, relPath: string): Promise<string | null> {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const prefix: string[] = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const seg = parts.shift()!;
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) return null;
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
+    const line = (await execGitAsync(repoRoot, ["ls-tree", ref, "--", candidate]).catch(() => "")).trim();
+    if (!line) return null;
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m) return null;
+    const mode = m[1]!;
+    const kind = m[2]!;
+    const sha = m[3]!;
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return null;
+      const linkTarget = (await execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => "")).trim();
+      if (!linkTarget || linkTarget.startsWith("/")) return null;
+      parts.unshift(...linkTarget.split("/").filter(Boolean));
+      continue;
+    }
+    if (parts.length > 0) {
+      if (kind !== "tree") return null;
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") return null;
+      return execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => null);
+    }
+  }
+  return null;
+}
+
+async function isOwlgateDevCheckoutAtRefAsync(repoRoot: string, ref: string): Promise<boolean> {
+  const raw = await readGitFileAtRefAsync(repoRoot, ref, "package.json");
+  if (raw === null) return false;
+  try {
+    return (JSON.parse(raw) as { name?: unknown }).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+
+async function resolvePolicyAtRefAsync(
+  repoRoot: string,
+  ref: string | null,
+): Promise<OwlGatePolicy | null> {
+  let repoPolicyOverride: PolicyLayerRawOverride | null = null;
+  let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
+  const readPackaged = async (): Promise<PolicyLayerRawOverride | null> => {
+    const packaged = resolvePackagedAsset("policy", "default.yaml");
+    if (packaged) {
+      const raw = await readFile(packaged, "utf8").catch(() => null);
+      if (raw !== null) return { raw, path: packaged };
+    }
+    const embedded = getEmbeddedDefaultPolicyRaw();
+    return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
+  };
+  if (ref) {
+    const [repoRaw, defRaw] = await Promise.all([
+      readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH),
+      readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml"),
+    ]);
+    if (repoRaw !== null) {
+      repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
+    }
+    if (defRaw !== null && (await isOwlgateDevCheckoutAtRefAsync(repoRoot, ref))) {
+      defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
+    } else {
+      const packaged = await readPackaged();
+      if (!packaged) return null;
+      defaultPolicyOverride = packaged;
+    }
+  } else {
+    const packaged = await readPackaged();
+    if (packaged) defaultPolicyOverride = packaged;
+  }
+  const hookRes = resolvePolicyForHook(repoRoot, {
+    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
+    repoPolicyOverride,
+  });
+  return hookRes.passThrough ? null : hookRes.policy;
+}
+
+async function readL2RulesRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
+  if (ref) {
+    const raw = await readGitFileAtRefAsync(repoRoot, ref, "policy/l2-rules.yaml");
+    if (raw !== null) return raw;
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
+
+async function resolvePolicyDiffAsync(
+  repoRoot: string,
+  baseRef: string | null,
+  targetRef: "WORKING" | "HEAD" | null,
+  workingCopyPolicy: OwlGatePolicy,
+): Promise<PolicyRelaxationInput | undefined> {
+  if (targetRef === null) return undefined;
+  const [previous, prevL2] = await Promise.all([
+    resolvePolicyAtRefAsync(repoRoot, baseRef),
+    readL2RulesRawAtRefAsync(repoRoot, baseRef),
+  ]);
+  if (!previous) return undefined;
+  if (targetRef === "HEAD") {
+    const [next, nextL2] = await Promise.all([
+      resolvePolicyAtRefAsync(repoRoot, "HEAD"),
+      readL2RulesRawAtRefAsync(repoRoot, "HEAD"),
+    ]);
+    const l2Changed = prevL2 !== nextL2;
+    if (!next) return undefined;
+    return { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
+  }
+  const nextL2 =
+    (await readFile(join(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null)) ??
+    (await readL2RulesRawAtRefAsync(repoRoot, null));
+  const normEol = (s: string | null): string | null => (s === null ? null : s.replace(/\r\n/g, "\n"));
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
+  return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
 }
 
 export async function runV1PolicyTest(
@@ -1166,7 +1366,7 @@ export async function runV1PolicyTest(
     }
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const [changedFiles, modelsList, wtAgents] = await Promise.all([
+    const [diffStats, modelsList, wtAgents] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels
         ? Promise.resolve(deps.availableModels)
@@ -1177,7 +1377,13 @@ export async function runV1PolicyTest(
         ? deps.listWorktreeAgents().catch(() => [] as readonly OrcaWorktreeAgent[])
         : listWorktreeAgentsAsync("current"),
     ]);
-    const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const { changedFiles, baseRef, targetRef } = diffStats;
+    const policyDiff = await resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, loaded.policy);
+    const risk = assessRisk(
+      { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
+      l2Rules,
+      glob,
+    );
     const available = modelsList.map((m) => ({
       agent: m.agent,
       model: m.model,

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -167,7 +167,9 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       );
       expect(cfgPatch.exitCode).toBe(0);
       const patchedYaml = readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8");
-      expect(patchedYaml).toContain("reviewer_family: require_cross");
+      expect(patchedYaml).toContain("cross_family:");
+      expect(patchedYaml).toContain("reviewer: require_cross");
+      expect(patchedYaml).not.toContain("reviewer_family:");
       expect(patchedYaml).toContain("arbitrate_after: 2");
       expect(patchedYaml).toContain("rotate_after_tokens: 250000");
 
@@ -184,8 +186,18 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       );
       expect(stFull.exitCode).toBe(0);
       expect(typeof stFull.output.data?.["cliVersion"]).toBe("string");
-      expect((stFull.output.data?.["policy"] as { ok?: boolean; source?: string })?.ok).toBe(true);
-      expect((stFull.output.data?.["policy"] as { source?: string })?.source).toBe("repo");
+      const stPolicy = stFull.output.data?.["policy"] as {
+        ok?: boolean;
+        source?: string;
+        fieldSources?: Record<string, string>;
+        layers?: { repo?: string };
+        hashes?: { repo?: string | null };
+      };
+      expect(stPolicy?.ok).toBe(true);
+      expect(stPolicy?.source).toBe("repo");
+      expect(stPolicy?.fieldSources?.["enforce"]).toBe("repo");
+      expect(stPolicy?.layers?.repo).toBe(join(dir, ".owlgate", "policy.yaml"));
+      expect(stPolicy?.hashes?.repo).toMatch(/^[0-9a-f]{64}$/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -225,5 +237,110 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
     const parsed = JSON.parse(result.stdout) as { ok?: boolean; command?: string };
     expect(parsed.ok).toBe(true);
     expect(parsed.command).toBe("version");
+  });
+
+  it("supports config show/set/unset/promote, --expect-hash conflict, OWLGATE_ACTIVE block, and minimal init inheritance", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-b3b-cli-"));
+    const globalPath = join(dir, "global", "policy.yaml");
+    const repo = join(dir, "repo");
+    const env = { OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+    try {
+      runGit(dir, ["init", "-b", "main", repo]);
+      runGit(repo, ["config", "user.email", "t@e.com"]);
+      runGit(repo, ["config", "user.name", "T"]);
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(repo, ["add", "."]);
+      runGit(repo, ["commit", "-m", "init"]);
+
+      // Global set via --patch + --expect-hash absent
+      const gSet = await runCli(
+        [
+          "config", "set", "--scope", "global", "--expect-hash", "absent",
+          "--patch", JSON.stringify({ cross_family: { oracle: "require_cross" }, review: { max_rounds: 9 } }),
+          "--json",
+        ],
+        { cwd: repo, env },
+      );
+      expect(gSet.exitCode).toBe(0);
+
+      // Fresh `owlgate init` writes minimal overlay and inherits global values
+      const initRes = await runCli(["init", "--json"], {
+        cwd: repo,
+        env,
+        forge: {
+          kind: "github",
+          setCommitStatus: async () => ({ ok: true }),
+          getCommitStatus: async () => null,
+          requireStatus: async () => ({ configured: true, manualSteps: [] }),
+          getPullRequest: async () => null,
+        },
+      });
+      expect(initRes.exitCode).toBe(0);
+      const showEff = await runCli(["config", "show", "--json"], { cwd: repo, env });
+      expect(showEff.exitCode).toBe(0);
+      const hashes = showEff.output.data?.["hashes"] as { global: string; repo: string };
+      expect(hashes.global).toMatch(/^[0-9a-f]{64}$/);
+      expect(hashes.repo).toMatch(/^[0-9a-f]{64}$/);
+      expect((showEff.output.data?.["fieldSources"] as Record<string, string>)["review.max_rounds"]).toBe("global");
+      expect((showEff.output.data?.["policy"] as { review?: { max_rounds?: number } }).review?.max_rounds).toBe(9);
+
+      // Repo set with wrong --expect-hash -> POLICY_CONFLICT; valid hash succeeds + writes .bak
+      const conflict = await runCli(
+        ["config", "set", "--scope", "repo", "--expect-hash", "badhash", "review.max_rounds", "4", "--json"],
+        { cwd: repo, env },
+      );
+      expect(conflict.exitCode).toBe(2);
+      expect(conflict.output.error?.code).toBe("POLICY_CONFLICT");
+
+      const rSet = await runCli(
+        ["config", "set", "--scope", "repo", "--expect-hash", hashes.repo, "review.max_rounds", "4", "--json"],
+        { cwd: repo, env },
+      );
+      expect(rSet.exitCode).toBe(0);
+      expect(existsSync(join(repo, ".owlgate", "policy.yaml.bak"))).toBe(true);
+
+      // Promote review.max_rounds -> global becomes 4, repo removes it, merged stays 4
+      const prom = await runCli(["config", "promote", "--repo-root", repo, "review.max_rounds", "--json"], {
+        cwd: tmpdir(),
+        env,
+      });
+      expect(prom.exitCode).toBe(0);
+      const showGlobal = await runCli(["config", "show", "--scope", "global", "--json"], { cwd: repo, env });
+      expect((showGlobal.output.data?.["layer"] as { review?: { max_rounds?: number } }).review?.max_rounds).toBe(4);
+      const showRepo = await runCli(["config", "show", "--scope", "repo", "--json"], { cwd: repo, env });
+      expect((showRepo.output.data?.["layer"] as { review?: { max_rounds?: number } }).review?.max_rounds).toBeUndefined();
+
+      // Redundant repo key warning + unset restores inheritance
+      await runCli(["config", "set", "--scope", "repo", "review.max_rounds", "4", "--json"], { cwd: repo, env });
+      const showRedundant = await runCli(["config", "show", "--json"], { cwd: repo, env });
+      expect(showRedundant.output.data?.["redundantRepoKeys"]).toContain("review.max_rounds");
+      const unsetRes = await runCli(["config", "unset", "--scope", "repo", "review.max_rounds", "--json"], { cwd: repo, env });
+      expect(unsetRes.exitCode).toBe(0);
+      const afterUnset = await runCli(["config", "show", "--json"], { cwd: repo, env });
+      expect((afterUnset.output.data?.["fieldSources"] as Record<string, string>)["review.max_rounds"]).toBe("global");
+
+      // OWLGATE_ACTIVE=1 blocks config mutations
+      const blocked = await runCli(["config", "set", "enforce", "false", "--json"], {
+        cwd: repo,
+        env: { ...env, OWLGATE_ACTIVE: "1" },
+      });
+      expect(blocked.exitCode).toBe(2);
+      expect(blocked.output.error?.code).toBe("RECURSIVE_GATE_BLOCKED");
+
+      // Regression #4: --scope global commands succeed outside any git repo
+      const nonGit = mkdtempSync(join(tmpdir(), "owlgate-nongit-"));
+      try {
+        expect((await runCli(["config", "path", "--scope", "global", "--json"], { cwd: nonGit, env })).exitCode).toBe(0);
+        expect((await runCli(["config", "set", "--scope", "global", "review.max_rounds", "7", "--json"], { cwd: nonGit, env })).exitCode).toBe(0);
+        const ngShow = await runCli(["config", "show", "--scope", "global", "--json"], { cwd: nonGit, env });
+        expect(ngShow.exitCode).toBe(0);
+        expect((ngShow.output.data?.["layer"] as { review?: { max_rounds?: number } }).review?.max_rounds).toBe(7);
+        expect((await runCli(["config", "unset", "--scope", "global", "review.max_rounds", "--json"], { cwd: nonGit, env })).exitCode).toBe(0);
+      } finally {
+        rmSync(nonGit, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

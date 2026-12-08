@@ -1723,6 +1723,7 @@ export default function Panel() {
                                     prev.map((item, j) =>
                                       j === idx
                                         ? {
+                                            ...item,
                                             agent: m.agent,
                                             model: m.model,
                                             effort:
@@ -1913,7 +1914,11 @@ export default function Panel() {
     const matchedLabel = matchedRule
       ? fallbackRuleDisplay(matchedRule).title
       : typeof res.ruleIndex === "number"
-        ? `规则 #${res.ruleIndex + 1}`
+        ? res.ruleIndex >= 0
+          ? `规则 #${res.ruleIndex + 1}`
+          : res.action === "human"
+            ? "内核 L2 强制"
+            : "默认规则"
         : "默认规则";
     const testIcon =
       res.agent && res.model ? modelIconPath(res.agent, res.model, isDarkTheme) : null;

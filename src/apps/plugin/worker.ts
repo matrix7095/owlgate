@@ -47,6 +47,7 @@ import {
   LAYERED_POLICY_MIN_CLI_VERSION,
   loadRemoteScopedPolicy,
   promoteRemotePolicyKeys,
+  ROLE_CROSS_FAMILY_MIN_CLI_VERSION,
   runRemotePolicyTest,
   saveRemotePolicyPatch,
   setRemotePaused,
@@ -801,10 +802,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
       if (ctx.parsed.kind === "paired" && legacyVer) {
         if (ctx.scope === "global") return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
-        const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
-        if (!converted.ok) return { ok: false, error: converted.error };
+        let patchToSend = req.patch;
+        if (compareSemver(legacyVer, ROLE_CROSS_FAMILY_MIN_CLI_VERSION) < 0) {
+          const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
+          if (!converted.ok) return { ok: false, error: converted.error };
+          patchToSend = converted.patch;
+        }
         const startedAt = nowFn();
-        const saved = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, converted.patch, effectiveRemoteOps);
+        const saved = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patchToSend, effectiveRemoteOps);
         logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? "saved legacy repo policy" : (saved.error ?? "failed") });
         return finishConfigMutation(ctx, saved, `${ctx.parsed.envName} 策略配置已保存`, "保存策略失败");
       }

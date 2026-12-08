@@ -232,8 +232,8 @@ var require_constants = __commonJS({
       /**
        * Create GLOB_CHARS
        */
-      globChars(win32) {
-        return win32 === true ? WINDOWS_CHARS : POSIX_CHARS;
+      globChars(win322) {
+        return win322 === true ? WINDOWS_CHARS : POSIX_CHARS;
       }
     };
   }
@@ -1163,9 +1163,9 @@ var require_parse = __commonJS({
                 const idx = prev.value.lastIndexOf("[");
                 const pre = prev.value.slice(0, idx);
                 const rest2 = prev.value.slice(idx + 2);
-                const posix = POSIX_REGEX_SOURCE[rest2];
-                if (posix) {
-                  prev.value = pre + posix;
+                const posix2 = POSIX_REGEX_SOURCE[rest2];
+                if (posix2) {
+                  prev.value = pre + posix2;
                   state.backtrack = true;
                   advance();
                   if (!bos.output && tokens.indexOf(prev) === 1) {
@@ -1682,7 +1682,7 @@ var require_picomatch = __commonJS({
         throw new TypeError("Expected pattern to be a non-empty string");
       }
       const opts = options || {};
-      const posix = opts.windows;
+      const posix2 = opts.windows;
       const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
       const state = regex.state;
       delete regex.state;
@@ -1692,8 +1692,8 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
       }
       const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix });
-        const result = { glob, state, regex, posix, input, output, match, isMatch };
+        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
+        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
         if (typeof opts.onResult === "function") {
           opts.onResult(result);
         }
@@ -1718,7 +1718,7 @@ var require_picomatch = __commonJS({
       }
       return matcher;
     };
-    picomatch2.test = (input, regex, options, { glob, posix } = {}) => {
+    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
       if (typeof input !== "string") {
         throw new TypeError("Expected input to be a string");
       }
@@ -1726,7 +1726,7 @@ var require_picomatch = __commonJS({
         return { isMatch: false, output: "" };
       }
       const opts = options || {};
-      const format = opts.format || (posix ? utils.toPosixSlashes : null);
+      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
       let match = input === glob;
       let output = match && format ? format(input) : input;
       if (match === false) {
@@ -1735,16 +1735,16 @@ var require_picomatch = __commonJS({
       }
       if (match === false || opts.capture === true) {
         if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch2.matchBase(input, regex, options, posix);
+          match = picomatch2.matchBase(input, regex, options, posix2);
         } else {
           match = regex.exec(output);
         }
       }
       return { isMatch: Boolean(match), match, output };
     };
-    picomatch2.matchBase = (input, glob, options, posix = options && options.windows) => {
+    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
       const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix }));
+      return regex.test(utils.basename(input, { windows: posix2 }));
     };
     picomatch2.isMatch = (str, patterns, options) => picomatch2(patterns, options)(str);
     picomatch2.parse = (pattern, options) => {
@@ -9144,9 +9144,9 @@ var require_dist = __commonJS({
 });
 
 // src/apps/plugin/worker.ts
-import { mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { mkdirSync as mkdirSync5, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 
 // src/adapters/sqlite/store.ts
 import { mkdirSync } from "node:fs";
@@ -9717,7 +9717,7 @@ function hostKeyLabel(raw) {
 }
 
 // src/apps/plugin/hook.ts
-import { existsSync as existsSync6 } from "node:fs";
+import { existsSync as existsSync7 } from "node:fs";
 
 // src/kernel/hook-match.ts
 function splitShellSegments(command) {
@@ -9888,7 +9888,7 @@ function matchGatedShellCommand(command) {
 }
 
 // src/apps/shared/review-gate.ts
-import { existsSync as existsSync5 } from "node:fs";
+import { existsSync as existsSync6 } from "node:fs";
 
 // src/adapters/fs/l2-rules.ts
 var import_picomatch = __toESM(require_picomatch2(), 1);
@@ -9900,23 +9900,64 @@ var PicomatchGlobMatcher = class {
     return isMatch(path);
   }
 };
-function loadL2RulesFromYaml(filePath) {
-  const raw = readFileSync(filePath, "utf8");
+var VALID_RISK_CHANGE_TYPES = /* @__PURE__ */ new Set([
+  "schema_change",
+  "data_deletion",
+  "external_send",
+  "secret_file",
+  "gate_relaxation",
+  "regular"
+]);
+function parseL2RulesYaml(raw, sourceLabel) {
   const parsed = (0, import_yaml.parse)(raw);
   if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
-    throw new Error(`Invalid L2 rules file (expected version: 1): ${filePath}`);
+    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
   }
   const rules = parsed;
   if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
-    throw new Error(`L2 rules file missing required sections: ${filePath}`);
+    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
+  }
+  for (const entry of rules.path_globs) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.pattern !== "string" || entry.pattern.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
+    }
+    (0, import_picomatch.default)(entry.pattern, { dot: true, posixSlashes: true });
+  }
+  for (const entry of rules.command_patterns) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.regex !== "string" || entry.regex.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
+    }
+    new RegExp(entry.regex, "i");
+  }
+  for (const entry of rules.change_types) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || !VALID_RISK_CHANGE_TYPES.has(entry.type) || typeof entry.reason !== "string") {
+      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
+    }
   }
   return rules;
+}
+function loadL2RulesFromYaml(filePath) {
+  return parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
+}
+
+// src/adapters/fs/package-asset.ts
+import { existsSync } from "node:fs";
+import { dirname as dirname2, join as join2, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+var CURRENT_FILE = fileURLToPath(import.meta.url);
+var CURRENT_DIR = dirname2(CURRENT_FILE);
+var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve(CURRENT_DIR, "..", "..", "..") : resolve(CURRENT_DIR, "..");
+function resolvePackagedAsset(...segments) {
+  const candidate = join2(PACKAGE_ROOT, ...segments);
+  return existsSync(candidate) ? candidate : null;
 }
 
 // src/adapters/fs/policy.ts
 var import_yaml2 = __toESM(require_dist(), 1);
+import { createHash } from "node:crypto";
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { homedir as homedir2 } from "node:os";
+import { join as join3, posix, win32 } from "node:path";
 
 // src/contracts/validators.generated.mjs
 var __getOwnPropNames2 = Object.getOwnPropertyNames;
@@ -10265,13 +10306,1129 @@ function validate10(data, { instancePath = "", parentData, parentDataProperty, r
   validate10.errors = vErrors;
   return errors === 0;
 }
-var validateOwlGatePolicy = validate12;
-var schema14 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
-var schema15 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] } } };
+var validateOwlGatePolicyOverlay = validate12;
+var schema14 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
+var schema15 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
 var schema19 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
 var schema20 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
 var pattern0 = new RegExp("^(>=|<=|==|>|<)\\s*\\d+$", "u");
 function validate14(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.when === void 0) {
+      const err0 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "when" }, message: "must have required property 'when'" };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.then === void 0) {
+      const err1 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "then" }, message: "must have required property 'then'" };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "when" || key0 === "then")) {
+        const err2 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        if (vErrors === null) {
+          vErrors = [err2];
+        } else {
+          vErrors.push(err2);
+        }
+        errors++;
+      }
+    }
+    if (data.when !== void 0) {
+      let data0 = data.when;
+      if (data0 && typeof data0 == "object" && !Array.isArray(data0)) {
+        if (Object.keys(data0).length < 1) {
+          const err3 = { instancePath: instancePath + "/when", schemaPath: "#/definitions/OverlayRuleCondition/minProperties", keyword: "minProperties", params: { limit: 1 }, message: "must NOT have fewer than 1 properties" };
+          if (vErrors === null) {
+            vErrors = [err3];
+          } else {
+            vErrors.push(err3);
+          }
+          errors++;
+        }
+        for (const key1 in data0) {
+          if (!(key1 === "paths" || key1 === "only" || key1 === "lines_changed" || key1 === "risk" || key1 === "event")) {
+            const err4 = { instancePath: instancePath + "/when", schemaPath: "#/definitions/OverlayRuleCondition/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err4];
+            } else {
+              vErrors.push(err4);
+            }
+            errors++;
+          }
+        }
+        if (data0.only !== void 0) {
+          if (data0.paths === void 0) {
+            const err5 = { instancePath: instancePath + "/when", schemaPath: "#/definitions/OverlayRuleCondition/dependencies", keyword: "dependencies", params: {
+              property: "only",
+              missingProperty: "paths",
+              depsCount: 1,
+              deps: "paths"
+            }, message: "must have property paths when property only is present" };
+            if (vErrors === null) {
+              vErrors = [err5];
+            } else {
+              vErrors.push(err5);
+            }
+            errors++;
+          }
+        }
+        if (data0.paths !== void 0) {
+          let data1 = data0.paths;
+          if (Array.isArray(data1)) {
+            if (data1.length < 1) {
+              const err6 = { instancePath: instancePath + "/when/paths", schemaPath: "#/definitions/OverlayRuleCondition/properties/paths/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+              if (vErrors === null) {
+                vErrors = [err6];
+              } else {
+                vErrors.push(err6);
+              }
+              errors++;
+            }
+            const len0 = data1.length;
+            for (let i0 = 0; i0 < len0; i0++) {
+              let data2 = data1[i0];
+              if (typeof data2 === "string") {
+                if (func2(data2) < 1) {
+                  const err7 = { instancePath: instancePath + "/when/paths/" + i0, schemaPath: "#/definitions/OverlayRuleCondition/properties/paths/items/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err7];
+                  } else {
+                    vErrors.push(err7);
+                  }
+                  errors++;
+                }
+              } else {
+                const err8 = { instancePath: instancePath + "/when/paths/" + i0, schemaPath: "#/definitions/OverlayRuleCondition/properties/paths/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err8];
+                } else {
+                  vErrors.push(err8);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err9 = { instancePath: instancePath + "/when/paths", schemaPath: "#/definitions/OverlayRuleCondition/properties/paths/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+            if (vErrors === null) {
+              vErrors = [err9];
+            } else {
+              vErrors.push(err9);
+            }
+            errors++;
+          }
+        }
+        if (data0.only !== void 0) {
+          if (typeof data0.only !== "boolean") {
+            const err10 = { instancePath: instancePath + "/when/only", schemaPath: "#/definitions/OverlayRuleCondition/properties/only/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+            if (vErrors === null) {
+              vErrors = [err10];
+            } else {
+              vErrors.push(err10);
+            }
+            errors++;
+          }
+        }
+        if (data0.lines_changed !== void 0) {
+          let data4 = data0.lines_changed;
+          if (typeof data4 === "string") {
+            if (!pattern0.test(data4)) {
+              const err11 = { instancePath: instancePath + "/when/lines_changed", schemaPath: "#/definitions/OverlayRuleCondition/properties/lines_changed/pattern", keyword: "pattern", params: { pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, message: 'must match pattern "^(>=|<=|==|>|<)\\s*\\d+$"' };
+              if (vErrors === null) {
+                vErrors = [err11];
+              } else {
+                vErrors.push(err11);
+              }
+              errors++;
+            }
+          } else {
+            const err12 = { instancePath: instancePath + "/when/lines_changed", schemaPath: "#/definitions/OverlayRuleCondition/properties/lines_changed/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err12];
+            } else {
+              vErrors.push(err12);
+            }
+            errors++;
+          }
+        }
+        if (data0.risk !== void 0) {
+          let data5 = data0.risk;
+          if (typeof data5 !== "string") {
+            const err13 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/OverlayRuleCondition/properties/risk/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err13];
+            } else {
+              vErrors.push(err13);
+            }
+            errors++;
+          }
+          if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/OverlayRuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema19.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err14];
+            } else {
+              vErrors.push(err14);
+            }
+            errors++;
+          }
+        }
+        if (data0.event !== void 0) {
+          let data6 = data0.event;
+          if (typeof data6 !== "string") {
+            const err15 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/OverlayRuleCondition/properties/event/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err15];
+            } else {
+              vErrors.push(err15);
+            }
+            errors++;
+          }
+          if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/OverlayRuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema19.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err16];
+            } else {
+              vErrors.push(err16);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err17 = { instancePath: instancePath + "/when", schemaPath: "#/definitions/OverlayRuleCondition/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err17];
+        } else {
+          vErrors.push(err17);
+        }
+        errors++;
+      }
+    }
+    if (data.then !== void 0) {
+      let data7 = data.then;
+      if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
+        if (data7.action === void 0) {
+          const err18 = { instancePath: instancePath + "/then", schemaPath: "#/definitions/OverlayRuleAction/required", keyword: "required", params: { missingProperty: "action" }, message: "must have required property 'action'" };
+          if (vErrors === null) {
+            vErrors = [err18];
+          } else {
+            vErrors.push(err18);
+          }
+          errors++;
+        }
+        for (const key2 in data7) {
+          if (!(key2 === "action" || key2 === "effort" || key2 === "model")) {
+            const err19 = { instancePath: instancePath + "/then", schemaPath: "#/definitions/OverlayRuleAction/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err19];
+            } else {
+              vErrors.push(err19);
+            }
+            errors++;
+          }
+        }
+        if (data7.action !== void 0) {
+          let data8 = data7.action;
+          if (typeof data8 !== "string") {
+            const err20 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err20];
+            } else {
+              vErrors.push(err20);
+            }
+            errors++;
+          }
+          if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema20.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err21];
+            } else {
+              vErrors.push(err21);
+            }
+            errors++;
+          }
+        }
+        if (data7.effort !== void 0) {
+          let data9 = data7.effort;
+          if (typeof data9 !== "string") {
+            const err22 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err22];
+            } else {
+              vErrors.push(err22);
+            }
+            errors++;
+          }
+          if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err23];
+            } else {
+              vErrors.push(err23);
+            }
+            errors++;
+          }
+        }
+        if (data7.model !== void 0) {
+          let data10 = data7.model;
+          if (typeof data10 === "string") {
+            if (func2(data10) < 1) {
+              const err24 = { instancePath: instancePath + "/then/model", schemaPath: "#/definitions/OverlayRuleAction/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+              if (vErrors === null) {
+                vErrors = [err24];
+              } else {
+                vErrors.push(err24);
+              }
+              errors++;
+            }
+          } else {
+            const err25 = { instancePath: instancePath + "/then/model", schemaPath: "#/definitions/OverlayRuleAction/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err25];
+            } else {
+              vErrors.push(err25);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err26 = { instancePath: instancePath + "/then", schemaPath: "#/definitions/OverlayRuleAction/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err26];
+        } else {
+          vErrors.push(err26);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err27 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    if (vErrors === null) {
+      vErrors = [err27];
+    } else {
+      vErrors.push(err27);
+    }
+    errors++;
+  }
+  validate14.errors = vErrors;
+  return errors === 0;
+}
+var schema21 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } };
+function validate16(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.default === void 0) {
+      const err0 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "default" }, message: "must have required property 'default'" };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.then === void 0) {
+      const err1 = { instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: "then" }, message: "must have required property 'then'" };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "default" || key0 === "then")) {
+        const err2 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        if (vErrors === null) {
+          vErrors = [err2];
+        } else {
+          vErrors.push(err2);
+        }
+        errors++;
+      }
+    }
+    if (data.default !== void 0) {
+      let data0 = data.default;
+      if (!(data0 === null || data0 === true)) {
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema21.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        if (vErrors === null) {
+          vErrors = [err3];
+        } else {
+          vErrors.push(err3);
+        }
+        errors++;
+      }
+    }
+    if (data.then !== void 0) {
+      let data1 = data.then;
+      if (data1 && typeof data1 == "object" && !Array.isArray(data1)) {
+        if (data1.action === void 0) {
+          const err4 = { instancePath: instancePath + "/then", schemaPath: "#/definitions/OverlayRuleAction/required", keyword: "required", params: { missingProperty: "action" }, message: "must have required property 'action'" };
+          if (vErrors === null) {
+            vErrors = [err4];
+          } else {
+            vErrors.push(err4);
+          }
+          errors++;
+        }
+        for (const key1 in data1) {
+          if (!(key1 === "action" || key1 === "effort" || key1 === "model")) {
+            const err5 = { instancePath: instancePath + "/then", schemaPath: "#/definitions/OverlayRuleAction/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err5];
+            } else {
+              vErrors.push(err5);
+            }
+            errors++;
+          }
+        }
+        if (data1.action !== void 0) {
+          let data2 = data1.action;
+          if (typeof data2 !== "string") {
+            const err6 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err6];
+            } else {
+              vErrors.push(err6);
+            }
+            errors++;
+          }
+          if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema20.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err7];
+            } else {
+              vErrors.push(err7);
+            }
+            errors++;
+          }
+        }
+        if (data1.effort !== void 0) {
+          let data3 = data1.effort;
+          if (typeof data3 !== "string") {
+            const err8 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err8];
+            } else {
+              vErrors.push(err8);
+            }
+            errors++;
+          }
+          if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err9];
+            } else {
+              vErrors.push(err9);
+            }
+            errors++;
+          }
+        }
+        if (data1.model !== void 0) {
+          let data4 = data1.model;
+          if (typeof data4 === "string") {
+            if (func2(data4) < 1) {
+              const err10 = { instancePath: instancePath + "/then/model", schemaPath: "#/definitions/OverlayRuleAction/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+              if (vErrors === null) {
+                vErrors = [err10];
+              } else {
+                vErrors.push(err10);
+              }
+              errors++;
+            }
+          } else {
+            const err11 = { instancePath: instancePath + "/then/model", schemaPath: "#/definitions/OverlayRuleAction/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err11];
+            } else {
+              vErrors.push(err11);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err12 = { instancePath: instancePath + "/then", schemaPath: "#/definitions/OverlayRuleAction/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err12];
+        } else {
+          vErrors.push(err12);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err13 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    if (vErrors === null) {
+      vErrors = [err13];
+    } else {
+      vErrors.push(err13);
+    }
+    errors++;
+  }
+  validate16.errors = vErrors;
+  return errors === 0;
+}
+function validate13(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  const _errs0 = errors;
+  let valid0 = false;
+  let passing0 = null;
+  const _errs1 = errors;
+  if (!validate14(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate14.errors : vErrors.concat(validate14.errors);
+    errors = vErrors.length;
+  }
+  var _valid0 = _errs1 === errors;
+  if (_valid0) {
+    valid0 = true;
+    passing0 = 0;
+  }
+  const _errs2 = errors;
+  if (!validate16(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate16.errors : vErrors.concat(validate16.errors);
+    errors = vErrors.length;
+  }
+  var _valid0 = _errs2 === errors;
+  if (_valid0 && valid0) {
+    valid0 = false;
+    passing0 = [passing0, 1];
+  } else {
+    if (_valid0) {
+      valid0 = true;
+      passing0 = 1;
+    }
+  }
+  if (!valid0) {
+    const err0 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+    if (vErrors === null) {
+      vErrors = [err0];
+    } else {
+      vErrors.push(err0);
+    }
+    errors++;
+  } else {
+    errors = _errs0;
+    if (vErrors !== null) {
+      if (_errs0) {
+        vErrors.length = _errs0;
+      } else {
+        vErrors = null;
+      }
+    }
+  }
+  validate13.errors = vErrors;
+  return errors === 0;
+}
+function validate12(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  ;
+  let vErrors = null;
+  let errors = 0;
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    for (const key0 in data) {
+      if (!(key0 === "version" || key0 === "enforce" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "rules")) {
+        const err0 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        if (vErrors === null) {
+          vErrors = [err0];
+        } else {
+          vErrors.push(err0);
+        }
+        errors++;
+      }
+    }
+    if (data.version !== void 0) {
+      if (1 !== data.version) {
+        const err1 = { instancePath: instancePath + "/version", schemaPath: "#/properties/version/const", keyword: "const", params: { allowedValue: 1 }, message: "must be equal to constant" };
+        if (vErrors === null) {
+          vErrors = [err1];
+        } else {
+          vErrors.push(err1);
+        }
+        errors++;
+      }
+    }
+    if (data.enforce !== void 0) {
+      if (typeof data.enforce !== "boolean") {
+        const err2 = { instancePath: instancePath + "/enforce", schemaPath: "#/properties/enforce/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+        if (vErrors === null) {
+          vErrors = [err2];
+        } else {
+          vErrors.push(err2);
+        }
+        errors++;
+      }
+    }
+    if (data.cross_family !== void 0) {
+      let data2 = data.cross_family;
+      if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
+        for (const key1 in data2) {
+          if (!(key1 === "reviewer" || key1 === "oracle")) {
+            const err3 = { instancePath: instancePath + "/cross_family", schemaPath: "#/properties/cross_family/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err3];
+            } else {
+              vErrors.push(err3);
+            }
+            errors++;
+          }
+        }
+        if (data2.reviewer !== void 0) {
+          let data3 = data2.reviewer;
+          if (typeof data3 !== "string") {
+            const err4 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err4];
+            } else {
+              vErrors.push(err4);
+            }
+            errors++;
+          }
+          if (!(data3 === "prefer_cross" || data3 === "require_cross" || data3 === "any")) {
+            const err5 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/enum", keyword: "enum", params: { allowedValues: schema14.properties.cross_family.properties.reviewer.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err5];
+            } else {
+              vErrors.push(err5);
+            }
+            errors++;
+          }
+        }
+        if (data2.oracle !== void 0) {
+          let data4 = data2.oracle;
+          if (typeof data4 !== "string") {
+            const err6 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err6];
+            } else {
+              vErrors.push(err6);
+            }
+            errors++;
+          }
+          if (!(data4 === "prefer_cross" || data4 === "require_cross" || data4 === "any")) {
+            const err7 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/enum", keyword: "enum", params: { allowedValues: schema14.properties.cross_family.properties.oracle.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err7];
+            } else {
+              vErrors.push(err7);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err8 = { instancePath: instancePath + "/cross_family", schemaPath: "#/properties/cross_family/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err8];
+        } else {
+          vErrors.push(err8);
+        }
+        errors++;
+      }
+    }
+    if (data.roles !== void 0) {
+      let data5 = data.roles;
+      if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
+        for (const key2 in data5) {
+          if (!(key2 === "oracle" || key2 === "reviewer")) {
+            const err9 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err9];
+            } else {
+              vErrors.push(err9);
+            }
+            errors++;
+          }
+        }
+        if (data5.oracle !== void 0) {
+          let data6 = data5.oracle;
+          if (Array.isArray(data6)) {
+            const len0 = data6.length;
+            for (let i0 = 0; i0 < len0; i0++) {
+              let data7 = data6[i0];
+              if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
+                if (data7.agent === void 0) {
+                  const err10 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/OverlayRoleCandidate/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+                  if (vErrors === null) {
+                    vErrors = [err10];
+                  } else {
+                    vErrors.push(err10);
+                  }
+                  errors++;
+                }
+                if (data7.model === void 0) {
+                  const err11 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/OverlayRoleCandidate/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
+                  if (vErrors === null) {
+                    vErrors = [err11];
+                  } else {
+                    vErrors.push(err11);
+                  }
+                  errors++;
+                }
+                for (const key3 in data7) {
+                  if (!(key3 === "agent" || key3 === "model" || key3 === "effort" || key3 === "enabled")) {
+                    const err12 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/OverlayRoleCandidate/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key3 }, message: "must NOT have additional properties" };
+                    if (vErrors === null) {
+                      vErrors = [err12];
+                    } else {
+                      vErrors.push(err12);
+                    }
+                    errors++;
+                  }
+                }
+                if (data7.agent !== void 0) {
+                  let data8 = data7.agent;
+                  if (typeof data8 === "string") {
+                    if (func2(data8) < 1) {
+                      const err13 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/agent", schemaPath: "#/definitions/OverlayRoleCandidate/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err13];
+                      } else {
+                        vErrors.push(err13);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err14 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/agent", schemaPath: "#/definitions/OverlayRoleCandidate/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err14];
+                    } else {
+                      vErrors.push(err14);
+                    }
+                    errors++;
+                  }
+                }
+                if (data7.model !== void 0) {
+                  let data9 = data7.model;
+                  if (typeof data9 === "string") {
+                    if (func2(data9) < 1) {
+                      const err15 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/model", schemaPath: "#/definitions/OverlayRoleCandidate/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err15];
+                      } else {
+                        vErrors.push(err15);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err16 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/model", schemaPath: "#/definitions/OverlayRoleCandidate/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err16];
+                    } else {
+                      vErrors.push(err16);
+                    }
+                    errors++;
+                  }
+                }
+                if (data7.effort !== void 0) {
+                  let data10 = data7.effort;
+                  if (typeof data10 !== "string") {
+                    const err17 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/OverlayRoleCandidate/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err17];
+                    } else {
+                      vErrors.push(err17);
+                    }
+                    errors++;
+                  }
+                  if (!(data10 === "low" || data10 === "medium" || data10 === "high" || data10 === "xhigh")) {
+                    const err18 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/OverlayRoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema15.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    if (vErrors === null) {
+                      vErrors = [err18];
+                    } else {
+                      vErrors.push(err18);
+                    }
+                    errors++;
+                  }
+                }
+                if (data7.enabled !== void 0) {
+                  if (typeof data7.enabled !== "boolean") {
+                    const err19 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/enabled", schemaPath: "#/definitions/OverlayRoleCandidate/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+                    if (vErrors === null) {
+                      vErrors = [err19];
+                    } else {
+                      vErrors.push(err19);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err20 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/OverlayRoleCandidate/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                if (vErrors === null) {
+                  vErrors = [err20];
+                } else {
+                  vErrors.push(err20);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err21 = { instancePath: instancePath + "/roles/oracle", schemaPath: "#/properties/roles/properties/oracle/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+            if (vErrors === null) {
+              vErrors = [err21];
+            } else {
+              vErrors.push(err21);
+            }
+            errors++;
+          }
+        }
+        if (data5.reviewer !== void 0) {
+          let data12 = data5.reviewer;
+          if (Array.isArray(data12)) {
+            const len1 = data12.length;
+            for (let i1 = 0; i1 < len1; i1++) {
+              let data13 = data12[i1];
+              if (data13 && typeof data13 == "object" && !Array.isArray(data13)) {
+                if (data13.agent === void 0) {
+                  const err22 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/OverlayRoleCandidate/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+                  if (vErrors === null) {
+                    vErrors = [err22];
+                  } else {
+                    vErrors.push(err22);
+                  }
+                  errors++;
+                }
+                if (data13.model === void 0) {
+                  const err23 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/OverlayRoleCandidate/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
+                  if (vErrors === null) {
+                    vErrors = [err23];
+                  } else {
+                    vErrors.push(err23);
+                  }
+                  errors++;
+                }
+                for (const key4 in data13) {
+                  if (!(key4 === "agent" || key4 === "model" || key4 === "effort" || key4 === "enabled")) {
+                    const err24 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/OverlayRoleCandidate/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key4 }, message: "must NOT have additional properties" };
+                    if (vErrors === null) {
+                      vErrors = [err24];
+                    } else {
+                      vErrors.push(err24);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.agent !== void 0) {
+                  let data14 = data13.agent;
+                  if (typeof data14 === "string") {
+                    if (func2(data14) < 1) {
+                      const err25 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/agent", schemaPath: "#/definitions/OverlayRoleCandidate/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err25];
+                      } else {
+                        vErrors.push(err25);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err26 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/agent", schemaPath: "#/definitions/OverlayRoleCandidate/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err26];
+                    } else {
+                      vErrors.push(err26);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.model !== void 0) {
+                  let data15 = data13.model;
+                  if (typeof data15 === "string") {
+                    if (func2(data15) < 1) {
+                      const err27 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/model", schemaPath: "#/definitions/OverlayRoleCandidate/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err27];
+                      } else {
+                        vErrors.push(err27);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err28 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/model", schemaPath: "#/definitions/OverlayRoleCandidate/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err28];
+                    } else {
+                      vErrors.push(err28);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.effort !== void 0) {
+                  let data16 = data13.effort;
+                  if (typeof data16 !== "string") {
+                    const err29 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/OverlayRoleCandidate/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err29];
+                    } else {
+                      vErrors.push(err29);
+                    }
+                    errors++;
+                  }
+                  if (!(data16 === "low" || data16 === "medium" || data16 === "high" || data16 === "xhigh")) {
+                    const err30 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/OverlayRoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema15.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    if (vErrors === null) {
+                      vErrors = [err30];
+                    } else {
+                      vErrors.push(err30);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.enabled !== void 0) {
+                  if (typeof data13.enabled !== "boolean") {
+                    const err31 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/enabled", schemaPath: "#/definitions/OverlayRoleCandidate/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+                    if (vErrors === null) {
+                      vErrors = [err31];
+                    } else {
+                      vErrors.push(err31);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err32 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/OverlayRoleCandidate/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                if (vErrors === null) {
+                  vErrors = [err32];
+                } else {
+                  vErrors.push(err32);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err33 = { instancePath: instancePath + "/roles/reviewer", schemaPath: "#/properties/roles/properties/reviewer/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+            if (vErrors === null) {
+              vErrors = [err33];
+            } else {
+              vErrors.push(err33);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err34 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err34];
+        } else {
+          vErrors.push(err34);
+        }
+        errors++;
+      }
+    }
+    if (data.review !== void 0) {
+      let data18 = data.review;
+      if (data18 && typeof data18 == "object" && !Array.isArray(data18)) {
+        for (const key5 in data18) {
+          if (!(key5 === "reviewer_family" || key5 === "arbitrate_after" || key5 === "max_rounds" || key5 === "rotate_after_rounds" || key5 === "rotate_after_tokens" || key5 === "timeout_minutes")) {
+            const err35 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key5 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err35];
+            } else {
+              vErrors.push(err35);
+            }
+            errors++;
+          }
+        }
+        if (data18.reviewer_family !== void 0) {
+          let data19 = data18.reviewer_family;
+          if (typeof data19 !== "string") {
+            const err36 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err36];
+            } else {
+              vErrors.push(err36);
+            }
+            errors++;
+          }
+          if (!(data19 === "prefer_cross" || data19 === "require_cross" || data19 === "any")) {
+            const err37 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema14.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err37];
+            } else {
+              vErrors.push(err37);
+            }
+            errors++;
+          }
+        }
+        if (data18.arbitrate_after !== void 0) {
+          let data20 = data18.arbitrate_after;
+          if (!(typeof data20 == "number" && (!(data20 % 1) && !isNaN(data20)) && isFinite(data20))) {
+            const err38 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err38];
+            } else {
+              vErrors.push(err38);
+            }
+            errors++;
+          }
+          if (typeof data20 == "number" && isFinite(data20)) {
+            if (data20 < 1 || isNaN(data20)) {
+              const err39 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err39];
+              } else {
+                vErrors.push(err39);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.max_rounds !== void 0) {
+          let data21 = data18.max_rounds;
+          if (!(typeof data21 == "number" && (!(data21 % 1) && !isNaN(data21)) && isFinite(data21))) {
+            const err40 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err40];
+            } else {
+              vErrors.push(err40);
+            }
+            errors++;
+          }
+          if (typeof data21 == "number" && isFinite(data21)) {
+            if (data21 < 1 || isNaN(data21)) {
+              const err41 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err41];
+              } else {
+                vErrors.push(err41);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.rotate_after_rounds !== void 0) {
+          let data22 = data18.rotate_after_rounds;
+          if (!(typeof data22 == "number" && (!(data22 % 1) && !isNaN(data22)) && isFinite(data22))) {
+            const err42 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err42];
+            } else {
+              vErrors.push(err42);
+            }
+            errors++;
+          }
+          if (typeof data22 == "number" && isFinite(data22)) {
+            if (data22 < 1 || isNaN(data22)) {
+              const err43 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err43];
+              } else {
+                vErrors.push(err43);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.rotate_after_tokens !== void 0) {
+          let data23 = data18.rotate_after_tokens;
+          if (!(typeof data23 == "number" && (!(data23 % 1) && !isNaN(data23)) && isFinite(data23))) {
+            const err44 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err44];
+            } else {
+              vErrors.push(err44);
+            }
+            errors++;
+          }
+          if (typeof data23 == "number" && isFinite(data23)) {
+            if (data23 < 1 || isNaN(data23)) {
+              const err45 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err45];
+              } else {
+                vErrors.push(err45);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.timeout_minutes !== void 0) {
+          let data24 = data18.timeout_minutes;
+          if (!(typeof data24 == "number" && (!(data24 % 1) && !isNaN(data24)) && isFinite(data24))) {
+            const err46 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err46];
+            } else {
+              vErrors.push(err46);
+            }
+            errors++;
+          }
+          if (typeof data24 == "number" && isFinite(data24)) {
+            if (data24 < 1 || isNaN(data24)) {
+              const err47 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err47];
+              } else {
+                vErrors.push(err47);
+              }
+              errors++;
+            }
+          }
+        }
+      } else {
+        const err48 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err48];
+        } else {
+          vErrors.push(err48);
+        }
+        errors++;
+      }
+    }
+    if (data.rules !== void 0) {
+      let data25 = data.rules;
+      if (Array.isArray(data25)) {
+        if (data25.length < 1) {
+          const err49 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+          if (vErrors === null) {
+            vErrors = [err49];
+          } else {
+            vErrors.push(err49);
+          }
+          errors++;
+        }
+        const len2 = data25.length;
+        for (let i2 = 0; i2 < len2; i2++) {
+          if (!validate13(data25[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data25, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate13.errors : vErrors.concat(validate13.errors);
+            errors = vErrors.length;
+          }
+        }
+      } else {
+        const err50 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        if (vErrors === null) {
+          vErrors = [err50];
+        } else {
+          vErrors.push(err50);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err51 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    if (vErrors === null) {
+      vErrors = [err51];
+    } else {
+      vErrors.push(err51);
+    }
+    errors++;
+  }
+  validate12.errors = vErrors;
+  return errors === 0;
+}
+var validateOwlGatePolicy = validate19;
+var schema23 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
+var schema24 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
+var schema28 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
+var schema29 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
+function validate21(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -10433,7 +11590,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
-            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema19.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema28.properties.risk.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err14];
             } else {
@@ -10454,7 +11611,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
-            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema19.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema28.properties.event.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err16];
             } else {
@@ -10508,7 +11665,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
-            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema20.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema29.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err21];
             } else {
@@ -10529,7 +11686,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema29.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err23];
             } else {
@@ -10579,11 +11736,11 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate14.errors = vErrors;
+  validate21.errors = vErrors;
   return errors === 0;
 }
-var schema21 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
-function validate16(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema30 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
+function validate23(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -10619,7 +11776,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.default !== void 0) {
       let data0 = data.default;
       if (!(data0 === null || data0 === true)) {
-        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema21.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema30.properties.default.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err3];
         } else {
@@ -10663,7 +11820,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
-            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema20.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema29.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -10684,7 +11841,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
-            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema20.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema29.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -10734,18 +11891,18 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate16.errors = vErrors;
+  validate23.errors = vErrors;
   return errors === 0;
 }
-function validate13(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate20(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
   let valid0 = false;
   let passing0 = null;
   const _errs1 = errors;
-  if (!validate14(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate14.errors : vErrors.concat(validate14.errors);
+  if (!validate21(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate21.errors : vErrors.concat(validate21.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs1 === errors;
@@ -10754,8 +11911,8 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
     passing0 = 0;
   }
   const _errs2 = errors;
-  if (!validate16(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate16.errors : vErrors.concat(validate16.errors);
+  if (!validate23(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs2 === errors;
@@ -10786,10 +11943,10 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
       }
     }
   }
-  validate13.errors = vErrors;
+  validate20.errors = vErrors;
   return errors === 0;
 }
-function validate12(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate19(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   ;
   let vErrors = null;
   let errors = 0;
@@ -10822,7 +11979,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "version" || key0 === "enforce" || key0 === "roles" || key0 === "review" || key0 === "rules")) {
+      if (!(key0 === "version" || key0 === "enforce" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "rules")) {
         const err3 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err3];
@@ -10854,30 +12011,33 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
     }
-    if (data.roles !== void 0) {
-      let data2 = data.roles;
+    if (data.cross_family !== void 0) {
+      let data2 = data.cross_family;
       if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
-        if (data2.oracle === void 0) {
-          const err6 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/required", keyword: "required", params: { missingProperty: "oracle" }, message: "must have required property 'oracle'" };
-          if (vErrors === null) {
-            vErrors = [err6];
-          } else {
-            vErrors.push(err6);
-          }
-          errors++;
-        }
-        if (data2.reviewer === void 0) {
-          const err7 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/required", keyword: "required", params: { missingProperty: "reviewer" }, message: "must have required property 'reviewer'" };
-          if (vErrors === null) {
-            vErrors = [err7];
-          } else {
-            vErrors.push(err7);
-          }
-          errors++;
-        }
         for (const key1 in data2) {
-          if (!(key1 === "oracle" || key1 === "reviewer")) {
-            const err8 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+          if (!(key1 === "reviewer" || key1 === "oracle")) {
+            const err6 = { instancePath: instancePath + "/cross_family", schemaPath: "#/properties/cross_family/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err6];
+            } else {
+              vErrors.push(err6);
+            }
+            errors++;
+          }
+        }
+        if (data2.reviewer !== void 0) {
+          let data3 = data2.reviewer;
+          if (typeof data3 !== "string") {
+            const err7 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err7];
+            } else {
+              vErrors.push(err7);
+            }
+            errors++;
+          }
+          if (!(data3 === "prefer_cross" || data3 === "require_cross" || data3 === "any")) {
+            const err8 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/enum", keyword: "enum", params: { allowedValues: schema23.properties.cross_family.properties.reviewer.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err8];
             } else {
@@ -10887,98 +12047,96 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
           }
         }
         if (data2.oracle !== void 0) {
-          let data3 = data2.oracle;
-          if (Array.isArray(data3)) {
-            const len0 = data3.length;
+          let data4 = data2.oracle;
+          if (typeof data4 !== "string") {
+            const err9 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err9];
+            } else {
+              vErrors.push(err9);
+            }
+            errors++;
+          }
+          if (!(data4 === "prefer_cross" || data4 === "require_cross" || data4 === "any")) {
+            const err10 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/enum", keyword: "enum", params: { allowedValues: schema23.properties.cross_family.properties.oracle.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err10];
+            } else {
+              vErrors.push(err10);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err11 = { instancePath: instancePath + "/cross_family", schemaPath: "#/properties/cross_family/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err11];
+        } else {
+          vErrors.push(err11);
+        }
+        errors++;
+      }
+    }
+    if (data.roles !== void 0) {
+      let data5 = data.roles;
+      if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
+        if (data5.oracle === void 0) {
+          const err12 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/required", keyword: "required", params: { missingProperty: "oracle" }, message: "must have required property 'oracle'" };
+          if (vErrors === null) {
+            vErrors = [err12];
+          } else {
+            vErrors.push(err12);
+          }
+          errors++;
+        }
+        if (data5.reviewer === void 0) {
+          const err13 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/required", keyword: "required", params: { missingProperty: "reviewer" }, message: "must have required property 'reviewer'" };
+          if (vErrors === null) {
+            vErrors = [err13];
+          } else {
+            vErrors.push(err13);
+          }
+          errors++;
+        }
+        for (const key2 in data5) {
+          if (!(key2 === "oracle" || key2 === "reviewer")) {
+            const err14 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err14];
+            } else {
+              vErrors.push(err14);
+            }
+            errors++;
+          }
+        }
+        if (data5.oracle !== void 0) {
+          let data6 = data5.oracle;
+          if (Array.isArray(data6)) {
+            const len0 = data6.length;
             for (let i0 = 0; i0 < len0; i0++) {
-              let data4 = data3[i0];
-              if (data4 && typeof data4 == "object" && !Array.isArray(data4)) {
-                if (data4.agent === void 0) {
-                  const err9 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+              let data7 = data6[i0];
+              if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
+                if (data7.agent === void 0) {
+                  const err15 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
                   if (vErrors === null) {
-                    vErrors = [err9];
+                    vErrors = [err15];
                   } else {
-                    vErrors.push(err9);
+                    vErrors.push(err15);
                   }
                   errors++;
                 }
-                if (data4.model === void 0) {
-                  const err10 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
+                if (data7.model === void 0) {
+                  const err16 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
                   if (vErrors === null) {
-                    vErrors = [err10];
+                    vErrors = [err16];
                   } else {
-                    vErrors.push(err10);
+                    vErrors.push(err16);
                   }
                   errors++;
                 }
-                for (const key2 in data4) {
-                  if (!(key2 === "agent" || key2 === "model" || key2 === "effort")) {
-                    const err11 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" };
-                    if (vErrors === null) {
-                      vErrors = [err11];
-                    } else {
-                      vErrors.push(err11);
-                    }
-                    errors++;
-                  }
-                }
-                if (data4.agent !== void 0) {
-                  let data5 = data4.agent;
-                  if (typeof data5 === "string") {
-                    if (func2(data5) < 1) {
-                      const err12 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
-                      if (vErrors === null) {
-                        vErrors = [err12];
-                      } else {
-                        vErrors.push(err12);
-                      }
-                      errors++;
-                    }
-                  } else {
-                    const err13 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                    if (vErrors === null) {
-                      vErrors = [err13];
-                    } else {
-                      vErrors.push(err13);
-                    }
-                    errors++;
-                  }
-                }
-                if (data4.model !== void 0) {
-                  let data6 = data4.model;
-                  if (typeof data6 === "string") {
-                    if (func2(data6) < 1) {
-                      const err14 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
-                      if (vErrors === null) {
-                        vErrors = [err14];
-                      } else {
-                        vErrors.push(err14);
-                      }
-                      errors++;
-                    }
-                  } else {
-                    const err15 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                    if (vErrors === null) {
-                      vErrors = [err15];
-                    } else {
-                      vErrors.push(err15);
-                    }
-                    errors++;
-                  }
-                }
-                if (data4.effort !== void 0) {
-                  let data7 = data4.effort;
-                  if (typeof data7 !== "string") {
-                    const err16 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                    if (vErrors === null) {
-                      vErrors = [err16];
-                    } else {
-                      vErrors.push(err16);
-                    }
-                    errors++;
-                  }
-                  if (!(data7 === "low" || data7 === "medium" || data7 === "high" || data7 === "xhigh")) {
-                    const err17 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema15.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                for (const key3 in data7) {
+                  if (!(key3 === "agent" || key3 === "model" || key3 === "effort" || key3 === "enabled")) {
+                    const err17 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key3 }, message: "must NOT have additional properties" };
                     if (vErrors === null) {
                       vErrors = [err17];
                     } else {
@@ -10987,54 +12145,54 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                 }
-              } else {
-                const err18 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/type", keyword: "type", params: { type: "object" }, message: "must be object" };
-                if (vErrors === null) {
-                  vErrors = [err18];
-                } else {
-                  vErrors.push(err18);
-                }
-                errors++;
-              }
-            }
-          } else {
-            const err19 = { instancePath: instancePath + "/roles/oracle", schemaPath: "#/properties/roles/properties/oracle/type", keyword: "type", params: { type: "array" }, message: "must be array" };
-            if (vErrors === null) {
-              vErrors = [err19];
-            } else {
-              vErrors.push(err19);
-            }
-            errors++;
-          }
-        }
-        if (data2.reviewer !== void 0) {
-          let data8 = data2.reviewer;
-          if (Array.isArray(data8)) {
-            const len1 = data8.length;
-            for (let i1 = 0; i1 < len1; i1++) {
-              let data9 = data8[i1];
-              if (data9 && typeof data9 == "object" && !Array.isArray(data9)) {
-                if (data9.agent === void 0) {
-                  const err20 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
-                  if (vErrors === null) {
-                    vErrors = [err20];
+                if (data7.agent !== void 0) {
+                  let data8 = data7.agent;
+                  if (typeof data8 === "string") {
+                    if (func2(data8) < 1) {
+                      const err18 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err18];
+                      } else {
+                        vErrors.push(err18);
+                      }
+                      errors++;
+                    }
                   } else {
-                    vErrors.push(err20);
+                    const err19 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err19];
+                    } else {
+                      vErrors.push(err19);
+                    }
+                    errors++;
                   }
-                  errors++;
                 }
-                if (data9.model === void 0) {
-                  const err21 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
-                  if (vErrors === null) {
-                    vErrors = [err21];
+                if (data7.model !== void 0) {
+                  let data9 = data7.model;
+                  if (typeof data9 === "string") {
+                    if (func2(data9) < 1) {
+                      const err20 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err20];
+                      } else {
+                        vErrors.push(err20);
+                      }
+                      errors++;
+                    }
                   } else {
-                    vErrors.push(err21);
+                    const err21 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err21];
+                    } else {
+                      vErrors.push(err21);
+                    }
+                    errors++;
                   }
-                  errors++;
                 }
-                for (const key3 in data9) {
-                  if (!(key3 === "agent" || key3 === "model" || key3 === "effort")) {
-                    const err22 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key3 }, message: "must NOT have additional properties" };
+                if (data7.effort !== void 0) {
+                  let data10 = data7.effort;
+                  if (typeof data10 !== "string") {
+                    const err22 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                     if (vErrors === null) {
                       vErrors = [err22];
                     } else {
@@ -11042,21 +12200,19 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
                     }
                     errors++;
                   }
-                }
-                if (data9.agent !== void 0) {
-                  let data10 = data9.agent;
-                  if (typeof data10 === "string") {
-                    if (func2(data10) < 1) {
-                      const err23 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
-                      if (vErrors === null) {
-                        vErrors = [err23];
-                      } else {
-                        vErrors.push(err23);
-                      }
-                      errors++;
+                  if (!(data10 === "low" || data10 === "medium" || data10 === "high" || data10 === "xhigh")) {
+                    const err23 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema24.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    if (vErrors === null) {
+                      vErrors = [err23];
+                    } else {
+                      vErrors.push(err23);
                     }
-                  } else {
-                    const err24 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    errors++;
+                  }
+                }
+                if (data7.enabled !== void 0) {
+                  if (typeof data7.enabled !== "boolean") {
+                    const err24 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/enabled", schemaPath: "#/definitions/RoleCandidate/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
                     if (vErrors === null) {
                       vErrors = [err24];
                     } else {
@@ -11065,187 +12221,186 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                 }
-                if (data9.model !== void 0) {
-                  let data11 = data9.model;
-                  if (typeof data11 === "string") {
-                    if (func2(data11) < 1) {
-                      const err25 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
-                      if (vErrors === null) {
-                        vErrors = [err25];
-                      } else {
-                        vErrors.push(err25);
-                      }
-                      errors++;
-                    }
-                  } else {
-                    const err26 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                    if (vErrors === null) {
-                      vErrors = [err26];
-                    } else {
-                      vErrors.push(err26);
-                    }
-                    errors++;
-                  }
-                }
-                if (data9.effort !== void 0) {
-                  let data12 = data9.effort;
-                  if (typeof data12 !== "string") {
-                    const err27 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                    if (vErrors === null) {
-                      vErrors = [err27];
-                    } else {
-                      vErrors.push(err27);
-                    }
-                    errors++;
-                  }
-                  if (!(data12 === "low" || data12 === "medium" || data12 === "high" || data12 === "xhigh")) {
-                    const err28 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema15.properties.effort.enum }, message: "must be equal to one of the allowed values" };
-                    if (vErrors === null) {
-                      vErrors = [err28];
-                    } else {
-                      vErrors.push(err28);
-                    }
-                    errors++;
-                  }
-                }
               } else {
-                const err29 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                const err25 = { instancePath: instancePath + "/roles/oracle/" + i0, schemaPath: "#/definitions/RoleCandidate/type", keyword: "type", params: { type: "object" }, message: "must be object" };
                 if (vErrors === null) {
-                  vErrors = [err29];
+                  vErrors = [err25];
                 } else {
-                  vErrors.push(err29);
+                  vErrors.push(err25);
                 }
                 errors++;
               }
             }
           } else {
-            const err30 = { instancePath: instancePath + "/roles/reviewer", schemaPath: "#/properties/roles/properties/reviewer/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+            const err26 = { instancePath: instancePath + "/roles/oracle", schemaPath: "#/properties/roles/properties/oracle/type", keyword: "type", params: { type: "array" }, message: "must be array" };
             if (vErrors === null) {
-              vErrors = [err30];
+              vErrors = [err26];
             } else {
-              vErrors.push(err30);
+              vErrors.push(err26);
+            }
+            errors++;
+          }
+        }
+        if (data5.reviewer !== void 0) {
+          let data12 = data5.reviewer;
+          if (Array.isArray(data12)) {
+            const len1 = data12.length;
+            for (let i1 = 0; i1 < len1; i1++) {
+              let data13 = data12[i1];
+              if (data13 && typeof data13 == "object" && !Array.isArray(data13)) {
+                if (data13.agent === void 0) {
+                  const err27 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "agent" }, message: "must have required property 'agent'" };
+                  if (vErrors === null) {
+                    vErrors = [err27];
+                  } else {
+                    vErrors.push(err27);
+                  }
+                  errors++;
+                }
+                if (data13.model === void 0) {
+                  const err28 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/required", keyword: "required", params: { missingProperty: "model" }, message: "must have required property 'model'" };
+                  if (vErrors === null) {
+                    vErrors = [err28];
+                  } else {
+                    vErrors.push(err28);
+                  }
+                  errors++;
+                }
+                for (const key4 in data13) {
+                  if (!(key4 === "agent" || key4 === "model" || key4 === "effort" || key4 === "enabled")) {
+                    const err29 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key4 }, message: "must NOT have additional properties" };
+                    if (vErrors === null) {
+                      vErrors = [err29];
+                    } else {
+                      vErrors.push(err29);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.agent !== void 0) {
+                  let data14 = data13.agent;
+                  if (typeof data14 === "string") {
+                    if (func2(data14) < 1) {
+                      const err30 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err30];
+                      } else {
+                        vErrors.push(err30);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err31 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/agent", schemaPath: "#/definitions/RoleCandidate/properties/agent/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err31];
+                    } else {
+                      vErrors.push(err31);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.model !== void 0) {
+                  let data15 = data13.model;
+                  if (typeof data15 === "string") {
+                    if (func2(data15) < 1) {
+                      const err32 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err32];
+                      } else {
+                        vErrors.push(err32);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err33 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/model", schemaPath: "#/definitions/RoleCandidate/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err33];
+                    } else {
+                      vErrors.push(err33);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.effort !== void 0) {
+                  let data16 = data13.effort;
+                  if (typeof data16 !== "string") {
+                    const err34 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err34];
+                    } else {
+                      vErrors.push(err34);
+                    }
+                    errors++;
+                  }
+                  if (!(data16 === "low" || data16 === "medium" || data16 === "high" || data16 === "xhigh")) {
+                    const err35 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema24.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    if (vErrors === null) {
+                      vErrors = [err35];
+                    } else {
+                      vErrors.push(err35);
+                    }
+                    errors++;
+                  }
+                }
+                if (data13.enabled !== void 0) {
+                  if (typeof data13.enabled !== "boolean") {
+                    const err36 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/enabled", schemaPath: "#/definitions/RoleCandidate/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+                    if (vErrors === null) {
+                      vErrors = [err36];
+                    } else {
+                      vErrors.push(err36);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err37 = { instancePath: instancePath + "/roles/reviewer/" + i1, schemaPath: "#/definitions/RoleCandidate/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                if (vErrors === null) {
+                  vErrors = [err37];
+                } else {
+                  vErrors.push(err37);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err38 = { instancePath: instancePath + "/roles/reviewer", schemaPath: "#/properties/roles/properties/reviewer/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+            if (vErrors === null) {
+              vErrors = [err38];
+            } else {
+              vErrors.push(err38);
             }
             errors++;
           }
         }
       } else {
-        const err31 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err39 = { instancePath: instancePath + "/roles", schemaPath: "#/properties/roles/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err31];
+          vErrors = [err39];
         } else {
-          vErrors.push(err31);
+          vErrors.push(err39);
         }
         errors++;
       }
     }
     if (data.review !== void 0) {
-      let data13 = data.review;
-      if (data13 && typeof data13 == "object" && !Array.isArray(data13)) {
-        for (const key4 in data13) {
-          if (!(key4 === "reviewer_family" || key4 === "arbitrate_after" || key4 === "max_rounds" || key4 === "rotate_after_rounds" || key4 === "rotate_after_tokens" || key4 === "timeout_minutes")) {
-            const err32 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key4 }, message: "must NOT have additional properties" };
+      let data18 = data.review;
+      if (data18 && typeof data18 == "object" && !Array.isArray(data18)) {
+        for (const key5 in data18) {
+          if (!(key5 === "reviewer_family" || key5 === "arbitrate_after" || key5 === "max_rounds" || key5 === "rotate_after_rounds" || key5 === "rotate_after_tokens" || key5 === "timeout_minutes")) {
+            const err40 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key5 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
-              vErrors = [err32];
+              vErrors = [err40];
             } else {
-              vErrors.push(err32);
+              vErrors.push(err40);
             }
             errors++;
           }
         }
-        if (data13.reviewer_family !== void 0) {
-          let data14 = data13.reviewer_family;
-          if (typeof data14 !== "string") {
-            const err33 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-            if (vErrors === null) {
-              vErrors = [err33];
-            } else {
-              vErrors.push(err33);
-            }
-            errors++;
-          }
-          if (!(data14 === "prefer_cross" || data14 === "require_cross" || data14 === "any")) {
-            const err34 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema14.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
-            if (vErrors === null) {
-              vErrors = [err34];
-            } else {
-              vErrors.push(err34);
-            }
-            errors++;
-          }
-        }
-        if (data13.arbitrate_after !== void 0) {
-          let data15 = data13.arbitrate_after;
-          if (!(typeof data15 == "number" && (!(data15 % 1) && !isNaN(data15)) && isFinite(data15))) {
-            const err35 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
-            if (vErrors === null) {
-              vErrors = [err35];
-            } else {
-              vErrors.push(err35);
-            }
-            errors++;
-          }
-          if (typeof data15 == "number" && isFinite(data15)) {
-            if (data15 < 1 || isNaN(data15)) {
-              const err36 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
-              if (vErrors === null) {
-                vErrors = [err36];
-              } else {
-                vErrors.push(err36);
-              }
-              errors++;
-            }
-          }
-        }
-        if (data13.max_rounds !== void 0) {
-          let data16 = data13.max_rounds;
-          if (!(typeof data16 == "number" && (!(data16 % 1) && !isNaN(data16)) && isFinite(data16))) {
-            const err37 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
-            if (vErrors === null) {
-              vErrors = [err37];
-            } else {
-              vErrors.push(err37);
-            }
-            errors++;
-          }
-          if (typeof data16 == "number" && isFinite(data16)) {
-            if (data16 < 1 || isNaN(data16)) {
-              const err38 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
-              if (vErrors === null) {
-                vErrors = [err38];
-              } else {
-                vErrors.push(err38);
-              }
-              errors++;
-            }
-          }
-        }
-        if (data13.rotate_after_rounds !== void 0) {
-          let data17 = data13.rotate_after_rounds;
-          if (!(typeof data17 == "number" && (!(data17 % 1) && !isNaN(data17)) && isFinite(data17))) {
-            const err39 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
-            if (vErrors === null) {
-              vErrors = [err39];
-            } else {
-              vErrors.push(err39);
-            }
-            errors++;
-          }
-          if (typeof data17 == "number" && isFinite(data17)) {
-            if (data17 < 1 || isNaN(data17)) {
-              const err40 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
-              if (vErrors === null) {
-                vErrors = [err40];
-              } else {
-                vErrors.push(err40);
-              }
-              errors++;
-            }
-          }
-        }
-        if (data13.rotate_after_tokens !== void 0) {
-          let data18 = data13.rotate_after_tokens;
-          if (!(typeof data18 == "number" && (!(data18 % 1) && !isNaN(data18)) && isFinite(data18))) {
-            const err41 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+        if (data18.reviewer_family !== void 0) {
+          let data19 = data18.reviewer_family;
+          if (typeof data19 !== "string") {
+            const err41 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
               vErrors = [err41];
             } else {
@@ -11253,22 +12408,20 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
             errors++;
           }
-          if (typeof data18 == "number" && isFinite(data18)) {
-            if (data18 < 1 || isNaN(data18)) {
-              const err42 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
-              if (vErrors === null) {
-                vErrors = [err42];
-              } else {
-                vErrors.push(err42);
-              }
-              errors++;
+          if (!(data19 === "prefer_cross" || data19 === "require_cross" || data19 === "any")) {
+            const err42 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema23.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err42];
+            } else {
+              vErrors.push(err42);
             }
+            errors++;
           }
         }
-        if (data13.timeout_minutes !== void 0) {
-          let data19 = data13.timeout_minutes;
-          if (!(typeof data19 == "number" && (!(data19 % 1) && !isNaN(data19)) && isFinite(data19))) {
-            const err43 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+        if (data18.arbitrate_after !== void 0) {
+          let data20 = data18.arbitrate_after;
+          if (!(typeof data20 == "number" && (!(data20 % 1) && !isNaN(data20)) && isFinite(data20))) {
+            const err43 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err43];
             } else {
@@ -11276,9 +12429,9 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
             errors++;
           }
-          if (typeof data19 == "number" && isFinite(data19)) {
-            if (data19 < 1 || isNaN(data19)) {
-              const err44 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+          if (typeof data20 == "number" && isFinite(data20)) {
+            if (data20 < 1 || isNaN(data20)) {
+              const err44 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err44];
               } else {
@@ -11288,58 +12441,150 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
+        if (data18.max_rounds !== void 0) {
+          let data21 = data18.max_rounds;
+          if (!(typeof data21 == "number" && (!(data21 % 1) && !isNaN(data21)) && isFinite(data21))) {
+            const err45 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err45];
+            } else {
+              vErrors.push(err45);
+            }
+            errors++;
+          }
+          if (typeof data21 == "number" && isFinite(data21)) {
+            if (data21 < 1 || isNaN(data21)) {
+              const err46 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err46];
+              } else {
+                vErrors.push(err46);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.rotate_after_rounds !== void 0) {
+          let data22 = data18.rotate_after_rounds;
+          if (!(typeof data22 == "number" && (!(data22 % 1) && !isNaN(data22)) && isFinite(data22))) {
+            const err47 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err47];
+            } else {
+              vErrors.push(err47);
+            }
+            errors++;
+          }
+          if (typeof data22 == "number" && isFinite(data22)) {
+            if (data22 < 1 || isNaN(data22)) {
+              const err48 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err48];
+              } else {
+                vErrors.push(err48);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.rotate_after_tokens !== void 0) {
+          let data23 = data18.rotate_after_tokens;
+          if (!(typeof data23 == "number" && (!(data23 % 1) && !isNaN(data23)) && isFinite(data23))) {
+            const err49 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err49];
+            } else {
+              vErrors.push(err49);
+            }
+            errors++;
+          }
+          if (typeof data23 == "number" && isFinite(data23)) {
+            if (data23 < 1 || isNaN(data23)) {
+              const err50 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err50];
+              } else {
+                vErrors.push(err50);
+              }
+              errors++;
+            }
+          }
+        }
+        if (data18.timeout_minutes !== void 0) {
+          let data24 = data18.timeout_minutes;
+          if (!(typeof data24 == "number" && (!(data24 % 1) && !isNaN(data24)) && isFinite(data24))) {
+            const err51 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            if (vErrors === null) {
+              vErrors = [err51];
+            } else {
+              vErrors.push(err51);
+            }
+            errors++;
+          }
+          if (typeof data24 == "number" && isFinite(data24)) {
+            if (data24 < 1 || isNaN(data24)) {
+              const err52 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err52];
+              } else {
+                vErrors.push(err52);
+              }
+              errors++;
+            }
+          }
+        }
       } else {
-        const err45 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err53 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err45];
+          vErrors = [err53];
         } else {
-          vErrors.push(err45);
+          vErrors.push(err53);
         }
         errors++;
       }
     }
     if (data.rules !== void 0) {
-      let data20 = data.rules;
-      if (Array.isArray(data20)) {
-        if (data20.length < 1) {
-          const err46 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+      let data25 = data.rules;
+      if (Array.isArray(data25)) {
+        if (data25.length < 1) {
+          const err54 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
           if (vErrors === null) {
-            vErrors = [err46];
+            vErrors = [err54];
           } else {
-            vErrors.push(err46);
+            vErrors.push(err54);
           }
           errors++;
         }
-        const len2 = data20.length;
+        const len2 = data25.length;
         for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate13(data20[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data20, parentDataProperty: i2, rootData })) {
-            vErrors = vErrors === null ? validate13.errors : vErrors.concat(validate13.errors);
+          if (!validate20(data25[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data25, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
             errors = vErrors.length;
           }
         }
       } else {
-        const err47 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err55 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err47];
+          vErrors = [err55];
         } else {
-          vErrors.push(err47);
+          vErrors.push(err55);
         }
         errors++;
       }
     }
   } else {
-    const err48 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err56 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err48];
+      vErrors = [err56];
     } else {
-      vErrors.push(err48);
+      vErrors.push(err56);
     }
     errors++;
   }
-  validate12.errors = vErrors;
+  validate19.errors = vErrors;
   return errors === 0;
 }
-var pattern1 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
+var pattern2 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
 
 // src/contracts/index.ts
 function runValidator(validator, input) {
@@ -11362,101 +12607,934 @@ function runValidator(validator, input) {
 function validateCliOutput2(input) {
   return runValidator(validateCliOutput, input);
 }
+function validateOwlGatePolicyOverlay2(input) {
+  return runValidator(validateOwlGatePolicyOverlay, input);
+}
 function validateOwlGatePolicy2(input) {
   return runValidator(validateOwlGatePolicy, input);
 }
 
-// src/adapters/fs/package-asset.ts
-import { existsSync } from "node:fs";
-import { dirname as dirname2, join as join2, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-var CURRENT_FILE = fileURLToPath(import.meta.url);
-var CURRENT_DIR = dirname2(CURRENT_FILE);
-var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve(CURRENT_DIR, "..", "..", "..") : resolve(CURRENT_DIR, "..");
-function resolvePackagedAsset(...segments) {
-  const candidate = join2(PACKAGE_ROOT, ...segments);
-  return existsSync(candidate) ? candidate : null;
+// src/kernel/assert-never.ts
+function assertNever(value, context = "unexpected value") {
+  throw new Error(`${context}: ${JSON.stringify(value)}`);
+}
+
+// src/kernel/model-family.ts
+var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
+var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
+function isSupportedGateAgent(agent) {
+  return SUPPORTED_GATE_AGENT_SET.has(agent);
+}
+var FAMILY_PREFIXES = [
+  { prefix: "claude-fable-", family: "claude" },
+  { prefix: "claude-", family: "claude" },
+  { prefix: "anthropic", family: "claude" },
+  { prefix: "opus", family: "claude" },
+  { prefix: "sonnet", family: "claude" },
+  { prefix: "haiku", family: "claude" },
+  { prefix: "fable", family: "claude" },
+  { prefix: "gpt-", family: "openai" },
+  { prefix: "o1-", family: "openai" },
+  { prefix: "o3-", family: "openai" },
+  { prefix: "o4-", family: "openai" },
+  { prefix: "codex", family: "openai" },
+  { prefix: "openai", family: "openai" },
+  { prefix: "gemini-", family: "gemini" },
+  { prefix: "google", family: "gemini" },
+  { prefix: "deepseek-", family: "deepseek" }
+].sort((a, b) => b.prefix.length - a.prefix.length);
+var OPAQUE_ROUTER_SEGMENTS = /* @__PURE__ */ new Set([
+  "group",
+  "auto",
+  "default",
+  "best",
+  "router",
+  "fallback",
+  "free",
+  "nitro",
+  "floor"
+]);
+function inferModelFamily(modelId) {
+  const withoutVariant = (modelId.trim().toLowerCase().split("#")[0] ?? "").trim();
+  if (!withoutVariant) return "unknown";
+  const segments = withoutVariant.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) {
+    return "unknown";
+  }
+  const leaf = segments[segments.length - 1];
+  const subTokens = leaf.split(".").filter(Boolean);
+  for (let j = subTokens.length - 1; j >= 0; j -= 1) {
+    const tok = subTokens[j];
+    for (const entry of FAMILY_PREFIXES) {
+      if (tok.startsWith(entry.prefix)) {
+        return entry.family;
+      }
+    }
+  }
+  for (const entry of FAMILY_PREFIXES) {
+    if (leaf.startsWith(entry.prefix)) {
+      return entry.family;
+    }
+  }
+  if (segments.length > 1) return "unknown";
+  const firstToken = leaf.split(/[-:_]/)[0];
+  return firstToken && firstToken.length > 0 && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
+}
+function isProvenCrossFamily(authorFamily, reviewerFamily) {
+  if (!authorFamily || authorFamily === "unknown") return false;
+  if (!reviewerFamily || reviewerFamily === "unknown") return false;
+  return reviewerFamily !== authorFamily;
+}
+
+// src/kernel/policy.ts
+var DEFAULT_CROSS_FAMILY_CONFIG = {
+  reviewer: "prefer_cross",
+  oracle: "prefer_cross"
+};
+var DEFAULT_REVIEW_CONFIG = {
+  reviewer_family: "prefer_cross",
+  arbitrate_after: 3,
+  max_rounds: 6,
+  rotate_after_rounds: 3,
+  rotate_after_tokens: 4e5,
+  timeout_minutes: 30
+};
+function resolveCrossFamilyConfig(policy) {
+  return {
+    reviewer: policy.cross_family?.reviewer ?? policy.review?.reviewer_family ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
+    oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle
+  };
+}
+function resolveReviewConfig(policy) {
+  const r = policy.review;
+  return {
+    reviewer_family: resolveCrossFamilyConfig(policy).reviewer,
+    arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
+    max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
+    rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
+    rotate_after_tokens: r?.rotate_after_tokens ?? DEFAULT_REVIEW_CONFIG.rotate_after_tokens,
+    timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes
+  };
+}
+function inferAuthorFamily(agent, model) {
+  if (model && model.trim().length > 0) {
+    const fam = inferModelFamily(model);
+    return fam === "unknown" ? null : fam;
+  }
+  const norm = agent?.trim().toLowerCase();
+  if (norm === "claude") return "claude";
+  if (norm === "codex") return "openai";
+  return null;
+}
+function evaluateLinesChanged(expr, totalLines) {
+  const m = /^(>=|<=|==|>|<)\s*(\d+)$/.exec(expr.trim());
+  if (!m) return false;
+  const threshold = Number.parseInt(m[2], 10);
+  if (m[1] === ">") return totalLines > threshold;
+  if (m[1] === ">=") return totalLines >= threshold;
+  if (m[1] === "<") return totalLines < threshold;
+  if (m[1] === "<=") return totalLines <= threshold;
+  return m[1] === "==" ? totalLines === threshold : false;
+}
+var GENERATED_BASENAMES = /* @__PURE__ */ new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "go.sum",
+  "gemfile.lock",
+  "poetry.lock",
+  "composer.lock"
+]);
+var GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.ts",
+  ".generated.js",
+  ".generated.mjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map"
+];
+function isGeneratedArtifactPath(filePath) {
+  const normalized = normalizePath(filePath).toLowerCase();
+  const slashIdx = normalized.lastIndexOf("/");
+  const base = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  if (GENERATED_BASENAMES.has(base)) return true;
+  return GENERATED_SUFFIXES.some((suffix) => base.endsWith(suffix));
+}
+function totalLinesChanged(files) {
+  return files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+}
+function sourceLinesChanged(files) {
+  const nonGenerated = files.filter((f) => !isGeneratedArtifactPath(f.path));
+  const counted = nonGenerated.length > 0 ? nonGenerated : files;
+  return totalLinesChanged(counted);
+}
+function normalizePath(p) {
+  return p.replace(/^\/+/, "").replace(/\\/g, "/");
+}
+function matchesCondition(cond, input, totalLines, glob) {
+  if (cond.risk !== void 0 && input.risk !== cond.risk) {
+    return false;
+  }
+  if (cond.event !== void 0 && input.event !== cond.event) {
+    return false;
+  }
+  if (cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) {
+    return false;
+  }
+  if (cond.paths !== void 0) {
+    const patterns = cond.paths;
+    const matchesFile = (filePath) => {
+      const normalized = normalizePath(filePath);
+      return patterns.some((pattern) => glob.match(pattern, normalized));
+    };
+    if (cond.only === true) {
+      if (input.changedFiles.length === 0) return false;
+      if (!input.changedFiles.every((f) => matchesFile(f.path))) return false;
+    } else {
+      if (!input.changedFiles.some((f) => matchesFile(f.path))) return false;
+    }
+  }
+  return true;
+}
+function describeRule(rule, ruleIndex) {
+  if ("default" in rule) {
+    return `\u547D\u4E2D\u9ED8\u8BA4\u89C4\u5219 #${ruleIndex}`;
+  }
+  const parts = [];
+  if (rule.when.risk) parts.push(`risk=${rule.when.risk}`);
+  if (rule.when.event) parts.push(`event=${rule.when.event}`);
+  if (rule.when.paths) {
+    parts.push(`paths=${JSON.stringify(rule.when.paths)}${rule.when.only ? "(only)" : ""}`);
+  }
+  if (rule.when.lines_changed) parts.push(`lines_changed ${rule.when.lines_changed}`);
+  return `\u547D\u4E2D\u89C4\u5219 #${ruleIndex}\uFF08${parts.join(", ")}\uFF09`;
+}
+function normalizeFamily(value) {
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.length > 0 && trimmed !== "unknown" ? trimmed : null;
+}
+function pickModel(candidates, available, excludeFamily, defaultEffort = "high", overrideEffort) {
+  const excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : []).map((f) => normalizeFamily(f)).filter((f) => f !== null);
+  for (const candidate of candidates) {
+    if (candidate.enabled === false) continue;
+    const found = available.find(
+      (a) => a.agent === candidate.agent && a.model === candidate.model
+    );
+    if (!found) continue;
+    const family = found.family && found.family.trim().length > 0 ? found.family.trim().toLowerCase() : inferModelFamily(candidate.model);
+    if (excluded.length > 0 && excluded.some((ex) => !isProvenCrossFamily(ex, family))) {
+      continue;
+    }
+    const effort = overrideEffort ?? candidate.effort ?? defaultEffort;
+    const crossFamily = excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family);
+    return {
+      agent: candidate.agent,
+      model: candidate.model,
+      effort,
+      family,
+      crossFamily
+    };
+  }
+  return null;
+}
+function shouldReuseSession(policy, reviewState, selected) {
+  if (!reviewState || !reviewState.reviewerAlive || reviewState.round <= 0) {
+    return false;
+  }
+  if (selected && (reviewState.agent && reviewState.agent !== selected.agent || reviewState.model && reviewState.model !== selected.model)) {
+    return false;
+  }
+  const cfg = resolveReviewConfig(policy);
+  if (reviewState.round >= cfg.rotate_after_rounds) {
+    return false;
+  }
+  if (reviewState.totalTokens !== null && reviewState.totalTokens >= cfg.rotate_after_tokens) {
+    return false;
+  }
+  return true;
+}
+function decide(policy, input, glob) {
+  if (input.risk === "L2") {
+    const l2Idx = policy.rules.findIndex(
+      (r) => "when" in r && r.when.risk === "L2" && r.when.paths === void 0 && r.when.lines_changed === void 0 && (r.when.event === void 0 || r.when.event === input.event) && r.then.action === "human"
+    );
+    return {
+      action: "human",
+      ruleIndex: l2Idx,
+      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "\u786E\u5B9A\u6027\u98CE\u9669\u4E3A L2\uFF0C\u5185\u6838\u5F3A\u5236\u8F6C\u4EBA\u5DE5\u5904\u7406\uFF08\u4E0D\u53D7\u89C4\u5219\u987A\u5E8F\u5F71\u54CD\uFF09"
+    };
+  }
+  const rawLines = totalLinesChanged(input.changedFiles);
+  const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
+  const matchFirstRule = (lines) => {
+    for (let i = 0; i < policy.rules.length; i++) {
+      const rule = policy.rules[i];
+      if ("default" in rule) {
+        return { rule, index: i };
+      }
+      if (matchesCondition(rule.when, input, lines, glob)) {
+        return { rule, index: i };
+      }
+    }
+    return null;
+  };
+  const rawMatch = matchFirstRule(rawLines);
+  let effectiveMatch = rawMatch;
+  const rawAction = rawMatch?.rule.then.action ?? "review";
+  if (rawAction === "review" && nonGeneratedLines !== rawLines) {
+    const sourceMatch = matchFirstRule(nonGeneratedLines);
+    if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
+      effectiveMatch = sourceMatch;
+    }
+  }
+  const matchedRule = effectiveMatch?.rule ?? null;
+  const ruleIndex = effectiveMatch?.index ?? -1;
+  const thenAction = matchedRule?.then ?? { action: "review" };
+  const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "\u672A\u547D\u4E2D\u663E\u5F0F\u89C4\u5219\uFF0C\u9ED8\u8BA4\u6267\u884C\u5BA1\u67E5";
+  switch (thenAction.action) {
+    case "skip":
+      return { action: "skip", reason: baseReason, ruleIndex };
+    case "human":
+      return { action: "human", reason: baseReason, ruleIndex };
+    case "review": {
+      const cfg = resolveReviewConfig(policy);
+      const candidates = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
+      if (thenAction.model !== void 0 && candidates.length > 0 && candidates.every((c) => c.enabled === false)) {
+        return {
+          action: "no_model",
+          role: "reviewer",
+          ruleIndex,
+          reason: `${baseReason}\uFF1B\u89C4\u5219\u6307\u5B9A\u6A21\u578B ${thenAction.model} \u5DF2\u7981\u7528\uFF08enabled: false\uFF09`
+        };
+      }
+      const authorFamily = normalizeFamily(input.authorFamily);
+      const effortSuffix = (effort) => thenAction.effort !== void 0 ? `\uFF08\u89C4\u5219 #${ruleIndex} \u8986\u76D6\u6863\u4F4D\u4E3A ${effort}\uFF09` : `\uFF08\u6CBF\u7528\u5019\u9009\u6A21\u578B\u6863\u4F4D ${effort}\uFF09`;
+      if (authorFamily === null) {
+        const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
+        if (!pick) {
+          return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u4E14\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B` };
+        }
+        const reuseSession2 = shouldReuseSession(policy, input.reviewState, pick);
+        return {
+          action: "review",
+          role: "reviewer",
+          pick: { ...pick, crossFamily: null },
+          reuseSession: reuseSession2,
+          ruleIndex,
+          reason: `${baseReason}\uFF1B\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`
+        };
+      }
+      if (cfg.reviewer_family === "any") {
+        const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
+        if (!pick) {
+          return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B` };
+        }
+        const reuseSession2 = shouldReuseSession(policy, input.reviewState, pick);
+        return {
+          action: "review",
+          role: "reviewer",
+          pick: { ...pick, crossFamily: isProvenCrossFamily(authorFamily, pick.family) },
+          reuseSession: reuseSession2,
+          ruleIndex,
+          reason: `${baseReason}\uFF1Breviewer_family=any\uFF0C\u9009\u7528 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`
+        };
+      }
+      if (cfg.reviewer_family === "require_cross") {
+        const pick = pickModel(candidates, input.available, authorFamily, "high", thenAction.effort);
+        if (!pick) {
+          return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1Breviewer_family=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09` };
+        }
+        const reuseSession2 = shouldReuseSession(policy, input.reviewState, pick);
+        return {
+          action: "review",
+          role: "reviewer",
+          pick: { ...pick, crossFamily: true },
+          reuseSession: reuseSession2,
+          ruleIndex,
+          reason: `${baseReason}\uFF1B\u8DE8\u5BB6\u65CF\u9009\u7528 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`
+        };
+      }
+      const crossPick = pickModel(candidates, input.available, authorFamily, "high", thenAction.effort);
+      if (crossPick) {
+        const reuseSession2 = shouldReuseSession(policy, input.reviewState, crossPick);
+        return {
+          action: "review",
+          role: "reviewer",
+          pick: { ...crossPick, crossFamily: true },
+          reuseSession: reuseSession2,
+          ruleIndex,
+          reason: `${baseReason}\uFF1B\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}${effortSuffix(crossPick.effort)}`
+        };
+      }
+      const samePick = pickModel(candidates, input.available, null, "high", thenAction.effort);
+      if (!samePick) {
+        return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B` };
+      }
+      const reuseSession = shouldReuseSession(policy, input.reviewState, samePick);
+      return {
+        action: "review",
+        role: "reviewer",
+        pick: { ...samePick, crossFamily: false },
+        reuseSession,
+        ruleIndex,
+        reason: `${baseReason}\uFF1B\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${samePick.model}${effortSuffix(samePick.effort)}`
+      };
+    }
+    default:
+      return assertNever(thenAction.action, "unknown policy rule action");
+  }
+}
+
+// src/kernel/risk.ts
+var TIER_RANK = {
+  L0: 0,
+  L1: 1,
+  L2: 2
+};
+var FAMILY_STRICTNESS = {
+  any: 0,
+  prefer_cross: 1,
+  require_cross: 2
+};
+function hasL2HumanGuardRule(policy) {
+  return policy.rules.some(
+    (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human" && rule.when.event === void 0 && rule.when.paths === void 0 && rule.when.lines_changed === void 0 && rule.when.only === void 0
+  );
+}
+function parseLinesInterval(expr) {
+  if (expr === void 0) return [0, Number.POSITIVE_INFINITY];
+  const m = /^(<=|>=|==|<|>)\s*(\d+)$/.exec(expr.trim());
+  if (!m) return null;
+  const n = Number.parseInt(m[2], 10);
+  switch (m[1]) {
+    case "<":
+      return [0, n - 1];
+    case "<=":
+      return [0, n];
+    case ">":
+      return [n + 1, Number.POSITIVE_INFINITY];
+    case ">=":
+      return [n, Number.POSITIVE_INFINITY];
+    case "==":
+      return [n, n];
+    default:
+      return null;
+  }
+}
+function isLinesConditionSubset(prevExpr, nextExpr) {
+  if (prevExpr === nextExpr) return true;
+  const prev = parseLinesInterval(prevExpr);
+  const next = parseLinesInterval(nextExpr);
+  if (!prev || !next) return false;
+  if (next[0] > next[1]) return true;
+  return prev[0] <= next[0] && next[1] <= prev[1];
+}
+function matchesSimpleGlobLiteral(pattern, literal) {
+  if (/[[\]{}!]/.test(pattern)) return false;
+  let re = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern.startsWith("**/", i)) {
+      re += "(?:.*/)?";
+      i += 2;
+    } else if (pattern.startsWith("**", i)) {
+      re += ".*";
+      i += 1;
+    } else if (pattern[i] === "*") {
+      re += "[^/]*";
+    } else if (pattern[i] === "?") {
+      re += "[^/]";
+    } else {
+      re += pattern[i].replace(/[.+^$|()\\]/g, "\\$&");
+    }
+  }
+  re += "$";
+  return new RegExp(re).test(literal);
+}
+function isGlobPatternCovered(prevPattern, nextPattern, glob) {
+  if (prevPattern === nextPattern) return true;
+  if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return false;
+  if (prevPattern === "**") return true;
+  if (!/[*?[\]]/.test(nextPattern)) {
+    return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
+  }
+  if (prevPattern.endsWith("/**")) {
+    const prefix = prevPattern.slice(0, -2);
+    if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) {
+      return true;
+    }
+  }
+  if (prevPattern.startsWith("**/*")) {
+    const ext = prevPattern.slice(4);
+    if (ext.length > 0 && !/[*?[\]{}()!|\\/]/.test(ext) && nextPattern.endsWith(ext)) {
+      return true;
+    }
+  }
+  return false;
+}
+function isSkipRuleCovered(prev, next, glob) {
+  if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
+  if ("default" in prev) return true;
+  if (!("when" in prev) || !("when" in next)) return false;
+  if (prev.when.event !== void 0 && prev.when.event !== next.when.event) return false;
+  if (prev.when.risk !== void 0 && prev.when.risk !== next.when.risk) return false;
+  if (!isLinesConditionSubset(prev.when.lines_changed, next.when.lines_changed)) return false;
+  if (prev.when.only && !next.when.only) return false;
+  if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((np) => prev.when.paths.some((pp) => isGlobPatternCovered(pp, np, glob))))) {
+    return false;
+  }
+  return true;
+}
+function isNonSkipGuardPreserved(prevGuard, nextGuard, glob) {
+  if (prevGuard.then.action === "skip" || nextGuard.then.action === "skip") return false;
+  if (prevGuard.then.action === "human" && nextGuard.then.action !== "human") return false;
+  if ("default" in nextGuard) return true;
+  if (!("when" in prevGuard) || !("when" in nextGuard)) return false;
+  if (nextGuard.when.event !== void 0 && nextGuard.when.event !== prevGuard.when.event) return false;
+  if (nextGuard.when.risk !== void 0 && nextGuard.when.risk !== prevGuard.when.risk) return false;
+  if (!isLinesConditionSubset(nextGuard.when.lines_changed, prevGuard.when.lines_changed)) return false;
+  if (nextGuard.when.only && !prevGuard.when.only) return false;
+  if (nextGuard.when.paths !== void 0 && (prevGuard.when.paths === void 0 || !prevGuard.when.paths.every((pp) => nextGuard.when.paths.some((np) => isGlobPatternCovered(np, pp, glob))))) {
+    return false;
+  }
+  return true;
+}
+function areRuleConditionsDisjoint(a, b) {
+  if (!("when" in a) || !("when" in b)) return false;
+  if (a.when.event !== void 0 && b.when.event !== void 0 && a.when.event !== b.when.event) {
+    return true;
+  }
+  if (a.when.risk !== void 0 && b.when.risk !== void 0 && a.when.risk !== b.when.risk) {
+    return true;
+  }
+  return false;
+}
+function hasAddedOrBroadenedSkipRule(previous, next, glob) {
+  for (let ni = 0; ni < next.rules.length; ni += 1) {
+    const nr = next.rules[ni];
+    if (nr.then.action !== "skip") continue;
+    const nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
+    const covered = previous.rules.some(
+      (pr, pi) => isSkipRuleCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr)).every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob)))
+    );
+    if (!covered) return true;
+  }
+  return false;
+}
+function detectPolicyRelaxation(diff, glob) {
+  const reasons = [];
+  if (diff.l2RulesRemovedOrWeakened) {
+    reasons.push("gate-relaxation: L2 rules removed or weakened");
+  }
+  const prevEnforce = diff.previous.enforce ?? true;
+  const nextEnforce = diff.next.enforce ?? true;
+  if (prevEnforce && !nextEnforce) {
+    reasons.push("gate-relaxation: enforce disabled (true -> false)");
+  }
+  const prevReviewerFamily = diff.previous.cross_family?.reviewer ?? diff.previous.review?.reviewer_family ?? "prefer_cross";
+  const nextReviewerFamily = diff.next.cross_family?.reviewer ?? diff.next.review?.reviewer_family ?? "prefer_cross";
+  if (FAMILY_STRICTNESS[nextReviewerFamily] < FAMILY_STRICTNESS[prevReviewerFamily]) {
+    reasons.push(
+      `gate-relaxation: cross_family.reviewer weakened (${prevReviewerFamily} -> ${nextReviewerFamily})`
+    );
+  }
+  const prevOracleFamily = diff.previous.cross_family?.oracle ?? "prefer_cross";
+  const nextOracleFamily = diff.next.cross_family?.oracle ?? "prefer_cross";
+  if (FAMILY_STRICTNESS[nextOracleFamily] < FAMILY_STRICTNESS[prevOracleFamily]) {
+    reasons.push(
+      `gate-relaxation: cross_family.oracle weakened (${prevOracleFamily} -> ${nextOracleFamily})`
+    );
+  }
+  if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
+    reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
+  }
+  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) {
+    reasons.push("gate-relaxation: skip rule added or broadened");
+  }
+  return reasons;
+}
+function assessRisk(input, rules, glob) {
+  const matchedRuleIds = [];
+  const reasons = [];
+  for (const rule of rules.path_globs) {
+    for (const changedPath of input.changedPaths) {
+      const normalized = changedPath.replace(/^\/+/, "").replace(/\\/g, "/");
+      if (glob.match(rule.pattern, normalized)) {
+        matchedRuleIds.push(rule.id);
+        reasons.push(`${rule.id}: ${rule.reason} (${changedPath})`);
+        break;
+      }
+    }
+  }
+  const commands = input.commands ?? [];
+  for (const rule of rules.command_patterns) {
+    const re = new RegExp(rule.regex, "i");
+    for (const command of commands) {
+      if (re.test(command)) {
+        matchedRuleIds.push(rule.id);
+        reasons.push(`${rule.id}: ${rule.reason}`);
+        break;
+      }
+    }
+  }
+  const changeTypes = input.changeTypes ?? [];
+  for (const rule of rules.change_types) {
+    if (changeTypes.includes(rule.type)) {
+      matchedRuleIds.push(rule.id);
+      reasons.push(`${rule.id}: ${rule.reason}`);
+    }
+  }
+  if (input.policyDiff) {
+    const relaxations = detectPolicyRelaxation(input.policyDiff, glob);
+    if (relaxations.length > 0) {
+      matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION");
+      reasons.push(...relaxations);
+    }
+  }
+  const deterministicTier = matchedRuleIds.length > 0 ? "L2" : "L0";
+  let finalTier = deterministicTier;
+  if (input.modelProposedTier !== void 0) {
+    const proposed = input.modelProposedTier;
+    switch (proposed) {
+      case "L0":
+      case "L1":
+      case "L2":
+        if (TIER_RANK[proposed] > TIER_RANK[deterministicTier]) {
+          finalTier = proposed;
+        }
+        break;
+      default:
+        assertNever(proposed, "unknown RiskTier");
+    }
+  }
+  return {
+    tier: finalTier,
+    deterministicTier,
+    autoDecisionAllowed: finalTier !== "L2",
+    matchedRuleIds,
+    reasons
+  };
 }
 
 // src/adapters/fs/policy.ts
 var POLICY_REL_PATH = ".owlgate/policy.yaml";
-function parseAndValidatePolicyFile(filePath, source) {
-  let raw;
+var EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
+function getEmbeddedDefaultPolicyRaw() {
+  return true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\nreview:\n  reviewer_family: prefer_cross\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
+}
+var REVIEW_SCALAR_KEYS = [
+  "arbitrate_after",
+  "max_rounds",
+  "rotate_after_rounds",
+  "rotate_after_tokens",
+  "timeout_minutes"
+];
+function resolveGlobalPolicyPath(env, platform = process.platform) {
+  const active = env ?? process.env;
+  const override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
+  if (override) return override;
+  if (platform === "win32") {
+    const appData = active["APPDATA"]?.trim();
+    if (appData && win32.isAbsolute(appData)) return win32.join(appData, "owlgate", "policy.yaml");
+    const home2 = active["USERPROFILE"]?.trim() || (env === void 0 ? homedir2() : "");
+    if (!home2 || !win32.isAbsolute(home2)) return null;
+    return win32.join(home2, "AppData", "Roaming", "owlgate", "policy.yaml");
+  }
+  const xdg = active["XDG_CONFIG_HOME"]?.trim();
+  if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, "owlgate", "policy.yaml");
+  const home = active["HOME"]?.trim() || (env === void 0 ? homedir2() : "");
+  if (!home || !posix.isAbsolute(home)) return null;
+  return posix.join(home, ".config", "owlgate", "policy.yaml");
+}
+function isOwlgateDevCheckout(repoRoot) {
+  const pkgPath = join3(repoRoot, "package.json");
+  if (!existsSync2(pkgPath)) return false;
   try {
-    raw = readFileSync2(filePath, "utf8");
+    return JSON.parse(readFileSync2(pkgPath, "utf8")).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+function resolveDefaultPolicyPath(repoRoot) {
+  if (isOwlgateDevCheckout(repoRoot)) {
+    const repoDefault = join3(repoRoot, "policy", "default.yaml");
+    if (existsSync2(repoDefault)) return repoDefault;
+  }
+  return resolvePackagedAsset("policy", "default.yaml");
+}
+function failLoad(source, path, error, issues) {
+  return {
+    ok: false,
+    source,
+    path,
+    error,
+    issues: issues.map((i) => ({ path: i.path, keyword: i.keyword, message: i.message }))
+  };
+}
+function parseYamlRaw(raw, filePath, source) {
+  try {
+    return { ok: true, parsed: (0, import_yaml2.parse)(raw) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      source,
-      path: filePath,
-      error: `Failed to read policy file ${filePath}: ${msg}`,
-      issues: [{ path: "/", keyword: "io", message: msg }]
-    };
+    return { ok: false, err: failLoad(source, filePath, `Invalid YAML syntax in ${filePath}: ${msg}`, [{ path: "/", keyword: "yaml", message: msg }]) };
   }
-  let parsed;
+}
+function readYaml(filePath, source) {
+  let buf;
   try {
-    parsed = (0, import_yaml2.parse)(raw);
+    buf = readFileSync2(filePath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      source,
-      path: filePath,
-      error: `Invalid YAML syntax in ${filePath}: ${msg}`,
-      issues: [{ path: "/", keyword: "yaml", message: msg }]
-    };
+    return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
   }
-  const checked = validateOwlGatePolicy2(parsed);
+  const sha256 = createHash("sha256").update(buf).digest("hex");
+  const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
+  if (!parsed.ok) return parsed;
+  return { ok: true, parsed: parsed.parsed, sha256 };
+}
+function parsePolicyOverlayRaw(raw, filePath, source) {
+  const sha256 = createHash("sha256").update(raw, "utf8").digest("hex");
+  const y = parseYamlRaw(raw, filePath, source);
+  if (!y.ok) return y;
+  const checked = validateOwlGatePolicyOverlay2(y.parsed);
   if (!checked.ok) {
-    const issues = checked.issues.map((issue) => ({
-      path: issue.path,
-      keyword: issue.keyword,
-      message: issue.message
-    }));
-    const summary = issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return {
-      ok: false,
-      source,
-      path: filePath,
-      error: `Invalid policy config in ${filePath}: ${summary}`,
-      issues
-    };
+    const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
+  }
+  return { ok: true, overlay: checked.value, sha256 };
+}
+function parsePolicyOverlayFile(filePath, source) {
+  const y = readYaml(filePath, source);
+  if (!y.ok) return y;
+  const checked = validateOwlGatePolicyOverlay2(y.parsed);
+  if (!checked.ok) {
+    const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
+  }
+  return { ok: true, overlay: checked.value, sha256: y.sha256 };
+}
+function applyLayer(acc, fieldSources, warnings, layer, source, layerPath) {
+  if (layer.enforce !== void 0) {
+    acc["enforce"] = layer.enforce;
+    fieldSources["enforce"] = source;
+  }
+  const cf = { ...acc["cross_family"] };
+  const hasNew = layer.cross_family?.reviewer !== void 0;
+  const hasOld = layer.review?.reviewer_family !== void 0;
+  if (hasNew && hasOld) {
+    warnings.push(`\u7B56\u7565\u5C42 ${source}\uFF08${layerPath}\uFF09\u540C\u65F6\u8BBE\u7F6E\u4E86 cross_family.reviewer \u4E0E\u65E7\u5B57\u6BB5 review.reviewer_family\uFF0C\u4EE5 cross_family.reviewer \u4E3A\u51C6\u3002`);
+  }
+  if (hasNew) {
+    cf["reviewer"] = layer.cross_family.reviewer;
+    fieldSources["cross_family.reviewer"] = source;
+  } else if (hasOld) {
+    cf["reviewer"] = layer.review.reviewer_family;
+    fieldSources["cross_family.reviewer"] = source;
+  }
+  if (layer.cross_family?.oracle !== void 0) {
+    cf["oracle"] = layer.cross_family.oracle;
+    fieldSources["cross_family.oracle"] = source;
+  }
+  acc["cross_family"] = cf;
+  if (layer.review) {
+    const rev = { ...acc["review"] };
+    for (const k of REVIEW_SCALAR_KEYS) {
+      if (layer.review[k] !== void 0) {
+        rev[k] = layer.review[k];
+        fieldSources[`review.${k}`] = source;
+      }
+    }
+    delete rev["reviewer_family"];
+    acc["review"] = rev;
+  }
+  if (layer.roles) {
+    const roles = { ...acc["roles"] };
+    if (layer.roles.oracle !== void 0) {
+      roles["oracle"] = structuredClone(layer.roles.oracle);
+      fieldSources["roles.oracle"] = source;
+    }
+    if (layer.roles.reviewer !== void 0) {
+      roles["reviewer"] = structuredClone(layer.roles.reviewer);
+      fieldSources["roles.reviewer"] = source;
+    }
+    acc["roles"] = roles;
+  }
+  if (layer.rules !== void 0) {
+    acc["rules"] = structuredClone(layer.rules);
+    fieldSources["rules"] = source;
+  }
+}
+function loadPolicy(repoRoot, options) {
+  let defaultPath;
+  let defYaml;
+  if (options?.defaultPolicyOverride) {
+    defaultPath = options.defaultPolicyOverride.path;
+    defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
+  } else {
+    const resolvedDefault = resolveDefaultPolicyPath(repoRoot);
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      defYaml = readYaml(defaultPath, "default");
+    } else {
+      const embedded = getEmbeddedDefaultPolicyRaw();
+      if (embedded === null) {
+        return failLoad("default", join3(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+      }
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
+      defYaml = parseYamlRaw(embedded, defaultPath, "default");
+    }
+  }
+  if (!defYaml.ok) return defYaml.err;
+  const defChecked = validateOwlGatePolicy2(defYaml.parsed);
+  if (!defChecked.ok) {
+    const summary = defChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return failLoad("default", defaultPath, `Invalid policy config in ${defaultPath}: ${summary}`, defChecked.issues);
+  }
+  const base = defChecked.value;
+  const baseCf = resolveCrossFamilyConfig(base);
+  const rev = {};
+  for (const k of REVIEW_SCALAR_KEYS) {
+    if (base.review?.[k] !== void 0) rev[k] = base.review[k];
+  }
+  const acc = {
+    version: 1,
+    enforce: base.enforce ?? true,
+    cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
+    roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
+    ...Object.keys(rev).length > 0 ? { review: rev } : {},
+    rules: structuredClone(base.rules)
+  };
+  const fieldSources = {
+    enforce: "default",
+    "cross_family.reviewer": "default",
+    "cross_family.oracle": "default",
+    "roles.oracle": "default",
+    "roles.reviewer": "default",
+    rules: "default",
+    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"]))
+  };
+  const warnings = [];
+  const globalRelaxations = [];
+  let layers = {};
+  let globalHash = null;
+  let repoHash = null;
+  let topSource = "default";
+  let topPath = defaultPath;
+  const globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
+  if (globalPath && existsSync2(globalPath)) {
+    const gParsed = parsePolicyOverlayFile(globalPath, "global");
+    if (!gParsed.ok) return gParsed.err;
+    globalHash = gParsed.sha256;
+    applyLayer(acc, fieldSources, warnings, gParsed.overlay, "global", globalPath);
+    const afterGlobal = validateOwlGatePolicy2(acc);
+    if (!afterGlobal.ok) {
+      const summary = afterGlobal.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+      return failLoad("global", globalPath, `Invalid merged policy after global layer ${globalPath}: ${summary}`, afterGlobal.issues);
+    }
+    if (gParsed.overlay.rules !== void 0 && !hasL2HumanGuardRule(afterGlobal.value)) {
+      return failLoad("global", globalPath, `Global policy ${globalPath} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]);
+    }
+    const rel = detectPolicyRelaxation(
+      { previous: base, next: afterGlobal.value },
+      new PicomatchGlobMatcher()
+    );
+    if (rel.length > 0) {
+      globalRelaxations.push(...rel);
+      warnings.push(`\u5168\u5C40\u7B56\u7565 ${globalPath} \u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981\uFF1A${rel.join("\uFF1B")}`);
+    }
+    layers = { ...layers, global: globalPath };
+    topSource = "global";
+    topPath = globalPath;
+  }
+  if (options?.repoPolicyOverride !== void 0) {
+    if (options.repoPolicyOverride !== null) {
+      const rParsed = parsePolicyOverlayRaw(
+        options.repoPolicyOverride.raw,
+        options.repoPolicyOverride.path,
+        "repo"
+      );
+      if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
+      applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", options.repoPolicyOverride.path);
+      layers = { ...layers, repo: options.repoPolicyOverride.path };
+      topSource = "repo";
+      topPath = options.repoPolicyOverride.path;
+    }
+  } else {
+    const repoPolicyPath = join3(repoRoot, POLICY_REL_PATH);
+    if (existsSync2(repoPolicyPath)) {
+      const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
+      if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
+      applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
+      layers = { ...layers, repo: repoPolicyPath };
+      topSource = "repo";
+      topPath = repoPolicyPath;
+    }
+  }
+  const finalChecked = validateOwlGatePolicy2(acc);
+  if (!finalChecked.ok) {
+    const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
   }
   return {
     ok: true,
-    source,
-    path: filePath,
-    policy: checked.value
+    source: topSource,
+    path: topPath,
+    policy: finalChecked.value,
+    layers,
+    hashes: { global: globalHash, repo: repoHash },
+    fieldSources,
+    warnings,
+    globalRelaxations
   };
 }
-function loadPolicy(repoRoot) {
-  const repoPolicyPath = join3(repoRoot, ".owlgate", "policy.yaml");
-  if (existsSync2(repoPolicyPath)) {
-    return parseAndValidatePolicyFile(repoPolicyPath, "repo");
-  }
-  const repoDefault = join3(repoRoot, "policy", "default.yaml");
-  const packagedDefault = resolvePackagedAsset("policy", "default.yaml");
-  const defaultPath = existsSync2(repoDefault) ? repoDefault : packagedDefault;
-  if (!defaultPath) {
-    return {
-      ok: false,
-      source: "default",
-      path: repoDefault,
-      error: `Built-in default policy not found (expected policy/default.yaml).`,
-      issues: [{ path: "/", keyword: "missing", message: "default policy file not found" }]
-    };
-  }
-  return parseAndValidatePolicyFile(defaultPath, "default");
-}
-function resolvePolicyForHook(repoRoot) {
-  const res = loadPolicy(repoRoot);
+function resolvePolicyForHook(repoRoot, options) {
+  const res = loadPolicy(repoRoot, options);
   if (res.ok) {
     return {
       passThrough: false,
       source: res.source,
       path: res.path,
-      policy: res.policy
+      policy: res.policy,
+      layers: res.layers,
+      fieldSources: res.fieldSources,
+      globalRelaxations: res.globalRelaxations
+    };
+  }
+  if (res.source === "global") {
+    const fb = loadPolicy(repoRoot, { ...options, ignoreGlobal: true });
+    if (fb.ok) {
+      return {
+        passThrough: false,
+        source: fb.source,
+        path: fb.path,
+        policy: fb.policy,
+        layers: fb.layers,
+        fieldSources: fb.fieldSources,
+        globalRelaxations: fb.globalRelaxations,
+        globalWarning: {
+          path: res.path,
+          notifyTitle: "owlgate: \u5168\u5C40\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565\u5168\u5C40\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09",
+          notifyBody: `${res.error}\u3002\u8BF7\u4FEE\u590D ${res.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`,
+          issues: res.issues
+        }
+      };
+    }
+    return {
+      passThrough: true,
+      path: fb.path,
+      notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09",
+      notifyBody: `${fb.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`,
+      issues: fb.issues
     };
   }
   return {
@@ -11469,14 +13547,9 @@ function resolvePolicyForHook(repoRoot) {
 }
 function loadBundledL2Rules(repoRoot) {
   const repoRules = join3(repoRoot, "policy", "l2-rules.yaml");
-  if (existsSync2(repoRules)) {
-    return loadL2RulesFromYaml(repoRules);
-  }
+  if (existsSync2(repoRules)) return loadL2RulesFromYaml(repoRules);
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  if (packaged) {
-    return loadL2RulesFromYaml(packaged);
-  }
-  return { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+  return packaged ? loadL2RulesFromYaml(packaged) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 }
 
 // src/adapters/git/index.ts
@@ -11754,405 +13827,90 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
 }
 
-// src/kernel/assert-never.ts
-function assertNever(value, context = "unexpected value") {
-  throw new Error(`${context}: ${JSON.stringify(value)}`);
-}
+// src/apps/cli/commands/review-helpers.ts
+import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
+import { join as join6 } from "node:path";
 
-// src/kernel/model-family.ts
-var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
-var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
-function isSupportedGateAgent(agent) {
-  return SUPPORTED_GATE_AGENT_SET.has(agent);
-}
-var FAMILY_PREFIXES = [
-  { prefix: "claude-fable-", family: "claude" },
-  { prefix: "claude-", family: "claude" },
-  { prefix: "anthropic", family: "claude" },
-  { prefix: "opus", family: "claude" },
-  { prefix: "sonnet", family: "claude" },
-  { prefix: "haiku", family: "claude" },
-  { prefix: "fable", family: "claude" },
-  { prefix: "gpt-", family: "openai" },
-  { prefix: "o1-", family: "openai" },
-  { prefix: "o3-", family: "openai" },
-  { prefix: "o4-", family: "openai" },
-  { prefix: "codex", family: "openai" },
-  { prefix: "openai", family: "openai" },
-  { prefix: "gemini-", family: "gemini" },
-  { prefix: "google", family: "gemini" },
-  { prefix: "deepseek-", family: "deepseek" }
-].sort((a, b) => b.prefix.length - a.prefix.length);
-var OPAQUE_ROUTER_SEGMENTS = /* @__PURE__ */ new Set([
-  "group",
-  "auto",
-  "default",
-  "best",
-  "router",
-  "fallback",
-  "free",
-  "nitro",
-  "floor"
-]);
-function inferModelFamily(modelId) {
-  const withoutVariant = (modelId.trim().toLowerCase().split("#")[0] ?? "").trim();
-  if (!withoutVariant) return "unknown";
-  const segments = withoutVariant.split("/").filter(Boolean);
-  if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) {
-    return "unknown";
-  }
-  const leaf = segments[segments.length - 1];
-  const subTokens = leaf.split(".").filter(Boolean);
-  for (let j = subTokens.length - 1; j >= 0; j -= 1) {
-    const tok = subTokens[j];
-    for (const entry of FAMILY_PREFIXES) {
-      if (tok.startsWith(entry.prefix)) {
-        return entry.family;
-      }
-    }
-  }
-  for (const entry of FAMILY_PREFIXES) {
-    if (leaf.startsWith(entry.prefix)) {
-      return entry.family;
-    }
-  }
-  if (segments.length > 1) return "unknown";
-  const firstToken = leaf.split(/[-:_]/)[0];
-  return firstToken && firstToken.length > 0 && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
-}
-function isProvenCrossFamily(authorFamily, reviewerFamily) {
-  if (!authorFamily || authorFamily === "unknown") return false;
-  if (!reviewerFamily || reviewerFamily === "unknown") return false;
-  return reviewerFamily !== authorFamily;
-}
+// src/adapters/orca-cli/index.ts
+import { spawnSync } from "node:child_process";
+import { existsSync as existsSync4 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join5 } from "node:path";
 
-// src/kernel/policy.ts
-var DEFAULT_REVIEW_CONFIG = {
-  reviewer_family: "prefer_cross",
-  arbitrate_after: 3,
-  max_rounds: 6,
-  rotate_after_rounds: 3,
-  rotate_after_tokens: 4e5,
-  timeout_minutes: 30
-};
-function resolveReviewConfig(policy) {
-  const r = policy.review;
-  return {
-    reviewer_family: r?.reviewer_family ?? DEFAULT_REVIEW_CONFIG.reviewer_family,
-    arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
-    max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
-    rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
-    rotate_after_tokens: r?.rotate_after_tokens ?? DEFAULT_REVIEW_CONFIG.rotate_after_tokens,
-    timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes
-  };
-}
-function inferAuthorFamily(agent, model) {
-  if (model && model.trim().length > 0) {
-    const fam = inferModelFamily(model);
-    return fam === "unknown" ? null : fam;
-  }
-  const norm = agent?.trim().toLowerCase();
-  if (norm === "claude") return "claude";
-  if (norm === "codex") return "openai";
-  return null;
-}
-function evaluateLinesChanged(expr, totalLines) {
-  const m = /^(>=|<=|==|>|<)\s*(\d+)$/.exec(expr.trim());
-  if (!m) return false;
-  const threshold = Number.parseInt(m[2], 10);
-  if (m[1] === ">") return totalLines > threshold;
-  if (m[1] === ">=") return totalLines >= threshold;
-  if (m[1] === "<") return totalLines < threshold;
-  if (m[1] === "<=") return totalLines <= threshold;
-  return m[1] === "==" ? totalLines === threshold : false;
-}
-function totalLinesChanged(files) {
-  return files.reduce((sum, f) => sum + f.added + f.deleted, 0);
-}
-function normalizePath(p) {
-  return p.replace(/^\/+/, "").replace(/\\/g, "/");
-}
-function matchesCondition(cond, input, totalLines, glob) {
-  if (cond.risk !== void 0 && input.risk !== cond.risk) {
-    return false;
-  }
-  if (cond.event !== void 0 && input.event !== cond.event) {
-    return false;
-  }
-  if (cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) {
-    return false;
-  }
-  if (cond.paths !== void 0) {
-    const patterns = cond.paths;
-    const matchesFile = (filePath) => {
-      const normalized = normalizePath(filePath);
-      return patterns.some((pattern) => glob.match(pattern, normalized));
-    };
-    if (cond.only === true) {
-      if (input.changedFiles.length === 0) return false;
-      if (!input.changedFiles.every((f) => matchesFile(f.path))) return false;
-    } else {
-      if (!input.changedFiles.some((f) => matchesFile(f.path))) return false;
-    }
-  }
-  return true;
-}
-function describeRule(rule, ruleIndex) {
-  if ("default" in rule) {
-    return `\u547D\u4E2D\u9ED8\u8BA4\u89C4\u5219 #${ruleIndex}`;
-  }
-  const parts = [];
-  if (rule.when.risk) parts.push(`risk=${rule.when.risk}`);
-  if (rule.when.event) parts.push(`event=${rule.when.event}`);
-  if (rule.when.paths) {
-    parts.push(`paths=${JSON.stringify(rule.when.paths)}${rule.when.only ? "(only)" : ""}`);
-  }
-  if (rule.when.lines_changed) parts.push(`lines_changed ${rule.when.lines_changed}`);
-  return `\u547D\u4E2D\u89C4\u5219 #${ruleIndex}\uFF08${parts.join(", ")}\uFF09`;
-}
-function pickModel(candidates, available, excludeFamily, defaultEffort = "high", overrideEffort) {
-  for (const candidate of candidates) {
-    const found = available.find(
-      (a) => a.agent === candidate.agent && a.model === candidate.model
+// src/adapters/orca-cli/port.ts
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+
+// src/adapters/orca-cli/receipt.ts
+import { createHash as createHash2 } from "node:crypto";
+
+// src/adapters/orca-cli/port.ts
+var execFileAsync = promisify(execFile);
+var MAX_BUFFER = 16 * 1024 * 1024;
+
+// src/adapters/orca-cli/index.ts
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir3()) {
+  const candidates = [];
+  const dataDir = process.env["ORCA_USER_DATA_PATH"];
+  if (dataDir) {
+    candidates.push(
+      ...platform === "win32" ? [join5(dataDir, "cli", "bin", "orca.exe"), join5(dataDir, "cli", "bin", "orca.cmd")] : [join5(dataDir, "cli", "bin", "orca")]
     );
-    if (!found) continue;
-    const family = found.family && found.family.trim().length > 0 ? found.family.trim().toLowerCase() : inferModelFamily(candidate.model);
-    if (excludeFamily !== null && !isProvenCrossFamily(excludeFamily, family)) {
-      continue;
-    }
-    const effort = overrideEffort ?? candidate.effort ?? defaultEffort;
-    const crossFamily = excludeFamily === null ? null : isProvenCrossFamily(excludeFamily, family);
-    return {
-      agent: candidate.agent,
-      model: candidate.model,
-      effort,
-      family,
-      crossFamily
-    };
   }
-  return null;
+  if (platform === "darwin") {
+    candidates.push(
+      join5(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"),
+      "/Applications/Orca.app/Contents/Resources/cli/bin/orca",
+      "/opt/homebrew/bin/orca",
+      "/usr/local/bin/orca",
+      join5(homeDir, ".local", "bin", "orca")
+    );
+  } else if (platform === "win32") {
+    const appData = process.env["APPDATA"] ?? join5(homeDir, "AppData", "Roaming");
+    const localAppData = process.env["LOCALAPPDATA"] ?? join5(homeDir, "AppData", "Local");
+    candidates.push(
+      join5(appData, "orca", "cli", "bin", "orca.exe"),
+      join5(appData, "orca", "cli", "bin", "orca.cmd"),
+      // Where the Windows installer puts the CLI; it is not on a worker's PATH.
+      join5(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")
+    );
+  } else {
+    const xdg = process.env["XDG_CONFIG_HOME"] ?? join5(homeDir, ".config");
+    candidates.push(join5(xdg, "orca", "cli", "bin", "orca"), join5(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+  }
+  return candidates.find((p) => existsSync4(p)) ?? "orca";
 }
-function shouldReuseSession(policy, reviewState) {
-  if (!reviewState || !reviewState.reviewerAlive || reviewState.round <= 0) {
-    return false;
+function parseWorktreeAgents(jsonRaw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonRaw);
+  } catch {
+    return [];
   }
-  const cfg = resolveReviewConfig(policy);
-  if (reviewState.round >= cfg.rotate_after_rounds) {
-    return false;
+  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+  const out = [];
+  for (const a of parsed.result.agents) {
+    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
+    out.push({
+      agent: a.agent,
+      ...typeof a.model === "string" ? { model: a.model } : {},
+      ...typeof a.state === "string" ? { state: a.state } : {},
+      ...typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {},
+      ...typeof a.title === "string" ? { title: a.title } : {},
+      ...typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {},
+      ...typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}
+    });
   }
-  if (reviewState.totalTokens !== null && reviewState.totalTokens >= cfg.rotate_after_tokens) {
-    return false;
-  }
-  return true;
-}
-function decide(policy, input, glob) {
-  const lines = totalLinesChanged(input.changedFiles);
-  let matchedRule = null;
-  let ruleIndex = -1;
-  for (let i = 0; i < policy.rules.length; i++) {
-    const rule = policy.rules[i];
-    if ("default" in rule) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
-    }
-    if (matchesCondition(rule.when, input, lines, glob)) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
-    }
-  }
-  const thenAction = matchedRule?.then ?? { action: "review" };
-  const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "\u672A\u547D\u4E2D\u663E\u5F0F\u89C4\u5219\uFF0C\u9ED8\u8BA4\u6267\u884C\u5BA1\u67E5";
-  switch (thenAction.action) {
-    case "skip":
-      return { action: "skip", reason: baseReason, ruleIndex };
-    case "human":
-      return { action: "human", reason: baseReason, ruleIndex };
-    case "review": {
-      const cfg = resolveReviewConfig(policy);
-      const candidates = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
-      const authorFamily = input.authorFamily && input.authorFamily.trim() !== "" && input.authorFamily !== "unknown" ? input.authorFamily.trim().toLowerCase() : null;
-      const reuseSession = shouldReuseSession(policy, input.reviewState);
-      if (authorFamily === null) {
-        const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
-        if (!pick) {
-          return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u4E14\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B` };
-        }
-        return {
-          action: "review",
-          role: "reviewer",
-          pick: { ...pick, crossFamily: null },
-          reuseSession,
-          ruleIndex,
-          reason: `${baseReason}\uFF1B\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${pick.agent}/${pick.model}`
-        };
-      }
-      if (cfg.reviewer_family === "any") {
-        const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
-        if (!pick) {
-          return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B` };
-        }
-        return {
-          action: "review",
-          role: "reviewer",
-          pick: { ...pick, crossFamily: isProvenCrossFamily(authorFamily, pick.family) },
-          reuseSession,
-          ruleIndex,
-          reason: `${baseReason}\uFF1Breviewer_family=any\uFF0C\u9009\u7528 ${pick.agent}/${pick.model}`
-        };
-      }
-      if (cfg.reviewer_family === "require_cross") {
-        const pick = pickModel(candidates, input.available, authorFamily, "high", thenAction.effort);
-        if (!pick) {
-          return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1Breviewer_family=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09` };
-        }
-        return {
-          action: "review",
-          role: "reviewer",
-          pick: { ...pick, crossFamily: true },
-          reuseSession,
-          ruleIndex,
-          reason: `${baseReason}\uFF1B\u8DE8\u5BB6\u65CF\u9009\u7528 ${pick.agent}/${pick.model}`
-        };
-      }
-      const crossPick = pickModel(candidates, input.available, authorFamily, "high", thenAction.effort);
-      if (crossPick) {
-        return {
-          action: "review",
-          role: "reviewer",
-          pick: { ...crossPick, crossFamily: true },
-          reuseSession,
-          ruleIndex,
-          reason: `${baseReason}\uFF1B\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`
-        };
-      }
-      const samePick = pickModel(candidates, input.available, null, "high", thenAction.effort);
-      if (!samePick) {
-        return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B` };
-      }
-      return {
-        action: "review",
-        role: "reviewer",
-        pick: { ...samePick, crossFamily: false },
-        reuseSession,
-        ruleIndex,
-        reason: `${baseReason}\uFF1B\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${samePick.model}`
-      };
-    }
-    default:
-      return assertNever(thenAction.action, "unknown policy rule action");
-  }
-}
-
-// src/kernel/risk.ts
-var TIER_RANK = {
-  L0: 0,
-  L1: 1,
-  L2: 2
-};
-var FAMILY_STRICTNESS = {
-  any: 0,
-  prefer_cross: 1,
-  require_cross: 2
-};
-function hasL2HumanGuardRule(policy) {
-  return policy.rules.some(
-    (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human"
-  );
-}
-function detectPolicyRelaxation(diff) {
-  const reasons = [];
-  if (diff.l2RulesRemovedOrWeakened) {
-    reasons.push("gate-relaxation: L2 rules removed or weakened");
-  }
-  const prevEnforce = diff.previous.enforce ?? true;
-  const nextEnforce = diff.next.enforce ?? true;
-  if (prevEnforce && !nextEnforce) {
-    reasons.push("gate-relaxation: enforce disabled (true -> false)");
-  }
-  const prevFamily = diff.previous.review?.reviewer_family ?? "prefer_cross";
-  const nextFamily = diff.next.review?.reviewer_family ?? "prefer_cross";
-  if (FAMILY_STRICTNESS[nextFamily] < FAMILY_STRICTNESS[prevFamily]) {
-    reasons.push(`gate-relaxation: reviewer_family weakened (${prevFamily} -> ${nextFamily})`);
-  }
-  if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
-    reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
-  }
-  return reasons;
-}
-function assessRisk(input, rules, glob) {
-  const matchedRuleIds = [];
-  const reasons = [];
-  for (const rule of rules.path_globs) {
-    for (const changedPath of input.changedPaths) {
-      const normalized = changedPath.replace(/^\/+/, "").replace(/\\/g, "/");
-      if (glob.match(rule.pattern, normalized)) {
-        matchedRuleIds.push(rule.id);
-        reasons.push(`${rule.id}: ${rule.reason} (${changedPath})`);
-        break;
-      }
-    }
-  }
-  const commands = input.commands ?? [];
-  for (const rule of rules.command_patterns) {
-    const re = new RegExp(rule.regex, "i");
-    for (const command of commands) {
-      if (re.test(command)) {
-        matchedRuleIds.push(rule.id);
-        reasons.push(`${rule.id}: ${rule.reason}`);
-        break;
-      }
-    }
-  }
-  const changeTypes = input.changeTypes ?? [];
-  for (const rule of rules.change_types) {
-    if (changeTypes.includes(rule.type)) {
-      matchedRuleIds.push(rule.id);
-      reasons.push(`${rule.id}: ${rule.reason}`);
-    }
-  }
-  if (input.policyDiff) {
-    const relaxations = detectPolicyRelaxation(input.policyDiff);
-    if (relaxations.length > 0) {
-      matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION");
-      reasons.push(...relaxations);
-    }
-  }
-  const deterministicTier = matchedRuleIds.length > 0 ? "L2" : "L0";
-  let finalTier = deterministicTier;
-  if (input.modelProposedTier !== void 0) {
-    const proposed = input.modelProposedTier;
-    switch (proposed) {
-      case "L0":
-      case "L1":
-      case "L2":
-        if (TIER_RANK[proposed] > TIER_RANK[deterministicTier]) {
-          finalTier = proposed;
-        }
-        break;
-      default:
-        assertNever(proposed, "unknown RiskTier");
-    }
-  }
-  return {
-    tier: finalTier,
-    deterministicTier,
-    autoDecisionAllowed: finalTier !== "L2",
-    matchedRuleIds,
-    reasons
-  };
+  return out;
 }
 
 // src/apps/cli/commands/review-helpers.ts
-import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
-import { join as join5 } from "node:path";
-function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
+function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   if (explicitBase) {
     try {
-      return getMergeBase(repoRoot, explicitBase, "HEAD");
+      return { baseSha: getMergeBase(repoRoot, explicitBase, headSha), usedRollingParentFallback: false };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
@@ -12160,22 +13918,27 @@ function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
   const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
   if (targetRef !== currentBranch) {
     try {
-      const mb = getMergeBase(repoRoot, targetRef, "HEAD");
-      if (mb && mb !== headSha) return mb;
+      const mb = getMergeBase(repoRoot, targetRef, headSha);
+      if (mb && mb !== headSha) {
+        return { baseSha: mb, usedRollingParentFallback: false };
+      }
     } catch {
     }
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]);
+      return {
+        baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]),
+        usedRollingParentFallback: true
+      };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   try {
-    return getMergeBase(repoRoot, targetRef, "HEAD");
+    return { baseSha: getMergeBase(repoRoot, targetRef, headSha), usedRollingParentFallback: false };
   } catch {
-    return null;
+    return { baseSha: null, usedRollingParentFallback: false };
   }
 }
 function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
@@ -12202,33 +13965,525 @@ function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   }
   return out;
 }
+function resolveGitTreeBlob(repoRoot, ref, relPath) {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean).map((seg) => ({ seg, fromSymlink: false }));
+  const prefix = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const item = parts.shift();
+    const { seg, fromSymlink } = item;
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) {
+        return { status: "broken", reason: `Symlink escapes repository at ${relPath}` };
+      }
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
+    let line = "";
+    try {
+      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", candidate]).trim();
+    } catch {
+      return fromSymlink ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
+    }
+    if (!line) {
+      return fromSymlink ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
+    }
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m) return { status: "broken", reason: `Unreadable tree entry at ${candidate}` };
+    const mode = m[1];
+    const kind = m[2];
+    const sha = m[3];
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return { status: "broken", reason: `Symlink loop at ${relPath}` };
+      let linkTarget = "";
+      try {
+        linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", sha]).trim();
+      } catch {
+        return { status: "broken", reason: `Unreadable symlink at ${candidate}` };
+      }
+      if (!linkTarget || linkTarget.startsWith("/")) {
+        return { status: "broken", reason: `Absolute or empty symlink at ${candidate}` };
+      }
+      const linkParts = linkTarget.split("/").filter(Boolean).map((s) => ({ seg: s, fromSymlink: true }));
+      parts.unshift(...linkParts);
+      continue;
+    }
+    if (parts.length > 0) {
+      if (kind !== "tree") {
+        return fromSymlink ? { status: "broken", reason: `Expected directory at ${candidate}` } : { status: "absent" };
+      }
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") {
+        return fromSymlink ? { status: "broken", reason: `Expected blob at ${candidate}` } : { status: "absent" };
+      }
+      return { status: "found", blobSha: sha };
+    }
+  }
+  return { status: "broken", reason: `Empty path at ${relPath}` };
+}
+function readGitFileAtRef(repoRoot, ref, relPath) {
+  const res = resolveGitTreeBlob(repoRoot, ref, relPath);
+  if (res.status !== "found") return res;
+  try {
+    return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", res.blobSha]), blobSha: res.blobSha };
+  } catch {
+    return { status: "broken", reason: `Unable to read blob ${res.blobSha}` };
+  }
+}
+function readPackagedDefaultOverride() {
+  const packaged = resolvePackagedAsset("policy", "default.yaml");
+  if (packaged && existsSync5(packaged)) {
+    return { raw: readFileSync4(packaged, "utf8"), path: packaged };
+  }
+  const embedded = getEmbeddedDefaultPolicyRaw();
+  return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
+}
+function isOwlgateDevCheckoutAtRef(repoRoot, ref) {
+  const pkgEntry = readGitFileAtRef(repoRoot, ref, "package.json");
+  if (pkgEntry.status !== "found") return false;
+  try {
+    return JSON.parse(pkgEntry.raw).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+function resolvePolicyForRef(repoRoot, ref, options) {
+  let repoPolicyOverride = null;
+  let defaultPolicyOverride;
+  if (ref) {
+    const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
+    if (repoEntry.status === "broken") {
+      return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}` };
+    }
+    if (repoEntry.status === "found") {
+      repoPolicyOverride = {
+        raw: repoEntry.raw,
+        path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`
+      };
+    }
+    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
+    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
+      if (defEntry.status === "broken") {
+        return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}` };
+      }
+      defaultPolicyOverride = {
+        raw: defEntry.raw,
+        path: `${ref.slice(0, 7)}:policy/default.yaml`
+      };
+    } else {
+      const packaged = readPackagedDefaultOverride();
+      if (!packaged) {
+        return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
+      }
+      defaultPolicyOverride = packaged;
+    }
+  } else {
+    const packaged = readPackagedDefaultOverride();
+    if (packaged) defaultPolicyOverride = packaged;
+  }
+  const hookRes = resolvePolicyForHook(repoRoot, {
+    ...options,
+    ...defaultPolicyOverride ? { defaultPolicyOverride } : {},
+    repoPolicyOverride
+  });
+  if (hookRes.passThrough) {
+    return { ok: false, error: hookRes.notifyBody };
+  }
+  return { ok: true, policy: hookRes.policy, hook: hookRes };
+}
+function readL2RulesRawAtRef(repoRoot, ref) {
+  if (ref) {
+    const res = readGitFileAtRef(repoRoot, ref, "policy/l2-rules.yaml");
+    if (res.status === "found") return res.raw;
+    if (res.status === "broken") return `__BROKEN__:${res.reason}`;
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
+}
+function resolveRefPolicyAndL2Keys(repoRoot, ref) {
+  let out = "";
+  try {
+    out = runGitRaw(repoRoot, [
+      "ls-tree",
+      ref,
+      "--",
+      ".owlgate",
+      "policy",
+      POLICY_REL_PATH,
+      "policy/default.yaml",
+      "policy/l2-rules.yaml"
+    ]).trim();
+  } catch {
+    return null;
+  }
+  const entries = /* @__PURE__ */ new Map();
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+    if (m) entries.set(m[4], { mode: m[1], kind: m[2], sha: m[3] });
+  }
+  const keyFor = (rel) => {
+    const topDir = rel.split("/")[0];
+    const dirEntry = entries.get(topDir);
+    if (dirEntry && dirEntry.mode === "120000") {
+      const resolved2 = resolveGitTreeBlob(repoRoot, ref, rel);
+      return resolved2.status === "found" ? resolved2.blobSha : resolved2.status === "broken" ? `broken:${rel}` : null;
+    }
+    const e = entries.get(rel);
+    if (!e) return null;
+    if (e.mode !== "120000" && e.kind === "blob") return e.sha;
+    const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
+    return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
+  };
+  const repoKey = keyFor(POLICY_REL_PATH) ?? "none";
+  const rawDefaultKey = keyFor("policy/default.yaml");
+  const defaultKey = rawDefaultKey !== null && isOwlgateDevCheckoutAtRef(repoRoot, ref) ? rawDefaultKey : "packaged:policy";
+  const policyKey = `${repoKey}|${defaultKey}`;
+  const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
+  return { policyKey, l2Key };
+}
+function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPolicy, options) {
+  if (baseSha && targetRef !== null) {
+    const prevKeys = resolveRefPolicyAndL2Keys(repoRoot, baseSha);
+    const nextKeys = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
+    if (prevKeys && nextKeys && prevKeys.policyKey === nextKeys.policyKey && prevKeys.l2Key === nextKeys.l2Key) {
+      return void 0;
+    }
+  }
+  const prevRes = resolvePolicyForRef(repoRoot, baseSha, options);
+  if (!prevRes.ok) return void 0;
+  const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
+  if (targetRef !== null) {
+    const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);
+    const nextL22 = readL2RulesRawAtRef(repoRoot, targetRef);
+    const l2Changed2 = prevL2 !== nextL22;
+    if (!nextRes.ok) return void 0;
+    return {
+      previous: prevRes.policy,
+      next: nextRes.policy,
+      ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {}
+    };
+  }
+  if (!workingCopyPolicy) return void 0;
+  const workingL2Path = join6(repoRoot, "policy", "l2-rules.yaml");
+  const nextL2 = existsSync5(workingL2Path) ? readFileSync4(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
+  return {
+    previous: prevRes.policy,
+    next: workingCopyPolicy,
+    ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {}
+  };
+}
+
+// src/kernel/roles.ts
+function normalizeComparePath(p) {
+  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
+}
+function isBinaryDiffSection(section) {
+  return /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
+}
+function normalizeSourceDiffSections(rawDiff) {
+  const out = /* @__PURE__ */ new Map();
+  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
+  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
+  for (const section of sections) {
+    const path = extractDiffSectionPath(section);
+    if (!path) continue;
+    const normPath = normalizeComparePath(path);
+    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
+    const lines = section.split("\n");
+    const keptLines = [];
+    for (const line of lines) {
+      const noCr = line.replace(/\r$/, "");
+      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
+      if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr)) {
+        keptLines.push("@@");
+        continue;
+      }
+      keptLines.push(line);
+    }
+    out.set(normPath, keptLines.join("\n"));
+  }
+  return out;
+}
+function rawBlobKey(e) {
+  return `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
+}
+function rawMetaKey(e) {
+  return `${e.oldMode}|${e.newMode}|${e.status}`;
+}
+function canCarryForwardCleanSync(input) {
+  if (input.currRaw.length === 0) {
+    return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  }
+  const prevMap = /* @__PURE__ */ new Map();
+  for (const e of input.prevRaw) prevMap.set(normalizeComparePath(e.path), e);
+  const currMap = /* @__PURE__ */ new Map();
+  for (const e of input.currRaw) currMap.set(normalizeComparePath(e.path), e);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const binaryNorm = new Set(Array.from(input.binaryPaths, (p) => normalizeComparePath(p)));
+  const prevSource = /* @__PURE__ */ new Map();
+  const currSource = /* @__PURE__ */ new Map();
+  const prevGen = /* @__PURE__ */ new Map();
+  const currGen = /* @__PURE__ */ new Map();
+  for (const [p, e] of prevMap) {
+    if (isGeneratedArtifactPath(p)) prevGen.set(p, e);
+    else prevSource.set(p, e);
+  }
+  for (const [p, e] of currMap) {
+    if (isGeneratedArtifactPath(p)) currGen.set(p, e);
+    else currSource.set(p, e);
+  }
+  if (prevSource.size !== currSource.size) {
+    return { ok: false, reason: "source_file_set_changed", sourceFileCount: currSource.size };
+  }
+  if (currSource.size === 0) {
+    if (prevGen.size !== currGen.size) {
+      return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    }
+    for (const [p, currEntry] of currGen) {
+      const prevEntry = prevGen.get(p);
+      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+      }
+    }
+    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
+  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
+  for (const [p, currEntry] of currSource) {
+    const prevEntry = prevSource.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
+      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: currSource.size };
+    }
+    const prevSec = prevSections.get(p);
+    const currSec = currSections.get(p);
+    const isBinary = binaryNorm.has(p) || prevSec !== void 0 && isBinaryDiffSection(prevSec) || currSec !== void 0 && isBinaryDiffSection(currSec);
+    if (isBinary) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec === void 0 || currSec === void 0) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec !== currSec) {
+      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, currEntry] of currGen) {
+    const prevEntry = prevGen.get(p);
+    if (prevEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, prevEntry] of prevGen) {
+    const currEntry = currGen.get(p);
+    if (currEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_removal:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: currSource.size };
+}
+function extractDiffSectionPath(section) {
+  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
+  let minusPath = null;
+  for (const line of lines) {
+    if (line.startsWith("+++ b/")) return line.slice(6).trim();
+    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
+    if (line.startsWith("rename to ")) return line.slice(10).trim();
+    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
+    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
+  }
+  if (minusPath) return minusPath;
+  const header = lines[0] ?? "";
+  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(header);
+  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
+}
+
+// src/apps/shared/clean-sync.ts
+function parseRawDiffZ(raw) {
+  if (!raw) return [];
+  const tokens = raw.split("\0");
+  const out = [];
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const meta = tokens[i];
+    const path = tokens[i + 1];
+    if (!meta || !path) continue;
+    const trimmed = meta.startsWith(":") ? meta.slice(1) : meta;
+    const parts = trimmed.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    out.push({
+      path,
+      oldMode: parts[0],
+      newMode: parts[1],
+      oldBlob: parts[2],
+      newBlob: parts[3],
+      status: parts[4]
+    });
+  }
+  return out;
+}
+function parseBinaryPathsFromNumstatZ(raw) {
+  const out = /* @__PURE__ */ new Set();
+  if (!raw) return out;
+  for (const entry of raw.split("\0")) {
+    if (!entry) continue;
+    const parts = entry.split("	");
+    if (parts.length >= 3 && parts[0] === "-" && parts[1] === "-") {
+      const pathPart = parts.slice(2).join("	");
+      if (pathPart) out.add(pathPart);
+    }
+  }
+  return out;
+}
+function collectRawDiffEntries(repoRoot, baseSha, headSha) {
+  const raw = runGitRaw(repoRoot, ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", baseSha, headSha]);
+  return parseRawDiffZ(raw);
+}
+function collectBinaryPaths(repoRoot, baseSha, headSha) {
+  const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "--no-renames", "--no-ext-diff", baseSha, headSha]);
+  return parseBinaryPathsFromNumstatZ(raw);
+}
+function findCleanSyncPassedCase(input) {
+  try {
+    if (input.riskTier === "L2") return null;
+    if (input.usedRollingParentFallback || input.hasExplicitBase) return null;
+    if (!input.branch || input.branch === "HEAD") return null;
+    const latest = input.store.findLatestCase({
+      role: "reviewer",
+      kind: "review",
+      repo: input.repo,
+      branch: input.branch
+    });
+    if (!latest || latest.status !== "pass") return null;
+    if (!latest.baseSha || !latest.lastReviewedSha) return null;
+    if (latest.lastReviewedSha === input.headSha) return null;
+    if (!isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha)) return null;
+    if (!isCommitAncestor(input.repoRoot, input.baseSha, input.headSha)) return null;
+    const prevRaw = collectRawDiffEntries(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
+    const currRaw = collectRawDiffEntries(input.repoRoot, input.baseSha, input.headSha);
+    const upstreamRaw = latest.baseSha === input.baseSha ? [] : collectRawDiffEntries(input.repoRoot, latest.baseSha, input.baseSha);
+    const prevBinaries = collectBinaryPaths(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
+    const currBinaries = collectBinaryPaths(input.repoRoot, input.baseSha, input.headSha);
+    const binaryPaths = /* @__PURE__ */ new Set([...prevBinaries, ...currBinaries]);
+    const prevUnifiedDiff = runGitRaw(input.repoRoot, [
+      "diff",
+      "--no-ext-diff",
+      "--no-renames",
+      "-U3",
+      latest.baseSha,
+      latest.lastReviewedSha
+    ]);
+    const currUnifiedDiff = runGitRaw(input.repoRoot, [
+      "diff",
+      "--no-ext-diff",
+      "--no-renames",
+      "-U3",
+      input.baseSha,
+      input.headSha
+    ]);
+    const check = canCarryForwardCleanSync({
+      prevRaw,
+      currRaw,
+      upstreamRaw,
+      prevUnifiedDiff,
+      currUnifiedDiff,
+      binaryPaths
+    });
+    if (!check.ok) return null;
+    return {
+      passedCase: latest,
+      sourceFileCount: check.sourceFileCount,
+      reason: check.reason
+    };
+  } catch {
+    return null;
+  }
+}
 
 // src/apps/shared/review-gate.ts
+var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 function formatReviewDenyMessage(headSha) {
   const sha7 = headSha.slice(0, 7);
   return `owlgate: HEAD ${sha7} \u8FD8\u6CA1\u6709\u901A\u8FC7 Reviewer\u3002\u8FD0\u884C \`owlgate review\` \u5BA1\u67E5\uFF1B\u5982\u9700\u8DF3\u8FC7\uFF0C\u8FD0\u884C \`owlgate review --skip --reason "<\u539F\u56E0>"\`\u3002`;
+}
+function buildGlobalNotice(policyRes) {
+  if (policyRes.globalWarning) {
+    return {
+      notifyTitle: policyRes.globalWarning.notifyTitle,
+      notifyBody: policyRes.globalWarning.notifyBody
+    };
+  }
+  if (policyRes.globalRelaxations.length > 0) {
+    const globalPath = policyRes.layers.global ?? "\u5168\u5C40 policy.yaml";
+    return {
+      notifyTitle: "owlgate: \u5168\u5C40\u7B56\u7565\u5DF2\u653E\u5BBD\u9ED8\u8BA4\u95E8\u7981",
+      notifyBody: `\u5168\u5C40\u7B56\u7565 ${globalPath} \u5305\u542B\u653E\u5BBD\u9879\uFF1A${policyRes.globalRelaxations.join("\uFF1B")}`
+    };
+  }
+  return null;
 }
 function evaluateLocalReviewGate(input) {
   const t0 = performance.now();
   const elapsed = () => Math.round((performance.now() - t0) * 100) / 100;
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
-    const policyRes = resolvePolicyForHook(repoRoot);
-    if (policyRes.passThrough) {
-      return {
-        decision: "allow",
-        reason: "policy_config_error",
-        notifyTitle: policyRes.notifyTitle,
-        notifyBody: policyRes.notifyBody,
-        elapsedMs: elapsed()
-      };
-    }
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
-    const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
-    const branch = revOut[1]?.trim() || resolveCurrentBranch(repoRoot);
+    const checkedOutHead = revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]);
+    const headSha = input.targetHeadSha ?? checkedOutHead;
+    const useTargetCommitPolicy = Boolean(input.targetHeadSha && input.targetHeadSha !== checkedOutHead);
+    const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
-    if (dbPath === ":memory:" || existsSync5(dbPath)) {
+    let effectivePolicy;
+    let globalNotice = null;
+    let enforceFromGlobalPath = null;
+    const policyOpts = input.env ? { env: input.env } : void 0;
+    if (useTargetCommitPolicy) {
+      const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
+      if (!refPol.ok) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09",
+          notifyBody: refPol.error,
+          elapsedMs: elapsed()
+        };
+      }
+      effectivePolicy = refPol.policy;
+      globalNotice = buildGlobalNotice(refPol.hook);
+      if (refPol.hook.fieldSources["enforce"] === "global" && refPol.hook.layers.global) {
+        enforceFromGlobalPath = refPol.hook.layers.global;
+      }
+    } else {
+      const policyRes = resolvePolicyForHook(repoRoot, policyOpts);
+      if (policyRes.passThrough) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: policyRes.notifyTitle,
+          notifyBody: policyRes.notifyBody,
+          elapsedMs: elapsed()
+        };
+      }
+      effectivePolicy = policyRes.policy;
+      globalNotice = buildGlobalNotice(policyRes);
+      if (policyRes.fieldSources["enforce"] === "global" && policyRes.layers.global) {
+        enforceFromGlobalPath = policyRes.layers.global;
+      }
+    }
+    if (dbPath === ":memory:" || existsSync6(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
         const latest = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch }) ?? store.findLatestCase({
@@ -12236,30 +14491,140 @@ function evaluateLocalReviewGate(input) {
           kind: "review",
           worktreePath: normalizeWorktreePath(repoRoot)
         });
-        if (latest && latest.lastReviewedSha === headSha && (latest.status === "pass" || latest.status === "skipped")) {
-          return {
-            decision: "allow",
-            reason: "head_reviewed",
-            headSha,
-            elapsedMs: elapsed()
-          };
+        if (latest && latest.lastReviewedSha === headSha) {
+          let reviewedCoversPush = latest.status === "pass";
+          if (!reviewedCoversPush && latest.status === "skipped") {
+            const round = store.getRound(latest.caseId, latest.round);
+            if (round?.result) {
+              try {
+                const parsed = JSON.parse(round.result);
+                reviewedCoversPush = parsed.skipped === true && parsed.policySkip !== true;
+              } catch {
+                reviewedCoversPush = false;
+              }
+            }
+          }
+          if (reviewedCoversPush) {
+            return {
+              decision: "allow",
+              reason: "head_reviewed",
+              headSha,
+              ...globalNotice ? globalNotice : {},
+              elapsedMs: elapsed()
+            };
+          }
         }
       } finally {
         store.close();
       }
     }
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
-    if (baseSha) {
-      const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
+    let baseSha = null;
+    let diffBaseTree = null;
+    let baseUnverified = false;
+    let branchBaseDetails;
+    if (input.targetBaseSha) {
+      try {
+        baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+        diffBaseTree = baseSha;
+      } catch {
+        baseSha = null;
+        baseUnverified = true;
+      }
+    } else if (input.isNewRemoteRef) {
+      const remote = input.targetRemote?.trim();
+      let publishedBase = null;
+      let isConfiguredRemote = false;
+      if (remote) {
+        try {
+          isConfiguredRemote = runGit(repoRoot, ["config", "--get", `remote.${remote}.url`]).length > 0;
+        } catch {
+          isConfiguredRemote = false;
+        }
+      }
+      if (remote && isConfiguredRemote) {
+        const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+        for (const candidate of [`refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${defaultBranch}`]) {
+          try {
+            const mb = getMergeBase(repoRoot, candidate, headSha);
+            if (mb) {
+              publishedBase = mb;
+              break;
+            }
+          } catch {
+          }
+        }
+      }
+      baseSha = publishedBase;
+      diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
+    } else {
+      branchBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+      baseSha = branchBaseDetails.baseSha;
+      diffBaseTree = baseSha;
+    }
+    let gateRelaxed = false;
+    let policyDiffChecked = false;
+    let lazyGlob = null;
+    const ensurePolicyDiffChecked = () => {
+      if (policyDiffChecked || !diffBaseTree) return;
+      policyDiffChecked = true;
+      const policyDiff = resolvePolicyDiffForRange(
+        repoRoot,
+        baseSha,
+        headSha,
+        void 0,
+        policyOpts
+      );
+      if (policyDiff && detectPolicyRelaxation(policyDiff, lazyGlob ?? new PicomatchGlobMatcher()).length > 0) {
+        gateRelaxed = true;
+      }
+    };
+    if (diffBaseTree) {
+      const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
-      const l2Rules = loadBundledL2Rules(repoRoot);
-      const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+      lazyGlob = glob;
+      const loadPackagedOrEmptyL2 = () => {
+        const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+        if (packagedL2 && existsSync6(packagedL2)) {
+          try {
+            return loadL2RulesFromYaml(packagedL2);
+          } catch {
+          }
+        }
+        return { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+      };
+      let l2Rules;
+      if (useTargetCommitPolicy) {
+        const l2Entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
+        if (l2Entry.status === "found") {
+          try {
+            l2Rules = parseL2RulesYaml(l2Entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+          } catch {
+            gateRelaxed = true;
+            l2Rules = loadPackagedOrEmptyL2();
+          }
+        } else if (l2Entry.status === "broken") {
+          gateRelaxed = true;
+          l2Rules = loadPackagedOrEmptyL2();
+        } else {
+          l2Rules = loadPackagedOrEmptyL2();
+        }
+      } else {
+        try {
+          l2Rules = loadBundledL2Rules(repoRoot);
+        } catch {
+          gateRelaxed = true;
+          l2Rules = loadPackagedOrEmptyL2();
+        }
+      }
+      const changedPaths = changedFiles.map((f) => f.path);
+      const risk = assessRisk({ changedPaths }, l2Rules, glob);
+      const preliminaryTier = gateRelaxed ? "L2" : risk.tier;
       const decision = decide(
-        policyRes.policy,
+        effectivePolicy,
         {
           event: input.event,
           changedFiles,
-          risk: risk.tier,
+          risk: preliminaryTier,
           authorAgent: null,
           authorFamily: null,
           available: [],
@@ -12268,29 +14633,98 @@ function evaluateLocalReviewGate(input) {
         glob
       );
       if (decision.action === "skip") {
+        ensurePolicyDiffChecked();
+        if (!gateRelaxed) {
+          return {
+            decision: "allow",
+            reason: "policy_skip",
+            headSha,
+            ...globalNotice ? globalNotice : {},
+            elapsedMs: elapsed()
+          };
+        }
+      }
+      if (dbPath === ":memory:" || existsSync6(dbPath)) {
+        ensurePolicyDiffChecked();
+        const effectiveTier = gateRelaxed ? "L2" : risk.tier;
+        const carryBaseDetails = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+        if (carryBaseDetails.baseSha) {
+          let carryRiskTier = effectiveTier;
+          if (carryRiskTier !== "L2" && carryBaseDetails.baseSha !== baseSha) {
+            const branchChanged = collectRangeChangedFiles(repoRoot, carryBaseDetails.baseSha, headSha);
+            const branchPolicyDiff = resolvePolicyDiffForRange(
+              repoRoot,
+              carryBaseDetails.baseSha,
+              headSha,
+              void 0,
+              policyOpts
+            );
+            const branchRisk = assessRisk(
+              {
+                changedPaths: branchChanged.map((f) => f.path),
+                ...branchPolicyDiff ? { policyDiff: branchPolicyDiff } : {}
+              },
+              l2Rules,
+              glob
+            );
+            if (branchRisk.tier === "L2") carryRiskTier = "L2";
+          }
+          const store = new SqliteV1Store(dbPath);
+          try {
+            const carry = findCleanSyncPassedCase({
+              repoRoot,
+              store,
+              repo,
+              branch,
+              baseSha: carryBaseDetails.baseSha,
+              headSha,
+              riskTier: carryRiskTier,
+              usedRollingParentFallback: carryBaseDetails.usedRollingParentFallback,
+              hasExplicitBase: false
+            });
+            if (carry && carry.passedCase.lastReviewedSha) {
+              const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+              const baseBody = `owlgate: \u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 ${carry.passedCase.caseId} (${fromSha7}) \u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\uFF1B\u5982\u8FDC\u7AEF\u5F00\u542F\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u8FD0\u884C \`owlgate review\` \u5373\u53EF\u79D2\u7EA7\u540C\u6B65 owlgate/review \u72B6\u6001\u3002`;
+              return {
+                decision: "allow",
+                reason: "clean_sync_carry_forward",
+                headSha,
+                carriedForwardFrom: carry.passedCase.caseId,
+                carriedForwardFromSha: carry.passedCase.lastReviewedSha,
+                notifyTitle: `owlgate: \u6CBF\u7528 ${fromSha7} \u7684\u5BA1\u67E5\u901A\u8FC7\u8BB0\u5F55`,
+                notifyBody: globalNotice ? `${baseBody}
+${globalNotice.notifyBody}` : baseBody,
+                elapsedMs: elapsed()
+              };
+            }
+          } finally {
+            store.close();
+          }
+        }
+      }
+    }
+    if (effectivePolicy.enforce === false && !baseUnverified) {
+      ensurePolicyDiffChecked();
+      if (!gateRelaxed) {
+        const baseBody = enforceFromGlobalPath ? `${formatReviewDenyMessage(headSha)}\uFF08\u6765\u6E90\uFF1A\u5168\u5C40\u7B56\u7565 ${enforceFromGlobalPath}\uFF09` : formatReviewDenyMessage(headSha);
+        const includeGlobalNotice = globalNotice && (!enforceFromGlobalPath || !globalNotice.notifyBody.includes(enforceFromGlobalPath));
         return {
           decision: "allow",
-          reason: "policy_skip",
+          reason: "enforce_disabled",
           headSha,
+          notifyTitle: enforceFromGlobalPath ? "owlgate: \u63D0\u9192\uFF08\u5168\u5C40 enforce=false \u672A\u62E6\u622A\uFF09" : "owlgate: \u63D0\u9192\uFF08enforce=false \u672A\u62E6\u622A\uFF09",
+          notifyBody: globalNotice && includeGlobalNotice ? `${baseBody}
+${globalNotice.notifyBody}` : baseBody,
           elapsedMs: elapsed()
         };
       }
-    }
-    if (policyRes.policy.enforce === false) {
-      return {
-        decision: "allow",
-        reason: "enforce_disabled",
-        headSha,
-        notifyTitle: "owlgate: \u63D0\u9192\uFF08enforce=false \u672A\u62E6\u622A\uFF09",
-        notifyBody: formatReviewDenyMessage(headSha),
-        elapsedMs: elapsed()
-      };
     }
     return {
       decision: "deny",
       reason: "unreviewed_head",
       headSha,
       denyMessage: formatReviewDenyMessage(headSha),
+      ...globalNotice ? globalNotice : {},
       elapsedMs: elapsed()
     };
   } catch {
@@ -12311,16 +14745,16 @@ var BLOCKED_FALLBACK_PATTERNS = [
 ];
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
-  if (typeof event.input?.["cwd"] === "string" && existsSync6(event.input["cwd"])) {
+  if (typeof event.input?.["cwd"] === "string" && existsSync7(event.input["cwd"])) {
     return event.input["cwd"];
   }
   if (event.workspaceId) {
     const resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync6(resolved)) return resolved;
+    if (resolved && existsSync7(resolved)) return resolved;
     const sep = event.workspaceId.indexOf("::");
     if (sep !== -1) {
       const maybePath = event.workspaceId.slice(sep + 2);
-      if (maybePath && existsSync6(maybePath)) return maybePath;
+      if (maybePath && existsSync7(maybePath)) return maybePath;
     }
   }
   return null;
@@ -12359,88 +14793,13 @@ function evaluateToolBeforeHook(event, options) {
 
 // src/apps/plugin/orca-env.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { createHash as createHash2, randomBytes } from "node:crypto";
+import { createHash as createHash3, randomBytes } from "node:crypto";
 import { chmodSync as chmodSync2, existsSync as existsSync8, lstatSync, mkdirSync as mkdirSync3, readFileSync as readFileSync5, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
+import { homedir as homedir4 } from "node:os";
 import { dirname as dirname4, join as join7, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { gzipSync } from "node:zlib";
-
-// src/adapters/orca-cli/index.ts
-import { spawnSync } from "node:child_process";
-import { existsSync as existsSync7 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join6 } from "node:path";
-
-// src/adapters/orca-cli/port.ts
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
-
-// src/adapters/orca-cli/receipt.ts
-import { createHash } from "node:crypto";
-
-// src/adapters/orca-cli/port.ts
-var execFileAsync = promisify(execFile);
-var MAX_BUFFER = 16 * 1024 * 1024;
-
-// src/adapters/orca-cli/index.ts
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir2()) {
-  const candidates = [];
-  const dataDir = process.env["ORCA_USER_DATA_PATH"];
-  if (dataDir) {
-    candidates.push(
-      ...platform === "win32" ? [join6(dataDir, "cli", "bin", "orca.exe"), join6(dataDir, "cli", "bin", "orca.cmd")] : [join6(dataDir, "cli", "bin", "orca")]
-    );
-  }
-  if (platform === "darwin") {
-    candidates.push(
-      join6(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"),
-      "/Applications/Orca.app/Contents/Resources/cli/bin/orca",
-      "/opt/homebrew/bin/orca",
-      "/usr/local/bin/orca",
-      join6(homeDir, ".local", "bin", "orca")
-    );
-  } else if (platform === "win32") {
-    const appData = process.env["APPDATA"] ?? join6(homeDir, "AppData", "Roaming");
-    const localAppData = process.env["LOCALAPPDATA"] ?? join6(homeDir, "AppData", "Local");
-    candidates.push(
-      join6(appData, "orca", "cli", "bin", "orca.exe"),
-      join6(appData, "orca", "cli", "bin", "orca.cmd"),
-      // Where the Windows installer puts the CLI; it is not on a worker's PATH.
-      join6(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")
-    );
-  } else {
-    const xdg = process.env["XDG_CONFIG_HOME"] ?? join6(homeDir, ".config");
-    candidates.push(join6(xdg, "orca", "cli", "bin", "orca"), join6(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  }
-  return candidates.find((p) => existsSync7(p)) ?? "orca";
-}
-function parseWorktreeAgents(jsonRaw) {
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonRaw);
-  } catch {
-    return [];
-  }
-  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
-  const out = [];
-  for (const a of parsed.result.agents) {
-    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
-    out.push({
-      agent: a.agent,
-      ...typeof a.model === "string" ? { model: a.model } : {},
-      ...typeof a.state === "string" ? { state: a.state } : {},
-      ...typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {},
-      ...typeof a.title === "string" ? { title: a.title } : {},
-      ...typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {},
-      ...typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}
-    });
-  }
-  return out;
-}
-
-// src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v1.1.3";
+var DEFAULT_RELEASE_TAG = "v1.4.0";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
@@ -12514,7 +14873,7 @@ function resolveBundledCliEntry(pluginRoot = resolvePluginRoot()) {
   }
   return null;
 }
-function resolveLocalCliPath(pluginRoot = resolvePluginRoot(), homeDir = homedir3(), platform = process.platform) {
+function resolveLocalCliPath(pluginRoot = resolvePluginRoot(), homeDir = homedir4(), platform = process.platform) {
   const shimPath = platform === "win32" ? join7(process.env["LOCALAPPDATA"] ?? join7(homeDir, "AppData", "Local"), "owlgate", "owlgate.cmd") : join7(homeDir, ".local", "bin", "owlgate");
   if (existsSync8(shimPath)) return shimPath;
   return resolveBundledCliEntry(pluginRoot);
@@ -12673,7 +15032,7 @@ function inspectExistingShim(shimPath, platform, winOpts = {}) {
     return { exists: true, managed: false };
   }
 }
-function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir3(), platform = process.platform, nodeExec = process.execPath) {
+function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir4(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { installedPath: null, created: false, error: "\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u5165\u53E3\u6587\u4EF6\u3002" };
   try {
@@ -12763,7 +15122,7 @@ async function runOrcaJsonAsync(orcaBin, args, timeoutMs) {
   });
   return JSON.parse(stdout);
 }
-function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir3()) {
+function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir4()) {
   const customUserData = env["ORCA_USER_DATA_PATH"]?.trim();
   if (customUserData) return join7(customUserData, "orca-environments.json");
   if (platform === "win32") {
@@ -13988,7 +16347,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
     Buffer.from(JSON.stringify({ installer: REMOTE_BUNDLED_INSTALLER_JS, files }), "utf8"),
     { level: 9 }
   );
-  const sha256 = createHash2("sha256").update(gz).digest("hex");
+  const sha256 = createHash3("sha256").update(gz).digest("hex");
   return {
     ok: true,
     payload: {
@@ -14214,19 +16573,546 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 }
 
 // src/apps/plugin/policy-scope-store.ts
-var import_yaml4 = __toESM(require_dist(), 1);
+import { tmpdir } from "node:os";
+import { join as join10 } from "node:path";
+
+// src/adapters/fs/policy-writer.ts
+var import_yaml3 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
-import { copyFileSync, existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync7, renameSync, rmSync, writeFileSync as writeFileSync4 } from "node:fs";
-import { homedir as homedir4, tmpdir } from "node:os";
-import { dirname as dirname6, isAbsolute, join as join9, resolve as resolve4 } from "node:path";
+import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
+import {
+  chmodSync as chmodSync3,
+  closeSync,
+  copyFileSync,
+  existsSync as existsSync9,
+  mkdirSync as mkdirSync4,
+  openSync,
+  readFileSync as readFileSync6,
+  renameSync,
+  rmSync,
+  statSync as statSync3,
+  writeFileSync as writeFileSync3,
+  writeSync
+} from "node:fs";
+import { dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+function checkExpectedHashValue(filePath, actual, expectHash) {
+  if (expectHash === void 0) return null;
+  if (actual === null) {
+    return expectHash === "absent" ? null : `Expected hash ${expectHash} for ${filePath}, but file does not exist (use --expect-hash absent).`;
+  }
+  return actual === expectHash ? null : `Policy file ${filePath} changed concurrently (expected ${expectHash}, actual ${actual}).`;
+}
+var HELD_POLICY_LOCKS = /* @__PURE__ */ new Set();
+var LOCK_STALE_MS = 3e4;
+var LOCK_MAX_ATTEMPTS = 25;
+var LOCK_RETRY_WAIT_MS = 20;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(SLEEP_BUF, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+    }
+  }
+}
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function readLockOwner(lockPath) {
+  try {
+    const parsed = JSON.parse(readFileSync6(lockPath, "utf8"));
+    return {
+      ...typeof parsed.pid === "number" ? { pid: parsed.pid } : {},
+      ...typeof parsed.token === "string" ? { token: parsed.token } : {}
+    };
+  } catch {
+    return null;
+  }
+}
+function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
+  const uniqueSorted = [...new Set(targetPaths.map((p) => resolve4(p)))].sort();
+  const acquired = [];
+  const releaseAll = () => {
+    for (let i = acquired.length - 1; i >= 0; i--) {
+      const { lockPath, fd, token } = acquired[i];
+      try {
+        closeSync(fd);
+      } catch {
+      }
+      try {
+        const current = readLockOwner(lockPath);
+        if (current?.token === token) {
+          rmSync(lockPath, { force: true });
+        }
+      } catch {
+      }
+      HELD_POLICY_LOCKS.delete(lockPath);
+    }
+  };
+  try {
+    for (const target of uniqueSorted) {
+      const lockPath = `${target}.lock`;
+      if (HELD_POLICY_LOCKS.has(lockPath)) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "POLICY_CONFLICT",
+          error: `Policy file ${target} is currently locked by another concurrent write.`
+        };
+      }
+      try {
+        mkdirSync4(dirname5(lockPath), { recursive: true });
+      } catch (err) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "IO_ERROR",
+          error: `Failed to create policy directory for ${target}: ${err instanceof Error ? err.message : String(err)}`
+        };
+      }
+      if (repoRootForExclude && target === resolve4(join8(repoRootForExclude, POLICY_REL_PATH))) {
+        ensureRepoBackupExcluded(repoRootForExclude);
+      }
+      const token = randomBytes2(8).toString("hex");
+      let fd = null;
+      for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
+        try {
+          fd = openSync(lockPath, "wx");
+          writeSync(fd, JSON.stringify({ pid: process.pid, token }));
+          break;
+        } catch (err) {
+          if (fd !== null) {
+            try {
+              closeSync(fd);
+            } catch {
+            }
+            fd = null;
+          }
+          const code = err?.code;
+          if (code !== "EEXIST") {
+            releaseAll();
+            return {
+              ok: false,
+              code: "IO_ERROR",
+              error: `Failed to acquire lock ${lockPath}: ${err instanceof Error ? err.message : String(err)}`
+            };
+          }
+          try {
+            const st = statSync3(lockPath);
+            if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+              const owner = readLockOwner(lockPath);
+              const ownerDead = owner?.pid !== void 0 ? !isPidAlive(owner.pid) : true;
+              if (ownerDead) {
+                rmSync(lockPath, { force: true });
+                continue;
+              }
+            }
+          } catch {
+            continue;
+          }
+          if (attempt + 1 < LOCK_MAX_ATTEMPTS) sleepSyncMs(LOCK_RETRY_WAIT_MS);
+        }
+      }
+      if (fd === null) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "POLICY_CONFLICT",
+          error: `Policy file ${target} is locked by another concurrent write.`
+        };
+      }
+      HELD_POLICY_LOCKS.add(lockPath);
+      acquired.push({ lockPath, fd, token });
+    }
+    return { ok: true, value: fn() };
+  } finally {
+    releaseAll();
+  }
+}
+function ensureRepoBackupExcluded(repoRoot) {
+  const patterns = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"];
+  try {
+    const rel = execFileSync2("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const excludePath = resolve4(repoRoot, rel);
+    mkdirSync4(dirname5(excludePath), { recursive: true });
+    const existing = existsSync9(excludePath) ? readFileSync6(excludePath, "utf8") : "";
+    const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+    const missing = patterns.filter((p) => !lines.has(p));
+    if (missing.length > 0) {
+      const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}
+` : existing;
+      writeFileSync3(excludePath, `${prefix}${missing.join("\n")}
+`, "utf8");
+    }
+  } catch {
+  }
+}
+function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
+  mkdirSync4(dirname5(filePath), { recursive: true });
+  let existingMode = null;
+  if (existsSync9(filePath)) {
+    if (process.platform !== "win32") {
+      try {
+        existingMode = statSync3(filePath).mode & 511;
+      } catch {
+        existingMode = null;
+      }
+    }
+    copyFileSync(filePath, `${filePath}.bak`);
+    if (existingMode !== null) {
+      try {
+        chmodSync3(`${filePath}.bak`, existingMode);
+      } catch {
+      }
+    }
+    if (repoRootForExclude) ensureRepoBackupExcluded(repoRootForExclude);
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes2(4).toString("hex")}.tmp`;
+  writeFileSync3(tmpPath, content, existingMode !== null ? { encoding: "utf8", mode: existingMode } : "utf8");
+  if (existingMode !== null) {
+    try {
+      chmodSync3(tmpPath, existingMode);
+    } catch {
+    }
+  }
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = err?.code;
+      if (code !== "EPERM" && code !== "EBUSY") break;
+    }
+  }
+  rmSync(tmpPath, { force: true });
+  throw lastErr;
+}
+function normalizeWrittenLayer(obj) {
+  const next = structuredClone(obj);
+  if (isPlainObject(next["review"]) && next["review"]["reviewer_family"] !== void 0) {
+    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+    if (cf["reviewer"] === void 0) cf["reviewer"] = next["review"]["reviewer_family"];
+    next["cross_family"] = cf;
+    delete next["review"]["reviewer_family"];
+  }
+  for (const k of ["cross_family", "roles", "review"]) {
+    if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
+  }
+  if (next["version"] === void 0) next["version"] = 1;
+  return next;
+}
+function resolveTargetPath(repoRoot, scope, env, platform) {
+  if (scope === "global") {
+    const p = resolveGlobalPolicyPath(env, platform);
+    if (!p) {
+      return {
+        ok: false,
+        code: "POLICY_CONFIG_ERROR",
+        error: "Unable to resolve global policy path (no HOME, XDG_CONFIG_HOME, APPDATA, or OWLGATE_GLOBAL_POLICY_PATH set)."
+      };
+    }
+    return { ok: true, path: p };
+  }
+  if (!repoRoot) {
+    return { ok: false, code: "POLICY_CONFIG_ERROR", error: "repoRoot is required for repo policy scope." };
+  }
+  return { ok: true, path: join8(repoRoot, POLICY_REL_PATH) };
+}
+function reloadEffectiveForScope(input, targetPath, repoRawOverride) {
+  const root = input.repoRoot ?? dirname5(targetPath);
+  return loadPolicy(root, {
+    ...input.env ? { env: input.env } : {},
+    ...input.platform ? { platform: input.platform } : {},
+    ...input.scope === "global" ? { repoPolicyOverride: null } : repoRawOverride !== void 0 ? { repoPolicyOverride: { raw: repoRawOverride, path: targetPath } } : {}
+  });
+}
+function loadLayerForEdit(input) {
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const targetPath = resolved.path;
+  if (!existsSync9(targetPath)) {
+    const conflict2 = checkExpectedHashValue(targetPath, null, input.expectHash);
+    if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
+    return { ok: true, targetPath, hash: null, data: {} };
+  }
+  const parsed = parsePolicyOverlayFile(targetPath, input.scope);
+  if (!parsed.ok) {
+    if (input.expectHash !== void 0) {
+      const actualHash = createHash4("sha256").update(readFileSync6(targetPath)).digest("hex");
+      const conflict2 = checkExpectedHashValue(targetPath, actualHash, input.expectHash);
+      if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
+    }
+    return { ok: false, code: "POLICY_CONFIG_ERROR", error: parsed.err.error };
+  }
+  const conflict = checkExpectedHashValue(targetPath, parsed.sha256, input.expectHash);
+  if (conflict) return { ok: false, code: "POLICY_CONFLICT", error: conflict };
+  return { ok: true, targetPath, hash: parsed.sha256, data: structuredClone(parsed.overlay) };
+}
+function prepareValidatedLayer(input, targetPath, nextObj) {
+  const checked = validateOwlGatePolicyOverlay2(normalizeWrittenLayer(nextObj));
+  if (!checked.ok) {
+    return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy overlay for ${targetPath}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
+  }
+  if (input.scope === "global" && checked.value.rules !== void 0) {
+    if (!hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules })) {
+      return { ok: false, code: "GATE_RELAXATION_FORBIDDEN", error: `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).` };
+    }
+  }
+  const yaml = (0, import_yaml3.stringify)(checked.value);
+  const hash = createHash4("sha256").update(yaml, "utf8").digest("hex");
+  return { ok: true, overlay: checked.value, yaml, hash };
+}
+function validateAndCommitLayer(input, targetPath, nextObj) {
+  const prepared = prepareValidatedLayer(input, targetPath, nextObj);
+  if (!prepared.ok) return prepared;
+  if (input.scope === "repo") {
+    const preCheck = reloadEffectiveForScope(input, targetPath, prepared.yaml);
+    if (!preCheck.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: preCheck.error };
+  }
+  try {
+    writePolicyFileAtomic(targetPath, prepared.yaml, input.scope === "repo" ? input.repoRoot ?? void 0 : void 0);
+  } catch (err) {
+    return { ok: false, code: "IO_ERROR", error: `Failed to write ${targetPath}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const reloaded = reloadEffectiveForScope(input, targetPath);
+  if (!reloaded.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: reloaded.error };
+  return { ok: true, path: targetPath, hash: prepared.hash, layer: prepared.overlay, policy: reloaded.policy, warnings: reloaded.warnings };
+}
+var FORBIDDEN_SEGMENTS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function getNested(obj, dottedKey) {
+  let cur = obj;
+  for (const seg of dottedKey.split(".").filter(Boolean)) {
+    if (FORBIDDEN_SEGMENTS.has(seg) || !isPlainObject(cur) || !Object.hasOwn(cur, seg)) return void 0;
+    cur = cur[seg];
+  }
+  return cur;
+}
+function setNested(obj, dottedKey, value) {
+  const parts = dottedKey.split(".").filter(Boolean);
+  if (parts.length === 0 || parts.some((p) => FORBIDDEN_SEGMENTS.has(p))) return false;
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const seg = parts[i];
+    if (!Object.hasOwn(cur, seg) || !isPlainObject(cur[seg])) cur[seg] = {};
+    cur = cur[seg];
+  }
+  cur[parts[parts.length - 1]] = structuredClone(value);
+  return true;
+}
+function deleteNested(obj, dottedKey) {
+  const parts = dottedKey.split(".").filter(Boolean);
+  if (parts.length === 0 || parts.some((p) => FORBIDDEN_SEGMENTS.has(p))) return false;
+  const stack = [];
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const seg = parts[i];
+    if (!isPlainObject(cur) || !Object.hasOwn(cur, seg)) return false;
+    stack.push({ parent: cur, key: seg });
+    cur = cur[seg];
+  }
+  const leaf = parts[parts.length - 1];
+  if (!isPlainObject(cur) || !Object.hasOwn(cur, leaf)) return false;
+  delete cur[leaf];
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const { parent, key } = stack[i];
+    if (isPlainObject(parent[key]) && Object.keys(parent[key]).length === 0) delete parent[key];
+  }
+  return true;
+}
+function applyPolicyPatch(input) {
+  const patchChecked = validateOwlGatePolicyOverlay2(input.patch);
+  if (!patchChecked.ok) {
+    return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy patch: ${patchChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
+  }
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const locked = withPolicyFileLocks(
+    [resolved.path],
+    input.scope === "repo" ? input.repoRoot ?? void 0 : void 0,
+    () => {
+      const loaded = loadLayerForEdit(input);
+      if (!loaded.ok) return loaded;
+      const next = structuredClone(loaded.data);
+      const { patch } = input;
+      if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
+      const patchCf = isPlainObject(patch["cross_family"]) ? patch["cross_family"] : void 0;
+      if (patchCf) {
+        const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+        if (patchCf["reviewer"] !== void 0) cf["reviewer"] = patchCf["reviewer"];
+        if (patchCf["oracle"] !== void 0) cf["oracle"] = patchCf["oracle"];
+        next["cross_family"] = cf;
+      }
+      if (isPlainObject(patch["roles"])) {
+        const roles = isPlainObject(next["roles"]) ? { ...next["roles"] } : {};
+        if (Array.isArray(patch["roles"]["oracle"])) roles["oracle"] = structuredClone(patch["roles"]["oracle"]);
+        if (Array.isArray(patch["roles"]["reviewer"])) roles["reviewer"] = structuredClone(patch["roles"]["reviewer"]);
+        next["roles"] = roles;
+      }
+      if (isPlainObject(patch["review"])) {
+        const rev = isPlainObject(next["review"]) ? { ...next["review"] } : {};
+        for (const [k, v] of Object.entries(patch["review"])) if (v !== void 0) rev[k] = v;
+        if (patch["review"]["reviewer_family"] !== void 0 && patchCf?.["reviewer"] === void 0) {
+          const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+          cf["reviewer"] = patch["review"]["reviewer_family"];
+          next["cross_family"] = cf;
+          delete rev["reviewer_family"];
+        }
+        next["review"] = rev;
+      }
+      if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
+      return validateAndCommitLayer(input, loaded.targetPath, next);
+    }
+  );
+  return locked.ok ? locked.value : locked;
+}
+function unsetPolicyKeys(input) {
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const locked = withPolicyFileLocks(
+    [resolved.path],
+    input.scope === "repo" ? input.repoRoot ?? void 0 : void 0,
+    () => {
+      const loaded = loadLayerForEdit(input);
+      if (!loaded.ok) return loaded;
+      const next = structuredClone(loaded.data);
+      let deleted = false;
+      if (loaded.hash !== null) {
+        for (const key of input.keys) {
+          if (deleteNested(next, key)) deleted = true;
+          if ((key === "cross_family.reviewer" || key === "review.reviewer_family") && (deleteNested(next, "cross_family.reviewer") || deleteNested(next, "review.reviewer_family"))) {
+            deleted = true;
+          }
+        }
+      }
+      if (loaded.hash === null || !deleted) {
+        const reloaded = reloadEffectiveForScope(input, loaded.targetPath);
+        if (!reloaded.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: reloaded.error };
+        return {
+          ok: true,
+          path: loaded.targetPath,
+          hash: loaded.hash ?? "",
+          layer: loaded.data,
+          policy: reloaded.policy,
+          warnings: reloaded.warnings
+        };
+      }
+      return validateAndCommitLayer(input, loaded.targetPath, next);
+    }
+  );
+  return locked.ok ? locked.value : locked;
+}
+var PROMOTABLE_CONTAINER_CHILDREN = {
+  review: [...REVIEW_SCALAR_KEYS, "reviewer_family"],
+  cross_family: ["reviewer", "oracle"],
+  roles: ["oracle", "reviewer"]
+};
+function promotePolicyKeys(input) {
+  const repoIn = { repoRoot: input.repoRoot, scope: "repo", ...input.expectRepoHash !== void 0 ? { expectHash: input.expectRepoHash } : {}, ...input.env ? { env: input.env } : {}, ...input.platform ? { platform: input.platform } : {} };
+  const globalIn = { repoRoot: input.repoRoot, scope: "global", ...input.expectGlobalHash !== void 0 ? { expectHash: input.expectGlobalHash } : {}, ...input.env ? { env: input.env } : {}, ...input.platform ? { platform: input.platform } : {} };
+  const repoTarget = resolveTargetPath(repoIn.repoRoot, "repo", input.env, input.platform);
+  if (!repoTarget.ok) return repoTarget;
+  const globalTarget = resolveTargetPath(globalIn.repoRoot, "global", input.env, input.platform);
+  if (!globalTarget.ok) return globalTarget;
+  const locked = withPolicyFileLocks(
+    [repoTarget.path, globalTarget.path],
+    input.repoRoot,
+    () => {
+      const repoLoaded = loadLayerForEdit(repoIn);
+      if (!repoLoaded.ok) return repoLoaded;
+      const globalLoaded = loadLayerForEdit(globalIn);
+      if (!globalLoaded.ok) return globalLoaded;
+      const nextGlobal = structuredClone(globalLoaded.data);
+      const nextRepo = structuredClone(repoLoaded.data);
+      const promoted = [];
+      const promoteSingleKey = (key, allowAliasLookup = true) => {
+        if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
+          const container = getNested(repoLoaded.data, key);
+          if (!isPlainObject(container)) return null;
+          const hasCanonicalReviewer = getNested(repoLoaded.data, "cross_family.reviewer") !== void 0;
+          const children = PROMOTABLE_CONTAINER_CHILDREN[key];
+          for (const child of children) {
+            if (!Object.hasOwn(container, child)) continue;
+            if (key === "review" && child === "reviewer_family" && hasCanonicalReviewer) continue;
+            const childErr = promoteSingleKey(`${key}.${child}`, false);
+            if (childErr) return childErr;
+          }
+          return null;
+        }
+        const isReviewerFamily = key === "cross_family.reviewer" || key === "review.reviewer_family";
+        const val = isReviewerFamily && allowAliasLookup ? getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family") : getNested(repoLoaded.data, key);
+        if (val === void 0) return null;
+        if (isPlainObject(val)) {
+          return {
+            ok: false,
+            code: "INVALID_POLICY_VALUE",
+            error: `Cannot promote container key "${key}" directly; specify concrete leaf keys.`
+          };
+        }
+        const canonical = isReviewerFamily ? "cross_family.reviewer" : key;
+        if (!promoted.includes(canonical)) {
+          if (!setNested(nextGlobal, canonical, val)) {
+            return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy key "${key}".` };
+          }
+          promoted.push(canonical);
+        }
+        deleteNested(nextRepo, key);
+        if (isReviewerFamily) {
+          deleteNested(nextRepo, "cross_family.reviewer");
+          deleteNested(nextRepo, "review.reviewer_family");
+        }
+        return null;
+      };
+      for (const key of input.keys) {
+        const err = promoteSingleKey(key);
+        if (err) return err;
+      }
+      if (promoted.length === 0) {
+        return { ok: false, code: "KEY_NOT_FOUND", error: `None of the requested keys exist in ${repoLoaded.targetPath}: ${input.keys.join(", ")}` };
+      }
+      const globalPrep = prepareValidatedLayer(globalIn, globalLoaded.targetPath, nextGlobal);
+      if (!globalPrep.ok) return globalPrep;
+      const repoPrep = prepareValidatedLayer(repoIn, repoLoaded.targetPath, nextRepo);
+      if (!repoPrep.ok) return repoPrep;
+      const globalWrite = validateAndCommitLayer(globalIn, globalLoaded.targetPath, nextGlobal);
+      if (!globalWrite.ok) return globalWrite;
+      const repoWrite = validateAndCommitLayer(repoIn, repoLoaded.targetPath, nextRepo);
+      if (!repoWrite.ok) return repoWrite;
+      return {
+        ok: true,
+        promotedKeys: promoted,
+        globalPath: globalWrite.path,
+        repoPath: repoWrite.path,
+        globalHash: globalWrite.hash,
+        repoHash: repoWrite.hash,
+        policy: repoWrite.policy,
+        warnings: [
+          ...repoWrite.warnings,
+          `\u5DF2\u5C06 ${promoted.join(", ")} \u63D0\u5347\u81F3\u5168\u5C40\u7B56\u7565 ${globalWrite.path}\uFF1A\u672C\u4ED3\u5E93\u5408\u5E76\u7ED3\u679C\u4E0D\u53D8\uFF0C\u4F46\u540C\u4E3B\u673A\u5176\u4ED6\u4ED3\u5E93\u7684\u9ED8\u8BA4\u7B56\u7565\u5C06\u968F\u4E4B\u66F4\u65B0\u3002`
+        ]
+      };
+    }
+  );
+  return locked.ok ? locked.value : locked;
+}
 
 // src/apps/plugin/v1-panel-service.ts
-var import_yaml3 = __toESM(require_dist(), 1);
+var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync9, mkdirSync as mkdirSync4, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename as basename2, dirname as dirname5, join as join8 } from "node:path";
+import { basename as basename2, join as join9 } from "node:path";
 
 // src/apps/plugin/policy-format.ts
 var DOC_ONLY_PATTERN_RE = /^(?:docs\/|\*\*\/\*\.md$|\*\.md$|\.changeset\/|readme|changelog|license)/i;
@@ -14481,13 +17367,15 @@ function formatRuleThen(rule) {
 }
 function policyObjectToSummaryView(policy, source, path) {
   const cfg = resolveReviewConfig(policy);
+  const cf = resolveCrossFamilyConfig(policy);
   return {
     source,
     path,
     enforce: policy.enforce ?? true,
-    reviewerFamily: cfg.reviewer_family,
+    reviewerFamily: cf.reviewer,
+    crossFamily: cf,
     review: {
-      reviewer_family: cfg.reviewer_family,
+      reviewer_family: cf.reviewer,
       arbitrate_after: cfg.arbitrate_after,
       max_rounds: cfg.max_rounds,
       rotate_after_rounds: cfg.rotate_after_rounds,
@@ -14497,12 +17385,14 @@ function policyObjectToSummaryView(policy, source, path) {
     oracleCandidates: policy.roles.oracle.map((c) => ({
       agent: c.agent,
       model: c.model,
-      effort: c.effort ?? "xhigh"
+      effort: c.effort ?? "xhigh",
+      ...c.enabled !== void 0 ? { enabled: c.enabled } : {}
     })),
     reviewerCandidates: policy.roles.reviewer.map((c) => ({
       agent: c.agent,
       model: c.model,
-      effort: c.effort ?? "high"
+      effort: c.effort ?? "high",
+      ...c.enabled !== void 0 ? { enabled: c.enabled } : {}
     })),
     rules: policy.rules.map((r, index) => {
       const raw = r;
@@ -14560,8 +17450,8 @@ var PROMPT_TEMPLATE_SPECS = [
 ];
 function buildPromptTemplatesSummary(repoRoot) {
   return PROMPT_TEMPLATE_SPECS.map((spec) => {
-    const customPath = repoRoot ? join8(repoRoot, ".owlgate", "prompts", spec.file) : null;
-    if (customPath && existsSync9(customPath)) {
+    const customPath = repoRoot ? join9(repoRoot, ".owlgate", "prompts", spec.file) : null;
+    if (customPath && existsSync10(customPath)) {
       return {
         ...spec,
         source: "repo",
@@ -14694,7 +17584,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     }
     const baseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
-    const repos = (repoRoot && !baseRepos.some((r) => r.path === repoRoot) ? [{ path: repoRoot, name: basename2(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos] : [...baseRepos]).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync9(join8(r.path, POLICY_REL_PATH)) }));
+    const repos = (repoRoot && !baseRepos.some((r) => r.path === repoRoot) ? [{ path: repoRoot, name: basename2(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos] : [...baseRepos]).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync10(join9(r.path, POLICY_REL_PATH)) }));
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "\u672C\u5730", kind: "local", reachable: true, stale: false }];
     return {
       hostId: "local",
@@ -14932,10 +17822,14 @@ async function collectChangedFileStatsAsync(repoRoot) {
     const untrackedRaw = await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]);
     for (const rel of untrackedRaw.split("\0").filter(Boolean)) {
       if (byPath.has(rel)) continue;
-      const buf = await readFile(join8(repoRoot, rel)).catch(() => Buffer.alloc(0));
+      const buf = await readFile(join9(repoRoot, rel)).catch(() => Buffer.alloc(0));
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
-    return Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted }));
+    return {
+      changedFiles: Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted })),
+      baseRef: hasHead ? "HEAD" : null,
+      targetRef: "WORKING"
+    };
   }
   const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)	%(symref)	%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
   const refMap = /* @__PURE__ */ new Map();
@@ -14967,7 +17861,121 @@ async function collectChangedFileStatsAsync(repoRoot) {
     }
   }
   const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
-  return baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
+}
+async function readGitFileAtRefAsync(repoRoot, ref, relPath) {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const prefix = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const seg = parts.shift();
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) return null;
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
+    const line = (await execGitAsync(repoRoot, ["ls-tree", ref, "--", candidate]).catch(() => "")).trim();
+    if (!line) return null;
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m) return null;
+    const mode = m[1];
+    const kind = m[2];
+    const sha = m[3];
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return null;
+      const linkTarget = (await execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => "")).trim();
+      if (!linkTarget || linkTarget.startsWith("/")) return null;
+      parts.unshift(...linkTarget.split("/").filter(Boolean));
+      continue;
+    }
+    if (parts.length > 0) {
+      if (kind !== "tree") return null;
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") return null;
+      return execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => null);
+    }
+  }
+  return null;
+}
+async function isOwlgateDevCheckoutAtRefAsync(repoRoot, ref) {
+  const raw = await readGitFileAtRefAsync(repoRoot, ref, "package.json");
+  if (raw === null) return false;
+  try {
+    return JSON.parse(raw).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+async function resolvePolicyAtRefAsync(repoRoot, ref) {
+  let repoPolicyOverride = null;
+  let defaultPolicyOverride;
+  const readPackaged = async () => {
+    const packaged = resolvePackagedAsset("policy", "default.yaml");
+    if (packaged) {
+      const raw = await readFile(packaged, "utf8").catch(() => null);
+      if (raw !== null) return { raw, path: packaged };
+    }
+    const embedded = getEmbeddedDefaultPolicyRaw();
+    return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
+  };
+  if (ref) {
+    const [repoRaw, defRaw] = await Promise.all([
+      readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH),
+      readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml")
+    ]);
+    if (repoRaw !== null) {
+      repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
+    }
+    if (defRaw !== null && await isOwlgateDevCheckoutAtRefAsync(repoRoot, ref)) {
+      defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
+    } else {
+      const packaged = await readPackaged();
+      if (!packaged) return null;
+      defaultPolicyOverride = packaged;
+    }
+  } else {
+    const packaged = await readPackaged();
+    if (packaged) defaultPolicyOverride = packaged;
+  }
+  const hookRes = resolvePolicyForHook(repoRoot, {
+    ...defaultPolicyOverride ? { defaultPolicyOverride } : {},
+    repoPolicyOverride
+  });
+  return hookRes.passThrough ? null : hookRes.policy;
+}
+async function readL2RulesRawAtRefAsync(repoRoot, ref) {
+  if (ref) {
+    const raw = await readGitFileAtRefAsync(repoRoot, ref, "policy/l2-rules.yaml");
+    if (raw !== null) return raw;
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
+async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyPolicy) {
+  if (targetRef === null) return void 0;
+  const [previous, prevL2] = await Promise.all([
+    resolvePolicyAtRefAsync(repoRoot, baseRef),
+    readL2RulesRawAtRefAsync(repoRoot, baseRef)
+  ]);
+  if (!previous) return void 0;
+  if (targetRef === "HEAD") {
+    const [next, nextL22] = await Promise.all([
+      resolvePolicyAtRefAsync(repoRoot, "HEAD"),
+      readL2RulesRawAtRefAsync(repoRoot, "HEAD")
+    ]);
+    const l2Changed2 = prevL2 !== nextL22;
+    if (!next) return void 0;
+    return { previous, next, ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {} };
+  }
+  const nextL2 = await readFile(join9(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
+  const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
+  return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
 }
 async function runV1PolicyTest(repoPath, deps = {}) {
   try {
@@ -14978,12 +17986,18 @@ async function runV1PolicyTest(repoPath, deps = {}) {
     }
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const [changedFiles, modelsList, wtAgents] = await Promise.all([
+    const [diffStats, modelsList, wtAgents] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels ? Promise.resolve(deps.availableModels) : deps.listModels ? deps.listModels().catch(() => []) : listModelsViaOrca(null).then((r) => r.models).catch(() => []),
       deps.listWorktreeAgents ? deps.listWorktreeAgents().catch(() => []) : listWorktreeAgentsAsync("current")
     ]);
-    const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const { changedFiles, baseRef, targetRef } = diffStats;
+    const policyDiff = await resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, loaded.policy);
+    const risk = assessRisk(
+      { changedPaths: changedFiles.map((f) => f.path), ...policyDiff ? { policyDiff } : {} },
+      l2Rules,
+      glob
+    );
     const available = modelsList.map((m) => ({
       agent: m.agent,
       model: m.model,
@@ -15030,113 +18044,48 @@ async function runV1PolicyTest(repoPath, deps = {}) {
 }
 
 // src/apps/plugin/policy-scope-store.ts
-var REVIEW_SCALARS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"];
 var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var asFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any" ? v : void 0;
-function resolveLocalGlobalPolicyPath(env = process.env, platform = process.platform) {
-  const override = env["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
-  if (override) return override;
-  return platform === "win32" ? join9(env["APPDATA"]?.trim() || join9(homedir4(), "AppData", "Roaming"), "owlgate", "policy.yaml") : join9(env["XDG_CONFIG_HOME"]?.trim() || join9(homedir4(), ".config"), "owlgate", "policy.yaml");
-}
-function ensureGitExcludeBackup(repoRoot) {
-  try {
-    const rawGitDir = execFileSync2("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (!rawGitDir) return;
-    const gitDir = isAbsolute(rawGitDir) ? rawGitDir : resolve4(repoRoot, rawGitDir);
-    const excludePath = join9(gitDir, "info", "exclude");
-    const entry = `${POLICY_REL_PATH}.bak`;
-    const cur = existsSync10(excludePath) ? readFileSync7(excludePath, "utf8") : "";
-    if (cur.split(/\r?\n/).some((line) => line.trim() === entry)) return;
-    mkdirSync5(dirname6(excludePath), { recursive: true });
-    writeFileSync4(excludePath, `${cur}${cur.length > 0 && !cur.endsWith("\n") ? "\n" : ""}${entry}
-`, "utf8");
-  } catch {
-  }
-}
-function computeLocalFileHash(filePath) {
-  if (!existsSync10(filePath)) return null;
-  try {
-    return createHash3("sha256").update(readFileSync7(filePath)).digest("hex");
-  } catch {
-    return null;
-  }
-}
-function checkHash(filePath, expectHash) {
-  if (expectHash === void 0) return true;
-  const actual = computeLocalFileHash(filePath);
-  return actual === null ? expectHash === "absent" : actual === expectHash;
-}
-function writeAtomicWithBackup(filePath, content) {
-  mkdirSync5(dirname6(filePath), { recursive: true });
-  if (existsSync10(filePath)) copyFileSync(filePath, `${filePath}.bak`);
-  const tmp = `${filePath}.${process.pid}.${randomBytes2(4).toString("hex")}.tmp`;
-  writeFileSync4(tmp, content, "utf8");
-  try {
-    renameSync(tmp, filePath);
-  } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
-  }
-}
-function parseOverlayFile(filePath) {
-  if (!existsSync10(filePath)) return { ok: true, data: {} };
-  try {
-    const parsed = (0, import_yaml4.parse)(readFileSync7(filePath, "utf8"));
-    if (parsed == null) return { ok: true, data: {} };
-    return isObj(parsed) ? { ok: true, data: parsed } : { ok: false, error: `${filePath} \u5FC5\u987B\u662F YAML \u5BF9\u8C61` };
-  } catch (err) {
-    return { ok: false, error: `${filePath}: ${err instanceof Error ? err.message : String(err)}` };
-  }
-}
-function extractCandidates(raw) {
-  if (!Array.isArray(raw)) return null;
-  return raw.filter((i) => isObj(i) && typeof i["agent"] === "string" && typeof i["model"] === "string").map((i) => ({ agent: String(i["agent"]), model: String(i["model"]), effort: typeof i["effort"] === "string" ? i["effort"] : "high", ...i["enabled"] === false ? { enabled: false } : {} }));
-}
 function parsePolicyObjectCompat(raw, source, path, meta = {}) {
-  if (!isObj(raw)) return null;
-  const stripped = structuredClone(raw);
-  delete stripped["cross_family"];
-  if (isObj(stripped["roles"])) {
-    for (const r of ["oracle", "reviewer"]) {
-      if (Array.isArray(stripped["roles"][r])) stripped["roles"][r] = stripped["roles"][r].map((c) => isObj(c) ? (({ enabled: _e, ...rest }) => rest)(c) : c);
-    }
-  }
-  const checked = validateOwlGatePolicy2(stripped);
+  const checked = validateOwlGatePolicy2(raw);
   if (!checked.ok) return null;
   const base = policyObjectToSummaryView(checked.value, source, path);
-  const rawCf = isObj(raw["cross_family"]) ? raw["cross_family"] : void 0;
-  const reviewer = asFamily(rawCf?.["reviewer"]) ?? base.reviewerFamily;
-  const oracle = asFamily(rawCf?.["oracle"]) ?? "prefer_cross";
-  const rawRoles = isObj(raw["roles"]) ? raw["roles"] : void 0;
+  const cf = resolveCrossFamilyConfig(checked.value);
   return {
     ...base,
-    reviewerFamily: reviewer,
-    crossFamily: { reviewer, oracle },
-    oracleCandidates: extractCandidates(rawRoles?.["oracle"]) ?? base.oracleCandidates,
-    reviewerCandidates: extractCandidates(rawRoles?.["reviewer"]) ?? base.reviewerCandidates,
+    reviewerFamily: cf.reviewer,
+    crossFamily: cf,
     ...meta.layers ? { layers: meta.layers } : {},
     ...meta.fieldSources ? { fieldSources: meta.fieldSources } : {},
     ...meta.hashes ? { hashes: meta.hashes } : {}
   };
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
-  const def = loadPolicy(join9(tmpdir(), "owlgate-default-only-nonexistent"));
+  const def = loadPolicy(join10(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
   const merged = def.ok ? structuredClone(def.policy) : { version: 1, enforce: true, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
-  const fieldSources = { enforce: "default", "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.reviewer": "default", "roles.oracle": "default", rules: "default" };
-  for (const k of REVIEW_SCALARS) fieldSources[`review.${k}`] = "default";
-  const applyLayer = (ov, src) => {
+  const fieldSources = {
+    enforce: "default",
+    "cross_family.reviewer": "default",
+    "cross_family.oracle": "default",
+    "roles.reviewer": "default",
+    "roles.oracle": "default",
+    rules: "default"
+  };
+  for (const k of REVIEW_SCALAR_KEYS) fieldSources[`review.${k}`] = "default";
+  const applyLayer2 = (ov, src) => {
     if (typeof ov["enforce"] === "boolean") {
       merged["enforce"] = ov["enforce"];
       fieldSources["enforce"] = src;
     }
     const review = isObj(merged["review"]) ? { ...merged["review"] } : {};
     if (isObj(ov["review"])) {
-      for (const k of REVIEW_SCALARS) if (ov["review"][k] !== void 0) {
+      for (const k of REVIEW_SCALAR_KEYS) if (ov["review"][k] !== void 0) {
         review[k] = ov["review"][k];
         fieldSources[`review.${k}`] = src;
       }
-      if (asFamily(ov["review"]["reviewer_family"])) {
-        review["reviewer_family"] = ov["review"]["reviewer_family"];
+      const legacyF = asFamily(ov["review"]["reviewer_family"]);
+      if (legacyF) {
+        review["reviewer_family"] = legacyF;
         fieldSources["cross_family.reviewer"] = src;
       }
     }
@@ -15147,7 +18096,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
       const oraF = asFamily(ov["cross_family"]["oracle"]);
       if (revF) {
         cf["reviewer"] = revF;
-        review["reviewer_family"] = revF;
+        delete review["reviewer_family"];
         fieldSources["cross_family.reviewer"] = src;
       }
       if (oraF) {
@@ -15176,18 +18125,15 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
       fieldSources["rules"] = src;
     }
   };
-  if (meta.globalExists) applyLayer(globalOverlay, "global");
-  if (meta.repoExists) applyLayer(repoOverlay, "repo");
+  if (meta.globalExists) applyLayer2(globalOverlay, "global");
+  if (meta.repoExists) applyLayer2(repoOverlay, "repo");
   const source = meta.repoExists ? "repo" : meta.globalExists ? "global" : "default";
   const path = meta.repoExists && meta.repoPath ? meta.repoPath : meta.globalExists ? meta.globalPath : def.ok ? def.path : "policy/default.yaml";
   const layers = { global: meta.globalExists ? meta.globalPath : null, repo: meta.repoExists && meta.repoPath ? meta.repoPath : null };
   return parsePolicyObjectCompat(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ?? emptyPolicySummary("error", path, "\u5408\u5E76\u7B56\u7565\u914D\u7F6E\u5931\u8D25");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
-  const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
-  const globalExists = existsSync10(globalPath);
-  const gParsed = parseOverlayFile(globalPath);
-  let resolvedRepo = null;
+  let resolvedRepo = join10(tmpdir(), "owlgate-global-only-nonexistent");
   if (scope === "repo" && repoPath) {
     try {
       resolvedRepo = resolveRepoRoot(repoPath);
@@ -15195,154 +18141,64 @@ function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
       resolvedRepo = repoPath;
     }
   }
-  const repoPolicyPath = resolvedRepo ? join9(resolvedRepo, POLICY_REL_PATH) : null;
-  const repoExists = Boolean(repoPolicyPath && existsSync10(repoPolicyPath));
-  const hashes = { global: computeLocalFileHash(globalPath), repo: repoPolicyPath ? computeLocalFileHash(repoPolicyPath) : null };
-  if (!gParsed.ok) return { ...emptyPolicySummary("error", globalPath, gParsed.error), layers: { global: globalPath, repo: repoExists ? repoPolicyPath : null }, hashes };
-  const rParsed = repoPolicyPath && repoExists ? parseOverlayFile(repoPolicyPath) : { ok: true, data: {} };
-  if (!rParsed.ok) return { ...emptyPolicySummary("error", repoPolicyPath, rParsed.error), layers: { global: globalExists ? globalPath : null, repo: repoPolicyPath }, hashes };
-  return mergeScopedPolicyOverlays(gParsed.data, rParsed.data, { globalPath, repoPath: repoPolicyPath, globalExists, repoExists, hashes });
+  const loaded = loadPolicy(resolvedRepo, {
+    ...scope === "global" ? { repoPolicyOverride: null } : {},
+    ...opts.env ? { env: opts.env } : {},
+    ...opts.platform ? { platform: opts.platform } : {}
+  });
+  if (!loaded.ok) {
+    return emptyPolicySummary("error", loaded.path, loaded.error);
+  }
+  const base = policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path);
+  return {
+    ...base,
+    layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null },
+    fieldSources: loaded.fieldSources,
+    hashes: loaded.hashes
+  };
 }
-function mutateKey(obj, key, op, val) {
-  const [head, tail] = key.split(".");
-  if (!head) return op === "del" ? false : void 0;
-  if (!tail) {
-    if (op === "get") return obj[head];
-    if (op === "del") {
-      if (!(head in obj)) return false;
-      delete obj[head];
-      return true;
-    }
-    obj[head] = val;
-    return void 0;
-  }
-  if (op === "get") {
-    if (key === "cross_family.reviewer") {
-      if (isObj(obj["cross_family"]) && obj["cross_family"]["reviewer"] !== void 0) return obj["cross_family"]["reviewer"];
-      if (isObj(obj["review"]) && obj["review"]["reviewer_family"] !== void 0) return obj["review"]["reviewer_family"];
-      return void 0;
-    }
-    return isObj(obj[head]) ? obj[head][tail] : void 0;
-  }
-  if (op === "del") {
-    let removed = false;
-    if (isObj(obj[head]) && tail in obj[head]) {
-      delete obj[head][tail];
-      removed = true;
-      if (Object.keys(obj[head]).length === 0) delete obj[head];
-    }
-    if (key === "cross_family.reviewer" && isObj(obj["review"]) && "reviewer_family" in obj["review"]) {
-      delete obj["review"]["reviewer_family"];
-      removed = true;
-      if (Object.keys(obj["review"]).length === 0) delete obj["review"];
-    }
-    return removed;
-  }
-  const sub = isObj(obj[head]) ? { ...obj[head] } : {};
-  sub[tail] = val;
-  obj[head] = sub;
-  return void 0;
-}
-var CONFLICT_ERR = { ok: false, conflict: true, error: "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6" };
-function validateCandidateOverlays(globalOverlay, repoOverlay, meta) {
-  const checked = mergeScopedPolicyOverlays(globalOverlay, repoOverlay, { ...meta, hashes: { global: null, repo: null } });
-  if (checked.source === "error") return checked.error ?? "\u7B56\u7565\u914D\u7F6E\u6821\u9A8C\u5931\u8D25";
-  if (checked.review && checked.review.max_rounds < checked.review.arbitrate_after) return "\u8F6E\u6570\u4E0A\u9650\u4E0D\u80FD\u5C0F\u4E8E\u81EA\u52A8\u4EF2\u88C1\u8F6E\u6570";
-  return null;
-}
-function editLocalOverlay(opts, mutate) {
-  try {
-    const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
-    const resolvedRepo = opts.scope === "repo" ? resolveRepoRoot(opts.repoRoot) : null;
-    const targetPath = opts.scope === "global" ? globalPath : join9(resolvedRepo, POLICY_REL_PATH);
-    if (!checkHash(targetPath, opts.expectHash)) return CONFLICT_ERR;
-    if (opts.skipIfMissing && !existsSync10(targetPath)) return { ok: true, path: targetPath };
-    const cur = parseOverlayFile(targetPath);
-    if (!cur.ok) return { ok: false, error: cur.error };
-    const next = structuredClone(cur.data);
-    if (!mutate(next)) return { ok: true, path: targetPath };
-    const otherParsed = opts.scope === "repo" ? parseOverlayFile(globalPath) : { ok: true, data: {} };
-    if (!otherParsed.ok) return { ok: false, error: otherParsed.error };
-    const invalid = validateCandidateOverlays(
-      opts.scope === "global" ? next : otherParsed.data,
-      opts.scope === "repo" ? next : {},
-      { globalPath, repoPath: opts.scope === "repo" ? targetPath : null, globalExists: opts.scope === "global" || existsSync10(globalPath), repoExists: opts.scope === "repo" }
-    );
-    if (invalid) return { ok: false, error: invalid };
-    if (resolvedRepo) ensureGitExcludeBackup(resolvedRepo);
-    writeAtomicWithBackup(targetPath, (0, import_yaml4.stringify)(next));
-    return { ok: true, path: targetPath };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+var CONFLICT_MESSAGE = "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6";
+function mapWriteResult(res) {
+  if (res.ok) return { ok: true, path: res.path };
+  return res.code === "POLICY_CONFLICT" ? { ok: false, conflict: true, error: CONFLICT_MESSAGE } : { ok: false, error: res.error };
 }
 function saveLocalScopedPolicyPatch(opts) {
-  return editLocalOverlay(opts, (next) => {
-    if (typeof opts.patch.enforce === "boolean") next["enforce"] = opts.patch.enforce;
-    if (opts.patch.roles) {
-      const roles = isObj(next["roles"]) ? { ...next["roles"] } : {};
-      for (const r of ["oracle", "reviewer"]) {
-        if (opts.patch.roles[r]) roles[r] = opts.patch.roles[r].map((c) => ({ agent: c.agent, model: c.model, ...c.effort ? { effort: c.effort } : {}, ...c.enabled === false ? { enabled: false } : {} }));
-      }
-      next["roles"] = roles;
-    }
-    if (opts.patch.review) {
-      const review = isObj(next["review"]) ? { ...next["review"] } : {};
-      for (const [k, v] of Object.entries(opts.patch.review)) if (v !== void 0) review[k] = v;
-      next["review"] = review;
-    }
-    if (opts.patch.cross_family) {
-      const cf = isObj(next["cross_family"]) ? { ...next["cross_family"] } : {};
-      if (opts.patch.cross_family.reviewer) cf["reviewer"] = opts.patch.cross_family.reviewer;
-      if (opts.patch.cross_family.oracle) cf["oracle"] = opts.patch.cross_family.oracle;
-      next["cross_family"] = cf;
-      if (isObj(next["review"])) {
-        delete next["review"]["reviewer_family"];
-        if (Object.keys(next["review"]).length === 0) delete next["review"];
-      }
-    }
-    if (next["version"] === void 0) next["version"] = 1;
-    return true;
-  });
+  const repoRoot = opts.scope === "repo" && opts.repoRoot ? resolveRepoRoot(opts.repoRoot) : null;
+  return mapWriteResult(
+    applyPolicyPatch({
+      scope: opts.scope,
+      repoRoot,
+      patch: opts.patch,
+      ...opts.expectHash !== void 0 ? { expectHash: opts.expectHash } : {},
+      ...opts.env ? { env: opts.env } : {},
+      ...opts.platform ? { platform: opts.platform } : {}
+    })
+  );
 }
 function unsetLocalPolicyKeys(opts) {
-  return editLocalOverlay({ ...opts, skipIfMissing: true }, (next) => {
-    let removed = false;
-    for (const k of opts.keys) if (mutateKey(next, k, "del") === true) removed = true;
-    return removed;
-  });
+  const repoRoot = opts.scope === "repo" && opts.repoRoot ? resolveRepoRoot(opts.repoRoot) : null;
+  return mapWriteResult(
+    unsetPolicyKeys({
+      scope: opts.scope,
+      repoRoot,
+      keys: opts.keys,
+      ...opts.expectHash !== void 0 ? { expectHash: opts.expectHash } : {},
+      ...opts.env ? { env: opts.env } : {},
+      ...opts.platform ? { platform: opts.platform } : {}
+    })
+  );
 }
 function promoteLocalPolicyKeys(opts) {
-  try {
-    const resolvedRepo = resolveRepoRoot(opts.repoRoot);
-    const repoPath = join9(resolvedRepo, POLICY_REL_PATH);
-    const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
-    if (!checkHash(repoPath, opts.expectRepoHash) || !checkHash(globalPath, opts.expectGlobalHash)) return CONFLICT_ERR;
-    const [rParsed, gParsed] = [parseOverlayFile(repoPath), parseOverlayFile(globalPath)];
-    if (!rParsed.ok) return { ok: false, error: rParsed.error };
-    if (!gParsed.ok) return { ok: false, error: gParsed.error };
-    const nextRepo = structuredClone(rParsed.data);
-    const nextGlobal = structuredClone(gParsed.data);
-    let moved = 0;
-    for (const k of opts.keys) {
-      const val = mutateKey(nextRepo, k, "get");
-      if (val !== void 0) {
-        mutateKey(nextGlobal, k, "set", val);
-        mutateKey(nextRepo, k, "del");
-        moved += 1;
-      }
-    }
-    if (moved === 0) return { ok: false, error: "\u5F53\u524D\u4ED3\u5E93\u672A\u8986\u76D6\u6240\u9009\u5B57\u6BB5" };
-    if (nextGlobal["version"] === void 0) nextGlobal["version"] = 1;
-    const invalid = validateCandidateOverlays(nextGlobal, nextRepo, { globalPath, repoPath, globalExists: true, repoExists: true });
-    if (invalid) return { ok: false, error: invalid };
-    ensureGitExcludeBackup(resolvedRepo);
-    writeAtomicWithBackup(globalPath, (0, import_yaml4.stringify)(nextGlobal));
-    writeAtomicWithBackup(repoPath, (0, import_yaml4.stringify)(nextRepo));
-    return { ok: true, globalPath, repoPath };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+  const res = promotePolicyKeys({
+    repoRoot: resolveRepoRoot(opts.repoRoot),
+    keys: opts.keys,
+    ...opts.expectRepoHash !== void 0 ? { expectRepoHash: opts.expectRepoHash } : {},
+    ...opts.expectGlobalHash !== void 0 ? { expectGlobalHash: opts.expectGlobalHash } : {},
+    ...opts.env ? { env: opts.env } : {},
+    ...opts.platform ? { platform: opts.platform } : {}
+  });
+  if (res.ok) return { ok: true, globalPath: res.globalPath, repoPath: res.repoPath };
+  return res.code === "POLICY_CONFLICT" ? { ok: false, conflict: true, error: CONFLICT_MESSAGE } : { ok: false, error: res.error };
 }
 
 // src/apps/plugin/remote-host-service.ts
@@ -15580,14 +18436,15 @@ async function buildPairedEnvSnapshot(envName, options) {
     refreshedAt: nowIso
   };
 }
-var LAYERED_POLICY_MIN_CLI_VERSION = "1.2.0";
+var ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
+var LAYERED_POLICY_MIN_CLI_VERSION = "1.5.0";
 function toLegacyPolicyPatch(patch, envName, cliVersion) {
   if (patch.cross_family?.oracle !== void 0) {
-    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301 Oracle \u8DE8\u5BB6\u65CF\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002` };
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301 Oracle \u8DE8\u5BB6\u65CF\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+\u3002` };
   }
   const hasDisabled = [...patch.roles?.oracle ?? [], ...patch.roles?.reviewer ?? []].some((c) => c.enabled === false);
   if (hasDisabled) {
-    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301\u505C\u7528\u5019\u9009\u6A21\u578B\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002` };
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301\u505C\u7528\u5019\u9009\u6A21\u578B\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+\u3002` };
   }
   const nextReview = patch.cross_family?.reviewer ? { ...patch.review ?? {}, reviewer_family: patch.cross_family.reviewer } : patch.review;
   const legacyPatch = {
@@ -16238,10 +19095,14 @@ function createPluginWorker(deps = {}) {
       const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
       if (ctx.parsed.kind === "paired" && legacyVer) {
         if (ctx.scope === "global") return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
-        const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
-        if (!converted.ok) return { ok: false, error: converted.error };
+        let patchToSend = req.patch;
+        if (compareSemver(legacyVer, ROLE_CROSS_FAMILY_MIN_CLI_VERSION) < 0) {
+          const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
+          if (!converted.ok) return { ok: false, error: converted.error };
+          patchToSend = converted.patch;
+        }
         const startedAt2 = nowFn();
-        const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, converted.patch, effectiveRemoteOps);
+        const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patchToSend, effectiveRemoteOps);
         logDiag({ level: saved2.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt2, detail: saved2.ok ? "saved legacy repo policy" : saved2.error ?? "failed" });
         return finishConfigMutation(ctx, saved2, `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25");
       }
@@ -16475,11 +19336,11 @@ function createPluginWorker(deps = {}) {
             hostsSummary: (snap?.hosts ?? []).map((h) => `${h.label}(${h.stale ? "stale" : "ok"})`).join(", "),
             entries
           });
-          const logsDir = deps.exportLogsDir ?? join10(homedir5(), ".local", "state", "owlgate", "logs");
-          mkdirSync6(logsDir, { recursive: true });
+          const logsDir = deps.exportLogsDir ?? join11(homedir5(), ".local", "state", "owlgate", "logs");
+          mkdirSync5(logsDir, { recursive: true });
           const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-          const filePath = join10(logsDir, `owlgate-diag-${stamp}.log`);
-          writeFileSync5(filePath, content, "utf8");
+          const filePath = join11(logsDir, `owlgate-diag-${stamp}.log`);
+          writeFileSync4(filePath, content, "utf8");
           logDiag({
             level: "info",
             event: "diagnostics.export",

@@ -66,6 +66,8 @@ export type ReviewLoopEvent =
       readonly headSha: string;
       readonly reviewerAlive: boolean;
       readonly totalTokens: number | null;
+      readonly selectedAgent?: string;
+      readonly selectedModel?: string;
     }
   | {
       readonly type: "tampered";
@@ -163,7 +165,7 @@ function mergeFindings(
   for (const item of existing) {
     if (resolved.has(item.id)) {
       byId.set(item.id, { ...item, status: "resolved" });
-    } else if (item.status === "open") {
+    } else if (item.status === "open" || item.status === "upheld") {
       byId.set(item.id, item);
     }
   }
@@ -180,7 +182,23 @@ function mergeFindings(
     });
   }
 
-  return Array.from(byId.values()).filter((f) => f.status === "open");
+  return Array.from(byId.values()).filter((f) => f.status === "open" || f.status === "upheld");
+}
+
+export function shouldAutoArbitrateRound(
+  round: number,
+  arbitrations: number,
+  cfg: Pick<ReviewLoopConfig, "arbitrateAfter" | "maxRounds">,
+): boolean {
+  if (arbitrations >= 2) return false;
+  const nextArbitrateRound =
+    arbitrations === 0
+      ? cfg.arbitrateAfter
+      : Math.min(
+          (arbitrations + 1) * cfg.arbitrateAfter,
+          Math.max(cfg.arbitrateAfter + 1, cfg.maxRounds - 1),
+        );
+  return round >= nextArbitrateRound;
 }
 
 export function stepReviewLoop(
@@ -195,8 +213,11 @@ export function stepReviewLoop(
       const underRoundLimit = state.round > 0 && state.round < cfg.rotateAfterRounds;
       const underTokenLimit =
         event.totalTokens === null || event.totalTokens < cfg.rotateAfterTokens;
+      const sameSelectedModel =
+        (!event.selectedAgent || state.reviewer?.agent === event.selectedAgent) &&
+        (!event.selectedModel || state.reviewer?.model === event.selectedModel);
 
-      if (prevHandle && event.reviewerAlive && underRoundLimit && underTokenLimit) {
+      if (prevHandle && event.reviewerAlive && sameSelectedModel && underRoundLimit && underTokenLimit) {
         return {
           nextState: { ...state, round: nextRound },
           action: {
@@ -212,6 +233,8 @@ export function stepReviewLoop(
       if (state.round > 0) {
         if (!event.reviewerAlive || !prevHandle) {
           reason = "previous reviewer terminal is no longer alive; starting fresh session";
+        } else if (!sameSelectedModel) {
+          reason = "selected reviewer model changed; rotating to fresh session";
         } else if (!underRoundLimit) {
           reason = `reached rotate_after_rounds (${cfg.rotateAfterRounds}); rotating to fresh session`;
         } else if (!underTokenLimit) {
@@ -292,7 +315,7 @@ export function stepReviewLoop(
         };
       }
 
-      if (state.round >= cfg.arbitrateAfter) {
+      if (shouldAutoArbitrateRound(state.round, state.arbitrations, cfg)) {
         return {
           nextState: updated,
           action: {
@@ -313,6 +336,7 @@ export function stepReviewLoop(
     case "arbitration_ruled": {
       const rulingMap = new Map(event.rulings.map((r) => [r.findingId, r]));
       const remaining = state.openFindings.filter((f) => {
+        if (f.severity !== "blocker") return false;
         const ruled = rulingMap.get(f.id);
         return ruled?.ruling !== "overruled";
       });

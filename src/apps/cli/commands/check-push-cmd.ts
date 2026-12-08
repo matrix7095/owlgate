@@ -6,13 +6,14 @@ import {
   resolveRepoForgePort,
 } from "../../../adapters/forge/status-port.js";
 import { defaultV1StateDir } from "../../../adapters/sqlite/store.js";
-import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
-import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import { loadPolicy, parsePolicyOverlayFile, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
 import {
   installPrePushHook,
   resolveDefaultBranch,
   resolveGitDir,
   resolveRepoRoot,
+  runGit,
 } from "../../../adapters/git/index.js";
 import {
   discoverOrcaModelCatalog,
@@ -67,70 +68,104 @@ export function handleCheckPush(
     });
   }
 
-  const targetHeadSha = nonDeleteUpdates[0]?.localSha;
-  const gate = evaluateLocalReviewGate({
-    repoRoot,
-    event: "push",
-    ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
-    ...(targetHeadSha ? { targetHeadSha } : {}),
-  });
-
-  if (gate.decision === "allow") {
-    const warnings: string[] = [];
-    if (gate.notifyBody) warnings.push(gate.notifyBody);
-    const ok = okOutput(
-      "check-push",
-      {
-        allowed: true,
-        reason: gate.reason,
-        ...(gate.headSha ? { headSha: gate.headSha } : {}),
-        elapsedMs: gate.elapsedMs,
-      },
-      warnings,
-    );
-    return {
-      ...ok,
-      ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
-    };
+  const peelCommit = (sha: string): string | null => {
+    try {
+      return runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]);
+    } catch {
+      return null;
+    }
+  };
+  const targetRemote = args.positionals[1]?.trim() || undefined;
+  const targets: Array<{
+    targetHeadSha?: string;
+    targetBaseSha?: string;
+    targetBranch?: string;
+    targetRemote?: string;
+    isNewRemoteRef?: boolean;
+  }> = [];
+  if (nonDeleteUpdates.length > 0) {
+    for (const u of nonDeleteUpdates) {
+      const peeledHead = peelCommit(u.localSha);
+      if (!peeledHead && u.localRef.startsWith("refs/tags/")) continue;
+      const targetBranch = u.localRef.startsWith("refs/heads/")
+        ? u.localRef.slice("refs/heads/".length)
+        : undefined;
+      const isNewRemoteRef = u.remoteSha === ZERO_SHA;
+      const targetBaseSha =
+        u.remoteSha && !isNewRemoteRef ? (peelCommit(u.remoteSha) ?? u.remoteSha) : undefined;
+      targets.push({
+        targetHeadSha: peeledHead ?? u.localSha,
+        ...(targetBaseSha ? { targetBaseSha } : {}),
+        ...(targetBranch ? { targetBranch } : {}),
+        ...(targetRemote ? { targetRemote } : {}),
+        ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
+      });
+    }
+    if (targets.length === 0) {
+      return okOutput("check-push", { allowed: true, reason: "non_commit_tags_only" });
+    }
+  } else {
+    targets.push({});
   }
 
-  const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
-  const err = errorOutput(
+  const warnings: string[] = [];
+  let lastGate: ReturnType<typeof evaluateLocalReviewGate> | null = null;
+  for (const t of targets) {
+    const gate = evaluateLocalReviewGate({
+      repoRoot,
+      event: "push",
+      ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
+      ...(ctx.env ? { env: ctx.env } : {}),
+      ...t,
+    });
+    if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
+    if (gate.decision !== "allow") {
+      const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
+      const err = errorOutput(
+        "check-push",
+        "UNREVIEWED_HEAD",
+        msg,
+        1,
+        'owlgate review --skip --reason "<原因>"',
+        {
+          ...(gate.headSha ? { headSha: gate.headSha } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
+          elapsedMs: gate.elapsedMs,
+        },
+      );
+      return {
+        ...err,
+        plainText: `${[...warnings, msg].join("\n")}\n`,
+      };
+    }
+    lastGate = gate;
+  }
+
+  const gate = lastGate!;
+  const ok = okOutput(
     "check-push",
-    "UNREVIEWED_HEAD",
-    msg,
-    1,
-    'owlgate review --skip --reason "<原因>"',
     {
+      allowed: true,
+      reason: gate.reason,
       ...(gate.headSha ? { headSha: gate.headSha } : {}),
+      ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
+      ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
       elapsedMs: gate.elapsedMs,
     },
+    warnings,
   );
   return {
-    ...err,
-    plainText: `${msg}\n`,
+    ...ok,
+    ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
   };
 }
 
-function readDefaultPolicyTemplate(repoRoot: string): string {
-  const repoDefault = join(repoRoot, "policy", "default.yaml");
-  if (existsSync(repoDefault)) return readFileSync(repoDefault, "utf8");
-  const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync(packaged)) return readFileSync(packaged, "utf8");
+function buildMinimalRepoOverlayTemplate(): string {
   return [
+    "# OwlGate repository policy overlay.",
+    "# Unset fields inherit from global (~/.config/owlgate/policy.yaml) and built-in defaults.",
+    "# Run `owlgate config show` to inspect merged values and field sources.",
     "version: 1",
-    "enforce: true",
-    "roles:",
-    "  oracle:",
-    "    - { agent: claude, model: claude-opus-5-5, effort: xhigh }",
-    "  reviewer:",
-    "    - { agent: codex, model: gpt-6.2-astra, effort: high }",
-    "    - { agent: claude, model: claude-opus-5-5, effort: high }",
-    "rules:",
-    "  - when: { risk: L2 }",
-    "    then: { action: human }",
-    "  - default:",
-    "    then: { action: review }",
     "",
   ].join("\n");
 }
@@ -146,7 +181,7 @@ export async function handleV1Init(
 
   if (!existsSync(policyPath)) {
     mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
-    writeFileSync(policyPath, readDefaultPolicyTemplate(repoRoot), "utf8");
+    writeFileSync(policyPath, buildMinimalRepoOverlayTemplate(), "utf8");
     policyCreated = true;
   }
 
@@ -201,12 +236,36 @@ export async function handleV1Doctor(
     );
   }
 
-  const loadedPolicy = loadPolicy(repoRoot);
+  const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   checks["policy"] = loadedPolicy.ok
-    ? { ok: true, source: loadedPolicy.source, path: loadedPolicy.path, enforce: loadedPolicy.policy.enforce ?? true }
+    ? {
+        ok: true,
+        source: loadedPolicy.source,
+        path: loadedPolicy.path,
+        layers: loadedPolicy.layers,
+        enforce: loadedPolicy.policy.enforce ?? true,
+      }
     : { ok: false, path: loadedPolicy.path, error: loadedPolicy.error };
   if (!loadedPolicy.ok) {
     warnings.push(loadedPolicy.error);
+  } else {
+    warnings.push(...loadedPolicy.warnings);
+    if (loadedPolicy.layers.repo) {
+      const repoOverlay = parsePolicyOverlayFile(loadedPolicy.layers.repo, "repo");
+      const lower = loadPolicy(repoRoot, {
+        ...(ctx.env ? { env: ctx.env } : {}),
+        globalPolicyPath: loadedPolicy.layers.global ?? null,
+        repoPolicyOverride: null,
+      });
+      if (repoOverlay.ok && lower.ok) {
+        const redundant = findRedundantRepoOverrides(repoOverlay.overlay, lower.policy);
+        if (redundant.length > 0) {
+          warnings.push(
+            `Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`,
+          );
+        }
+      }
+    }
   }
 
   let available: { agent: string; model: string; family: string }[] = [];
@@ -234,6 +293,20 @@ export async function handleV1Doctor(
     };
     if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
     if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
+
+    const primaryReviewerEffort =
+      loadedPolicy.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";
+    const effortOverrides: string[] = [];
+    loadedPolicy.policy.rules.forEach((rule, idx) => {
+      if (rule.then.action === "review" && rule.then.effort && rule.then.effort !== primaryReviewerEffort) {
+        effortOverrides.push(`#${idx}(${rule.then.effort})`);
+      }
+    });
+    if (effortOverrides.length > 0) {
+      warnings.push(
+        `Policy rules ${effortOverrides.join(", ")} in ${loadedPolicy.path} override Reviewer candidate effort (${primaryReviewerEffort}); remove rule-level \`effort\` to follow the model effort setting.`,
+      );
+    }
   }
 
   const forgeRes = ctx.forge

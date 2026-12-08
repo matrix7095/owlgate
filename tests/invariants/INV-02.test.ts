@@ -49,4 +49,13 @@ describe("INV-02: changes matching l2-rules.yaml are never auto-decided", () => 
       ),
     );
   });
+
+  it("short-circuits L2 to action=human even if an earlier skip-all rule shadows it", () => {
+    const shadowedPolicy: typeof loadedPolicy.policy = {
+      ...loadedPolicy.policy,
+      rules: [{ when: { paths: ["**"] }, then: { action: "skip" } }, { when: { risk: "L2" }, then: { action: "human" } }, { default: null, then: { action: "review" } }],
+    };
+    const res = decide(shadowedPolicy, { event: "push", changedFiles: [{ path: "auth/login.ts", added: 3, deleted: 1 }], risk: "L2", authorAgent: "claude", authorFamily: "claude", available: [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }], reviewState: null }, glob);
+    expect(res.action).toBe("human");
+  });
 });

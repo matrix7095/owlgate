@@ -14,7 +14,7 @@ import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
-export const CLI_VERSION = "1.1.3";
+export const CLI_VERSION = "1.4.0";
 
 export const CLI_COMMANDS: Readonly<
   Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
@@ -32,7 +32,7 @@ export const CLI_COMMANDS: Readonly<
   pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
   resume: { stability: "stable", summary: "Resume paused dispatches" },
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
-  config: { stability: "stable", summary: "Inspect or update `.owlgate/policy.yaml` (`show` | `set` | `path`)" },
+  config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
