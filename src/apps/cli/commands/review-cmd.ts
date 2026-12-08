@@ -45,7 +45,7 @@ import {
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
   resolveAuthor,
-  resolvePolicyDiffForBase,
+  resolvePolicyDiffForRange,
   resolveReviewBaseSha,
   resolveSessionIdForTerminal,
   SKIP_ESCAPE_COMMAND,
@@ -324,7 +324,7 @@ export async function handleReview(
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
     const changedPaths = changedFiles.map((f) => f.path);
-    const policyDiff = resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, policy);
+    const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
     const riskAssessment = assessRisk(
       { changedPaths, ...(policyDiff ? { policyDiff } : {}) },
       l2Rules,

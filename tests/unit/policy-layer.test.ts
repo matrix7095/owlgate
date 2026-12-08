@@ -613,8 +613,8 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
     expect(l2Dec).toEqual(expect.objectContaining({ action: "human", ruleIndex: -1 }));
   });
 
-  it("prioritizes explicit --from handle over ORCA_PANE_KEY (F2) and detects .owlgate/policy.yaml oracle relaxation at entry points (F1)", async () => {
-    const { resolveAuthor, resolvePolicyDiffForBase } = await import("../../src/apps/cli/commands/review-helpers.js");
+  it("prioritizes --from over ORCA_PANE_KEY (F2) and compares commit revisions for rename/push/preview relaxation (F1, F7, F8, F9)", async () => {
+    const { resolveAuthor, resolvePolicyDiffForRange, resolvePreviewPolicyDiff } = await import("../../src/apps/cli/commands/review-helpers.js");
     const auth = await resolveAuthor(
       {
         orca: {
@@ -627,10 +627,54 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
     );
     expect(auth.authorFamily).toBe("openai");
 
-    const relaxedPolicy: OwlGatePolicy = { ...BASE_POLICY, cross_family: { reviewer: "prefer_cross", oracle: "any" } };
-    const diff = resolvePolicyDiffForBase(process.cwd(), null, [".owlgate/policy.yaml"], relaxedPolicy);
-    expect(diff).toBeDefined();
-    const risk = assessRisk({ changedPaths: [".owlgate/policy.yaml"], ...(diff ? { policyDiff: diff } : {}) }, loadBundledL2Rules(process.cwd()), glob);
-    expect(risk.tier).toBe("L2");
+    const repo = mkdtempSync(join(tmpdir(), "owlgate-b1-diff-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: repo, stdio: "ignore" });
+      mkdirSync(join(repo, ".owlgate"), { recursive: true });
+      const strictYaml = [
+        "version: 1",
+        "cross_family: { reviewer: prefer_cross, oracle: require_cross }",
+        "roles:",
+        "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
+        "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
+        "rules: [{ when: { risk: L2 }, then: { action: human } }, { default: null, then: { action: review } }]",
+      ].join("\n");
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml, "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: repo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      // F1: git-detected rename removing .owlgate/policy.yaml still triggers L2 relaxation
+      execFileSync("git", ["mv", ".owlgate/policy.yaml", ".owlgate/policy.yaml.old"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "rename"], { cwd: repo, stdio: "ignore" });
+      const renameSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const renameDiff = resolvePolicyDiffForRange(repo, baseSha, renameSha);
+      expect(renameDiff).toBeDefined();
+      expect(assessRisk({ changedPaths: [".owlgate/policy.yaml.old"], policyDiff: renameDiff! }, loadBundledL2Rules(repo), glob).tier).toBe("L2");
+
+      // F7: commit-vs-commit ignores uncommitted working copy edits
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml.replace("require_cross", "any"), "utf8");
+      expect(resolvePolicyDiffForRange(repo, baseSha, baseSha)).toBeUndefined();
+
+      // F8: preview diff detects uncommitted working copy relaxation against base/HEAD
+      const loaded = loadPolicy(repo);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        const prevDiff = resolvePreviewPolicyDiff(repo, loaded.policy);
+        expect(prevDiff).toBeDefined();
+        expect(assessRisk({ changedPaths: [".owlgate/policy.yaml"], policyDiff: prevDiff! }, loadBundledL2Rules(repo), glob).tier).toBe("L2");
+      }
+
+      // F9: ordinary L0 unmatched rule labels as 默认规则, not 内核L2强制
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml.replace("rules: [{ when: { risk: L2 }, then: { action: human } }, { default: null, then: { action: review } }]", "rules: [{ when: { risk: L2 }, then: { action: human } }]"), "utf8");
+      const preview = await runCli(["why", "--repo-root", repo], { cwd: repo });
+      const summary = String((preview.output.data as Record<string, unknown> | undefined)?.["summary"] ?? "");
+      expect(summary).toContain("默认规则");
+      expect(summary).not.toContain("内核L2强制");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

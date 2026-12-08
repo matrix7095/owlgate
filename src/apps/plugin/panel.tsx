@@ -1646,7 +1646,9 @@ export default function Panel() {
       : typeof res.ruleIndex === "number"
         ? res.ruleIndex >= 0
           ? `规则 #${res.ruleIndex + 1}`
-          : "内核 L2 强制"
+          : res.action === "human"
+            ? "内核 L2 强制"
+            : "默认规则"
         : "默认规则";
     const testIcon =
       res.agent && res.model ? modelIconPath(res.agent, res.model, isDarkTheme) : null;

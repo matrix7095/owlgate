@@ -234,33 +234,68 @@ export async function resolveAuthor(
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
 }
 
-export function resolvePolicyDiffForBase(
-  repoRoot: string,
-  baseSha: string | null,
-  changedPaths: readonly string[],
-  headPolicy: OwlGatePolicy,
-): PolicyRelaxationInput | undefined {
-  if (!changedPaths.some((p) => p.replace(/^\/+/, "").replace(/\\/g, "/") === POLICY_REL_PATH)) {
-    return undefined;
-  }
-  let raw: string | null = null;
-  if (baseSha) {
-    try {
-      raw = runGitRaw(repoRoot, ["show", `${baseSha}:${POLICY_REL_PATH}`]);
-    } catch {
-      raw = null;
+function readPolicyRawAtRef(repoRoot: string, ref: string | null): string | null {
+  if (ref) {
+    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
+      try {
+        return runGitRaw(repoRoot, ["show", `${ref}:${rel}`]);
+      } catch {
+        // File absent in this revision; try next fallback.
+      }
     }
   }
-  if (raw === null) {
-    const defPath = existsSync(join(repoRoot, "policy", "default.yaml"))
-      ? join(repoRoot, "policy", "default.yaml")
-      : resolvePackagedAsset("policy", "default.yaml");
-    if (defPath && existsSync(defPath)) raw = readFileSync(defPath, "utf8");
-  }
-  if (!raw) return undefined;
+  const packaged = resolvePackagedAsset("policy", "default.yaml");
+  return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : null;
+}
+
+function parsePolicyRaw(raw: string): OwlGatePolicy | null {
   try {
     const checked = validateOwlGatePolicy(parseYaml(raw));
-    return checked.ok ? { previous: checked.value, next: headPolicy } : undefined;
+    return checked.ok ? checked.value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePolicyDiffForRange(
+  repoRoot: string,
+  baseSha: string | null,
+  targetRef: string | null,
+  workingCopyPolicy?: OwlGatePolicy,
+): PolicyRelaxationInput | undefined {
+  const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
+  if (!prevRaw) return undefined;
+  if (targetRef !== null) {
+    const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
+    if (!nextRaw || prevRaw === nextRaw) return undefined;
+    const previous = parsePolicyRaw(prevRaw);
+    const next = parsePolicyRaw(nextRaw);
+    return previous && next ? { previous, next } : undefined;
+  }
+  if (!workingCopyPolicy) return undefined;
+  const previous = parsePolicyRaw(prevRaw);
+  return previous ? { previous, next: workingCopyPolicy } : undefined;
+}
+
+export function resolvePreviewPolicyDiff(
+  repoRoot: string,
+  workingCopyPolicy: OwlGatePolicy,
+): PolicyRelaxationInput | undefined {
+  try {
+    const dirty = runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0;
+    if (dirty) {
+      let headRef: string | null = "HEAD";
+      try {
+        runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+      } catch {
+        headRef = null;
+      }
+      return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy);
+    }
+    const defaultBranch = resolveDefaultBranch(repoRoot);
+    const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+    const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
+    return resolvePolicyDiffForRange(repoRoot, baseSha, "HEAD");
   } catch {
     return undefined;
   }

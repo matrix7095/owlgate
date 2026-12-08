@@ -12423,26 +12423,56 @@ function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   }
   return out;
 }
-function resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, headPolicy) {
-  if (!changedPaths.some((p) => p.replace(/^\/+/, "").replace(/\\/g, "/") === POLICY_REL_PATH)) {
-    return void 0;
-  }
-  let raw = null;
-  if (baseSha) {
-    try {
-      raw = runGitRaw(repoRoot, ["show", `${baseSha}:${POLICY_REL_PATH}`]);
-    } catch {
-      raw = null;
+function readPolicyRawAtRef(repoRoot, ref) {
+  if (ref) {
+    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
+      try {
+        return runGitRaw(repoRoot, ["show", `${ref}:${rel}`]);
+      } catch {
+      }
     }
   }
-  if (raw === null) {
-    const defPath = existsSync5(join6(repoRoot, "policy", "default.yaml")) ? join6(repoRoot, "policy", "default.yaml") : resolvePackagedAsset("policy", "default.yaml");
-    if (defPath && existsSync5(defPath)) raw = readFileSync4(defPath, "utf8");
-  }
-  if (!raw) return void 0;
+  const packaged = resolvePackagedAsset("policy", "default.yaml");
+  return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
+}
+function parsePolicyRaw(raw) {
   try {
     const checked = validateOwlGatePolicy2((0, import_yaml3.parse)(raw));
-    return checked.ok ? { previous: checked.value, next: headPolicy } : void 0;
+    return checked.ok ? checked.value : null;
+  } catch {
+    return null;
+  }
+}
+function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPolicy) {
+  const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
+  if (!prevRaw) return void 0;
+  if (targetRef !== null) {
+    const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
+    if (!nextRaw || prevRaw === nextRaw) return void 0;
+    const previous2 = parsePolicyRaw(prevRaw);
+    const next = parsePolicyRaw(nextRaw);
+    return previous2 && next ? { previous: previous2, next } : void 0;
+  }
+  if (!workingCopyPolicy) return void 0;
+  const previous = parsePolicyRaw(prevRaw);
+  return previous ? { previous, next: workingCopyPolicy } : void 0;
+}
+function resolvePreviewPolicyDiff(repoRoot, workingCopyPolicy) {
+  try {
+    const dirty = runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0;
+    if (dirty) {
+      let headRef = "HEAD";
+      try {
+        runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+      } catch {
+        headRef = null;
+      }
+      return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy);
+    }
+    const defaultBranch = resolveDefaultBranch(repoRoot);
+    const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+    const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
+    return resolvePolicyDiffForRange(repoRoot, baseSha, "HEAD");
   } catch {
     return void 0;
   }
@@ -12499,7 +12529,7 @@ function evaluateLocalReviewGate(input) {
       const glob = new PicomatchGlobMatcher();
       const l2Rules = loadBundledL2Rules(repoRoot);
       const changedPaths = changedFiles.map((f) => f.path);
-      const policyDiff = resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, policyRes.policy);
+      const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
       const risk = assessRisk(
         { changedPaths, ...policyDiff ? { policyDiff } : {} },
         l2Rules,
@@ -14662,7 +14692,12 @@ function runV1PolicyTest(repoPath) {
     const changedFiles = collectChangedFileStats(repoRoot);
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy);
+    const risk = assessRisk(
+      { changedPaths: changedFiles.map((f) => f.path), ...policyDiff ? { policyDiff } : {} },
+      l2Rules,
+      glob
+    );
     const available = discoverOrcaModelCatalog().map((m) => ({
       agent: m.agent,
       model: m.model,

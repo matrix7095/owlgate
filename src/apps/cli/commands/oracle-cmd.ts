@@ -708,7 +708,9 @@ export async function handleOracle(
         trigger: "manual",
         reason:
           oracleMode === "prefer_cross" && pick.crossFamily === false
-            ? `Oracle plan review (${target})（无可用跨家族模型，已用同家族 ${pick.model}）`
+            ? pick.family === "unknown"
+              ? `Oracle plan review (${target})（无可用跨家族模型，已用未知家族模型 ${pick.model}）`
+              : `Oracle plan review (${target})（无可用跨家族模型，已用同家族 ${pick.model}）`
             : `Oracle plan review (${target})`,
         pick,
         headSha,
@@ -840,7 +842,9 @@ export async function handleOracle(
         trigger: "manual",
         reason:
           oracleMode === "prefer_cross" && pick.crossFamily === false
-            ? `Oracle L1 decide (${parsedOpts.question})（无可用跨家族模型，已用同家族 ${pick.model}）`
+            ? pick.family === "unknown"
+              ? `Oracle L1 decide (${parsedOpts.question})（无可用跨家族模型，已用未知家族模型 ${pick.model}）`
+              : `Oracle L1 decide (${parsedOpts.question})（无可用跨家族模型，已用同家族 ${pick.model}）`
             : `Oracle L1 decide (${parsedOpts.question})`,
         pick,
         headSha: null,

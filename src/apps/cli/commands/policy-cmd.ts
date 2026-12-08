@@ -23,7 +23,7 @@ import {
 import { assessRisk } from "../../../kernel/risk.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { resolveAuthor } from "./review-helpers.js";
+import { resolveAuthor, resolvePreviewPolicyDiff } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 
@@ -180,7 +180,9 @@ function buildHumanSummary(data: Record<string, unknown>): string {
     typeof data["ruleIndex"] === "number"
       ? data["ruleIndex"] >= 0
         ? `#${data["ruleIndex"]}`
-        : "内核L2强制"
+        : action === "human"
+          ? "内核L2强制"
+          : "默认规则"
       : "无";
   const reason = typeof data["reason"] === "string" ? data["reason"] : "";
   const agent = typeof data["agent"] === "string" ? data["agent"] : null;
@@ -216,8 +218,9 @@ async function evaluatePolicyForRepo(
   const changedFiles = collectChangedFileStats(repoRoot);
   const glob = new PicomatchGlobMatcher();
   const l2Rules = loadBundledL2Rules(repoRoot);
+  const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy);
   const riskAssessment = assessRisk(
-    { changedPaths: changedFiles.map((f) => f.path) },
+    { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
     l2Rules,
     glob,
   );

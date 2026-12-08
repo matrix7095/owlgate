@@ -18,6 +18,7 @@ import {
 import { assessRisk } from "../../kernel/risk.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import { collectChangedFileStats } from "../cli/commands/policy-cmd.js";
+import { resolvePreviewPolicyDiff } from "../cli/commands/review-helpers.js";
 import { PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
@@ -1029,7 +1030,12 @@ export function runV1PolicyTest(repoPath: string): PolicyTestView {
     const changedFiles = collectChangedFileStats(repoRoot);
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy);
+    const risk = assessRisk(
+      { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
+      l2Rules,
+      glob,
+    );
     const available = discoverOrcaModelCatalog().map((m) => ({
       agent: m.agent,
       model: m.model,
