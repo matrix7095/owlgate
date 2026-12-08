@@ -1566,10 +1566,12 @@ if (args[0] === "worktree" && args[1] === "list") {
           `#!/usr/bin/env sh\nset -eu\nexport ORCA_USER_DATA_PATH='/tmp/orca-data'\nunset BUN_OPTIONS NODE_OPTIONS\nexec '${fakeNode}' '${fakeCli}' "$@"\n`,
           "utf8",
         );
-        const spec = resolveOrcaExecSpec(fakeLauncher, ["host", "list", "--json"], {});
+        const spec = resolveOrcaExecSpec(fakeLauncher, ["host", "list", "--json"], { NODE_OPTIONS: "--no-worker-snapshot", BUN_OPTIONS: "--smol" });
         expect(spec.file).toBe(fakeNode);
         expect(spec.args).toEqual([HAPPY_EYEBALLS_TIMEOUT_FLAG, fakeCli, "host", "list", "--json"]);
         expect(spec.env["ORCA_USER_DATA_PATH"]).toBe("/tmp/orca-data");
+        expect(spec.env["NODE_OPTIONS"]).toBeUndefined();
+        expect(spec.env["BUN_OPTIONS"]).toBeUndefined();
       } finally {
         rmSync(f6Dir, { recursive: true, force: true });
       }

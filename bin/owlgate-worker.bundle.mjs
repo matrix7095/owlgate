@@ -15082,20 +15082,27 @@ ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  const env = withHappyEyeballsEnv(baseEnv);
   if (process.platform !== "win32" && existsSync8(file)) {
     try {
       const st = statSync2(file);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
         const script = readFileSync5(file, "utf8");
-        if (script.startsWith("#!") && /\bunset\b[^\n]*\bNODE_OPTIONS\b/.test(script)) {
+        const unsetMatch = /^\s*unset\s+([^\n]+)$/m.exec(script);
+        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1])) {
           const execMatch = /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script);
           if (execMatch?.[1] && execMatch[2] && existsSync8(execMatch[1]) && existsSync8(execMatch[2])) {
+            const cleanEnv = { ...baseEnv };
+            for (const token of unsetMatch[1].trim().split(/\s+/)) {
+              if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) delete cleanEnv[token];
+            }
             const userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
+            if (userDataMatch?.[1] && !cleanEnv["ORCA_USER_DATA_PATH"]) {
+              cleanEnv["ORCA_USER_DATA_PATH"] = userDataMatch[1];
+            }
             return {
               file: execMatch[1],
               args: [HAPPY_EYEBALLS_TIMEOUT_FLAG, execMatch[2], ...args],
-              env: userDataMatch?.[1] && !env["ORCA_USER_DATA_PATH"] ? { ...env, ORCA_USER_DATA_PATH: userDataMatch[1] } : env
+              env: cleanEnv
             };
           }
         }
@@ -15103,7 +15110,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
     } catch {
     }
   }
-  return { file, args, env };
+  return { file, args, env: withHappyEyeballsEnv(baseEnv) };
 }
 function execFileAsync2(file, args, opts) {
   const spec = resolveOrcaExecSpec(file, args);

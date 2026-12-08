@@ -555,7 +555,6 @@ async function loadScopedPolicy(scopeKey: string, opts: { readonly preserveDirty
   }
   const fallback = read(snapshotAtom)?.policy;
   if (seq === scopedSeq && fallback && (read(selectedHostAtom) || "local") === hostId && (read(settingsScopeAtom) || GLOBAL_SCOPE) === scopeKey) {
-    set(scopedPolicyAtom, { hostId, scopeKey, policy: fallback });
     if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
       syncDraftFromPolicy(fallback, scopeKey);
     }
@@ -2211,8 +2210,8 @@ export default function Panel() {
               const manualUpgradeCmd = isLocal
                 ? npmUpgradeCmd
                 : connPlatform === "win32"
-                  ? `Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs"; ${npmUpgradeCmd}`
-                  : `rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs && ${npmUpgradeCmd}`;
+                  ? `${npmUpgradeCmd}; if ($LASTEXITCODE -eq 0) { $g = Join-Path (npm prefix -g) 'owlgate.cmd'; if (Test-Path -LiteralPath $g) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs", "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd" } }`
+                  : `${npmUpgradeCmd} && { _g="$(npm prefix -g)/bin/owlgate"; [ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs && (grep -q '# owlgate-plugin-shim' ~/.local/bin/owlgate 2>/dev/null && ln -sf "$_g" ~/.local/bin/owlgate || true); }`;
               const globalPolicyPath = snap?.policy?.layers?.global ?? null;
               const repoPolicyPath = snap?.policy?.layers ? (snap.policy.layers.repo ?? null) : (snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null);
               const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;

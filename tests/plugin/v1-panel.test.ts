@@ -1341,7 +1341,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "复制升级命令")[0]!.props["onPress"] as () => void)();
     (findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "复制全局策略路径")[0]!.props["onPress"] as () => void)();
     await Promise.resolve();
-    expect(copied).toEqual(["rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs && npm install -g owlgate@1.1.3", "/home/alice/.config/owlgate/policy.yaml"]);
+    expect(copied[0]).toContain("npm install -g owlgate@1.1.3 && ");
+    expect(copied[1]).toBe("/home/alice/.config/owlgate/policy.yaml");
 
     const failTxt = collectText((await openSys({ ...remoteSnap, dataStale: true, hostError: "ssh reset", connectionStats: { ...remoteSnap.connectionStats!, lastError: "ssh reset" } })).Panel());
     for (const s of ["失败", "未更新 · 最后成功", "ssh reset", "最近 1.8 s · 中位 2.1 s"]) expect(failTxt).toContain(s);
