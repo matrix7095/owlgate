@@ -14,7 +14,6 @@ import {
   IconButton,
   Image,
   Input,
-  KeyValue,
   List,
   ListItem,
   plugin,
@@ -39,11 +38,8 @@ import type {
   ModelOptionView,
   OracleRowView,
   PolicyCandidateView,
-  PolicyRuleSummaryView,
   PolicySavePatch,
   PolicySummaryView,
-  PolicyTestView,
-  PromptTemplateView,
   ReviewerRowView,
   V1ActionResult,
   V1ConfigShowResponse,
@@ -57,11 +53,13 @@ import type {
 } from "./v1-panel-service.js";
 
 type PanelTab = "reviewer" | "oracle";
-type SettingsTab = "review" | "rules" | "system";
+type SettingsTab = "review" | "system";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
 type RoleKey = "reviewer" | "oracle";
+
+const OWLGATE_ICON_PATH = "assets/icon.png";
 
 interface CandidateDraft {
   readonly agent: string;
@@ -114,41 +112,6 @@ const PRESENCE_OPTIONS: readonly { readonly value: "online" | "resting"; readonl
   { value: "resting", label: "休息托管（L1 交 Oracle 代理）" },
 ];
 
-const DEFAULT_PROMPTS: readonly PromptTemplateView[] = [
-  {
-    id: "reviewer",
-    file: "reviewer.md",
-    role: "Reviewer",
-    purpose: "独立审查代码差异、复现阻断问题并给出通过或驳回结论",
-    source: "bundled",
-    path: "prompts/reviewer.md",
-  },
-  {
-    id: "oracle-plan",
-    file: "oracle-plan.md",
-    role: "Oracle · 方案",
-    purpose: "编码前方案评审，判断方案是否通过或需要修改",
-    source: "bundled",
-    path: "prompts/oracle-plan.md",
-  },
-  {
-    id: "oracle-decide",
-    file: "oracle-decide.md",
-    role: "Oracle · 决策",
-    purpose: "休息托管期间代理可逆 L1 决策，附回滚方案或升级人工",
-    source: "bundled",
-    path: "prompts/oracle-decide.md",
-  },
-  {
-    id: "oracle-arbitrate",
-    file: "oracle-arbitrate.md",
-    role: "Oracle · 仲裁",
-    purpose: "争议或连续驳回后介入仲裁，逐条维持或驳回阻断意见",
-    source: "bundled",
-    path: "prompts/oracle-arbitrate.md",
-  },
-];
-
 const PICKER_BOX = {
   direction: "column",
   gap: "xs",
@@ -199,8 +162,6 @@ const staleClockTickAtom = atom<number>(0);
 const lastFetchErrorAtom = atom<string | null>(null);
 let staleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingActionAtom = atom<string | null>(null);
-const testingPolicyAtom = atom<boolean>(false);
-const policyTestAtom = atom<PolicyTestView | null>(null);
 const noticeAtom = atom<NoticeView | null>(null);
 
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
@@ -254,7 +215,7 @@ let manualHostSelected = false;
 const normalizeTab = (raw: string): PanelTab => (raw === "oracle" ? "oracle" : "reviewer");
 
 const normalizeSettingsTab = (raw: string): SettingsTab =>
-  raw === "rules" || raw === "policy" ? "rules" : raw === "system" ? "system" : "review";
+  raw === "system" ? "system" : "review";
 
 function normalizeEffort(raw: string | undefined, fallback: Effort): Effort {
   if (raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh") return raw;
@@ -379,6 +340,41 @@ function formatTokens(tokens: number | null | undefined): string {
   return String(Math.round(tokens));
 }
 
+function formatDurationMs(ms: number | null | undefined): string | null {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 1_000) return null;
+  const totalSec = Math.round(ms / 1_000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return sec > 0 ? `${min}m${String(sec).padStart(2, "0")}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}h${String(remMin).padStart(2, "0")}m` : `${hr}h`;
+}
+
+function resolveRowDurationMs(row: {
+  readonly status: string;
+  readonly running: boolean;
+  readonly durationMs?: number | null;
+  readonly startedAt: string;
+  readonly endedAt?: string | null;
+  readonly updatedAt: string;
+}): number | null {
+  if (row.status === "skipped") return null;
+  if (typeof row.durationMs === "number" && Number.isFinite(row.durationMs) && row.durationMs >= 1_000) {
+    return row.durationMs;
+  }
+  const startMs = Date.parse(row.startedAt);
+  if (!Number.isFinite(startMs)) return null;
+  if (row.running) {
+    const elapsed = Date.now() - startMs;
+    return elapsed >= 1_000 ? elapsed : null;
+  }
+  const endMs = Date.parse(row.endedAt ?? row.updatedAt);
+  if (!Number.isFinite(endMs) || endMs <= startMs) return null;
+  return endMs - startMs;
+}
+
 function formatReviewerBadge(row: ReviewerRowView): string {
   if (row.running) return "审查中";
   const st = row.status.toLowerCase();
@@ -415,9 +411,10 @@ function reviewerSubtitle(row: ReviewerRowView, catalog: readonly ModelOptionVie
   const parsed = parseAgentAndModel(row.agent, row.modelLabel);
   const found = catalog.find((m) => m.agent === parsed.agent && m.model === parsed.model);
   const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
-  const parts = [`第 ${row.round} 轮`];
-  if (row.arbitrated) parts.push("已仲裁");
+  const parts = [row.arbitrated ? `R${row.round}·仲裁` : `R${row.round}`];
   if (mName && mName !== "—") parts.push(mName);
+  const dur = formatDurationMs(resolveRowDurationMs(row));
+  if (dur) parts.push(dur);
   const tok = formatTokens(row.totalTokens);
   if (tok !== "—") parts.push(`${tok} tok`);
   return parts.join(" · ");
@@ -429,6 +426,8 @@ function oracleSubtitle(row: OracleRowView, catalog: readonly ModelOptionView[])
   const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
   const parts: string[] = [];
   if (mName && mName !== "—") parts.push(mName);
+  const dur = formatDurationMs(resolveRowDurationMs(row));
+  if (dur) parts.push(dur);
   const tok = formatTokens(row.totalTokens);
   if (tok !== "—") parts.push(`${tok} tok`);
   return parts.join(" · ") || row.kindLabel;
@@ -442,78 +441,6 @@ function statusTone(status: string): Tone {
   if (status === "human" || status === "skipped") return "warning";
   if (status === "running") return "accent";
   return "neutral";
-}
-
-function fallbackRuleDisplay(r: PolicyRuleSummaryView): {
-  readonly title: string;
-  readonly subtitle?: string;
-  readonly actionLabel: string;
-  readonly actionTone: Tone;
-} {
-  if (r.title && r.actionLabel) {
-    return {
-      title: r.title,
-      ...(r.subtitle ? { subtitle: r.subtitle } : {}),
-      actionLabel: r.actionLabel,
-      actionTone: r.actionTone ?? "neutral",
-    };
-  }
-  const when = (r.when ?? "").trim();
-  const thenStr = (r.then ?? "").trim();
-  let title = "自定义条件";
-  let subtitle: string | undefined;
-  if (when === "default") {
-    title = "其余代码改动（兜底）";
-  } else if (when.includes("risk=L2")) {
-    title = "高风险改动（L2 红线）";
-  } else if (when.includes("paths=")) {
-    const only = when.includes("(only)");
-    const m = /paths=(\[[^\]]+\])/.exec(when);
-    if (m) {
-      try {
-        const arr = JSON.parse(m[1]!) as string[];
-        subtitle = arr.join(" · ");
-      } catch {
-        subtitle = m[1];
-      }
-    }
-    title = only ? "仅改动文档或指定路径" : "涉及关键路径";
-  } else if (when.includes("lines")) {
-    const m = /lines\s*(>=|<=|>|<)?\s*(\d+)/.exec(when);
-    title = m ? `单次改动超过 ${m[2]} 行` : "按改动行数匹配";
-  }
-
-  let actionLabel = "标准审查";
-  let actionTone: Tone = "success";
-  if (thenStr.startsWith("skip")) {
-    actionLabel = "跳过审查";
-    actionTone = "neutral";
-  } else if (thenStr.startsWith("human")) {
-    actionLabel = "人工确认";
-    actionTone = "warning";
-  } else if (thenStr.includes("effort=xhigh")) {
-    actionLabel = "深度审查 · 超高";
-    actionTone = "accent";
-  } else if (thenStr.includes("effort=high")) {
-    actionLabel = "深度审查 · 高";
-    actionTone = "accent";
-  } else if (thenStr.includes("effort=low")) {
-    actionLabel = "快速审查 · 低";
-    actionTone = "success";
-  }
-  return { title, ...(subtitle ? { subtitle } : {}), actionLabel, actionTone };
-}
-
-function formatPolicyTestActionZh(res: PolicyTestView): { readonly label: string; readonly tone: Tone } {
-  const action = (res.action ?? "").toLowerCase();
-  const effort = (res.effort ?? "").toLowerCase();
-  if (action === "skip") return { label: "跳过审查", tone: "neutral" };
-  if (action === "human") return { label: "人工确认", tone: "warning" };
-  if (action === "no_model") return { label: "无可用模型", tone: "warning" };
-  if (effort === "xhigh") return { label: "深度审查 · 超高", tone: "accent" };
-  if (effort === "high") return { label: "深度审查 · 高", tone: "accent" };
-  if (effort === "low") return { label: "快速审查 · 低", tone: "success" };
-  return { label: "标准审查", tone: "success" };
 }
 
 function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string): void {
@@ -629,7 +556,6 @@ function applySnapshot(
     prevScoped && prevScoped.hostId === nextHost && prevScoped.scopeKey === curScope,
   );
   if (contextChanged) {
-    set(policyTestAtom, null);
     if (!preserveScoped) set(scopedPolicyAtom, null);
     set(pendingScopeAtom, null);
   }
@@ -807,7 +733,6 @@ async function switchHost(
   set(pendingScopeAtom, null);
   set(scopedLoadingAtom, false);
   set(scopedPolicyAtom, null);
-  set(policyTestAtom, null);
   set(noticeAtom, null);
   set(lastFetchErrorAtom, null);
   set(draftDirtyAtom, false);
@@ -868,40 +793,6 @@ async function handleJump(target: {
       tone: "danger",
       text: err instanceof Error ? err.message : "跳转会话失败",
     });
-  }
-}
-
-async function handlePolicyTest(repoOverride?: string | null): Promise<void> {
-  set(testingPolicyAtom, true);
-  set(noticeAtom, null);
-  try {
-    const hostId = read(selectedHostAtom) || "local";
-    const snap = read(snapshotAtom);
-    const repoRoot = repoOverride ?? (read(selectedRepoAtom) || snap?.repoRoot || null);
-    const res = await plugin.request<PolicyTestView>(
-      "v1.policyTest",
-      { hostId, ...(repoRoot ? { repoRoot } : {}) },
-      { timeoutMs: REQUEST_TIMEOUT_MS },
-    );
-    if (!res || !res.ok) {
-      set(policyTestAtom, null);
-      set(noticeAtom, {
-        tone: "danger",
-        title: "试跑失败",
-        text: res?.error ?? "策略试跑未返回结果",
-      });
-    } else {
-      set(policyTestAtom, res);
-    }
-  } catch (err) {
-    set(policyTestAtom, null);
-    set(noticeAtom, {
-      tone: "danger",
-      title: "试跑失败",
-      text: err instanceof Error ? err.message : "策略试跑失败",
-    });
-  } finally {
-    set(testingPolicyAtom, false);
   }
 }
 
@@ -1053,10 +944,11 @@ async function initPanel(): Promise<void> {
   }
 }
 
-function BrandIcon(props: { readonly src: string | null }) {
+function BrandIcon(props: { readonly src: string | null; readonly size?: number }) {
   if (!props.src) return null;
+  const px = props.size ?? 16;
   return (
-    <Box width={18} height={18} shrink={false} align="center" justify="center">
+    <Box width={px} height={px} shrink={false} align="center" justify="center">
       <Image src={props.src} alt="" size="full" fit="contain" />
     </Box>
   );
@@ -1092,8 +984,6 @@ export default function Panel() {
   const notice = read(noticeAtom);
   const pending = read(pendingActionAtom);
   const isBusy = pending !== null;
-  const testingPolicy = read(testingPolicyAtom);
-  const policyTest = read(policyTestAtom);
   const models = read(modelsAtom);
   const mState = read(modelsStateAtom);
   const diag = read(diagStateAtom);
@@ -1147,8 +1037,6 @@ export default function Panel() {
       (snap.cliMissing || (snap.cliUpdateAvailable && currentHost?.reachable !== false && !currentHost?.stale)),
   );
   const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
-  const prompts =
-    snap?.prompts && snap.prompts.length > 0 ? snap.prompts : DEFAULT_PROMPTS;
 
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
     ? { tone: "warning", text: "连接中…" }
@@ -1199,7 +1087,6 @@ export default function Panel() {
     set(scopedLoadingAtom, true);
     set(settingsScopeAtom, nextScope);
     if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
-    set(policyTestAtom, null);
     set(draftDirtyAtom, false);
     set(openPickerAtom, null);
     set(pickerQueryAtom, "");
@@ -1476,10 +1363,6 @@ export default function Panel() {
     const familyMode = role === "oracle" ? oracleFamilyDraft : reviewerFamilyDraft;
     const catalogLoaded = (mState.hostId === hostId && mState.fetchedAt !== null) || models.length > 0;
     const catalogComplete = catalogLoaded && !(models.length === 0 && (mState.error || mState.warnings.length > 0));
-    const roleRows = role === "oracle" ? (snap?.oracles ?? []) : (snap?.reviewers ?? []);
-    const scopedRows = scopeRepoRoot ? roleRows.filter((r) => r.worktreePath === scopeRepoRoot) : roleRows;
-    const lastRow = scopedRows[0];
-    const lastRunText = lastRow?.modelLabel ? `上次使用：${lastRow.modelLabel}` : null;
 
     const discoveredAgents = Array.from(new Set(models.map((m) => m.agent)));
     const orderedAgents = Array.from(
@@ -1546,31 +1429,31 @@ export default function Panel() {
       set(pickerQueryAtom, "");
     };
 
+    const roleSourceTag = fieldSourceDesc(`roles.${role}`) ?? fieldSourceDesc(`cross_family.${role}`);
+
     return (
-      <Box key={role} {...SYSTEM_CARD}>
+      <Stack key={role} gap="xs">
         <Row justify="between" align="center" gap="xs">
           <Row gap="xs" align="center">
             <Text size="xs" weight="semibold">{title}</Text>
             <Text size="xs" muted>{list.length > 0 ? `${list.length} 个候选` : "自动选择"}</Text>
+            {roleSourceTag ? <Text size="xs" muted>{roleSourceTag}</Text> : null}
           </Row>
-          {fieldSourceDesc(`roles.${role}`) ? <Text size="xs" muted>{fieldSourceDesc(`roles.${role}`)}</Text> : null}
+          <Box maxWidth={112} shrink={false}>
+            <Select
+              label={`${title} 跨家族`}
+              labelHidden
+              value={familyMode}
+              options={FAMILY_MODE_OPTIONS}
+              disabled={locked}
+              onChange={(v: string) => {
+                set(role === "oracle" ? draftOracleFamilyAtom : draftReviewerFamilyAtom, normalizeFamilyMode(v));
+                markDraftDirty();
+              }}
+            />
+          </Box>
         </Row>
-        {renderFieldActions([`roles.${role}`], locked)}
-
-        <Field {...fieldProps("跨家族", `cross_family.${role}`)}>
-          <Select
-            label={`${title} 跨家族`}
-            labelHidden
-            value={familyMode}
-            options={FAMILY_MODE_OPTIONS}
-            disabled={locked}
-            onChange={(v: string) => {
-              set(role === "oracle" ? draftOracleFamilyAtom : draftReviewerFamilyAtom, normalizeFamilyMode(v));
-              markDraftDirty();
-            }}
-          />
-        </Field>
-        {renderFieldActions([`cross_family.${role}`], locked)}
+        {renderFieldActions([`roles.${role}`, `cross_family.${role}`], locked)}
 
         {list.map((cand, idx) => {
           const isOpen = Boolean(
@@ -1580,21 +1463,21 @@ export default function Panel() {
           const q = curQuery.trim();
           const filtered = isOpen ? filterModels(models, tabAgent, curQuery) : [];
           const modelMeta = models.find((m) => m.agent === cand.agent && m.model === cand.model);
-          const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme);
+          const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
           const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || "选择模型";
-          const candEnabled = cand.enabled !== false;
           const providerUnavailable = mState.warnings.some((w) => {
             const low = w.toLowerCase();
             return low.startsWith(`${cand.agent.toLowerCase()}:`) || low.startsWith("orca:");
           });
-          const availText = catalogLoaded
-            ? modelMeta
-              ? "可用"
-              : !catalogComplete || providerUnavailable
+          const availWarn =
+            catalogLoaded && !modelMeta
+              ? !catalogComplete || providerUnavailable
                 ? "模型目录暂不可用"
-                : "当前主机未安装此模型"
-            : null;
-          const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, EFFORT_LABELS[cand.effort], !candEnabled ? "已停用" : null, availText].filter(Boolean).join(" · ");
+                : "当前主机未安装"
+              : null;
+          const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, EFFORT_LABELS[cand.effort], availWarn]
+            .filter(Boolean)
+            .join(" · ");
           const allowedEfforts =
             modelMeta?.efforts && modelMeta.efforts.length > 0
               ? EFFORT_OPTIONS.filter(
@@ -1607,54 +1490,55 @@ export default function Panel() {
 
           return (
             <Stack key={`${role}-${idx}`} gap="xs">
-              <Box
-                direction="column"
-                gap="xs"
-                border={isOpen ? "accent" : true}
-                radius="sm"
-                background={isOpen || !candEnabled ? "muted" : "card"}
-                padding="xs"
-              >
-                <Row justify="between" align="center" gap="xs">
-                  <Row gap="xs" align="center">
-                    <Badge tone={candEnabled ? (idx === 0 ? "accent" : "neutral") : "neutral"}>{`#${idx + 1}`}</Badge>
-                    {!candEnabled ? <Badge tone="warning">已停用</Badge> : null}
-                  </Row>
-                  <Row gap="none" align="center">
-                    <Switch
-                      label={`启用 ${title} 候选 ${idx + 1}`}
-                      checked={candEnabled}
-                      disabled={locked}
-                      onChange={(checked: boolean) =>
-                        updateCandidates(role, (prev) => prev.map((item, j) => (j === idx ? { ...item, enabled: checked } : item)))
-                      }
-                    />
-                  </Row>
-                </Row>
-                <List label={`${title} 候选 ${idx + 1}`}>
-                  <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
-                    <Row justify="between" align="center" gap="xs">
-                      <Box grow minWidth={0}>
-                        <Row gap="xs" align="center">
-                          <BrandIcon src={candIcon} />
-                          <Box grow minWidth={0}>
-                            <Stack gap="none">
-                              <Text size="xs" weight="medium" muted={!candEnabled} truncate>{candName}</Text>
-                              <Text size="xs" muted truncate>{candMeta}</Text>
-                            </Stack>
-                          </Box>
-                        </Row>
-                      </Box>
-                      <Text size="xs" muted>{isOpen ? "收起" : "切换"}</Text>
-                    </Row>
-                  </ListItem>
-                </List>
-                <Row justify="end" gap="xs" align="center">
-                  <Button size="xs" variant="ghost" disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)}>上移</Button>
-                  <Button size="xs" variant="ghost" disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)}>下移</Button>
-                  <Button size="xs" variant="ghost" disabled={locked} onPress={() => removeItem(idx)}>删除</Button>
-                </Row>
-              </Box>
+              <Row gap="xs" align="center">
+                <Text size="xs" muted weight={idx === 0 ? "semibold" : "regular"}>
+                  {idx + 1}
+                </Text>
+                <Box
+                  grow
+                  minWidth={0}
+                  border={isOpen ? "accent" : true}
+                  radius="sm"
+                  background={isOpen ? "muted" : "card"}
+                >
+                  <List label={`${title} 候选 ${idx + 1}`}>
+                    <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
+                      <Row justify="between" align="center" gap="xs">
+                        <Box grow minWidth={0}>
+                          <Row gap="xs" align="center">
+                            <BrandIcon src={candIcon} size={16} />
+                            <Box grow minWidth={0}>
+                              <Stack gap="none">
+                                <Text size="xs" weight="medium" truncate>{candName}</Text>
+                                <Text size="xs" muted truncate>{candMeta}</Text>
+                              </Stack>
+                            </Box>
+                          </Row>
+                        </Box>
+                        <Text size="xs" muted>{isOpen ? "收起" : "切换"}</Text>
+                      </Row>
+                    </ListItem>
+                  </List>
+                </Box>
+                <IconButton
+                  icon="collapse"
+                  label={`上移 ${title} 候选 ${idx + 1}`}
+                  tooltip="上移一位"
+                  size="xs"
+                  variant="ghost"
+                  disabled={locked || idx === 0}
+                  onPress={() => moveItem(idx, -1)}
+                />
+                <IconButton
+                  icon="delete"
+                  label={`删除 ${title} 候选 ${idx + 1}`}
+                  tooltip="删除候选"
+                  size="xs"
+                  variant="ghost"
+                  disabled={locked}
+                  onPress={() => removeItem(idx)}
+                />
+              </Row>
 
               {isOpen ? (
                 <Box {...PICKER_BOX}>
@@ -1779,7 +1663,7 @@ export default function Panel() {
                                 <Row justify="between" align="center" gap="xs">
                                   <Box grow minWidth={0}>
                                     <Row gap="xs" align="center">
-                                      <BrandIcon src={iconSrc} />
+                                      <BrandIcon src={iconSrc} size={16} />
                                       <Box grow minWidth={0}>
                                         <Stack gap="none">
                                           <Text
@@ -1830,11 +1714,10 @@ export default function Panel() {
           );
         })}
 
-        <Row justify="between" align="center" gap="xs">
+        <Row>
           <Button size="xs" variant="ghost" icon="add" disabled={locked} onPress={addItem}>添加候选</Button>
         </Row>
-        {lastRunText ? <Text size="xs" muted truncate>{lastRunText}</Text> : null}
-      </Box>
+      </Stack>
     );
   };
 
@@ -1853,16 +1736,19 @@ export default function Panel() {
       <List label="Reviewer 记录">
         {rows.map((row) => {
           const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-          const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme);
+          const rowIcon =
+            row.status === "skipped"
+              ? OWLGATE_ICON_PATH
+              : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
           return (
             <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
               <Row justify="between" align="center" gap="xs">
                 <Box grow minWidth={0}>
                   <Row gap="xs" align="center">
-                    <BrandIcon src={rowIcon} />
+                    <BrandIcon src={rowIcon} size={15} />
                     <Box grow minWidth={0}>
                       <Stack gap="none">
-                        <Text size="sm" weight="medium" truncate>
+                        <Text size="xs" weight="medium" truncate>
                           {row.branch}
                         </Text>
                         <Text size="xs" muted truncate>
@@ -1898,16 +1784,16 @@ export default function Panel() {
       <List label="Oracle 记录">
         {rows.map((row) => {
           const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-          const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme);
+          const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
           return (
             <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
               <Row justify="between" align="center" gap="xs">
                 <Box grow minWidth={0}>
                   <Row gap="xs" align="center">
-                    <BrandIcon src={rowIcon} />
+                    <BrandIcon src={rowIcon} size={15} />
                     <Box grow minWidth={0}>
                       <Stack gap="none">
-                        <Text size="sm" weight="medium" truncate>
+                        <Text size="xs" weight="medium" truncate>
                           {`[${row.kindLabel}] ${row.title}`}
                         </Text>
                         <Text size="xs" muted truncate>
@@ -1943,75 +1829,9 @@ export default function Panel() {
     </Tabs>
   );
 
-  const renderPolicyDryRunResult = (res: PolicyTestView, rules: readonly PolicyRuleSummaryView[]) => {
-    const actionInfo = formatPolicyTestActionZh(res);
-    const matchedRule =
-      typeof res.ruleIndex === "number"
-        ? rules.find((r) => r.index === res.ruleIndex)
-        : undefined;
-    const matchedLabel = matchedRule
-      ? fallbackRuleDisplay(matchedRule).title
-      : typeof res.ruleIndex === "number"
-        ? res.ruleIndex >= 0
-          ? `规则 #${res.ruleIndex + 1}`
-          : res.action === "human"
-            ? "内核 L2 强制"
-            : "默认规则"
-        : "默认规则";
-    const testIcon =
-      res.agent && res.model ? modelIconPath(res.agent, res.model, isDarkTheme) : null;
-    const foundModel =
-      res.agent && res.model
-        ? models.find((m) => m.agent === res.agent && m.model === res.model)
-        : undefined;
-    const modelNameText = foundModel ? modelDisplayName(foundModel) : res.model ?? "";
-    const effortZh =
-      EFFORT_LABELS[normalizeEffort(res.effort, "high")] ?? "高";
-    const crossLabel =
-      res.crossFamily === true ? "跨家族" : res.crossFamily === false ? "同家族" : null;
-
-    return (
-      <Box {...RESULT_BOX}>
-        <Row justify="between" align="center" gap="xs">
-          <Row gap="xs" align="center">
-            <Text size="xs" weight="semibold">
-              试跑结果
-            </Text>
-            <Badge tone={actionInfo.tone}>{actionInfo.label}</Badge>
-          </Row>
-          <Button size="xs" variant="ghost" onPress={() => set(policyTestAtom, null)}>
-            收起
-          </Button>
-        </Row>
-        <Text size="xs" muted>
-          {`命中规则：${matchedLabel}`}
-        </Text>
-        {res.agent && res.model ? (
-          <Row gap="xs" align="center">
-            <BrandIcon src={testIcon} />
-            <Box grow minWidth={0}>
-              <Text size="xs" truncate>
-                {`${AGENT_LABELS[res.agent] ?? res.agent} · ${modelNameText} · 强度 ${effortZh}`}
-              </Text>
-            </Box>
-            {crossLabel ? (
-              <Badge tone={res.crossFamily ? "success" : "neutral"}>{crossLabel}</Badge>
-            ) : null}
-          </Row>
-        ) : null}
-        {res.reason ? (
-          <Text size="xs" muted>
-            {res.reason}
-          </Text>
-        ) : null}
-      </Box>
-    );
-  };
-
   const renderSettings = () => {
     const locked = isBusy || !hostReady || scopeLoading;
     const pol = activePol;
-    const rules = pol?.rules ?? [];
     const arbVal = read(draftArbitrateAfterAtom) || "3";
     const maxVal = read(draftMaxRoundsAtom) || "6";
     const rotRoundsVal = read(draftRotateRoundsAtom) || "3";
@@ -2028,8 +1848,8 @@ export default function Panel() {
       if (next === "system") void loadDiagnostics();
     };
     const enforceHint = read(draftEnforceAtom)
-      ? "已开启：推送未过审代码会被拦截（可用 --skip 强制跳过）。"
-      : "已关闭：仅提示未审查，不阻止推送。";
+      ? "未过审拦截推送（可用 --skip 跳过）"
+      : "仅提示未审查，不阻止推送";
 
     return (
       <Stack gap="sm">
@@ -2049,34 +1869,9 @@ export default function Panel() {
           {isDirty ? <Badge tone="accent">未保存</Badge> : null}
         </Row>
 
-        <Select
-          label="作用范围"
-          value={scopeKey}
-          options={scopeOptions}
-          disabled={isBusy}
-          onChange={(nextScope: string) => {
-            if (nextScope === scopeKey) return;
-            if (isDirty) set(pendingScopeAtom, nextScope);
-            else applyScopeSwitch(nextScope);
-          }}
-        />
-
-        {pendingScope ? (
-          <Box {...RESULT_BOX}>
-            <Text size="xs" weight="medium">当前范围有未保存的修改，放弃修改？</Text>
-            <Row gap="xs">
-              <Button size="xs" variant="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Button>
-              <Button size="xs" variant="ghost" onPress={() => set(pendingScopeAtom, null)}>取消</Button>
-            </Row>
-          </Box>
-        ) : null}
-
         <Toolbar label="设置项" gap="xs">
           <Button size="xs" variant={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
             {isDirty ? "审查 •" : "审查"}
-          </Button>
-          <Button size="xs" variant={sTab === "rules" ? "solid" : "ghost"} onPress={() => selectSettingsTab("rules")}>
-            {isDirty ? "规则 •" : "规则"}
           </Button>
           <Button size="xs" variant={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>
             系统
@@ -2084,309 +1879,317 @@ export default function Panel() {
         </Toolbar>
 
         {sTab === "review" ? (
-            <Stack gap="sm">
-              <Row justify="between" align="center" gap="xs">
-                <Text size="xs" muted>
-                  {mState.loading ? "读取模型中…" : `${models.length} 个模型`}
-                </Text>
-                <IconButton
-                  icon="refresh"
-                  label="刷新模型"
-                  tooltip="重新读取模型目录"
-                  size="xs"
-                  variant="ghost"
-                  disabled={mState.loading}
-                  onPress={() => void loadModels(true)}
-                />
-              </Row>
-
-              {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? (
-                <Text size="xs" muted>
-                  未读取到可用模型，详情见「系统」中的诊断提示。
-                </Text>
-              ) : null}
-
-              {renderCandidateEditor("reviewer", "Reviewer")}
-              {renderCandidateEditor("oracle", "Oracle")}
-
-              <Box {...SYSTEM_CARD}>
-                <Field {...fieldProps("推送防线", "enforce", enforceHint)}>
-                  <Switch
-                    label="未过审禁止推送"
-                    checked={read(draftEnforceAtom)}
-                    disabled={locked}
-                    onChange={(checked: boolean) => {
-                      set(draftEnforceAtom, checked);
-                      markDraftDirty();
-                    }}
-                  />
-                </Field>
-                {renderFieldActions(["enforce"], locked)}
+          <Stack gap="sm">
+            <Row justify="between" align="center" gap="xs">
+              <Box shrink={false}>
+                <Text size="xs" muted>作用范围</Text>
               </Box>
-              {renderSaveBar()}
-            </Stack>
-        ) : null}
+              <Box grow minWidth={0}>
+                <Select
+                  label="作用范围"
+                  labelHidden
+                  value={scopeKey}
+                  options={scopeOptions}
+                  disabled={isBusy}
+                  onChange={(nextScope: string) => {
+                    if (nextScope === scopeKey) return;
+                    if (isDirty) set(pendingScopeAtom, nextScope);
+                    else applyScopeSwitch(nextScope);
+                  }}
+                />
+              </Box>
+            </Row>
 
-        {sTab === "rules" ? (
-            <Stack gap="sm">
-              <Stack gap="xs">
-                <Row justify="between" align="center" gap="xs">
-                  <Text size="xs" weight="semibold">匹配规则（按顺序生效）</Text>
-                  <Button
-                    size="xs"
-                    variant="solid"
-                    disabled={testingPolicy || !hostReady || isGlobalScope || !scopeRepoRoot}
-                    onPress={() => void handlePolicyTest(scopeRepoRoot)}
-                  >
-                    {testingPolicy ? "试跑中…" : "试跑当前改动"}
-                  </Button>
+            {pendingScope ? (
+              <Box {...RESULT_BOX}>
+                <Text size="xs" weight="medium">当前范围有未保存的修改，放弃修改？</Text>
+                <Row gap="xs">
+                  <Button size="xs" variant="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Button>
+                  <Button size="xs" variant="ghost" onPress={() => set(pendingScopeAtom, null)}>取消</Button>
                 </Row>
-                {isGlobalScope ? <Text size="xs" muted>选择一个仓库后可试跑</Text> : null}
+              </Box>
+            ) : null}
 
-                {rules.length > 0 ? (
-                  <List label="审查规则">
-                    {rules.map((r) => {
-                      const view = fallbackRuleDisplay(r);
-                      return (
-                        <ListItem key={`rule-${r.index}`}>
-                          <Row justify="between" align="center" gap="xs">
-                            <Box grow minWidth={0}>
-                              <Stack gap="none">
-                                <Text size="xs" weight="medium" truncate>{`${r.index + 1}. ${view.title}`}</Text>
-                                {view.subtitle ? <Text size="xs" muted truncate>{view.subtitle}</Text> : null}
-                              </Stack>
-                            </Box>
-                            <Badge tone={view.actionTone}>{view.actionLabel}</Badge>
-                          </Row>
-                        </ListItem>
-                      );
-                    })}
-                  </List>
-                ) : (
-                  <Text size="xs" muted>暂无规则</Text>
-                )}
+            <Row justify="between" align="center" gap="xs">
+              <Text size="xs" muted>
+                {mState.loading ? "读取模型中…" : `${models.length} 个模型`}
+              </Text>
+              <IconButton
+                icon="refresh"
+                label="刷新模型"
+                tooltip="重新读取模型目录"
+                size="xs"
+                variant="ghost"
+                disabled={mState.loading}
+                onPress={() => void loadModels(true)}
+              />
+            </Row>
 
-                {policyTest && policyTest.ok ? renderPolicyDryRunResult(policyTest, rules) : null}
-              </Stack>
+            {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? (
+              <Text size="xs" muted>
+                未读取到可用模型，详情见「系统」中的排查日志。
+              </Text>
+            ) : null}
 
-              <Collapsible title="高级：循环控制" defaultOpen={false}>
-                <Stack gap="xs">
-                  <Text size="xs" muted>
-                    {`连续驳回 ${arbVal} 轮后交 Oracle 仲裁，最多 ${maxVal} 轮；每 ${rotRoundsVal} 轮或 ${rotTokensDisplay} Token 轮换会话。`}
-                  </Text>
-                  <Row gap="xs">
-                    <Box grow minWidth={0}>
-                      <Field {...fieldProps("自动仲裁（轮）", "review.arbitrate_after")}>
-                        <Input label="自动仲裁（轮）" labelHidden value={read(draftArbitrateAfterAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftArbitrateAfterAtom, v); markDraftDirty(); }} />
-                      </Field>
-                    </Box>
-                    <Box grow minWidth={0}>
-                      <Field {...fieldProps("轮数上限（轮）", "review.max_rounds")}>
-                        <Input label="轮数上限（轮）" labelHidden value={read(draftMaxRoundsAtom)} placeholder="6" disabled={locked} onChange={(v: string) => { set(draftMaxRoundsAtom, v); markDraftDirty(); }} />
-                      </Field>
-                    </Box>
-                  </Row>
-                  <Row gap="xs">
-                    <Box grow minWidth={0}>
-                      <Field {...fieldProps("轮换间隔（轮）", "review.rotate_after_rounds")}>
-                        <Input label="轮换间隔（轮）" labelHidden value={read(draftRotateRoundsAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftRotateRoundsAtom, v); markDraftDirty(); }} />
-                      </Field>
-                    </Box>
-                    <Box grow minWidth={0}>
-                      <Field {...fieldProps("轮换阈值（Token）", "review.rotate_after_tokens")}>
-                        <Input label="轮换阈值（Token）" labelHidden value={read(draftRotateTokensAtom)} placeholder="400000" disabled={locked} onChange={(v: string) => { set(draftRotateTokensAtom, v); markDraftDirty(); }} />
-                      </Field>
-                    </Box>
-                  </Row>
-                  {renderFieldActions(["review.arbitrate_after", "review.max_rounds", "review.rotate_after_rounds", "review.rotate_after_tokens"], locked)}
-                </Stack>
-              </Collapsible>
+            {renderCandidateEditor("reviewer", "Reviewer")}
+            <Separator />
+            {renderCandidateEditor("oracle", "Oracle")}
+            <Separator />
 
-              {renderSaveBar()}
+            <Stack gap="xs">
+              <Field {...fieldProps("推送防线", "enforce", enforceHint)}>
+                <Switch
+                  label="未过审禁止推送"
+                  checked={read(draftEnforceAtom)}
+                  disabled={locked}
+                  onChange={(checked: boolean) => {
+                    set(draftEnforceAtom, checked);
+                    markDraftDirty();
+                  }}
+                />
+              </Field>
+              {renderFieldActions(["enforce"], locked)}
             </Stack>
+
+            <Collapsible title="高级：循环控制" defaultOpen={false}>
+              <Stack gap="xs">
+                <Text size="xs" muted>
+                  {`连续驳回 ${arbVal} 轮后交 Oracle 仲裁，最多 ${maxVal} 轮；每 ${rotRoundsVal} 轮或 ${rotTokensDisplay} Token 轮换会话。`}
+                </Text>
+                <Row gap="xs">
+                  <Box grow minWidth={0}>
+                    <Field {...fieldProps("自动仲裁（轮）", "review.arbitrate_after")}>
+                      <Input label="自动仲裁（轮）" labelHidden value={read(draftArbitrateAfterAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftArbitrateAfterAtom, v); markDraftDirty(); }} />
+                    </Field>
+                  </Box>
+                  <Box grow minWidth={0}>
+                    <Field {...fieldProps("轮数上限（轮）", "review.max_rounds")}>
+                      <Input label="轮数上限（轮）" labelHidden value={read(draftMaxRoundsAtom)} placeholder="6" disabled={locked} onChange={(v: string) => { set(draftMaxRoundsAtom, v); markDraftDirty(); }} />
+                    </Field>
+                  </Box>
+                </Row>
+                <Row gap="xs">
+                  <Box grow minWidth={0}>
+                    <Field {...fieldProps("轮换间隔（轮）", "review.rotate_after_rounds")}>
+                      <Input label="轮换间隔（轮）" labelHidden value={read(draftRotateRoundsAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftRotateRoundsAtom, v); markDraftDirty(); }} />
+                    </Field>
+                  </Box>
+                  <Box grow minWidth={0}>
+                    <Field {...fieldProps("轮换阈值（Token）", "review.rotate_after_tokens")}>
+                      <Input label="轮换阈值（Token）" labelHidden value={read(draftRotateTokensAtom)} placeholder="400000" disabled={locked} onChange={(v: string) => { set(draftRotateTokensAtom, v); markDraftDirty(); }} />
+                    </Field>
+                  </Box>
+                </Row>
+                {renderFieldActions(["review.arbitrate_after", "review.max_rounds", "review.rotate_after_rounds", "review.rotate_after_tokens"], locked)}
+              </Stack>
+            </Collapsible>
+
+            {renderSaveBar()}
+          </Stack>
         ) : null}
 
         {sTab === "system" ? (
-            (() => {
-              const isLocal = hostId === "local";
-              const stats = snap?.connectionStats;
-              const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
-              const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
-              const connLastOkAtMs = stats?.lastOkAt ?? (Number.isFinite(parsedLastOk) ? parsedLastOk : null);
-              const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
-              const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
-              const connBadge: { readonly tone: Tone; readonly label: string } =
-                !snap || (isRefreshing && isStaleSnapshot && !connError) ? { tone: "warning", label: "连接中…" }
-                : connFailed || snap.cliMissing ? { tone: "danger", label: "失败" }
-                : { tone: "success", label: "已连接" };
-              const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
-              const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
-              const showLatencySkeleton = !isLocal && (isLoading || (isRefreshing && !hasLatency));
-              const npmUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
-              const manualUpgradeCmd = isLocal
-                ? npmUpgradeCmd
-                : connPlatform === "win32"
-                  ? `${npmUpgradeCmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd'; $n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source; $nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' }; if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null; if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd"; $i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; $owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' -or $_ -like '*\\owlgate\\bin\\owlgate.mjs*' })); if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null; $t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd"; [IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"', "set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false; if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } }; if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } else { Remove-Item -Force -ErrorAction SilentlyContinue $t } } elseif (Test-Path -LiteralPath $s -PathType Leaf) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp }; if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } } } } }`
-                  : `${npmUpgradeCmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate"; [ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && { if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s"; elif [ -f "$_s" ] && [ ! -L "$_s" ] && (grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null || grep -Fq '/share/owlgate/bin/owlgate.mjs' "$_s" 2>/dev/null); then ln -sf "$_g" "$_s"; fi; } && PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs; }`;
-              const globalPolicyPath = snap?.policy?.layers?.global ?? null;
-              const repoPolicyPath = snap?.policy?.layers ? (snap.policy.layers.repo ?? null) : (snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null);
-              const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;
-              const catalogFetchedAt = useLocalModels ? mState.fetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
-              const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
-              const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
-              const renderSysRow = (label: string, right: unknown) => (
-                <Row justify="between" align="center" gap="xs"><Text size="xs" muted>{label}</Text><Box minWidth={0}>{right}</Box></Row>
-              );
-              const renderCopyPathRow = (label: string, fullPath: string | null, emptyText: string, copyLabel: string, okMsg: string) => (
-                <Row justify="between" align="center" gap="xs">
-                  <Text size="xs" muted>{label}</Text>
-                  <Box grow minWidth={0}>
-                    <Row justify="end" align="center" gap="xs">
-                      <Box grow minWidth={0}><Text size="xs" muted={!fullPath} truncate>{fullPath ? abbreviateHomePath(fullPath) : emptyText}</Text></Box>
-                      {fullPath ? <IconButton icon="copy" label={copyLabel} tooltip={copyLabel} size="xs" variant="ghost" onPress={() => copyTextWithNotice(fullPath, okMsg)} /> : null}
+          (() => {
+            const isLocal = hostId === "local";
+            const stats = snap?.connectionStats;
+            const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
+            const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
+            const connLastOkAtMs = stats?.lastOkAt ?? (Number.isFinite(parsedLastOk) ? parsedLastOk : null);
+            const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
+            const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
+            const connBadge: { readonly tone: Tone; readonly label: string } =
+              !snap || (isRefreshing && isStaleSnapshot && !connError) ? { tone: "warning", label: "连接中…" }
+              : connFailed || snap.cliMissing ? { tone: "danger", label: "失败" }
+              : { tone: "success", label: "已连接" };
+            const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
+            const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
+            const showLatencySkeleton = !isLocal && (isLoading || (isRefreshing && !hasLatency));
+            const modeBadge: { readonly tone: Tone; readonly label: string } = snap?.paused
+              ? { tone: "warning", label: "已暂停" }
+              : snap?.presence === "resting"
+                ? { tone: "accent", label: "托管中" }
+                : { tone: "success", label: "在线" };
+            const npmUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
+            const manualUpgradeCmd = isLocal
+              ? npmUpgradeCmd
+              : connPlatform === "win32"
+                ? `${npmUpgradeCmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd'; $n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source; $nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' }; if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null; if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd"; $i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; $owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' -or $_ -like '*\\owlgate\\bin\\owlgate.mjs*' })); if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null; $t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd"; [IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"', "set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false; if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } }; if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } else { Remove-Item -Force -ErrorAction SilentlyContinue $t } } elseif (Test-Path -LiteralPath $s -PathType Leaf) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp }; if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } } } } }`
+                : `${npmUpgradeCmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate"; [ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && { if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s"; elif [ -f "$_s" ] && [ ! -L "$_s" ] && (grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null || grep -Fq '/share/owlgate/bin/owlgate.mjs' "$_s" 2>/dev/null); then ln -sf "$_g" "$_s"; fi; } && PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs; }`;
+            const globalPolicyPath = snap?.policy?.layers?.global ?? null;
+            const repoPolicyPath = snap?.policy?.layers ? (snap.policy.layers.repo ?? null) : (snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null);
+            const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;
+            const catalogFetchedAt = useLocalModels ? mState.fetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
+            const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
+            const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
+            const cliVersionText = snap?.cliMissing
+              ? "未安装"
+              : snap?.cliVersion
+                ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}`
+                : "—";
+            const renderSysRow = (label: string, right: unknown) => (
+              <Row justify="between" align="center" gap="xs">
+                <Box shrink={false}><Text size="xs" muted>{label}</Text></Box>
+                <Box minWidth={0}>{right}</Box>
+              </Row>
+            );
+            const renderCopyPathRow = (label: string, fullPath: string | null, emptyText: string, copyLabel: string, okMsg: string) => (
+              <Row justify="between" align="center" gap="xs">
+                <Box shrink={false}><Text size="xs" muted>{label}</Text></Box>
+                <Box grow minWidth={0}>
+                  <Row justify="end" align="center" gap="xs">
+                    <Box grow minWidth={0}><Text size="xs" muted={!fullPath} truncate>{fullPath ? abbreviateHomePath(fullPath) : emptyText}</Text></Box>
+                    {fullPath ? <IconButton icon="copy" label={copyLabel} tooltip={copyLabel} size="xs" variant="ghost" onPress={() => copyTextWithNotice(fullPath, okMsg)} /> : null}
+                  </Row>
+                </Box>
+              </Row>
+            );
+            return (
+              <Stack gap="sm">
+                <Box {...SYSTEM_CARD}>
+                  <Row justify="between" align="center" gap="xs">
+                    <Text size="xs" weight="semibold">主机连接</Text>
+                    <Badge tone={connBadge.tone}>{connBadge.label}</Badge>
+                  </Row>
+                  {connFailed ? (
+                    <Stack gap="none">
+                      <Text size="xs" tone="warning">{connLastOkAtMs != null ? `未更新 · 最后成功 ${formatClockTime(new Date(connLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
+                      <Text size="xs" tone="danger" truncate>{connError}</Text>
+                    </Stack>
+                  ) : null}
+                  {renderSysRow("主机", <Text size="xs" truncate>{`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`}</Text>)}
+                  {renderSysRow("延时", isLocal ? <Text size="xs">本机</Text> : showLatencySkeleton ? <Skeleton shape="text" lines={1} label="读取延时" /> : hasLatency ? <Text size="xs">{`最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats?.medianRoundTripMs)}`}</Text> : <Text size="xs" muted>—</Text>)}
+                  {renderSysRow("上次成功", isLoading ? <Skeleton shape="text" lines={1} label="读取上次成功时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} /> : <Text size="xs" muted>—</Text>)}
+                  {renderSysRow("通道", <Text size="xs" truncate>{connChannel}</Text>)}
+                  {!isLocal ? (
+                    <Row gap="xs">
+                      <Button size="xs" variant="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>
+                        {pending === "ping" ? "测速中…" : "测速"}
+                      </Button>
                     </Row>
-                  </Box>
-                </Row>
-              );
-              return (
-                <Stack gap="sm">
-                  <Box {...SYSTEM_CARD}>
-                    <Row justify="between" align="center" gap="xs"><Text size="xs" weight="semibold">连接</Text><Badge tone={connBadge.tone}>{connBadge.label}</Badge></Row>
-                    {connFailed ? (
-                      <Stack gap="none">
-                        <Text size="xs" tone="warning">{connLastOkAtMs != null ? `未更新 · 最后成功 ${formatClockTime(new Date(connLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
-                        <Text size="xs" tone="danger" truncate>{connError}</Text>
-                      </Stack>
-                    ) : null}
-                    {renderSysRow("主机", <Text size="xs" truncate>{`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`}</Text>)}
-                    {renderSysRow("延时", isLocal ? <Text size="xs">本机</Text> : showLatencySkeleton ? <Skeleton shape="text" lines={1} label="读取延时" /> : hasLatency ? <Text size="xs">{`最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats?.medianRoundTripMs)}`}</Text> : <Text size="xs" muted>—</Text>)}
-                    {renderSysRow("上次成功", isLoading ? <Skeleton shape="text" lines={1} label="读取上次成功时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} /> : <Text size="xs" muted>—</Text>)}
-                    {renderSysRow("通道", <Text size="xs" truncate>{connChannel}</Text>)}
-                    <Select label="休息托管" value={snap?.presence ?? "online"} options={PRESENCE_OPTIONS} disabled={locked} onChange={(v: string) => handleSetPresence(v === "resting" ? "resting" : "online")} />
-                    {!isLocal ? <Row gap="xs"><Button size="xs" variant="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>{pending === "ping" ? "测速中…" : "测速"}</Button></Row> : null}
-                  </Box>
+                  ) : null}
+                </Box>
 
-                  <Box {...SYSTEM_CARD}>
+                <Box {...SYSTEM_CARD}>
+                  <Row justify="between" align="center" gap="xs">
+                    <Text size="xs" weight="semibold">运行模式</Text>
+                    <Badge tone={modeBadge.tone}>{modeBadge.label}</Badge>
+                  </Row>
+                  <Select
+                    label="休息托管"
+                    value={snap?.presence ?? "online"}
+                    options={PRESENCE_OPTIONS}
+                    disabled={locked}
+                    onChange={(v: string) => handleSetPresence(v === "resting" ? "resting" : "online")}
+                  />
+                  <Switch
+                    label="暂停自动派发"
+                    checked={Boolean(snap?.paused)}
+                    disabled={locked}
+                    onChange={(checked: boolean) => handleSetPaused(checked)}
+                  />
+                </Box>
+
+                <Box {...SYSTEM_CARD}>
+                  <Row justify="between" align="center" gap="xs">
+                    <Text size="xs" weight="semibold">版本与维护</Text>
+                    {snap && !snap.cliMissing && snap.cliUpdateAvailable ? <Badge tone="warning">版本过旧</Badge> : null}
+                  </Row>
+                  {renderSysRow("插件", <Text size="xs">{`v${snap?.pluginVersion ?? "—"}`}</Text>)}
+                  {renderSysRow("CLI", <Text size="xs">{cliVersionText}</Text>)}
+                  {snap?.localCliPath
+                    ? renderCopyPathRow("路径", snap.localCliPath, "—", "复制 CLI 路径", "CLI 路径已复制")
+                    : null}
+                  {snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
                     <Row justify="between" align="center" gap="xs">
-                      <Text size="xs" weight="semibold">版本</Text>
-                      {snap && !snap.cliMissing && snap.cliUpdateAvailable ? <Badge tone="warning">版本过旧</Badge> : null}
+                      <Box grow minWidth={0}><Text size="xs" muted truncate>{manualUpgradeCmd}</Text></Box>
+                      <IconButton icon="copy" label="复制升级命令" tooltip="复制升级命令" size="xs" variant="ghost" onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")} />
                     </Row>
-                    <KeyValue items={[
-                      { label: "插件", value: `v${snap?.pluginVersion ?? "—"}` },
-                      { label: "CLI", value: snap?.cliMissing ? "未安装" : snap?.cliVersion ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}` : "—" },
-                      ...(snap?.localCliPath ? [{ label: "路径", value: abbreviateHomePath(snap.localCliPath), code: true }] : []),
-                    ]} />
-                    {snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
-                      <Row justify="between" align="center" gap="xs">
-                        <Box grow minWidth={0}><Text size="xs" muted truncate>{manualUpgradeCmd}</Text></Box>
-                        <IconButton icon="copy" label="复制升级命令" tooltip="复制升级命令" size="xs" variant="ghost" onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")} />
-                      </Row>
+                  ) : null}
+                  <Row gap="xs" wrap>
+                    {snap?.cliMissing ? (
+                      <Button size="xs" variant="solid" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装 CLI"}</Button>
+                    ) : snap?.cliUpdateAvailable && targetCliVersion ? (
+                      <Button size="xs" variant="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Button>
                     ) : null}
-                    <Row gap="xs" wrap>
-                      {snap?.cliMissing ? (
-                        <Button size="xs" variant="solid" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装 CLI"}</Button>
-                      ) : snap?.cliUpdateAvailable && targetCliVersion ? (
-                        <Button size="xs" variant="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Button>
-                      ) : null}
-                      <Button size="xs" variant="outline" disabled={isBusy} onPress={handleCheckUpdate}>{pending === "check-update" ? "检查中…" : "检查更新"}</Button>
-                      {snap && !snap.cliMissing ? <Button size="xs" variant="ghost" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? "重装中…" : "重装"}</Button> : null}
+                    <Button size="xs" variant="outline" disabled={isBusy} onPress={handleCheckUpdate}>{pending === "check-update" ? "检查中…" : "检查更新"}</Button>
+                    {snap && !snap.cliMissing ? <Button size="xs" variant="ghost" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? "重装中…" : "重装"}</Button> : null}
+                  </Row>
+                </Box>
+
+                <Collapsible
+                  title="排查日志"
+                  description={
+                    diag.hostId === hostId && diag.count > 0
+                      ? `${diag.count} 条`
+                      : diagnostics.length > 0
+                        ? `${diagnostics.length} 条告警`
+                        : "暂无记录"
+                  }
+                >
+                  <Stack gap="xs">
+                    <Row gap="xs" align="center">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="download"
+                        disabled={diag.loading && diag.hostId !== hostId}
+                        onPress={handleExportDiagnostics}
+                      >
+                        导出
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="copy"
+                        disabled={diag.loading && diag.hostId !== hostId}
+                        onPress={handleCopyDiagnostics}
+                      >
+                        复制
+                      </Button>
+                      <IconButton
+                        icon="refresh"
+                        label="刷新日志"
+                        tooltip="刷新日志"
+                        size="xs"
+                        variant="ghost"
+                        disabled={diag.loading}
+                        onPress={() => void loadDiagnostics()}
+                      />
+                      <IconButton
+                        icon="delete"
+                        label="清空日志"
+                        tooltip="清空当前主机日志"
+                        size="xs"
+                        variant="ghost"
+                        disabled={diag.count === 0}
+                        onPress={handleClearDiagnostics}
+                      />
                     </Row>
-                  </Box>
+                    <CodeView
+                      code={getCurrentDiagText()}
+                      language="log"
+                      maxHeight="md"
+                      wrap
+                    />
+                  </Stack>
+                </Collapsible>
 
-                  <Box {...SYSTEM_CARD}>
-                    <Text size="xs" weight="semibold">策略来源</Text>
-                    {renderCopyPathRow("全局", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
+                <Collapsible
+                  title="环境详情"
+                  description={catalogFetchedAt != null ? `${catalogCount} 个模型` : "策略路径与模型目录"}
+                >
+                  <Stack gap="xs">
+                    {renderCopyPathRow("全局策略", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
                     {renderCopyPathRow("仓库覆盖", repoPolicyPath, "无覆盖", "复制仓库策略路径", "仓库策略路径已复制")}
-                  </Box>
-
-                  <Box {...SYSTEM_CARD}>
-                    <Text size="xs" weight="semibold">模型目录</Text>
+                    <Separator />
                     {renderSysRow("模型数量", <Text size="xs" muted={catalogFetchedAt == null}>{catalogFetchedAt != null ? `${catalogCount} 个` : "—"}</Text>)}
                     {renderSysRow("上次读取", catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} /> : <Text size="xs" muted>—</Text>)}
                     {renderSysRow("告警", <Text size="xs">{`${catalogWarnings} 条`}</Text>)}
-                  </Box>
-
-              <Collapsible
-                title="排查日志"
-                description={
-                  diag.hostId === hostId && diag.count > 0
-                    ? `${diag.count} 条`
-                    : diagnostics.length > 0
-                      ? `${diagnostics.length} 条告警`
-                      : "暂无记录"
-                }
-              >
-                <Stack gap="xs">
-                  <Row gap="xs" align="center">
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon="download"
-                      disabled={diag.loading && diag.hostId !== hostId}
-                      onPress={handleExportDiagnostics}
-                    >
-                      导出
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon="copy"
-                      disabled={diag.loading && diag.hostId !== hostId}
-                      onPress={handleCopyDiagnostics}
-                    >
-                      复制
-                    </Button>
-                    <IconButton
-                      icon="refresh"
-                      label="刷新日志"
-                      tooltip="刷新日志"
-                      size="xs"
-                      variant="ghost"
-                      disabled={diag.loading}
-                      onPress={() => void loadDiagnostics()}
-                    />
-                    <IconButton
-                      icon="delete"
-                      label="清空日志"
-                      tooltip="清空当前主机日志"
-                      size="xs"
-                      variant="ghost"
-                      disabled={diag.count === 0}
-                      onPress={handleClearDiagnostics}
-                    />
-                  </Row>
-                  <CodeView
-                    code={getCurrentDiagText()}
-                    language="log"
-                    maxHeight="md"
-                    wrap
-                  />
-                </Stack>
-              </Collapsible>
-
-              <Collapsible
-                title="提示词模板"
-                description={`${prompts.length} 个模板`}
-              >
-                <Stack gap="xs">
-                  <List label="提示词模板">
-                    {prompts.map((p) => (
-                      <ListItem
-                        key={p.id}
-                        title={`${p.role} · ${p.path}`}
-                        description={p.purpose}
-                        icon="file-text"
-                      />
-                    ))}
-                  </List>
-                  <Text size="xs" muted>
-                    可在仓库 .owlgate/prompts/ 覆盖默认提示词模板。
-                  </Text>
-                </Stack>
-              </Collapsible>
-            </Stack>
-              );
-            })()
+                  </Stack>
+                </Collapsible>
+              </Stack>
+            );
+          })()
         ) : null}
       </Stack>
     );
@@ -2491,182 +2294,186 @@ export default function Panel() {
           : null;
 
   return (
-    <Box direction="column" gap="sm" minHeight="100%">
-      <Row justify="between" align="center" gap="xs">
-        <Row gap="xs" align="center">
-          <Heading level={3}>OwlGate</Heading>
-          <Badge tone={headerStatus.tone}>{headerStatus.text}</Badge>
-        </Row>
-        <Row gap="none" align="center">
-          <Box maxWidth={140}>
-            <Select
-              label="服务器主机"
-              labelHidden
-              value={hostId}
-              options={hostOptions}
-              onChange={(v: string) => void switchHost(v, { manual: true })}
-            />
-          </Box>
-          <IconButton
-            icon="refresh"
-            label="刷新"
-            tooltip="刷新当前主机状态"
-            size="xs"
-            variant="ghost"
-            disabled={isRefreshing}
-            onPress={() => void refreshSnapshot(undefined, true)}
-          />
-        </Row>
-      </Row>
-
-      {unifiedNotice ? (
-        <Callout
-          tone={unifiedNotice.tone}
-          {...(unifiedNotice.title ? { title: unifiedNotice.title } : {})}
-        >
-          <Row justify="between" align="center" gap="xs" wrap>
-            <Box grow minWidth={0}>
-              <Text size="xs">{unifiedNotice.text}</Text>
-            </Box>
-            {unifiedNotice.action ? (
-              <Button
-                size="xs"
-                variant="solid"
-                {...(unifiedNotice.action.tone ? { tone: unifiedNotice.action.tone } : {})}
-                {...(unifiedNotice.action.icon ? { icon: unifiedNotice.action.icon } : {})}
-                disabled={cliActionLocked}
-                onPress={unifiedNotice.action.onPress}
-              >
-                {unifiedNotice.action.label}
-              </Button>
-            ) : null}
-            {unifiedNotice.dismissible ? (
-              <Button size="xs" variant="ghost" onPress={() => set(noticeAtom, null)}>
-                关闭
-              </Button>
-            ) : null}
+    <Box direction="column" gap="xs" height="100%" minHeight={0}>
+      <Box direction="column" gap="xs" shrink={false}>
+        <Row justify="between" align="center" gap="xs">
+          <Row gap="xs" align="center">
+            <Heading level={3}>OwlGate</Heading>
+            <Badge tone={headerStatus.tone}>{headerStatus.text}</Badge>
           </Row>
-        </Callout>
-      ) : null}
-
-      {isLoading ? (
-        <Row gap="xs" align="center">
-          <Spinner label={`正在连接 ${hostLabel}…`} labelHidden />
-          <Text size="xs" muted>{`连接 ${hostLabel}…`}</Text>
+          <Row gap="none" align="center">
+            <Box maxWidth={140}>
+              <Select
+                label="服务器主机"
+                labelHidden
+                value={hostId}
+                options={hostOptions}
+                onChange={(v: string) => void switchHost(v, { manual: true })}
+              />
+            </Box>
+            <IconButton
+              icon="refresh"
+              label="刷新"
+              tooltip="刷新当前主机状态"
+              size="xs"
+              variant="ghost"
+              disabled={isRefreshing}
+              onPress={() => void refreshSnapshot(undefined, true)}
+            />
+          </Row>
         </Row>
-      ) : null}
 
-      <Box direction="column" gap="sm" grow>
+        {unifiedNotice ? (
+          <Callout
+            tone={unifiedNotice.tone}
+            {...(unifiedNotice.title ? { title: unifiedNotice.title } : {})}
+          >
+            <Row justify="between" align="center" gap="xs" wrap>
+              <Box grow minWidth={0}>
+                <Text size="xs">{unifiedNotice.text}</Text>
+              </Box>
+              {unifiedNotice.action ? (
+                <Button
+                  size="xs"
+                  variant="solid"
+                  {...(unifiedNotice.action.tone ? { tone: unifiedNotice.action.tone } : {})}
+                  {...(unifiedNotice.action.icon ? { icon: unifiedNotice.action.icon } : {})}
+                  disabled={cliActionLocked}
+                  onPress={unifiedNotice.action.onPress}
+                >
+                  {unifiedNotice.action.label}
+                </Button>
+              ) : null}
+              {unifiedNotice.dismissible ? (
+                <Button size="xs" variant="ghost" onPress={() => set(noticeAtom, null)}>
+                  关闭
+                </Button>
+              ) : null}
+            </Row>
+          </Callout>
+        ) : null}
+
+        {isLoading ? (
+          <Row gap="xs" align="center">
+            <Spinner label={`正在连接 ${hostLabel}…`} labelHidden />
+            <Text size="xs" muted>{`连接 ${hostLabel}…`}</Text>
+          </Row>
+        ) : null}
+      </Box>
+
+      <Box direction="column" gap="sm" grow minHeight={0} scroll="y">
         {inSettings ? renderSettings() : renderMain()}
       </Box>
 
-      <Separator />
-      <Row justify="between" align="center" gap="xs">
-        <Box grow minWidth={0}>
-          <Row gap="xs" align="center">
-            {snap?.cliMissing ? (
-              <Row gap="xs" align="center">
+      <Box direction="column" gap="xs" shrink={false}>
+        <Separator />
+        <Row justify="between" align="center" gap="xs">
+          <Box grow minWidth={0}>
+            <Row gap="xs" align="center">
+              {snap?.cliMissing ? (
+                <Row gap="xs" align="center">
+                  <Text size="xs" muted truncate>
+                    {`v${snap.pluginVersion}`}
+                  </Text>
+                  <Badge tone="danger">CLI 未装</Badge>
+                  <Button
+                    size="xs"
+                    variant="solid"
+                    icon="download"
+                    tooltip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`}
+                    disabled={cliActionLocked}
+                    onPress={() => handleInstallCli()}
+                  >
+                    {pending === "install-cli" ? "安装中…" : "安装"}
+                  </Button>
+                </Row>
+              ) : snap?.cliVersion && snap.cliUpdateAvailable ? (
+                <Row gap="xs" align="center">
+                  <Text size="xs" muted truncate>
+                    {`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="solid"
+                    tone="accent"
+                    icon="upload"
+                    tooltip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`}
+                    disabled={cliActionLocked}
+                    onPress={() => handleInstallCli()}
+                  >
+                    {pending === "install-cli" ? "升级中…" : "升级"}
+                  </Button>
+                </Row>
+              ) : (
                 <Text size="xs" muted truncate>
-                  {`v${snap.pluginVersion}`}
+                  {snap?.cliVersion
+                    ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}`
+                    : `插件 v${snap?.pluginVersion ?? "—"} · CLI —`}
                 </Text>
-                <Badge tone="danger">CLI 未装</Badge>
-                <Button
-                  size="xs"
-                  variant="solid"
-                  icon="download"
-                  tooltip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`}
-                  disabled={cliActionLocked}
-                  onPress={() => handleInstallCli()}
-                >
-                  {pending === "install-cli" ? "安装中…" : "安装"}
-                </Button>
-              </Row>
-            ) : snap?.cliVersion && snap.cliUpdateAvailable ? (
-              <Row gap="xs" align="center">
-                <Text size="xs" muted truncate>
-                  {`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}
-                </Text>
-                <Button
-                  size="xs"
-                  variant="solid"
-                  tone="accent"
-                  icon="upload"
-                  tooltip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`}
-                  disabled={cliActionLocked}
-                  onPress={() => handleInstallCli()}
-                >
-                  {pending === "install-cli" ? "升级中…" : "升级"}
-                </Button>
-              </Row>
-            ) : (
-              <Text size="xs" muted truncate>
-                {snap?.cliVersion
-                  ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}`
-                  : `插件 v${snap?.pluginVersion ?? "—"} · CLI —`}
-              </Text>
-            )}
-          </Row>
-        </Box>
-        <Box shrink={false}>
-          <Row gap="none" align="center">
-            {hostReady ? (
-              <Row gap="none" align="center">
-                <Button
-                  size="xs"
-                  variant={snap?.presence === "resting" ? "solid" : "outline"}
-                  tone={snap?.presence === "resting" ? "accent" : "neutral"}
-                  tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
-                  disabled={isBusy}
-                  onPress={() =>
-                    handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
+              )}
+            </Row>
+          </Box>
+          <Box shrink={false}>
+            <Row gap="none" align="center">
+              {hostReady ? (
+                <Row gap="none" align="center">
+                  <Button
+                    size="xs"
+                    variant={snap?.presence === "resting" ? "solid" : "outline"}
+                    tone={snap?.presence === "resting" ? "accent" : "neutral"}
+                    tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
+                    disabled={isBusy}
+                    onPress={() =>
+                      handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
+                    }
+                  >
+                    {snap?.presence === "resting" ? "托管中" : "托管"}
+                  </Button>
+                  <IconButton
+                    icon={snap?.paused ? "play" : "pause"}
+                    label={snap?.paused ? "恢复派发" : "暂停派发"}
+                    tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
+                    size="xs"
+                    variant={snap?.paused ? "solid" : "ghost"}
+                    tone={snap?.paused ? "warning" : "neutral"}
+                    disabled={isBusy}
+                    onPress={() => handleSetPaused(!snap?.paused)}
+                  />
+                </Row>
+              ) : null}
+              <IconButton
+                icon="settings"
+                label="设置"
+                tooltip={inSettings ? "返回主界面" : "设置"}
+                variant={inSettings ? "solid" : "ghost"}
+                tone={isDirty ? "accent" : "neutral"}
+                size="xs"
+                onPress={() => {
+                  const nextOpen = !inSettings;
+                  set(settingsOpenAtom, nextOpen);
+                  if (!nextOpen) {
+                    set(openPickerAtom, null);
+                    set(pickerQueryAtom, "");
                   }
-                >
-                  {snap?.presence === "resting" ? "托管中" : "托管"}
-                </Button>
-                <IconButton
-                  icon={snap?.paused ? "play" : "pause"}
-                  label={snap?.paused ? "恢复派发" : "暂停派发"}
-                  tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
-                  size="xs"
-                  variant={snap?.paused ? "solid" : "ghost"}
-                  tone={snap?.paused ? "warning" : "neutral"}
-                  disabled={isBusy}
-                  onPress={() => handleSetPaused(!snap?.paused)}
-                />
-              </Row>
-            ) : null}
-            <IconButton
-              icon="settings"
-              label="设置"
-              tooltip={inSettings ? "返回主界面" : "设置"}
-              variant={inSettings ? "solid" : "ghost"}
-              tone={isDirty ? "accent" : "neutral"}
-              size="xs"
-              onPress={() => {
-                const nextOpen = !inSettings;
-                set(settingsOpenAtom, nextOpen);
-                if (!nextOpen) {
-                  set(openPickerAtom, null);
-                  set(pickerQueryAtom, "");
-                }
-                if (nextOpen) {
-                  const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-                  const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-                  const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
-                  if (!keepDirtyDraft) {
-                    void loadScopedPolicy(curScope, { preserveDirty: true });
+                  if (nextOpen) {
+                    const nextTab = normalizeSettingsTab(read(settingsTabAtom));
+                    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+                    const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
+                    if (!keepDirtyDraft) {
+                      void loadScopedPolicy(curScope, { preserveDirty: true });
+                    }
+                    if (nextTab === "review" && read(modelsStateAtom).hostId !== hostId) {
+                      void loadModels(false);
+                    } else if (nextTab === "system") {
+                      void loadDiagnostics();
+                    }
                   }
-                  if (nextTab === "review" && read(modelsStateAtom).hostId !== hostId) {
-                    void loadModels(false);
-                  } else if (nextTab === "system") {
-                    void loadDiagnostics();
-                  }
-                }
-              }}
-            />
-          </Row>
-        </Box>
-      </Row>
+                }}
+              />
+            </Row>
+          </Box>
+        </Row>
+      </Box>
     </Box>
   );
 }

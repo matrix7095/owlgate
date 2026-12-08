@@ -61,6 +61,26 @@ function asNum(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
+function asNumOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function fallbackDurationMs(
+  rawDuration: unknown,
+  status: string,
+  startedAt: string,
+  endedAt: string | null,
+  updatedAt: string,
+): number | null {
+  const explicit = asNumOrNull(rawDuration);
+  if (explicit !== null) return explicit >= 0 ? explicit : null;
+  if (status === "skipped" || status === "running") return null;
+  const sMs = Date.parse(startedAt);
+  const eMs = Date.parse(endedAt ?? updatedAt);
+  if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) return null;
+  return eMs - sMs;
+}
+
 function mapRemoteReviewer(raw: Record<string, unknown>): ReviewerRowView | null {
   const caseId = asStr(raw["caseId"]);
   if (!caseId) return null;
@@ -78,6 +98,9 @@ function mapRemoteReviewer(raw: Record<string, unknown>): ReviewerRowView | null
   };
   const modelLabel = asStr(raw["model"]) ?? "—";
   const agent = asStr(raw["agent"]) ?? (modelLabel.includes("/") ? modelLabel.split("/")[0]! : null);
+  const startedAt = asStr(raw["startedAt"]) ?? asStr(raw["updatedAt"]) ?? "";
+  const endedAt = asStr(raw["endedAt"]);
+  const updatedAt = asStr(raw["updatedAt"]) ?? "";
   return {
     caseId,
     repo: asStr(raw["repo"]) ?? "",
@@ -91,12 +114,14 @@ function mapRemoteReviewer(raw: Record<string, unknown>): ReviewerRowView | null
     userSkipped,
     modelLabel,
     agent,
-    totalTokens: null,
+    totalTokens: asNumOrNull(raw["totalTokens"]),
+    durationMs: fallbackDurationMs(raw["durationMs"], status, startedAt, endedAt, updatedAt),
+    endedAt,
     running: status === "running",
     sessionId: asStr(raw["sessionId"]),
     terminalHandle: asStr(raw["terminalHandle"]),
-    startedAt: asStr(raw["startedAt"]) ?? asStr(raw["updatedAt"]) ?? "",
-    updatedAt: asStr(raw["updatedAt"]) ?? "",
+    startedAt,
+    updatedAt,
   };
 }
 
@@ -118,6 +143,9 @@ function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
   const status = asStr(raw["status"]) ?? "unknown";
   const modelLabel = asStr(raw["model"]) ?? "—";
   const agent = asStr(raw["agent"]) ?? (modelLabel.includes("/") ? modelLabel.split("/")[0]! : null);
+  const startedAt = asStr(raw["startedAt"]) ?? asStr(raw["updatedAt"]) ?? "";
+  const endedAt = asStr(raw["endedAt"]);
+  const updatedAt = asStr(raw["updatedAt"]) ?? "";
   return {
     caseId,
     title,
@@ -128,12 +156,14 @@ function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
     worktreePath: asStr(raw["worktreePath"]) ?? "",
     modelLabel,
     agent,
-    totalTokens: null,
+    totalTokens: asNumOrNull(raw["totalTokens"]),
+    durationMs: fallbackDurationMs(raw["durationMs"], status, startedAt, endedAt, updatedAt),
+    endedAt,
     running: status === "running",
     sessionId: asStr(raw["sessionId"]),
     terminalHandle: asStr(raw["terminalHandle"]),
-    startedAt: asStr(raw["startedAt"]) ?? asStr(raw["updatedAt"]) ?? "",
-    updatedAt: asStr(raw["updatedAt"]) ?? "",
+    startedAt,
+    updatedAt,
   };
 }
 
@@ -255,14 +285,56 @@ export async function buildPairedEnvSnapshot(
   const data = statusRes.output.data;
   const rawReviewers = Array.isArray(data["reviewers"]) ? data["reviewers"] : [];
   const rawOracles = Array.isArray(data["oracles"]) ? data["oracles"] : [];
-  const reviewers = rawReviewers
+  let reviewers = rawReviewers
     .filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object")
     .map(mapRemoteReviewer)
     .filter((r): r is ReviewerRowView => r !== null);
-  const oracles = rawOracles
+  let oracles = rawOracles
     .filter((o): o is Record<string, unknown> => Boolean(o) && typeof o === "object")
     .map(mapRemoteOracle)
     .filter((o): o is OracleRowView => o !== null);
+
+  // Best-effort token hydration via Orca Host API when remote CLI does not return totalTokens yet
+  const needsTokens =
+    options.ops?.hostApi &&
+    (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) ||
+      oracles.some((o) => o.sessionId && o.totalTokens === null));
+  if (needsTokens) {
+    try {
+      const rawSessions = await Promise.race([
+        options.ops!.hostApi!.call("agent.listSessions", { limit: 200 }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_500)),
+      ]);
+      const list = Array.isArray(rawSessions)
+        ? rawSessions
+        : rawSessions &&
+            typeof rawSessions === "object" &&
+            Array.isArray((rawSessions as { sessions?: unknown[] }).sessions)
+          ? (rawSessions as { sessions: unknown[] }).sessions
+          : [];
+      const tokensBySession = new Map<string, number>();
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const s = item as Record<string, unknown>;
+        const sid = typeof s["sessionId"] === "string" ? s["sessionId"] : typeof s["id"] === "string" ? s["id"] : "";
+        const tok = typeof s["totalTokens"] === "number" && Number.isFinite(s["totalTokens"]) ? s["totalTokens"] : null;
+        if (sid && tok !== null && tok > 0) tokensBySession.set(sid, tok);
+      }
+      if (tokensBySession.size > 0) {
+        reviewers = reviewers.map((r) =>
+          r.totalTokens === null && r.sessionId && tokensBySession.has(r.sessionId)
+            ? { ...r, totalTokens: tokensBySession.get(r.sessionId)! }
+            : r,
+        );
+        oracles = oracles.map((o) =>
+          o.totalTokens === null && o.sessionId && tokensBySession.has(o.sessionId)
+            ? { ...o, totalTokens: tokensBySession.get(o.sessionId)! }
+            : o,
+        );
+      }
+    } catch {
+    }
+  }
 
   const presence = data["presence"] === "resting" ? "resting" : "online";
   const paused = data["paused"] === true;
