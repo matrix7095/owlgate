@@ -8,7 +8,7 @@ import { checkInlineExceptions } from "../../tools/check-exceptions.js";
 import { checkInvariantSync } from "../../tools/check-invariants.js";
 import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
-import { diffSchemas } from "../../tools/check-schema-compat.js";
+import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 
@@ -133,6 +133,75 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     };
     const breaking = diffSchemas("sample.schema.json", prev, next);
     expect(breaking.length).toBe(3);
+  });
+
+  it("isBreakingSchemaChangeCovered permits major changeset or consumed major bump, and rejects same-major changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-schema-compat-"));
+    try {
+      const changesetDir = join(dir, ".changeset");
+      mkdirSync(changesetDir, { recursive: true });
+
+      // Consumed major bump (after `changeset version` removes the major changeset, before the new tag exists)
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "v0.5.0",
+          currentVersion: "1.0.0",
+        }),
+      ).toEqual({ covered: true, reason: "major-version-bump" });
+
+      // Same-major version or minor/patch bump without a major changeset MUST fail
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "v0.5.0",
+          currentVersion: "0.5.0",
+        }),
+      ).toEqual({ covered: false, reason: "uncovered" });
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "v0.5.0",
+          currentVersion: "0.6.0",
+        }),
+      ).toEqual({ covered: false, reason: "uncovered" });
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "v1.0.0",
+          currentVersion: "1.0.0",
+        }),
+      ).toEqual({ covered: false, reason: "uncovered" });
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "not-a-tag",
+          currentVersion: "1.0.0",
+        }),
+      ).toEqual({ covered: false, reason: "uncovered" });
+
+      // Minor changeset alone does not cover breaking changes
+      writeFileSync(join(changesetDir, "minor.md"), '---\n"owlgate": minor\n---\n\nMinor change\n', "utf8");
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "v1.0.0",
+          currentVersion: "1.1.0",
+        }),
+      ).toEqual({ covered: false, reason: "uncovered" });
+
+      // Explicit major changeset covers breaking changes even before version bump
+      writeFileSync(join(changesetDir, "major.md"), '---\n"owlgate": major\n---\n\nBreaking change\n', "utf8");
+      expect(
+        isBreakingSchemaChangeCovered({
+          changesetDir,
+          baseVersion: "v1.0.0",
+          currentVersion: "1.0.0",
+        }),
+      ).toEqual({ covered: true, reason: "major-changeset" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("findExternalImports fails if generated validator imports any runtime package", () => {

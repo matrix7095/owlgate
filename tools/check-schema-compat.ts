@@ -148,6 +148,66 @@ export function hasMajorChangeset(changesetDir: string): boolean {
   return false;
 }
 
+const SEMVER_MAJOR_RE = /^v?(\d+)\.\d+\.\d+(?:[-+].*)?$/;
+
+export function parseMajorVersion(versionOrTag: string): number | null {
+  const match = SEMVER_MAJOR_RE.exec(versionOrTag.trim());
+  if (!match?.[1]) return null;
+  return Number.parseInt(match[1], 10);
+}
+
+export function hasConsumedMajorVersionBump(baseVersion: string | null, currentVersion: string | null): boolean {
+  if (!baseVersion || !currentVersion) return false;
+  const baseMajor = parseMajorVersion(baseVersion);
+  const currentMajor = parseMajorVersion(currentVersion);
+  if (baseMajor === null || currentMajor === null) return false;
+  return currentMajor > baseMajor;
+}
+
+export function isBreakingSchemaChangeCovered(input: {
+  readonly changesetDir: string;
+  readonly baseVersion: string | null;
+  readonly currentVersion: string | null;
+}): { readonly covered: boolean; readonly reason: "major-changeset" | "major-version-bump" | "uncovered" } {
+  if (hasMajorChangeset(input.changesetDir)) {
+    return { covered: true, reason: "major-changeset" };
+  }
+  if (hasConsumedMajorVersionBump(input.baseVersion, input.currentVersion)) {
+    return { covered: true, reason: "major-version-bump" };
+  }
+  return { covered: false, reason: "uncovered" };
+}
+
+function readPackageVersion(repoRoot: string): string | null {
+  const pkgPath = join(repoRoot, "package.json");
+  if (!existsSync(pkgPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+    return typeof parsed.version === "string" ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function readGitPackageVersion(repoRoot: string, ref: string): string | null {
+  try {
+    const raw = execFileSync("git", ["show", `${ref}:package.json`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    return typeof parsed.version === "string" ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveBaseVersion(repoRoot: string, baseRef: string): string | null {
+  if (parseMajorVersion(baseRef) !== null) return baseRef;
+  return readGitPackageVersion(repoRoot, baseRef);
+}
+
 function findComparisonRef(repoRoot: string): string | null {
   const explicit = process.env["OWLGATE_SCHEMA_BASE_REF"];
   if (explicit) return explicit;
@@ -217,14 +277,30 @@ function main(): void {
     return;
   }
 
-  if (hasMajorChangeset(join(ROOT, ".changeset"))) {
-    console.log(
-      `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, covered by major changeset.`,
-    );
+  const currentVersion = readPackageVersion(ROOT);
+  const baseVersion = resolveBaseVersion(ROOT, baseRef);
+  const coverage = isBreakingSchemaChangeCovered({
+    changesetDir: join(ROOT, ".changeset"),
+    baseVersion,
+    currentVersion,
+  });
+
+  if (coverage.covered) {
+    if (coverage.reason === "major-changeset") {
+      console.log(
+        `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, covered by major changeset.`,
+      );
+    } else {
+      console.log(
+        `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, covered by consumed major version bump (${baseVersion} -> ${currentVersion}).`,
+      );
+    }
     return;
   }
 
-  console.error(`ERROR: Breaking schema changes detected against ${baseRef} without a major changeset:`);
+  console.error(
+    `ERROR: Breaking schema changes detected against ${baseRef} without a major changeset or major version bump:`,
+  );
   for (const b of breaking) {
     console.error(`  - ${b.schema} (${b.path}): ${b.reason}`);
   }
