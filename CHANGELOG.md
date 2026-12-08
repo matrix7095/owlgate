@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3
+
+### Patch Changes
+
+- 69cbc7c: Speed up paired remote CLI transport by reusing per-environment sync terminals with automatic handle-invalidation rebuild, per-environment command serialization, staged `remote.exec` diagnostic timing logs, and async local policy dry-runs without `spawnSync`.
+
 ## 1.1.2
 
 ### Patch Changes

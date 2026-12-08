@@ -54,7 +54,7 @@ Shared writer in `src/adapters/fs/policy-writer.ts` (`computePolicyFileHash`, `a
 
 ### 5. Version Compatibility
 
-- **Mixed-version read/fail-open note**: Older CLIs/plugins (`< 1.2.0`, including `v1.1.1` and `v1.1.2`) reject `cross_family`, `RoleCandidate.enabled`, or minimal `version: 1` overlays because `policy.schema.json` uses `additionalProperties: false` and required top-level keys (hooks on older CLIs then fail-open via `passThrough: true`). First supported version is `1.2.0`; teams should upgrade CLI and plugin together, called out explicitly in the changeset.
+- **Mixed-version read/fail-open note**: Older CLIs/plugins (`< 1.2.0`, including all `1.1.x` releases) reject `cross_family`, `RoleCandidate.enabled`, or minimal `version: 1` overlays because `policy.schema.json` uses `additionalProperties: false` and required top-level keys (hooks on older CLIs then fail-open via `passThrough: true`). First supported version is `1.2.0`; teams should upgrade CLI and plugin together, called out explicitly in the changeset.
 - **Newer plugin -> older remote CLI (write)**: Because `args.ts` ignores unknown flags, Package C (`remote-host-service.ts`) must detect remote capability (`cliVersion >= 1.2.0` or `hashes`/`layers` in `config show`) before issuing `--scope`/`--expect-hash`/`unset`/`promote`, and widen `parsePolicyPayload`'s `source` union to `"repo" | "global" | "default"`.
 
 ## Consequences

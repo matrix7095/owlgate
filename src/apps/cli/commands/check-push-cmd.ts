@@ -13,6 +13,7 @@ import {
   resolveDefaultBranch,
   resolveGitDir,
   resolveRepoRoot,
+  runGit,
 } from "../../../adapters/git/index.js";
 import {
   discoverOrcaModelCatalog,
@@ -67,19 +68,35 @@ export function handleCheckPush(
     });
   }
 
-  const targets =
-    nonDeleteUpdates.length > 0
-      ? nonDeleteUpdates.map((u) => {
-          const targetBranch = u.localRef.startsWith("refs/heads/")
-            ? u.localRef.slice("refs/heads/".length)
-            : undefined;
-          return {
-            targetHeadSha: u.localSha,
-            ...(u.remoteSha && u.remoteSha !== ZERO_SHA ? { targetBaseSha: u.remoteSha } : {}),
-            ...(targetBranch ? { targetBranch } : {}),
-          };
-        })
-      : [{}];
+  const peelCommit = (sha: string): string | null => {
+    try {
+      return runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]);
+    } catch {
+      return null;
+    }
+  };
+  const targets: Array<{ targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string }> = [];
+  if (nonDeleteUpdates.length > 0) {
+    for (const u of nonDeleteUpdates) {
+      const peeledHead = peelCommit(u.localSha);
+      if (!peeledHead && u.localRef.startsWith("refs/tags/")) continue;
+      const targetBranch = u.localRef.startsWith("refs/heads/")
+        ? u.localRef.slice("refs/heads/".length)
+        : undefined;
+      const targetBaseSha =
+        u.remoteSha && u.remoteSha !== ZERO_SHA ? (peelCommit(u.remoteSha) ?? u.remoteSha) : undefined;
+      targets.push({
+        targetHeadSha: peeledHead ?? u.localSha,
+        ...(targetBaseSha ? { targetBaseSha } : {}),
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+    }
+    if (targets.length === 0) {
+      return okOutput("check-push", { allowed: true, reason: "non_commit_tags_only" });
+    }
+  } else {
+    targets.push({});
+  }
 
   const warnings: string[] = [];
   let lastGate: ReturnType<typeof evaluateLocalReviewGate> | null = null;

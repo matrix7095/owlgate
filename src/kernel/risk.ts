@@ -127,11 +127,7 @@ function isGlobPatternCovered(prevPattern: string, nextPattern: string): boolean
 }
 
 function canonicalRuleSignature(rule: PolicyRule): string {
-  const thenSig = {
-    action: rule.then.action,
-    effort: rule.then.effort ?? null,
-    model: rule.then.model ?? null,
-  };
+  const thenSig = { action: rule.then.action };
   if ("default" in rule) return JSON.stringify({ kind: "default", then: thenSig });
   return JSON.stringify({
     kind: "when",
