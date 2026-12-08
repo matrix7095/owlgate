@@ -46,6 +46,22 @@ function parseWritableScope(raw: string | undefined, fallback: WritablePolicySco
   return val === "global" || val === "repo" ? val : null;
 }
 
+function readOptionalValueFlag(
+  flags: ReadonlyMap<string, string | boolean>,
+  name: string,
+): { readonly ok: true; readonly value: string | undefined } | { readonly ok: false; readonly error: string } {
+  if (!flags.has(name)) return { ok: true, value: undefined };
+  const raw = flags.get(name);
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    return { ok: false, error: `Flag --${name} requires a non-empty value.` };
+  }
+  return { ok: true, value: raw.trim() };
+}
+
+function formatPlainWarnings(warnings: readonly string[]): string {
+  return warnings.map((w) => `Warning: ${w}\n`).join("");
+}
+
 function tryResolveRepoRoot(cwd: string): string | null {
   try {
     return resolveRepoRoot(cwd);
@@ -65,7 +81,9 @@ export async function handleConfig(
   const resolveRequiredRepoRoot = (): string => resolveRepoRoot(repoRootHint);
 
   if (sub === "path") {
-    const scope = parseWritableScope(stringFlag(args.flags, "scope"), "repo");
+    const scopeFlag = readOptionalValueFlag(args.flags, "scope");
+    if (!scopeFlag.ok) return errorOutput("config", "INVALID_SCOPE", scopeFlag.error, 2);
+    const scope = parseWritableScope(scopeFlag.value, "repo");
     if (!scope) {
       return errorOutput("config", "INVALID_SCOPE", 'Invalid --scope. Expected "repo" or "global".', 2);
     }
@@ -79,7 +97,9 @@ export async function handleConfig(
   }
 
   if (sub === "show") {
-    const scope = stringFlag(args.flags, "scope") ?? "effective";
+    const scopeFlag = readOptionalValueFlag(args.flags, "scope");
+    if (!scopeFlag.ok) return errorOutput("config", "INVALID_SCOPE", scopeFlag.error, 2);
+    const scope = scopeFlag.value ?? "effective";
     if (scope !== "effective" && scope !== "global" && scope !== "repo") {
       return errorOutput("config", "INVALID_SCOPE", `Invalid --scope "${scope}". Expected: effective | global | repo.`, 2);
     }
@@ -177,12 +197,16 @@ export async function handleConfig(
   }
 
   if (sub === "set") {
-    const scope = parseWritableScope(stringFlag(args.flags, "scope"), "repo");
+    const scopeFlag = readOptionalValueFlag(args.flags, "scope");
+    if (!scopeFlag.ok) return errorOutput("config", "INVALID_SCOPE", scopeFlag.error, 2);
+    const scope = parseWritableScope(scopeFlag.value, "repo");
     if (!scope) {
       return errorOutput("config", "INVALID_SCOPE", 'Invalid --scope. Expected "global" or "repo".', 2);
     }
+    const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
+    if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
     const repoRoot = scope === "repo" ? resolveRequiredRepoRoot() : null;
-    const expectHash = stringFlag(args.flags, "expect-hash");
+    const expectHash = expectHashFlag.value;
     const patchRaw = stringFlag(args.flags, "patch");
     if (patchRaw !== undefined) {
       let patchObj: unknown;
@@ -203,7 +227,7 @@ export async function handleConfig(
       });
       if (!written.ok) return errorOutput("config", written.code, written.error, 2);
       const res = okOutput("config", { updated: true, scope, path: written.path, hash: written.hash, policy: written.policy }, written.warnings);
-      return { ...res, plainText: `Updated ${written.path}\n` };
+      return { ...res, plainText: `Updated ${written.path}\n${formatPlainWarnings(written.warnings)}` };
     }
 
     const key = args.positionals[2]?.trim();
@@ -222,20 +246,29 @@ export async function handleConfig(
     });
     if (!written.ok) return errorOutput("config", written.code, written.error, 2);
     const res = okOutput("config", { updated: true, scope, path: written.path, hash: written.hash, key, value: parsedVal, policy: written.policy }, written.warnings);
-    return { ...res, plainText: `Updated ${key} in ${written.path}\n` };
+    return { ...res, plainText: `Updated ${key} in ${written.path}\n${formatPlainWarnings(written.warnings)}` };
   }
 
   if (sub === "unset") {
-    const scope = parseWritableScope(stringFlag(args.flags, "scope"), "repo");
+    const scopeFlag = readOptionalValueFlag(args.flags, "scope");
+    if (!scopeFlag.ok) return errorOutput("config", "INVALID_SCOPE", scopeFlag.error, 2);
+    const scope = scopeFlag.value === "global" || scopeFlag.value === "repo" ? scopeFlag.value : null;
     if (!scope) {
-      return errorOutput("config", "INVALID_SCOPE", 'Invalid --scope. Expected "global" or "repo".', 2);
+      return errorOutput(
+        "config",
+        "INVALID_SCOPE",
+        'Missing or invalid --scope for `config unset`. Expected: --scope repo | --scope global.',
+        2,
+      );
     }
+    const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
+    if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
     const keys = args.positionals.slice(2).map((k) => k.trim()).filter(Boolean);
     if (keys.length === 0) {
       return errorOutput("config", "INVALID_USAGE", "Usage: owlgate config unset --scope repo|global [--expect-hash <sha256|absent>] <key...>", 2);
     }
     const repoRoot = scope === "repo" ? resolveRequiredRepoRoot() : null;
-    const expectHash = stringFlag(args.flags, "expect-hash");
+    const expectHash = expectHashFlag.value;
     const written = unsetPolicyKeys({
       repoRoot,
       scope,
@@ -245,7 +278,7 @@ export async function handleConfig(
     });
     if (!written.ok) return errorOutput("config", written.code, written.error, 2);
     const res = okOutput("config", { updated: true, scope, path: written.path, hash: written.hash, unsetKeys: keys, policy: written.policy }, written.warnings);
-    return { ...res, plainText: `Unset ${keys.join(", ")} in ${written.path}\n` };
+    return { ...res, plainText: `Unset ${keys.join(", ")} in ${written.path}\n${formatPlainWarnings(written.warnings)}` };
   }
 
   if (sub === "promote") {
@@ -253,9 +286,15 @@ export async function handleConfig(
     if (keys.length === 0) {
       return errorOutput("config", "INVALID_USAGE", "Usage: owlgate config promote [--repo-root <p>] <key...>", 2);
     }
+    const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
+    if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
+    const expectRepoHashFlag = readOptionalValueFlag(args.flags, "expect-repo-hash");
+    if (!expectRepoHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectRepoHashFlag.error, 2);
+    const expectGlobalHashFlag = readOptionalValueFlag(args.flags, "expect-global-hash");
+    if (!expectGlobalHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectGlobalHashFlag.error, 2);
     const repoRoot = resolveRequiredRepoRoot();
-    const expectRepoHash = stringFlag(args.flags, "expect-repo-hash") ?? stringFlag(args.flags, "expect-hash");
-    const expectGlobalHash = stringFlag(args.flags, "expect-global-hash");
+    const expectRepoHash = expectRepoHashFlag.value ?? expectHashFlag.value;
+    const expectGlobalHash = expectGlobalHashFlag.value;
     const promoted = promotePolicyKeys({
       repoRoot,
       keys,
@@ -277,7 +316,10 @@ export async function handleConfig(
       },
       promoted.warnings,
     );
-    return { ...res, plainText: `Promoted ${promoted.promotedKeys.join(", ")} to ${promoted.globalPath}\n` };
+    return {
+      ...res,
+      plainText: `Promoted ${promoted.promotedKeys.join(", ")} to ${promoted.globalPath}\n${formatPlainWarnings(promoted.warnings)}`,
+    };
   }
 
   return errorOutput(

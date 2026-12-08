@@ -1,6 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
@@ -65,19 +77,115 @@ function checkExpectedHashValue(filePath: string, actual: string | null, expectH
   return actual === expectHash ? null : `Policy file ${filePath} changed concurrently (expected ${expectHash}, actual ${actual}).`;
 }
 
-function ensureRepoBackupExcluded(repoRoot: string): void {
+const HELD_POLICY_LOCKS = new Set<string>();
+const LOCK_STALE_MS = 30_000;
+const LOCK_MAX_ATTEMPTS = 25;
+const LOCK_RETRY_WAIT_MS = 20;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
   try {
-    execFileSync("git", ["check-ignore", "-q", ".owlgate/policy.yaml.bak"], { cwd: repoRoot, stdio: "ignore" });
-    return;
+    Atomics.wait(SLEEP_BUF, 0, 0, ms);
   } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // Fallback busy wait if Atomics.wait is disallowed on main thread.
+    }
   }
+}
+
+function withPolicyFileLocks<T>(
+  targetPaths: readonly string[],
+  repoRootForExclude: string | undefined,
+  fn: () => T,
+): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: "POLICY_CONFLICT" | "IO_ERROR"; readonly error: string } {
+  const uniqueSorted = [...new Set(targetPaths.map((p) => resolve(p)))].sort();
+  const acquired: Array<{ readonly lockPath: string; readonly fd: number }> = [];
+  const releaseAll = (): void => {
+    for (let i = acquired.length - 1; i >= 0; i--) {
+      const { lockPath, fd } = acquired[i]!;
+      try {
+        closeSync(fd);
+      } catch {
+      }
+      try {
+        rmSync(lockPath, { force: true });
+      } catch {
+      }
+      HELD_POLICY_LOCKS.delete(lockPath);
+    }
+  };
+  try {
+    for (const target of uniqueSorted) {
+      const lockPath = `${target}.lock`;
+      if (HELD_POLICY_LOCKS.has(lockPath)) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "POLICY_CONFLICT",
+          error: `Policy file ${target} is currently locked by another concurrent write.`,
+        };
+      }
+      mkdirSync(dirname(lockPath), { recursive: true });
+      if (repoRootForExclude && target === resolve(join(repoRootForExclude, POLICY_REL_PATH))) {
+        ensureRepoBackupExcluded(repoRootForExclude);
+      }
+      let fd: number | null = null;
+      for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
+        try {
+          fd = openSync(lockPath, "wx");
+          break;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== "EEXIST") {
+            releaseAll();
+            return {
+              ok: false,
+              code: "IO_ERROR",
+              error: `Failed to acquire lock ${lockPath}: ${err instanceof Error ? err.message : String(err)}`,
+            };
+          }
+          try {
+            const st = statSync(lockPath);
+            if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+              rmSync(lockPath, { force: true });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          if (attempt + 1 < LOCK_MAX_ATTEMPTS) sleepSyncMs(LOCK_RETRY_WAIT_MS);
+        }
+      }
+      if (fd === null) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "POLICY_CONFLICT",
+          error: `Policy file ${target} is locked by another concurrent write.`,
+        };
+      }
+      HELD_POLICY_LOCKS.add(lockPath);
+      acquired.push({ lockPath, fd });
+    }
+    return { ok: true, value: fn() };
+  } finally {
+    releaseAll();
+  }
+}
+
+function ensureRepoBackupExcluded(repoRoot: string): void {
+  const patterns = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"];
   try {
     const rel = execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim();
     const excludePath = resolve(repoRoot, rel);
     mkdirSync(dirname(excludePath), { recursive: true });
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
-    if (!existing.split(/\r?\n/).some((l) => l.trim() === ".owlgate/policy.yaml.bak")) {
-      writeFileSync(excludePath, `${existing}${existing.length > 0 && !existing.endsWith("\n") ? "\n" : ""}.owlgate/policy.yaml.bak\n`, "utf8");
+    const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+    const missing = patterns.filter((p) => !lines.has(p));
+    if (missing.length > 0) {
+      const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}\n` : existing;
+      writeFileSync(excludePath, `${prefix}${missing.join("\n")}\n`, "utf8");
     }
   } catch {
   }
@@ -85,12 +193,32 @@ function ensureRepoBackupExcluded(repoRoot: string): void {
 
 function writePolicyFileAtomic(filePath: string, content: string, repoRootForExclude?: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
+  let existingMode: number | null = null;
   if (existsSync(filePath)) {
+    if (process.platform !== "win32") {
+      try {
+        existingMode = statSync(filePath).mode & 0o777;
+      } catch {
+        existingMode = null;
+      }
+    }
     copyFileSync(filePath, `${filePath}.bak`);
+    if (existingMode !== null) {
+      try {
+        chmodSync(`${filePath}.bak`, existingMode);
+      } catch {
+      }
+    }
     if (repoRootForExclude) ensureRepoBackupExcluded(repoRootForExclude);
   }
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmpPath, content, "utf8");
+  writeFileSync(tmpPath, content, existingMode !== null ? { encoding: "utf8", mode: existingMode } : "utf8");
+  if (existingMode !== null) {
+    try {
+      chmodSync(tmpPath, existingMode);
+    } catch {
+    }
+  }
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -276,77 +404,114 @@ export function applyPolicyPatch(input: BaseWriteInput & { readonly patch: Recor
   if (!patchChecked.ok) {
     return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy patch: ${patchChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
   }
-  const loaded = loadLayerForEdit(input);
-  if (!loaded.ok) return loaded;
-  const next = structuredClone(loaded.data);
-  const { patch } = input;
-  if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
-  const patchCf = isPlainObject(patch["cross_family"]) ? patch["cross_family"] : undefined;
-  if (patchCf) {
-    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
-    if (patchCf["reviewer"] !== undefined) cf["reviewer"] = patchCf["reviewer"];
-    if (patchCf["oracle"] !== undefined) cf["oracle"] = patchCf["oracle"];
-    next["cross_family"] = cf;
-  }
-  if (isPlainObject(patch["roles"])) {
-    const roles = isPlainObject(next["roles"]) ? { ...next["roles"] } : {};
-    if (Array.isArray(patch["roles"]["oracle"])) roles["oracle"] = structuredClone(patch["roles"]["oracle"]);
-    if (Array.isArray(patch["roles"]["reviewer"])) roles["reviewer"] = structuredClone(patch["roles"]["reviewer"]);
-    next["roles"] = roles;
-  }
-  if (isPlainObject(patch["review"])) {
-    const rev = isPlainObject(next["review"]) ? { ...next["review"] } : {};
-    for (const [k, v] of Object.entries(patch["review"])) if (v !== undefined) rev[k] = v;
-    if (patch["review"]["reviewer_family"] !== undefined && patchCf?.["reviewer"] === undefined) {
-      const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
-      cf["reviewer"] = patch["review"]["reviewer_family"];
-      next["cross_family"] = cf;
-      delete rev["reviewer_family"];
-    }
-    next["review"] = rev;
-  }
-  if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
-  return validateAndCommitLayer(input, loaded.targetPath, next);
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const locked = withPolicyFileLocks(
+    [resolved.path],
+    input.scope === "repo" ? (input.repoRoot ?? undefined) : undefined,
+    (): PolicyWriteResult => {
+      const loaded = loadLayerForEdit(input);
+      if (!loaded.ok) return loaded;
+      const next = structuredClone(loaded.data);
+      const { patch } = input;
+      if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
+      const patchCf = isPlainObject(patch["cross_family"]) ? patch["cross_family"] : undefined;
+      if (patchCf) {
+        const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+        if (patchCf["reviewer"] !== undefined) cf["reviewer"] = patchCf["reviewer"];
+        if (patchCf["oracle"] !== undefined) cf["oracle"] = patchCf["oracle"];
+        next["cross_family"] = cf;
+      }
+      if (isPlainObject(patch["roles"])) {
+        const roles = isPlainObject(next["roles"]) ? { ...next["roles"] } : {};
+        if (Array.isArray(patch["roles"]["oracle"])) roles["oracle"] = structuredClone(patch["roles"]["oracle"]);
+        if (Array.isArray(patch["roles"]["reviewer"])) roles["reviewer"] = structuredClone(patch["roles"]["reviewer"]);
+        next["roles"] = roles;
+      }
+      if (isPlainObject(patch["review"])) {
+        const rev = isPlainObject(next["review"]) ? { ...next["review"] } : {};
+        for (const [k, v] of Object.entries(patch["review"])) if (v !== undefined) rev[k] = v;
+        if (patch["review"]["reviewer_family"] !== undefined && patchCf?.["reviewer"] === undefined) {
+          const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+          cf["reviewer"] = patch["review"]["reviewer_family"];
+          next["cross_family"] = cf;
+          delete rev["reviewer_family"];
+        }
+        next["review"] = rev;
+      }
+      if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
+      return validateAndCommitLayer(input, loaded.targetPath, next);
+    },
+  );
+  return locked.ok ? locked.value : locked;
 }
 
 export function setPolicyKey(input: BaseWriteInput & { readonly key: string; readonly value: unknown }): PolicyWriteResult {
-  const loaded = loadLayerForEdit(input);
-  if (!loaded.ok) return loaded;
-  const next = structuredClone(loaded.data);
-  const canonical = input.key === "review.reviewer_family" ? "cross_family.reviewer" : input.key;
-  if (!setNested(next, canonical, input.value)) {
-    return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy key "${input.key}".` };
-  }
-  if (input.key === "review.reviewer_family") deleteNested(next, "review.reviewer_family");
-  return validateAndCommitLayer(input, loaded.targetPath, next);
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const locked = withPolicyFileLocks(
+    [resolved.path],
+    input.scope === "repo" ? (input.repoRoot ?? undefined) : undefined,
+    (): PolicyWriteResult => {
+      const loaded = loadLayerForEdit(input);
+      if (!loaded.ok) return loaded;
+      const next = structuredClone(loaded.data);
+      const canonical = input.key === "review.reviewer_family" ? "cross_family.reviewer" : input.key;
+      if (!setNested(next, canonical, input.value)) {
+        return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy key "${input.key}".` };
+      }
+      if (input.key === "review.reviewer_family") deleteNested(next, "review.reviewer_family");
+      return validateAndCommitLayer(input, loaded.targetPath, next);
+    },
+  );
+  return locked.ok ? locked.value : locked;
 }
 
 export function unsetPolicyKeys(input: BaseWriteInput & { readonly keys: readonly string[] }): PolicyWriteResult {
-  const loaded = loadLayerForEdit(input);
-  if (!loaded.ok) return loaded;
-  const fileExists = existsSync(loaded.targetPath);
-  const next = structuredClone(loaded.data);
-  let deleted = false;
-  if (fileExists) {
-    for (const key of input.keys) {
-      if (deleteNested(next, key)) deleted = true;
-      if (key === "cross_family.reviewer" && deleteNested(next, "review.reviewer_family")) deleted = true;
-    }
-  }
-  if (loaded.hash === null || !deleted) {
-    const reloaded = reloadEffectiveForScope(input, loaded.targetPath);
-    if (!reloaded.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: reloaded.error };
-    return {
-      ok: true,
-      path: loaded.targetPath,
-      hash: loaded.hash ?? "",
-      layer: loaded.data as OwlGatePolicyOverlay,
-      policy: reloaded.policy,
-      warnings: reloaded.warnings,
-    };
-  }
-  return validateAndCommitLayer(input, loaded.targetPath, next);
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const locked = withPolicyFileLocks(
+    [resolved.path],
+    input.scope === "repo" ? (input.repoRoot ?? undefined) : undefined,
+    (): PolicyWriteResult => {
+      const loaded = loadLayerForEdit(input);
+      if (!loaded.ok) return loaded;
+      const next = structuredClone(loaded.data);
+      let deleted = false;
+      if (loaded.hash !== null) {
+        for (const key of input.keys) {
+          if (deleteNested(next, key)) deleted = true;
+          if (
+            (key === "cross_family.reviewer" || key === "review.reviewer_family") &&
+            (deleteNested(next, "cross_family.reviewer") || deleteNested(next, "review.reviewer_family"))
+          ) {
+            deleted = true;
+          }
+        }
+      }
+      if (loaded.hash === null || !deleted) {
+        const reloaded = reloadEffectiveForScope(input, loaded.targetPath);
+        if (!reloaded.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: reloaded.error };
+        return {
+          ok: true,
+          path: loaded.targetPath,
+          hash: loaded.hash ?? "",
+          layer: loaded.data as OwlGatePolicyOverlay,
+          policy: reloaded.policy,
+          warnings: reloaded.warnings,
+        };
+      }
+      return validateAndCommitLayer(input, loaded.targetPath, next);
+    },
+  );
+  return locked.ok ? locked.value : locked;
 }
+
+const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = {
+  review: [...REVIEW_SCALAR_KEYS, "reviewer_family"],
+  cross_family: ["reviewer", "oracle"],
+  roles: ["oracle", "reviewer"],
+};
 
 export function promotePolicyKeys(input: {
   readonly repoRoot: string;
@@ -360,47 +525,90 @@ export function promotePolicyKeys(input: {
   | { readonly ok: false; readonly code: PolicyWriteErrorCode; readonly error: string } {
   const repoIn: BaseWriteInput = { repoRoot: input.repoRoot, scope: "repo", ...(input.expectRepoHash !== undefined ? { expectHash: input.expectRepoHash } : {}), ...(input.env ? { env: input.env } : {}), ...(input.platform ? { platform: input.platform } : {}) };
   const globalIn: BaseWriteInput = { repoRoot: input.repoRoot, scope: "global", ...(input.expectGlobalHash !== undefined ? { expectHash: input.expectGlobalHash } : {}), ...(input.env ? { env: input.env } : {}), ...(input.platform ? { platform: input.platform } : {}) };
-  const repoLoaded = loadLayerForEdit(repoIn);
-  if (!repoLoaded.ok) return repoLoaded;
-  const globalLoaded = loadLayerForEdit(globalIn);
-  if (!globalLoaded.ok) return globalLoaded;
+  const repoTarget = resolveTargetPath(repoIn.repoRoot, "repo", input.env, input.platform);
+  if (!repoTarget.ok) return repoTarget;
+  const globalTarget = resolveTargetPath(globalIn.repoRoot, "global", input.env, input.platform);
+  if (!globalTarget.ok) return globalTarget;
 
-  const nextGlobal = structuredClone(globalLoaded.data);
-  const nextRepo = structuredClone(repoLoaded.data);
-  const promoted: string[] = [];
-  for (const key of input.keys) {
-    const val = getNested(repoLoaded.data, key) ?? (key === "cross_family.reviewer" ? getNested(repoLoaded.data, "review.reviewer_family") : undefined);
-    if (val === undefined) continue;
-    const canonical = key === "review.reviewer_family" ? "cross_family.reviewer" : key;
-    setNested(nextGlobal, canonical, val);
-    deleteNested(nextRepo, key);
-    if (canonical === "cross_family.reviewer") deleteNested(nextRepo, "review.reviewer_family");
-    promoted.push(canonical);
-  }
-  if (promoted.length === 0) {
-    return { ok: false, code: "KEY_NOT_FOUND", error: `None of the requested keys exist in ${repoLoaded.targetPath}: ${input.keys.join(", ")}` };
-  }
-  // Pre-validate both layers before touching disk so a validation error never leaves partial state.
-  const globalPrep = prepareValidatedLayer(globalIn, globalLoaded.targetPath, nextGlobal);
-  if (!globalPrep.ok) return globalPrep;
-  const repoPrep = prepareValidatedLayer(repoIn, repoLoaded.targetPath, nextRepo);
-  if (!repoPrep.ok) return repoPrep;
-  // Write global layer first so a partial I/O failure never changes this repo's effective policy.
-  const globalWrite = validateAndCommitLayer(globalIn, globalLoaded.targetPath, nextGlobal);
-  if (!globalWrite.ok) return globalWrite;
-  const repoWrite = validateAndCommitLayer(repoIn, repoLoaded.targetPath, nextRepo);
-  if (!repoWrite.ok) return repoWrite;
-  return {
-    ok: true,
-    promotedKeys: promoted,
-    globalPath: globalWrite.path,
-    repoPath: repoWrite.path,
-    globalHash: globalWrite.hash,
-    repoHash: repoWrite.hash,
-    policy: repoWrite.policy,
-    warnings: [
-      ...repoWrite.warnings,
-      `已将 ${promoted.join(", ")} 提升至全局策略 ${globalWrite.path}：本仓库合并结果不变，但同主机其他仓库的默认策略将随之更新。`,
-    ],
-  };
+  const locked = withPolicyFileLocks(
+    [repoTarget.path, globalTarget.path],
+    input.repoRoot,
+    () => {
+      const repoLoaded = loadLayerForEdit(repoIn);
+      if (!repoLoaded.ok) return repoLoaded;
+      const globalLoaded = loadLayerForEdit(globalIn);
+      if (!globalLoaded.ok) return globalLoaded;
+
+      const nextGlobal = structuredClone(globalLoaded.data);
+      const nextRepo = structuredClone(repoLoaded.data);
+      const promoted: string[] = [];
+      const promoteSingleKey = (key: string): Extract<PolicyWriteResult, { ok: false }> | null => {
+        if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
+          const children = PROMOTABLE_CONTAINER_CHILDREN[key]!;
+          for (const child of children) {
+            const childErr = promoteSingleKey(`${key}.${child}`);
+            if (childErr) return childErr;
+          }
+          return null;
+        }
+        const isReviewerFamily = key === "cross_family.reviewer" || key === "review.reviewer_family";
+        const val = isReviewerFamily
+          ? (getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family"))
+          : getNested(repoLoaded.data, key);
+        if (val === undefined) return null;
+        if (isPlainObject(val)) {
+          return {
+            ok: false,
+            code: "INVALID_POLICY_VALUE",
+            error: `Cannot promote container key "${key}" directly; specify concrete leaf keys.`,
+          };
+        }
+        const canonical = isReviewerFamily ? "cross_family.reviewer" : key;
+        if (!promoted.includes(canonical)) {
+          if (!setNested(nextGlobal, canonical, val)) {
+            return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy key "${key}".` };
+          }
+          promoted.push(canonical);
+        }
+        deleteNested(nextRepo, key);
+        if (isReviewerFamily) {
+          deleteNested(nextRepo, "cross_family.reviewer");
+          deleteNested(nextRepo, "review.reviewer_family");
+        }
+        return null;
+      };
+
+      for (const key of input.keys) {
+        const err = promoteSingleKey(key);
+        if (err) return err;
+      }
+      if (promoted.length === 0) {
+        return { ok: false as const, code: "KEY_NOT_FOUND" as const, error: `None of the requested keys exist in ${repoLoaded.targetPath}: ${input.keys.join(", ")}` };
+      }
+      // Pre-validate both layers before touching disk so a validation error never leaves partial state.
+      const globalPrep = prepareValidatedLayer(globalIn, globalLoaded.targetPath, nextGlobal);
+      if (!globalPrep.ok) return globalPrep;
+      const repoPrep = prepareValidatedLayer(repoIn, repoLoaded.targetPath, nextRepo);
+      if (!repoPrep.ok) return repoPrep;
+      // Write global layer first so a partial I/O failure never changes this repo's effective policy.
+      const globalWrite = validateAndCommitLayer(globalIn, globalLoaded.targetPath, nextGlobal);
+      if (!globalWrite.ok) return globalWrite;
+      const repoWrite = validateAndCommitLayer(repoIn, repoLoaded.targetPath, nextRepo);
+      if (!repoWrite.ok) return repoWrite;
+      return {
+        ok: true as const,
+        promotedKeys: promoted,
+        globalPath: globalWrite.path,
+        repoPath: repoWrite.path,
+        globalHash: globalWrite.hash,
+        repoHash: repoWrite.hash,
+        policy: repoWrite.policy,
+        warnings: [
+          ...repoWrite.warnings,
+          `已将 ${promoted.join(", ")} 提升至全局策略 ${globalWrite.path}：本仓库合并结果不变，但同主机其他仓库的默认策略将随之更新。`,
+        ],
+      };
+    },
+  );
+  return locked.ok ? locked.value : locked;
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import {
   setPolicyKey,
   unsetPolicyKeys,
 } from "../../src/adapters/fs/policy-writer.js";
+import { runCli } from "../../src/apps/cli/index.js";
 
 describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promote, enabled preservation)", () => {
   it("enforces expectHash/absent, creates .bak without dirtying git status, preserves enabled:false, and promotes keys", () => {
@@ -143,6 +144,74 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
       mkdirSync(join(brokenRepo, ".owlgate"), { recursive: true });
       const globalOutsideRepo = applyPolicyPatch({ scope: "global", patch: { enforce: true }, env });
       expect(globalOutsideRepo.ok).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles container-key promote merge, legacy alias unset/promote, explicit unset scope, valueless expect-hash, POSIX mode preservation, and promote plainText warnings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-writer-r2-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    const env = { OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+    try {
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+
+      // F2: promoting container key "review" merges child keys without deleting unrelated global settings
+      expect(setPolicyKey({ scope: "global", key: "review.timeout_minutes", value: 42, env }).ok).toBe(true);
+      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.max_rounds", value: 4, env }).ok).toBe(true);
+      const promSection = promotePolicyKeys({ repoRoot: repo, keys: ["review"], env });
+      expect(promSection.ok).toBe(true);
+      if (promSection.ok) {
+        expect(promSection.promotedKeys).toEqual(["review.max_rounds"]);
+        expect(promSection.policy.review?.timeout_minutes).toBe(42);
+        expect(promSection.policy.review?.max_rounds).toBe(4);
+      }
+
+      // F4: legacy review.reviewer_family works symmetrically for set, unset, and promote
+      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.reviewer_family", value: "require_cross", env }).ok).toBe(true);
+      const unsetLegacy = unsetPolicyKeys({ repoRoot: repo, scope: "repo", keys: ["review.reviewer_family"], env });
+      expect(unsetLegacy.ok).toBe(true);
+      if (unsetLegacy.ok) {
+        expect(unsetLegacy.layer.cross_family?.reviewer).toBeUndefined();
+      }
+      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.reviewer_family", value: "any", env }).ok).toBe(true);
+      const promLegacy = promotePolicyKeys({ repoRoot: repo, keys: ["review.reviewer_family"], env });
+      expect(promLegacy.ok).toBe(true);
+      if (promLegacy.ok) {
+        expect(promLegacy.promotedKeys).toEqual(["cross_family.reviewer"]);
+        expect(promLegacy.policy.cross_family?.reviewer).toBe("any");
+      }
+
+      // F3: config unset without explicit --scope must fail with INVALID_SCOPE without mutating repo
+      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.max_rounds", value: 7, env }).ok).toBe(true);
+      const unscopedUnset = await runCli(["config", "unset", "review.max_rounds", "--repo-root", repo, "--json"], { cwd: repo, env });
+      expect(unscopedUnset.exitCode).toBe(2);
+      expect(unscopedUnset.output.error?.code).toBe("INVALID_SCOPE");
+      const stillRepo = loadPolicy(repo, { env });
+      expect(stillRepo.ok && stillRepo.policy.review?.max_rounds).toBe(7);
+
+      // F5: valueless --expect-hash must fail instead of disabling conflict checks
+      const valuelessHash = await runCli(["config", "set", "review.max_rounds", "9", "--expect-hash", "--repo-root", repo, "--json"], { cwd: repo, env });
+      expect(valuelessHash.exitCode).toBe(2);
+      expect(valuelessHash.output.error?.code).toBe("INVALID_USAGE");
+
+      // F6: POSIX mode (0o600) is preserved across atomic replacement
+      if (process.platform !== "win32") {
+        const repoPolicyPath = join(repo, ".owlgate", "policy.yaml");
+        chmodSync(repoPolicyPath, 0o600);
+        expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.max_rounds", value: 8, env }).ok).toBe(true);
+        expect(statSync(repoPolicyPath).mode & 0o777).toBe(0o600);
+      }
+
+      // F7: plainText output of `config promote` surfaces the cross-repo warning
+      const promPlain = await runCli(["config", "promote", "review.max_rounds", "--repo-root", repo], { cwd: repo, env });
+      expect(promPlain.exitCode).toBe(0);
+      expect(promPlain.plainText ?? "").toContain(globalPath);
+      expect(promPlain.plainText ?? "").toContain("Warning:");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
