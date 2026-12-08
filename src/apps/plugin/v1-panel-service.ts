@@ -6,6 +6,7 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
+import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
 import { loadBundledL2Rules, loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
@@ -17,10 +18,9 @@ import {
   resolveReviewConfig,
   type ChangedFileStat,
 } from "../../kernel/policy.js";
-import { assessRisk } from "../../kernel/risk.js";
+import { assessRisk, type PolicyRelaxationInput } from "../../kernel/risk.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
-import { resolvePreviewPolicyDiff } from "../cli/commands/review-helpers.js";
 import {
   listModelsViaOrca,
   listWorktreeAgentsAsync,
@@ -1064,7 +1064,13 @@ function countBufferLines(buf: Buffer): number {
   return buf[buf.length - 1] === 0x0a ? count - 1 : count;
 }
 
-async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly ChangedFileStat[]> {
+async function collectChangedFileStatsAsync(
+  repoRoot: string,
+): Promise<{
+  readonly changedFiles: readonly ChangedFileStat[];
+  readonly baseRef: string | null;
+  readonly targetRef: "WORKING" | "HEAD" | null;
+}> {
   const statusRaw = (await execGitAsync(repoRoot, ["status", "--porcelain"])).trim();
   if (statusRaw.length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
@@ -1080,7 +1086,11 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly 
       const buf = await readFile(join(repoRoot, rel)).catch(() => Buffer.alloc(0));
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
-    return Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted }));
+    return {
+      changedFiles: Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted })),
+      baseRef: hasHead ? "HEAD" : null,
+      targetRef: "WORKING",
+    };
   }
   const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
   const refMap = new Map<string, { readonly sym: string; readonly sha: string }>();
@@ -1112,7 +1122,47 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly 
     }
   }
   const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
-  return baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
+}
+
+async function readPolicyRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
+  if (ref) {
+    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
+      const raw = await execGitAsync(repoRoot, ["show", `${ref}:${rel}`]).catch(() => null);
+      if (raw !== null) return raw;
+    }
+  }
+  const packaged = resolvePackagedAsset("policy", "default.yaml");
+  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
+
+async function resolvePolicyDiffAsync(
+  repoRoot: string,
+  baseRef: string | null,
+  targetRef: "WORKING" | "HEAD" | null,
+  workingCopyPolicy: OwlGatePolicy,
+): Promise<PolicyRelaxationInput | undefined> {
+  if (targetRef === null) return undefined;
+  const prevRaw = await readPolicyRawAtRefAsync(repoRoot, baseRef);
+  if (!prevRaw) return undefined;
+  const parse = (raw: string): OwlGatePolicy | null => {
+    try {
+      const checked = validateOwlGatePolicy(parseYaml(raw));
+      return checked.ok ? checked.value : null;
+    } catch {
+      return null;
+    }
+  };
+  if (targetRef === "HEAD") {
+    const nextRaw = await readPolicyRawAtRefAsync(repoRoot, "HEAD");
+    if (!nextRaw || prevRaw === nextRaw) return undefined;
+    const previous = parse(prevRaw);
+    const next = parse(nextRaw);
+    return previous && next ? { previous, next } : undefined;
+  }
+  const previous = parse(prevRaw);
+  return previous ? { previous, next: workingCopyPolicy } : undefined;
 }
 
 export async function runV1PolicyTest(
@@ -1131,7 +1181,7 @@ export async function runV1PolicyTest(
     }
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const [changedFiles, modelsList, wtAgents] = await Promise.all([
+    const [diffStats, modelsList, wtAgents] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels
         ? Promise.resolve(deps.availableModels)
@@ -1142,7 +1192,8 @@ export async function runV1PolicyTest(
         ? deps.listWorktreeAgents().catch(() => [] as readonly OrcaWorktreeAgent[])
         : listWorktreeAgentsAsync("current"),
     ]);
-    const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy);
+    const { changedFiles, baseRef, targetRef } = diffStats;
+    const policyDiff = await resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, loaded.policy);
     const risk = assessRisk(
       { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
       l2Rules,

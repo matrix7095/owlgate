@@ -70,6 +70,20 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     );
     expect(resOracle.tier).toBe("L2");
 
+    const resSkipBroaden = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rules: [{ when: { risk: "L2" }, then: { action: "human" } }, { when: { paths: ["docs/api/**"], only: true }, then: { action: "skip" } }, { default: null, then: { action: "review" } }] },
+          next: { ...loaded.policy, rules: [{ when: { risk: "L2" }, then: { action: "human" } }, { when: { paths: ["docs/**"], only: true }, then: { action: "skip" } }, { default: null, then: { action: "review" } }] },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(resSkipBroaden.tier).toBe("L2");
+
     const res3 = assessRisk(
       { changedPaths: ["policy/l2-rules.yaml"], modelProposedTier: "L0" },
       rules,

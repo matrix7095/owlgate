@@ -43,7 +43,7 @@ export function resolveReviewBaseSha(
 ): string | null {
   if (explicitBase) {
     try {
-      return getMergeBase(repoRoot, explicitBase, "HEAD");
+      return getMergeBase(repoRoot, explicitBase, headSha);
     } catch {
       return null;
     }
@@ -53,20 +53,20 @@ export function resolveReviewBaseSha(
   const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
   if (targetRef !== currentBranch) {
     try {
-      const mb = getMergeBase(repoRoot, targetRef, "HEAD");
+      const mb = getMergeBase(repoRoot, targetRef, headSha);
       if (mb && mb !== headSha) return mb;
     } catch {
     }
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]);
+      return runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]);
     } catch {
       return null;
     }
   }
   try {
-    return getMergeBase(repoRoot, targetRef, "HEAD");
+    return getMergeBase(repoRoot, targetRef, headSha);
   } catch {
     return null;
   }
@@ -220,11 +220,16 @@ export async function resolveAuthor(
   if (agents.length === 0) return { authorAgent: null, authorFamily: null };
   const env = ctx.env ?? process.env;
   const explicit = explicitFromTerminal?.trim();
-  let callerPane = explicit ? await lookupPaneForHandle(ctx, explicit) : undefined;
-  if (!callerPane) callerPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
+  if (explicit) {
+    const callerPane = await lookupPaneForHandle(ctx, explicit);
+    const matched = callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined;
+    const authorAgent = matched?.agent ?? null;
+    return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
+  }
+  let callerPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
   if (!callerPane) {
     const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim();
-    if (envHandle && envHandle !== explicit) callerPane = await lookupPaneForHandle(ctx, envHandle);
+    if (envHandle) callerPane = await lookupPaneForHandle(ctx, envHandle);
   }
   const matched =
     (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??

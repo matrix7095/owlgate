@@ -1,4 +1,4 @@
-import type { OwlGatePolicy } from "../contracts/index.js";
+import type { OwlGatePolicy, PolicyRule } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
 
 export type RiskTier = "L0" | "L1" | "L2";
@@ -80,6 +80,45 @@ export function hasL2HumanGuardRule(policy: OwlGatePolicy): boolean {
   );
 }
 
+function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule): boolean {
+  if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
+  if ("default" in prev && "default" in next) return true;
+  if (!("when" in prev) || !("when" in next)) return false;
+  if (prev.when.event !== undefined && prev.when.event !== next.when.event) return false;
+  if (prev.when.risk !== undefined && prev.when.risk !== next.when.risk) return false;
+  if (prev.when.lines_changed !== next.when.lines_changed) return false;
+  if (prev.when.only && !next.when.only) return false;
+  if (
+    prev.when.paths !== undefined &&
+    (next.when.paths === undefined || !next.when.paths.every((p) => prev.when.paths!.includes(p)))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolicy): boolean {
+  const prevNonSkipIndex = new Map<string, number>();
+  for (let i = 0; i < previous.rules.length; i += 1) {
+    const r = previous.rules[i]!;
+    if (r.then.action !== "skip") prevNonSkipIndex.set(JSON.stringify(r), i);
+  }
+  for (let ni = 0; ni < next.rules.length; ni += 1) {
+    const nr = next.rules[ni]!;
+    if (nr.then.action !== "skip") continue;
+    const afterNonSkip = next.rules.slice(ni + 1).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r));
+    const covered = previous.rules.some((pr, pi) => {
+      if (!isSkipRuleCovered(pr, nr)) return false;
+      return !afterNonSkip.some((sig) => {
+        const prevIdx = prevNonSkipIndex.get(sig);
+        return prevIdx !== undefined && prevIdx < pi;
+      });
+    });
+    if (!covered) return true;
+  }
+  return false;
+}
+
 export function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) {
@@ -108,6 +147,9 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly st
   }
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
     reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
+  }
+  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next)) {
+    reasons.push("gate-relaxation: skip rule added or broadened");
   }
   return reasons;
 }

@@ -67,12 +67,16 @@ export function handleCheckPush(
     });
   }
 
-  const targetHeadSha = nonDeleteUpdates[0]?.localSha;
+  const firstUpdate = nonDeleteUpdates[0];
+  const targetHeadSha = firstUpdate?.localSha;
+  const targetBaseSha =
+    firstUpdate?.remoteSha && firstUpdate.remoteSha !== ZERO_SHA ? firstUpdate.remoteSha : undefined;
   const gate = evaluateLocalReviewGate({
     repoRoot,
     event: "push",
     ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
     ...(targetHeadSha ? { targetHeadSha } : {}),
+    ...(targetBaseSha ? { targetBaseSha } : {}),
   });
 
   if (gate.decision === "allow") {

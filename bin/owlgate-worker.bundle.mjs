@@ -12146,6 +12146,40 @@ function hasL2HumanGuardRule(policy) {
     (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human"
   );
 }
+function isSkipRuleCovered(prev, next) {
+  if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
+  if ("default" in prev && "default" in next) return true;
+  if (!("when" in prev) || !("when" in next)) return false;
+  if (prev.when.event !== void 0 && prev.when.event !== next.when.event) return false;
+  if (prev.when.risk !== void 0 && prev.when.risk !== next.when.risk) return false;
+  if (prev.when.lines_changed !== next.when.lines_changed) return false;
+  if (prev.when.only && !next.when.only) return false;
+  if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((p) => prev.when.paths.includes(p)))) {
+    return false;
+  }
+  return true;
+}
+function hasAddedOrBroadenedSkipRule(previous, next) {
+  const prevNonSkipIndex = /* @__PURE__ */ new Map();
+  for (let i = 0; i < previous.rules.length; i += 1) {
+    const r = previous.rules[i];
+    if (r.then.action !== "skip") prevNonSkipIndex.set(JSON.stringify(r), i);
+  }
+  for (let ni = 0; ni < next.rules.length; ni += 1) {
+    const nr = next.rules[ni];
+    if (nr.then.action !== "skip") continue;
+    const afterNonSkip = next.rules.slice(ni + 1).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r));
+    const covered = previous.rules.some((pr, pi) => {
+      if (!isSkipRuleCovered(pr, nr)) return false;
+      return !afterNonSkip.some((sig) => {
+        const prevIdx = prevNonSkipIndex.get(sig);
+        return prevIdx !== void 0 && prevIdx < pi;
+      });
+    });
+    if (!covered) return true;
+  }
+  return false;
+}
 function detectPolicyRelaxation(diff) {
   const reasons = [];
   if (diff.l2RulesRemovedOrWeakened) {
@@ -12172,6 +12206,9 @@ function detectPolicyRelaxation(diff) {
   }
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
     reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
+  }
+  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next)) {
+    reasons.push("gate-relaxation: skip rule added or broadened");
   }
   return reasons;
 }
@@ -12320,7 +12357,7 @@ function parseWorktreeAgents(jsonRaw) {
 function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
   if (explicitBase) {
     try {
-      return getMergeBase(repoRoot, explicitBase, "HEAD");
+      return getMergeBase(repoRoot, explicitBase, headSha);
     } catch {
       return null;
     }
@@ -12330,20 +12367,20 @@ function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
   const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
   if (targetRef !== currentBranch) {
     try {
-      const mb = getMergeBase(repoRoot, targetRef, "HEAD");
+      const mb = getMergeBase(repoRoot, targetRef, headSha);
       if (mb && mb !== headSha) return mb;
     } catch {
     }
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]);
+      return runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]);
     } catch {
       return null;
     }
   }
   try {
-    return getMergeBase(repoRoot, targetRef, "HEAD");
+    return getMergeBase(repoRoot, targetRef, headSha);
   } catch {
     return null;
   }
@@ -12406,26 +12443,6 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   const previous = parsePolicyRaw(prevRaw);
   return previous ? { previous, next: workingCopyPolicy } : void 0;
 }
-function resolvePreviewPolicyDiff(repoRoot, workingCopyPolicy) {
-  try {
-    const dirty = runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0;
-    if (dirty) {
-      let headRef = "HEAD";
-      try {
-        runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
-      } catch {
-        headRef = null;
-      }
-      return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy);
-    }
-    const defaultBranch = resolveDefaultBranch(repoRoot);
-    const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
-    const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
-    return resolvePolicyDiffForRange(repoRoot, baseSha, "HEAD");
-  } catch {
-    return void 0;
-  }
-}
 
 // src/apps/shared/review-gate.ts
 function formatReviewDenyMessage(headSha) {
@@ -12472,7 +12489,7 @@ function evaluateLocalReviewGate(input) {
         store.close();
       }
     }
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
+    const baseSha = resolveReviewBaseSha(repoRoot, headSha, input.targetBaseSha, branch);
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();
@@ -14817,7 +14834,11 @@ async function collectChangedFileStatsAsync(repoRoot) {
       const buf = await readFile(join8(repoRoot, rel)).catch(() => Buffer.alloc(0));
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
-    return Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted }));
+    return {
+      changedFiles: Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted })),
+      baseRef: hasHead ? "HEAD" : null,
+      targetRef: "WORKING"
+    };
   }
   const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)	%(symref)	%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
   const refMap = /* @__PURE__ */ new Map();
@@ -14849,7 +14870,40 @@ async function collectChangedFileStatsAsync(repoRoot) {
     }
   }
   const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
-  return baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
+}
+async function readPolicyRawAtRefAsync(repoRoot, ref) {
+  if (ref) {
+    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
+      const raw = await execGitAsync(repoRoot, ["show", `${ref}:${rel}`]).catch(() => null);
+      if (raw !== null) return raw;
+    }
+  }
+  const packaged = resolvePackagedAsset("policy", "default.yaml");
+  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
+async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyPolicy) {
+  if (targetRef === null) return void 0;
+  const prevRaw = await readPolicyRawAtRefAsync(repoRoot, baseRef);
+  if (!prevRaw) return void 0;
+  const parse = (raw) => {
+    try {
+      const checked = validateOwlGatePolicy2((0, import_yaml4.parse)(raw));
+      return checked.ok ? checked.value : null;
+    } catch {
+      return null;
+    }
+  };
+  if (targetRef === "HEAD") {
+    const nextRaw = await readPolicyRawAtRefAsync(repoRoot, "HEAD");
+    if (!nextRaw || prevRaw === nextRaw) return void 0;
+    const previous2 = parse(prevRaw);
+    const next = parse(nextRaw);
+    return previous2 && next ? { previous: previous2, next } : void 0;
+  }
+  const previous = parse(prevRaw);
+  return previous ? { previous, next: workingCopyPolicy } : void 0;
 }
 async function runV1PolicyTest(repoPath, deps = {}) {
   try {
@@ -14860,12 +14914,13 @@ async function runV1PolicyTest(repoPath, deps = {}) {
     }
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const [changedFiles, modelsList, wtAgents] = await Promise.all([
+    const [diffStats, modelsList, wtAgents] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels ? Promise.resolve(deps.availableModels) : deps.listModels ? deps.listModels().catch(() => []) : listModelsViaOrca(null).then((r) => r.models).catch(() => []),
       deps.listWorktreeAgents ? deps.listWorktreeAgents().catch(() => []) : listWorktreeAgentsAsync("current")
     ]);
-    const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy);
+    const { changedFiles, baseRef, targetRef } = diffStats;
+    const policyDiff = await resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, loaded.policy);
     const risk = assessRisk(
       { changedPaths: changedFiles.map((f) => f.path), ...policyDiff ? { policyDiff } : {} },
       l2Rules,

@@ -626,6 +626,11 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
       "t1",
     );
     expect(auth.authorFamily).toBe("openai");
+    const unmatchedAuth = await resolveAuthor(
+      { orca: { listAgents: async () => [{ agent: "claude", paneKey: "other", state: "working" }], showTerminal: async () => ({ handle: "t2", status: "running", paneKey: "caller" }) }, env: {} },
+      "t2",
+    );
+    expect(unmatchedAuth.authorFamily).toBeNull();
 
     const repo = mkdtempSync(join(tmpdir(), "owlgate-b1-diff-"));
     try {
