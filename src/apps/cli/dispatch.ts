@@ -103,7 +103,7 @@ export async function dispatchCli(
         res = await handleConfig(parsed, runtimeCtx);
         break;
       case "guidance":
-        res = handleGuidance(parsed, runtimeCtx);
+        res = await handleGuidance(parsed, runtimeCtx);
         break;
       case "remind":
         res = handleRemind(parsed, runtimeCtx);

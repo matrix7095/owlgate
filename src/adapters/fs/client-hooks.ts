@@ -14,17 +14,31 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
-  areCodexSlotsTrusted,
+  canonicalCodexHooksJsonPath,
+  defaultLauncherInput,
+  filterTrustedPath,
+  grantCodexHookTrust,
+  hashCodexHookIdentity,
+  openCodexAppServerSession,
+  resolveCodexExecutable,
+  resolveGuidanceLauncher,
+  type CodexRpcSession,
+  type LauncherResolveInput,
+} from "./codex-hook-trust.js";
+import {
+  codexSlotsTrust,
   inspectAntigravityHooks,
   inspectClaudeSettingsHooks,
   inspectCodexHooks,
   mergeAntigravityHooks,
   mergeClaudeSettingsHooks,
-  mergeCodexHooks,
-  parseCodexTrustedHookKeys,
+  mergeCodexHooksWithSlots,
+  parseCodexHookTrustState,
   removeAntigravityHooks,
   removeClaudeSettingsHooks,
   removeCodexHooks,
+  type CodexHookSlot,
+  type CodexTrustReceipt,
   type GuidanceAgentId,
   type GuidanceConfigPathStatus,
 } from "../../kernel/guidance.js";
@@ -34,12 +48,26 @@ export interface ClientHooksOptions {
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
   readonly agentInstalled?: boolean;
+  /** Test seam: where the running OwlGate lives (defaults to this process). */
+  readonly launcherInput?: LauncherResolveInput;
+  /** Test seam: Codex app-server session factory. */
+  readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>;
 }
 
 export interface ClientHooksMutationResult {
   readonly updatedPaths: readonly string[];
   readonly preservedInertSlots: number;
   readonly warnings: readonly string[];
+  /** Codex install only: what still has to be trusted (see {@link trustInstalledCodexHooks}). */
+  readonly codexPending?: CodexTrustPending;
+}
+
+export interface CodexTrustPending {
+  readonly hooksJsonPath: string;
+  readonly codexHome: string;
+  readonly slots: readonly CodexHookSlot[];
+  /** Set when the hook could not be pinned to a verified installation: trust is not attempted. */
+  readonly launcherReason?: string;
 }
 
 function resolveEnv(opts?: ClientHooksOptions): Readonly<Record<string, string | undefined>> {
@@ -148,7 +176,8 @@ export function discoverCodexHookLocations(opts?: ClientHooksOptions): {
 } {
   const env = resolveEnv(opts);
   const home = resolveHome(opts);
-  const codexHome = env["CODEX_HOME"]?.trim() || join(home, ".codex");
+  // Resolved once against the caller's cwd so discovery, the app-server child and status agree.
+  const codexHome = resolve(env["CODEX_HOME"]?.trim() || join(home, ".codex"));
   const hooksJsonPath = join(codexHome, "hooks.json");
   const configTomlPath = join(codexHome, "config.toml");
   const present = existsSync(codexHome) || Boolean(opts?.agentInstalled);
@@ -245,28 +274,56 @@ export function inspectClientGuidanceHooks(
     if (!inspected.installed) {
       return [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
     }
-    let trusted = false;
+    if (!pinnedLauncherPresent(parsed)) {
+      return [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
+    }
+    let trust: "trusted" | "untrusted" | "disabled" = "untrusted";
     if (existsSync(codex.configTomlPath)) {
       try {
-        const toml = readFileSync(codex.configTomlPath, "utf8");
-        const trustedKeys = parseCodexTrustedHookKeys(toml);
-        let canonicalHooksPath = codex.hooksJsonPath;
-        try {
-          canonicalHooksPath = realpathSync(codex.hooksJsonPath);
-        } catch {
-          canonicalHooksPath = resolve(codex.hooksJsonPath);
-        }
-        trusted =
-          areCodexSlotsTrusted(codex.hooksJsonPath, inspected.slots, trustedKeys) ||
-          areCodexSlotsTrusted(canonicalHooksPath, inspected.slots, trustedKeys);
+        const state = parseCodexHookTrustState(readFileSync(codex.configTomlPath, "utf8"));
+        trust = codexSlotsTrust(
+          canonicalCodexHooksJsonPath(codex.hooksJsonPath),
+          inspected.slots,
+          state,
+          hashCodexHookIdentity,
+        );
       } catch {
-        trusted = false;
+        trust = "untrusted";
       }
     }
-    return [{ path: codex.hooksJsonPath, installed: true, trusted }];
+    return [
+      {
+        path: codex.hooksJsonPath,
+        installed: true,
+        trusted: trust === "trusted",
+        ...(trust === "disabled" ? { disabled: true } : {}),
+      },
+    ];
   } catch {
     return [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
   }
+}
+
+const PINNED_LAUNCHER_RE = /'(\/[^']+)' '(\/[^']+)' remind --client /;
+
+/** A hook pinned to an interpreter/entry that no longer exist (e.g. after an upgrade) needs reinstall. */
+function pinnedLauncherPresent(hooksDoc: Record<string, unknown>): boolean {
+  const hooks = hooksDoc["hooks"];
+  if (!hooks || typeof hooks !== "object") return true;
+  for (const groups of Object.values(hooks as Record<string, unknown>)) {
+    if (!Array.isArray(groups)) continue;
+    for (const g of groups) {
+      const hs = (g as { hooks?: unknown })?.hooks;
+      if (!Array.isArray(hs)) continue;
+      for (const h of hs) {
+        const cmd = (h as { command?: unknown })?.command;
+        if (typeof cmd !== "string") continue;
+        const m = cmd.match(PINNED_LAUNCHER_RE);
+        if (m && (!existsSync(m[1]!) || !existsSync(m[2]!))) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function tryReadJsonObjectStrict(
@@ -315,17 +372,56 @@ export function installClientGuidanceHooks(
 
   const codex = discoverCodexHookLocations({ ...opts, agentInstalled: true });
   const current = tryReadJsonObjectStrict(codex.hooksJsonPath, warnings);
-  if (current) {
-    const next = mergeCodexHooks(current, platform);
-    writeJsonAtomic(codex.hooksJsonPath, next);
-    updatedPaths.push(codex.hooksJsonPath);
-  }
+  if (!current) return { updatedPaths, preservedInertSlots: 0, warnings };
+  const resolved = resolveGuidanceLauncher(
+    opts?.launcherInput ?? defaultLauncherInput(resolveHome(opts), resolveOrcaUserDataDir(opts), platform),
+  );
+  const merged = mergeCodexHooksWithSlots(current, platform, resolved.ok ? resolved.launcher : undefined);
+  writeJsonAtomic(codex.hooksJsonPath, merged.next);
+  updatedPaths.push(codex.hooksJsonPath);
+  return {
+    updatedPaths,
+    preservedInertSlots: 0,
+    warnings,
+    codexPending: {
+      hooksJsonPath: codex.hooksJsonPath,
+      codexHome: dirname(codex.hooksJsonPath),
+      slots: merged.slots,
+      ...(resolved.ok ? {} : { launcherReason: resolved.reason }),
+    },
+  };
+}
 
-  const inspected = inspectClientGuidanceHooks("codex", { ...opts, agentInstalled: true });
-  if (inspected.some((p) => p.installed && p.trusted === false)) {
-    warnings.push("Codex 钩子已写入 hooks.json，请在 Codex 中运行 `/hooks` 确认信任后生效。");
-  }
-  return { updatedPaths, preservedInertSlots: 0, warnings };
+/**
+ * Second half of a Codex install: have Codex trust exactly the slots the install wrote, the way
+ * Orca does, so the hooks run without a manual `/hooks` step.
+ */
+export async function trustInstalledCodexHooks(
+  pending: CodexTrustPending,
+  opts?: ClientHooksOptions,
+): Promise<CodexTrustReceipt> {
+  const none = { confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
+  if (pending.launcherReason) return { state: "skipped", reason: pending.launcherReason, ...none };
+  const openSession =
+    opts?.openCodexSession ??
+    (async (codexHome: string) => {
+      const env = resolveEnv(opts);
+      const trustedPath = filterTrustedPath(env["PATH"]);
+      const codexPath = resolveCodexExecutable(trustedPath);
+      if (!codexPath) throw new Error("未找到 codex 可执行文件");
+      return openCodexAppServerSession({
+        codexPath,
+        codexHome,
+        env: { ...env, PATH: trustedPath.join(":") },
+        timeoutMs: 20_000,
+      });
+    });
+  return grantCodexHookTrust({
+    hooksJsonPath: pending.hooksJsonPath,
+    codexHome: pending.codexHome,
+    slots: pending.slots,
+    openSession: () => openSession(pending.codexHome),
+  });
 }
 
 export function uninstallClientGuidanceHooks(
