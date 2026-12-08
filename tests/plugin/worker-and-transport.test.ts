@@ -846,6 +846,9 @@ if (args[0] === "worktree" && args[1] === "list") {
     console.log(JSON.stringify({ ok: false, error: { code: "relay_disconnected", message: "remote peer offline" } }));
     process.exit(1);
   }
+  if (mode === "silent-final-error" && args[args.indexOf("--text") + 1].includes("@@OG-PAYLOAD-END")) {
+    process.exit(1);
+  }
   if (mode === "hang" && s.sent.length === 2) {
     setTimeout(() => {}, 60_000);
   } else {
@@ -897,11 +900,12 @@ if (args[0] === "worktree" && args[1] === "list") {
             pluginRoot: process.cwd(),
             chunkSize: 16_000,
           });
+          const errState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
           expect(errRes.ok).toBe(false);
           expect(errRes.message).toContain("第 2/");
           expect(errRes.message).toContain("remote peer offline (relay_disconnected)");
           expect(errRes.message).not.toContain("Command failed:");
-          expect(errRes.message).not.toContain(packed.payload.base64.slice(0, 40));
+          expect(errRes.message).not.toContain(errState.sent[1]!.slice(0, 40));
         } finally {
           delete process.env["FAKE_ORCA_MODE"];
         }
@@ -916,11 +920,33 @@ if (args[0] === "worktree" && args[1] === "list") {
             chunkSize: 16_000,
             timeoutMs: 1_500,
           });
+          const hangState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
           expect(timeoutRes.ok).toBe(false);
           expect(timeoutRes.message).toContain("安装包传输超时");
           expect(timeoutRes.message).toContain("第 2/");
           expect(timeoutRes.message).not.toContain("Command failed:");
-          expect(timeoutRes.message).not.toContain(packed.payload.base64.slice(0, 40));
+          expect(timeoutRes.message).not.toContain(hangState.sent[1]!.slice(0, 40));
+        } finally {
+          delete process.env["FAKE_ORCA_MODE"];
+        }
+
+        // 8d. Short final chunk (<80 chars) exiting nonzero with empty stdout/stderr still redacts --text value
+        rmSync(stateFile, { force: true });
+        process.env["FAKE_ORCA_MODE"] = "silent-final-error";
+        try {
+          const framedLen = "@@OG-PAYLOAD-BEGIN".length + packed.payload.base64.length + "@@OG-PAYLOAD-END".length;
+          const shortTailChunkSize = Math.floor((framedLen - 25) / 8);
+          const tailErrRes = await installCliOnPairedEnv("MockEnvTailErr", {
+            orcaBin: fakeOrcaBin,
+            pluginRoot: process.cwd(),
+            chunkSize: shortTailChunkSize,
+          });
+          const tailState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
+          const finalChunk = tailState.sent[tailState.sent.length - 1]!;
+          expect(finalChunk.length).toBeLessThan(80);
+          expect(tailErrRes.ok).toBe(false);
+          expect(tailErrRes.message).toContain("--text <omitted>");
+          expect(tailErrRes.message).not.toContain(finalChunk);
         } finally {
           delete process.env["FAKE_ORCA_MODE"];
         }

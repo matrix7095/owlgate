@@ -15161,7 +15161,7 @@ function isExecTimeoutError(err) {
 function sanitizeExecMessage(message) {
   const firstLine = message.split(/\r?\n/)[0]?.trim() ?? "";
   if (!firstLine) return "";
-  const redacted = firstLine.replace(/(--(?:text|command)\s+)\S{80,}/g, "$1<omitted>");
+  const redacted = firstLine.startsWith("Command failed:") ? firstLine.replace(/(--(?:text|command)\s+)\S+/g, "$1<omitted>") : firstLine.replace(/(--(?:text|command)\s+)\S{80,}/g, "$1<omitted>");
   return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
 }
 function extractExecErrorDetail(err) {
