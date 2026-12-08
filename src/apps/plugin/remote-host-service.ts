@@ -432,17 +432,38 @@ export async function buildPairedEnvSnapshot(
       : policy?.source === "repo"
         ? true
         : undefined;
+  const activePolicyRepoPath =
+    policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null);
+  const normActivePolicy = activePolicyRepoPath ? normRepoPathKey(activePolicyRepoPath) : "";
+  const activeInheritsHidden =
+    Boolean(effectiveRepo && normActivePolicy) &&
+    Array.from(hiddenPathsSet).some(
+      (h) =>
+        normActivePolicy === h ||
+        normActivePolicy.startsWith(`${h}/`) ||
+        normActivePolicy.startsWith(`${h}\\`),
+    );
+  const effectiveHiddenPaths = new Set<string>(hiddenPathsSet);
+  const effectiveHiddenRawPaths = [...hiddenPathsRaw];
+  if (effectiveRepo && activeInheritsHidden) {
+    const normEff = normRepoPathKey(effectiveRepo);
+    if (!effectiveHiddenPaths.has(normEff)) {
+      effectiveHiddenPaths.add(normEff);
+      effectiveHiddenRawPaths.push(effectiveRepo);
+    }
+  }
+
   const effectiveRepos = reconcileActiveRepoIntoProjects(repos, effectiveRepo, {
-    activePolicyRepoPath: policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null),
+    activePolicyRepoPath,
     activeRepoOverride,
-    hiddenPaths: hiddenPathsSet,
+    hiddenPaths: effectiveHiddenPaths,
   });
 
   return {
     hostId: options.hostId,
     hosts: updatedHosts,
     repos: effectiveRepos,
-    ...(hiddenPathsRaw.length > 0 ? { hiddenRepoPaths: hiddenPathsRaw } : {}),
+    ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo,
     pluginVersion: PLUGIN_VERSION,
     cliVersion,

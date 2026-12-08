@@ -3432,6 +3432,57 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(pairedVisibleStandalone.repos.map((r) => r.path)).toEqual(["/remote/standalone"]);
 
+    // F5 (round 2): Opaque paired child (no projectId/project in workspace.list) whose remote status reports layers.repo under hidden /repos/app -> excluded & added to hiddenRepoPaths
+    clearOrcaEnvCaches();
+    const opaqueHiddenApi: HostApiBridge = {
+      has: (m) => m === "project.list" || m === "workspace.list",
+      call: async (method) => {
+        if (method === "project.list") {
+          return {
+            projects: [{ id: "github:u/app", name: "app", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/app", hidden: true }],
+          };
+        }
+        if (method === "workspace.list") {
+          return {
+            workspaces: [{ id: "ws-opaque-fix", hostId: "runtime:rt-gcp", path: "/worktrees/app/fix" }],
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const pairedOpaqueHiddenChild = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/worktrees/app/fix",
+      ops: {
+        hostApi: opaqueHiddenApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () => mkStatusRes(okPolicyData),
+      },
+    });
+    expect(pairedOpaqueHiddenChild.repos).toEqual([]);
+    expect(pairedOpaqueHiddenChild.hiddenRepoPaths).toEqual(
+      expect.arrayContaining(["/repos/app", "/worktrees/app/fix"]),
+    );
+
+    const pairedOpaqueUnrelated = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/other/unrelated",
+      ops: {
+        hostApi: opaqueHiddenApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () =>
+          mkStatusRes({
+            ...okPolicyData,
+            source: "global",
+            path: "/home/dev/.config/owlgate/policy.yaml",
+            layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null },
+          }),
+      },
+    });
+    expect(pairedOpaqueUnrelated.repos.map((r) => r.path)).toEqual(["/other/unrelated"]);
+
     // F5 local Windows path normalization: C:\Repos\Secret (hidden) vs active c:/repos/secret
     const winDir = mkdtempSync(join(tmpdir(), "owlgate-f5-win-"));
     try {
@@ -3466,6 +3517,28 @@ if (args[0] === "worktree" && args[1] === "list") {
     );
     expect(primaryWins).toEqual([
       { path: "/home/dev/source/app", name: "app", aliasPaths: ["/tmp/f"] },
+    ]);
+
+    // F10: Mixed-metadata rows (ID-bearing primary + opaque child whose Git primary matches) merge into 1 entry regardless of order
+    const mixedForward = collapseWorktreesToProjects(
+      [
+        { id: "ws-main", path: "/home/dev/source/app", projectId: "P", project: "app" },
+        { id: "ws-opaque", path: "/branches/feature" },
+      ],
+      { resolvePrimaryRoot: (p) => (p === "/branches/feature" ? "/home/dev/source/app" : null) },
+    );
+    expect(mixedForward).toEqual([
+      { path: "/home/dev/source/app", name: "app", aliasPaths: ["/branches/feature"] },
+    ]);
+    const mixedReverse = collapseWorktreesToProjects(
+      [
+        { id: "ws-opaque", path: "/branches/feature" },
+        { id: "ws-main", path: "/home/dev/source/app", projectId: "P", project: "app" },
+      ],
+      { resolvePrimaryRoot: (p) => (p === "/branches/feature" ? "/home/dev/source/app" : null) },
+    );
+    expect(mixedReverse).toEqual([
+      { path: "/home/dev/source/app", name: "app", aliasPaths: ["/branches/feature"] },
     ]);
 
     clearOrcaEnvCaches();

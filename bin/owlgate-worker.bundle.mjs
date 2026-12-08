@@ -16844,17 +16844,38 @@ function collapseWorktreesToProjects(worktrees, opts = {}) {
       }
     }
   }
-  return disambiguateRepoNames(
-    order.map((k) => {
-      const g = groups.get(k);
-      const confirmedKey = g.confirmedPrimaryPath ? normRepoPathKey(g.confirmedPrimaryPath) : null;
-      const matchedPrimaryMember = confirmedKey ? g.memberPaths.find((p) => normRepoPathKey(p) === confirmedKey) : void 0;
-      const primaryPath = matchedPrimaryMember ?? g.confirmedPrimaryPath ?? g.best.path;
-      const bestLeaf = pathSegments(primaryPath).pop() || primaryPath;
-      const name = g.explicitName || g.nestedProjectName || bestLeaf || g.best.fallbackName;
-      const aliasPaths = dedupeAliasPaths(primaryPath, g.memberPaths);
-      return {
+  const mergedByPrimaryKey = /* @__PURE__ */ new Map();
+  const mergedOrder = [];
+  for (const k of order) {
+    const g = groups.get(k);
+    const confirmedKey = g.confirmedPrimaryPath ? normRepoPathKey(g.confirmedPrimaryPath) : null;
+    const matchedPrimaryMember = confirmedKey ? g.memberPaths.find((p) => normRepoPathKey(p) === confirmedKey) : void 0;
+    const primaryPath = matchedPrimaryMember ?? g.confirmedPrimaryPath ?? g.best.path;
+    const primaryKey = normRepoPathKey(primaryPath);
+    const existing = mergedByPrimaryKey.get(primaryKey);
+    if (!existing) {
+      mergedByPrimaryKey.set(primaryKey, {
         path: primaryPath,
+        explicitName: g.explicitName,
+        nestedProjectName: g.nestedProjectName,
+        fallbackName: g.best.fallbackName,
+        memberPaths: [...g.memberPaths]
+      });
+      mergedOrder.push(primaryKey);
+    } else {
+      existing.memberPaths.push(...g.memberPaths);
+      if (!existing.explicitName && g.explicitName) existing.explicitName = g.explicitName;
+      if (!existing.nestedProjectName && g.nestedProjectName) existing.nestedProjectName = g.nestedProjectName;
+    }
+  }
+  return disambiguateRepoNames(
+    mergedOrder.map((pk) => {
+      const g = mergedByPrimaryKey.get(pk);
+      const bestLeaf = pathSegments(g.path).pop() || g.path;
+      const name = g.explicitName || g.nestedProjectName || bestLeaf || g.fallbackName;
+      const aliasPaths = dedupeAliasPaths(g.path, g.memberPaths);
+      return {
+        path: g.path,
         name,
         ...aliasPaths ? { aliasPaths } : {}
       };
@@ -21018,16 +21039,30 @@ async function buildPairedEnvSnapshot(envName, options) {
     (h) => h.hostId === options.hostId ? { ...h, reachable: true, stale: false, errorMessage: null } : h
   );
   const activeRepoOverride = policy?.layers !== void 0 ? Boolean(policy.layers.repo) : policy?.source === "repo" ? true : void 0;
+  const activePolicyRepoPath = policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null);
+  const normActivePolicy = activePolicyRepoPath ? normRepoPathKey(activePolicyRepoPath) : "";
+  const activeInheritsHidden = Boolean(effectiveRepo && normActivePolicy) && Array.from(hiddenPathsSet).some(
+    (h) => normActivePolicy === h || normActivePolicy.startsWith(`${h}/`) || normActivePolicy.startsWith(`${h}\\`)
+  );
+  const effectiveHiddenPaths = new Set(hiddenPathsSet);
+  const effectiveHiddenRawPaths = [...hiddenPathsRaw];
+  if (effectiveRepo && activeInheritsHidden) {
+    const normEff = normRepoPathKey(effectiveRepo);
+    if (!effectiveHiddenPaths.has(normEff)) {
+      effectiveHiddenPaths.add(normEff);
+      effectiveHiddenRawPaths.push(effectiveRepo);
+    }
+  }
   const effectiveRepos = reconcileActiveRepoIntoProjects(repos, effectiveRepo, {
-    activePolicyRepoPath: policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null),
+    activePolicyRepoPath,
     activeRepoOverride,
-    hiddenPaths: hiddenPathsSet
+    hiddenPaths: effectiveHiddenPaths
   });
   return {
     hostId: options.hostId,
     hosts: updatedHosts,
     repos: effectiveRepos,
-    ...hiddenPathsRaw.length > 0 ? { hiddenRepoPaths: hiddenPathsRaw } : {},
+    ...effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {},
     repoRoot: effectiveRepo,
     pluginVersion: PLUGIN_VERSION,
     cliVersion,

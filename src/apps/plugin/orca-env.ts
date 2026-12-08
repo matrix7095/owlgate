@@ -1134,19 +1134,51 @@ export function collapseWorktreesToProjects(
     }
   }
 
-  return disambiguateRepoNames(
-    order.map((k) => {
-      const g = groups.get(k)!;
-      const confirmedKey = g.confirmedPrimaryPath ? normRepoPathKey(g.confirmedPrimaryPath) : null;
-      const matchedPrimaryMember = confirmedKey
-        ? g.memberPaths.find((p) => normRepoPathKey(p) === confirmedKey)
-        : undefined;
-      const primaryPath = matchedPrimaryMember ?? g.confirmedPrimaryPath ?? g.best.path;
-      const bestLeaf = pathSegments(primaryPath).pop() || primaryPath;
-      const name = g.explicitName || g.nestedProjectName || bestLeaf || g.best.fallbackName;
-      const aliasPaths = dedupeAliasPaths(primaryPath, g.memberPaths);
-      return {
+  const mergedByPrimaryKey = new Map<
+    string,
+    {
+      readonly path: string;
+      explicitName: string;
+      nestedProjectName: string;
+      fallbackName: string;
+      readonly memberPaths: string[];
+    }
+  >();
+  const mergedOrder: string[] = [];
+
+  for (const k of order) {
+    const g = groups.get(k)!;
+    const confirmedKey = g.confirmedPrimaryPath ? normRepoPathKey(g.confirmedPrimaryPath) : null;
+    const matchedPrimaryMember = confirmedKey
+      ? g.memberPaths.find((p) => normRepoPathKey(p) === confirmedKey)
+      : undefined;
+    const primaryPath = matchedPrimaryMember ?? g.confirmedPrimaryPath ?? g.best.path;
+    const primaryKey = normRepoPathKey(primaryPath);
+    const existing = mergedByPrimaryKey.get(primaryKey);
+    if (!existing) {
+      mergedByPrimaryKey.set(primaryKey, {
         path: primaryPath,
+        explicitName: g.explicitName,
+        nestedProjectName: g.nestedProjectName,
+        fallbackName: g.best.fallbackName,
+        memberPaths: [...g.memberPaths],
+      });
+      mergedOrder.push(primaryKey);
+    } else {
+      existing.memberPaths.push(...g.memberPaths);
+      if (!existing.explicitName && g.explicitName) existing.explicitName = g.explicitName;
+      if (!existing.nestedProjectName && g.nestedProjectName) existing.nestedProjectName = g.nestedProjectName;
+    }
+  }
+
+  return disambiguateRepoNames(
+    mergedOrder.map((pk) => {
+      const g = mergedByPrimaryKey.get(pk)!;
+      const bestLeaf = pathSegments(g.path).pop() || g.path;
+      const name = g.explicitName || g.nestedProjectName || bestLeaf || g.fallbackName;
+      const aliasPaths = dedupeAliasPaths(g.path, g.memberPaths);
+      return {
+        path: g.path,
         name,
         ...(aliasPaths ? { aliasPaths } : {}),
       };
