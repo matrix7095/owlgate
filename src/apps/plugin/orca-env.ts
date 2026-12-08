@@ -835,13 +835,20 @@ interface HostApiPairedWorktree extends PersistedEnvWorktree {
   readonly workspaceId: string;
 }
 
-function matchesPairedHostId(rawHostId: string | null | undefined, envName: string, envId?: string | null): boolean {
+function matchesPairedHostIdByExactId(rawHostId: string | null | undefined, envId?: string | null): boolean {
   const raw = (rawHostId ?? "").trim();
-  if (!raw || raw === "local") return false;
-  const low = raw.toLowerCase();
+  const id = (envId ?? "").trim();
+  if (!raw || !id || raw === "local") return false;
+  return raw === `runtime:${id}` || raw === `env:${id}` || raw === id;
+}
+
+function matchesPairedHostIdByName(rawHostId: string | null | undefined, envName: string, allowSsh = true): boolean {
+  const raw = (rawHostId ?? "").trim();
   const envLow = envName.trim().toLowerCase();
-  if (envId && (raw === `runtime:${envId}` || raw === envId)) return true;
-  if (low === `env:${envLow}` || low === `ssh:${envLow}` || low === `runtime:${envLow}` || low === envLow) return true;
+  if (!raw || !envLow || raw === "local") return false;
+  const low = raw.toLowerCase();
+  if (low === `env:${envLow}` || low === `runtime:${envLow}` || low === envLow) return true;
+  if (allowSsh && low === `ssh:${envLow}`) return true;
   return false;
 }
 
@@ -889,7 +896,11 @@ export async function resolvePairedEnvViaHostApi(
         readonly hostId?: string | null;
       }>;
     } | null;
-    const matched = (listed?.workspaces ?? []).filter((w) => w?.id && w.path && matchesPairedHostId(w.hostId, envName, envId));
+    const allWorkspaces = (listed?.workspaces ?? []).filter((w) => Boolean(w?.id && w.path));
+    const exactMatches = envId ? allWorkspaces.filter((w) => matchesPairedHostIdByExactId(w.hostId, envId)) : [];
+    const matched = exactMatches.length > 0
+      ? exactMatches
+      : allWorkspaces.filter((w) => matchesPairedHostIdByName(w.hostId, envName, !envId));
     if (matched.length === 0) return { ok: false, reason: `workspace.list returned no workspaces for ${envName}` };
     const parsed = parsePairedEnvWorktrees(
       {
@@ -990,18 +1001,13 @@ function buildRemoteModelsProbeCommand(isWindows: boolean, nonce: string): strin
   const errTag = `-ERR:${nonce}`;
   if (isWindows) {
     return (
-      `$ErrorActionPreference="SilentlyContinue"; ` +
-      `if (-not (Get-Command orca -ErrorAction SilentlyContinue)) { Write-Output ("@@OG" + "${errTag} 127"); exit 0 }; ` +
-      `$instRaw = (& orca agent installed --json | Out-String); ` +
-      `$agents = @(); ` +
-      `try { $inst = $instRaw | ConvertFrom-Json; if ($inst.ok -and $inst.result.agents) { $agents = @($inst.result.agents | ForEach-Object { $_.id } | Where-Object { $_ -in @('claude','codex','antigravity','opencode') } | Select-Object -Unique) } } catch {}; ` +
-      `$byAgent = @{}; ` +
-      `foreach ($a in $agents) { $mRaw = (& orca agent models --agent $a --json | Out-String); try { $byAgent[$a] = ($mRaw | ConvertFrom-Json) } catch { $byAgent[$a] = @{ ok = $false; error = 'parse_failed' } } }; ` +
-      `$out = (@{ ok = $true; agents = $agents; modelsByAgent = $byAgent } | ConvertTo-Json -Depth 10 -Compress); ` +
-      `$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out)); ` +
-      `Write-Output ("@@OG" + "${beginTag}"); ` +
-      `for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; ` +
-      `Write-Output ("@@OG" + "${endTag} 0")`
+      `$ErrorActionPreference="SilentlyContinue";` +
+      `if(!(gcm orca)){Write-Output("@@OG"+"${errTag} 127");exit 0};` +
+      `$r=(& orca agent installed --json|Out-String);$rc=$LASTEXITCODE;$ag=@();$ie=$null;` +
+      `try{$j=$r|ConvertFrom-Json;if($rc -eq 0 -and $j.ok -and $null -ne $j.result.agents){$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode')}|select -u)}else{$ie=if($j.error.message){"$($j.error.message)"}elseif($j.error){"$($j.error)"}else{'agent_installed_failed'};$ag=@('claude','codex')}}catch{$ie='agent_installed_failed';$ag=@('claude','codex')};` +
+      `$m=@{};foreach($a in $ag){try{$m[$a]=(& orca agent models --agent $a --json|Out-String|ConvertFrom-Json)}catch{$m[$a]=@{ok=$false;error='parse_failed'}}};` +
+      `$b=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ok=$true;agents=$ag;instErr=$ie;modelsByAgent=$m}|ConvertTo-Json -Depth 10 -Compress)));` +
+      `Write-Output("@@OG"+"${beginTag}");for($i=0;$i -lt $b.Length;$i+=100){Write-Output $b.Substring($i,[Math]::Min(100,$b.Length-$i))};Write-Output("@@OG"+"${endTag} 0")`
     );
   }
   const probeJs = [
