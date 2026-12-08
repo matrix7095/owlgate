@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
+import { computeMedianMs, HostTimingTracker } from "../../src/apps/plugin/diagnostics.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "../../src/apps/plugin/host-key.js";
 import {
   buildCliInstallCommand,
@@ -1254,6 +1255,10 @@ if (args[0] === "worktree" && args[1] === "list") {
         remoteOps: {
           listRepos: async () => [{ path: "/remote/owlgate", name: "owlgate" }],
           runRemote: async (_env, args) => {
+            if (args[0] === "version") {
+              if (shouldFail) return { ok: false, output: null, error: "remote timeout" };
+              return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.1.3" } } };
+            }
             if (args[0] !== "status") return { ok: false, output: null, error: "remote timeout" };
             statusCalls += 1;
             if (releaseStatus === null && statusCalls === 1) await new Promise<void>((r) => { releaseStatus = r; });
@@ -1319,6 +1324,50 @@ if (args[0] === "worktree" && args[1] === "list") {
       nowMs += 10_000;
       const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
       expect(neverOkCooldown.lastSuccessAt).toBeNull();
+
+      // Package D: HostTimingTracker (20-cap ring buffer, odd/even median, retains values on failure) + v1.ping (clears cooldown & preserves concurrent snapshot)
+      expect([computeMedianMs([]), computeMedianMs([300, 100, 200]), computeMedianMs([100, 200, 300, 400])]).toEqual([null, 200, 250]);
+      const tracker = new HostTimingTracker(20);
+      for (let i = 1; i <= 25; i += 1) tracker.record("env:Gcp", { durationMs: i * 100, spawns: 2, ok: true, atMs: 1_000 + i });
+      const snap20 = tracker.snapshot("env:Gcp", { platform: "linux", transport: "orca_subprocess" });
+      expect([snap20.lastRoundTripMs, snap20.medianRoundTripMs, snap20.lastOkAt, snap20.spawnsPerCall, snap20.lastError]).toEqual([2_500, 1_550, 1_025, 2, null]);
+      tracker.record("env:Gcp", { durationMs: 9_999, spawns: 1, ok: false, atMs: 2_000, error: "timeout" });
+      const afterFail = tracker.snapshot("env:Gcp", { platform: "linux", transport: "orca_subprocess" });
+      expect([afterFail.lastRoundTripMs, afterFail.medianRoundTripMs, afterFail.lastOkAt, afterFail.lastError]).toEqual([2_500, 1_550, 1_025, "timeout"]);
+
+      shouldFail = true;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate", force: true });
+      shouldFail = false;
+      const pingRes = (await fake.handlers.get("v1.ping")!({ hostId: "env:Gcp" })) as { ok: boolean; connectionStats?: { lastOkAt: number | null; transport?: string } };
+      expect([pingRes.ok, pingRes.connectionStats?.lastOkAt !== null, pingRes.connectionStats?.transport]).toEqual([true, true, "orca_subprocess"]);
+      // Successful ping clears cooldown so immediate ordinary snapshot hits remote
+      const beforePingSnapCalls = statusCalls;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      expect(statusCalls).toBe(beforePingSnapCalls + 1);
+      // Concurrent v1.snapshot during v1.ping must NOT be reverted to stale pre-ping snapshot
+      let releasePing: (() => void) | null = null;
+      const raceFake = createFakeOrca({ workspaces: [] });
+      let snapRev = 1;
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({ hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", platform: "linux" }] }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/r", name: "r" }],
+          runRemote: async (_e, a) => {
+            if (a[0] === "version") { await new Promise<void>((r) => { releasePing = r; }); return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.1.3" } } }; }
+            if (a[0] !== "status") return { ok: false, output: null, error: "skip" };
+            return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.1.3", reviewers: [{ caseId: `rev-${snapRev++}`, repo: "r", branch: "b", worktreePath: "/r", status: "pass", round: 1, model: "m", updatedAt: "2026-12-08T00:00:00Z" }], oracles: [] } } };
+          },
+        },
+      })(raceFake.api);
+      await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/r" });
+      const pingP = raceFake.handlers.get("v1.ping")!({ hostId: "env:Gcp" });
+      await new Promise((r) => setImmediate(r));
+      await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/r", force: true });
+      releasePing!();
+      await pingP;
+      const afterRace = (await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
+      expect(afterRace.reviewers[0]?.caseId).toBe("rev-2");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

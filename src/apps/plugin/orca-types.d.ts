@@ -293,6 +293,21 @@ declare module "orca" {
     readonly defaultOpen?: boolean;
   }
 
+  export interface RelativeTimeProps {
+    readonly key?: string | number;
+    readonly at: number;
+    readonly format?: "auto" | "short" | "long";
+    readonly tone?: OrcaTone;
+    readonly muted?: boolean;
+  }
+
+  export interface SkeletonProps {
+    readonly key?: string | number;
+    readonly shape?: "text" | "block" | "circle";
+    readonly lines?: number;
+    readonly label?: string;
+  }
+
   export function Stack(props: StackProps): unknown;
   export function Row(props: RowProps): unknown;
   export function Box(props: BoxProps): unknown;
@@ -326,6 +341,8 @@ declare module "orca" {
   export function ListItem(props: ListItemProps): unknown;
   export function EmptyState(props: EmptyStateProps): unknown;
   export function Spinner(props: SpinnerProps): unknown;
+  export function Skeleton(props: SkeletonProps): unknown;
+  export function RelativeTime(props: RelativeTimeProps): unknown;
   export function Separator(props: SeparatorProps): unknown;
   export const files: {
     saveAs(options: {

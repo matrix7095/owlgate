@@ -10,6 +10,7 @@ import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import {
   DiagnosticRingBuffer,
   formatDiagnosticReport,
+  HostTimingTracker,
   redactSecrets,
   type DiagnosticLogEntry,
 } from "./diagnostics.js";
@@ -29,6 +30,7 @@ import {
   normalizeVersion,
   PLUGIN_VERSION,
   resolveLocalCliPath,
+  runCliOnPairedEnv,
   type ModelOptionView,
   type OrcaCliHostEntry,
 } from "./orca-env.js";
@@ -58,6 +60,7 @@ import {
   type V1JumpResult,
   type V1ModelsListResponse,
   type V1PanelSnapshot,
+  type V1PingResult,
   type V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 
@@ -115,6 +118,7 @@ function buildHostOptions(
     kind: "local",
     reachable: true,
     stale: false,
+    platform: localEntry?.platform ?? process.platform,
   });
 
   for (const e of entries) {
@@ -125,6 +129,7 @@ function buildHostOptions(
       kind: "environment",
       reachable: true,
       stale: false,
+      ...(e.platform ? { platform: e.platform } : {}),
     });
   }
 
@@ -167,6 +172,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       { consecutiveFailures: number; nextRetryAtMs: number; lastError: string; reachableLegacyCli?: boolean }
     >();
     const diagBuffer = new DiagnosticRingBuffer(150);
+    const timingTracker = new HostTimingTracker(20);
+    const hostPlatformById = new Map<string, string>();
+    const execDiagSeqByHost = new Map<string, number>();
     let diagHydrated = false;
     let latestRemoteVersion: string | null = null;
     let activeHostId = "local";
@@ -205,6 +213,34 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return parsed.kind === "paired" ? `配对环境 ${parsed.envName}` : "本机 CLI";
     };
 
+    const buildConnectionStats = (
+      hostId: string,
+      hosts: readonly HostOptionView[],
+      snap?: Pick<V1PanelSnapshot, "dataStale" | "hostError" | "lastSuccessAt" | "refreshedAt">,
+    ) => {
+      const hostEntry = hosts.find((h) => h.hostId === hostId);
+      const platform = hostEntry?.platform ?? hostPlatformById.get(hostId) ?? (hostId === "local" ? process.platform : null);
+      if (hostEntry?.platform) hostPlatformById.set(hostId, hostEntry.platform);
+      if (hostId === "local") {
+        const okMs = snap ? Date.parse(snap.lastSuccessAt ?? snap.refreshedAt) : nowFn();
+        return { lastRoundTripMs: null, medianRoundTripMs: null, lastOkAt: Number.isFinite(okMs) ? okMs : null, lastError: snap?.hostError ?? null, spawnsPerCall: null, platform };
+      }
+      const stats = timingTracker.snapshot(hostId, { platform, transport: "orca_subprocess" });
+      const fallbackOk = stats.lastOkAt === null && snap && !snap.dataStale && !snap.hostError ? Date.parse(snap.lastSuccessAt ?? snap.refreshedAt) : Number.NaN;
+      return {
+        ...stats,
+        lastOkAt: stats.lastOkAt ?? (Number.isFinite(fallbackOk) ? fallbackOk : null),
+        lastError: snap && !snap.dataStale && !snap.hostError ? null : (stats.lastError ?? snap?.hostError ?? null),
+      };
+    };
+
+    const buildModelCatalogSummary = (hostId: string) => {
+      const cached = modelCacheByHost.get(hostId);
+      return cached
+        ? { count: cached.models.length, fetchedAt: cached.atMs, warningCount: cached.warnings?.length ?? (cached.error ? 1 : 0) }
+        : { count: 0, fetchedAt: null, warningCount: 0 };
+    };
+
     const decorateSnapshot = (snap: V1PanelSnapshot, persist = true): V1PanelSnapshot => {
       const latestVersion =
         latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0
@@ -219,6 +255,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         cliUpdateAvailable,
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
+        connectionStats: buildConnectionStats(snap.hostId, snap.hosts, snap),
+        modelCatalog: buildModelCatalogSummary(snap.hostId),
       };
       if (persist) {
         lastSnapshotByHost.set(decorated.hostId, decorated);
@@ -237,10 +275,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       ...deps.remoteOps,
       onExecDiag: (diag) => {
         deps.remoteOps?.onExecDiag?.(diag);
+        const diagHostId = toHostKey(`env:${diag.envName}`);
+        execDiagSeqByHost.set(diagHostId, (execDiagSeqByHost.get(diagHostId) ?? 0) + 1);
+        timingTracker.record(diagHostId, { durationMs: diag.totalMs, spawns: diag.spawns, ok: diag.ok, atMs: nowFn(), ...(diag.error ? { error: diag.error } : {}) });
         logDiag({
           level: diag.ok ? "info" : "warn",
           event: "remote.exec",
-          hostId: toHostKey(`env:${diag.envName}`),
+          hostId: diagHostId,
           durationMs: diag.totalMs,
           detail: `cmd=${diag.command} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`,
         });
@@ -562,6 +603,33 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         return lastSnapshotByHost.get(targetHost) ?? null;
       }
       return buildSnapshotForHost(req ?? {});
+    });
+
+    orca.panels.handle<{ readonly hostId?: string }, V1PingResult>("v1.ping", async (req) => {
+      const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      const parsed = parseHostKey(targetHost);
+      const prevSnap = lastSnapshotByHost.get(targetHost);
+      if (parsed.kind === "local") {
+        return { ok: true, durationMs: 0, cliVersion: prevSnap?.cliVersion ?? null, connectionStats: buildConnectionStats("local", prevSnap?.hosts ?? []) };
+      }
+      const startedAt = nowFn();
+      const beforeSeq = execDiagSeqByHost.get(targetHost) ?? 0;
+      const runRemote = effectiveRemoteOps.runRemote ?? ((envName, args) => runCliOnPairedEnv(envName, args, { ...(effectiveRemoteOps.onExecDiag ? { onExecDiag: effectiveRemoteOps.onExecDiag } : {}) }));
+      const res = await runRemote(parsed.envName, ["version"]).catch((err) => ({ ok: false as const, output: null, error: err instanceof Error ? err.message : String(err) }));
+      const durationMs = Math.max(0, Math.round(nowFn() - startedAt));
+      const rawVer = res.ok && res.output?.data ? res.output.data["version"] : null;
+      const cliVersion = typeof rawVer === "string" ? normalizeVersion(rawVer) : null;
+      if ((execDiagSeqByHost.get(targetHost) ?? 0) === beforeSeq) {
+        timingTracker.record(targetHost, { durationMs, spawns: null, ok: res.ok, atMs: nowFn(), ...(res.error ? { error: res.error } : {}) });
+      }
+      logDiag({ level: res.ok ? "info" : "warn", event: "v1.ping", hostId: targetHost, durationMs, detail: res.ok ? `version=${cliVersion ?? "ok"}` : (res.error ?? "ping failed") });
+      if (res.ok) hostBackoff.delete(targetHost);
+      const latestSnap = lastSnapshotByHost.get(targetHost);
+      const connectionStats = buildConnectionStats(targetHost, latestSnap?.hosts ?? prevSnap?.hosts ?? []);
+      if (latestSnap) lastSnapshotByHost.set(targetHost, { ...latestSnap, connectionStats });
+      const lastGood = lastGoodSnapshotByHost.get(targetHost);
+      if (lastGood) lastGoodSnapshotByHost.set(targetHost, { ...lastGood, connectionStats });
+      return { ok: res.ok, durationMs, cliVersion, ...(res.error ? { error: res.error } : {}), connectionStats };
     });
 
     orca.panels.handle<{ readonly hostId?: string; readonly force?: boolean }, V1ModelsListResponse>(

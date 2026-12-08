@@ -28,10 +28,10 @@ import {
   type ModelOptionView,
   type RepoOptionView,
 } from "./orca-env.js";
-import type { DiagnosticLogEntry } from "./diagnostics.js";
+import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
 
-export type { ModelOptionView, RepoOptionView };
+export type { HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView };
 
 export interface HostOptionView {
   readonly hostId: string;
@@ -39,6 +39,7 @@ export interface HostOptionView {
   readonly kind: "local" | "environment";
   readonly reachable: boolean;
   readonly stale: boolean;
+  readonly platform?: string;
   readonly errorMessage?: string | null;
 }
 
@@ -189,6 +190,7 @@ export interface PolicyRuleSummaryView {
 export interface PolicySummaryView {
   readonly source: "repo" | "default" | "error";
   readonly path: string;
+  readonly layers?: { readonly global?: string | null; readonly repo?: string | null };
   readonly error?: string;
   readonly enforce: boolean;
   readonly reviewerFamily: "prefer_cross" | "require_cross" | "any";
@@ -196,6 +198,20 @@ export interface PolicySummaryView {
   readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
   readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
   readonly rules: readonly PolicyRuleSummaryView[];
+}
+
+export interface ModelCatalogSummaryView {
+  readonly count: number;
+  readonly fetchedAt: number | null;
+  readonly warningCount: number;
+}
+
+export interface V1PingResult {
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly cliVersion?: string | null;
+  readonly error?: string;
+  readonly connectionStats?: HostTimingSnapshot;
 }
 
 export interface PolicyTestView {
@@ -230,6 +246,8 @@ export interface V1PanelSnapshot {
   readonly oracles: readonly OracleRowView[];
   readonly policy: PolicySummaryView;
   readonly prompts?: readonly PromptTemplateView[];
+  readonly connectionStats?: HostTimingSnapshot;
+  readonly modelCatalog?: ModelCatalogSummaryView;
   readonly dataStale?: boolean;
   readonly lastSuccessAt?: string | null;
   readonly refreshedAt: string;

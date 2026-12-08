@@ -18,10 +18,12 @@ import {
   ListItem,
   plugin,
   read,
+  RelativeTime,
   Row,
   Select,
   Separator,
   set,
+  Skeleton,
   Spinner,
   Stack,
   Switch,
@@ -46,6 +48,7 @@ import type {
   V1JumpResult,
   V1ModelsListResponse,
   V1PanelSnapshot,
+  V1PingResult,
   V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 
@@ -194,11 +197,13 @@ const modelsAtom = atom<readonly ModelOptionView[]>([]);
 const modelsStateAtom = atom<{
   readonly hostId: string | null;
   readonly loading: boolean;
+  readonly fetchedAt: number | null;
   readonly warnings: readonly string[];
   readonly error: string | null;
 }>({
   hostId: null,
   loading: false,
+  fetchedAt: null,
   warnings: [],
   error: null,
 });
@@ -551,6 +556,18 @@ function formatClockTime(iso: string | null | undefined): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function formatLatencySec(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return "—";
+  if (ms < 1_000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1_000).toFixed(1)} s`;
+}
+
+function abbreviateHomePath(p: string): string {
+  return p
+    .replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+)(?=\/|$)/, "~")
+    .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");
+}
+
 function applySnapshot(
   next: V1PanelSnapshot,
   fromPush = false,
@@ -644,10 +661,12 @@ function buildFallbackDiagText(
 async function loadModels(force = false): Promise<void> {
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++modelsSeq;
+  const prevState = read(modelsStateAtom);
   set(modelsStateAtom, {
     hostId,
     loading: true,
-    warnings: read(modelsStateAtom).hostId === hostId ? read(modelsStateAtom).warnings : [],
+    fetchedAt: prevState.hostId === hostId ? prevState.fetchedAt : null,
+    warnings: prevState.hostId === hostId ? prevState.warnings : [],
     error: null,
   });
   try {
@@ -663,6 +682,7 @@ async function loadModels(force = false): Promise<void> {
     set(modelsStateAtom, {
       hostId,
       loading: false,
+      fetchedAt: Date.now(),
       warnings,
       error: warnings.length > 0 ? warnings.join("; ") : null,
     });
@@ -672,6 +692,7 @@ async function loadModels(force = false): Promise<void> {
     set(modelsStateAtom, {
       hostId,
       loading: false,
+      fetchedAt: Date.now(),
       warnings: [msg],
       error: msg,
     });
@@ -738,7 +759,7 @@ async function switchHost(
   set(openPickerAtom, null);
   set(pickerQueryAtom, "");
   set(modelsAtom, []);
-  set(modelsStateAtom, { hostId: null, loading: false, warnings: [], error: null });
+  set(modelsStateAtom, { hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
   set(diagStateAtom, { hostId: target, loading: false, count: 0, reportText: "" });
   set(staleSnapshotAtom, true);
   set(liveSnapshotAtom, false);
@@ -1128,24 +1149,28 @@ export default function Panel() {
     (diag.hostId === hostId && diag.reportText ? diag.reportText : "") ||
     buildFallbackDiagText(hostId, snap, mState.warnings);
 
-  const handleCopyDiagnostics = () => {
-    const text = getCurrentDiagText();
-    void plugin
-      .request<{ readonly ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
-      .then((res) =>
-        set(
-          noticeAtom,
-          res?.ok
-            ? { tone: "success", text: "日志已复制到剪贴板" }
-            : { tone: "warning", text: "复制失败：当前环境无可用剪贴板程序，请改用导出。" },
-        ),
-      )
-      .catch((err) =>
-        set(noticeAtom, {
-          tone: "danger",
-          text: `复制失败：${err instanceof Error ? err.message : String(err)}`,
-        }),
-      );
+  const copyTextWithNotice = (text: string, okText: string) => {
+    void plugin.request<{ readonly ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
+      .then((res) => set(noticeAtom, res?.ok ? { tone: "success", text: okText } : { tone: "warning", text: "复制失败：当前环境无可用剪贴板程序。" }))
+      .catch((err) => set(noticeAtom, { tone: "danger", text: `复制失败：${err instanceof Error ? err.message : String(err)}` }));
+  };
+  const handleCopyDiagnostics = () => copyTextWithNotice(getCurrentDiagText(), "日志已复制到剪贴板");
+
+  const handlePing = async () => {
+    const targetHost = read(selectedHostAtom) || "local";
+    set(pendingActionAtom, "ping");
+    try {
+      const res = await plugin.request<V1PingResult>("v1.ping", { hostId: targetHost }, { timeoutMs: REQUEST_TIMEOUT_MS });
+      if ((read(selectedHostAtom) || "local") !== targetHost) return;
+      const cur = read(snapshotAtom);
+      if (cur && cur.hostId === targetHost && res?.connectionStats) set(snapshotAtom, { ...cur, connectionStats: res.connectionStats });
+      if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.error ?? "测速失败" });
+    } catch (err) {
+      if ((read(selectedHostAtom) || "local") !== targetHost) return;
+      set(noticeAtom, { tone: "danger", text: `测速失败：${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      if (read(pendingActionAtom) === "ping") set(pendingActionAtom, null);
+    }
   };
 
   const handleExportDiagnostics = () => {
@@ -2026,16 +2051,6 @@ export default function Panel() {
                     />
                   </Box>
                 </Row>
-
-                <Select
-                  label="休息托管"
-                  value={snap?.presence ?? "online"}
-                  options={PRESENCE_OPTIONS}
-                  disabled={locked}
-                  onChange={(v: string) =>
-                    handleSetPresence(v === "resting" ? "resting" : "online")
-                  }
-                />
               </Stack>
 
               {renderSaveBar()}
@@ -2043,75 +2058,99 @@ export default function Panel() {
           </Tab>
 
           <Tab value="system" icon="terminal" label="系统">
-            <Stack gap="sm">
-              <Box {...SYSTEM_CARD}>
-                <KeyValue
-                  items={[
-                    { label: "插件", value: `v${snap?.pluginVersion ?? "—"}` },
-                    {
-                      label: "CLI",
-                      value: snap?.cliMissing
-                        ? "未安装"
-                        : snap?.cliVersion
-                          ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}`
-                          : "—",
-                    },
-                    ...(snap?.localCliPath
-                      ? [{ label: "路径", value: snap.localCliPath, code: true }]
-                      : []),
-                    {
-                      label: "连接",
-                      value: snap?.connection ?? (hostId === "local" ? "本机 CLI" : `配对环境 ${hostLabel}`),
-                    },
-                    ...(snap?.policy?.path
-                      ? [{ label: "策略", value: snap.policy.path, code: true }]
-                      : []),
-                  ]}
-                />
-                <Row gap="xs" wrap>
-                  {snap?.cliMissing ? (
-                    <Button
-                      size="xs"
-                      variant="solid"
-                      icon="download"
-                      disabled={cliActionLocked}
-                      onPress={() => handleInstallCli()}
-                    >
-                      {pending === "install-cli" ? "安装中…" : "安装 CLI"}
-                    </Button>
-                  ) : snap?.cliUpdateAvailable && targetCliVersion ? (
-                    <Button
-                      size="xs"
-                      variant="solid"
-                      tone="accent"
-                      icon="upload"
-                      disabled={cliActionLocked}
-                      onPress={() => handleInstallCli()}
-                    >
-                      {pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={isBusy}
-                    onPress={handleCheckUpdate}
-                  >
-                    {pending === "check-update" ? "检查中…" : "检查更新"}
-                  </Button>
-                  {snap && !snap.cliMissing ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon="download"
-                      disabled={cliActionLocked}
-                      onPress={() => handleInstallCli({ reinstall: true })}
-                    >
-                      {pending === "reinstall-cli" ? "重装中…" : "重装"}
-                    </Button>
-                  ) : null}
+            {(() => {
+              const isLocal = hostId === "local";
+              const stats = snap?.connectionStats;
+              const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
+              const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
+              const connLastOkAtMs = stats?.lastOkAt ?? (Number.isFinite(parsedLastOk) ? parsedLastOk : null);
+              const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
+              const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
+              const connBadge: { readonly tone: Tone; readonly label: string } =
+                !snap || (isRefreshing && isStaleSnapshot && !connError) ? { tone: "warning", label: "连接中…" }
+                : connFailed || snap.cliMissing ? { tone: "danger", label: "失败" }
+                : { tone: "success", label: "已连接" };
+              const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
+              const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
+              const showLatencySkeleton = !isLocal && (isLoading || (isRefreshing && !hasLatency));
+              const manualUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
+              const globalPolicyPath = snap?.policy?.layers?.global ?? null;
+              const repoPolicyPath = snap?.policy?.layers ? (snap.policy.layers.repo ?? null) : (snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null);
+              const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;
+              const catalogFetchedAt = useLocalModels ? mState.fetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
+              const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
+              const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
+              const renderSysRow = (label: string, right: unknown) => (
+                <Row justify="between" align="center" gap="xs"><Text size="xs" muted>{label}</Text><Box minWidth={0}>{right}</Box></Row>
+              );
+              const renderCopyPathRow = (label: string, fullPath: string | null, emptyText: string, copyLabel: string, okMsg: string) => (
+                <Row justify="between" align="center" gap="xs">
+                  <Text size="xs" muted>{label}</Text>
+                  <Box grow minWidth={0}>
+                    <Row justify="end" align="center" gap="xs">
+                      <Box grow minWidth={0}><Text size="xs" muted={!fullPath} truncate>{fullPath ? abbreviateHomePath(fullPath) : emptyText}</Text></Box>
+                      {fullPath ? <IconButton icon="copy" label={copyLabel} tooltip={copyLabel} size="xs" variant="ghost" onPress={() => copyTextWithNotice(fullPath, okMsg)} /> : null}
+                    </Row>
+                  </Box>
                 </Row>
-              </Box>
+              );
+              return (
+                <Stack gap="sm">
+                  <Box {...SYSTEM_CARD}>
+                    <Row justify="between" align="center" gap="xs"><Text size="xs" weight="semibold">连接</Text><Badge tone={connBadge.tone}>{connBadge.label}</Badge></Row>
+                    {connFailed ? (
+                      <Stack gap="none">
+                        <Text size="xs" tone="warning">{connLastOkAtMs != null ? `未更新 · 最后成功 ${formatClockTime(new Date(connLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
+                        <Text size="xs" tone="danger" truncate>{connError}</Text>
+                      </Stack>
+                    ) : null}
+                    {renderSysRow("主机", <Text size="xs" truncate>{`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`}</Text>)}
+                    {renderSysRow("延时", isLocal ? <Text size="xs">本机</Text> : showLatencySkeleton ? <Skeleton shape="text" lines={1} label="读取延时" /> : hasLatency ? <Text size="xs">{`最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats?.medianRoundTripMs)}`}</Text> : <Text size="xs" muted>—</Text>)}
+                    {renderSysRow("上次成功", isLoading ? <Skeleton shape="text" lines={1} label="读取上次成功时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} /> : <Text size="xs" muted>—</Text>)}
+                    {renderSysRow("通道", <Text size="xs" truncate>{connChannel}</Text>)}
+                    <Select label="休息托管" value={snap?.presence ?? "online"} options={PRESENCE_OPTIONS} disabled={locked} onChange={(v: string) => handleSetPresence(v === "resting" ? "resting" : "online")} />
+                    {!isLocal ? <Row gap="xs"><Button size="xs" variant="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>{pending === "ping" ? "测速中…" : "测速"}</Button></Row> : null}
+                  </Box>
+
+                  <Box {...SYSTEM_CARD}>
+                    <Row justify="between" align="center" gap="xs">
+                      <Text size="xs" weight="semibold">版本</Text>
+                      {snap && !snap.cliMissing && snap.cliUpdateAvailable ? <Badge tone="warning">版本过旧</Badge> : null}
+                    </Row>
+                    <KeyValue items={[
+                      { label: "插件", value: `v${snap?.pluginVersion ?? "—"}` },
+                      { label: "CLI", value: snap?.cliMissing ? "未安装" : snap?.cliVersion ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}` : "—" },
+                      ...(snap?.localCliPath ? [{ label: "路径", value: abbreviateHomePath(snap.localCliPath), code: true }] : []),
+                    ]} />
+                    {snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
+                      <Row justify="between" align="center" gap="xs">
+                        <Box grow minWidth={0}><Text size="xs" muted truncate>{manualUpgradeCmd}</Text></Box>
+                        <IconButton icon="copy" label="复制升级命令" tooltip="复制升级命令" size="xs" variant="ghost" onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")} />
+                      </Row>
+                    ) : null}
+                    <Row gap="xs" wrap>
+                      {snap?.cliMissing ? (
+                        <Button size="xs" variant="solid" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装 CLI"}</Button>
+                      ) : snap?.cliUpdateAvailable && targetCliVersion ? (
+                        <Button size="xs" variant="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Button>
+                      ) : null}
+                      <Button size="xs" variant="outline" disabled={isBusy} onPress={handleCheckUpdate}>{pending === "check-update" ? "检查中…" : "检查更新"}</Button>
+                      {snap && !snap.cliMissing ? <Button size="xs" variant="ghost" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? "重装中…" : "重装"}</Button> : null}
+                    </Row>
+                  </Box>
+
+                  <Box {...SYSTEM_CARD}>
+                    <Text size="xs" weight="semibold">策略来源</Text>
+                    {renderCopyPathRow("全局", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
+                    {renderCopyPathRow("仓库覆盖", repoPolicyPath, "无覆盖", "复制仓库策略路径", "仓库策略路径已复制")}
+                  </Box>
+
+                  <Box {...SYSTEM_CARD}>
+                    <Text size="xs" weight="semibold">模型目录</Text>
+                    {renderSysRow("模型数量", <Text size="xs" muted={catalogFetchedAt == null}>{catalogFetchedAt != null ? `${catalogCount} 个` : "—"}</Text>)}
+                    {renderSysRow("上次读取", catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} /> : <Text size="xs" muted>—</Text>)}
+                    {renderSysRow("告警", <Text size="xs">{`${catalogWarnings} 条`}</Text>)}
+                  </Box>
 
               <Collapsible
                 title="排查日志"
@@ -2192,6 +2231,8 @@ export default function Panel() {
                 </Stack>
               </Collapsible>
             </Stack>
+              );
+            })()}
           </Tab>
         </Tabs>
       </Stack>

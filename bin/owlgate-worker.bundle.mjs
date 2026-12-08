@@ -9647,6 +9647,49 @@ function formatDiagnosticReport(meta) {
   });
   return [...header, ...lines.length > 0 ? lines : ["(no events recorded)"], ""].join("\n");
 }
+function computeMedianMs(values) {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? Math.round(s[m]) : Math.round((s[m - 1] + s[m]) / 2);
+}
+var HostTimingTracker = class {
+  maxPerHost;
+  byHost = /* @__PURE__ */ new Map();
+  constructor(maxPerHost = 20) {
+    this.maxPerHost = Math.max(1, maxPerHost);
+  }
+  record(hostId, sample) {
+    let e = this.byHost.get(hostId);
+    if (!e) {
+      e = { samples: [], lastRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null };
+      this.byHost.set(hostId, e);
+    }
+    const dur = Math.max(0, Math.round(sample.durationMs));
+    if (sample.ok) {
+      e.samples.push(dur);
+      if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
+      e.lastRoundTripMs = dur;
+      e.lastOkAt = sample.atMs;
+      e.lastError = null;
+      if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
+    } else {
+      e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "\u8FDE\u63A5\u5931\u8D25";
+    }
+  }
+  snapshot(hostId, meta = {}) {
+    const e = this.byHost.get(hostId);
+    return {
+      lastRoundTripMs: e?.lastRoundTripMs ?? null,
+      medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
+      lastOkAt: e?.lastOkAt ?? null,
+      lastError: e?.lastError ?? null,
+      spawnsPerCall: e?.spawnsPerCall ?? null,
+      platform: meta.platform ?? null,
+      ...meta.transport ? { transport: meta.transport } : {}
+    };
+  }
+};
 
 // src/apps/plugin/host-key.ts
 var PAIRED_ENV_PREFIX = "env:";
@@ -14792,17 +14835,28 @@ function mapRemoteOracle(raw) {
     updatedAt: asStr(raw["updatedAt"]) ?? ""
   };
 }
+function parsePolicyLayers(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const o = raw;
+  const global = typeof o["global"] === "string" ? o["global"] : o["global"] === null ? null : void 0;
+  const repo = typeof o["repo"] === "string" ? o["repo"] : o["repo"] === null ? null : void 0;
+  if (global === void 0 && repo === void 0) return void 0;
+  return { ...global !== void 0 ? { global } : {}, ...repo !== void 0 ? { repo } : {} };
+}
 function parsePolicyPayload(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw;
   const path = asStr(obj["path"]) ?? ".owlgate/policy.yaml";
+  const layers = parsePolicyLayers(obj["layers"]);
   if (obj["ok"] === false) {
-    return emptyPolicySummary("error", path, asStr(obj["error"]) ?? "\u7B56\u7565\u914D\u7F6E\u9519\u8BEF");
+    const errView = emptyPolicySummary("error", path, asStr(obj["error"]) ?? "\u7B56\u7565\u914D\u7F6E\u9519\u8BEF");
+    return layers ? { ...errView, layers } : errView;
   }
   const checked = validateOwlGatePolicy2(obj["policy"]);
   if (!checked.ok) return null;
   const source = obj["source"] === "repo" ? "repo" : "default";
-  return policyObjectToSummaryView(checked.value, source, path);
+  const summary = policyObjectToSummaryView(checked.value, source, path);
+  return layers ? { ...summary, layers } : summary;
 }
 async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
@@ -14979,7 +15033,8 @@ function buildHostOptions(entries, activeHostId) {
     label: localEntry?.label ?? "\u672C\u5730",
     kind: "local",
     reachable: true,
-    stale: false
+    stale: false,
+    platform: localEntry?.platform ?? process.platform
   });
   for (const e of entries) {
     if (e.hostId === "local") continue;
@@ -14988,7 +15043,8 @@ function buildHostOptions(entries, activeHostId) {
       label: e.label,
       kind: "environment",
       reachable: true,
-      stale: false
+      stale: false,
+      ...e.platform ? { platform: e.platform } : {}
     });
   }
   if (activeHostId !== "local" && !seen.has(activeHostId)) {
@@ -15017,6 +15073,9 @@ function createPluginWorker(deps = {}) {
     const hostFetchSeq = /* @__PURE__ */ new Map();
     const hostBackoff = /* @__PURE__ */ new Map();
     const diagBuffer = new DiagnosticRingBuffer(150);
+    const timingTracker = new HostTimingTracker(20);
+    const hostPlatformById = /* @__PURE__ */ new Map();
+    const execDiagSeqByHost = /* @__PURE__ */ new Map();
     let diagHydrated = false;
     let latestRemoteVersion = null;
     let activeHostId = "local";
@@ -15046,6 +15105,26 @@ function createPluginWorker(deps = {}) {
       const parsed = parseHostKey(hostId);
       return parsed.kind === "paired" ? `\u914D\u5BF9\u73AF\u5883 ${parsed.envName}` : "\u672C\u673A CLI";
     };
+    const buildConnectionStats = (hostId, hosts, snap) => {
+      const hostEntry = hosts.find((h) => h.hostId === hostId);
+      const platform = hostEntry?.platform ?? hostPlatformById.get(hostId) ?? (hostId === "local" ? process.platform : null);
+      if (hostEntry?.platform) hostPlatformById.set(hostId, hostEntry.platform);
+      if (hostId === "local") {
+        const okMs = snap ? Date.parse(snap.lastSuccessAt ?? snap.refreshedAt) : nowFn();
+        return { lastRoundTripMs: null, medianRoundTripMs: null, lastOkAt: Number.isFinite(okMs) ? okMs : null, lastError: snap?.hostError ?? null, spawnsPerCall: null, platform };
+      }
+      const stats = timingTracker.snapshot(hostId, { platform, transport: "orca_subprocess" });
+      const fallbackOk = stats.lastOkAt === null && snap && !snap.dataStale && !snap.hostError ? Date.parse(snap.lastSuccessAt ?? snap.refreshedAt) : Number.NaN;
+      return {
+        ...stats,
+        lastOkAt: stats.lastOkAt ?? (Number.isFinite(fallbackOk) ? fallbackOk : null),
+        lastError: snap && !snap.dataStale && !snap.hostError ? null : stats.lastError ?? snap?.hostError ?? null
+      };
+    };
+    const buildModelCatalogSummary = (hostId) => {
+      const cached = modelCacheByHost.get(hostId);
+      return cached ? { count: cached.models.length, fetchedAt: cached.atMs, warningCount: cached.warnings?.length ?? (cached.error ? 1 : 0) } : { count: 0, fetchedAt: null, warningCount: 0 };
+    };
     const decorateSnapshot = (snap, persist = true) => {
       const latestVersion = latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION;
       const cliUpdateAvailable = snap.cliUpdateAvailable || Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0);
@@ -15054,7 +15133,9 @@ function createPluginWorker(deps = {}) {
         latestCliVersion: latestVersion,
         cliUpdateAvailable,
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
-        connection: snap.connection ?? describeHostConnection(snap.hostId)
+        connection: snap.connection ?? describeHostConnection(snap.hostId),
+        connectionStats: buildConnectionStats(snap.hostId, snap.hosts, snap),
+        modelCatalog: buildModelCatalogSummary(snap.hostId)
       };
       if (persist) {
         lastSnapshotByHost.set(decorated.hostId, decorated);
@@ -15072,10 +15153,13 @@ function createPluginWorker(deps = {}) {
       ...deps.remoteOps,
       onExecDiag: (diag) => {
         deps.remoteOps?.onExecDiag?.(diag);
+        const diagHostId = toHostKey(`env:${diag.envName}`);
+        execDiagSeqByHost.set(diagHostId, (execDiagSeqByHost.get(diagHostId) ?? 0) + 1);
+        timingTracker.record(diagHostId, { durationMs: diag.totalMs, spawns: diag.spawns, ok: diag.ok, atMs: nowFn(), ...diag.error ? { error: diag.error } : {} });
         logDiag({
           level: diag.ok ? "info" : "warn",
           event: "remote.exec",
-          hostId: toHostKey(`env:${diag.envName}`),
+          hostId: diagHostId,
           durationMs: diag.totalMs,
           detail: `cmd=${diag.command} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
         });
@@ -15338,6 +15422,32 @@ function createPluginWorker(deps = {}) {
         return lastSnapshotByHost.get(targetHost) ?? null;
       }
       return buildSnapshotForHost(req ?? {});
+    });
+    orca.panels.handle("v1.ping", async (req) => {
+      const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      const parsed = parseHostKey(targetHost);
+      const prevSnap = lastSnapshotByHost.get(targetHost);
+      if (parsed.kind === "local") {
+        return { ok: true, durationMs: 0, cliVersion: prevSnap?.cliVersion ?? null, connectionStats: buildConnectionStats("local", prevSnap?.hosts ?? []) };
+      }
+      const startedAt = nowFn();
+      const beforeSeq = execDiagSeqByHost.get(targetHost) ?? 0;
+      const runRemote = effectiveRemoteOps.runRemote ?? ((envName, args) => runCliOnPairedEnv(envName, args, { ...effectiveRemoteOps.onExecDiag ? { onExecDiag: effectiveRemoteOps.onExecDiag } : {} }));
+      const res = await runRemote(parsed.envName, ["version"]).catch((err) => ({ ok: false, output: null, error: err instanceof Error ? err.message : String(err) }));
+      const durationMs = Math.max(0, Math.round(nowFn() - startedAt));
+      const rawVer = res.ok && res.output?.data ? res.output.data["version"] : null;
+      const cliVersion = typeof rawVer === "string" ? normalizeVersion(rawVer) : null;
+      if ((execDiagSeqByHost.get(targetHost) ?? 0) === beforeSeq) {
+        timingTracker.record(targetHost, { durationMs, spawns: null, ok: res.ok, atMs: nowFn(), ...res.error ? { error: res.error } : {} });
+      }
+      logDiag({ level: res.ok ? "info" : "warn", event: "v1.ping", hostId: targetHost, durationMs, detail: res.ok ? `version=${cliVersion ?? "ok"}` : res.error ?? "ping failed" });
+      if (res.ok) hostBackoff.delete(targetHost);
+      const latestSnap = lastSnapshotByHost.get(targetHost);
+      const connectionStats = buildConnectionStats(targetHost, latestSnap?.hosts ?? prevSnap?.hosts ?? []);
+      if (latestSnap) lastSnapshotByHost.set(targetHost, { ...latestSnap, connectionStats });
+      const lastGood = lastGoodSnapshotByHost.get(targetHost);
+      if (lastGood) lastGoodSnapshotByHost.set(targetHost, { ...lastGood, connectionStats });
+      return { ok: res.ok, durationMs, cliVersion, ...res.error ? { error: res.error } : {}, connectionStats };
     });
     orca.panels.handle(
       "v1.models.list",

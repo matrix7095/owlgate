@@ -108,9 +108,11 @@ function loadV1PanelHarness(
     KeyValue: "KeyValue",
     List: "List",
     ListItem: "ListItem",
+    RelativeTime: "RelativeTime",
     Row: "Row",
     Select: "Select",
     Separator: "Separator",
+    Skeleton: "Skeleton",
     Spinner: "Spinner",
     Stack: "Stack",
     Switch: "Switch",
@@ -1046,22 +1048,26 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // Presence (in Policy) & Pause (in footer) work cleanly
-    const presenceSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "休息托管")[0];
-    await (presenceSel!.props["onChange"] as (v: string) => Promise<void>)("resting");
-    expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", mode: "resting" }));
+    // Pause (in footer) works cleanly; Presence moved from Policy tab to System tab
+    const policyTabNode = findNodes(Panel(), (n) => n.type === "Tab" && n.props["value"] === "policy")[0]!;
+    expect(findNodes(policyTabNode, (n) => n.type === "Select" && n.props["label"] === "休息托管")).toHaveLength(0);
 
     const pauseBtn = findNodes(Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0];
     await (pauseBtn!.props["onPress"] as () => Promise<void>)();
     expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
 
-    // 7. System tab inside Settings: CLI info, Check Update, Reinstall, Diagnostic Logs (export/copy/clear), Prompt Templates
+    // 7. System tab inside Settings: Connection (with Presence), Version, Policy Sources, Model Catalog, Diagnostics, Prompts
     const settingsTabCtrl = findNodes(Panel(), (n) => n.type === "Tabs" && n.props["label"] === "设置项")[0]!;
     (settingsTabCtrl.props["onChange"] as (v: string) => void)("system");
     await Promise.resolve();
     await Promise.resolve();
     const sysTree = Panel();
     const sysText = collectText(sysTree);
+    expect(sysText).toContain("连接");
+    expect(sysText).toContain("本机");
+    expect(sysText).toContain("版本");
+    expect(sysText).toContain("策略来源");
+    expect(sysText).toContain("模型目录");
     expect(sysText).toContain("检查更新");
     expect(sysText).toContain("重装");
     expect(sysText).toContain("排查日志");
@@ -1070,6 +1076,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(sysText).toContain("prompts/oracle-plan.md");
     expect(sysText).toContain("prompts/oracle-decide.md");
     expect(sysText).toContain("prompts/oracle-arbitrate.md");
+
+    const presenceSel = findNodes(sysTree, (n) => n.type === "Select" && n.props["label"] === "休息托管")[0];
+    expect(presenceSel).toBeDefined();
+    await (presenceSel!.props["onChange"] as (v: string) => Promise<void>)("resting");
+    expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", mode: "resting" }));
 
     const checkBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n).includes("检查更新"))[0]!;
     await (checkBtn.props["onPress"] as () => Promise<void>)();
@@ -1249,5 +1260,89 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (gearBtn.props["onPress"] as () => void)();
     await Promise.resolve();
     expect(modelListCalls).toBe(1);
+  });
+
+  it("renders System tab cards (Connection stats/ping/RelativeTime/failure, Version outdated cmd, Policy layers ~, Model catalog) for remote and local hosts", async () => {
+    const copied: string[] = [];
+    let pingCount = 0;
+    const okAt = Date.parse("2026-12-08T05:00:00.000Z");
+    const remoteSnap: V1PanelSnapshot = {
+      hostId: "env:Gcp",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false, platform: "darwin" },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false, platform: "linux" },
+      ],
+      repos: [{ path: "/home/alice/work/owlgate", name: "owlgate" }],
+      repoRoot: "/home/alice/work/owlgate",
+      pluginVersion: "1.1.3", cliVersion: "1.0.0", cliMissing: false, cliUpdateAvailable: true,
+      presence: "online", paused: false, reviewers: [], oracles: [],
+      policy: {
+        source: "repo", path: "/home/alice/work/owlgate/.owlgate/policy.yaml",
+        layers: { global: "/home/alice/.config/owlgate/policy.yaml", repo: "/home/alice/work/owlgate/.owlgate/policy.yaml" },
+        enforce: true, reviewerFamily: "prefer_cross",
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [], reviewerCandidates: [], rules: [],
+      },
+      connectionStats: { lastRoundTripMs: 1_800, medianRoundTripMs: 2_100, lastOkAt: okAt, lastError: null, spawnsPerCall: 2, platform: "linux", transport: "orca_subprocess" },
+      modelCatalog: { count: 4, fetchedAt: okAt, warningCount: 1 },
+      lastSuccessAt: "2026-12-08T05:00:00.000Z", refreshedAt: "2026-12-08T05:00:00.000Z",
+    };
+
+    const openSys = async (snap: V1PanelSnapshot, extra: Record<string, (p?: unknown) => unknown> = {}) => {
+      const h = loadV1PanelHarness({
+        "v1.workspaceHost": () => ({ hostId: snap.hostId, workspaceId: "ws", repoRoot: snap.repoRoot }),
+        "v1.snapshot": () => snap,
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+        ...extra,
+      });
+      h.setup({ subscriptions: [] });
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+      await Promise.resolve();
+      (findNodes(h.Panel(), (n) => n.type === "Tabs" && n.props["label"] === "设置项")[0]!.props["onChange"] as (v: string) => void)("system");
+      await Promise.resolve(); await Promise.resolve();
+      return h;
+    };
+
+    const hRemote = await openSys(remoteSnap, {
+      "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [1, 2, 3, 4].map((i) => ({ id: `codex/m${i}`, agent: "codex", model: `m${i}`, family: "openai", efforts: ["high"] })), warnings: ["codex timeout"] }),
+      "v1.ping": () => { pingCount += 1; return { ok: true, durationMs: 900, cliVersion: "1.0.0", connectionStats: { ...remoteSnap.connectionStats!, lastRoundTripMs: 900, medianRoundTripMs: 1_500 } }; },
+      "diagnostics.copy": (p) => { copied.push(String((p as { text?: string })?.text ?? "")); return { ok: true }; },
+    });
+    const tree = hRemote.Panel();
+    const txt = collectText(tree);
+    for (const expected of ["Gcp（linux）", "最近 1.8 s · 中位 2.1 s", "orca 子进程（2 进程/次）", "版本过旧", "npm install -g owlgate@1.1.3", "~/.config/owlgate/policy.yaml", "~/work/owlgate/.owlgate/policy.yaml", "4 个", "1 条"]) {
+      expect(txt).toContain(expected);
+    }
+    expect(findNodes(tree, (n) => n.type === "RelativeTime" && n.props["at"] === okAt).length).toBeGreaterThanOrEqual(1);
+    expect(findNodes(tree, (n) => n.type === "RelativeTime").length).toBeGreaterThanOrEqual(2);
+
+    await (findNodes(tree, (n) => n.type === "Button" && collectText(n).includes("测速"))[0]!.props["onPress"] as () => Promise<void>)();
+    expect(pingCount).toBe(1);
+    expect(collectText(hRemote.Panel())).toContain("最近 900 ms · 中位 1.5 s");
+    (findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "复制升级命令")[0]!.props["onPress"] as () => void)();
+    (findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "复制全局策略路径")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve();
+    expect(copied).toEqual(["npm install -g owlgate@1.1.3", "/home/alice/.config/owlgate/policy.yaml"]);
+
+    const failTxt = collectText((await openSys({ ...remoteSnap, dataStale: true, hostError: "ssh reset", connectionStats: { ...remoteSnap.connectionStats!, lastError: "ssh reset" } })).Panel());
+    for (const s of ["失败", "未更新 · 最后成功", "ssh reset", "最近 1.8 s · 中位 2.1 s"]) expect(failTxt).toContain(s);
+
+    const noDataTxt = collectText((await openSys({ ...remoteSnap, connectionStats: { lastRoundTripMs: null, medianRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null, platform: "linux", transport: "orca_subprocess" }, lastSuccessAt: null })).Panel());
+    expect(noDataTxt).toContain("—");
+    expect(noDataTxt).not.toContain("最近 ");
+
+    const { layers: _omitted, ...baseNoLayers } = remoteSnap.policy;
+    const localTree = (await openSys({
+      ...remoteSnap, hostId: "local", cliVersion: "1.1.3", cliUpdateAvailable: false,
+      policy: { ...baseNoLayers, source: "default", path: "policy/default.yaml" },
+      connectionStats: { lastRoundTripMs: null, medianRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null, platform: "darwin" },
+      modelCatalog: { count: 0, fetchedAt: null, warningCount: 0 }, lastSuccessAt: null,
+    })).Panel();
+    const localTxt = collectText(localTree);
+    for (const s of ["本地（darwin）", "本机", "无覆盖"]) expect(localTxt).toContain(s);
+    expect(localTxt).not.toContain("最近 ");
+    expect(localTxt).not.toContain("版本过旧");
+    expect(findNodes(localTree, (n) => n.type === "Button" && collectText(n).includes("测速"))).toHaveLength(0);
   });
 });

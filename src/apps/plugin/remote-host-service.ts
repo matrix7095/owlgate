@@ -124,17 +124,29 @@ function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
   };
 }
 
+function parsePolicyLayers(raw: unknown): { readonly global?: string | null; readonly repo?: string | null } | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const global = typeof o["global"] === "string" ? o["global"] : o["global"] === null ? null : undefined;
+  const repo = typeof o["repo"] === "string" ? o["repo"] : o["repo"] === null ? null : undefined;
+  if (global === undefined && repo === undefined) return undefined;
+  return { ...(global !== undefined ? { global } : {}), ...(repo !== undefined ? { repo } : {}) };
+}
+
 function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const path = asStr(obj["path"]) ?? ".owlgate/policy.yaml";
+  const layers = parsePolicyLayers(obj["layers"]);
   if (obj["ok"] === false) {
-    return emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误");
+    const errView = emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误");
+    return layers ? { ...errView, layers } : errView;
   }
   const checked = validateOwlGatePolicy(obj["policy"]);
   if (!checked.ok) return null;
   const source: "repo" | "default" = obj["source"] === "repo" ? "repo" : "default";
-  return policyObjectToSummaryView(checked.value as OwlGatePolicy, source, path);
+  const summary = policyObjectToSummaryView(checked.value as OwlGatePolicy, source, path);
+  return layers ? { ...summary, layers } : summary;
 }
 
 export async function buildPairedEnvSnapshot(

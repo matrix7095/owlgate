@@ -149,3 +149,75 @@ export function formatDiagnosticReport(meta: {
   });
   return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
 }
+
+export interface RemoteTimingSample {
+  readonly durationMs: number;
+  readonly spawns: number | null;
+  readonly ok: boolean;
+  readonly atMs: number;
+  readonly error?: string;
+}
+
+export interface HostTimingSnapshot {
+  readonly lastRoundTripMs: number | null;
+  readonly medianRoundTripMs: number | null;
+  readonly lastOkAt: number | null;
+  readonly lastError: string | null;
+  readonly spawnsPerCall: number | null;
+  readonly platform?: string | null;
+  readonly transport?: "in_process" | "orca_subprocess";
+}
+
+export function computeMedianMs(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? Math.round(s[m]!) : Math.round((s[m - 1]! + s[m]!) / 2);
+}
+
+export class HostTimingTracker {
+  private readonly maxPerHost: number;
+  private readonly byHost = new Map<
+    string,
+    { samples: number[]; lastRoundTripMs: number | null; lastOkAt: number | null; lastError: string | null; spawnsPerCall: number | null }
+  >();
+
+  constructor(maxPerHost = 20) {
+    this.maxPerHost = Math.max(1, maxPerHost);
+  }
+
+  record(hostId: string, sample: RemoteTimingSample): void {
+    let e = this.byHost.get(hostId);
+    if (!e) {
+      e = { samples: [], lastRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null };
+      this.byHost.set(hostId, e);
+    }
+    const dur = Math.max(0, Math.round(sample.durationMs));
+    if (sample.ok) {
+      e.samples.push(dur);
+      if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
+      e.lastRoundTripMs = dur;
+      e.lastOkAt = sample.atMs;
+      e.lastError = null;
+      if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
+    } else {
+      e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "连接失败";
+    }
+  }
+
+  snapshot(
+    hostId: string,
+    meta: { readonly platform?: string | null; readonly transport?: "in_process" | "orca_subprocess" } = {},
+  ): HostTimingSnapshot {
+    const e = this.byHost.get(hostId);
+    return {
+      lastRoundTripMs: e?.lastRoundTripMs ?? null,
+      medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
+      lastOkAt: e?.lastOkAt ?? null,
+      lastError: e?.lastError ?? null,
+      spawnsPerCall: e?.spawnsPerCall ?? null,
+      platform: meta.platform ?? null,
+      ...(meta.transport ? { transport: meta.transport } : {}),
+    };
+  }
+}
