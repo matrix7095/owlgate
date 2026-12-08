@@ -66,6 +66,9 @@
         "repro": {
           "type": ["string", "null"]
         },
+        "acceptance_criteria": {
+          "type": ["string", "null"]
+        },
         "prior_id": {
           "type": ["string", "null"]
         }

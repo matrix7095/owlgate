@@ -167,5 +167,6 @@ export interface ReviewerFinding {
   claim: string;
   evidence: string;
   repro: string | null;
+  acceptance_criteria?: string | null;
   prior_id: string | null;
 }

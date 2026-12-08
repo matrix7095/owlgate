@@ -1,6 +1,13 @@
 # Agent instructions
 
-Read `CONTRIBUTING.md` for the engineering rules. This file adds the release workflow.
+Read `CONTRIBUTING.md` for the engineering rules. This file adds the review and release workflow.
+
+## Before coding non-trivial, schema, or protocol changes
+
+Before modifying `contracts/schemas/*`, SQLite table schemas, cross-repo protocols, or core review/policy workflows:
+
+1. Write a concise design plan outside the repo (or in an ignored path) covering problem, constraints, design, and verification.
+2. Run `owlgate oracle plan <plan-file.md>` and wait for `APPROVE` (`exit 0`) before implementing. On `REVISE` (`exit 1`), address Oracle's feedback and re-run until `APPROVE`.
 
 ## Before merging a branch
 

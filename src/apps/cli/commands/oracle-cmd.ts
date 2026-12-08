@@ -106,6 +106,8 @@ async function dispatchOracleSession(input: {
   readonly headSha: string | null;
   readonly checkTamper: boolean;
   readonly fromTerminal: string | undefined;
+  readonly cliVersion?: string | null;
+  readonly promptHash?: string | null;
   readonly timeoutMinutes: number;
   readonly pollIntervalMs: number;
   readonly validationContext: OracleValidationContext;
@@ -178,6 +180,8 @@ async function dispatchOracleSession(input: {
       model: input.pick.model,
       effort: input.pick.effort,
       family: input.pick.family,
+      cliVersion: input.cliVersion ?? null,
+      promptHash: input.promptHash ?? null,
       orcaRunId: activeRunId ?? null,
       orcaTaskId: startRes.taskId ?? null,
       orcaDispatchId: startRes.dispatchId,
@@ -305,6 +309,7 @@ export async function runOracleArbitration(input: {
   readonly fromTerminal: string | undefined;
   readonly stateDir: string;
   readonly authorFamily?: string | null;
+  readonly cliVersion?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMinutes?: number;
   readonly pollIntervalMs?: number;
@@ -455,6 +460,7 @@ export async function runOracleArbitration(input: {
   }
 
   const template = loadOraclePromptTemplate(input.repoRoot, "oracle-arbitrate.md");
+  const promptHash = createHash("sha256").update(template).digest("hex").slice(0, 12);
   const reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFamSuffix =
     oracleMode === "prefer_cross" && pick.crossFamily === false
@@ -474,6 +480,8 @@ export async function runOracleArbitration(input: {
     headSha: reviewCase.lastReviewedSha,
     checkTamper: false,
     fromTerminal: input.fromTerminal,
+    cliVersion: input.cliVersion ?? null,
+    promptHash,
     timeoutMinutes: input.timeoutMinutes ?? reviewCfg.timeout_minutes,
     pollIntervalMs: input.pollIntervalMs ?? 2_000,
     validationContext: { kind: "arbitrate", openFindingIds: openFindings.map((f) => f.findingId) },
@@ -745,6 +753,7 @@ export async function handleOracle(
         updatedAt: now,
       };
       const template = loadOraclePromptTemplate(repoRoot, "oracle-plan.md");
+      const promptHash = createHash("sha256").update(template).digest("hex").slice(0, 12);
       const reviewCfg = resolveReviewConfig(loadedPolicy.policy);
       const dispatched = await dispatchOracleSession({
         orca,
@@ -763,6 +772,8 @@ export async function handleOracle(
         headSha,
         checkTamper: false,
         fromTerminal,
+        cliVersion: ctx.cliVersion ?? null,
+        promptHash,
         timeoutMinutes: timeoutOverride ?? reviewCfg.timeout_minutes,
         pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         validationContext: { kind: "plan" },
@@ -879,6 +890,7 @@ export async function handleOracle(
         updatedAt: now,
       };
       const template = loadOraclePromptTemplate(repoRoot, "oracle-decide.md");
+      const promptHash = createHash("sha256").update(template).digest("hex").slice(0, 12);
       const reviewCfg = resolveReviewConfig(loadedPolicy.policy);
       const dispatched = await dispatchOracleSession({
         orca,
@@ -897,6 +909,8 @@ export async function handleOracle(
         headSha: null,
         checkTamper: false,
         fromTerminal,
+        cliVersion: ctx.cliVersion ?? null,
+        promptHash,
         timeoutMinutes: timeoutOverride ?? reviewCfg.timeout_minutes,
         pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         validationContext: { kind: "decide", validOptionIds: parsedOpts.options.map((o) => o.id) },
@@ -966,6 +980,7 @@ export async function handleOracle(
         fromTerminal,
         stateDir,
         authorFamily,
+        cliVersion: ctx.cliVersion ?? null,
         ...(ctx.env ? { env: ctx.env } : {}),
         ...(timeoutOverride !== undefined ? { timeoutMinutes: timeoutOverride } : {}),
         ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
@@ -1063,6 +1078,7 @@ export async function handleV1Dispute(
         fromTerminal,
         stateDir: ctx.stateDir ?? defaultV1StateDir(),
         authorFamily,
+        cliVersion: ctx.cliVersion ?? null,
         ...(ctx.env ? { env: ctx.env } : {}),
         ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
       });

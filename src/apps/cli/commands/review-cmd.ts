@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput, ReviewerConclusion } from "../../../contracts/index.js";
@@ -31,8 +31,10 @@ import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kern
 import { assessRisk } from "../../../kernel/risk.js";
 import {
   buildReviewerSpec,
+  enforceRoundConvergenceFreeze,
   filterAlreadyOverruledFindings,
   formatFindingsForDisplay,
+  hydratePriorBlockerAcceptanceCriteria,
   validateReviewerConclusionSemantics,
   type OverruledFindingContext,
 } from "../../../kernel/roles.js";
@@ -199,6 +201,25 @@ function collectBranchOverruledContext(
   return { overruledContext: out, caseOverruledIds, caseOverruledById };
 }
 
+function runPinnedUnifiedDiff(repoRoot: string, fromSha: string, toSha: string): string {
+  return runGitRaw(repoRoot, [
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    fromSha,
+    toSha,
+  ]);
+}
+
+function hashPromptTemplate(template: string): string {
+  return createHash("sha256").update(template).digest("hex").slice(0, 12);
+}
+
 function persistFindingsFromConclusion(
   store: SqliteV1Store,
   caseId: string,
@@ -223,6 +244,7 @@ function persistFindingsFromConclusion(
       file: f.file,
       line: f.line,
       claim: f.claim,
+      acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null,
       status: prev?.status === "upheld" ? "upheld" : "open",
       dispute: prev?.dispute ?? null,
       rulingReason: prev?.rulingReason ?? null,
@@ -297,6 +319,7 @@ export async function handleReview(
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
   const forge = await resolveForge(ctx, repoRoot);
+  const cliVersion = ctx.cliVersion ?? null;
 
   try {
     // Step 0: --skip --reason <text>
@@ -344,6 +367,8 @@ export async function handleReview(
         model: null,
         effort: null,
         family: null,
+        cliVersion,
+        promptHash: null,
         orcaRunId: null,
         orcaTaskId: null,
         orcaDispatchId: null,
@@ -521,6 +546,7 @@ export async function handleReview(
       store.upsertRound({
         caseId, round: roundNum, headSha, trigger: "manual", ruleIndex: decision.ruleIndex,
         reason: `策略跳过：${decision.reason}`, agent: null, model: null, effort: null, family: null,
+        cliVersion, promptHash: null,
         orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
         sessionId: null, result: JSON.stringify({ skipped: true, policySkip: true }),
         startedAt: now, endedAt: now,
@@ -544,6 +570,7 @@ export async function handleReview(
       store.upsertRound({
         caseId, round: roundNum, headSha, trigger: "manual", ruleIndex: decision.ruleIndex,
         reason: decision.reason, agent: null, model: null, effort: null, family: null,
+        cliVersion, promptHash: null,
         orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
         sessionId: null, result: null, startedAt: now, endedAt: now,
       });
@@ -643,6 +670,8 @@ export async function handleReview(
           model: null,
           effort: null,
           family: null,
+          cliVersion,
+          promptHash: null,
           orcaRunId: null,
           orcaTaskId: null,
           orcaDispatchId: null,
@@ -788,10 +817,50 @@ export async function handleReview(
     const specPath = join(roundDir, "spec.md");
     const conclusionPath = join(roundDir, "conclusion.json");
     const template = loadReviewerPromptTemplate(repoRoot);
+    const promptHash = hashPromptTemplate(template);
+    const initialDiff = !reusableCase
+      ? (() => {
+          try {
+            return runPinnedUnifiedDiff(repoRoot, baseSha, headSha);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
     const incrementalDiff =
       reusableCase?.lastReviewedSha && reusableCase.lastReviewedSha !== headSha
-        ? runGitRaw(repoRoot, ["diff", reusableCase.lastReviewedSha, headSha])
+        ? runPinnedUnifiedDiff(repoRoot, reusableCase.lastReviewedSha, headSha)
         : null;
+    const incrementalChangedFiles =
+      reusableCase?.lastReviewedSha && reusableCase.lastReviewedSha !== headSha
+        ? collectRangeChangedFiles(repoRoot, reusableCase.lastReviewedSha, headSha).map((f) => f.path)
+        : [];
+    const priorOpenBlockers = activePriorFindings
+      .filter((f) => f.severity === "blocker")
+      .map((f) => ({
+        id: f.findingId,
+        severity: f.severity,
+        file: f.file,
+        line: f.line,
+        claim: f.claim,
+        acceptanceCriteria: f.acceptanceCriteria ?? null,
+        status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld",
+        rulingReason: f.rulingReason,
+      }));
+    const priorNonBlockers = allReusableFindings
+      .filter((f) => f.severity !== "blocker")
+      .map((f) => ({
+        id: f.findingId,
+        severity: f.severity,
+        file: f.file,
+        line: f.line,
+        claim: f.claim,
+        acceptanceCriteria: f.acceptanceCriteria ?? null,
+      }));
+    const reservedFindingIds = Array.from(
+      new Set([...allReusableFindings.map((f) => f.findingId), ...caseOverruledIds]),
+    );
+    const reservedFindingIdSet = new Set(reservedFindingIds);
 
     const caseBaseRecord: CaseRecord = {
       caseId,
@@ -832,18 +901,13 @@ export async function handleReview(
         headSha,
         lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
         changedFiles: changedFiles.map((f) => f.path),
+        ...(reusableCase?.lastReviewedSha ? { incrementalChangedFiles } : {}),
         conclusionPath,
         approvedPlanPath: caseBaseRecord.planPath,
-        priorFindings: activePriorFindings.map((f) => ({
-          id: f.findingId,
-          severity: f.severity,
-          file: f.file,
-          line: f.line,
-          claim: f.claim,
-          status: f.status === "upheld" ? "upheld" : "open",
-          rulingReason: f.rulingReason,
-        })),
+        priorFindings: priorOpenBlockers,
+        ...(reusableCase ? { reservedFindingIds } : {}),
         overruledFindings: overruledContext,
+        initialDiff,
         incrementalDiff,
         ...(retryErrors ? { retryErrors } : {}),
       });
@@ -894,6 +958,8 @@ export async function handleReview(
         model: decision.pick.model,
         effort: decision.pick.effort,
         family: decision.pick.family,
+        cliVersion,
+        promptHash,
         orcaRunId: activeRunId ?? null,
         orcaTaskId: lastTaskId,
         orcaDispatchId: lastDispatchId,
@@ -970,7 +1036,10 @@ export async function handleReview(
 
       const validated =
         parseErrors.length === 0
-          ? validateReviewerConclusionSemantics(parsedConclusion, headSha)
+          ? validateReviewerConclusionSemantics(
+              hydratePriorBlockerAcceptanceCriteria(parsedConclusion, priorOpenBlockers),
+              headSha,
+            )
           : ({ ok: false, errors: parseErrors } as const);
 
       if (!validated.ok) {
@@ -996,28 +1065,30 @@ export async function handleReview(
         );
       }
 
-      // Step 9, 10, 11: Apply valid conclusion & persist (preserving binding Oracle overruled rulings)
-      const priorOpenBlockers = activePriorFindings
-        .filter((f) => f.severity === "blocker")
-        .map((f) => ({
-          id: f.findingId,
-          severity: f.severity,
-          file: f.file,
-          line: f.line,
-          claim: f.claim,
-          status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld",
-          rulingReason: f.rulingReason,
-        }));
+      // Step 9, 10, 11: Apply valid conclusion & persist (preserving binding Oracle rulings and R2+ convergence freeze)
+      const sameReviewedSha = reusableCase?.lastReviewedSha === headSha;
       const filteredConclusion = filterAlreadyOverruledFindings(
         validated.conclusion,
         caseOverruledIds,
         priorOpenBlockers,
         {
-          sameReviewedSha: reusableCase?.lastReviewedSha === headSha,
+          sameReviewedSha,
           overruledById: caseOverruledById,
         },
       );
-      const conclusion = filteredConclusion.conclusion;
+      const frozenConclusion = enforceRoundConvergenceFreeze(filteredConclusion.conclusion, {
+        round,
+        lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
+        sameReviewedSha,
+        incrementalDiff,
+        incrementalChangedFiles,
+        repoRoot,
+        priorFindings: priorOpenBlockers,
+        priorNonBlockers,
+        reservedFindingIds: reservedFindingIdSet,
+        overruledIds: caseOverruledIds,
+      });
+      const conclusion = frozenConclusion.conclusion;
       const endIso = new Date().toISOString();
       const verdictStep = stepReviewLoop(
         loopState,
@@ -1036,9 +1107,21 @@ export async function handleReview(
         loopCfg,
       );
       persistFindingsFromConclusion(store, caseId, round, conclusion);
+      const persistedResult =
+        frozenConclusion.downgraded.length > 0 || frozenConclusion.rekeyedIds.length > 0
+          ? {
+              ...conclusion,
+              ...(frozenConclusion.downgraded.length > 0
+                ? { convergence_downgrades: frozenConclusion.downgraded }
+                : {}),
+              ...(frozenConclusion.rekeyedIds.length > 0
+                ? { rekeyed_finding_ids: frozenConclusion.rekeyedIds }
+                : {}),
+            }
+          : conclusion;
       store.upsertRound({
         ...roundRecord,
-        result: JSON.stringify(conclusion),
+        result: JSON.stringify(persistedResult),
         endedAt: endIso,
       });
 
@@ -1074,9 +1157,13 @@ export async function handleReview(
           reusedSession: startStep.action.kind === "dispatch_reuse",
           forgeStatus,
         });
+        const downgradedBlock =
+          frozenConclusion.downgraded.length > 0 && conclusion.findings.length > 0
+            ? `\n${formatFindingsForDisplay(conclusion.findings)}`
+            : "";
         return {
           ...ok,
-          plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}\n`,
+          plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${downgradedBlock}\n`,
         };
       }
 
@@ -1125,6 +1212,7 @@ export async function handleReview(
           fromTerminal,
           stateDir,
           authorFamily,
+          cliVersion,
           ...(ctx.env ? { env: ctx.env } : {}),
           timeoutMinutes,
           ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),

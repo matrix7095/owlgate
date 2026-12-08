@@ -11,7 +11,8 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
 
 ## Core Workflow
 
-1. **Before major work — Plan Review (Oracle)**:
+1. **Before coding risky, schema, or protocol changes — Plan Review (Oracle)**:
+   - MUST run BEFORE editing code when changing cross-repo protocols, JSON schemas, SQLite table schemas, or core review/policy workflows.
    ```bash
    owlgate oracle plan <plan-file.md>
    ```

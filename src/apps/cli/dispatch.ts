@@ -67,6 +67,7 @@ export async function dispatchCli(
   argv: readonly string[],
   ctx: CliRuntimeContext,
 ): Promise<CliExecutionResult> {
+  const runtimeCtx: CliRuntimeContext = ctx.cliVersion ? ctx : { ...ctx, cliVersion: CLI_VERSION };
   const parsed = parseCliArgs(argv);
   const command = parsed.positionals[0] ?? "help";
 
@@ -89,46 +90,46 @@ export async function dispatchCli(
         res = okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
         break;
       case "init":
-        res = await handleV1Init(parsed, ctx);
+        res = await handleV1Init(parsed, runtimeCtx);
         break;
       case "doctor":
-        res = await handleV1Doctor(parsed, ctx);
+        res = await handleV1Doctor(parsed, runtimeCtx);
         break;
       case "config":
-        res = await handleConfig(parsed, ctx);
+        res = await handleConfig(parsed, runtimeCtx);
         break;
       case "policy":
-        res = await handlePolicy(parsed, ctx);
+        res = await handlePolicy(parsed, runtimeCtx);
         break;
       case "why":
-        res = await handleWhy(parsed, ctx);
+        res = await handleWhy(parsed, runtimeCtx);
         break;
       case "review":
-        res = await handleReview(parsed, ctx);
+        res = await handleReview(parsed, runtimeCtx);
         break;
       case "oracle":
-        res = await handleOracle(parsed, ctx);
+        res = await handleOracle(parsed, runtimeCtx);
         break;
       case "dispute":
-        res = await handleV1Dispute(parsed, ctx);
+        res = await handleV1Dispute(parsed, runtimeCtx);
         break;
       case "status":
-        res = handleV1Status(parsed, ctx, CLI_VERSION);
+        res = handleV1Status(parsed, runtimeCtx, runtimeCtx.cliVersion ?? CLI_VERSION);
         break;
       case "report":
-        res = handleV1Report(parsed, ctx);
+        res = handleV1Report(parsed, runtimeCtx);
         break;
       case "check-push":
-        res = handleCheckPush(parsed, ctx);
+        res = handleCheckPush(parsed, runtimeCtx);
         break;
       case "presence":
-        res = handleV1Presence(parsed, ctx);
+        res = handleV1Presence(parsed, runtimeCtx);
         break;
       case "pause":
-        res = handleV1PauseResume("pause", ctx);
+        res = handleV1PauseResume("pause", runtimeCtx);
         break;
       case "resume":
-        res = handleV1PauseResume("resume", ctx);
+        res = handleV1PauseResume("resume", runtimeCtx);
         break;
       default: {
         const replacement = REMOVED_COMMAND_HINTS[command];
