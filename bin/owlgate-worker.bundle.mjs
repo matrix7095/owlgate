@@ -11956,7 +11956,7 @@ function decide(policy, input, glob) {
   let effectiveMatch = rawMatch;
   if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
     const sourceMatch = matchFirstRule(nonGeneratedLines);
-    if (sourceMatch && sourceMatch.rule.then.action === "review") {
+    if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
       effectiveMatch = sourceMatch;
     }
   }
@@ -12147,12 +12147,12 @@ function assessRisk(input, rules, glob) {
 // src/apps/cli/commands/review-helpers.ts
 import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
 import { join as join5 } from "node:path";
-function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
+function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   if (explicitBase) {
     try {
-      return getMergeBase(repoRoot, explicitBase, "HEAD");
+      return { baseSha: getMergeBase(repoRoot, explicitBase, "HEAD"), usedRollingParentFallback: false };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
@@ -12161,22 +12161,30 @@ function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
   if (targetRef !== currentBranch) {
     try {
       const mb = getMergeBase(repoRoot, targetRef, "HEAD");
-      if (mb && mb !== headSha) return mb;
+      if (mb && mb !== headSha) {
+        return { baseSha: mb, usedRollingParentFallback: false };
+      }
     } catch {
     }
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]);
+      return {
+        baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]),
+        usedRollingParentFallback: true
+      };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   try {
-    return getMergeBase(repoRoot, targetRef, "HEAD");
+    return { baseSha: getMergeBase(repoRoot, targetRef, "HEAD"), usedRollingParentFallback: false };
   } catch {
-    return null;
+    return { baseSha: null, usedRollingParentFallback: false };
   }
+}
+function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
+  return resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch).baseSha;
 }
 function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]);

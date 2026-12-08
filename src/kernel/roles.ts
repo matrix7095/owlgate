@@ -132,13 +132,32 @@ export function filterAlreadyOverruledFindings(
     readonly overruledById?: ReadonlyMap<string, OverruledFindingContext>;
   },
 ): FilterOverruledResult {
-  if (overruledIds.size === 0 || conclusion.findings.length === 0) {
+  const resolvedSet = new Set(conclusion.resolved_prior_ids);
+  const unresolvedUpheldById = new Map(
+    priorOpenBlockers
+      .filter(
+        (b) =>
+          b.severity === "blocker" &&
+          b.status === "upheld" &&
+          !overruledIds.has(b.id) &&
+          !resolvedSet.has(b.id),
+      )
+      .map((b) => [b.id, b]),
+  );
+
+  if (
+    (overruledIds.size === 0 && unresolvedUpheldById.size === 0) ||
+    conclusion.findings.length === 0
+  ) {
     return { conclusion, ignoredOverruledIds: [] };
   }
+
   const sameReviewedSha = options?.sameReviewedSha === true;
   const overruledById = options?.overruledById;
   const kept: ReviewerFinding[] = [];
   const ignoredIds: string[] = [];
+  let restoredUpheldSeverity = false;
+
   for (const f of conclusion.findings) {
     if (overruledIds.has(f.id)) {
       ignoredIds.push(f.id);
@@ -151,12 +170,18 @@ export function filterAlreadyOverruledFindings(
         continue;
       }
     }
+    if (f.severity !== "blocker" && unresolvedUpheldById.has(f.id)) {
+      restoredUpheldSeverity = true;
+      kept.push({ ...f, severity: "blocker" });
+      continue;
+    }
     kept.push(f);
   }
-  if (ignoredIds.length === 0) {
+
+  if (ignoredIds.length === 0 && !restoredUpheldSeverity) {
     return { conclusion, ignoredOverruledIds: [] };
   }
-  const resolvedSet = new Set(conclusion.resolved_prior_ids);
+
   const keptBlockerIds = new Set(
     kept.filter((f) => f.severity === "blocker").map((f) => f.id),
   );
@@ -169,6 +194,7 @@ export function filterAlreadyOverruledFindings(
   );
   let effectiveFindings: ReviewerFinding[] = [...kept];
   if (
+    ignoredIds.length > 0 &&
     !effectiveFindings.some((f) => f.severity === "blocker") &&
     unresolvedPriorBlockers.length > 0
   ) {
@@ -190,12 +216,16 @@ export function filterAlreadyOverruledFindings(
     }
   }
   const hasRemainingBlocker = effectiveFindings.some((f) => f.severity === "blocker");
+  const summarySuffix =
+    ignoredIds.length > 0
+      ? ` [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]`
+      : "";
   return {
     conclusion: {
       ...conclusion,
       verdict: hasRemainingBlocker ? "BLOCK" : "PASS",
       findings: effectiveFindings,
-      summary: `${conclusion.summary} [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]`,
+      summary: `${conclusion.summary}${summarySuffix}`,
     },
     ignoredOverruledIds: ignoredIds,
   };

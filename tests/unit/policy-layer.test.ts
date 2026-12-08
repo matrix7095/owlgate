@@ -294,6 +294,32 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
       glob,
     );
     expect(defaultHumanPreserved.action).toBe("human");
+
+    // Implicit default review (no explicit default rule) matches explicit default effort (F13)
+    const implicitDefaultPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [{ when: { lines_changed: ">800" }, then: { action: "review", effort: "xhigh" } }],
+    };
+    const implicitEffort = decide(
+      implicitDefaultPolicy,
+      {
+        event: "manual",
+        changedFiles: [
+          { path: "package.json", added: 3, deleted: 0 },
+          { path: "package-lock.json", added: 950, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(implicitEffort.action).toBe("review");
+    if (implicitEffort.action === "review") {
+      expect(implicitEffort.pick.effort).toBe("high");
+    }
   });
 
   it("supports event condition and then.model override", () => {

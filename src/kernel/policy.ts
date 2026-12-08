@@ -313,7 +313,7 @@ export function decide(
   let effectiveMatch = rawMatch;
   if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
     const sourceMatch = matchFirstRule(nonGeneratedLines);
-    if (sourceMatch && sourceMatch.rule.then.action === "review") {
+    if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
       effectiveMatch = sourceMatch;
     }
   }

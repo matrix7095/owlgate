@@ -503,6 +503,42 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(downgradedUpheld.conclusion.findings[0]?.severity).toBe("blocker");
     expect(validateReviewerConclusionSemantics(downgradedUpheld.conclusion, SHA2).ok).toBe(true);
 
+    // Repeating an upheld blocker as major alongside ANOTHER blocker still restores blocker severity (F9)
+    const downgradedAlongsideOtherBlocker = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F1",
+            severity: "major",
+            file: "src/a.ts",
+            line: 5,
+            claim: "Downgraded alongside F99",
+            evidence: "Still present",
+            repro: null,
+            prior_id: "F1",
+          },
+          {
+            id: "F99",
+            severity: "blocker",
+            file: "src/b.ts",
+            line: 20,
+            claim: "Separate blocker",
+            evidence: "Crashes",
+            repro: null,
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      new Set(),
+      priorF1,
+    );
+    expect(downgradedAlongsideOtherBlocker.conclusion.verdict).toBe("BLOCK");
+    expect(
+      downgradedAlongsideOtherBlocker.conclusion.findings.find((f) => f.id === "F1")?.severity,
+    ).toBe("blocker");
+
     // Same-SHA retry strips a renamed unchanged duplicate of an overruled finding (F11)
     const overruledById = new Map([
       [
@@ -1108,6 +1144,31 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(String(rMain2.output.data?.["caseId"])).toBe(mainCaseId);
       expect(rMain2.output.data?.["round"]).toBe(2);
       expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${mainOriginalBase}\``);
+
+      // 7. Feature branch merging updated local main uses the new merge-base, not the stale old base (F12)
+      execFileSync("git", ["checkout", "-b", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "feature.ts"), "export const f = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "feature work"], { cwd: dir, stdio: "ignore" });
+      reviewCall = 0;
+      const rFeat1 = await runCli(["review", "--json"], ctx);
+      expect(rFeat1.exitCode).toBe(1);
+      const featCaseId = String(rFeat1.output.data?.["caseId"]);
+
+      execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "upstream.ts"), "export const up = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "upstream main commit"], { cwd: dir, stdio: "ignore" });
+      const updatedMainSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
+      reviewCall = 2;
+      const rFeatAfterMerge = await runCli(["review", "--json"], ctx);
+      expect(rFeatAfterMerge.exitCode).toBe(0);
+      expect(String(rFeatAfterMerge.output.data?.["caseId"])).not.toBe(featCaseId);
+      expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${updatedMainSha}\``);
+      expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("`upstream.ts`");
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

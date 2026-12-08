@@ -14,8 +14,6 @@ import {
   isCommitAncestor,
   parseRepoSlugFromUrl,
   resolveCurrentBranch,
-  resolveDefaultBranch,
-  resolveDefaultTargetRef,
   resolveOriginUrl,
   resolvePrimaryRepoName,
   resolveRepoRoot,
@@ -50,7 +48,7 @@ import {
   isWorktreeTampered,
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
-  resolveReviewBaseSha,
+  resolveReviewBaseDetails,
   resolveSessionIdForTerminal,
   SKIP_ESCAPE_COMMAND,
   withSkipFooter,
@@ -219,7 +217,7 @@ function persistFindingsFromConclusion(
       findingId: f.id,
       firstRound: prev?.firstRound ?? round,
       lastRound: round,
-      severity: f.severity,
+      severity: prev?.status === "upheld" && prev.severity === "blocker" ? "blocker" : f.severity,
       file: f.file,
       line: f.line,
       claim: f.claim,
@@ -391,7 +389,12 @@ export async function handleReview(
       const prInfo = await forge.getPullRequest(prRef).catch(() => null);
       if (prInfo?.baseBranch) explicitBase = prInfo.baseBranch;
     }
-    const resolvedBaseSha = resolveReviewBaseSha(repoRoot, headSha, explicitBase, branch);
+    const { baseSha: resolvedBaseSha, usedRollingParentFallback } = resolveReviewBaseDetails(
+      repoRoot,
+      headSha,
+      explicitBase,
+      branch,
+    );
     if (!resolvedBaseSha) {
       return failReview(
         "BASE_UNRESOLVABLE",
@@ -422,21 +425,17 @@ export async function handleReview(
     if (latestBranchCase?.status === "block" && latestBranchCase.baseSha) {
       if (latestBranchCase.baseSha === resolvedBaseSha) {
         reusableCase = latestBranchCase;
-      } else if (!hasExplicitBase && latestBranchCase.lastReviewedSha) {
-        // On a local default branch (implicit HEAD~1 base), ordinary follow-up commits
-        // advance resolvedBaseSha along linear history without retargeting: preserve the
-        // original review range and continue the blocked case.
-        const defaultBranch = resolveDefaultBranch(repoRoot, branch);
-        const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
-        const isImplicitDefaultBranch = targetRef === branch || targetRef === defaultBranch;
-        if (
-          isImplicitDefaultBranch &&
-          isCommitAncestor(repoRoot, latestBranchCase.baseSha, resolvedBaseSha) &&
-          isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)
-        ) {
-          reusableCase = latestBranchCase;
-          baseSha = latestBranchCase.baseSha;
-        }
+      } else if (
+        !hasExplicitBase &&
+        usedRollingParentFallback &&
+        latestBranchCase.lastReviewedSha &&
+        isCommitAncestor(repoRoot, latestBranchCase.baseSha, resolvedBaseSha) &&
+        isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)
+      ) {
+        // Only when base resolution actually used the rolling HEAD~1 fallback (local default branch):
+        // ordinary follow-up commits advance HEAD~1 along linear history, so preserve the original base.
+        reusableCase = latestBranchCase;
+        baseSha = latestBranchCase.baseSha;
       }
     }
     if (latestBranchCase?.status === "block" && !reusableCase) {
