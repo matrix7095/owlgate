@@ -132,8 +132,6 @@ for rel in \
   fi
 done
 rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
-# 3. Optional: remove local SQLite review state and exported diagnostic logs
-rm -rf ~/.local/state/owlgate
 ```
 
 **Windows (PowerShell):**
@@ -175,7 +173,17 @@ if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -Li
     }
   }
 }
-# 3. Optional: remove local SQLite review state and exported diagnostic logs
+```
+
+**Optional — erase local review state & exported diagnostic logs** (only run if you do not want to keep review history):
+
+```bash
+# Linux / macOS
+rm -rf ~/.local/state/owlgate
+```
+
+```powershell
+# Windows (PowerShell)
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 

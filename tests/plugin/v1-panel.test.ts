@@ -85,7 +85,10 @@ function loadV1PanelHarness(
       ? { saveAs: async () => ({ status: "saved" }) }
       : undefined,
     plugin: {
-      request: async (method: string, payload?: unknown) => {
+      request: async (method: string, payload?: unknown, reqOpts?: { readonly timeoutMs?: number }) => {
+        if (reqOpts?.timeoutMs !== undefined && reqOpts.timeoutMs > 120_000) {
+          throw new Error(`Orca plugin.request timeoutMs ${reqOpts.timeoutMs} exceeds 120000 limit`);
+        }
         const fn = requests[method];
         return fn ? fn(payload) : null;
       },

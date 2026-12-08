@@ -169,7 +169,7 @@ const SYSTEM_CARD = {
 } as const;
 
 const REQUEST_TIMEOUT_MS = 60_000;
-const INSTALL_REQUEST_TIMEOUT_MS = 180_000;
+const INSTALL_REQUEST_TIMEOUT_MS = 120_000;
 
 const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
 const settingsOpenAtom = atom<boolean>("settingsOpen", false, { persist: "storage" });

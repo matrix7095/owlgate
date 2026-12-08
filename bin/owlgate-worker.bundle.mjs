@@ -13001,12 +13001,11 @@ function buildPairedEnvCommand(args, isWindows) {
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return [
-    `PATH="$HOME/.local/bin:$PATH"; printf '%s%s\\n' '@@OG' '-BEGIN-B64'`,
-    `_OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; _OG_N=""`,
+    `PATH="$HOME/.local/bin:$PATH"; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; _OG_N=""`,
     `if [ -f "$_OG_B" ]; then for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
     `if [ -n "$_OG_N" ] || command -v owlgate >/dev/null 2>&1; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); set -- ${shArgs}`,
     `if [ -n "$_OG_N" ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
-    `base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '-END' "$_OG_RC"; else printf '%s%s 127\\n' '@@OG' '-ERR'; fi`
+    `printf '%s%s\\n' '@@OG' '-BEGIN-B64'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '-END' "$_OG_RC"; else printf '%s%s 127\\n' '@@OG' '-ERR'; fi`
   ].join("\n");
 }
 function cleanTerminalLine(line) {
@@ -13256,12 +13255,13 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "};",
   "const swapped = [];",
   "let committed = false;",
+  "let restoreFailed = false;",
   "const rollback = () => {",
   "  for (let i = swapped.length - 1; i >= 0; i -= 1) {",
   "    const step = swapped[i];",
   "    if (step.hadPrev) {",
   "      try { fs.renameSync(step.bak, step.dst); } catch {",
-  "        try { fs.rmSync(step.dst, { force: true }); fs.renameSync(step.bak, step.dst); } catch {}",
+  "        try { fs.rmSync(step.dst, { force: true }); fs.renameSync(step.bak, step.dst); } catch { restoreFailed = true; }",
   "      }",
   "    } else {",
   "      try { fs.rmSync(step.dst, { force: true }); } catch {}",
@@ -13276,6 +13276,10 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "  const entries = Object.entries(parsed.files);",
   '  for (const [rel, content] of entries) { if (!allowed.has(rel) || typeof content !== "string") throw new Error("Unexpected file " + rel); }',
   '  const topDirs = [...new Set(entries.map(([rel]) => rel.split("/")[0]))];',
+  "  try {",
+  "    const rootSt = fs.lstatSync(installRoot);",
+  '    if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) throw new Error("Install root is not a directory");',
+  '  } catch (e) { if (!e || e.code !== "ENOENT") throw e; }',
   "  fs.mkdirSync(installRoot, { recursive: true });",
   "  for (const sub of topDirs) {",
   "    const dstDir = path.join(installRoot, sub);",
@@ -13315,7 +13319,7 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "      fs.renameSync(stg, dst);",
   "      swapped.push({ dst, bak, hadPrev });",
   "    } catch (err) {",
-  "      if (hadPrev) { try { fs.renameSync(bak, dst); } catch {} }",
+  "      if (hadPrev) { try { fs.renameSync(bak, dst); } catch { restoreFailed = true; } }",
   "      throw err;",
   "    }",
   "  }",
@@ -13354,9 +13358,9 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "  committed = true;",
   "} catch (err) {",
   "  if (!committed) rollback();",
-  "  try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}",
+  "  if (!restoreFailed) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch {} }",
   "  try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
-  "  const msg = err && err.message ? err.message : String(err);",
+  '  const msg = (err && err.message ? err.message : String(err)) + (restoreFailed ? " (backup retained at " + backup + ")" : "");',
   '  process.stdout.write("@@OG" + "-INSTALL-ERR " + msg.replace(/[\\r\\n]+/g, " ") + "\\n");',
   "  process.exit(1);",
   "}",
@@ -13435,7 +13439,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
   const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
   const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
   if (!wt) return { ok: false, message: `\u4E3B\u673A ${envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u3002` };
-  const timeoutMs = opts.timeoutMs ?? 12e4;
+  const timeoutMs = opts.timeoutMs ?? 95e3;
   const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   let handle = "";
   try {

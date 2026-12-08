@@ -132,8 +132,6 @@ for rel in \
   fi
 done
 rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
-# 3. 可选：删除本地 SQLite 审查状态与导出的排查日志
-rm -rf ~/.local/state/owlgate
 ```
 
 **Windows（PowerShell）：**
@@ -175,7 +173,17 @@ if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -Li
     }
   }
 }
-# 3. 可选：删除本地 SQLite 审查状态与导出的排查日志
+```
+
+**可选——删除本地审查状态库与导出的排查日志**（仅在确认不再保留历史记录时手动执行）：
+
+```bash
+# Linux / macOS
+rm -rf ~/.local/state/owlgate
+```
+
+```powershell
+# Windows (PowerShell)
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 
