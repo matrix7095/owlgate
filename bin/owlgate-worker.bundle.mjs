@@ -9666,6 +9666,7 @@ var HostTimingTracker = class {
       this.byHost.set(hostId, e);
     }
     const dur = Math.max(0, Math.round(sample.durationMs));
+    if (sample.transport) e.lastTransport = sample.transport;
     if (sample.ok) {
       e.samples.push(dur);
       if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
@@ -9679,6 +9680,7 @@ var HostTimingTracker = class {
   }
   snapshot(hostId, meta = {}) {
     const e = this.byHost.get(hostId);
+    const transport = e?.lastTransport ?? meta.transport;
     return {
       lastRoundTripMs: e?.lastRoundTripMs ?? null,
       medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
@@ -9686,7 +9688,7 @@ var HostTimingTracker = class {
       lastError: e?.lastError ?? null,
       spawnsPerCall: e?.spawnsPerCall ?? null,
       platform: meta.platform ?? null,
-      ...meta.transport ? { transport: meta.transport } : {}
+      ...transport ? { transport } : {}
     };
   }
 };
@@ -12357,7 +12359,7 @@ function evaluateToolBeforeHook(event, options) {
 
 // src/apps/plugin/orca-env.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash2, randomBytes } from "node:crypto";
 import { chmodSync as chmodSync2, existsSync as existsSync8, lstatSync, mkdirSync as mkdirSync3, readFileSync as readFileSync5, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname4, join as join7, resolve as resolve3 } from "node:path";
@@ -12446,6 +12448,17 @@ var ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)
 var GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
 var FALLBACK_GATE_AGENTS = ["claude", "codex"];
 var CLI_HOSTS_CACHE_TTL_MS = 2 * 6e4;
+var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
+function withHappyEyeballsEnv(baseEnv = process.env) {
+  const existing = baseEnv["NODE_OPTIONS"]?.trim() ?? "";
+  if (/(?:^|\s)--network-family-autoselection-attempt-timeout(?:=|\s|$)/.test(existing)) {
+    return baseEnv;
+  }
+  return {
+    ...baseEnv,
+    NODE_OPTIONS: existing ? `${existing} ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` : HAPPY_EYEBALLS_TIMEOUT_FLAG
+  };
+}
 function isValidReleaseTag(tag) {
   return RELEASE_TAG_RE.test(tag.trim());
 }
@@ -12711,7 +12724,7 @@ ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
 }
 function execFileAsync2(file, args, opts) {
   return new Promise((resolvePromise, reject) => {
-    const child = execFile2(file, [...args], { maxBuffer: 16 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+    const child = execFile2(file, [...args], { maxBuffer: 16 * 1024 * 1024, env: withHappyEyeballsEnv(), ...opts }, (err, stdout, stderr) => {
       if (err) {
         const enriched = err;
         if (enriched.stdout === void 0 && stdout) enriched.stdout = String(stdout);
@@ -12799,6 +12812,7 @@ var envWorktreeCache = /* @__PURE__ */ new Map();
 var envReposStale = /* @__PURE__ */ new Set();
 var envSyncTerminals = /* @__PURE__ */ new Map();
 var inFlightSyncTerminals = /* @__PURE__ */ new Map();
+var inFlightHostApiTerminals = /* @__PURE__ */ new Map();
 var inFlightCreatePromises = /* @__PURE__ */ new Set();
 var inFlightClosePromises = /* @__PURE__ */ new Set();
 var envCommandChains = /* @__PURE__ */ new Map();
@@ -12814,11 +12828,15 @@ async function clearSyncTerminals(opts = {}) {
   const targets = /* @__PURE__ */ new Map();
   for (const [envName, h] of envSyncTerminals.entries()) targets.set(h.handle, { envName, handle: h.handle, orcaBin: h.orcaBin, runJson: h.runJson });
   for (const [h, info] of inFlightSyncTerminals.entries()) targets.set(h, info);
+  const hostTargets = [...inFlightHostApiTerminals.values()];
   envSyncTerminals.clear();
   inFlightSyncTerminals.clear();
+  inFlightHostApiTerminals.clear();
   if (opts.close !== false) {
     await Promise.all([
       ...[...targets.values()].map((t) => t.runJson(t.orcaBin, ["terminal", "close", "--environment", t.envName, "--terminal", t.handle], 6e3).catch(() => {
+      })),
+      ...hostTargets.map((t) => t.hostApi.call("terminal.close", { terminalId: t.terminalId }).catch(() => {
       })),
       ...[...inFlightClosePromises]
     ]);
@@ -12969,7 +12987,48 @@ async function resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson = runOrca
     return refreshRepos ? cached ?? null : null;
   }
 }
-async function listPairedEnvReposAsync(envName, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync) {
+function matchesPairedHostId(rawHostId, envName, envId) {
+  const raw = (rawHostId ?? "").trim();
+  if (!raw || raw === "local") return false;
+  const low = raw.toLowerCase();
+  const envLow = envName.trim().toLowerCase();
+  if (envId && (raw === `runtime:${envId}` || raw === envId)) return true;
+  if (low === `env:${envLow}` || low === `ssh:${envLow}` || low === `runtime:${envLow}` || low === envLow) return true;
+  return false;
+}
+async function resolvePairedEnvViaHostApi(hostApi, envName, envId) {
+  if (hostApi.has && !hostApi.has("workspace.list")) {
+    return { ok: false, reason: "workspace.list not supported by host" };
+  }
+  try {
+    const listed = await hostApi.call("workspace.list", {});
+    const matched = (listed?.workspaces ?? []).filter((w) => w?.id && w.path && matchesPairedHostId(w.hostId, envName, envId));
+    if (matched.length === 0) return { ok: false, reason: `workspace.list returned no workspaces for ${envName}` };
+    const parsed = parsePairedEnvWorktrees(
+      {
+        result: {
+          worktrees: matched.map((w) => ({
+            id: w.id,
+            path: w.path,
+            ...w.name ? { displayName: w.name } : {},
+            project: w.project ?? null,
+            branch: w.branch ?? null
+          }))
+        }
+      },
+      null
+    );
+    if (!parsed) return { ok: false, reason: `workspace.list workspaces for ${envName} missing id/path` };
+    return { ok: true, wt: { ...parsed, workspaceId: parsed.selector.replace(/^id:/, "") } };
+  } catch (err) {
+    return { ok: false, reason: `workspace.list failed: ${extractExecErrorDetail(err)}` };
+  }
+}
+async function listPairedEnvReposAsync(envName, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}) {
+  if (hostCtx.hostApi) {
+    const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, envName, hostCtx.envId);
+    if (viaHost.ok) return viaHost.wt.repos;
+  }
   const refresh = envReposStale.delete(envName);
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh))?.repos ?? [];
 }
@@ -13020,29 +13079,95 @@ function formatModelCatalogWarning(agent, rawMessage) {
   }
   return prefix ? `${prefix}: ${cleaned || "model_catalog_unavailable"}` : cleaned;
 }
-async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync) {
+function buildRemoteModelsProbeCommand(isWindows, nonce) {
+  const beginTag = `-BEGIN-B64:${nonce}`;
+  const endTag = `-END:${nonce}`;
+  const errTag = `-ERR:${nonce}`;
+  if (isWindows) {
+    return `$ErrorActionPreference="SilentlyContinue"; if (-not (Get-Command orca -ErrorAction SilentlyContinue)) { Write-Output ("@@OG" + "${errTag} 127"); exit 0 }; $instRaw = (& orca agent installed --json | Out-String); $agents = @(); try { $inst = $instRaw | ConvertFrom-Json; if ($inst.ok -and $inst.result.agents) { $agents = @($inst.result.agents | ForEach-Object { $_.id } | Where-Object { $_ -in @('claude','codex','antigravity','opencode') } | Select-Object -Unique) } } catch {}; $byAgent = @{}; foreach ($a in $agents) { $mRaw = (& orca agent models --agent $a --json | Out-String); try { $byAgent[$a] = ($mRaw | ConvertFrom-Json) } catch { $byAgent[$a] = @{ ok = $false; error = 'parse_failed' } } }; $out = (@{ ok = $true; agents = $agents; modelsByAgent = $byAgent } | ConvertTo-Json -Depth 10 -Compress); $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out)); Write-Output ("@@OG" + "${beginTag}"); for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; Write-Output ("@@OG" + "${endTag} 0")`;
+  }
+  const probeJs = [
+    'const {execFileSync}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),run=(a,t)=>{try{return JSON.parse(execFileSync("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024}))}catch(e){return{ok:false,error:String(e.message||e)}}};',
+    'const inst=run(["agent","installed"],15000);let agents=[],instErr=null;',
+    'if(inst&&inst.ok&&inst.result&&Array.isArray(inst.result.agents)){agents=[...new Set(inst.result.agents.map(x=>typeof x.id==="string"?x.id.trim():"").filter(x=>S.has(x)))]}else{instErr=inst&&inst.error?String(inst.error.message||inst.error):"agent_installed_failed";agents=["claude","codex"]}',
+    'const modelsByAgent={};for(const a of agents){modelsByAgent[a]=run(["agent","models","--agent",a],45000)}',
+    "process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent}));"
+  ].join("");
+  const qJs = probeJs.replace(/'/g, "'\\''");
+  return [
+    `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac`,
+    `if ! command -v orca >/dev/null 2>&1; then printf '\\n%s%s 127\\n' '@@OG' '${errTag}'; else`,
+    `_OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && { _OG_N="$c"; break; }; done`,
+    `if [ -z "$_OG_N" ]; then printf '\\n%s%s 127\\n' '@@OG' '${errTag}'; else _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-models-$$"); "$_OG_N" -e '${qJs}' >"$_OG_T"; _OG_RC=$?; printf '\\n%s%s\\n' '@@OG' '${beginTag}'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '${endTag}' "$_OG_RC"; fi; fi`
+  ].join("\n");
+}
+async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}) {
+  if (environment && hostCtx.hostApi) {
+    const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, environment, hostCtx.envId);
+    if (viaHost.ok) {
+      const nonce = randomBytes(4).toString("hex");
+      const rawCmd = buildRemoteModelsProbeCommand(viaHost.wt.isWindows, nonce);
+      const hostCmd = viaHost.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
+      if (hostCmd) {
+        const res = await enqueueEnvCommand(
+          environment,
+          () => runPairedTerminalViaHostApi(hostCtx.hostApi, viaHost.wt, "[owlgate \xB7 sync]", hostCmd, {
+            timeoutMs: 6e4,
+            pollIntervalMs: 250,
+            startEpoch: syncTerminalEpoch,
+            isDone: (lines) => isMarkedCommandDone(lines, nonce)
+          })
+        );
+        if (res.ok) {
+          const ext = extractMarkedCliJson(res.lines, { nonce, truncated: res.truncated });
+          if (ext.ok) {
+            try {
+              const parsed = JSON.parse(ext.jsonText);
+              const warnings2 = [];
+              if (parsed.instErr) warnings2.push(formatModelCatalogWarning("orca", parsed.instErr));
+              const models2 = [];
+              for (const agent of parsed.agents ?? []) {
+                const raw = parsed.modelsByAgent?.[agent];
+                if (!raw || !raw.ok) {
+                  const msg = typeof raw?.error === "string" ? raw.error : raw?.error && typeof raw.error === "object" && typeof raw.error.message === "string" ? raw.error.message : "orca agent models failed";
+                  warnings2.push(formatModelCatalogWarning(agent, msg));
+                } else {
+                  models2.push(...parseOrcaModelList(agent, raw));
+                }
+              }
+              return warnings2.length === 0 ? { models: models2 } : { models: models2, warnings: warnings2, error: warnings2.join("; ") };
+            } catch {
+            }
+          }
+        }
+      }
+    }
+  }
   const envArgs = environment ? ["--environment", environment] : [];
   let targetAgents = FALLBACK_GATE_AGENTS;
+  const warnings = [];
   try {
-    const installed = await runJson(orcaBin, ["agent", "installed", ...envArgs], 15e3);
+    const installed = await runJson(orcaBin, ["agent", "installed", ...envArgs], environment ? 25e3 : 15e3);
     if (installed?.ok && Array.isArray(installed.result?.agents)) {
       targetAgents = Array.from(
         new Set(
           installed.result.agents.map((a) => typeof a?.id === "string" ? a.id.trim() : "").filter((id) => isSupportedGateAgent(id))
         )
       );
+    } else if (installed?.ok === false) {
+      warnings.push(formatModelCatalogWarning("orca", extractExecErrorDetail(installed.error ?? "agent installed failed")));
     }
-  } catch {
+  } catch (err) {
+    warnings.push(formatModelCatalogWarning("orca", extractExecErrorDetail(err)));
   }
-  if (targetAgents.length === 0) return { models: [] };
-  const warnings = [];
+  if (targetAgents.length === 0) return warnings.length === 0 ? { models: [] } : { models: [], warnings, error: warnings.join("; ") };
   const perAgent = await Promise.all(
     targetAgents.map(async (agent) => {
       try {
         const res = await runJson(
           orcaBin,
           ["agent", "models", "--agent", agent, ...envArgs],
-          45e3
+          environment ? 6e4 : 45e3
         );
         if (!res.ok) {
           const msg = typeof res.error === "string" ? res.error : res.error && typeof res.error === "object" && typeof res.error.message === "string" ? res.error.message : "orca agent models failed";
@@ -13059,11 +13184,21 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
   const models = perAgent.flat();
   return warnings.length === 0 ? { models } : { models, warnings, error: warnings.join("; ") };
 }
-function buildPairedEnvCommand(args, isWindows) {
+var MAX_WIN_ENCODED_CMD_CHARS = 3500;
+function wrapWindowsHostApiCommand(psScript) {
+  const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+  const cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+  return cmd.length <= MAX_WIN_ENCODED_CMD_CHARS ? cmd : null;
+}
+function buildPairedEnvCommand(args, isWindows, opts = {}) {
   const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const beginSuffix = `-BEGIN-B64${suffix}`;
+  const endSuffix = `-END${suffix}`;
+  const errSuffix = `-ERR${suffix}`;
   if (isWindows) {
     const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(", ");
-    return `$og="$env:LOCALAPPDATA\\owlgate"; if (($env:PATH -split ';')[0] -ne $og) { $env:PATH="$og;$env:PATH" }; $env:ELECTRON_RUN_AS_NODE="1"; $env:NODE_USE_ENV_PROXY="1"; $ogArgs = @(${psArgs}); Write-Output ("@@OG" + "-BEGIN-B64"); $bundle = "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs"; $nodeOk = $false; if ((Test-Path -LiteralPath $bundle) -and (Get-Command node -ErrorAction SilentlyContinue)) { try { $nodeOk = ([int](& node -p "process.versions.node.split('.')[0]" 2>$null) -ge 24) } catch { $nodeOk = $false } }; $raw = $null; $rc = 127; if ($nodeOk) { $raw = (& node $bundle @ogArgs | Out-String); $rc = $LASTEXITCODE } elseif (Get-Command owlgate -ErrorAction SilentlyContinue) { $raw = (& owlgate @ogArgs | Out-String); $rc = $LASTEXITCODE }; if ($null -ne $raw) { $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw)); for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; Write-Output ("@@OG" + "-END " + $rc) } else { Write-Output ("@@OG" + "-ERR 127") }`;
+    return `$og="$env:LOCALAPPDATA\\owlgate"; if (($env:PATH -split ';')[0] -ne $og) { $env:PATH="$og;$env:PATH" }; $env:ELECTRON_RUN_AS_NODE="1"; $env:NODE_USE_ENV_PROXY="1"; $ogArgs = @(${psArgs}); Write-Output ("@@OG" + "${beginSuffix}"); $bundle = "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs"; $nodeOk = $false; if ((Test-Path -LiteralPath $bundle) -and (Get-Command node -ErrorAction SilentlyContinue)) { try { $nodeOk = ([int](& node -p "process.versions.node.split('.')[0]" 2>$null) -ge 24) } catch { $nodeOk = $false } }; $raw = $null; $rc = 127; if ($nodeOk) { $raw = (& node $bundle @ogArgs | Out-String); $rc = $LASTEXITCODE } elseif (Get-Command owlgate -ErrorAction SilentlyContinue) { $raw = (& owlgate @ogArgs | Out-String); $rc = $LASTEXITCODE }; if ($null -ne $raw) { $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw)); for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; Write-Output ("@@OG" + "${endSuffix} " + $rc) } else { Write-Output ("@@OG" + "${errSuffix} 127") }`;
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return [
@@ -13071,7 +13206,7 @@ function buildPairedEnvCommand(args, isWindows) {
     `if [ -f "$_OG_B" ]; then for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
     `if [ -n "$_OG_N" ] || command -v owlgate >/dev/null 2>&1; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); set -- ${shArgs}`,
     `if [ -n "$_OG_N" ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
-    `printf '\\n%s%s\\n' '@@OG' '-BEGIN-B64'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '-END' "$_OG_RC"; else printf '\\n%s%s 127\\n' '@@OG' '-ERR'; fi`
+    `printf '\\n%s%s\\n' '@@OG' '${beginSuffix}'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`
   ].join("\n");
 }
 function cleanTerminalLine(line) {
@@ -13090,16 +13225,33 @@ function tryExtractJsonObject(rawText) {
   }
   return null;
 }
-function extractMarkedCliJson(rawLines) {
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function isMarkedCommandDone(rawLines, nonce) {
+  const suffix = nonce ? `:${escapeRegExp(nonce)}` : "";
+  const endRe = new RegExp(`^@@OG-END${suffix}\\s+-?\\d+\\b`);
+  const errRe = new RegExp(`^@@OG-ERR${suffix}\\b`);
+  return rawLines.some((raw) => {
+    const t = cleanTerminalLine(raw).trim();
+    return endRe.test(t) || errRe.test(t);
+  });
+}
+function extractMarkedCliJson(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine);
-  const missingLine = lines.find((l) => /^@@OG-ERR\s+127\b/.test(l.trim()));
-  if (missingLine) {
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const escSuffix = escapeRegExp(suffix);
+  const errRe = new RegExp(`^@@OG-ERR${escSuffix}\\s+127\\b`);
+  const endRe = new RegExp(`^@@OG-END${escSuffix}\\s+(-?\\d+)\\b`);
+  const beginB64 = `@@OG-BEGIN-B64${suffix}`;
+  const beginPlain = `@@OG-BEGIN${suffix}`;
+  if (lines.some((l) => errRe.test(l.trim()))) {
     return { ok: false, cliMissing: true, error: "\u8FDC\u7AEF\u4E3B\u673A\u5C1A\u672A\u5B89\u88C5 owlgate CLI\u3002" };
   }
   let endIdx = -1;
   let exitCode = 0;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const m = /^@@OG-END\s+(-?\d+)\b/.exec(lines[i].trim());
+    const m = endRe.exec(lines[i].trim());
     if (m) {
       endIdx = i;
       exitCode = Number.parseInt(m[1], 10);
@@ -13118,19 +13270,23 @@ function extractMarkedCliJson(rawLines) {
   let isBase64 = false;
   for (let i = endIdx - 1; i >= 0; i -= 1) {
     const trimmed = lines[i].trim();
-    if (trimmed === "@@OG-BEGIN-B64") {
+    if (trimmed === beginB64) {
       beginIdx = i;
       isBase64 = true;
       break;
     }
-    if (trimmed === "@@OG-BEGIN") {
+    if (trimmed === beginPlain) {
       beginIdx = i;
       isBase64 = false;
       break;
     }
   }
   if (beginIdx < 0) {
-    return { ok: false, error: "\u672A\u6536\u5230\u8FDC\u7AEF CLI \u8D77\u59CB\u6807\u8BB0\u3002" };
+    return {
+      ok: false,
+      ...opts.truncated ? { truncated: true } : {},
+      error: opts.truncated ? "\u8FDC\u7AEF\u8F93\u51FA\u8D85\u8FC7 2000 \u884C\u4E0A\u9650\u88AB\u622A\u65AD\uFF0C\u8D77\u59CB\u6807\u8BB0\u4E22\u5931\uFF0C\u65E0\u6CD5\u89E3\u6790 JSON\u3002" : "\u672A\u6536\u5230\u8FDC\u7AEF CLI \u8D77\u59CB\u6807\u8BB0\uFF08\u8F93\u51FA\u53EF\u80FD\u5DF2\u88AB\u622A\u65AD\uFF09\u3002"
+    };
   }
   const bodyLines = lines.slice(beginIdx + 1, endIdx);
   if (isBase64) {
@@ -13140,7 +13296,11 @@ function extractMarkedCliJson(rawLines) {
       const jsonText = tryExtractJsonObject(decoded);
       if (jsonText) return { ok: true, jsonText, exitCode };
     }
-    return { ok: false, error: `\u8FDC\u7AEF CLI Base64 \u8F93\u51FA\u672A\u5305\u542B\u6709\u6548 JSON\uFF08exit=${exitCode}\uFF09\u3002` };
+    return {
+      ok: false,
+      ...opts.truncated ? { truncated: true } : {},
+      error: opts.truncated ? `\u8FDC\u7AEF\u8F93\u51FA\u8D85\u8FC7 2000 \u884C\u4E0A\u9650\u88AB\u622A\u65AD\uFF0C\u65E0\u6CD5\u5B8C\u6574\u89E3\u6790 JSON\uFF08exit=${exitCode}\uFF09\u3002` : `\u8FDC\u7AEF CLI Base64 \u8F93\u51FA\u672A\u5305\u542B\u6709\u6548 JSON\uFF08exit=${exitCode}\uFF09\u3002`
+    };
   }
   const candidates = [bodyLines.join("\n").trim(), bodyLines.join("").trim()];
   for (const cand of candidates) {
@@ -13368,6 +13528,89 @@ async function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts)
     if (!keepReusable) closeHandle(handle);
   }
 }
+function isHostApiUnsupportedError(err) {
+  const detail = extractExecErrorDetail(err).toLowerCase();
+  return /not_permitted|method_not_found|unsupported|unknown method|invalid_params|capability|permission|not supported|unavailable/.test(detail);
+}
+async function runPairedTerminalViaHostApi(hostApi, wt, title, command, opts) {
+  const tStart = Date.now();
+  let stageMs = 0, readPolls = 0, readMs = 0;
+  const snapMetrics = () => ({ mode: "create", stageMs, readPolls, readMs, totalMs: Date.now() - tStart, spawns: 0 });
+  if (hostApi.has && (!hostApi.has("terminal.create") || !hostApi.has("terminal.read") || !hostApi.has("terminal.close"))) {
+    return { ok: false, fallback: true, error: "Host API terminal methods unavailable", metrics: snapMetrics() };
+  }
+  if (syncTransportDeactivated || syncTerminalEpoch !== opts.startEpoch) {
+    return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u6253\u5F00\u8FDC\u7AEF\u7EC8\u7AEF\u3002", metrics: snapMetrics() };
+  }
+  let terminalId = "";
+  const closeTerm = (id) => {
+    inFlightHostApiTerminals.delete(id);
+    const p = hostApi.call("terminal.close", { terminalId: id }).then(() => void 0, () => void 0);
+    inFlightClosePromises.add(p);
+    void p.finally(() => inFlightClosePromises.delete(p));
+  };
+  try {
+    const tCreate = Date.now();
+    const createP = (async () => {
+      const created = await hostApi.call("terminal.create", { workspaceId: wt.workspaceId, title, command });
+      const tid = typeof created?.terminalId === "string" ? created.terminalId.trim() : "";
+      if (tid) inFlightHostApiTerminals.set(tid, { terminalId: tid, hostApi });
+      return tid;
+    })();
+    const trackP = createP.then(() => void 0, () => void 0);
+    inFlightCreatePromises.add(trackP);
+    try {
+      terminalId = await createP;
+    } finally {
+      inFlightCreatePromises.delete(trackP);
+      stageMs = Date.now() - tCreate;
+    }
+  } catch (err) {
+    return { ok: false, fallback: true, error: `Host API terminal.create \u5931\u8D25: ${extractExecErrorDetail(err)}`, metrics: snapMetrics() };
+  }
+  if (!terminalId) {
+    return { ok: false, fallback: true, error: "Host API terminal.create \u672A\u8FD4\u56DE terminalId", metrics: snapMetrics() };
+  }
+  if (syncTransportDeactivated || syncTerminalEpoch !== opts.startEpoch) {
+    if (inFlightHostApiTerminals.has(terminalId)) closeTerm(terminalId);
+    return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u5173\u95ED\u8FDC\u7AEF\u7EC8\u7AEF\u3002", metrics: snapMetrics() };
+  }
+  const deadline = Date.now() + opts.timeoutMs;
+  let pollAttempt = 0;
+  let lastLines = [];
+  let lastTruncated = false;
+  try {
+    while (true) {
+      const tRead = Date.now();
+      readPolls += 1;
+      let res;
+      try {
+        res = await hostApi.call("terminal.read", { terminalId, maxLines: 2e3 });
+      } catch (err) {
+        const shouldFallback = readPolls === 1 && isHostApiUnsupportedError(err);
+        return { ok: false, fallback: shouldFallback, error: `Host API terminal.read \u5931\u8D25: ${extractExecErrorDetail(err)}`, metrics: snapMetrics() };
+      } finally {
+        readMs += Date.now() - tRead;
+      }
+      lastLines = Array.isArray(res?.lines) ? res.lines : [];
+      lastTruncated = Boolean(res?.truncated);
+      if (opts.isDone(lastLines) || Date.now() >= deadline) {
+        return { ok: true, lines: lastLines, truncated: lastTruncated, metrics: snapMetrics() };
+      }
+      if (syncTransportDeactivated || syncTerminalEpoch !== opts.startEpoch) {
+        return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002", metrics: snapMetrics() };
+      }
+      if (opts.pollIntervalMs > 0) {
+        await sleep(pollAttempt === 0 ? Math.min(80, opts.pollIntervalMs) : pollAttempt === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs);
+        pollAttempt += 1;
+      } else {
+        return { ok: true, lines: lastLines, truncated: lastTruncated, metrics: snapMetrics() };
+      }
+    }
+  } finally {
+    if (inFlightHostApiTerminals.has(terminalId)) closeTerm(terminalId);
+  }
+}
 async function runCliOnPairedEnv(envName, args, opts = {}) {
   const tTotal = Date.now();
   const startEpoch = syncTerminalEpoch;
@@ -13378,15 +13621,56 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
     if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
       return { ok: false, output: null, error: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u6267\u884C\u8FDC\u7AEF\u547D\u4EE4\u3002` };
     }
+    const cmdLabel = args.slice(0, 2).join(" ") || "cli";
+    if (opts.hostApi) {
+      const viaHost = await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId);
+      if (viaHost.ok) {
+        const nonce = randomBytes(4).toString("hex");
+        const rawCmd = buildPairedEnvCommand(args, viaHost.wt.isWindows, { nonce });
+        const hostCmd = viaHost.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
+        if (hostCmd) {
+          const hostRun = await runPairedTerminalViaHostApi(opts.hostApi, viaHost.wt, "[owlgate \xB7 sync]", hostCmd, {
+            timeoutMs: opts.timeoutMs ?? 2e4,
+            pollIntervalMs: opts.pollIntervalMs ?? 250,
+            startEpoch,
+            isDone: (lines) => isMarkedCommandDone(lines, nonce)
+          });
+          const reportHost = (ok, error) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...error ? { error } : {} });
+          if (hostRun.ok) {
+            const extracted2 = extractMarkedCliJson(hostRun.lines, { nonce, truncated: hostRun.truncated });
+            if (!extracted2.ok) {
+              reportHost(false, extracted2.error);
+              return { ok: false, output: null, ...extracted2.cliMissing ? { cliMissing: true } : {}, error: extracted2.error };
+            }
+            const checked2 = validateCliOutput2(JSON.parse(extracted2.jsonText));
+            if (!checked2.ok) {
+              reportHost(false, "\u8FDC\u7AEF JSON \u672A\u901A\u8FC7 schema \u6821\u9A8C\u3002");
+              return { ok: false, output: null, error: "\u8FDC\u7AEF JSON \u672A\u901A\u8FC7 schema \u6821\u9A8C\u3002" };
+            }
+            const errMsg2 = checked2.value.ok ? void 0 : checked2.value.error?.message ?? "\u8FDC\u7AEF\u547D\u4EE4\u6267\u884C\u5931\u8D25";
+            reportHost(checked2.value.ok, errMsg2);
+            return { ok: checked2.value.ok, output: checked2.value, ...errMsg2 ? { error: errMsg2 } : {} };
+          }
+          if (!hostRun.fallback) {
+            reportHost(false, hostRun.error);
+            return { ok: false, output: null, error: hostRun.error };
+          }
+          opts.onDiag?.("warn", `Host API fallback to CLI for ${envName} (${cmdLabel}): ${hostRun.error}`);
+        } else {
+          opts.onDiag?.("info", `Host API Windows command too long for ${envName} (${cmdLabel}); falling back to CLI`);
+        }
+      } else {
+        opts.onDiag?.("warn", `Host API workspace lookup fallback for ${envName} (${cmdLabel}): ${viaHost.reason}`);
+      }
+    }
     const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
     const runJson = opts.runJson ?? runOrcaJsonAsync;
-    const cmdLabel = args.slice(0, 2).join(" ") || "cli";
     const hadWtCache = envWorktreeCache.has(envName);
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson);
     const wtSpawns = hadWtCache ? 0 : 1;
     if (!wt) {
       const error = `\u4E3B\u673A ${envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u6216\u672A\u8FDE\u901A\u3002`;
-      opts.onExecDiag?.({ envName, command: cmdLabel, mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
+      opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
     const run = await runPairedTerminalOnce(
@@ -13401,13 +13685,10 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
         reuse: true,
         runJson,
         startEpoch,
-        isDone: (lines) => lines.some((raw) => {
-          const t = cleanTerminalLine(raw).trim();
-          return /^@@OG-END\s+-?\d+\b/.test(t) || /^@@OG-ERR\b/.test(t);
-        })
+        isDone: (lines) => isMarkedCommandDone(lines)
       }
     );
-    const report = (ok, error) => opts.onExecDiag?.({ envName, command: cmdLabel, ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns, ok, ...error ? { error } : {} });
+    const report = (ok, error) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns, ok, ...error ? { error } : {} });
     if (!run.ok) {
       report(false, run.error);
       return { ok: false, output: null, error: run.error };
@@ -13899,7 +14180,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 // src/apps/plugin/policy-scope-store.ts
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { createHash as createHash3, randomBytes } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
 import { copyFileSync, existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync7, renameSync, rmSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir4, tmpdir } from "node:os";
 import { dirname as dirname6, isAbsolute, join as join9, resolve as resolve4 } from "node:path";
@@ -14752,7 +15033,7 @@ function checkHash(filePath, expectHash) {
 function writeAtomicWithBackup(filePath, content) {
   mkdirSync5(dirname6(filePath), { recursive: true });
   if (existsSync10(filePath)) copyFileSync(filePath, `${filePath}.bak`);
-  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${randomBytes2(4).toString("hex")}.tmp`;
   writeFileSync4(tmp, content, "utf8");
   try {
     renameSync(tmp, filePath);
@@ -14804,7 +15085,7 @@ function parsePolicyObjectCompat(raw, source, path, meta = {}) {
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
   const def = loadPolicy(join9(tmpdir(), "owlgate-default-only-nonexistent"));
-  const merged = def.ok ? structuredClone(def.policy) : { version: 1, enforce: true, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: { then: { action: "review" } } }] };
+  const merged = def.ok ? structuredClone(def.policy) : { version: 1, enforce: true, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const fieldSources = { enforce: "default", "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.reviewer": "default", "roles.oracle": "default", rules: "default" };
   for (const k of REVIEW_SCALARS) fieldSources[`review.${k}`] = "default";
   const applyLayer = (ov, src) => {
@@ -15031,7 +15312,12 @@ function promoteLocalPolicyKeys(opts) {
 // src/apps/plugin/remote-host-service.ts
 import { basename as basename3 } from "node:path";
 function defaultRunRemote(ops) {
-  return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}));
+  return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, {
+    ...ops?.hostApi ? { hostApi: ops.hostApi } : {},
+    ...ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {},
+    ...ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {},
+    ...ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag(level, "remote.transport", `env:${e}`, detail) } : {}
+  }));
 }
 function asStr(v) {
   return typeof v === "string" && v.trim().length > 0 ? v : null;
@@ -15142,8 +15428,14 @@ function parsePolicyPayload(raw) {
 var isPolicyConflict = (res) => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
 async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
-  const listRepos = options.ops?.listRepos ?? ((e) => listPairedEnvReposAsync(e));
-  const repos = await listRepos(envName).catch(() => []);
+  const listRepos = options.ops?.listRepos ?? ((e) => listPairedEnvReposAsync(e, void 0, void 0, {
+    ...options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {},
+    ...options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}
+  }));
+  const repos = await listRepos(envName).catch((err) => {
+    options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  });
   const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
   const statusArgs = [
     "status",
@@ -15155,9 +15447,12 @@ async function buildPairedEnvSnapshot(envName, options) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   if (!statusRes.ok || !statusRes.output?.data) {
     const cliMissing = Boolean(statusRes.cliMissing);
-    let cliVersion2 = null;
-    if (!cliMissing) {
-      const verRes = await runRemote(envName, ["version"]).catch(() => null);
+    let cliVersion2 = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
+    if (!cliMissing && !cliVersion2 && statusRes.output !== null) {
+      const verRes = await runRemote(envName, ["version"]).catch((err) => {
+        options.ops?.onDiag?.("warn", "remote.version", options.hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      });
       if (verRes?.ok && verRes.output?.data) {
         cliVersion2 = normalizeVersion(asStr(verRes.output.data["version"]));
       }
@@ -15196,10 +15491,13 @@ async function buildPairedEnvSnapshot(envName, options) {
   const oracles = rawOracles.filter((o) => Boolean(o) && typeof o === "object").map(mapRemoteOracle).filter((o) => o !== null);
   const presence = data["presence"] === "resting" ? "resting" : "online";
   const paused = data["paused"] === true;
-  let cliVersion = normalizeVersion(asStr(data["cliVersion"]));
+  let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
   let policy = parsePolicyPayload(data["policy"]);
   if (!cliVersion) {
-    const verRes = await runRemote(envName, ["version"]).catch(() => null);
+    const verRes = await runRemote(envName, ["version"]).catch((err) => {
+      options.ops?.onDiag?.("warn", "remote.version", options.hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
     if (verRes?.ok && verRes.output?.data) {
       cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
     }
@@ -15210,9 +15508,10 @@ async function buildPairedEnvSnapshot(envName, options) {
   const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
   const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
   if (!isLegacyV0Cli && !policy && effectiveRepo) {
-    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch(
-      () => null
-    );
+    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
+      options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
     if (cfgRes?.ok && cfgRes.output?.data) {
       policy = parsePolicyPayload({ ok: true, ...cfgRes.output.data });
     } else if (cfgRes && !cfgRes.ok && cfgRes.error) {
@@ -15386,6 +15685,7 @@ function createPluginWorker(deps = {}) {
     activateSyncTerminals();
     const workspacePathById = /* @__PURE__ */ new Map();
     const workspaceHostById = /* @__PURE__ */ new Map();
+    const envIdByName = /* @__PURE__ */ new Map();
     const selectedRepoByHost = /* @__PURE__ */ new Map();
     const modelCacheByHost = /* @__PURE__ */ new Map();
     const lastSnapshotByHost = /* @__PURE__ */ new Map();
@@ -15404,10 +15704,27 @@ function createPluginWorker(deps = {}) {
     let activeHostId = "local";
     const nowFn = deps.now ?? Date.now;
     const discoverHostsFn = deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts));
-    const listModelsFn = deps.listModels ?? ((env) => listModelsViaOrca(env));
+    const listModelsFn = deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
+      hostApi: orca.host,
+      envId: env ? envIdByName.get(env.toLowerCase()) ?? null : null
+    }));
     const installLocalCliFn = deps.installLocalCli ?? (() => ensureLocalCliAutoInstalled());
     const fetchLatestTagFn = deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag());
     const copyClipboardFn = deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text));
+    const computeModelCacheTtlMs = (res) => {
+      const hasWarn = Boolean(res.error || res.warnings && res.warnings.length > 0);
+      if (res.models.length === 0) return hasWarn ? 0 : 15e3;
+      return hasWarn ? 6e4 : MODEL_CACHE_TTL_MS;
+    };
+    const storeModelCache = (targetHost, res) => {
+      modelCacheByHost.set(targetHost, {
+        atMs: nowFn(),
+        ttlMs: computeModelCacheTtlMs(res),
+        models: res.models,
+        ...res.warnings && res.warnings.length > 0 ? { warnings: res.warnings } : {},
+        ...res.error ? { error: res.error } : {}
+      });
+    };
     const ensureDiagHydrated = async () => {
       if (diagHydrated) return;
       diagHydrated = true;
@@ -15474,17 +15791,23 @@ function createPluginWorker(deps = {}) {
     };
     const effectiveRemoteOps = {
       ...deps.remoteOps,
+      hostApi: deps.remoteOps?.hostApi ?? orca.host,
+      resolveEnvId: deps.remoteOps?.resolveEnvId ?? ((envName) => envIdByName.get(envName.toLowerCase()) ?? null),
+      onDiag: (level, event, hostId, detail) => {
+        deps.remoteOps?.onDiag?.(level, event, hostId, detail);
+        logDiag({ level, event, hostId, detail });
+      },
       onExecDiag: (diag) => {
         deps.remoteOps?.onExecDiag?.(diag);
         const diagHostId = toHostKey(`env:${diag.envName}`);
         execDiagSeqByHost.set(diagHostId, (execDiagSeqByHost.get(diagHostId) ?? 0) + 1);
-        timingTracker.record(diagHostId, { durationMs: diag.totalMs, spawns: diag.spawns, ok: diag.ok, atMs: nowFn(), ...diag.error ? { error: diag.error } : {} });
+        timingTracker.record(diagHostId, { durationMs: diag.totalMs, spawns: diag.spawns, ok: diag.ok, atMs: nowFn(), transport: diag.transport, ...diag.error ? { error: diag.error } : {} });
         logDiag({
           level: diag.ok ? "info" : "warn",
           event: "remote.exec",
           hostId: diagHostId,
           durationMs: diag.totalMs,
-          detail: `cmd=${diag.command} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
+          detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
         });
       }
     };
@@ -15499,7 +15822,8 @@ function createPluginWorker(deps = {}) {
             workspaceHostById.set(ws.id, ws.hostId?.trim() || "local");
           }
         }
-      } catch {
+      } catch (err) {
+        logDiag({ level: "warn", event: "workspace.list", hostId: "local", detail: err instanceof Error ? err.message : String(err) });
       }
     };
     const canonicalizeWorkspaceHost = (rawHostId, entries) => {
@@ -15566,8 +15890,12 @@ function createPluginWorker(deps = {}) {
     const loadHosts = async (force = false) => {
       try {
         const discovered = await discoverHostsFn({ force });
+        for (const h of discovered.hosts) {
+          if (h.kind === "environment" && h.envName && h.envId) envIdByName.set(h.envName.toLowerCase(), h.envId);
+        }
         return buildHostOptions(discovered.hosts, activeHostId);
-      } catch {
+      } catch (err) {
+        logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: err instanceof Error ? err.message : String(err) });
         return buildHostOptions([], activeHostId);
       }
     };
@@ -15613,10 +15941,12 @@ function createPluginWorker(deps = {}) {
         return snap2;
       }
       const repoRoot = req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
+      const knownCliVersion = lastSnapshotByHost.get(targetHost)?.cliVersion ?? lastGoodSnapshotByHost.get(targetHost)?.cliVersion ?? null;
       const rawSnap = await buildPairedEnvSnapshot(parsed.envName, {
         hostId: targetHost,
         hosts,
         repoRoot,
+        knownCliVersion,
         ops: effectiveRemoteOps
       });
       const isLatest = hostFetchSeq.get(targetHost) === fetchSeq;
@@ -15756,7 +16086,12 @@ function createPluginWorker(deps = {}) {
       }
       const startedAt = nowFn();
       const beforeSeq = execDiagSeqByHost.get(targetHost) ?? 0;
-      const runRemote = effectiveRemoteOps.runRemote ?? ((envName, args) => runCliOnPairedEnv(envName, args, { ...effectiveRemoteOps.onExecDiag ? { onExecDiag: effectiveRemoteOps.onExecDiag } : {} }));
+      const runRemote = effectiveRemoteOps.runRemote ?? ((envName, args) => runCliOnPairedEnv(envName, args, {
+        ...effectiveRemoteOps.hostApi ? { hostApi: effectiveRemoteOps.hostApi } : {},
+        ...effectiveRemoteOps.resolveEnvId ? { envId: effectiveRemoteOps.resolveEnvId(envName) } : {},
+        ...effectiveRemoteOps.onExecDiag ? { onExecDiag: effectiveRemoteOps.onExecDiag } : {},
+        ...effectiveRemoteOps.onDiag ? { onDiag: (level, detail) => effectiveRemoteOps.onDiag(level, "remote.transport", `env:${envName}`, detail) } : {}
+      }));
       const res = await runRemote(parsed.envName, ["version"]).catch((err) => ({ ok: false, output: null, error: err instanceof Error ? err.message : String(err) }));
       const durationMs = Math.max(0, Math.round(nowFn() - startedAt));
       const rawVer = res.ok && res.output?.data ? res.output.data["version"] : null;
@@ -15779,7 +16114,7 @@ function createPluginWorker(deps = {}) {
         const targetHost = toHostKey(req?.hostId ?? activeHostId);
         const force = Boolean(req?.force);
         const cached = modelCacheByHost.get(targetHost);
-        if (!force && cached && nowFn() - cached.atMs < MODEL_CACHE_TTL_MS) {
+        if (!force && cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs) {
           return {
             ok: cached.models.length > 0 || !cached.error,
             hostId: targetHost,
@@ -15803,12 +16138,7 @@ function createPluginWorker(deps = {}) {
       const parsed = parseHostKey(targetHost);
       const startedAt = nowFn();
       const res = await listModelsFn(parsed.kind === "paired" ? parsed.envName : null);
-      modelCacheByHost.set(targetHost, {
-        atMs: nowFn(),
-        models: res.models,
-        ...res.warnings && res.warnings.length > 0 ? { warnings: res.warnings } : {},
-        ...res.error ? { error: res.error } : {}
-      });
+      storeModelCache(targetHost, res);
       logDiag({
         level: res.warnings && res.warnings.length > 0 ? "warn" : "info",
         event: "v1.models.list",
@@ -16163,17 +16493,12 @@ function createPluginWorker(deps = {}) {
           return runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
         }
         const cachedModels = modelCacheByHost.get("local");
-        const freshModels = cachedModels && nowFn() - cachedModels.atMs < MODEL_CACHE_TTL_MS ? cachedModels.models : void 0;
+        const freshModels = cachedModels && cachedModels.ttlMs > 0 && nowFn() - cachedModels.atMs < cachedModels.ttlMs ? cachedModels.models : void 0;
         return runV1PolicyTest(repoRoot, {
           ...freshModels ? { availableModels: freshModels } : {},
           listModels: async () => {
             const res = await listModelsFn(null);
-            modelCacheByHost.set("local", {
-              atMs: nowFn(),
-              models: res.models,
-              ...res.warnings && res.warnings.length > 0 ? { warnings: res.warnings } : {},
-              ...res.error ? { error: res.error } : {}
-            });
+            storeModelCache("local", res);
             return res.models;
           },
           listWorktreeAgents: async () => {

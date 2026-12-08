@@ -86,6 +86,12 @@
       "kind": "agent:launch"
     },
     {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
       "kind": "history:read"
     },
     {

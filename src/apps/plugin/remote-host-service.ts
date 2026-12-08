@@ -6,6 +6,7 @@ import {
   normalizeVersion,
   PLUGIN_VERSION,
   runCliOnPairedEnv,
+  type HostApiBridge,
   type RemoteCliResult,
   type RemoteExecDiag,
   type RepoOptionView,
@@ -29,11 +30,23 @@ export interface RemoteHostOps {
   readonly installCli?: (
     envName: string,
   ) => Promise<{ readonly ok: boolean; readonly message: string }>;
+  readonly hostApi?: HostApiBridge;
+  readonly resolveEnvId?: (envName: string) => string | null;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
+  readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
 }
 
 function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: readonly string[]) => Promise<RemoteCliResult> {
-  return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}));
+  return (
+    ops?.runRemote ??
+    ((e, a) =>
+      runCliOnPairedEnv(e, a, {
+        ...(ops?.hostApi ? { hostApi: ops.hostApi } : {}),
+        ...(ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {}),
+        ...(ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
+        ...(ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.transport", `env:${e}`, detail) } : {}),
+      }))
+  );
 }
 
 function asStr(v: unknown): string | null {
@@ -166,13 +179,23 @@ export async function buildPairedEnvSnapshot(
     readonly hostId: string;
     readonly hosts: readonly HostOptionView[];
     readonly repoRoot?: string | null;
+    readonly knownCliVersion?: string | null;
     readonly ops?: RemoteHostOps;
   },
 ): Promise<V1PanelSnapshot> {
   const runRemote = defaultRunRemote(options.ops);
-  const listRepos = options.ops?.listRepos ?? ((e) => listPairedEnvReposAsync(e));
+  const listRepos =
+    options.ops?.listRepos ??
+    ((e) =>
+      listPairedEnvReposAsync(e, undefined, undefined, {
+        ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
+        ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
+      }));
 
-  const repos = await listRepos(envName).catch(() => [] as readonly RepoOptionView[]);
+  const repos = await listRepos(envName).catch((err) => {
+    options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [] as readonly RepoOptionView[];
+  });
   const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
 
   const statusArgs = [
@@ -186,9 +209,13 @@ export async function buildPairedEnvSnapshot(
 
   if (!statusRes.ok || !statusRes.output?.data) {
     const cliMissing = Boolean(statusRes.cliMissing);
-    let cliVersion: string | null = null;
-    if (!cliMissing) {
-      const verRes = await runRemote(envName, ["version"]).catch(() => null);
+    let cliVersion: string | null = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
+    // Only probe `version` when the remote CLI actually answered with a structured CLI error (not a transport/timeout failure).
+    if (!cliMissing && !cliVersion && statusRes.output !== null) {
+      const verRes = await runRemote(envName, ["version"]).catch((err) => {
+        options.ops?.onDiag?.("warn", "remote.version", options.hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      });
       if (verRes?.ok && verRes.output?.data) {
         cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
       }
@@ -239,12 +266,15 @@ export async function buildPairedEnvSnapshot(
 
   const presence = data["presence"] === "resting" ? "resting" : "online";
   const paused = data["paused"] === true;
-  let cliVersion = normalizeVersion(asStr(data["cliVersion"]));
+  let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
   let policy = parsePolicyPayload(data["policy"]);
 
   // Backwards-compatible fallback when remote host still runs v1.0.x CLI (without cliVersion/policy in status)
   if (!cliVersion) {
-    const verRes = await runRemote(envName, ["version"]).catch(() => null);
+    const verRes = await runRemote(envName, ["version"]).catch((err) => {
+      options.ops?.onDiag?.("warn", "remote.version", options.hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
     if (verRes?.ok && verRes.output?.data) {
       cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
     }
@@ -255,9 +285,10 @@ export async function buildPairedEnvSnapshot(
   const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
   const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
   if (!isLegacyV0Cli && !policy && effectiveRepo) {
-    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch(
-      () => null,
-    );
+    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
+      options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
     if (cfgRes?.ok && cfgRes.output?.data) {
       policy = parsePolicyPayload({ ok: true, ...cfgRes.output.data });
     } else if (cfgRes && !cfgRes.ok && cfgRes.error) {

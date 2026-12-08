@@ -113,7 +113,7 @@ export function mergeScopedPolicyOverlays(
   const def = loadPolicy(join(tmpdir(), "owlgate-default-only-nonexistent"));
   const merged: Record<string, unknown> = def.ok
     ? (structuredClone(def.policy) as unknown as Record<string, unknown>)
-    : { version: 1, enforce: true, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: { then: { action: "review" } } }] };
+    : { version: 1, enforce: true, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const fieldSources: Record<string, PolicyFieldSource> = { enforce: "default", "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.reviewer": "default", "roles.oracle": "default", rules: "default" };
   for (const k of REVIEW_SCALARS) fieldSources[`review.${k}`] = "default";
 

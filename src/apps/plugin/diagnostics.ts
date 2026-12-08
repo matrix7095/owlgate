@@ -150,12 +150,15 @@ export function formatDiagnosticReport(meta: {
   return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
 }
 
+export type RemoteTransportKind = "host_api" | "in_process" | "orca_subprocess";
+
 export interface RemoteTimingSample {
   readonly durationMs: number;
   readonly spawns: number | null;
   readonly ok: boolean;
   readonly atMs: number;
   readonly error?: string;
+  readonly transport?: RemoteTransportKind;
 }
 
 export interface HostTimingSnapshot {
@@ -165,7 +168,7 @@ export interface HostTimingSnapshot {
   readonly lastError: string | null;
   readonly spawnsPerCall: number | null;
   readonly platform?: string | null;
-  readonly transport?: "in_process" | "orca_subprocess";
+  readonly transport?: RemoteTransportKind;
 }
 
 export function computeMedianMs(values: readonly number[]): number | null {
@@ -179,7 +182,7 @@ export class HostTimingTracker {
   private readonly maxPerHost: number;
   private readonly byHost = new Map<
     string,
-    { samples: number[]; lastRoundTripMs: number | null; lastOkAt: number | null; lastError: string | null; spawnsPerCall: number | null }
+    { samples: number[]; lastRoundTripMs: number | null; lastOkAt: number | null; lastError: string | null; spawnsPerCall: number | null; lastTransport?: RemoteTransportKind }
   >();
 
   constructor(maxPerHost = 20) {
@@ -193,6 +196,7 @@ export class HostTimingTracker {
       this.byHost.set(hostId, e);
     }
     const dur = Math.max(0, Math.round(sample.durationMs));
+    if (sample.transport) e.lastTransport = sample.transport;
     if (sample.ok) {
       e.samples.push(dur);
       if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
@@ -207,9 +211,10 @@ export class HostTimingTracker {
 
   snapshot(
     hostId: string,
-    meta: { readonly platform?: string | null; readonly transport?: "in_process" | "orca_subprocess" } = {},
+    meta: { readonly platform?: string | null; readonly transport?: RemoteTransportKind } = {},
   ): HostTimingSnapshot {
     const e = this.byHost.get(hostId);
+    const transport = e?.lastTransport ?? meta.transport;
     return {
       lastRoundTripMs: e?.lastRoundTripMs ?? null,
       medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
@@ -217,7 +222,7 @@ export class HostTimingTracker {
       lastError: e?.lastError ?? null,
       spawnsPerCall: e?.spawnsPerCall ?? null,
       platform: meta.platform ?? null,
-      ...(meta.transport ? { transport: meta.transport } : {}),
+      ...(transport ? { transport } : {}),
     };
   }
 }

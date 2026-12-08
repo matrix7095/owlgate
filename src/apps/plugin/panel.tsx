@@ -2176,7 +2176,7 @@ export default function Panel() {
                 !snap || (isRefreshing && isStaleSnapshot && !connError) ? { tone: "warning", label: "连接中…" }
                 : connFailed || snap.cliMissing ? { tone: "danger", label: "失败" }
                 : { tone: "success", label: "已连接" };
-              const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
+              const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
               const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
               const showLatencySkeleton = !isLocal && (isLoading || (isRefreshing && !hasLatency));
               const manualUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
