@@ -16,13 +16,14 @@ import {
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import { decide, type PolicyEvent } from "../../kernel/policy.js";
-import { assessRisk, type L2RuleSet } from "../../kernel/risk.js";
+import { assessRisk, detectPolicyRelaxation, type L2RuleSet } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles,
   readGitFileAtRef,
   resolvePolicyDiffForRange,
   resolvePolicyForRef,
   resolveReviewBaseDetails,
+  type ResolvedReviewBase,
 } from "../cli/commands/review-helpers.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
 
@@ -151,6 +152,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     let baseSha: string | null = null;
     let diffBaseTree: string | null = null;
     let baseUnverified = false;
+    let branchBaseDetails: ResolvedReviewBase | undefined;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
@@ -187,15 +189,26 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       baseSha = publishedBase;
       diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
     } else {
-      const baseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
-      baseSha = baseDetails.baseSha;
+      branchBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
+      baseSha = branchBaseDetails.baseSha;
       diffBaseTree = baseSha;
     }
 
     let gateRelaxed = false;
+    let policyDiffChecked = false;
+    let lazyGlob: PicomatchGlobMatcher | null = null;
+    const ensurePolicyDiffChecked = (): void => {
+      if (policyDiffChecked || !diffBaseTree) return;
+      policyDiffChecked = true;
+      const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
+      if (policyDiff && detectPolicyRelaxation(policyDiff, lazyGlob ?? new PicomatchGlobMatcher()).length > 0) {
+        gateRelaxed = true;
+      }
+    };
     if (diffBaseTree) {
       const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
+      lazyGlob = glob;
       const loadPackagedOrEmptyL2 = (): L2RuleSet => {
         const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
         if (packagedL2 && existsSync(packagedL2)) {
@@ -232,22 +245,14 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         }
       }
       const changedPaths = changedFiles.map((f) => f.path);
-      const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
-      const risk = assessRisk(
-        { changedPaths, ...(policyDiff ? { policyDiff } : {}) },
-        l2Rules,
-        glob,
-      );
-      if (risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION")) {
-        gateRelaxed = true;
-      }
-      const effectiveTier = gateRelaxed ? "L2" : risk.tier;
+      const risk = assessRisk({ changedPaths }, l2Rules, glob);
+      const preliminaryTier = gateRelaxed ? "L2" : risk.tier;
       const decision = decide(
         effectivePolicy,
         {
           event: input.event,
           changedFiles,
-          risk: effectiveTier,
+          risk: preliminaryTier,
           authorAgent: null,
           authorFamily: null,
           available: [],
@@ -256,16 +261,21 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         glob,
       );
       if (decision.action === "skip") {
-        return {
-          decision: "allow",
-          reason: "policy_skip",
-          headSha,
-          elapsedMs: elapsed(),
-        };
+        ensurePolicyDiffChecked();
+        if (!gateRelaxed) {
+          return {
+            decision: "allow",
+            reason: "policy_skip",
+            headSha,
+            elapsedMs: elapsed(),
+          };
+        }
       }
 
       if (dbPath === ":memory:" || existsSync(dbPath)) {
-        const carryBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
+        ensurePolicyDiffChecked();
+        const effectiveTier = gateRelaxed ? "L2" : risk.tier;
+        const carryBaseDetails = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
         if (carryBaseDetails.baseSha) {
           let carryRiskTier = effectiveTier;
           if (carryRiskTier !== "L2" && carryBaseDetails.baseSha !== baseSha) {
@@ -314,15 +324,18 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    if (effectivePolicy.enforce === false && !gateRelaxed && !baseUnverified) {
-      return {
-        decision: "allow",
-        reason: "enforce_disabled",
-        headSha,
-        notifyTitle: "owlgate: 提醒（enforce=false 未拦截）",
-        notifyBody: formatReviewDenyMessage(headSha),
-        elapsedMs: elapsed(),
-      };
+    if (effectivePolicy.enforce === false && !baseUnverified) {
+      ensurePolicyDiffChecked();
+      if (!gateRelaxed) {
+        return {
+          decision: "allow",
+          reason: "enforce_disabled",
+          headSha,
+          notifyTitle: "owlgate: 提醒（enforce=false 未拦截）",
+          notifyBody: formatReviewDenyMessage(headSha),
+          elapsedMs: elapsed(),
+        };
+      }
     }
 
     return {

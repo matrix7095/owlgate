@@ -13080,6 +13080,7 @@ function evaluateLocalReviewGate(input) {
     let baseSha = null;
     let diffBaseTree = null;
     let baseUnverified = false;
+    let branchBaseDetails;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
@@ -13115,14 +13116,25 @@ function evaluateLocalReviewGate(input) {
       baseSha = publishedBase;
       diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
     } else {
-      const baseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
-      baseSha = baseDetails.baseSha;
+      branchBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+      baseSha = branchBaseDetails.baseSha;
       diffBaseTree = baseSha;
     }
     let gateRelaxed = false;
+    let policyDiffChecked = false;
+    let lazyGlob = null;
+    const ensurePolicyDiffChecked = () => {
+      if (policyDiffChecked || !diffBaseTree) return;
+      policyDiffChecked = true;
+      const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
+      if (policyDiff && detectPolicyRelaxation(policyDiff, lazyGlob ?? new PicomatchGlobMatcher()).length > 0) {
+        gateRelaxed = true;
+      }
+    };
     if (diffBaseTree) {
       const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
+      lazyGlob = glob;
       const loadPackagedOrEmptyL2 = () => {
         const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
         if (packagedL2 && existsSync6(packagedL2)) {
@@ -13158,22 +13170,14 @@ function evaluateLocalReviewGate(input) {
         }
       }
       const changedPaths = changedFiles.map((f) => f.path);
-      const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
-      const risk = assessRisk(
-        { changedPaths, ...policyDiff ? { policyDiff } : {} },
-        l2Rules,
-        glob
-      );
-      if (risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION")) {
-        gateRelaxed = true;
-      }
-      const effectiveTier = gateRelaxed ? "L2" : risk.tier;
+      const risk = assessRisk({ changedPaths }, l2Rules, glob);
+      const preliminaryTier = gateRelaxed ? "L2" : risk.tier;
       const decision = decide(
         effectivePolicy,
         {
           event: input.event,
           changedFiles,
-          risk: effectiveTier,
+          risk: preliminaryTier,
           authorAgent: null,
           authorFamily: null,
           available: [],
@@ -13182,15 +13186,20 @@ function evaluateLocalReviewGate(input) {
         glob
       );
       if (decision.action === "skip") {
-        return {
-          decision: "allow",
-          reason: "policy_skip",
-          headSha,
-          elapsedMs: elapsed()
-        };
+        ensurePolicyDiffChecked();
+        if (!gateRelaxed) {
+          return {
+            decision: "allow",
+            reason: "policy_skip",
+            headSha,
+            elapsedMs: elapsed()
+          };
+        }
       }
       if (dbPath === ":memory:" || existsSync6(dbPath)) {
-        const carryBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+        ensurePolicyDiffChecked();
+        const effectiveTier = gateRelaxed ? "L2" : risk.tier;
+        const carryBaseDetails = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
         if (carryBaseDetails.baseSha) {
           let carryRiskTier = effectiveTier;
           if (carryRiskTier !== "L2" && carryBaseDetails.baseSha !== baseSha) {
@@ -13238,15 +13247,18 @@ function evaluateLocalReviewGate(input) {
         }
       }
     }
-    if (effectivePolicy.enforce === false && !gateRelaxed && !baseUnverified) {
-      return {
-        decision: "allow",
-        reason: "enforce_disabled",
-        headSha,
-        notifyTitle: "owlgate: \u63D0\u9192\uFF08enforce=false \u672A\u62E6\u622A\uFF09",
-        notifyBody: formatReviewDenyMessage(headSha),
-        elapsedMs: elapsed()
-      };
+    if (effectivePolicy.enforce === false && !baseUnverified) {
+      ensurePolicyDiffChecked();
+      if (!gateRelaxed) {
+        return {
+          decision: "allow",
+          reason: "enforce_disabled",
+          headSha,
+          notifyTitle: "owlgate: \u63D0\u9192\uFF08enforce=false \u672A\u62E6\u622A\uFF09",
+          notifyBody: formatReviewDenyMessage(headSha),
+          elapsedMs: elapsed()
+        };
+      }
     }
     return {
       decision: "deny",
