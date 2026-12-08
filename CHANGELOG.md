@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+### Patch Changes
+
+- f958f51: Bundle Orca plugin worker dependencies into `bin/owlgate-worker.bundle.mjs` so GitHub plugin installs start cleanly without `node_modules/`.
+
 ## 1.0.0
 
 ### Major Changes
