@@ -11,7 +11,7 @@ import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-famil
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 
-export const DEFAULT_RELEASE_TAG = "v1.4.0";
+export const DEFAULT_RELEASE_TAG = "v1.5.0";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
