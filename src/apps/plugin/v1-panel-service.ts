@@ -17,6 +17,7 @@ import {
   type PolicyLayerRawOverride,
 } from "../../adapters/fs/policy.js";
 import { applyPolicyPatch } from "../../adapters/fs/policy-writer.js";
+import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
@@ -193,6 +194,8 @@ export interface ReviewerRowView {
   readonly modelLabel: string;
   readonly agent: string | null;
   readonly totalTokens: number | null;
+  readonly durationMs?: number | null;
+  readonly endedAt?: string | null;
   readonly running: boolean;
   readonly sessionId: string | null;
   readonly terminalHandle: string | null;
@@ -211,6 +214,8 @@ export interface OracleRowView {
   readonly modelLabel: string;
   readonly agent: string | null;
   readonly totalTokens: number | null;
+  readonly durationMs?: number | null;
+  readonly endedAt?: string | null;
   readonly running: boolean;
   readonly sessionId: string | null;
   readonly terminalHandle: string | null;
@@ -779,8 +784,9 @@ export async function buildV1PanelSnapshot(
     );
     const casesWithLastRound = allCases.map((c) => {
       const rounds = store.listRounds(c.caseId);
-      return { c, lastRound: rounds[rounds.length - 1] ?? null };
+      return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null };
     });
+    const tokenResolver = new LocalTranscriptTokenResolver();
     const needsWorkspaceMap =
       options.repos === undefined ||
       casesWithLastRound.some(({ lastRound }) => {
@@ -795,7 +801,7 @@ export async function buildV1PanelSnapshot(
     const reviewers: ReviewerRowView[] = [];
     const oracles: OracleRowView[] = [];
 
-    for (const { c, lastRound } of casesWithLastRound) {
+    for (const { c, rounds, lastRound } of casesWithLastRound) {
       const matchedSession = matchOrcaSession(
         sessions,
         {
@@ -810,6 +816,13 @@ export async function buildV1PanelSnapshot(
         lastRound?.agent && lastRound?.model
           ? `${lastRound.agent}/${lastRound.model}`
           : "—";
+      const running = matchedSession?.running ?? c.status === "running";
+      const durationMs =
+        c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running });
+      const totalTokens =
+        c.status === "skipped"
+          ? null
+          : (matchedSession?.totalTokens ?? tokenResolver.resolveCaseTokens(c.worktreePath, rounds));
 
       if (c.role === "reviewer") {
         const meta = reviewerVerdictLabel(c, lastRound);
@@ -826,8 +839,10 @@ export async function buildV1PanelSnapshot(
           userSkipped: meta.userSkipped,
           modelLabel,
           agent: lastRound?.agent ?? null,
-          totalTokens: matchedSession?.totalTokens ?? null,
-          running: matchedSession?.running ?? c.status === "running",
+          totalTokens,
+          durationMs,
+          endedAt: lastRound?.endedAt ?? null,
+          running,
           sessionId: matchedSession?.sessionId ?? lastRound?.sessionId ?? null,
           terminalHandle: lastRound?.terminalHandle ?? null,
           startedAt: lastRound?.startedAt ?? c.createdAt,
@@ -853,8 +868,10 @@ export async function buildV1PanelSnapshot(
           worktreePath: c.worktreePath,
           modelLabel,
           agent: lastRound?.agent ?? null,
-          totalTokens: matchedSession?.totalTokens ?? null,
-          running: matchedSession?.running ?? c.status === "running",
+          totalTokens,
+          durationMs,
+          endedAt: lastRound?.endedAt ?? null,
+          running,
           sessionId: matchedSession?.sessionId ?? lastRound?.sessionId ?? null,
           terminalHandle: lastRound?.terminalHandle ?? null,
           startedAt: lastRound?.startedAt ?? c.createdAt,

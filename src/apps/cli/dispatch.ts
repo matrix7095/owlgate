@@ -14,7 +14,7 @@ import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
-export const CLI_VERSION = "1.7.0";
+export const CLI_VERSION = "1.7.1";
 
 export const CLI_COMMANDS: Readonly<
   Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
