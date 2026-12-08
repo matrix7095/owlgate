@@ -3483,6 +3483,48 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(pairedOpaqueUnrelated.repos.map((r) => r.path)).toEqual(["/other/unrelated"]);
 
+    // F11: Visible nested git project /repos/team/api inside hidden folder /repos/team with its own policy stays out of hiddenRepoPaths and keeps its own scope
+    clearOrcaEnvCaches();
+    const nestedVisibleApi: HostApiBridge = {
+      has: (m) => m === "project.list" || m === "workspace.list",
+      call: async (method) => {
+        if (method === "project.list") {
+          return {
+            projects: [
+              { id: "folder:/repos/team", name: "team", kind: "folder", hostId: "runtime:rt-gcp", path: "/repos/team", hidden: true },
+              { id: "github:u/api", name: "api", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/team/api" },
+            ],
+          };
+        }
+        if (method === "workspace.list") {
+          return {
+            workspaces: [{ id: "ws-api", hostId: "runtime:rt-gcp", path: "/repos/team/api", projectId: "github:u/api" }],
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const nestedVisibleSnap = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/repos/team/api",
+      ops: {
+        hostApi: nestedVisibleApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () =>
+          mkStatusRes({
+            ...okPolicyData,
+            source: "repo",
+            path: "/repos/team/api/.owlgate/policy.yaml",
+            layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/repos/team/api/.owlgate/policy.yaml" },
+          }),
+      },
+    });
+    expect(nestedVisibleSnap.repos).toEqual([
+      { path: "/repos/team/api", name: "api", hasOverride: true },
+    ]);
+    expect(nestedVisibleSnap.hiddenRepoPaths).toEqual(["/repos/team"]);
+
     // F5 local Windows path normalization: C:\Repos\Secret (hidden) vs active c:/repos/secret
     const winDir = mkdtempSync(join(tmpdir(), "owlgate-f5-win-"));
     try {

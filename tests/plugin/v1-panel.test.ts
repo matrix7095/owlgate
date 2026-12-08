@@ -2789,5 +2789,30 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (scopeSel4.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
     await flush();
     expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
+
+    // 5. F11: Visible nested git project /repos/team/api inside hidden folder /repos/team retains its repo scope and targets its own file
+    const scopeSel4After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (scopeSel4After.props["onChange"] as (v: string) => void)("__global__");
+    await flush();
+    const snapNestedVisible: V1PanelSnapshot = {
+      ...snapPrimaryBound,
+      repos: [{ path: "/repos/team/api", name: "api", hasOverride: true }],
+      hiddenRepoPaths: ["/repos/team"],
+      repoRoot: "/repos/team/api",
+      policy: mkPol("/repos/team/api/.owlgate/policy.yaml"),
+    };
+    currentSnap = snapNestedVisible;
+    h.emit("v1.snapshot.updated", snapNestedVisible);
+    await flush();
+    const scopeSel5 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((scopeSel5.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
+      "__global__",
+      "/repos/team/api",
+    ]);
+    (scopeSel5.props["onChange"] as (v: string) => void)("/repos/team/api");
+    await flush();
+    const scopeSel5After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect(scopeSel5After.props["value"]).toBe("/repos/team/api");
+    expect(collectText(h.Panel())).toContain("api/.owlgate/policy.yaml");
   });
 });

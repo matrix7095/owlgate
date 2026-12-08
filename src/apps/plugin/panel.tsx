@@ -592,11 +592,11 @@ function canonicalizeScopeKey(
 ): string {
   if (!rawScope || rawScope === GLOBAL_SCOPE) return GLOBAL_SCOPE;
   const norm = normalizeScopePath(rawScope);
+  const exact = repos.find((r) => r.path === rawScope || normalizeScopePath(r.path) === norm);
+  if (exact) return exact.path;
   if (hiddenRepoPaths?.some((h) => h === rawScope || normalizeScopePath(h) === norm)) {
     return GLOBAL_SCOPE;
   }
-  const exact = repos.find((r) => r.path === rawScope || normalizeScopePath(r.path) === norm);
-  if (exact) return exact.path;
   const aliased = repos.find((r) =>
     r.aliasPaths?.some((a) => a === rawScope || normalizeScopePath(a) === norm),
   );

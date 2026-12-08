@@ -438,10 +438,7 @@ export async function buildPairedEnvSnapshot(
   const activeInheritsHidden =
     Boolean(effectiveRepo && normActivePolicy) &&
     Array.from(hiddenPathsSet).some(
-      (h) =>
-        normActivePolicy === h ||
-        normActivePolicy.startsWith(`${h}/`) ||
-        normActivePolicy.startsWith(`${h}\\`),
+      (h) => normActivePolicy === normRepoPathKey(`${h}/.owlgate/policy.yaml`),
     );
   const effectiveHiddenPaths = new Set<string>(hiddenPathsSet);
   const effectiveHiddenRawPaths = [...hiddenPathsRaw];
