@@ -139,12 +139,19 @@ function isGlobPatternCovered(
 ): boolean {
   if (prevPattern === nextPattern) return true;
   if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return false;
+  if (prevPattern === "**") return true;
   if (!/[*?[\]]/.test(nextPattern)) {
     return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
   }
   if (prevPattern.endsWith("/**")) {
     const prefix = prevPattern.slice(0, -2); // keep trailing '/'
     if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) {
+      return true;
+    }
+  }
+  if (prevPattern.startsWith("**/*")) {
+    const ext = prevPattern.slice(4);
+    if (ext.length > 0 && !/[*?[\]{}()!|\\/]/.test(ext) && nextPattern.endsWith(ext)) {
       return true;
     }
   }

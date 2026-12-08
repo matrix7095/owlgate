@@ -12270,12 +12270,19 @@ function matchesSimpleGlobLiteral(pattern, literal) {
 function isGlobPatternCovered(prevPattern, nextPattern, glob) {
   if (prevPattern === nextPattern) return true;
   if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return false;
+  if (prevPattern === "**") return true;
   if (!/[*?[\]]/.test(nextPattern)) {
     return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
   }
   if (prevPattern.endsWith("/**")) {
     const prefix = prevPattern.slice(0, -2);
     if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) {
+      return true;
+    }
+  }
+  if (prevPattern.startsWith("**/*")) {
+    const ext = prevPattern.slice(4);
+    if (ext.length > 0 && !/[*?[\]{}()!|\\/]/.test(ext) && nextPattern.endsWith(ext)) {
       return true;
     }
   }
@@ -12762,12 +12769,14 @@ function evaluateLocalReviewGate(input) {
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
-    const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
+    const checkedOutHead = revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]);
+    const headSha = input.targetHeadSha ?? checkedOutHead;
+    const useTargetCommitPolicy = Boolean(input.targetHeadSha && input.targetHeadSha !== checkedOutHead);
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
     let effectivePolicy;
-    if (input.targetHeadSha) {
+    if (useTargetCommitPolicy) {
       const refPol = resolvePolicyForRef(repoRoot, headSha);
       if (!refPol.ok) {
         return {
@@ -12850,7 +12859,7 @@ function evaluateLocalReviewGate(input) {
       }
       if (remote && isConfiguredRemote) {
         const defaultBranch = resolveDefaultBranch(repoRoot, branch);
-        for (const candidate of [`refs/remotes/${remote}/${defaultBranch}`, `refs/remotes/${remote}/HEAD`]) {
+        for (const candidate of [`refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${defaultBranch}`]) {
           try {
             const mb = getMergeBase(repoRoot, candidate, headSha);
             if (mb && mb !== headSha) {
@@ -12882,7 +12891,7 @@ function evaluateLocalReviewGate(input) {
         return { version: 1, path_globs: [], command_patterns: [], change_types: [] };
       };
       let l2Rules;
-      if (input.targetHeadSha) {
+      if (useTargetCommitPolicy) {
         const l2Entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
         if (l2Entry.status === "found") {
           try {
