@@ -314,7 +314,9 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(saveLocal.ok).toBe(true);
       const written = readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8");
       expect(written).toContain("enforce: false");
-      expect(written).toContain("reviewer_family: any");
+      expect(written).toContain("cross_family:");
+      expect(written).toContain("reviewer: any");
+      expect(written).not.toContain("reviewer_family:");
 
       // 2. Local presence & pause persist into SQLite settings
       await fake.handlers.get("v1.presence.set")!({ hostId: "local", mode: "resting" });

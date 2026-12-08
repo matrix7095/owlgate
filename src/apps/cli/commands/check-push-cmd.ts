@@ -115,6 +115,7 @@ export function handleCheckPush(
       repoRoot,
       event: "push",
       ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
+      ...(ctx.env ? { env: ctx.env } : {}),
       ...t,
     });
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
@@ -247,7 +248,7 @@ export async function handleV1Doctor(
     );
   }
 
-  const loadedPolicy = loadPolicy(repoRoot);
+  const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   checks["policy"] = loadedPolicy.ok
     ? { ok: true, source: loadedPolicy.source, path: loadedPolicy.path, enforce: loadedPolicy.policy.enforce ?? true }
     : { ok: false, path: loadedPolicy.path, error: loadedPolicy.error };
@@ -281,7 +282,8 @@ export async function handleV1Doctor(
     if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
     if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
 
-    const primaryReviewerEffort = loadedPolicy.policy.roles.reviewer[0]?.effort ?? "high";
+    const primaryReviewerEffort =
+      loadedPolicy.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";
     const effortOverrides: string[] = [];
     loadedPolicy.policy.rules.forEach((rule, idx) => {
       if (rule.then.action === "review" && rule.then.effort && rule.then.effort !== primaryReviewerEffort) {

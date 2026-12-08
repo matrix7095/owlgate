@@ -305,6 +305,7 @@ export async function runOracleArbitration(input: {
   readonly fromTerminal: string | undefined;
   readonly stateDir: string;
   readonly authorFamily?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMinutes?: number;
   readonly pollIntervalMs?: number;
 }): Promise<ArbitrationRunResult> {
@@ -376,7 +377,7 @@ export async function runOracleArbitration(input: {
     };
   }
 
-  const loadedPolicy = loadPolicy(input.repoRoot);
+  const loadedPolicy = loadPolicy(input.repoRoot, input.env ? { env: input.env } : undefined);
   if (!loadedPolicy.ok) {
     return {
       exitCode: 2,
@@ -701,7 +702,7 @@ export async function handleOracle(
       if (store.getSetting("paused") === "1") {
         return errorOutput("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
       }
-      const loadedPolicy = loadPolicy(repoRoot);
+      const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       if (!loadedPolicy.ok) {
         return errorOutput("oracle plan", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
@@ -844,7 +845,7 @@ export async function handleOracle(
       if (store.getSetting("paused") === "1") {
         return errorOutput("oracle decide", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
       }
-      const loadedPolicy = loadPolicy(repoRoot);
+      const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       if (!loadedPolicy.ok) {
         return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
@@ -965,6 +966,7 @@ export async function handleOracle(
         fromTerminal,
         stateDir,
         authorFamily,
+        ...(ctx.env ? { env: ctx.env } : {}),
         ...(timeoutOverride !== undefined ? { timeoutMinutes: timeoutOverride } : {}),
         ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
       });
@@ -1036,7 +1038,7 @@ export async function handleV1Dispute(
       }
     }
 
-    const loadedPolicy = loadPolicy(repoRoot);
+    const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
     const reviewCfg = loadedPolicy.ok ? resolveReviewConfig(loadedPolicy.policy) : null;
     const priorDecidedArbs = store
       .listCases({ role: "oracle", kind: "arbitrate", repo: reviewCase.repo })
@@ -1061,6 +1063,7 @@ export async function handleV1Dispute(
         fromTerminal,
         stateDir: ctx.stateDir ?? defaultV1StateDir(),
         authorFamily,
+        ...(ctx.env ? { env: ctx.env } : {}),
         ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
       });
       return {

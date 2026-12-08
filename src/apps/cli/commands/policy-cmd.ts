@@ -14,6 +14,8 @@ import { discoverOrcaModelCatalog } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
+  pickOracleModel,
+  resolveCrossFamilyConfig,
   totalLinesChanged,
   type AvailableModel,
   type ChangedFileStat,
@@ -206,7 +208,7 @@ async function evaluatePolicyForRepo(
   repoRootOverride?: string,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd);
-  const loaded = loadPolicy(repoRoot);
+  const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   if (!loaded.ok) {
     return errorOutput(commandName, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, {
       path: loaded.path,
@@ -218,7 +220,11 @@ async function evaluatePolicyForRepo(
   const changedFiles = collectChangedFileStats(repoRoot);
   const glob = new PicomatchGlobMatcher();
   const l2Rules = loadBundledL2Rules(repoRoot);
-  const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy);
+  const policyDiff = resolvePreviewPolicyDiff(
+    repoRoot,
+    loaded.policy,
+    ctx.env ? { env: ctx.env } : undefined,
+  );
   const riskAssessment = assessRisk(
     { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
     l2Rules,
@@ -241,9 +247,30 @@ async function evaluatePolicyForRepo(
     glob,
   );
 
+  const oraclePick = pickOracleModel(loaded.policy, available, { authorFamily });
+  const oracleMode = resolveCrossFamilyConfig(loaded.policy).oracle;
+  const oracle = oraclePick
+    ? {
+        agent: oraclePick.agent,
+        model: oraclePick.model,
+        effort: oraclePick.effort,
+        family: oraclePick.family,
+        crossFamily: oraclePick.crossFamily,
+      }
+    : {
+        action: "no_model",
+        role: "oracle",
+        reason:
+          oracleMode === "require_cross" && authorFamily
+            ? `cross_family.oracle=require_cross，无可用跨家族 Oracle 模型（作者家族：${authorFamily}）`
+            : "候选表中无可用 Oracle 模型",
+      };
+
   const data: Record<string, unknown> = {
     policySource: loaded.source,
     policyPath: loaded.path,
+    policyLayers: loaded.layers,
+    fieldSources: loaded.fieldSources,
     enforce: loaded.policy.enforce ?? true,
     event,
     risk: riskAssessment.tier,
@@ -254,9 +281,10 @@ async function evaluatePolicyForRepo(
     authorAgent,
     authorFamily,
     ...decisionToPayloadFields(decision),
+    oracle,
   };
 
-  return okOutput(commandName, data);
+  return okOutput(commandName, data, loaded.warnings);
 }
 
 function parseEventFlag(args: ParsedArgs): PolicyEvent | null {

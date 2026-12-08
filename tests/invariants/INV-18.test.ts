@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
@@ -129,5 +131,42 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     );
     expect(res4.tier).toBe("L2");
     expect(res4.autoDecisionAllowed).toBe(false);
+  });
+
+  it("rejects global overlay removing L2 guard and flags global enforce/cross_family/skip relaxations", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-inv18-global-"));
+    const globalPath = join(dir, "global-policy.yaml");
+    try {
+      writeFileSync(
+        globalPath,
+        "rules:\n  - default:\n    then: { action: review }\n",
+        "utf8",
+      );
+      const noL2 = loadPolicy(dir, { globalPolicyPath: globalPath });
+      expect(noL2.ok).toBe(false);
+      if (!noL2.ok) expect(noL2.source).toBe("global");
+
+      writeFileSync(
+        globalPath,
+        [
+          "enforce: false",
+          "cross_family: { oracle: any }",
+          "rules:",
+          "  - when: { paths: ['**'] }",
+          "    then: { action: skip }",
+          "  - when: { risk: L2 }",
+          "    then: { action: human }",
+        ].join("\n"),
+        "utf8",
+      );
+      const relaxed = loadPolicy(dir, { globalPolicyPath: globalPath });
+      expect(relaxed.ok).toBe(true);
+      if (relaxed.ok) {
+        expect(relaxed.globalRelaxations.length).toBeGreaterThanOrEqual(3);
+        expect(relaxed.warnings[0]).toContain(globalPath);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

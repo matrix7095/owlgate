@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
-import { loadPolicy } from "../../../adapters/fs/policy.js";
+import { computePolicyFileHash, loadPolicy, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
@@ -113,6 +113,7 @@ export function handleV1Status(
           planPath: c.planPath,
           agent: last?.agent ?? null,
           model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+          sameFamily: isSameFamilyReason(last?.reason),
           sessionId: last?.sessionId ?? null,
           terminalHandle: last?.terminalHandle ?? null,
           startedAt: last?.startedAt ?? c.createdAt,
@@ -127,9 +128,23 @@ export function handleV1Status(
     if (includePolicy) {
       const targetRoot = resolvedRepoRoot ?? allCases[0]?.worktreePath ?? null;
       if (targetRoot) {
-        const loaded = loadPolicy(targetRoot);
+        const loaded = loadPolicy(targetRoot, ctx.env ? { env: ctx.env } : undefined);
+        const globalPath = resolveGlobalPolicyPath(ctx.env);
+        const repoPath = loaded.ok ? loaded.layers.repo : undefined;
         policyPayload = loaded.ok
-          ? { ok: true, source: loaded.source, path: loaded.path, policy: loaded.policy }
+          ? {
+              ok: true,
+              source: loaded.source,
+              path: loaded.path,
+              layers: loaded.layers,
+              fieldSources: loaded.fieldSources,
+              hashes: {
+                global: computePolicyFileHash(globalPath),
+                repo: repoPath ? computePolicyFileHash(repoPath) : null,
+              },
+              ...(loaded.warnings.length > 0 ? { warnings: loaded.warnings } : {}),
+              policy: loaded.policy,
+            }
           : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
       }
     }

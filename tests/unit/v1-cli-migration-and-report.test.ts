@@ -167,7 +167,9 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       );
       expect(cfgPatch.exitCode).toBe(0);
       const patchedYaml = readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8");
-      expect(patchedYaml).toContain("reviewer_family: require_cross");
+      expect(patchedYaml).toContain("cross_family:");
+      expect(patchedYaml).toContain("reviewer: require_cross");
+      expect(patchedYaml).not.toContain("reviewer_family:");
       expect(patchedYaml).toContain("arbitrate_after: 2");
       expect(patchedYaml).toContain("rotate_after_tokens: 250000");
 
@@ -184,8 +186,18 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       );
       expect(stFull.exitCode).toBe(0);
       expect(typeof stFull.output.data?.["cliVersion"]).toBe("string");
-      expect((stFull.output.data?.["policy"] as { ok?: boolean; source?: string })?.ok).toBe(true);
-      expect((stFull.output.data?.["policy"] as { source?: string })?.source).toBe("repo");
+      const stPolicy = stFull.output.data?.["policy"] as {
+        ok?: boolean;
+        source?: string;
+        fieldSources?: Record<string, string>;
+        layers?: { repo?: string };
+        hashes?: { repo?: string | null };
+      };
+      expect(stPolicy?.ok).toBe(true);
+      expect(stPolicy?.source).toBe("repo");
+      expect(stPolicy?.fieldSources?.["enforce"]).toBe("repo");
+      expect(stPolicy?.layers?.repo).toBe(join(dir, ".owlgate", "policy.yaml"));
+      expect(stPolicy?.hashes?.repo).toMatch(/^[0-9a-f]{64}$/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

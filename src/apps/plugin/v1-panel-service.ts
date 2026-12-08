@@ -7,10 +7,20 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
-import { loadBundledL2Rules, loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
+import {
+  isOwlgateDevCheckout,
+  loadBundledL2Rules,
+  loadPolicy,
+  POLICY_REL_PATH,
+  resolvePolicyForHook,
+  type PolicyLayerRawOverride,
+} from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
-import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
+import {
+  validateOwlGatePolicyOverlay,
+  type OwlGatePolicy,
+} from "../../contracts/index.js";
 import {
   DEFAULT_REVIEW_CONFIG,
   decide,
@@ -190,7 +200,7 @@ export interface PolicyRuleSummaryView {
 }
 
 export interface PolicySummaryView {
-  readonly source: "repo" | "default" | "error";
+  readonly source: "repo" | "global" | "default" | "error";
   readonly path: string;
   readonly error?: string;
   readonly enforce: boolean;
@@ -428,7 +438,7 @@ function formatRuleThen(rule: Record<string, unknown>): string {
 
 export function policyObjectToSummaryView(
   policy: OwlGatePolicy,
-  source: "repo" | "default",
+  source: "repo" | "global" | "default",
   path: string,
 ): PolicySummaryView {
   const cfg = resolveReviewConfig(policy);
@@ -613,13 +623,20 @@ export function saveLocalPolicyPatch(
       nextObj["review"] = prevReview;
     }
 
-    const validated = validateOwlGatePolicy(nextObj);
+    const validated = validateOwlGatePolicyOverlay(nextObj);
     if (!validated.ok) {
       const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
       return { ok: false, error: `策略配置无效：${detail}` };
     }
+    const nextYaml = stringifyYaml(nextObj);
+    const mergedCheck = loadPolicy(repoRoot, {
+      repoPolicyOverride: { raw: nextYaml, path: policyPath },
+    });
+    if (!mergedCheck.ok) {
+      return { ok: false, error: `策略配置无效：${mergedCheck.error}` };
+    }
     mkdirSync(dirname(policyPath), { recursive: true });
-    writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
+    writeFileSync(policyPath, nextYaml, "utf8");
     return { ok: true, path: policyPath };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1165,15 +1182,42 @@ async function readGitFileAtRefAsync(repoRoot: string, ref: string, relPath: str
   return null;
 }
 
-async function readPolicyRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
+async function resolvePolicyAtRefAsync(
+  repoRoot: string,
+  ref: string | null,
+): Promise<OwlGatePolicy | null> {
+  let repoPolicyOverride: PolicyLayerRawOverride | null = null;
+  let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
+  const readPackaged = async (): Promise<PolicyLayerRawOverride | null> => {
+    const packaged = resolvePackagedAsset("policy", "default.yaml");
+    if (!packaged) return null;
+    const raw = await readFile(packaged, "utf8").catch(() => null);
+    return raw !== null ? { raw, path: packaged } : null;
+  };
   if (ref) {
-    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      const raw = await readGitFileAtRefAsync(repoRoot, ref, rel);
-      if (raw !== null) return raw;
+    const repoRaw = await readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH);
+    if (repoRaw !== null) {
+      repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
     }
+    if (isOwlgateDevCheckout(repoRoot)) {
+      const defRaw = await readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml");
+      if (defRaw !== null) {
+        defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
+      } else {
+        const packaged = await readPackaged();
+        if (!packaged) return null;
+        defaultPolicyOverride = packaged;
+      }
+    }
+  } else {
+    const packaged = await readPackaged();
+    if (packaged) defaultPolicyOverride = packaged;
   }
-  const packaged = resolvePackagedAsset("policy", "default.yaml");
-  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+  const hookRes = resolvePolicyForHook(repoRoot, {
+    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
+    repoPolicyOverride,
+  });
+  return hookRes.passThrough ? null : hookRes.policy;
 }
 
 async function readL2RulesRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
@@ -1192,34 +1236,20 @@ async function resolvePolicyDiffAsync(
   workingCopyPolicy: OwlGatePolicy,
 ): Promise<PolicyRelaxationInput | undefined> {
   if (targetRef === null) return undefined;
-  const [prevRaw, prevL2] = await Promise.all([
-    readPolicyRawAtRefAsync(repoRoot, baseRef),
+  const [previous, prevL2] = await Promise.all([
+    resolvePolicyAtRefAsync(repoRoot, baseRef),
     readL2RulesRawAtRefAsync(repoRoot, baseRef),
   ]);
-  if (!prevRaw) return undefined;
-  const parse = (raw: string): OwlGatePolicy | null => {
-    try {
-      const checked = validateOwlGatePolicy(parseYaml(raw));
-      return checked.ok ? checked.value : null;
-    } catch {
-      return null;
-    }
-  };
+  if (!previous) return undefined;
   if (targetRef === "HEAD") {
-    const [nextRaw, nextL2] = await Promise.all([
-      readPolicyRawAtRefAsync(repoRoot, "HEAD"),
+    const [next, nextL2] = await Promise.all([
+      resolvePolicyAtRefAsync(repoRoot, "HEAD"),
       readL2RulesRawAtRefAsync(repoRoot, "HEAD"),
     ]);
     const l2Changed = prevL2 !== nextL2;
-    if (!nextRaw || (prevRaw === nextRaw && !l2Changed)) return undefined;
-    const previous = parse(prevRaw);
-    const next = parse(nextRaw);
-    return previous && next
-      ? { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) }
-      : undefined;
+    if (!next) return undefined;
+    return { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
   }
-  const previous = parse(prevRaw);
-  if (!previous) return undefined;
   const nextL2 =
     (await readFile(join(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null)) ??
     (await readL2RulesRawAtRefAsync(repoRoot, null));
