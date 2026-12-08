@@ -22,8 +22,9 @@ import {
   readGitFileAtRef,
   resolvePolicyDiffForRange,
   resolvePolicyForRef,
-  resolveReviewBaseSha,
+  resolveReviewBaseDetails,
 } from "../cli/commands/review-helpers.js";
+import { findCleanSyncPassedCase } from "./clean-sync.js";
 
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -42,12 +43,15 @@ export interface ReviewGateResult {
   readonly decision: "allow" | "deny";
   readonly reason:
     | "head_reviewed"
+    | "clean_sync_carry_forward"
     | "policy_skip"
     | "enforce_disabled"
     | "policy_config_error"
     | "error_pass_through"
     | "unreviewed_head";
   readonly headSha?: string;
+  readonly carriedForwardFrom?: string;
+  readonly carriedForwardFromSha?: string;
   readonly denyMessage?: string;
   readonly notifyTitle?: string;
   readonly notifyBody?: string;
@@ -143,10 +147,11 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
+    // Pure local policy check: allow if policy returns `skip` or clean-sync carry-forward matches.
     let baseSha: string | null = null;
     let diffBaseTree: string | null = null;
     let baseUnverified = false;
+    let usedRollingParentFallback = false;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
@@ -183,8 +188,10 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       baseSha = publishedBase;
       diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
     } else {
-      baseSha = resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
+      const baseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
+      baseSha = baseDetails.baseSha;
       diffBaseTree = baseSha;
+      usedRollingParentFallback = baseDetails.usedRollingParentFallback;
     }
 
     let gateRelaxed = false;
@@ -257,6 +264,44 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           headSha,
           elapsedMs: elapsed(),
         };
+      }
+
+      if (dbPath === ":memory:" || existsSync(dbPath)) {
+        const carryBaseDetails =
+          baseSha !== null
+            ? { baseSha, usedRollingParentFallback }
+            : resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
+        if (carryBaseDetails.baseSha) {
+          const store = new SqliteV1Store(dbPath);
+          try {
+            const carry = findCleanSyncPassedCase({
+              repoRoot,
+              store,
+              repo,
+              branch,
+              baseSha: carryBaseDetails.baseSha,
+              headSha,
+              riskTier: effectiveTier,
+              usedRollingParentFallback: carryBaseDetails.usedRollingParentFallback,
+              hasExplicitBase: false,
+            });
+            if (carry && carry.passedCase.lastReviewedSha) {
+              const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+              return {
+                decision: "allow",
+                reason: "clean_sync_carry_forward",
+                headSha,
+                carriedForwardFrom: carry.passedCase.caseId,
+                carriedForwardFromSha: carry.passedCase.lastReviewedSha,
+                notifyTitle: `owlgate: 沿用 ${fromSha7} 的审查通过记录`,
+                notifyBody: `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${fromSha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`,
+                elapsedMs: elapsed(),
+              };
+            }
+          } finally {
+            store.close();
+          }
+        }
       }
     }
 

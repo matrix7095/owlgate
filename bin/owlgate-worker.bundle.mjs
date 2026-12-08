@@ -12099,7 +12099,8 @@ function decide(policy, input, glob) {
   };
   const rawMatch = matchFirstRule(rawLines);
   let effectiveMatch = rawMatch;
-  if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
+  const rawAction = rawMatch?.rule.then.action ?? "review";
+  if (rawAction === "review" && nonGeneratedLines !== rawLines) {
     const sourceMatch = matchFirstRule(nonGeneratedLines);
     if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
       effectiveMatch = sourceMatch;
@@ -12126,6 +12127,7 @@ function decide(policy, input, glob) {
         };
       }
       const authorFamily = normalizeFamily(input.authorFamily);
+      const effortSuffix = (effort) => thenAction.effort !== void 0 ? `\uFF08\u89C4\u5219 #${ruleIndex} \u8986\u76D6\u6863\u4F4D\u4E3A ${effort}\uFF09` : `\uFF08\u6CBF\u7528\u5019\u9009\u6A21\u578B\u6863\u4F4D ${effort}\uFF09`;
       if (authorFamily === null) {
         const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
         if (!pick) {
@@ -12138,7 +12140,7 @@ function decide(policy, input, glob) {
           pick: { ...pick, crossFamily: null },
           reuseSession: reuseSession2,
           ruleIndex,
-          reason: `${baseReason}\uFF1B\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${pick.agent}/${pick.model}`
+          reason: `${baseReason}\uFF1B\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`
         };
       }
       if (cfg.reviewer_family === "any") {
@@ -12153,7 +12155,7 @@ function decide(policy, input, glob) {
           pick: { ...pick, crossFamily: isProvenCrossFamily(authorFamily, pick.family) },
           reuseSession: reuseSession2,
           ruleIndex,
-          reason: `${baseReason}\uFF1Breviewer_family=any\uFF0C\u9009\u7528 ${pick.agent}/${pick.model}`
+          reason: `${baseReason}\uFF1Breviewer_family=any\uFF0C\u9009\u7528 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`
         };
       }
       if (cfg.reviewer_family === "require_cross") {
@@ -12168,7 +12170,7 @@ function decide(policy, input, glob) {
           pick: { ...pick, crossFamily: true },
           reuseSession: reuseSession2,
           ruleIndex,
-          reason: `${baseReason}\uFF1B\u8DE8\u5BB6\u65CF\u9009\u7528 ${pick.agent}/${pick.model}`
+          reason: `${baseReason}\uFF1B\u8DE8\u5BB6\u65CF\u9009\u7528 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`
         };
       }
       const crossPick = pickModel(candidates, input.available, authorFamily, "high", thenAction.effort);
@@ -12180,7 +12182,7 @@ function decide(policy, input, glob) {
           pick: { ...crossPick, crossFamily: true },
           reuseSession: reuseSession2,
           ruleIndex,
-          reason: `${baseReason}\uFF1B\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`
+          reason: `${baseReason}\uFF1B\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}${effortSuffix(crossPick.effort)}`
         };
       }
       const samePick = pickModel(candidates, input.available, null, "high", thenAction.effort);
@@ -12194,7 +12196,7 @@ function decide(policy, input, glob) {
         pick: { ...samePick, crossFamily: false },
         reuseSession,
         ruleIndex,
-        reason: `${baseReason}\uFF1B\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${samePick.model}`
+        reason: `${baseReason}\uFF1B\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${samePick.model}${effortSuffix(samePick.effort)}`
       };
     }
     default:
@@ -12537,9 +12539,6 @@ function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) 
     return { baseSha: null, usedRollingParentFallback: false };
   }
 }
-function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
-  return resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch).baseSha;
-}
 function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]);
   const tokens = raw.split("\0");
@@ -12757,6 +12756,239 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
 }
 
+// src/kernel/roles.ts
+function normalizeComparePath(p) {
+  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
+}
+function isBinaryDiffSection(section) {
+  return /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
+}
+function normalizeSourceDiffSections(rawDiff) {
+  const out = /* @__PURE__ */ new Map();
+  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
+  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
+  for (const section of sections) {
+    const path = extractDiffSectionPath(section);
+    if (!path) continue;
+    const normPath = normalizeComparePath(path);
+    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
+    const lines = section.split("\n");
+    const keptLines = [];
+    for (const line of lines) {
+      const noCr = line.replace(/\r$/, "");
+      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
+      if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr)) {
+        keptLines.push("@@");
+        continue;
+      }
+      keptLines.push(line);
+    }
+    out.set(normPath, keptLines.join("\n"));
+  }
+  return out;
+}
+function rawBlobKey(e) {
+  return `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
+}
+function rawMetaKey(e) {
+  return `${e.oldMode}|${e.newMode}|${e.status}`;
+}
+function canCarryForwardCleanSync(input) {
+  if (input.currRaw.length === 0) {
+    return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  }
+  const prevMap = /* @__PURE__ */ new Map();
+  for (const e of input.prevRaw) prevMap.set(normalizeComparePath(e.path), e);
+  const currMap = /* @__PURE__ */ new Map();
+  for (const e of input.currRaw) currMap.set(normalizeComparePath(e.path), e);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const binaryNorm = new Set(Array.from(input.binaryPaths, (p) => normalizeComparePath(p)));
+  const prevSource = /* @__PURE__ */ new Map();
+  const currSource = /* @__PURE__ */ new Map();
+  const prevGen = /* @__PURE__ */ new Map();
+  const currGen = /* @__PURE__ */ new Map();
+  for (const [p, e] of prevMap) {
+    if (isGeneratedArtifactPath(p)) prevGen.set(p, e);
+    else prevSource.set(p, e);
+  }
+  for (const [p, e] of currMap) {
+    if (isGeneratedArtifactPath(p)) currGen.set(p, e);
+    else currSource.set(p, e);
+  }
+  if (prevSource.size !== currSource.size) {
+    return { ok: false, reason: "source_file_set_changed", sourceFileCount: currSource.size };
+  }
+  if (currSource.size === 0) {
+    if (prevGen.size !== currGen.size) {
+      return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    }
+    for (const [p, currEntry] of currGen) {
+      const prevEntry = prevGen.get(p);
+      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+      }
+    }
+    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
+  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
+  for (const [p, currEntry] of currSource) {
+    const prevEntry = prevSource.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
+      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: currSource.size };
+    }
+    const prevSec = prevSections.get(p);
+    const currSec = currSections.get(p);
+    const isBinary = binaryNorm.has(p) || prevSec !== void 0 && isBinaryDiffSection(prevSec) || currSec !== void 0 && isBinaryDiffSection(currSec);
+    if (isBinary) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec === void 0 || currSec === void 0) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec !== currSec) {
+      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, currEntry] of currGen) {
+    const prevEntry = prevGen.get(p);
+    if (prevEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, prevEntry] of prevGen) {
+    const currEntry = currGen.get(p);
+    if (currEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_removal:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: currSource.size };
+}
+function extractDiffSectionPath(section) {
+  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
+  let minusPath = null;
+  for (const line of lines) {
+    if (line.startsWith("+++ b/")) return line.slice(6).trim();
+    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
+    if (line.startsWith("rename to ")) return line.slice(10).trim();
+    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
+    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
+  }
+  if (minusPath) return minusPath;
+  const header = lines[0] ?? "";
+  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(header);
+  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
+}
+
+// src/apps/shared/clean-sync.ts
+function parseRawDiffZ(raw) {
+  if (!raw) return [];
+  const tokens = raw.split("\0");
+  const out = [];
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const meta = tokens[i];
+    const path = tokens[i + 1];
+    if (!meta || !path) continue;
+    const trimmed = meta.startsWith(":") ? meta.slice(1) : meta;
+    const parts = trimmed.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    out.push({
+      path,
+      oldMode: parts[0],
+      newMode: parts[1],
+      oldBlob: parts[2],
+      newBlob: parts[3],
+      status: parts[4]
+    });
+  }
+  return out;
+}
+function parseBinaryPathsFromNumstatZ(raw) {
+  const out = /* @__PURE__ */ new Set();
+  if (!raw) return out;
+  for (const entry of raw.split("\0")) {
+    if (!entry) continue;
+    const parts = entry.split("	");
+    if (parts.length >= 3 && parts[0] === "-" && parts[1] === "-") {
+      const pathPart = parts.slice(2).join("	");
+      if (pathPart) out.add(pathPart);
+    }
+  }
+  return out;
+}
+function collectRawDiffEntries(repoRoot, baseSha, headSha) {
+  const raw = runGitRaw(repoRoot, ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", baseSha, headSha]);
+  return parseRawDiffZ(raw);
+}
+function collectBinaryPaths(repoRoot, baseSha, headSha) {
+  const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "--no-renames", "--no-ext-diff", baseSha, headSha]);
+  return parseBinaryPathsFromNumstatZ(raw);
+}
+function findCleanSyncPassedCase(input) {
+  try {
+    if (input.riskTier === "L2") return null;
+    if (input.usedRollingParentFallback || input.hasExplicitBase) return null;
+    if (!input.branch || input.branch === "HEAD") return null;
+    const latest = input.store.findLatestCase({
+      role: "reviewer",
+      kind: "review",
+      repo: input.repo,
+      branch: input.branch
+    });
+    if (!latest || latest.status !== "pass") return null;
+    if (!latest.baseSha || !latest.lastReviewedSha) return null;
+    if (latest.lastReviewedSha === input.headSha) return null;
+    if (!isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha)) return null;
+    if (!isCommitAncestor(input.repoRoot, input.baseSha, input.headSha)) return null;
+    const prevRaw = collectRawDiffEntries(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
+    const currRaw = collectRawDiffEntries(input.repoRoot, input.baseSha, input.headSha);
+    const upstreamRaw = latest.baseSha === input.baseSha ? [] : collectRawDiffEntries(input.repoRoot, latest.baseSha, input.baseSha);
+    const prevBinaries = collectBinaryPaths(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
+    const currBinaries = collectBinaryPaths(input.repoRoot, input.baseSha, input.headSha);
+    const binaryPaths = /* @__PURE__ */ new Set([...prevBinaries, ...currBinaries]);
+    const prevUnifiedDiff = runGitRaw(input.repoRoot, [
+      "diff",
+      "--no-ext-diff",
+      "--no-renames",
+      "-U3",
+      latest.baseSha,
+      latest.lastReviewedSha
+    ]);
+    const currUnifiedDiff = runGitRaw(input.repoRoot, [
+      "diff",
+      "--no-ext-diff",
+      "--no-renames",
+      "-U3",
+      input.baseSha,
+      input.headSha
+    ]);
+    const check = canCarryForwardCleanSync({
+      prevRaw,
+      currRaw,
+      upstreamRaw,
+      prevUnifiedDiff,
+      currUnifiedDiff,
+      binaryPaths
+    });
+    if (!check.ok) return null;
+    return {
+      passedCase: latest,
+      sourceFileCount: check.sourceFileCount,
+      reason: check.reason
+    };
+  } catch {
+    return null;
+  }
+}
+
 // src/apps/shared/review-gate.ts
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 function formatReviewDenyMessage(headSha) {
@@ -12838,6 +13070,7 @@ function evaluateLocalReviewGate(input) {
     let baseSha = null;
     let diffBaseTree = null;
     let baseUnverified = false;
+    let usedRollingParentFallback = false;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
@@ -12873,8 +13106,10 @@ function evaluateLocalReviewGate(input) {
       baseSha = publishedBase;
       diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
     } else {
-      baseSha = resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
+      const baseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+      baseSha = baseDetails.baseSha;
       diffBaseTree = baseSha;
+      usedRollingParentFallback = baseDetails.usedRollingParentFallback;
     }
     let gateRelaxed = false;
     if (diffBaseTree) {
@@ -12945,6 +13180,40 @@ function evaluateLocalReviewGate(input) {
           headSha,
           elapsedMs: elapsed()
         };
+      }
+      if (dbPath === ":memory:" || existsSync6(dbPath)) {
+        const carryBaseDetails = baseSha !== null ? { baseSha, usedRollingParentFallback } : resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+        if (carryBaseDetails.baseSha) {
+          const store = new SqliteV1Store(dbPath);
+          try {
+            const carry = findCleanSyncPassedCase({
+              repoRoot,
+              store,
+              repo,
+              branch,
+              baseSha: carryBaseDetails.baseSha,
+              headSha,
+              riskTier: effectiveTier,
+              usedRollingParentFallback: carryBaseDetails.usedRollingParentFallback,
+              hasExplicitBase: false
+            });
+            if (carry && carry.passedCase.lastReviewedSha) {
+              const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+              return {
+                decision: "allow",
+                reason: "clean_sync_carry_forward",
+                headSha,
+                carriedForwardFrom: carry.passedCase.caseId,
+                carriedForwardFromSha: carry.passedCase.lastReviewedSha,
+                notifyTitle: `owlgate: \u6CBF\u7528 ${fromSha7} \u7684\u5BA1\u67E5\u901A\u8FC7\u8BB0\u5F55`,
+                notifyBody: `owlgate: \u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 ${carry.passedCase.caseId} (${fromSha7}) \u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\uFF1B\u5982\u8FDC\u7AEF\u5F00\u542F\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u8FD0\u884C \`owlgate review\` \u5373\u53EF\u79D2\u7EA7\u540C\u6B65 owlgate/review \u72B6\u6001\u3002`,
+                elapsedMs: elapsed()
+              };
+            }
+          } finally {
+            store.close();
+          }
+        }
       }
     }
     if (effectivePolicy.enforce === false && !gateRelaxed && !baseUnverified) {
@@ -13036,7 +13305,7 @@ import { homedir as homedir3 } from "node:os";
 import { dirname as dirname4, join as join7, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { gzipSync } from "node:zlib";
-var DEFAULT_RELEASE_TAG = "v1.1.5";
+var DEFAULT_RELEASE_TAG = "v1.2.0";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;

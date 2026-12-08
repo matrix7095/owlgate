@@ -146,6 +146,8 @@ export function handleCheckPush(
       allowed: true,
       reason: gate.reason,
       ...(gate.headSha ? { headSha: gate.headSha } : {}),
+      ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
+      ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
       elapsedMs: gate.elapsedMs,
     },
     warnings,
@@ -278,6 +280,19 @@ export async function handleV1Doctor(
     };
     if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
     if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
+
+    const primaryReviewerEffort = loadedPolicy.policy.roles.reviewer[0]?.effort ?? "high";
+    const effortOverrides: string[] = [];
+    loadedPolicy.policy.rules.forEach((rule, idx) => {
+      if (rule.then.action === "review" && rule.then.effort && rule.then.effort !== primaryReviewerEffort) {
+        effortOverrides.push(`#${idx}(${rule.then.effort})`);
+      }
+    });
+    if (effortOverrides.length > 0) {
+      warnings.push(
+        `Policy rules ${effortOverrides.join(", ")} in ${loadedPolicy.path} override Reviewer candidate effort (${primaryReviewerEffort}); remove rule-level \`effort\` to follow the model effort setting.`,
+      );
+    }
   }
 
   const forgeRes = ctx.forge

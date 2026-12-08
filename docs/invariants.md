@@ -21,7 +21,7 @@ Adding, removing, or modifying any invariant requires an ADR under `docs/adr/` a
 | `INV-13` | **v1 已废止**（见 ADR-0003）：v1 取消服务端 `pre-receive` 证明校验钩子，改用平台 `owlgate/review` 必需状态检查。 |
 | `INV-14` | **v1 已废止**（见 ADR-0003）：v1 不签发证明，且 `reviewer_family: prefer_cross` 在无跨家族可用时允许降级同家族并显式标注。 |
 | `INV-15` | **v1 已废止**（见 ADR-0003）：v1 删除 `preflight.ts` 与双副本复现，改由 Reviewer 在会话中自行按 `repro` 执行复现。 |
-| `INV-16` | **v1 已废止**（见 ADR-0003）：v1 无基于 `patch-id --stable` 的证明复用机制。 |
+| `INV-16` | 主干干净同步沿用 `PASS` 必须严格失效关闭（`kernel/roles.ts#canCarryForwardCleanSync`、`apps/shared/clean-sync.ts`）：L2 永不沿用、基线不得回退、非生成源码补丁必须逐字节含空白一致（二进制须 Blob 哈希一致）、异常或缺失对象一律拒绝沿用。 |
 | `INV-17` | **v1 已废止**（见 ADR-0003）：v1 不执行合并，合入由代码平台完成。 |
 | `INV-18` | 放宽门禁的配置变更（`.owlgate/policy.yaml`、`policy/l2-rules.yaml` 等策略文件改动）永远不会被自动决策（`kernel/risk.ts` 判为 L2）。 |
 | `INV-19` | **v1 已废止**（见 ADR-0003）：v1 取消 worker `HOME` 隔离与环境变量白名单，也不存在本地签名密钥。 |
