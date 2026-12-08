@@ -2026,7 +2026,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         patch: { review: { max_rounds: 7 } },
         env,
       });
-      expect(pluginSave).toEqual({ ok: true, path: childPolicy });
+      expect(pluginSave).toEqual({ ok: true, path: childPolicy, hash: expect.any(String) });
       expect(existsSync(containerOwlgate)).toBe(false);
 
       const fakeOrca = {

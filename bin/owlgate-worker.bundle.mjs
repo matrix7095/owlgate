@@ -21842,7 +21842,7 @@ function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
 var CONFLICT_MESSAGE = "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6";
 var TARGET_CONFLICT_MESSAGE = "\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565";
 function mapWriteResult(res) {
-  if (res.ok) return { ok: true, path: res.path };
+  if (res.ok) return { ok: true, path: res.path, hash: res.hash };
   return res.code === "POLICY_CONFLICT" ? {
     ok: false,
     conflict: true,
@@ -22702,6 +22702,7 @@ function createPluginWorker(deps = {}) {
     const lastSnapshotByHost = /* @__PURE__ */ new Map();
     const lastGoodSnapshotByHost = /* @__PURE__ */ new Map();
     const lastGoodByHostRepo = /* @__PURE__ */ new Map();
+    const lastScopedPolicyByHostRepo = /* @__PURE__ */ new Map();
     const inFlightSnapshot = /* @__PURE__ */ new Map();
     const inFlightModels = /* @__PURE__ */ new Map();
     const hostFetchSeq = /* @__PURE__ */ new Map();
@@ -23724,6 +23725,51 @@ function createPluginWorker(deps = {}) {
         lastGoodByHostRepo.delete(k);
         lastLiveSuccessAtMsByHostRepo.delete(k);
       }
+      for (const k of Array.from(lastScopedPolicyByHostRepo.keys())) {
+        if (!k.startsWith(prefix)) continue;
+        if (exceptRepoRoot && k === `${prefix}${exceptRepoRoot}`) continue;
+        lastScopedPolicyByHostRepo.delete(k);
+      }
+    };
+    const mergeGlobalIntoRepoPolicy = (repoPol, globalPol) => {
+      const prevSources = repoPol.fieldSources;
+      if (!prevSources) return null;
+      const isRepoOwned = (k) => prevSources[k] === "repo";
+      const revCfOwned = isRepoOwned("cross_family.reviewer") || isRepoOwned("review.reviewer_family");
+      const revCf = revCfOwned ? repoPol.crossFamily?.reviewer ?? repoPol.reviewerFamily : globalPol.crossFamily?.reviewer ?? globalPol.reviewerFamily;
+      const oraCf = isRepoOwned("cross_family.oracle") ? repoPol.crossFamily?.oracle ?? "prefer_cross" : globalPol.crossFamily?.oracle ?? "prefer_cross";
+      const nextGlobalHasLayer = Boolean(globalPol.hashes?.global);
+      const inheritedSource = (k) => globalPol.fieldSources?.[k] ?? (nextGlobalHasLayer ? "global" : "default");
+      const mergedSources = { ...globalPol.fieldSources ?? {} };
+      for (const [k, src] of Object.entries(prevSources)) {
+        mergedSources[k] = src === "repo" ? "repo" : inheritedSource(k);
+      }
+      return {
+        ...repoPol,
+        layers: {
+          global: globalPol.layers?.global ?? null,
+          repo: repoPol.layers?.repo ?? repoPol.path
+        },
+        fieldSources: mergedSources,
+        hashes: {
+          global: globalPol.hashes?.global ?? null,
+          repo: repoPol.hashes?.repo ?? null
+        },
+        crossFamily: { reviewer: revCf, oracle: oraCf },
+        enforce: isRepoOwned("enforce") ? repoPol.enforce : globalPol.enforce,
+        reviewerFamily: revCf,
+        review: {
+          reviewer_family: revCf,
+          arbitrate_after: isRepoOwned("review.arbitrate_after") ? repoPol.review.arbitrate_after : globalPol.review.arbitrate_after,
+          max_rounds: isRepoOwned("review.max_rounds") ? repoPol.review.max_rounds : globalPol.review.max_rounds,
+          rotate_after_rounds: isRepoOwned("review.rotate_after_rounds") ? repoPol.review.rotate_after_rounds : globalPol.review.rotate_after_rounds,
+          rotate_after_tokens: isRepoOwned("review.rotate_after_tokens") ? repoPol.review.rotate_after_tokens : globalPol.review.rotate_after_tokens,
+          timeout_minutes: isRepoOwned("review.timeout_minutes") ? repoPol.review.timeout_minutes : globalPol.review.timeout_minutes
+        },
+        oracleCandidates: isRepoOwned("roles.oracle") ? repoPol.oracleCandidates : globalPol.oracleCandidates,
+        reviewerCandidates: isRepoOwned("roles.reviewer") ? repoPol.reviewerCandidates : globalPol.reviewerCandidates,
+        rules: isRepoOwned("rules") ? repoPol.rules : globalPol.rules
+      };
     };
     const buildInPlaceUpdatedPolicy = (ctx, res, mutation, baseSnap) => {
       if (!res.policy) return null;
@@ -23745,10 +23791,12 @@ function createPluginWorker(deps = {}) {
           hashes: { global: nextHash, repo: null }
         });
         if (!parsedGlobal) return null;
-        const nextRepoPolicy = baseSnap.policy.source === "repo" ? {
-          ...baseSnap.policy,
-          ...baseSnap.policy.hashes ? { hashes: { global: nextHash, repo: baseSnap.policy.hashes.repo } } : {}
-        } : parsedGlobal;
+        let nextRepoPolicy = parsedGlobal;
+        if (baseSnap.policy.source === "repo") {
+          const mergedRepo = mergeGlobalIntoRepoPolicy(baseSnap.policy, parsedGlobal);
+          if (!mergedRepo) return null;
+          nextRepoPolicy = mergedRepo;
+        }
         const nextSnap2 = decorateSnapshot(
           {
             ...baseSnap,
@@ -23761,11 +23809,16 @@ function createPluginWorker(deps = {}) {
           },
           true
         );
-        invalidateHostRepoPolicyCaches(ctx.targetHost);
+        invalidateHostRepoPolicyCaches(ctx.targetHost, baseSnap.repoRoot);
+        if (baseSnap.repoRoot) {
+          lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${baseSnap.repoRoot}`, nextRepoPolicy);
+        }
         return { policy: parsedGlobal, snapshot: nextSnap2 };
       }
-      const prevRepoSnap = ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? baseSnap : ctx.repoRoot ? lastGoodByHostRepo.get(`${ctx.targetHost}\0${ctx.repoRoot}`) : void 0;
-      const prevPol = prevRepoSnap?.policy ?? baseSnap.policy;
+      const repoKey = ctx.repoRoot ? `${ctx.targetHost}\0${ctx.repoRoot}` : null;
+      const prevRepoSnap = ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? baseSnap : repoKey ? lastGoodByHostRepo.get(repoKey) : void 0;
+      const prevPol = prevRepoSnap?.policy ?? (repoKey ? lastScopedPolicyByHostRepo.get(repoKey) : void 0) ?? (!ctx.repoRoot ? baseSnap.policy : void 0);
+      if (!prevPol) return null;
       const nextGlobalHash = res.globalHash !== void 0 ? nonEmptyHash(res.globalHash) : nonEmptyHash(prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global);
       const nextRepoHash = res.repoHash !== void 0 ? nonEmptyHash(res.repoHash) : res.hash !== void 0 ? nonEmptyHash(res.hash) : nonEmptyHash(prevPol?.hashes?.repo);
       const nextGlobalPath = res.globalPath ?? prevPol?.layers?.global ?? baseSnap.globalPolicy?.layers?.global ?? null;
@@ -23788,6 +23841,9 @@ function createPluginWorker(deps = {}) {
       });
       if (!parsedRepo) return null;
       recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, parsedRepo);
+      if (repoKey) {
+        lastScopedPolicyByHostRepo.set(repoKey, parsedRepo);
+      }
       if (mutation.kind === "promote") {
         invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
       }
@@ -23829,6 +23885,60 @@ function createPluginWorker(deps = {}) {
               policy: inPlace.policy,
               snapshot: inPlace.snapshot
             };
+          }
+          const reloadTargetRepo = res.policy ? ctx.scope === "repo" ? ctx.repoRoot : baseSnap.repoRoot : null;
+          if (reloadTargetRepo) {
+            const reloadedRepo = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "repo", reloadTargetRepo);
+            if (reloadedRepo.ok && reloadedRepo.policy.source !== "error") {
+              recordRepoOverrideFromPolicy(ctx.targetHost, reloadTargetRepo, reloadedRepo.policy);
+              lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, reloadedRepo.policy);
+              const nowIso = new Date(nowFn()).toISOString();
+              if (ctx.scope === "repo") {
+                if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+                const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+                const nextSnap = decorateSnapshot(
+                  {
+                    ...baseWithoutGlobal,
+                    ...baseSnap.repoRoot === reloadTargetRepo ? { policy: reloadedRepo.policy } : {},
+                    ...mutation.kind !== "promote" && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
+                    refreshedAt: nowIso,
+                    lastSuccessAt: nowIso,
+                    dataStale: false,
+                    hostError: null
+                  },
+                  true
+                );
+                if (baseSnap.repoRoot !== reloadTargetRepo) {
+                  lastGoodByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, {
+                    ...nextSnap,
+                    repoRoot: reloadTargetRepo,
+                    policy: reloadedRepo.policy
+                  });
+                  lastLiveSuccessAtMsByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, nowFn());
+                }
+                orca.panels.post("v1.snapshot.updated", nextSnap);
+                return { ok: true, message: okMsg, policy: reloadedRepo.policy, snapshot: nextSnap };
+              }
+              const reloadedGlobal = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null);
+              if (reloadedGlobal.ok && reloadedGlobal.policy.source !== "error") {
+                const nextSnap = decorateSnapshot(
+                  {
+                    ...baseSnap,
+                    policy: reloadedRepo.policy,
+                    globalPolicy: reloadedGlobal.policy,
+                    refreshedAt: nowIso,
+                    lastSuccessAt: nowIso,
+                    dataStale: false,
+                    hostError: null
+                  },
+                  true
+                );
+                invalidateHostRepoPolicyCaches(ctx.targetHost, baseSnap.repoRoot);
+                lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, reloadedRepo.policy);
+                orca.panels.post("v1.snapshot.updated", nextSnap);
+                return { ok: true, message: okMsg, policy: reloadedGlobal.policy, snapshot: nextSnap };
+              }
+            }
           }
         }
       }
@@ -23931,10 +24041,10 @@ function createPluginWorker(deps = {}) {
         const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patchToSend, effectiveRemoteOps);
         logDiag({ level: saved2.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt2, detail: saved2.ok ? "saved legacy repo policy" : saved2.error ?? "failed" });
         const result2 = await finishConfigMutation(ctx, saved2, `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch: patchToSend });
-        const legacyWrittenPath = saved2.ok ? saved2.repoPath ?? saved2.path ?? result2.policy?.layers?.repo ?? void 0 : void 0;
+        const legacyWrittenPath = saved2.ok ? saved2.repoPath ?? saved2.path ?? void 0 : void 0;
         return {
           result: result2,
-          writtenHash: saved2.ok ? saved2.hash ?? null : null,
+          writtenHash: saved2.ok && typeof saved2.hash === "string" && saved2.hash.trim() ? saved2.hash : null,
           ...legacyWrittenPath !== void 0 ? { writtenPath: legacyWrittenPath } : {},
           ...saved2.conflict ? { conflict: true } : {}
         };
@@ -23944,8 +24054,8 @@ function createPluginWorker(deps = {}) {
       logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed" });
       const okMsg = ctx.scope === "global" ? "\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58" : ctx.parsed.kind === "local" ? "\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml" : `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`;
       const result = await finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch });
-      const resolvedHash = saved.ok ? saved.hash ?? (ctx.scope === "global" ? result.policy?.hashes?.global : result.policy?.hashes?.repo) ?? null : null;
-      const resolvedPath = saved.ok && ctx.scope === "repo" ? saved.repoPath ?? saved.path ?? result.policy?.layers?.repo ?? void 0 : void 0;
+      const resolvedHash = saved.ok && typeof saved.hash === "string" && saved.hash.trim() ? saved.hash : null;
+      const resolvedPath = saved.ok && ctx.scope === "repo" ? saved.repoPath ?? saved.path ?? void 0 : void 0;
       return {
         result,
         writtenHash: resolvedHash,
@@ -23956,7 +24066,12 @@ function createPluginWorker(deps = {}) {
     orca.panels.handle("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
       const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
-      if (ctx.scope === "repo") recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, res.policy);
+      if (ctx.scope === "repo") {
+        recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, res.policy);
+        if (res.ok && ctx.repoRoot && res.policy.source !== "error") {
+          lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, res.policy);
+        }
+      }
       const h = ctx.scope === "global" ? res.policy.hashes?.global : res.policy.hashes?.repo;
       if (res.ok && h) getConfigWriteLane(configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot)).latestKnownHash = h;
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...res.policy.error ? { error: res.policy.error } : {} };
@@ -24132,6 +24247,19 @@ function createPluginWorker(deps = {}) {
       }
       return result;
     });
+    const syncHostSwitchInRepoCaches = (targetHost, patch, atIso) => {
+      const prefix = `${targetHost}\0`;
+      for (const [k, snap] of lastGoodByHostRepo.entries()) {
+        if (!k.startsWith(prefix)) continue;
+        lastGoodByHostRepo.set(k, {
+          ...snap,
+          ...patch.presence !== void 0 ? { presence: patch.presence } : {},
+          ...patch.paused !== void 0 ? { paused: patch.paused } : {},
+          refreshedAt: atIso,
+          lastSuccessAt: atIso
+        });
+      }
+    };
     const applyInPlaceSwitchSnapshot = (targetHost, patch) => {
       const baseSnap = lastSnapshotByHost.get(targetHost) ?? lastGoodSnapshotByHost.get(targetHost);
       if (!baseSnap || baseSnap.cliMissing) return null;
@@ -24148,6 +24276,7 @@ function createPluginWorker(deps = {}) {
         },
         true
       );
+      syncHostSwitchInRepoCaches(targetHost, patch, nowIso);
       orca.panels.post("v1.snapshot.updated", updated);
       return updated;
     };
@@ -24167,6 +24296,7 @@ function createPluginWorker(deps = {}) {
           ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
           force: true
         });
+        syncHostSwitchInRepoCaches(targetHost, { presence: mode }, snapshot.refreshedAt);
         orca.panels.post("v1.snapshot.updated", snapshot);
         return {
           ok: true,
@@ -24245,6 +24375,7 @@ function createPluginWorker(deps = {}) {
           ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
           force: true
         });
+        syncHostSwitchInRepoCaches(targetHost, { paused }, snapshot.refreshedAt);
         orca.panels.post("v1.snapshot.updated", snapshot);
         return {
           ok: true,

@@ -5950,4 +5950,522 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("rev-6e5625b6 F1–F4: chains only write-returned hashes, propagates global edits to effective repo policy, syncs pause/presence across repo caches, and preserves inactive repo fieldSources", async () => {
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-rev6e56-")));
+    const prevXdg = process.env["XDG_CONFIG_HOME"];
+    const prevAppData = process.env["APPDATA"];
+    const prevGlobalPolicyEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+    process.env["XDG_CONFIG_HOME"] = join(tmpDir, "xdg");
+    process.env["APPDATA"] = join(tmpDir, "appdata");
+    delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+    try {
+      // --- F1: Chain ONLY from hash returned by the write itself (local global + local repo + paired without write hash) ---
+      const repoA = join(tmpDir, "repo-a");
+      const repoB = join(tmpDir, "repo-b");
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repoA });
+      execFileSync("git", ["init", "-q"], { cwd: repoB });
+
+      expect(saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { enforce: true, review: { max_rounds: 6 } } }).ok).toBe(true);
+      const localGlobalH1 = loadLocalScopedPolicy("global", null).hashes?.global!;
+      expect(localGlobalH1).toBeTruthy();
+
+      expect(saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: repoA, patch: { enforce: true, review: { max_rounds: 6 } } }).ok).toBe(true);
+      const localRepoInit = loadLocalScopedPolicy("repo", repoA);
+      const localRepoH1 = localRepoInit.hashes?.repo!;
+      const localRepoP1 = localRepoInit.layers?.repo!;
+      expect(localRepoH1).toBeTruthy();
+      expect(localRepoP1).toBeTruthy();
+
+      const localHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      let holdLocalSnap = false;
+      let releaseLocalSnap: (() => void) | null = null;
+      let localNowMs = Date.parse("2026-12-08T14:00:00.000Z");
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "local-f1-f3.sqlite"),
+        now: () => localNowMs,
+        discoverHosts: async () => {
+          if (holdLocalSnap) {
+            holdLocalSnap = false;
+            await new Promise<void>((r) => {
+              releaseLocalSnap = r;
+            });
+          }
+          return { hosts: [{ hostId: "local", label: "本地", kind: "local" }] };
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { localHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+
+      // F1a: Local global scope — interleave external editor between Save #1 write and snapshot refresh
+      releaseLocalSnap = null;
+      holdLocalSnap = true;
+      const f1Global1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1, patch: { review: { max_rounds: 7 } } });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(releaseLocalSnap).not.toBeNull();
+      // External editor modifies same key on disk BEFORE snapshot refresh finishes!
+      const extGlobal = saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { review: { max_rounds: 11 } } });
+      expect(extGlobal.ok).toBe(true);
+      const f1Global2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1, patch: { review: { max_rounds: 8 } } });
+      releaseLocalSnap!();
+      const [f1gRes1, f1gRes2] = (await Promise.all([f1Global1, f1Global2])) as V1ActionResult[];
+      expect(f1gRes1?.ok).toBe(true);
+      expect(f1gRes2?.ok).toBe(false);
+      expect(f1gRes2?.conflict).toBe(true);
+      expect(loadLocalScopedPolicy("global", null).review.max_rounds).toBe(11);
+
+      // F1b: Local repo scope — interleave external editor between Save #1 write and snapshot refresh
+      releaseLocalSnap = null;
+      holdLocalSnap = true;
+      const f1Repo1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: repoA, expectHash: localRepoH1, expectPath: localRepoP1, patch: { review: { max_rounds: 7 } } });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(releaseLocalSnap).not.toBeNull();
+      const extRepo = saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: repoA, patch: { review: { max_rounds: 12 } } });
+      expect(extRepo.ok).toBe(true);
+      const f1Repo2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: repoA, expectHash: localRepoH1, expectPath: localRepoP1, patch: { review: { max_rounds: 9 } } });
+      releaseLocalSnap!();
+      const [f1rRes1, f1rRes2] = (await Promise.all([f1Repo1, f1Repo2])) as V1ActionResult[];
+      expect(f1rRes1?.ok).toBe(true);
+      expect(f1rRes2?.ok).toBe(false);
+      expect(f1rRes2?.conflict).toBe(true);
+      expect(loadLocalScopedPolicy("repo", repoA).review.max_rounds).toBe(12);
+
+      // F1c: Paired host response omitting `hash` MUST NOT chain from later snapshot refresh hash
+      const noHashHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      let nhRelease: (() => void) | null = null;
+      let nhSaveCount = 0;
+      const nhSeenExpectHashes: Array<string | undefined> = [];
+      let nhServerHash = "NH1";
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "nohash.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/repo-a", name: "repo-a" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.9.1",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: nhServerHash, repo: null }, policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { enforce: true } },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              nhSaveCount += 1;
+              const ehIdx = args.indexOf("--expect-hash");
+              const eh = ehIdx >= 0 ? args[ehIdx + 1] : undefined;
+              nhSeenExpectHashes.push(eh);
+              if (nhSaveCount === 1) {
+                await new Promise<void>((r) => { nhRelease = r; });
+                nhServerHash = "NH_EXT";
+                // Response omits `hash` completely (simulating CLI without write hash)
+                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml" } } };
+              }
+              if (eh && eh !== nhServerHash) {
+                return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "mismatch" } }, error: "POLICY_CONFLICT" };
+              }
+              return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", hash: "NH_OVERWRITE" } } };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { enforce: true } } } };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { noHashHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      const nh1 = noHashHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "NH1", patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const nh2 = noHashHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "NH1", patch: { review: { max_rounds: 9 } } });
+      nhRelease!();
+      const [nhRes1, nhRes2] = (await Promise.all([nh1, nh2])) as V1ActionResult[];
+      expect(nhRes1?.ok).toBe(true);
+      expect(nhRes2?.ok).toBe(false);
+      expect(nhRes2?.conflict).toBe(true);
+      expect(nhSeenExpectHashes).toEqual(["NH1", "NH1"]);
+
+      // --- F3 (local): Seed /repo-a & /repo-b on local worker, toggle pause & presence on repoB, read repoA via cachedOnly & maxAgeMs ---
+      await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA });
+      await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB });
+      localNowMs += 5_000;
+      const lpPauseRes = (await localHandlers.get("v1.pause.set")!({ hostId: "local", repoRoot: repoB, paused: true })) as V1ActionResult;
+      const lpPresRes = (await localHandlers.get("v1.presence.set")!({ hostId: "local", repoRoot: repoB, mode: "resting" })) as V1ActionResult;
+      expect(lpPauseRes.ok).toBe(true);
+      expect(lpPresRes.ok).toBe(true);
+      const localACached = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA, cachedOnly: true })) as V1PanelSnapshot;
+      const localAMaxAge = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
+      expect(localACached.paused).toBe(true);
+      expect(localACached.presence).toBe("resting");
+      expect(localAMaxAge.paused).toBe(true);
+      expect(localAMaxAge.presence).toBe("resting");
+      // Inverse action from repoA propagates back to repoB
+      expect(((await localHandlers.get("v1.pause.set")!({ hostId: "local", repoRoot: repoA, paused: false })) as V1ActionResult).ok).toBe(true);
+      expect(((await localHandlers.get("v1.presence.set")!({ hostId: "local", repoRoot: repoA, mode: "online" })) as V1ActionResult).ok).toBe(true);
+      const localBCached = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB, cachedOnly: true })) as V1PanelSnapshot;
+      const localBMaxAge = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB, maxAgeMs: 45_000 })) as V1PanelSnapshot;
+      expect(localBCached.paused).toBe(false);
+      expect(localBCached.presence).toBe("online");
+      expect(localBMaxAge.paused).toBe(false);
+      expect(localBMaxAge.presence).toBe("online");
+
+      // --- F2 + F3 (paired) + F4 (inactive repo B fieldSources) ---
+      let pairedNowMs = Date.parse("2026-12-08T15:00:00.000Z");
+      const pairedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const pairedPushes: Array<{ event: string; payload: unknown }> = [];
+      let pairedGlobalEnforce: boolean | undefined = true;
+      let pairedGlobalHash: string | null = "PG1";
+      let pairedPaused = false;
+      let pairedPresence: "online" | "resting" = "online";
+      const pairedRepoA = "/home/dev/repo-a";
+      const pairedRepoB = "/home/dev/repo-b";
+      const pairedRepoC = "/home/dev/repo-c";
+      const repoBReviewerRole = [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }];
+      const repoCReviewerRole = [{ agent: "claude", model: "opus", effort: "high" }];
+
+      const buildEffectivePairedPolicy = (repo: string) => {
+        const effEnforce = pairedGlobalEnforce ?? true;
+        if (repo === pairedRepoA) {
+          return {
+            ok: true,
+            source: "repo",
+            path: `${pairedRepoA}/.owlgate/policy.yaml`,
+            layers: { global: pairedGlobalHash ? "/home/dev/.config/owlgate/policy.yaml" : null, repo: `${pairedRepoA}/.owlgate/policy.yaml` },
+            hashes: { global: pairedGlobalHash, repo: "PRA1" },
+            fieldSources: {
+              enforce: pairedGlobalEnforce !== undefined ? "global" : "default",
+              "review.max_rounds": "repo",
+              "roles.reviewer": "default",
+            },
+            policy: {
+              version: 1,
+              enforce: effEnforce,
+              review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 9, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+              roles: { oracle: [], reviewer: [] },
+              rules: [{ default: null, then: { action: "review" } }],
+            },
+          };
+        }
+        if (repo === pairedRepoB) {
+          return {
+            ok: true,
+            source: "repo",
+            path: `${pairedRepoB}/.owlgate/policy.yaml`,
+            layers: { global: pairedGlobalHash ? "/home/dev/.config/owlgate/policy.yaml" : null, repo: `${pairedRepoB}/.owlgate/policy.yaml` },
+            hashes: { global: pairedGlobalHash, repo: "PRB1" },
+            fieldSources: {
+              enforce: pairedGlobalEnforce !== undefined ? "global" : "default",
+              "review.max_rounds": "default",
+              "roles.reviewer": "repo",
+            },
+            policy: {
+              version: 1,
+              enforce: effEnforce,
+              review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+              roles: { oracle: [], reviewer: repoBReviewerRole },
+              rules: [{ default: null, then: { action: "review" } }],
+            },
+          };
+        }
+        return {
+          ok: true,
+          source: "repo",
+          path: `${pairedRepoC}/.owlgate/policy.yaml`,
+          layers: { global: pairedGlobalHash ? "/home/dev/.config/owlgate/policy.yaml" : null, repo: `${pairedRepoC}/.owlgate/policy.yaml` },
+          hashes: { global: pairedGlobalHash, repo: "PRC1" },
+          fieldSources: {
+            enforce: pairedGlobalEnforce !== undefined ? "global" : "default",
+            "roles.reviewer": "repo",
+            "review.arbitrate_after": "repo",
+          },
+          policy: {
+            version: 1,
+            enforce: effEnforce,
+            review: { reviewer_family: "prefer_cross", arbitrate_after: 2, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+            roles: { oracle: [], reviewer: repoCReviewerRole },
+            rules: [{ default: null, then: { action: "review" } }],
+          },
+        };
+      };
+
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "paired-f2-f4.sqlite"),
+        now: () => pairedNowMs,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [
+            { path: pairedRepoA, name: "repo-a" },
+            { path: pairedRepoB, name: "repo-b" },
+            { path: pairedRepoC, name: "repo-c" },
+          ],
+          runRemote: async (_env, args) => {
+            const repoIdx = args.indexOf("--repo-root") >= 0 ? args.indexOf("--repo-root") : args.indexOf("--repo");
+            const repoArg = repoIdx >= 0 ? args[repoIdx + 1]! : pairedRepoA;
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.9.1",
+                    presence: pairedPresence,
+                    paused: pairedPaused,
+                    reviewers: [],
+                    oracles: [],
+                    policy: buildEffectivePairedPolicy(repoArg),
+                    globalPolicy: {
+                      ok: true,
+                      scope: "global",
+                      path: "/home/dev/.config/owlgate/policy.yaml",
+                      exists: Boolean(pairedGlobalHash),
+                      hash: pairedGlobalHash,
+                      hashes: { global: pairedGlobalHash, repo: null },
+                      layer: pairedGlobalEnforce !== undefined ? { enforce: pairedGlobalEnforce } : {},
+                    },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              if (args.includes("global")) {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "config",
+                    protocol_version: 1,
+                    data: {
+                      scope: "global",
+                      path: "/home/dev/.config/owlgate/policy.yaml",
+                      exists: Boolean(pairedGlobalHash),
+                      hash: pairedGlobalHash,
+                      hashes: { global: pairedGlobalHash, repo: null },
+                      layer: pairedGlobalEnforce !== undefined ? { enforce: pairedGlobalEnforce } : {},
+                    },
+                  },
+                };
+              }
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: buildEffectivePairedPolicy(repoArg),
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              const patchIdx = args.indexOf("--patch");
+              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { enforce?: boolean; review?: Record<string, number> }) : {};
+              if (args.includes("global")) {
+                if (patch.enforce !== undefined) pairedGlobalEnforce = patch.enforce;
+                pairedGlobalHash = "PG2";
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "config",
+                    protocol_version: 1,
+                    data: {
+                      updated: true,
+                      scope: "global",
+                      path: "/home/dev/.config/owlgate/policy.yaml",
+                      hash: pairedGlobalHash,
+                      policy: {
+                        version: 1,
+                        enforce: pairedGlobalEnforce ?? true,
+                        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+                        roles: { oracle: [], reviewer: [] },
+                        rules: [{ default: null, then: { action: "review" } }],
+                      },
+                    },
+                  },
+                };
+              }
+              const basePol = buildEffectivePairedPolicy(repoArg);
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: {
+                    updated: true,
+                    scope: "repo",
+                    path: `${repoArg}/.owlgate/policy.yaml`,
+                    hash: repoArg === pairedRepoB ? "PRB2" : "PRC2",
+                    policy: {
+                      ...basePol.policy,
+                      review: { ...basePol.policy.review, ...(patch.review ?? {}) },
+                    },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "unset") {
+              pairedGlobalEnforce = undefined;
+              pairedGlobalHash = null;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: {
+                    updated: true,
+                    scope: "global",
+                    path: "/home/dev/.config/owlgate/policy.yaml",
+                    hash: "",
+                    policy: {
+                      version: 1,
+                      enforce: true,
+                      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+                      roles: { oracle: [], reviewer: [] },
+                      rules: [{ default: null, then: { action: "review" } }],
+                    },
+                  },
+                },
+              };
+            }
+            if (args[0] === "pause" || args[0] === "resume") {
+              pairedPaused = args[0] === "pause";
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0], protocol_version: 1, data: { paused: pairedPaused } } };
+            }
+            if (args[0] === "presence") {
+              pairedPresence = args[1] === "resting" ? "resting" : "online";
+              return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: pairedPresence } } };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: {
+          handle: (m, fn) => { pairedHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: (event, payload) => { pairedPushes.push({ event, payload }); },
+        },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // Seed paired snapshot on repoA (overrides max_rounds=9, inherits enforce=true)
+      await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA });
+
+      // F2a: Paired global save enforce=false -> action response, push, cachedOnly, and maxAgeMs all reflect policy.enforce=false while preserving repo override max_rounds=9!
+      pairedPushes.length = 0;
+      const gSaveRes = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG1", patch: { enforce: false } })) as V1ActionResult;
+      expect(gSaveRes.ok).toBe(true);
+      expect(gSaveRes.snapshot?.globalPolicy?.enforce).toBe(false);
+      expect(gSaveRes.snapshot?.policy.enforce).toBe(false);
+      expect(gSaveRes.snapshot?.policy.review.max_rounds).toBe(9);
+      const gSavePush = pairedPushes.find((p) => p.event === "v1.snapshot.updated")?.payload as V1PanelSnapshot;
+      expect(gSavePush?.policy.enforce).toBe(false);
+      expect(gSavePush?.policy.review.max_rounds).toBe(9);
+      const aCachedAfterGSave = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, cachedOnly: true })) as V1PanelSnapshot;
+      const aMaxAgeAfterGSave = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
+      expect(aCachedAfterGSave.policy.enforce).toBe(false);
+      expect(aCachedAfterGSave.policy.review.max_rounds).toBe(9);
+      expect(aMaxAgeAfterGSave.policy.enforce).toBe(false);
+      expect(aMaxAgeAfterGSave.policy.review.max_rounds).toBe(9);
+
+      // F2b: Paired global unset enforce (back to default true) -> all views agree enforce=true while max_rounds=9 remains!
+      pairedPushes.length = 0;
+      const gUnsetRes = (await pairedHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG2", keys: ["enforce"] })) as V1ActionResult;
+      expect(gUnsetRes.ok).toBe(true);
+      expect(gUnsetRes.snapshot?.globalPolicy?.enforce).toBe(true);
+      expect(gUnsetRes.snapshot?.policy.enforce).toBe(true);
+      expect(gUnsetRes.snapshot?.policy.review.max_rounds).toBe(9);
+      const aMaxAgeAfterGUnset = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
+      expect(aMaxAgeAfterGUnset.policy.enforce).toBe(true);
+      expect(aMaxAgeAfterGUnset.policy.review.max_rounds).toBe(9);
+
+      // F4a: Keep repoA active, open repoB via v1.config.show (no full repoB snapshot), save unrelated field on repoB -> preserves repoB's roles.reviewer="repo" without copying repoA's review.max_rounds="repo"!
+      const showB = (await pairedHandlers.get("v1.config.show")!({ hostId: "env:Gcp", scope: "repo", repoRoot: pairedRepoB })) as V1ConfigShowResponse;
+      expect(showB.ok).toBe(true);
+      expect(showB.policy.fieldSources?.["roles.reviewer"]).toBe("repo");
+      const saveB = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: pairedRepoB, expectHash: "PRB1", patch: { review: { arbitrate_after: 2 } } })) as V1ActionResult;
+      expect(saveB.ok).toBe(true);
+      expect(saveB.policy?.fieldSources?.["roles.reviewer"]).toBe("repo");
+      expect(saveB.policy?.fieldSources?.["review.arbitrate_after"]).toBe("repo");
+      expect(saveB.policy?.fieldSources?.["review.max_rounds"]).not.toBe("repo");
+
+      // F4b: Saving repoC without prior v1.config.show or snapshot reloads repoC's scoped policy rather than copying repoA's fieldSources!
+      const saveC = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: pairedRepoC, expectHash: "PRC1", patch: { review: { arbitrate_after: 2 } } })) as V1ActionResult;
+      expect(saveC.ok).toBe(true);
+      expect(saveC.policy?.fieldSources?.["roles.reviewer"]).toBe("repo");
+      expect(saveC.policy?.fieldSources?.["review.max_rounds"]).not.toBe("repo");
+
+      // F3 (paired): Both repoA and repoB are cached; pause & set resting while viewing repoB -> reading repoA via cachedOnly & maxAgeMs reflects paused=true & resting!
+      await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB });
+      pairedNowMs += 5_000;
+      expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, paused: true })) as V1ActionResult).ok).toBe(true);
+      expect(((await pairedHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, mode: "resting" })) as V1ActionResult).ok).toBe(true);
+      const pairedACached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, cachedOnly: true })) as V1PanelSnapshot;
+      const pairedAMaxAge = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
+      expect(pairedACached.paused).toBe(true);
+      expect(pairedACached.presence).toBe("resting");
+      expect(pairedAMaxAge.paused).toBe(true);
+      expect(pairedAMaxAge.presence).toBe("resting");
+      // Inverse toggle from repoA updates repoB cache too!
+      expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, paused: false })) as V1ActionResult).ok).toBe(true);
+      expect(((await pairedHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, mode: "online" })) as V1ActionResult).ok).toBe(true);
+      const pairedBCached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, cachedOnly: true })) as V1PanelSnapshot;
+      const pairedBMaxAge = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, maxAgeMs: 45_000 })) as V1PanelSnapshot;
+      expect(pairedBCached.paused).toBe(false);
+      expect(pairedBCached.presence).toBe("online");
+      expect(pairedBMaxAge.paused).toBe(false);
+      expect(pairedBMaxAge.presence).toBe("online");
+    } finally {
+      if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"];
+      else process.env["XDG_CONFIG_HOME"] = prevXdg;
+      if (prevAppData === undefined) delete process.env["APPDATA"];
+      else process.env["APPDATA"] = prevAppData;
+      if (prevGlobalPolicyEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalPolicyEnv;
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

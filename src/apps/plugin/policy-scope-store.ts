@@ -141,14 +141,14 @@ export function loadLocalScopedPolicy(
 }
 
 type LocalMutationResult =
-  | { readonly ok: true; readonly path: string }
+  | { readonly ok: true; readonly path: string; readonly hash?: string }
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
 
 const CONFLICT_MESSAGE = "文件已被其他地方修改，已重新读取";
 const TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
 
 function mapWriteResult(res: ReturnType<typeof applyPolicyPatch>): LocalMutationResult {
-  if (res.ok) return { ok: true, path: res.path };
+  if (res.ok) return { ok: true, path: res.path, hash: res.hash };
   return res.code === "POLICY_CONFLICT"
     ? {
         ok: false,
