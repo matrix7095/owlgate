@@ -126,11 +126,16 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       });
       expect(rep.exitCode).toBe(0);
       expect(rep.output.data?.["reviews"]).toEqual(
-        expect.objectContaining({ total: 1, skipped: 1 }),
+        expect.objectContaining({ total: 1, skipped: 1, withApprovedPlan: 0, withoutApprovedPlan: 1 }),
       );
       expect(rep.output.data?.["oracles"]).toEqual(
         expect.objectContaining({ total: 1, decisions: 1 }),
       );
+      const repPlain = await runCli(["report", "--since", "2026-12-07T00:00:00Z"], {
+        cwd: dir,
+        v1DbPath: dbPath,
+      });
+      expect(repPlain.plainText).toContain("未审方案");
 
       const cfgShow = await runCli(["config", "show", "--json"], { cwd: dir });
       expect(cfgShow.exitCode).toBe(0);

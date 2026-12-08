@@ -1,4 +1,9 @@
 import { basename } from "node:path";
+import type {
+  GuidanceAgentState,
+  GuidanceAgentStatus,
+  GuidanceStatusPayload,
+} from "../../kernel/guidance.js";
 import {
   compareSemver,
   installCliOnPairedEnv,
@@ -563,4 +568,103 @@ export async function installRemoteCli(
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
   const install = ops.installCli ?? ((e) => installCliOnPairedEnv(e));
   return install(envName);
+}
+
+const VALID_GUIDANCE_STATES = new Set<GuidanceAgentState>([
+  "active",
+  "paused_by_switch",
+  "not_installed",
+  "partial",
+  "needs_trust",
+  "unsupported",
+]);
+
+function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusPayload | null {
+  if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
+  const agents: GuidanceAgentStatus[] = [];
+  for (const item of data["agents"]) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const o = item as Record<string, unknown>;
+    const id = typeof o["id"] === "string" ? o["id"] : null;
+    const name = typeof o["name"] === "string" ? o["name"] : id;
+    const rawState = typeof o["state"] === "string" ? o["state"] : "";
+    if (!id || !name || !VALID_GUIDANCE_STATES.has(rawState as GuidanceAgentState)) continue;
+    const configPaths = Array.isArray(o["configPaths"])
+      ? o["configPaths"]
+          .filter((p): p is Record<string, unknown> => Boolean(p) && typeof p === "object")
+          .map((p) => ({
+            path: typeof p["path"] === "string" ? p["path"] : "",
+            installed: p["installed"] === true,
+            ...(typeof p["trusted"] === "boolean" ? { trusted: p["trusted"] } : {}),
+          }))
+          .filter((p) => p.path.length > 0)
+      : [];
+    agents.push({
+      id,
+      name,
+      supported: o["supported"] === true,
+      state: rawState as GuidanceAgentState,
+      reason: typeof o["reason"] === "string" ? o["reason"] : "",
+      actionHint: typeof o["actionHint"] === "string" ? o["actionHint"] : null,
+      configPaths,
+    });
+  }
+  return { enabled: data["enabled"], agents };
+}
+
+function formatRemoteGuidanceError(
+  envName: string,
+  res: RemoteCliResult,
+  fallback: string,
+): string {
+  const code = res.output?.error?.code;
+  const msg = res.output?.error?.message ?? res.error ?? "";
+  if (code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "guidance"')) {
+    return `远端 ${envName} CLI 版本过旧，请先在下方升级 CLI 后使用 Agent 自动提醒。`;
+  }
+  return msg || fallback;
+}
+
+export async function loadRemoteGuidanceStatus(
+  envName: string,
+  ops: RemoteHostOps = {},
+): Promise<{ readonly ok: boolean; readonly status?: GuidanceStatusPayload; readonly error?: string }> {
+  const runRemote = defaultRunRemote(ops);
+  const res = await runRemote(envName, ["guidance", "status"]);
+  if (!res.ok || !res.output?.data) {
+    return { ok: false, error: formatRemoteGuidanceError(envName, res, `读取远端 ${envName} 自动提醒状态失败`) };
+  }
+  const parsed = parseGuidanceStatusData(res.output.data);
+  if (!parsed) {
+    return { ok: false, error: `远端 ${envName} 返回的自动提醒状态格式无法解析` };
+  }
+  return { ok: true, status: parsed };
+}
+
+export async function runRemoteGuidanceAction(
+  envName: string,
+  action: "install" | "uninstall" | "on" | "off",
+  agent: string | undefined,
+  ops: RemoteHostOps = {},
+): Promise<{
+  readonly ok: boolean;
+  readonly status?: GuidanceStatusPayload;
+  readonly warnings?: readonly string[];
+  readonly error?: string;
+}> {
+  const runRemote = defaultRunRemote(ops);
+  const args = ["guidance", action, ...(agent ? ["--agent", agent] : [])];
+  const res = await runRemote(envName, args);
+  if (!res.ok || !res.output?.data) {
+    return { ok: false, error: formatRemoteGuidanceError(envName, res, `远端 ${envName} 执行 guidance ${action} 失败`) };
+  }
+  const parsed = parseGuidanceStatusData(res.output.data);
+  const warnings = Array.isArray(res.output.warnings)
+    ? res.output.warnings.filter((w): w is string => typeof w === "string")
+    : [];
+  return {
+    ok: true,
+    ...(parsed ? { status: parsed } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

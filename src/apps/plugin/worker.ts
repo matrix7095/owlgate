@@ -7,6 +7,8 @@ import type {
   OrcaWorkspaceContext,
 } from "orca/worker";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { parseCliArgs } from "../cli/args.js";
+import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
 import {
   DiagnosticRingBuffer,
   formatDiagnosticReport,
@@ -45,9 +47,11 @@ import {
   buildPairedEnvSnapshot,
   installRemoteCli,
   LAYERED_POLICY_MIN_CLI_VERSION,
+  loadRemoteGuidanceStatus,
   loadRemoteScopedPolicy,
   promoteRemotePolicyKeys,
   ROLE_CROSS_FAMILY_MIN_CLI_VERSION,
+  runRemoteGuidanceAction,
   runRemotePolicyTest,
   saveRemotePolicyPatch,
   setRemotePaused,
@@ -70,6 +74,8 @@ import {
   type V1ConfigShowResponse,
   type V1DiagnosticsExportResponse,
   type V1DiagnosticsListResponse,
+  type V1GuidanceActionResponse,
+  type V1GuidanceStatusResponse,
   type V1JumpRequest,
   type V1JumpResult,
   type V1ModelsListResponse,
@@ -1147,6 +1153,101 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         ok: true,
         message: paused ? "已暂停新的审查与 Oracle 派发" : "已恢复审查与 Oracle 派发",
         snapshot,
+      };
+    });
+
+    orca.panels.handle<{ readonly hostId?: string }, V1GuidanceStatusResponse>(
+      "v1.guidance.status",
+      async (req) => {
+        const targetHost = toHostKey(req?.hostId ?? activeHostId);
+        const parsed = parseHostKey(targetHost);
+        if (parsed.kind === "local") {
+          try {
+            const status = buildGuidanceStatus({
+              ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
+            });
+            return { ok: true, hostId: targetHost, status };
+          } catch (err) {
+            return {
+              ok: false,
+              hostId: targetHost,
+              error: err instanceof Error ? err.message : "读取本机自动提醒状态失败",
+            };
+          }
+        }
+        await ensurePairedHostIdentity(parsed);
+        const remote = await loadRemoteGuidanceStatus(parsed.envName, effectiveRemoteOps);
+        return {
+          ok: remote.ok,
+          hostId: targetHost,
+          ...(remote.status ? { status: remote.status } : {}),
+          ...(remote.error ? { error: remote.error } : {}),
+        };
+      },
+    );
+
+    orca.panels.handle<
+      { readonly hostId?: string; readonly action: "install" | "uninstall" | "on" | "off"; readonly agent?: string },
+      V1GuidanceActionResponse
+    >("v1.guidance.action", async (req) => {
+      const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      const action = req?.action;
+      const agent = typeof req?.agent === "string" && req.agent.trim() ? req.agent.trim() : undefined;
+      if (action !== "install" && action !== "uninstall" && action !== "on" && action !== "off") {
+        return { ok: false, hostId: targetHost, error: "无效的自动提醒操作" };
+      }
+      const parsed = parseHostKey(targetHost);
+      const okLabels: Readonly<Record<typeof action, string>> = {
+        install: agent ? `已为 ${agent} 安装自动提醒钩子` : "已安装自动提醒钩子",
+        uninstall: agent ? `已移除 ${agent} 自动提醒钩子` : "已移除自动提醒钩子",
+        on: "已开启自动提醒",
+        off: "已关闭自动提醒",
+      };
+      if (parsed.kind === "local") {
+        try {
+          const argv = ["guidance", action, ...(agent ? ["--agent", agent] : [])];
+          const res = handleGuidance(parseCliArgs(argv), {
+            cwd: process.cwd(),
+            ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
+          });
+          if (res.exitCode !== 0 || !res.output.ok) {
+            return {
+              ok: false,
+              hostId: targetHost,
+              error: res.output.error?.message ?? "更新自动提醒配置失败",
+            };
+          }
+          const status = buildGuidanceStatus({
+            ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
+          });
+          const warnings = res.output.warnings ?? [];
+          return {
+            ok: true,
+            hostId: targetHost,
+            status,
+            message: warnings.length > 0 ? `${okLabels[action]}（${warnings[0]}）` : okLabels[action],
+            ...(warnings.length > 0 ? { warnings } : {}),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            hostId: targetHost,
+            error: err instanceof Error ? err.message : "更新自动提醒配置失败",
+          };
+        }
+      }
+      await ensurePairedHostIdentity(parsed);
+      const remote = await runRemoteGuidanceAction(parsed.envName, action, agent, effectiveRemoteOps);
+      if (!remote.ok) {
+        return { ok: false, hostId: targetHost, error: remote.error ?? "远端更新自动提醒失败" };
+      }
+      const warnings = remote.warnings ?? [];
+      return {
+        ok: true,
+        hostId: targetHost,
+        ...(remote.status ? { status: remote.status } : {}),
+        message: warnings.length > 0 ? `${okLabels[action]}（${warnings[0]}）` : okLabels[action],
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     });
 

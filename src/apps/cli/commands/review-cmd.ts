@@ -27,7 +27,7 @@ import {
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
-import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import {
   buildReviewerSpec,
@@ -43,6 +43,7 @@ import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import { findCleanSyncPassedCase } from "../../shared/clean-sync.js";
 import {
@@ -308,7 +309,7 @@ export async function handleReview(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
 ): Promise<ReviewCommandResult> {
-  const gateCheck = canInitiateGate(ctx.env ?? process.env);
+  const gateCheck = checkGateInitiationWithDb(ctx);
   if (!gateCheck.allowed) {
     return failReview("RECURSIVE_GATE_BLOCKED", gateCheck.reason, 2);
   }

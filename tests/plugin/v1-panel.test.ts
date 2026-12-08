@@ -2517,4 +2517,138 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const afterSaveSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
     expect(afterSaveSwitch.props["checked"]).toBe(false);
   });
+
+  it("renders Settings -> System Agent auto-reminder card across all 6 states, triggers actions, handles old remote CLI, and resets cleanly on switchHost", async () => {
+    const basePol: V1PanelSnapshot["policy"] = {
+      source: "global",
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const mkSnap = (hostId: string, repoRoot: string): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false, platform: "darwin" },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false, platform: "linux" },
+      ],
+      repos: [{ path: repoRoot, name: "owlgate" }],
+      repoRoot,
+      pluginVersion: "1.8.0",
+      cliVersion: "1.8.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: basePol,
+      globalPolicy: basePol,
+      lastSuccessAt: "2026-12-08T05:00:00.000Z",
+      refreshedAt: "2026-12-08T05:00:00.000Z",
+    });
+
+    const actionCalls: Array<{ hostId?: string; action?: string; agent?: string }> = [];
+    const localAgents = [
+      { id: "claude", name: "Claude", supported: true, state: "active", reason: "已生效", actionHint: null, configPaths: [] },
+      { id: "codex", name: "Codex", supported: true, state: "needs_trust", reason: "待确认信任", actionHint: "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。", configPaths: [] },
+      { id: "antigravity", name: "Antigravity", supported: true, state: "partial", reason: "部分生效", actionHint: "点击补齐以安装缺失配置。", configPaths: [] },
+      { id: "gemini", name: "Gemini", supported: true, state: "not_installed", reason: "未安装", actionHint: "点击安装启用提醒。", configPaths: [] },
+      { id: "qwen", name: "Qwen", supported: true, state: "paused_by_switch", reason: "全局开关已关闭", actionHint: "打开启用开关即可恢复。", configPaths: [] },
+      { id: "cursor", name: "Cursor", supported: false, state: "unsupported", reason: "当前版本暂不支持该 Agent 的自动提醒钩子", actionHint: "请通过 owlgate skill 手动执行方案评审与代码审查。", configPaths: [] },
+    ];
+    let enabled = true;
+
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/local" }),
+      "v1.snapshot": (p) => {
+        const hostId = (p as { hostId?: string } | undefined)?.hostId ?? "local";
+        return hostId === "env:Gcp" ? mkSnap("env:Gcp", "/gcp") : mkSnap("local", "/local");
+      },
+      "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
+      "diagnostics.list": () => ({ entries: [], reportText: "" }),
+      "v1.guidance.status": (p) => {
+        const hostId = (p as { hostId?: string })?.hostId ?? "local";
+        if (hostId === "env:Gcp") {
+          return {
+            ok: false,
+            hostId,
+            error: "远端 Gcp CLI 版本过旧，请先在下方升级 CLI 后使用 Agent 自动提醒。",
+          };
+        }
+        return {
+          ok: true,
+          hostId,
+          status: { enabled, agents: localAgents },
+        };
+      },
+      "v1.guidance.action": (p) => {
+        const req = (p ?? {}) as { hostId?: string; action?: string; agent?: string };
+        actionCalls.push(req);
+        if (req.action === "off") enabled = false;
+        if (req.action === "on") enabled = true;
+        return {
+          ok: true,
+          hostId: req.hostId ?? "local",
+          message: `已执行 ${req.action}`,
+          status: { enabled, agents: localAgents },
+        };
+      },
+    });
+    const flush = async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    };
+
+    h.setup({ subscriptions: [] });
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+    await flush();
+
+    const tree = h.Panel();
+    const txt = collectText(tree);
+    for (const expected of [
+      "Agent 自动提醒",
+      "已生效",
+      "待确认信任",
+      "部分生效",
+      "未安装",
+      "已关闭",
+      "暂不支持",
+      "Cursor",
+      "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。",
+    ]) {
+      expect(txt).toContain(expected);
+    }
+
+    // Toggle global switch -> calls v1.guidance.action { action: "off" }
+    const toggle = findNodes(tree, (n) => n.type === "Switch" && String(n.props["label"]) === "启用自动提醒")[0]!;
+    await (toggle.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    expect(actionCalls[0]).toEqual(expect.objectContaining({ hostId: "local", action: "off" }));
+
+    // Click "补齐" for Antigravity -> calls v1.guidance.action { action: "install", agent: "antigravity" }
+    const repairBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "补齐")[0]!;
+    await (repairBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", agent: "antigravity" }));
+
+    // Click "一键安装" -> calls v1.guidance.action { action: "install" } without agent
+    const installAllBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!;
+    await (installAllBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(actionCalls).toContainEqual({ hostId: "local", action: "install" });
+
+    // Switch host to env:Gcp -> clears local state and shows old remote CLI fallback error
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    await flush();
+    const gcpTxt = collectText(h.Panel());
+    expect(gcpTxt).toContain("远端 Gcp CLI 版本过旧");
+    expect(gcpTxt).not.toContain("Cursor");
+  });
 });

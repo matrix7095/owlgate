@@ -21,6 +21,7 @@ import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../ada
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
+import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
 import {
   DEFAULT_REVIEW_CONFIG,
   decide,
@@ -166,6 +167,24 @@ export interface V1ConfigShowResponse {
   readonly policy: PolicySummaryView;
   readonly error?: string;
 }
+
+export interface V1GuidanceStatusResponse {
+  readonly ok: boolean;
+  readonly hostId: string;
+  readonly status?: GuidanceStatusPayload;
+  readonly error?: string;
+}
+
+export interface V1GuidanceActionResponse {
+  readonly ok: boolean;
+  readonly hostId: string;
+  readonly status?: GuidanceStatusPayload;
+  readonly message?: string;
+  readonly warnings?: readonly string[];
+  readonly error?: string;
+}
+
+export type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload };
 
 export interface OrcaSessionSummary {
   readonly sessionId: string;

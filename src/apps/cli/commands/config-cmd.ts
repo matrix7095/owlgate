@@ -18,7 +18,7 @@ import {
   type WritablePolicyScope,
 } from "../../../adapters/fs/policy-writer.js";
 import { resolveRepoRoot } from "../../../adapters/git/index.js";
-import { canInitiateGate } from "../../../kernel/review-loop.js";
+import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
@@ -190,7 +190,7 @@ export async function handleConfig(
   }
 
   if (sub === "set" || sub === "unset" || sub === "promote") {
-    const gateCheck = canInitiateGate(ctx.env ?? process.env);
+    const gateCheck = checkGateInitiationWithDb(ctx);
     if (!gateCheck.allowed) {
       return errorOutput("config", "RECURSIVE_GATE_BLOCKED", gateCheck.reason, 2);
     }

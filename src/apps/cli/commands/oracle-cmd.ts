@@ -37,7 +37,6 @@ import {
   type AvailableModel,
 } from "../../../kernel/policy.js";
 import {
-  canInitiateGate,
   shouldAutoArbitrateRound,
   stepReviewLoop,
   type ReviewState,
@@ -47,6 +46,7 @@ import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import {
   isWorktreeTampered,
   pollWorkerUntilDone,
@@ -681,7 +681,7 @@ export async function handleOracle(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
-  const gateCheck = canInitiateGate(ctx.env ?? process.env);
+  const gateCheck = checkGateInitiationWithDb(ctx);
   if (!gateCheck.allowed) {
     return errorOutput("oracle", "RECURSIVE_GATE_BLOCKED", gateCheck.reason, 2);
   }

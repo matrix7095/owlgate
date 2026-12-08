@@ -346,6 +346,48 @@ const baseRequests = (snap: V1PanelSnapshot) => ({
   "diagnostics.export": { ok: true, path: "/home/dev/.local/state/owlgate/logs/owlgate-diag.log" },
   "diagnostics.clear": { ok: true },
   "v1.jump": { ok: true, mode: "focused" },
+  "v1.guidance.status": {
+    ok: true,
+    hostId: snap.hostId,
+    status: {
+      enabled: true,
+      agents: [
+        {
+          id: "claude",
+          name: "Claude",
+          supported: true,
+          state: "active",
+          reason: "已生效",
+          actionHint: null,
+          configPaths: [{ path: "/home/dev/.claude/settings.json", exists: true, installed: true, validJson: true, trusted: null }],
+        },
+        {
+          id: "codex",
+          name: "Codex",
+          supported: true,
+          state: "needs_trust",
+          reason: "钩子已写入，等待 Codex 信任确认",
+          actionHint: "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。",
+          configPaths: [{ path: "/home/dev/.codex/hooks.json", exists: true, installed: true, validJson: true, trusted: false }],
+        },
+        {
+          id: "opencode",
+          name: "OpenCode",
+          supported: false,
+          state: "unsupported",
+          reason: "当前版本暂不支持该 Agent 的自动提醒钩子",
+          actionHint: "请通过 owlgate skill 手动执行方案评审与代码审查。",
+          configPaths: [],
+        },
+      ],
+    },
+  },
+  "v1.guidance.action": {
+    ok: true,
+    hostId: snap.hostId,
+    message: "已更新 Agent 自动提醒配置",
+    status: { enabled: true, agents: [] },
+  },
   "v1.policyTest": {
     ok: true,
     action: "review",

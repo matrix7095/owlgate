@@ -267,12 +267,26 @@ export function handleV1Report(
     const humanNeeded = cases.filter((c) => c.status === "human");
     const tampered = reviews.filter((c) => c.status === "tampered");
 
+    const approvedPlanByBranch = new Map<string, string>();
+    for (const c of store.listCases({ role: "oracle", kind: "plan", limit: 500 })) {
+      if (c.status !== "approve" || !c.branch) continue;
+      const key = `${c.repo}::${c.branch}`;
+      if (!approvedPlanByBranch.has(key)) approvedPlanByBranch.set(key, c.caseId);
+    }
+
     const sameFamilyCases: string[] = [];
     const skipDetails: Array<{ readonly caseId: string; readonly branch: string | null; readonly reason: string }> = [];
+    const reviewPlanCoverage: Array<{
+      readonly caseId: string;
+      readonly branch: string | null;
+      readonly planCaseId: string | null;
+    }> = [];
     for (const c of reviews) {
       const rounds = store.listRounds(c.caseId);
       const last = latestRound(rounds);
       if (isSameFamilyReason(last?.reason)) sameFamilyCases.push(c.caseId);
+      const planCaseId = c.branch ? (approvedPlanByBranch.get(`${c.repo}::${c.branch}`) ?? null) : null;
+      reviewPlanCoverage.push({ caseId: c.caseId, branch: c.branch, planCaseId });
       if (c.status === "skipped") {
         skipDetails.push({
           caseId: c.caseId,
@@ -281,6 +295,7 @@ export function handleV1Report(
         });
       }
     }
+    const plannedReviewsCount = reviewPlanCoverage.filter((r) => r.planCaseId !== null).length;
 
     const oracleSummary = oracles.map((c) => {
       const last = latestRound(store.listRounds(c.caseId));
@@ -304,7 +319,10 @@ export function handleV1Report(
         skipped: skipped.length,
         tampered: tampered.length,
         sameFamilyFallbacks: sameFamilyCases.length,
+        withApprovedPlan: plannedReviewsCount,
+        withoutApprovedPlan: reviews.length - plannedReviewsCount,
       },
+      planCoverage: reviewPlanCoverage,
       oracles: {
         total: oracles.length,
         plans: oracles.filter((c) => c.kind === "plan").length,
@@ -325,8 +343,12 @@ export function handleV1Report(
     const lines = [
       `OwlGate 简报（自 ${sinceIso}）`,
       `- Reviewer: 共 ${reviews.length} 次（PASS ${passed.length} / BLOCK ${blocked.length} / 跳过 ${skipped.length} / 篡改 ${tampered.length} / 同家族降级 ${sameFamilyCases.length}）`,
+      `- 方案覆盖: 已审方案 ${plannedReviewsCount} / 未审方案 ${reviews.length - plannedReviewsCount}`,
       `- Oracle: 共 ${oracles.length} 次（方案 ${summary.oracles.plans} / 决策 ${summary.oracles.decisions} / 仲裁 ${summary.oracles.arbitrations}）`,
       `- 需人工介入: ${humanNeeded.length} 项`,
+      ...reviewPlanCoverage.map((r) =>
+        `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `已审方案 ${r.planCaseId}` : "未审方案"}`,
+      ),
       ...skipDetails.map((s) => `  · 跳过 ${s.branch ?? s.caseId}: ${s.reason}`),
       ...humanNeeded.map((h) => `  · 待人处理 [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
     ];
