@@ -8,12 +8,15 @@ export type GuidanceAgentState =
   | "not_installed"
   | "partial"
   | "needs_trust"
+  | "disabled_by_user"
   | "unsupported";
 
 export interface GuidanceConfigPathStatus {
   readonly path: string;
   readonly installed: boolean;
   readonly trusted?: boolean;
+  /** Codex only: the user explicitly set `enabled = false` for an OwlGate hook slot. */
+  readonly disabled?: boolean;
 }
 
 export interface GuidanceAgentStatus {
@@ -42,7 +45,8 @@ export const OWLGATE_GUIDANCE_TIMEOUT_SEC = 5;
 export const CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed";
 export const CODEX_INERT_CMD_WIN32 = "rem owlgate-guidance-removed";
 
-const OWLGATE_REMIND_MARKER = "owlgate remind --client ";
+// Matches the bare `owlgate remind` form and the pinned `'<interp>' '<.../owlgate[.bundle].mjs>' remind` form.
+const OWLGATE_REMIND_MARKER_RE = /owlgate(?:(?:\.bundle)?\.mjs')? remind --client /;
 const OWLGATE_REMOVED_MARKER = "owlgate-guidance-removed";
 
 export function isSupportedGuidanceAgent(id: string): id is GuidanceAgentId {
@@ -59,11 +63,39 @@ export function agentIdToRemindClient(agentId: GuidanceAgentId): GuidanceClient 
   return agentId === "antigravity" ? "agy" : agentId;
 }
 
+/** Absolute interpreter + OwlGate entry a Codex hook is pinned to (POSIX only). */
+export interface GuidanceHookLauncher {
+  readonly interp: string;
+  readonly entry: string;
+  readonly electron: boolean;
+  /** PATH the reminder runs with (it shells out to git), so project PATH entries cannot inject tools. */
+  readonly path: string;
+}
+
+const POSIX_SAFE_QUOTED_PATH_RE = /^\/[^'\\\u0000-\u001f\u007f]*$/;
+
+export function isPosixSafeLauncherPath(p: string): boolean {
+  return POSIX_SAFE_QUOTED_PATH_RE.test(p);
+}
+
 export function buildGuidanceHookCommand(
   client: GuidanceClient,
   event: GuidanceEvent,
   platform: string,
+  launcher?: GuidanceHookLauncher,
 ): string {
+  if (launcher && platform !== "win32") {
+    if (
+      !isPosixSafeLauncherPath(launcher.interp) ||
+      !isPosixSafeLauncherPath(launcher.entry) ||
+      !launcher.path.split(":").every((d) => isPosixSafeLauncherPath(d))
+    ) {
+      throw new Error("launcher paths must be absolute and free of quotes, backslashes and control characters");
+    }
+    const env = `${launcher.electron ? "ELECTRON_RUN_AS_NODE=1 " : ""}PATH='${launcher.path}' `;
+    const run = `${env}'${launcher.interp}' '${launcher.entry}' remind --client ${client} --event ${event}`;
+    return `[ "\${OWLGATE_ACTIVE:-}" = "1" ] && printf '{}\\n' || { [ -x '${launcher.interp}' ] && [ -f '${launcher.entry}' ] && ${run} || printf '{}\\n'; }`;
+  }
   const baseCmd = `owlgate remind --client ${client} --event ${event}`;
   if (platform === "win32") {
     if (client === "agy") {
@@ -75,7 +107,7 @@ export function buildGuidanceHookCommand(
 }
 
 export function isActiveOwlgateHookCommand(cmd: unknown): boolean {
-  return typeof cmd === "string" && cmd.includes(OWLGATE_REMIND_MARKER);
+  return typeof cmd === "string" && OWLGATE_REMIND_MARKER_RE.test(cmd);
 }
 
 export function isRemovedOwlgateHookCommand(cmd: unknown): boolean {
@@ -260,6 +292,43 @@ export interface CodexHookSlot {
   readonly trustEvent: "session_start" | "user_prompt_submit";
   readonly groupIdx: number;
   readonly hookIdx: number;
+  /** Canonical JSON of the identity Codex hashes for `trusted_hash` (hash it with SHA-256). */
+  readonly identity: string;
+}
+
+function sortKeysDeep(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeysDeep);
+  if (isPlainObject(v)) {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v).sort()) out[k] = sortKeysDeep(v[k]);
+    return out;
+  }
+  return v;
+}
+
+/**
+ * Identity Codex hashes into `trusted_hash` (verified against codex-cli 0.174.0 and Orca's entries):
+ * `sha256` of sorted-key JSON `{event_name, hooks:[{type, command, timeout, async, statusMessage?}], matcher?}`.
+ * Matcher counts for session_start only; timeout defaults to 600 and is at least 1.
+ */
+export function codexHookIdentity(
+  trustEvent: CodexHookSlot["trustEvent"],
+  group: Record<string, unknown>,
+  handler: Record<string, unknown>,
+): string {
+  const rawTimeout = typeof handler["timeout"] === "number" ? handler["timeout"] : 600;
+  const h: Record<string, unknown> = {
+    type: typeof handler["type"] === "string" ? handler["type"] : "command",
+    command: handler["command"],
+    timeout: Math.max(1, rawTimeout),
+    async: handler["async"] === true,
+  };
+  if (typeof handler["statusMessage"] === "string") h["statusMessage"] = handler["statusMessage"];
+  const identity: Record<string, unknown> = { event_name: trustEvent, hooks: [h] };
+  if (trustEvent === "session_start" && typeof group["matcher"] === "string") {
+    identity["matcher"] = group["matcher"];
+  }
+  return JSON.stringify(sortKeysDeep(identity));
 }
 
 const CODEX_HOOK_SPECS: readonly {
@@ -297,6 +366,7 @@ export function inspectCodexHooks(raw: unknown): {
             trustEvent: spec.trustEvent,
             groupIdx: gIdx,
             hookIdx: hIdx,
+            identity: codexHookIdentity(spec.trustEvent, group, h),
           });
           foundEvent = true;
         }
@@ -314,17 +384,30 @@ export function inspectCodexHooks(raw: unknown): {
 export function mergeCodexHooks(
   raw: unknown,
   platform: string,
+  launcher?: GuidanceHookLauncher,
 ): Record<string, unknown> {
+  return mergeCodexHooksWithSlots(raw, platform, launcher).next;
+}
+
+/** Like {@link mergeCodexHooks}, also returning the exact slots this call wrote (one per event). */
+export function mergeCodexHooksWithSlots(
+  raw: unknown,
+  platform: string,
+  launcher?: GuidanceHookLauncher,
+): { readonly next: Record<string, unknown>; readonly slots: readonly CodexHookSlot[] } {
+  const slots: CodexHookSlot[] = [];
   const next = isPlainObject(raw) ? cloneJson(raw) : {};
   const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of CODEX_HOOK_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...(hooksObj[spec.eventKey] as unknown[])] : [];
     const newHandler = {
       type: "command",
-      command: buildGuidanceHookCommand("codex", spec.event, platform),
+      command: buildGuidanceHookCommand("codex", spec.event, platform, launcher),
       timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
       statusMessage: "OwlGate guidance",
     };
+    let groupIdx: number;
+    let hookIdx: number;
     const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
     if (idx >= 0) {
       const group = existing[idx] as Record<string, unknown>;
@@ -336,17 +419,29 @@ export function mergeCodexHooks(
           : origHooks.findIndex((h) => isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"]));
       if (targetIdx >= 0) {
         origHooks[targetIdx] = newHandler;
+        hookIdx = targetIdx;
       } else {
         origHooks.push(newHandler);
+        hookIdx = origHooks.length - 1;
       }
       existing[idx] = { ...group, hooks: origHooks };
+      groupIdx = idx;
     } else {
       existing.push({ hooks: [newHandler] });
+      groupIdx = existing.length - 1;
+      hookIdx = 0;
     }
     hooksObj[spec.eventKey] = existing;
+    slots.push({
+      eventKey: spec.eventKey,
+      trustEvent: spec.trustEvent,
+      groupIdx,
+      hookIdx,
+      identity: codexHookIdentity(spec.trustEvent, existing[groupIdx] as Record<string, unknown>, newHandler),
+    });
   }
   next["hooks"] = hooksObj;
-  return next;
+  return { next, slots };
 }
 
 /**
@@ -462,67 +557,150 @@ function unescapeTomlBasicString(raw: string): string {
   return out;
 }
 
+export interface CodexHookTrustEntry {
+  readonly enabled?: boolean;
+  readonly trustedHash?: string;
+}
+
 /**
- * Narrow read-only scanner for `[hooks.state."<hooksJsonPath>:<event>:<g>:<h>"]` sections
- * in Codex `config.toml`, returning keys where `enabled = true`.
+ * Narrow read-only scanner for `[hooks.state."<hooksJsonPath>:<event>:<g>:<h>"]` sections in Codex
+ * `config.toml`. Field names may be bare or quoted. Never used to write.
  */
-export function parseCodexTrustedHookKeys(tomlText: string): ReadonlySet<string> {
-  const trusted = new Set<string>();
-  const lines = tomlText.split(/\r?\n/);
+export function parseCodexHookTrustState(tomlText: string): ReadonlyMap<string, CodexHookTrustEntry> {
+  const out = new Map<string, CodexHookTrustEntry>();
   let currentKey: string | null = null;
-  let currentEnabled = false;
+  let enabled: boolean | undefined;
+  let trustedHash: string | undefined;
 
   const flush = () => {
-    if (currentKey !== null && currentEnabled) {
-      trusted.add(currentKey);
+    if (currentKey !== null) {
+      out.set(currentKey, {
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(trustedHash !== undefined ? { trustedHash } : {}),
+      });
     }
   };
 
-  for (const rawLine of lines) {
+  for (const rawLine of tomlText.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
 
     if (trimmed.startsWith("[")) {
       flush();
       currentKey = null;
-      currentEnabled = false;
+      enabled = undefined;
+      trustedHash = undefined;
       const basicMatch = trimmed.match(/^\[\s*hooks\.state\."((?:[^"\\]|\\.)+)"\s*\](?:\s*#.*)?$/);
       if (basicMatch?.[1]) {
         currentKey = unescapeTomlBasicString(basicMatch[1]);
         continue;
       }
       const literalMatch = trimmed.match(/^\[\s*hooks\.state\.'([^']+)'\s*\](?:\s*#.*)?$/);
-      if (literalMatch?.[1]) {
-        currentKey = literalMatch[1];
-      }
+      if (literalMatch?.[1]) currentKey = literalMatch[1];
       continue;
     }
 
     if (currentKey !== null) {
-      const eq = trimmed.match(/^enabled\s*=\s*(true|false)(?:\s*#.*)?$/);
-      if (eq) {
-        currentEnabled = eq[1] === "true";
+      const en = trimmed.match(/^(?:enabled|"enabled"|'enabled')\s*=\s*(true|false)(?:\s*#.*)?$/);
+      if (en) {
+        enabled = en[1] === "true";
+        continue;
       }
+      const th = trimmed.match(/^(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"([^"\\]*)"|'([^']*)')(?:\s*#.*)?$/);
+      if (th) trustedHash = th[1] ?? th[2];
     }
   }
   flush();
-  return trusted;
+  return out;
 }
 
-export function areCodexSlotsTrusted(
+/**
+ * Result of asking Codex to trust OwlGate's freshly written hooks.
+ * - skipped: no trust edit was sent (reason says why).
+ * - unchanged: nothing needed sending (already trusted and/or explicitly disabled).
+ * - granted: edit sent and every non-disabled slot re-listed as trusted with the expected hash.
+ * - unconfirmed: edit sent but not fully confirmed; `persistedOnly` keys have the expected hash on
+ *   disk (the write landed) without a confirming re-list.
+ */
+export interface CodexTrustReceipt {
+  readonly state: "skipped" | "unchanged" | "granted" | "unconfirmed";
+  readonly reason?: string;
+  readonly configPath?: string;
+  readonly confirmed: readonly string[];
+  readonly disabled: readonly string[];
+  readonly unresolved: readonly string[];
+  readonly persistedOnly: readonly string[];
+}
+
+/** Human-readable lines for a receipt, shared by the CLI and the panel. */
+export function formatCodexTrustReceipt(r: CodexTrustReceipt): string[] {
+  const lines: string[] = [];
+  const allDisabled = r.disabled.length > 0 && r.confirmed.length === 0 && r.unresolved.length === 0 && r.persistedOnly.length === 0;
+  if (r.state === "granted") lines.push(`Codex 钩子已自动信任${r.configPath ? `：${r.configPath}` : ""}`);
+  else if (r.state === "unchanged" && !allDisabled) lines.push("Codex 钩子已处于信任状态");
+  else if (r.state === "skipped") lines.push(`Codex 自动信任未执行（${r.reason ?? "未知原因"}），请在 Codex 中运行 /hooks 确认信任`);
+  else if (r.state === "unconfirmed") {
+    lines.push(`Codex 自动信任未能确认（${r.reason ?? "复查未通过"}），请在 Codex 中运行 /hooks 检查`);
+    for (const k of r.persistedOnly) lines.push(`  已写入但未确认：${k}`);
+    for (const k of r.unresolved) lines.push(`  未确认：${k}`);
+  }
+  for (const k of r.disabled) lines.push(`Codex 钩子被显式禁用，未自动启用：${k}`);
+  return lines;
+}
+
+/** Panel toast text for a guidance action: the receipt lines win over generic warnings. */
+export function guidanceActionMessage(
+  label: string,
+  receipt: CodexTrustReceipt | null,
+  warnings: readonly string[],
+): string {
+  const detail = receipt ? formatCodexTrustReceipt(receipt).join("；") : (warnings[0] ?? "");
+  return detail ? `${label}（${detail}）` : label;
+}
+
+export function parseCodexTrustReceipt(raw: unknown): CodexTrustReceipt | null {
+  if (!isPlainObject(raw)) return null;
+  const state = raw["state"];
+  if (state !== "skipped" && state !== "unchanged" && state !== "granted" && state !== "unconfirmed") return null;
+  const strs = (v: unknown): string[] | null =>
+    Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
+  const confirmed = strs(raw["confirmed"]);
+  const disabled = strs(raw["disabled"]);
+  const unresolved = strs(raw["unresolved"]);
+  const persistedOnly = strs(raw["persistedOnly"]);
+  if (!confirmed || !disabled || !unresolved || !persistedOnly) return null;
+  return {
+    state,
+    ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}),
+    ...(typeof raw["configPath"] === "string" ? { configPath: raw["configPath"] } : {}),
+    confirmed,
+    disabled,
+    unresolved,
+    persistedOnly,
+  };
+}
+
+export type CodexSlotsTrust = "trusted" | "untrusted" | "disabled";
+
+/**
+ * Trust of OwlGate's Codex slots, keyed by the canonical hooks.json path Codex uses. A slot counts
+ * as trusted only when its stored `trusted_hash` equals the hash of its current identity and it is
+ * not explicitly disabled. `hashOf` is injected (SHA-256) to keep the kernel free of crypto.
+ */
+export function codexSlotsTrust(
   hooksJsonPath: string,
   slots: readonly CodexHookSlot[],
-  trustedKeys: ReadonlySet<string>,
-): boolean {
-  if (slots.length === 0) return false;
-  const altPath = hooksJsonPath.includes("\\")
-    ? hooksJsonPath.replace(/\\/g, "/")
-    : hooksJsonPath.replace(/\//g, "\\");
-  return slots.every((slot) => {
-    const k1 = `${hooksJsonPath}:${slot.trustEvent}:${slot.groupIdx}:${slot.hookIdx}`;
-    const k2 = `${altPath}:${slot.trustEvent}:${slot.groupIdx}:${slot.hookIdx}`;
-    return trustedKeys.has(k1) || trustedKeys.has(k2);
-  });
+  state: ReadonlyMap<string, CodexHookTrustEntry>,
+  hashOf: (identity: string) => string,
+): CodexSlotsTrust {
+  if (slots.length === 0) return "untrusted";
+  let allTrusted = true;
+  for (const slot of slots) {
+    const entry = state.get(`${hooksJsonPath}:${slot.trustEvent}:${slot.groupIdx}:${slot.hookIdx}`);
+    if (entry?.enabled === false) return "disabled";
+    if (entry?.trustedHash !== hashOf(slot.identity)) allTrusted = false;
+  }
+  return allTrusted ? "trusted" : "untrusted";
 }
 
 // ---------------------------------------------------------------------------
@@ -571,6 +749,18 @@ export function summarizeAgentGuidanceStatus(input: {
       state: "partial",
       reason: `已有 ${installedCount}/${paths.length} 个配置文件挂载钩子，部分配置副本缺失`,
       actionHint: `点击「补齐」或运行 owlgate guidance install --agent ${id}`,
+      configPaths: paths,
+    };
+  }
+
+  if (id === "codex" && paths.some((p) => p.disabled === true)) {
+    return {
+      id,
+      name: input.name,
+      supported: true,
+      state: "disabled_by_user",
+      reason: "Codex 中 OwlGate 钩子被显式禁用（enabled = false），未自动启用",
+      actionHint: "如需启用，请在 Codex 中运行 /hooks 启用 OwlGate 钩子",
       configPaths: paths,
     };
   }

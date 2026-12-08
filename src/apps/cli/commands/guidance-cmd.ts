@@ -6,6 +6,7 @@ import {
   discoverCodexHookLocations,
   inspectClientGuidanceHooks,
   installClientGuidanceHooks,
+  trustInstalledCodexHooks,
   uninstallClientGuidanceHooks,
   type ClientHooksOptions,
 } from "../../../adapters/fs/client-hooks.js";
@@ -15,10 +16,12 @@ import { listInstalledOrcaAgents } from "../../../adapters/orca-cli/index.js";
 import { readRemindDbState } from "../../../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
+  formatCodexTrustReceipt,
   isSupportedGuidanceAgent,
   normalizeGuidanceAgentId,
   summarizeAgentGuidanceStatus,
   SUPPORTED_GUIDANCE_AGENTS,
+  type CodexTrustReceipt,
   type GuidanceAgentId,
   type GuidanceAgentStatus,
   type GuidanceStatusPayload,
@@ -167,6 +170,7 @@ function formatGuidanceStatusText(status: GuidanceStatusPayload): string {
     not_installed: "未安装",
     partial: "部分生效",
     needs_trust: "待确认信任",
+    disabled_by_user: "已被禁用",
     unsupported: "暂不支持",
   };
   const lines = [
@@ -204,11 +208,17 @@ function resolveTargetAgents(
   };
 }
 
-export function handleGuidance(
+export async function handleGuidance(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
-  extraOpts?: { readonly installedAgents?: readonly { readonly id: string; readonly name: string }[]; readonly homeDir?: string; readonly platform?: NodeJS.Platform },
-): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+  extraOpts?: {
+    readonly installedAgents?: readonly { readonly id: string; readonly name: string }[];
+    readonly homeDir?: string;
+    readonly platform?: NodeJS.Platform;
+    readonly launcherInput?: ClientHooksOptions["launcherInput"];
+    readonly openCodexSession?: ClientHooksOptions["openCodexSession"];
+  },
+): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const sub = (args.positionals[1] ?? "status").toLowerCase();
   const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
   const baseOpts: GuidanceRuntimeOptions = {
@@ -217,6 +227,8 @@ export function handleGuidance(
     ...(extraOpts?.installedAgents ? { installedAgents: extraOpts.installedAgents } : {}),
     ...(extraOpts?.homeDir ? { homeDir: extraOpts.homeDir } : {}),
     ...(extraOpts?.platform ? { platform: extraOpts.platform } : {}),
+    ...(extraOpts?.launcherInput ? { launcherInput: extraOpts.launcherInput } : {}),
+    ...(extraOpts?.openCodexSession ? { openCodexSession: extraOpts.openCodexSession } : {}),
   };
 
   if (sub === "status") {
@@ -248,6 +260,7 @@ export function handleGuidance(
     const updatedPaths: string[] = [];
     const warnings: string[] = [];
     let preservedInertSlots = 0;
+    let codexTrust: CodexTrustReceipt | undefined;
 
     for (const agentId of targetRes.targets) {
       const res =
@@ -257,6 +270,9 @@ export function handleGuidance(
       updatedPaths.push(...res.updatedPaths);
       preservedInertSlots += res.preservedInertSlots;
       warnings.push(...res.warnings);
+      if (res.codexPending) {
+        codexTrust = await trustInstalledCodexHooks(res.codexPending, baseOpts);
+      }
     }
 
     if (targetRes.targets.length === 0) {
@@ -284,14 +300,19 @@ export function handleGuidance(
         targets: targetRes.targets,
         updatedPaths,
         preservedInertSlots,
+        ...(codexTrust ? { codexTrust } : {}),
         ...status,
       },
       warnings,
     );
-    const warnLines = warnings.map((w) => `注意：${w}`);
+    const extraLines = [
+      ...(updatedPaths.length > 0 ? [`已更新：${updatedPaths.join("、")}`] : []),
+      ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []),
+      ...warnings.map((w) => `注意：${w}`),
+    ];
     return {
       ...res,
-      plainText: `${formatGuidanceStatusText(status)}${warnLines.length > 0 ? `${warnLines.join("\n")}\n` : ""}`,
+      plainText: `${formatGuidanceStatusText(status)}${extraLines.length > 0 ? `${extraLines.join("\n")}\n` : ""}`,
     };
   }
 
