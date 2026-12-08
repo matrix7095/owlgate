@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -212,6 +212,47 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
       expect(promPlain.exitCode).toBe(0);
       expect(promPlain.plainText ?? "").toContain(globalPath);
       expect(promPlain.plainText ?? "").toContain("Warning:");
+
+      // F8: promoting "review" when repo only sets cross_family.reviewer must NOT move cross_family.reviewer
+      const repoF8 = join(dir, "repo-f8");
+      mkdirSync(repoF8, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoF8, stdio: "ignore" });
+      expect(setPolicyKey({ scope: "global", key: "cross_family.reviewer", value: "prefer_cross", env }).ok).toBe(true);
+      expect(setPolicyKey({ repoRoot: repoF8, scope: "repo", key: "cross_family.reviewer", value: "require_cross", env }).ok).toBe(true);
+      const promEmptyReview = promotePolicyKeys({ repoRoot: repoF8, keys: ["review"], env });
+      expect(promEmptyReview.ok).toBe(false);
+      if (!promEmptyReview.ok) expect(promEmptyReview.code).toBe("KEY_NOT_FOUND");
+      const globalAfterF8 = readFileSync(globalPath, "utf8");
+      expect(globalAfterF8).toContain("reviewer: prefer_cross");
+
+      // F9: ENOTDIR when creating lock parent directory returns structured IO_ERROR instead of throwing
+      const fileAsParent = join(dir, "not-a-dir");
+      writeFileSync(fileAsParent, "x", "utf8");
+      const badParentRes = setPolicyKey({
+        scope: "global",
+        key: "review.max_rounds",
+        value: 4,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: join(fileAsParent, "sub", "policy.yaml") },
+      });
+      expect(badParentRes.ok).toBe(false);
+      if (!badParentRes.ok) expect(badParentRes.code).toBe("IO_ERROR");
+
+      // F1 (live lock owner): an old lock owned by a live PID must NOT be stolen
+      const liveLockedGlobal = join(dir, "live-locked.yaml");
+      const liveLockPath = `${liveLockedGlobal}.lock`;
+      writeFileSync(liveLockPath, JSON.stringify({ pid: process.pid, token: "other-owner" }), "utf8");
+      const oldDate = new Date(Date.now() - 60_000);
+      utimesSync(liveLockPath, oldDate, oldDate);
+      const liveBlocked = setPolicyKey({
+        scope: "global",
+        key: "review.max_rounds",
+        value: 5,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: liveLockedGlobal },
+      });
+      expect(liveBlocked.ok).toBe(false);
+      if (!liveBlocked.ok) expect(liveBlocked.code).toBe("POLICY_CONFLICT");
+      expect(existsSync(liveLockPath)).toBe(true);
+      rmSync(liveLockPath, { force: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

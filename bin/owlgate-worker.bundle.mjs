@@ -16237,7 +16237,8 @@ import {
   renameSync,
   rmSync,
   statSync as statSync3,
-  writeFileSync as writeFileSync3
+  writeFileSync as writeFileSync3,
+  writeSync
 } from "node:fs";
 import { dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
 function isPlainObject(v) {
@@ -16264,18 +16265,41 @@ function sleepSyncMs(ms) {
     }
   }
 }
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function readLockOwner(lockPath) {
+  try {
+    const parsed = JSON.parse(readFileSync6(lockPath, "utf8"));
+    return {
+      ...typeof parsed.pid === "number" ? { pid: parsed.pid } : {},
+      ...typeof parsed.token === "string" ? { token: parsed.token } : {}
+    };
+  } catch {
+    return null;
+  }
+}
 function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
   const uniqueSorted = [...new Set(targetPaths.map((p) => resolve4(p)))].sort();
   const acquired = [];
   const releaseAll = () => {
     for (let i = acquired.length - 1; i >= 0; i--) {
-      const { lockPath, fd } = acquired[i];
+      const { lockPath, fd, token } = acquired[i];
       try {
         closeSync(fd);
       } catch {
       }
       try {
-        rmSync(lockPath, { force: true });
+        const current = readLockOwner(lockPath);
+        if (current?.token === token) {
+          rmSync(lockPath, { force: true });
+        }
       } catch {
       }
       HELD_POLICY_LOCKS.delete(lockPath);
@@ -16292,16 +16316,34 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
           error: `Policy file ${target} is currently locked by another concurrent write.`
         };
       }
-      mkdirSync4(dirname5(lockPath), { recursive: true });
+      try {
+        mkdirSync4(dirname5(lockPath), { recursive: true });
+      } catch (err) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "IO_ERROR",
+          error: `Failed to create policy directory for ${target}: ${err instanceof Error ? err.message : String(err)}`
+        };
+      }
       if (repoRootForExclude && target === resolve4(join8(repoRootForExclude, POLICY_REL_PATH))) {
         ensureRepoBackupExcluded(repoRootForExclude);
       }
+      const token = randomBytes(8).toString("hex");
       let fd = null;
       for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
         try {
           fd = openSync(lockPath, "wx");
+          writeSync(fd, JSON.stringify({ pid: process.pid, token }));
           break;
         } catch (err) {
+          if (fd !== null) {
+            try {
+              closeSync(fd);
+            } catch {
+            }
+            fd = null;
+          }
           const code = err?.code;
           if (code !== "EEXIST") {
             releaseAll();
@@ -16314,8 +16356,12 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
           try {
             const st = statSync3(lockPath);
             if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-              rmSync(lockPath, { force: true });
-              continue;
+              const owner = readLockOwner(lockPath);
+              const ownerDead = owner?.pid !== void 0 ? !isPidAlive(owner.pid) : true;
+              if (ownerDead) {
+                rmSync(lockPath, { force: true });
+                continue;
+              }
             }
           } catch {
             continue;
@@ -16332,7 +16378,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
         };
       }
       HELD_POLICY_LOCKS.add(lockPath);
-      acquired.push({ lockPath, fd });
+      acquired.push({ lockPath, fd, token });
     }
     return { ok: true, value: fn() };
   } finally {

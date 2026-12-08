@@ -12,6 +12,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
@@ -94,22 +95,47 @@ function sleepSyncMs(ms: number): void {
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+function readLockOwner(lockPath: string): { readonly pid?: number; readonly token?: string } | null {
+  try {
+    const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown; token?: unknown };
+    return {
+      ...(typeof parsed.pid === "number" ? { pid: parsed.pid } : {}),
+      ...(typeof parsed.token === "string" ? { token: parsed.token } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function withPolicyFileLocks<T>(
   targetPaths: readonly string[],
   repoRootForExclude: string | undefined,
   fn: () => T,
 ): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: "POLICY_CONFLICT" | "IO_ERROR"; readonly error: string } {
   const uniqueSorted = [...new Set(targetPaths.map((p) => resolve(p)))].sort();
-  const acquired: Array<{ readonly lockPath: string; readonly fd: number }> = [];
+  const acquired: Array<{ readonly lockPath: string; readonly fd: number; readonly token: string }> = [];
   const releaseAll = (): void => {
     for (let i = acquired.length - 1; i >= 0; i--) {
-      const { lockPath, fd } = acquired[i]!;
+      const { lockPath, fd, token } = acquired[i]!;
       try {
         closeSync(fd);
       } catch {
       }
       try {
-        rmSync(lockPath, { force: true });
+        const current = readLockOwner(lockPath);
+        if (current?.token === token) {
+          rmSync(lockPath, { force: true });
+        }
       } catch {
       }
       HELD_POLICY_LOCKS.delete(lockPath);
@@ -126,16 +152,34 @@ function withPolicyFileLocks<T>(
           error: `Policy file ${target} is currently locked by another concurrent write.`,
         };
       }
-      mkdirSync(dirname(lockPath), { recursive: true });
+      try {
+        mkdirSync(dirname(lockPath), { recursive: true });
+      } catch (err) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "IO_ERROR",
+          error: `Failed to create policy directory for ${target}: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
       if (repoRootForExclude && target === resolve(join(repoRootForExclude, POLICY_REL_PATH))) {
         ensureRepoBackupExcluded(repoRootForExclude);
       }
+      const token = randomBytes(8).toString("hex");
       let fd: number | null = null;
       for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
         try {
           fd = openSync(lockPath, "wx");
+          writeSync(fd, JSON.stringify({ pid: process.pid, token }));
           break;
         } catch (err) {
+          if (fd !== null) {
+            try {
+              closeSync(fd);
+            } catch {
+            }
+            fd = null;
+          }
           const code = (err as NodeJS.ErrnoException)?.code;
           if (code !== "EEXIST") {
             releaseAll();
@@ -148,8 +192,12 @@ function withPolicyFileLocks<T>(
           try {
             const st = statSync(lockPath);
             if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-              rmSync(lockPath, { force: true });
-              continue;
+              const owner = readLockOwner(lockPath);
+              const ownerDead = owner?.pid !== undefined ? !isPidAlive(owner.pid) : true;
+              if (ownerDead) {
+                rmSync(lockPath, { force: true });
+                continue;
+              }
             }
           } catch {
             continue;
@@ -166,7 +214,7 @@ function withPolicyFileLocks<T>(
         };
       }
       HELD_POLICY_LOCKS.add(lockPath);
-      acquired.push({ lockPath, fd });
+      acquired.push({ lockPath, fd, token });
     }
     return { ok: true, value: fn() };
   } finally {
@@ -542,19 +590,26 @@ export function promotePolicyKeys(input: {
       const nextGlobal = structuredClone(globalLoaded.data);
       const nextRepo = structuredClone(repoLoaded.data);
       const promoted: string[] = [];
-      const promoteSingleKey = (key: string): Extract<PolicyWriteResult, { ok: false }> | null => {
+      const promoteSingleKey = (
+        key: string,
+        allowAliasLookup = true,
+      ): Extract<PolicyWriteResult, { ok: false }> | null => {
         if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
+          const container = getNested(repoLoaded.data, key);
+          if (!isPlainObject(container)) return null;
           const children = PROMOTABLE_CONTAINER_CHILDREN[key]!;
           for (const child of children) {
-            const childErr = promoteSingleKey(`${key}.${child}`);
+            if (!Object.hasOwn(container, child)) continue;
+            const childErr = promoteSingleKey(`${key}.${child}`, false);
             if (childErr) return childErr;
           }
           return null;
         }
         const isReviewerFamily = key === "cross_family.reviewer" || key === "review.reviewer_family";
-        const val = isReviewerFamily
-          ? (getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family"))
-          : getNested(repoLoaded.data, key);
+        const val =
+          isReviewerFamily && allowAliasLookup
+            ? (getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family"))
+            : getNested(repoLoaded.data, key);
         if (val === undefined) return null;
         if (isPlainObject(val)) {
           return {
@@ -571,7 +626,7 @@ export function promotePolicyKeys(input: {
           promoted.push(canonical);
         }
         deleteNested(nextRepo, key);
-        if (isReviewerFamily) {
+        if (isReviewerFamily && allowAliasLookup) {
           deleteNested(nextRepo, "cross_family.reviewer");
           deleteNested(nextRepo, "review.reviewer_family");
         }
