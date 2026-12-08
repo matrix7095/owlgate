@@ -762,6 +762,17 @@ export async function handleReview(
       branch,
       status: "approve",
     });
+    const planAdvisoryWatchpoints = approvedPlan
+      ? store
+          .listFindings(approvedPlan.caseId, "open")
+          .filter((f) => f.severity === "blocker")
+          .map((f) => ({
+            id: f.findingId,
+            section: f.file,
+            claim: f.claim,
+            acceptanceCriteria: f.acceptanceCriteria ?? null,
+          }))
+      : [];
 
     let loopState: ReviewState = {
       caseId,
@@ -905,6 +916,7 @@ export async function handleReview(
         ...(reusableCase?.lastReviewedSha ? { incrementalChangedFiles } : {}),
         conclusionPath,
         approvedPlanPath: caseBaseRecord.planPath,
+        ...(planAdvisoryWatchpoints.length > 0 ? { planAdvisoryWatchpoints } : {}),
         priorFindings: priorOpenBlockers,
         ...(reusableCase ? { reservedFindingIds } : {}),
         overruledFindings: overruledContext,

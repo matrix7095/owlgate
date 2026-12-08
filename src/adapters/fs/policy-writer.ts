@@ -17,10 +17,11 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
-import { resolveCrossFamilyConfig, resolveReviewConfig } from "../../kernel/policy.js";
+import { resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../kernel/policy.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
 import {
   loadPolicy,
+  ORACLE_SCALAR_KEYS,
   parsePolicyOverlayFile,
   POLICY_REL_PATH,
   resolveGlobalPolicyPath,
@@ -57,12 +58,16 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
   const out: string[] = [];
   const lowerCf = resolveCrossFamilyConfig(lowerPolicy);
   const lowerReview = resolveReviewConfig(lowerPolicy);
+  const lowerOracle = resolveOracleConfig(lowerPolicy);
   if (repoOverlay.enforce !== undefined && repoOverlay.enforce === (lowerPolicy.enforce ?? true)) out.push("enforce");
   const repoRevCf = repoOverlay.cross_family?.reviewer ?? repoOverlay.review?.reviewer_family;
   if (repoRevCf !== undefined && repoRevCf === lowerCf.reviewer) out.push("cross_family.reviewer");
   if (repoOverlay.cross_family?.oracle !== undefined && repoOverlay.cross_family.oracle === lowerCf.oracle) out.push("cross_family.oracle");
   for (const k of REVIEW_SCALAR_KEYS) {
     if (repoOverlay.review?.[k] !== undefined && repoOverlay.review[k] === lowerReview[k]) out.push(`review.${k}`);
+  }
+  for (const k of ORACLE_SCALAR_KEYS) {
+    if (repoOverlay.oracle?.[k] !== undefined && repoOverlay.oracle[k] === lowerOracle[k]) out.push(`oracle.${k}`);
   }
   if (repoOverlay.roles?.oracle !== undefined && JSON.stringify(repoOverlay.roles.oracle) === JSON.stringify(lowerPolicy.roles.oracle)) out.push("roles.oracle");
   if (repoOverlay.roles?.reviewer !== undefined && JSON.stringify(repoOverlay.roles.reviewer) === JSON.stringify(lowerPolicy.roles.reviewer)) out.push("roles.reviewer");
@@ -487,6 +492,11 @@ export function applyPolicyPatch(input: BaseWriteInput & { readonly patch: Recor
         }
         next["review"] = rev;
       }
+      if (isPlainObject(patch["oracle"])) {
+        const ora = isPlainObject(next["oracle"]) ? { ...next["oracle"] } : {};
+        for (const [k, v] of Object.entries(patch["oracle"])) if (v !== undefined) ora[k] = v;
+        next["oracle"] = ora;
+      }
       if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
       return validateAndCommitLayer(input, loaded.targetPath, next);
     },
@@ -557,6 +567,7 @@ export function unsetPolicyKeys(input: BaseWriteInput & { readonly keys: readonl
 
 const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = {
   review: [...REVIEW_SCALAR_KEYS, "reviewer_family"],
+  oracle: [...ORACLE_SCALAR_KEYS],
   cross_family: ["reviewer", "oracle"],
   roles: ["oracle", "reviewer"],
 };

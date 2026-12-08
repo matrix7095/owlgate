@@ -1308,4 +1308,80 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("merges, sets, unsets, promotes, and detects redundant overrides for oracle.plan_max_rounds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-oracle-policy-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+    try {
+      const env = { OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+      const initial = loadPolicy(repo, { env });
+      expect(initial.ok).toBe(true);
+      if (initial.ok) {
+        expect(initial.fieldSources["oracle.plan_max_rounds"]).toBe("default");
+        expect(initial.policy.oracle?.plan_max_rounds).toBeUndefined();
+      }
+
+      const setRepo = await runCli(["config", "set", "oracle.plan_max_rounds", "3", "--scope", "repo", "--json"], {
+        cwd: repo,
+        env,
+      });
+      expect(setRepo.exitCode).toBe(0);
+
+      const loadedRepo = loadPolicy(repo, { env });
+      expect(loadedRepo.ok).toBe(true);
+      if (loadedRepo.ok) {
+        expect(loadedRepo.policy.oracle?.plan_max_rounds).toBe(3);
+        expect(loadedRepo.fieldSources["oracle.plan_max_rounds"]).toBe("repo");
+      }
+
+      const promoted = await runCli(["config", "promote", "oracle", "--json"], { cwd: repo, env });
+      expect(promoted.exitCode).toBe(0);
+
+      const loadedGlobal = loadPolicy(repo, { env });
+      expect(loadedGlobal.ok).toBe(true);
+      if (loadedGlobal.ok) {
+        expect(loadedGlobal.policy.oracle?.plan_max_rounds).toBe(3);
+        expect(loadedGlobal.fieldSources["oracle.plan_max_rounds"]).toBe("global");
+      }
+
+      // Writing same value to repo is flagged as redundant override
+      await runCli(["config", "set", "oracle.plan_max_rounds", "3", "--scope", "repo", "--json"], {
+        cwd: repo,
+        env,
+      });
+      const showEff = await runCli(["config", "show", "--json"], { cwd: repo, env });
+      expect(showEff.exitCode).toBe(0);
+      expect(showEff.output.data?.["redundantRepoKeys"]).toContain("oracle.plan_max_rounds");
+
+      // Patch write updates oracle.plan_max_rounds cleanly
+      const patched = await runCli(
+        ["config", "set", "--scope", "repo", "--patch", JSON.stringify({ oracle: { plan_max_rounds: 1 } }), "--json"],
+        { cwd: repo, env },
+      );
+      expect(patched.exitCode).toBe(0);
+      const afterPatch = loadPolicy(repo, { env });
+      expect(afterPatch.ok).toBe(true);
+      if (afterPatch.ok) {
+        expect(afterPatch.policy.oracle?.plan_max_rounds).toBe(1);
+      }
+
+      // Unset restores inherited global value (3)
+      const unsetRes = await runCli(["config", "unset", "oracle.plan_max_rounds", "--scope", "repo", "--json"], {
+        cwd: repo,
+        env,
+      });
+      expect(unsetRes.exitCode).toBe(0);
+      const afterUnset = loadPolicy(repo, { env });
+      expect(afterUnset.ok).toBe(true);
+      if (afterUnset.ok) {
+        expect(afterUnset.policy.oracle?.plan_max_rounds).toBe(3);
+        expect(afterUnset.fieldSources["oracle.plan_max_rounds"]).toBe("global");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
