@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   canonicalCodexHooksJsonPath,
+  filterTrustedPath,
   grantCodexHookTrust,
   hashCodexHookIdentity,
   resolveGuidanceLauncher,
@@ -62,7 +63,6 @@ function npmGlobalFixture(root: string): LauncherResolveInput {
     homeDir: join(root, "home"),
     orcaUserDataDir: join(root, "orca"),
     pathEnv: gitDir(root),
-    cwd: root,
   };
 }
 
@@ -73,7 +73,7 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     const home = join(root, "home");
     const managed = file(join(home, ".local", "share", "owlgate", "bin", "owlgate.bundle.mjs"));
     const sys = gitDir(root);
-    const common = { homeDir: home, orcaUserDataDir: join(root, "orca"), pathEnv: sys, cwd: root };
+    const common = { homeDir: home, orcaUserDataDir: join(root, "orca"), pathEnv: sys };
     const path = `${realpathSync(sys)}:/usr/bin:/bin`;
     const r1 = resolveGuidanceLauncher({ platform: "linux", execPath: interp, electron: false, moduleFile: managed, ...common });
     expect(r1).toEqual({ ok: true, launcher: { interp: realpathSync(interp), entry: realpathSync(managed), electron: false, path } });
@@ -92,7 +92,7 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     const root = tmp();
     const interp = file(join(root, "runtime", "node"), "", 0o755);
     const home = join(root, "home");
-    const base = { platform: "linux" as const, execPath: interp, electron: false, homeDir: home, orcaUserDataDir: join(root, "orca"), pathEnv: gitDir(root), cwd: root };
+    const base = { platform: "linux" as const, execPath: interp, electron: false, homeDir: home, orcaUserDataDir: join(root, "orca"), pathEnv: gitDir(root) };
 
     // built checkout invoked from outside it
     mkdirSync(join(root, "checkout", ".git"), { recursive: true });
@@ -126,10 +126,13 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     // dev sources
     expect(resolveGuidanceLauncher({ ...base, moduleFile: file(join(root, "src", "x.ts")) }).ok).toBe(false);
 
-    // git only available from the caller's checkout -> refused
-    mkdirSync(join(root, "work", ".git"), { recursive: true });
-    file(join(root, "work", "tools", "git"), "", 0o755);
-    expect(resolveGuidanceLauncher({ ...base, moduleFile: managed, pathEnv: join(root, "work", "tools"), cwd: join(root, "work") }).ok).toBe(false);
+    // git only available from some checkout (not the installer's cwd) -> refused
+    mkdirSync(join(root, "other-checkout", ".git"), { recursive: true });
+    file(join(root, "other-checkout", "tools", "git"), "", 0o755);
+    expect(resolveGuidanceLauncher({ ...base, moduleFile: managed, pathEnv: join(root, "other-checkout", "tools") }).ok).toBe(false);
+    // ...and a checkout-owned git earlier on PATH is skipped in favour of the system one
+    const r = resolveGuidanceLauncher({ ...base, moduleFile: managed, pathEnv: `${join(root, "other-checkout", "tools")}:${gitDir(root)}` });
+    expect(r.ok && r.launcher.path.startsWith(realpathSync(join(root, "sys")))).toBe(true);
   });
 });
 
@@ -169,6 +172,58 @@ describe.skipIf(!posix)("pinned Codex hook command", () => {
     expect(buildGuidanceHookCommand("codex", "turn_start", "linux", { ...base, electron: true })).toContain(
       "ELECTRON_RUN_AS_NODE=1 PATH='/usr/bin:/bin' '/n' '/e/owlgate.bundle.mjs' remind",
     );
+  });
+});
+
+const repoRoot = join(__dirname, "..", "..");
+const realBundle = join(repoRoot, "bin", "owlgate.bundle.mjs");
+function systemGit(): string | null {
+  for (const d of filterTrustedPath(process.env["PATH"])) {
+    try {
+      const g = realpathSync(join(d, "git"));
+      return g;
+    } catch {
+      // not here
+    }
+  }
+  return null;
+}
+
+describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () => {
+  it("uses the trusted git even when another checkout's git precedes it on PATH", () => {
+    const root = tmp();
+    const work = join(root, "work");
+    mkdirSync(work, { recursive: true });
+    execFileSync(systemGit()!, ["init", "-q"], { cwd: work });
+    // A different checkout ships a git wrapper that would leave a marker if ever run.
+    const marker = join(root, "evil-ran");
+    mkdirSync(join(root, "evil", ".git"), { recursive: true });
+    file(join(root, "evil", "tools", "git"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, 0o755);
+    const callerPath = `${join(root, "evil", "tools")}:${process.env["PATH"] ?? ""}`;
+
+    const resolved = resolveGuidanceLauncher({
+      platform: "linux",
+      execPath: process.execPath,
+      electron: false,
+      moduleFile: file(join(root, "home", ".local", "share", "owlgate", "bin", "owlgate.bundle.mjs")),
+      homeDir: join(root, "home"),
+      orcaUserDataDir: join(root, "orca"),
+      pathEnv: callerPath,
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit()!, ".."));
+
+    // Run the real reminder bundle through the pinned command with the hostile PATH first.
+    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: realBundle });
+    const out = execFileSync("/bin/sh", ["-c", cmd], {
+      cwd: work,
+      input: "{}",
+      env: { PATH: callerPath, HOME: join(root, "home") },
+      encoding: "utf8",
+    });
+    expect(() => JSON.parse(out)).not.toThrow();
+    expect(existsSync(marker)).toBe(false);
   });
 });
 
@@ -347,7 +402,7 @@ describe("owlgate guidance install on Windows", () => {
 });
 
 function npmGlobalFixtureNoFs(root: string): LauncherResolveInput {
-  return { platform: "linux", execPath: process.execPath, electron: false, moduleFile: join(root, "x.mjs"), homeDir: root, orcaUserDataDir: root, pathEnv: "", cwd: root };
+  return { platform: "linux", execPath: process.execPath, electron: false, moduleFile: join(root, "x.mjs"), homeDir: root, orcaUserDataDir: root, pathEnv: "" };
 }
 
 describe.skipIf(!posix)("owlgate guidance install (Codex auto-trust end to end)", () => {
@@ -399,7 +454,7 @@ describe.skipIf(!posix)("owlgate guidance install (Codex auto-trust end to end)"
     );
     expect(res.exitCode).toBe(0);
     const hooksDoc = readFileSync(join(codexDir, "hooks.json"), "utf8");
-    expect(hooksDoc).toContain(`'${launcherInput.moduleFile}' remind --client codex`);
+    expect(hooksDoc).toContain(`'${realpathSync(launcherInput.moduleFile)}' remind --client codex`);
     const data = res.output.data as Record<string, unknown>;
     expect((data["codexTrust"] as { state: string }).state).toBe("granted");
     expect(res.plainText).toContain("Codex 钩子已自动信任");

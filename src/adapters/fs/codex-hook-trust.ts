@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   isPosixSafeLauncherPath,
@@ -33,10 +33,6 @@ function realFile(p: string): string | null {
   }
 }
 
-function isWithin(child: string, parent: string): boolean {
-  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
-}
-
 /** Nearest directory at or above `start` holding a `.git` entry (a checkout or worktree), if any. */
 export function findGitRoot(start: string): string | null {
   let dir = start;
@@ -56,9 +52,8 @@ export interface LauncherResolveInput {
   readonly moduleFile: string;
   readonly homeDir: string;
   readonly orcaUserDataDir: string;
-  /** Caller PATH and cwd: git for the reminder is resolved from PATH outside the caller's checkout. */
+  /** Caller PATH: git for the reminder is resolved from it, outside every checkout. */
   readonly pathEnv: string | undefined;
-  readonly cwd: string;
 }
 
 export type LauncherResolveResult =
@@ -116,7 +111,7 @@ export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherRe
   })();
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate 不是用户级安装（插件、托管安装或 npm 全局）");
 
-  const git = resolveExecutable(filterTrustedPath(input.pathEnv, input.cwd), input.cwd, "git");
+  const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
   if (!git) return no("未找到仓库外的 git");
   const path = [...new Set([dirname(git), "/usr/bin", "/bin"])].join(":");
   if (!path.split(":").every((d) => isPosixSafeLauncherPath(d))) return no("git 路径无法安全引用");
@@ -133,13 +128,14 @@ export function defaultLauncherInput(homeDir: string, orcaUserDataDir: string, p
     homeDir,
     orcaUserDataDir,
     pathEnv: process.env["PATH"],
-    cwd: process.cwd(),
   };
 }
 
-/** PATH entries that are absolute and not inside the caller's checkout (also after realpath). */
-export function filterTrustedPath(pathValue: string | undefined, cwd: string): string[] {
-  const repo = findGitRoot(cwd);
+/**
+ * PATH entries fit for user-wide trust: absolute, and neither the entry nor its realpath lies inside
+ * any checkout (a directory with a `.git` at or above it) — not just the caller's.
+ */
+export function filterTrustedPath(pathValue: string | undefined): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const entry of (pathValue ?? "").split(delimiter)) {
@@ -150,7 +146,7 @@ export function filterTrustedPath(pathValue: string | undefined, cwd: string): s
     } catch {
       continue;
     }
-    if (repo && (isWithin(entry, repo) || isWithin(real, repo))) continue;
+    if (findGitRoot(entry) || findGitRoot(real)) continue;
     if (seen.has(real)) continue;
     seen.add(real);
     out.push(entry);
@@ -158,16 +154,15 @@ export function filterTrustedPath(pathValue: string | undefined, cwd: string): s
   return out;
 }
 
-export function resolveCodexExecutable(trustedPath: readonly string[], cwd: string): string | null {
-  return resolveExecutable(trustedPath, cwd, "codex");
+export function resolveCodexExecutable(trustedPath: readonly string[]): string | null {
+  return resolveExecutable(trustedPath, "codex");
 }
 
-function resolveExecutable(trustedPath: readonly string[], cwd: string, name: string): string | null {
-  const repo = findGitRoot(cwd);
+/** First executable `name` on the trusted PATH whose realpath is also outside every checkout. */
+function resolveExecutable(trustedPath: readonly string[], name: string): string | null {
   for (const dir of trustedPath) {
     const real = realFile(join(dir, name));
-    if (!real) continue;
-    if (repo && isWithin(real, repo)) continue;
+    if (!real || findGitRoot(dirname(real))) continue;
     try {
       if ((statSync(real).mode & 0o111) === 0) continue;
     } catch {

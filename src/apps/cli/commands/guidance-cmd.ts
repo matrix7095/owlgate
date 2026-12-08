@@ -271,7 +271,7 @@ export async function handleGuidance(
       preservedInertSlots += res.preservedInertSlots;
       warnings.push(...res.warnings);
       if (res.codexPending) {
-        codexTrust = await trustInstalledCodexHooks(res.codexPending, { ...baseOpts, cwd: ctx.cwd });
+        codexTrust = await trustInstalledCodexHooks(res.codexPending, baseOpts);
       }
     }
 

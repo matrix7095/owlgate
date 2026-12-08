@@ -398,7 +398,7 @@ export function installClientGuidanceHooks(
  */
 export async function trustInstalledCodexHooks(
   pending: CodexTrustPending,
-  opts?: ClientHooksOptions & { readonly cwd?: string },
+  opts?: ClientHooksOptions,
 ): Promise<CodexTrustReceipt> {
   const none = { confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   if (pending.launcherReason) return { state: "skipped", reason: pending.launcherReason, ...none };
@@ -406,9 +406,8 @@ export async function trustInstalledCodexHooks(
     opts?.openCodexSession ??
     (async (codexHome: string) => {
       const env = resolveEnv(opts);
-      const cwd = opts?.cwd ?? process.cwd();
-      const trustedPath = filterTrustedPath(env["PATH"], cwd);
-      const codexPath = resolveCodexExecutable(trustedPath, cwd);
+      const trustedPath = filterTrustedPath(env["PATH"]);
+      const codexPath = resolveCodexExecutable(trustedPath);
       if (!codexPath) throw new Error("未找到 codex 可执行文件");
       return openCodexAppServerSession({
         codexPath,
