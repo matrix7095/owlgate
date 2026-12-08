@@ -9146,7 +9146,7 @@ var require_dist = __commonJS({
 // src/apps/plugin/worker.ts
 import { mkdirSync as mkdirSync5, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 
 // src/adapters/sqlite/store.ts
 import { mkdirSync } from "node:fs";
@@ -16216,11 +16216,377 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 import { basename as basename3 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
-var import_yaml3 = __toESM(require_dist(), 1);
+var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync9, mkdirSync as mkdirSync4, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename as basename2, dirname as dirname5, join as join8 } from "node:path";
+import { basename as basename2, join as join9 } from "node:path";
+
+// src/adapters/fs/policy-writer.ts
+var import_yaml3 = __toESM(require_dist(), 1);
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { createHash as createHash4, randomBytes } from "node:crypto";
+import {
+  chmodSync as chmodSync3,
+  closeSync,
+  copyFileSync,
+  existsSync as existsSync9,
+  mkdirSync as mkdirSync4,
+  openSync,
+  readFileSync as readFileSync6,
+  renameSync,
+  rmSync,
+  statSync as statSync3,
+  writeFileSync as writeFileSync3,
+  writeSync
+} from "node:fs";
+import { dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+function checkExpectedHashValue(filePath, actual, expectHash) {
+  if (expectHash === void 0) return null;
+  if (actual === null) {
+    return expectHash === "absent" ? null : `Expected hash ${expectHash} for ${filePath}, but file does not exist (use --expect-hash absent).`;
+  }
+  return actual === expectHash ? null : `Policy file ${filePath} changed concurrently (expected ${expectHash}, actual ${actual}).`;
+}
+var HELD_POLICY_LOCKS = /* @__PURE__ */ new Set();
+var LOCK_STALE_MS = 3e4;
+var LOCK_MAX_ATTEMPTS = 25;
+var LOCK_RETRY_WAIT_MS = 20;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(SLEEP_BUF, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+    }
+  }
+}
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function readLockOwner(lockPath) {
+  try {
+    const parsed = JSON.parse(readFileSync6(lockPath, "utf8"));
+    return {
+      ...typeof parsed.pid === "number" ? { pid: parsed.pid } : {},
+      ...typeof parsed.token === "string" ? { token: parsed.token } : {}
+    };
+  } catch {
+    return null;
+  }
+}
+function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
+  const uniqueSorted = [...new Set(targetPaths.map((p) => resolve4(p)))].sort();
+  const acquired = [];
+  const releaseAll = () => {
+    for (let i = acquired.length - 1; i >= 0; i--) {
+      const { lockPath, fd, token } = acquired[i];
+      try {
+        closeSync(fd);
+      } catch {
+      }
+      try {
+        const current = readLockOwner(lockPath);
+        if (current?.token === token) {
+          rmSync(lockPath, { force: true });
+        }
+      } catch {
+      }
+      HELD_POLICY_LOCKS.delete(lockPath);
+    }
+  };
+  try {
+    for (const target of uniqueSorted) {
+      const lockPath = `${target}.lock`;
+      if (HELD_POLICY_LOCKS.has(lockPath)) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "POLICY_CONFLICT",
+          error: `Policy file ${target} is currently locked by another concurrent write.`
+        };
+      }
+      try {
+        mkdirSync4(dirname5(lockPath), { recursive: true });
+      } catch (err) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "IO_ERROR",
+          error: `Failed to create policy directory for ${target}: ${err instanceof Error ? err.message : String(err)}`
+        };
+      }
+      if (repoRootForExclude && target === resolve4(join8(repoRootForExclude, POLICY_REL_PATH))) {
+        ensureRepoBackupExcluded(repoRootForExclude);
+      }
+      const token = randomBytes(8).toString("hex");
+      let fd = null;
+      for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
+        try {
+          fd = openSync(lockPath, "wx");
+          writeSync(fd, JSON.stringify({ pid: process.pid, token }));
+          break;
+        } catch (err) {
+          if (fd !== null) {
+            try {
+              closeSync(fd);
+            } catch {
+            }
+            fd = null;
+          }
+          const code = err?.code;
+          if (code !== "EEXIST") {
+            releaseAll();
+            return {
+              ok: false,
+              code: "IO_ERROR",
+              error: `Failed to acquire lock ${lockPath}: ${err instanceof Error ? err.message : String(err)}`
+            };
+          }
+          try {
+            const st = statSync3(lockPath);
+            if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+              const owner = readLockOwner(lockPath);
+              const ownerDead = owner?.pid !== void 0 ? !isPidAlive(owner.pid) : true;
+              if (ownerDead) {
+                rmSync(lockPath, { force: true });
+                continue;
+              }
+            }
+          } catch {
+            continue;
+          }
+          if (attempt + 1 < LOCK_MAX_ATTEMPTS) sleepSyncMs(LOCK_RETRY_WAIT_MS);
+        }
+      }
+      if (fd === null) {
+        releaseAll();
+        return {
+          ok: false,
+          code: "POLICY_CONFLICT",
+          error: `Policy file ${target} is locked by another concurrent write.`
+        };
+      }
+      HELD_POLICY_LOCKS.add(lockPath);
+      acquired.push({ lockPath, fd, token });
+    }
+    return { ok: true, value: fn() };
+  } finally {
+    releaseAll();
+  }
+}
+function ensureRepoBackupExcluded(repoRoot) {
+  const patterns = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"];
+  try {
+    const rel = execFileSync2("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim();
+    const excludePath = resolve4(repoRoot, rel);
+    mkdirSync4(dirname5(excludePath), { recursive: true });
+    const existing = existsSync9(excludePath) ? readFileSync6(excludePath, "utf8") : "";
+    const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+    const missing = patterns.filter((p) => !lines.has(p));
+    if (missing.length > 0) {
+      const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}
+` : existing;
+      writeFileSync3(excludePath, `${prefix}${missing.join("\n")}
+`, "utf8");
+    }
+  } catch {
+  }
+}
+function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
+  mkdirSync4(dirname5(filePath), { recursive: true });
+  let existingMode = null;
+  if (existsSync9(filePath)) {
+    if (process.platform !== "win32") {
+      try {
+        existingMode = statSync3(filePath).mode & 511;
+      } catch {
+        existingMode = null;
+      }
+    }
+    copyFileSync(filePath, `${filePath}.bak`);
+    if (existingMode !== null) {
+      try {
+        chmodSync3(`${filePath}.bak`, existingMode);
+      } catch {
+      }
+    }
+    if (repoRootForExclude) ensureRepoBackupExcluded(repoRootForExclude);
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync3(tmpPath, content, existingMode !== null ? { encoding: "utf8", mode: existingMode } : "utf8");
+  if (existingMode !== null) {
+    try {
+      chmodSync3(tmpPath, existingMode);
+    } catch {
+    }
+  }
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = err?.code;
+      if (code !== "EPERM" && code !== "EBUSY") break;
+    }
+  }
+  rmSync(tmpPath, { force: true });
+  throw lastErr;
+}
+function normalizeWrittenLayer(obj) {
+  const next = structuredClone(obj);
+  if (isPlainObject(next["review"]) && next["review"]["reviewer_family"] !== void 0) {
+    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+    if (cf["reviewer"] === void 0) cf["reviewer"] = next["review"]["reviewer_family"];
+    next["cross_family"] = cf;
+    delete next["review"]["reviewer_family"];
+  }
+  for (const k of ["cross_family", "roles", "review"]) {
+    if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
+  }
+  if (next["version"] === void 0) next["version"] = 1;
+  return next;
+}
+function resolveTargetPath(repoRoot, scope, env, platform) {
+  if (scope === "global") {
+    const p = resolveGlobalPolicyPath(env, platform);
+    if (!p) {
+      return {
+        ok: false,
+        code: "POLICY_CONFIG_ERROR",
+        error: "Unable to resolve global policy path (no HOME, XDG_CONFIG_HOME, APPDATA, or OWLGATE_GLOBAL_POLICY_PATH set)."
+      };
+    }
+    return { ok: true, path: p };
+  }
+  if (!repoRoot) {
+    return { ok: false, code: "POLICY_CONFIG_ERROR", error: "repoRoot is required for repo policy scope." };
+  }
+  return { ok: true, path: join8(repoRoot, POLICY_REL_PATH) };
+}
+function reloadEffectiveForScope(input, targetPath, repoRawOverride) {
+  const root = input.repoRoot ?? dirname5(targetPath);
+  return loadPolicy(root, {
+    ...input.env ? { env: input.env } : {},
+    ...input.platform ? { platform: input.platform } : {},
+    ...input.scope === "global" ? { repoPolicyOverride: null } : repoRawOverride !== void 0 ? { repoPolicyOverride: { raw: repoRawOverride, path: targetPath } } : {}
+  });
+}
+function loadLayerForEdit(input) {
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const targetPath = resolved.path;
+  if (!existsSync9(targetPath)) {
+    const conflict2 = checkExpectedHashValue(targetPath, null, input.expectHash);
+    if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
+    return { ok: true, targetPath, hash: null, data: {} };
+  }
+  const parsed = parsePolicyOverlayFile(targetPath, input.scope);
+  if (!parsed.ok) {
+    if (input.expectHash !== void 0) {
+      const actualHash = createHash4("sha256").update(readFileSync6(targetPath)).digest("hex");
+      const conflict2 = checkExpectedHashValue(targetPath, actualHash, input.expectHash);
+      if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
+    }
+    return { ok: false, code: "POLICY_CONFIG_ERROR", error: parsed.err.error };
+  }
+  const conflict = checkExpectedHashValue(targetPath, parsed.sha256, input.expectHash);
+  if (conflict) return { ok: false, code: "POLICY_CONFLICT", error: conflict };
+  return { ok: true, targetPath, hash: parsed.sha256, data: structuredClone(parsed.overlay) };
+}
+function prepareValidatedLayer(input, targetPath, nextObj) {
+  const checked = validateOwlGatePolicyOverlay2(normalizeWrittenLayer(nextObj));
+  if (!checked.ok) {
+    return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy overlay for ${targetPath}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
+  }
+  if (input.scope === "global" && checked.value.rules !== void 0) {
+    if (!hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules })) {
+      return { ok: false, code: "GATE_RELAXATION_FORBIDDEN", error: `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).` };
+    }
+  }
+  const yaml = (0, import_yaml3.stringify)(checked.value);
+  const hash = createHash4("sha256").update(yaml, "utf8").digest("hex");
+  return { ok: true, overlay: checked.value, yaml, hash };
+}
+function validateAndCommitLayer(input, targetPath, nextObj) {
+  const prepared = prepareValidatedLayer(input, targetPath, nextObj);
+  if (!prepared.ok) return prepared;
+  if (input.scope === "repo") {
+    const preCheck = reloadEffectiveForScope(input, targetPath, prepared.yaml);
+    if (!preCheck.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: preCheck.error };
+  }
+  try {
+    writePolicyFileAtomic(targetPath, prepared.yaml, input.scope === "repo" ? input.repoRoot ?? void 0 : void 0);
+  } catch (err) {
+    return { ok: false, code: "IO_ERROR", error: `Failed to write ${targetPath}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const reloaded = reloadEffectiveForScope(input, targetPath);
+  if (!reloaded.ok) return { ok: false, code: "POLICY_CONFIG_ERROR", error: reloaded.error };
+  return { ok: true, path: targetPath, hash: prepared.hash, layer: prepared.overlay, policy: reloaded.policy, warnings: reloaded.warnings };
+}
+function applyPolicyPatch(input) {
+  const patchChecked = validateOwlGatePolicyOverlay2(input.patch);
+  if (!patchChecked.ok) {
+    return { ok: false, code: "INVALID_POLICY_VALUE", error: `Invalid policy patch: ${patchChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
+  }
+  const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
+  if (!resolved.ok) return resolved;
+  const locked = withPolicyFileLocks(
+    [resolved.path],
+    input.scope === "repo" ? input.repoRoot ?? void 0 : void 0,
+    () => {
+      const loaded = loadLayerForEdit(input);
+      if (!loaded.ok) return loaded;
+      const next = structuredClone(loaded.data);
+      const { patch } = input;
+      if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
+      const patchCf = isPlainObject(patch["cross_family"]) ? patch["cross_family"] : void 0;
+      if (patchCf) {
+        const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+        if (patchCf["reviewer"] !== void 0) cf["reviewer"] = patchCf["reviewer"];
+        if (patchCf["oracle"] !== void 0) cf["oracle"] = patchCf["oracle"];
+        next["cross_family"] = cf;
+      }
+      if (isPlainObject(patch["roles"])) {
+        const roles = isPlainObject(next["roles"]) ? { ...next["roles"] } : {};
+        if (Array.isArray(patch["roles"]["oracle"])) roles["oracle"] = structuredClone(patch["roles"]["oracle"]);
+        if (Array.isArray(patch["roles"]["reviewer"])) roles["reviewer"] = structuredClone(patch["roles"]["reviewer"]);
+        next["roles"] = roles;
+      }
+      if (isPlainObject(patch["review"])) {
+        const rev = isPlainObject(next["review"]) ? { ...next["review"] } : {};
+        for (const [k, v] of Object.entries(patch["review"])) if (v !== void 0) rev[k] = v;
+        if (patch["review"]["reviewer_family"] !== void 0 && patchCf?.["reviewer"] === void 0) {
+          const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+          cf["reviewer"] = patch["review"]["reviewer_family"];
+          next["cross_family"] = cf;
+          delete rev["reviewer_family"];
+        }
+        next["review"] = rev;
+      }
+      if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
+      return validateAndCommitLayer(input, loaded.targetPath, next);
+    }
+  );
+  return locked.ok ? locked.value : locked;
+}
+var PROMOTABLE_CONTAINER_CHILDREN = {
+  review: [...REVIEW_SCALAR_KEYS, "reviewer_family"],
+  cross_family: ["reviewer", "oracle"],
+  roles: ["oracle", "reviewer"]
+};
 
 // src/apps/plugin/policy-format.ts
 var DOC_ONLY_PATTERN_RE = /^(?:docs\/|\*\*\/\*\.md$|\*\.md$|\.changeset\/|readme|changelog|license)/i;
@@ -16556,8 +16922,8 @@ var PROMPT_TEMPLATE_SPECS = [
 ];
 function buildPromptTemplatesSummary(repoRoot) {
   return PROMPT_TEMPLATE_SPECS.map((spec) => {
-    const customPath = repoRoot ? join8(repoRoot, ".owlgate", "prompts", spec.file) : null;
-    if (customPath && existsSync9(customPath)) {
+    const customPath = repoRoot ? join9(repoRoot, ".owlgate", "prompts", spec.file) : null;
+    if (customPath && existsSync10(customPath)) {
       return {
         ...spec,
         source: "repo",
@@ -16584,81 +16950,63 @@ function buildPolicySummary(repoRoot) {
 function saveLocalPolicyPatch(repoPath, patch) {
   try {
     const repoRoot = resolveRepoRoot(repoPath);
-    const policyPath = join8(repoRoot, POLICY_REL_PATH);
+    const policyPath = join9(repoRoot, POLICY_REL_PATH);
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
-    const baseObj = existsSync9(policyPath) ? (0, import_yaml3.parse)(readFileSync6(policyPath, "utf8")) ?? {} : { version: 1 };
-    const nextObj = structuredClone(baseObj);
+    const baseObj = existsSync10(policyPath) ? (0, import_yaml4.parse)(readFileSync7(policyPath, "utf8")) ?? {} : {};
     const currentReview = resolveReviewConfig(loaded.policy);
     const currentEnforce = loaded.policy.enforce ?? true;
     const sameCandidates = (a, b, defaultEffort) => a.length === b.length && a.every((x, i) => {
       const y = b[i];
       return x.agent === y.agent && x.model === y.model && (x.effort ?? defaultEffort) === (y.effort ?? defaultEffort) && x.enabled !== false === (y.enabled !== false);
     });
+    const filteredPatch = {};
     if (typeof patch.enforce === "boolean" && (baseObj["enforce"] !== void 0 || patch.enforce !== currentEnforce)) {
-      nextObj["enforce"] = patch.enforce;
+      filteredPatch["enforce"] = patch.enforce;
     }
     if (patch.roles) {
-      const prevRoles = nextObj["roles"] && typeof nextObj["roles"] === "object" && !Array.isArray(nextObj["roles"]) ? { ...nextObj["roles"] } : {};
-      if (patch.roles.oracle && (prevRoles["oracle"] !== void 0 || !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))) {
-        prevRoles["oracle"] = patch.roles.oracle.map((c) => ({
+      const baseRoles = baseObj["roles"] && typeof baseObj["roles"] === "object" && !Array.isArray(baseObj["roles"]) ? baseObj["roles"] : {};
+      const nextRoles = {};
+      if (patch.roles.oracle && (baseRoles["oracle"] !== void 0 || !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))) {
+        nextRoles["oracle"] = patch.roles.oracle.map((c) => ({
           agent: c.agent,
           model: c.model,
           ...c.effort ? { effort: c.effort } : {},
           ...c.enabled !== void 0 ? { enabled: c.enabled } : {}
         }));
       }
-      if (patch.roles.reviewer && (prevRoles["reviewer"] !== void 0 || !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))) {
-        prevRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
+      if (patch.roles.reviewer && (baseRoles["reviewer"] !== void 0 || !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))) {
+        nextRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
           agent: c.agent,
           model: c.model,
           ...c.effort ? { effort: c.effort } : {},
           ...c.enabled !== void 0 ? { enabled: c.enabled } : {}
         }));
       }
-      if (Object.keys(prevRoles).length > 0) {
-        nextObj["roles"] = prevRoles;
-      } else {
-        delete nextObj["roles"];
-      }
+      if (Object.keys(nextRoles).length > 0) filteredPatch["roles"] = nextRoles;
     }
     if (patch.review) {
-      const prevReview = nextObj["review"] && typeof nextObj["review"] === "object" && !Array.isArray(nextObj["review"]) ? { ...nextObj["review"] } : {};
-      const existingCf = nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"]) ? { ...nextObj["cross_family"] } : null;
+      const baseReview = baseObj["review"] && typeof baseObj["review"] === "object" && !Array.isArray(baseObj["review"]) ? baseObj["review"] : {};
+      const baseCf = baseObj["cross_family"] && typeof baseObj["cross_family"] === "object" && !Array.isArray(baseObj["cross_family"]) ? baseObj["cross_family"] : null;
+      const nextReview = {};
       for (const [k, v] of Object.entries(patch.review)) {
         if (v === void 0 || k === "reviewer_family") continue;
         const currentVal = currentReview[k];
-        if (prevReview[k] !== void 0 || v !== currentVal) {
-          prevReview[k] = v;
+        if (baseReview[k] !== void 0 || v !== currentVal) {
+          nextReview[k] = v;
         }
       }
-      if (patch.review.reviewer_family !== void 0 && (existingCf && existingCf["reviewer"] !== void 0 || prevReview["reviewer_family"] !== void 0 || patch.review.reviewer_family !== currentReview.reviewer_family)) {
-        const nextCf = existingCf ?? {};
-        nextCf["reviewer"] = patch.review.reviewer_family;
-        nextObj["cross_family"] = nextCf;
-        delete prevReview["reviewer_family"];
+      if (patch.review.reviewer_family !== void 0 && (baseCf && baseCf["reviewer"] !== void 0 || baseReview["reviewer_family"] !== void 0 || patch.review.reviewer_family !== currentReview.reviewer_family)) {
+        nextReview["reviewer_family"] = patch.review.reviewer_family;
       }
-      if (Object.keys(prevReview).length > 0) {
-        nextObj["review"] = prevReview;
-      } else {
-        delete nextObj["review"];
-      }
+      if (Object.keys(nextReview).length > 0) filteredPatch["review"] = nextReview;
     }
-    const validated = validateOwlGatePolicyOverlay2(nextObj);
-    if (!validated.ok) {
-      const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-      return { ok: false, error: `\u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF1A${detail}` };
-    }
-    const nextYaml = (0, import_yaml3.stringify)(nextObj);
-    const mergedCheck = loadPolicy(repoRoot, {
-      repoPolicyOverride: { raw: nextYaml, path: policyPath }
+    const written = applyPolicyPatch({
+      repoRoot,
+      scope: "repo",
+      patch: filteredPatch
     });
-    if (!mergedCheck.ok) {
-      return { ok: false, error: `\u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF1A${mergedCheck.error}` };
-    }
-    mkdirSync4(dirname5(policyPath), { recursive: true });
-    writeFileSync3(policyPath, nextYaml, "utf8");
-    return { ok: true, path: policyPath };
+    return written.ok ? { ok: true, path: written.path } : { ok: false, error: written.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -17010,7 +17358,7 @@ async function collectChangedFileStatsAsync(repoRoot) {
     const untrackedRaw = await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]);
     for (const rel of untrackedRaw.split("\0").filter(Boolean)) {
       if (byPath.has(rel)) continue;
-      const buf = await readFile(join8(repoRoot, rel)).catch(() => Buffer.alloc(0));
+      const buf = await readFile(join9(repoRoot, rel)).catch(() => Buffer.alloc(0));
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
     return {
@@ -17160,7 +17508,7 @@ async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyP
     if (!next) return void 0;
     return { previous, next, ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {} };
   }
-  const nextL2 = await readFile(join8(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
+  const nextL2 = await readFile(join9(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
   const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
@@ -18154,10 +18502,10 @@ function createPluginWorker(deps = {}) {
             hostsSummary: (snap?.hosts ?? []).map((h) => `${h.label}(${h.stale ? "stale" : "ok"})`).join(", "),
             entries
           });
-          const logsDir = deps.exportLogsDir ?? join9(homedir5(), ".local", "state", "owlgate", "logs");
+          const logsDir = deps.exportLogsDir ?? join10(homedir5(), ".local", "state", "owlgate", "logs");
           mkdirSync5(logsDir, { recursive: true });
           const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-          const filePath = join9(logsDir, `owlgate-diag-${stamp}.log`);
+          const filePath = join10(logsDir, `owlgate-diag-${stamp}.log`);
           writeFileSync4(filePath, content, "utf8");
           logDiag({
             level: "info",

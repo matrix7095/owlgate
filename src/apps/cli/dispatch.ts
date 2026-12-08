@@ -32,7 +32,7 @@ export const CLI_COMMANDS: Readonly<
   pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
   resume: { stability: "stable", summary: "Resume paused dispatches" },
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
-  config: { stability: "stable", summary: "Inspect or update `.owlgate/policy.yaml` (`show` | `set` | `path`)" },
+  config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 

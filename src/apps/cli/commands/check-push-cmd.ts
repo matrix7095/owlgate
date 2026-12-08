@@ -6,8 +6,8 @@ import {
   resolveRepoForgePort,
 } from "../../../adapters/forge/status-port.js";
 import { defaultV1StateDir } from "../../../adapters/sqlite/store.js";
-import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
-import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import { loadPolicy, parsePolicyOverlayFile, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
 import {
   installPrePushHook,
   resolveDefaultBranch,
@@ -160,25 +160,12 @@ export function handleCheckPush(
   };
 }
 
-function readDefaultPolicyTemplate(repoRoot: string): string {
-  const repoDefault = join(repoRoot, "policy", "default.yaml");
-  if (existsSync(repoDefault)) return readFileSync(repoDefault, "utf8");
-  const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync(packaged)) return readFileSync(packaged, "utf8");
+function buildMinimalRepoOverlayTemplate(): string {
   return [
+    "# OwlGate repository policy overlay.",
+    "# Unset fields inherit from global (~/.config/owlgate/policy.yaml) and built-in defaults.",
+    "# Run `owlgate config show` to inspect merged values and field sources.",
     "version: 1",
-    "enforce: true",
-    "roles:",
-    "  oracle:",
-    "    - { agent: claude, model: claude-opus-5-5, effort: xhigh }",
-    "  reviewer:",
-    "    - { agent: codex, model: gpt-6.2-astra, effort: high }",
-    "    - { agent: claude, model: claude-opus-5-5, effort: high }",
-    "rules:",
-    "  - when: { risk: L2 }",
-    "    then: { action: human }",
-    "  - default:",
-    "    then: { action: review }",
     "",
   ].join("\n");
 }
@@ -194,7 +181,7 @@ export async function handleV1Init(
 
   if (!existsSync(policyPath)) {
     mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
-    writeFileSync(policyPath, readDefaultPolicyTemplate(repoRoot), "utf8");
+    writeFileSync(policyPath, buildMinimalRepoOverlayTemplate(), "utf8");
     policyCreated = true;
   }
 
@@ -251,10 +238,34 @@ export async function handleV1Doctor(
 
   const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   checks["policy"] = loadedPolicy.ok
-    ? { ok: true, source: loadedPolicy.source, path: loadedPolicy.path, enforce: loadedPolicy.policy.enforce ?? true }
+    ? {
+        ok: true,
+        source: loadedPolicy.source,
+        path: loadedPolicy.path,
+        layers: loadedPolicy.layers,
+        enforce: loadedPolicy.policy.enforce ?? true,
+      }
     : { ok: false, path: loadedPolicy.path, error: loadedPolicy.error };
   if (!loadedPolicy.ok) {
     warnings.push(loadedPolicy.error);
+  } else {
+    warnings.push(...loadedPolicy.warnings);
+    if (loadedPolicy.layers.repo) {
+      const repoOverlay = parsePolicyOverlayFile(loadedPolicy.layers.repo, "repo");
+      const lower = loadPolicy(repoRoot, {
+        ...(ctx.env ? { env: ctx.env } : {}),
+        globalPolicyPath: loadedPolicy.layers.global ?? null,
+        repoPolicyOverride: null,
+      });
+      if (repoOverlay.ok && lower.ok) {
+        const redundant = findRedundantRepoOverrides(repoOverlay.overlay, lower.policy);
+        if (redundant.length > 0) {
+          warnings.push(
+            `Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`,
+          );
+        }
+      }
+    }
   }
 
   let available: { agent: string; model: string; family: string }[] = [];
