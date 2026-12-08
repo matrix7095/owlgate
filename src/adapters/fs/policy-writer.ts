@@ -597,9 +597,12 @@ export function promotePolicyKeys(input: {
         if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
           const container = getNested(repoLoaded.data, key);
           if (!isPlainObject(container)) return null;
+          const hasCanonicalReviewer = getNested(repoLoaded.data, "cross_family.reviewer") !== undefined;
           const children = PROMOTABLE_CONTAINER_CHILDREN[key]!;
           for (const child of children) {
             if (!Object.hasOwn(container, child)) continue;
+            // Skip shadowed legacy review.reviewer_family when canonical cross_family.reviewer takes precedence.
+            if (key === "review" && child === "reviewer_family" && hasCanonicalReviewer) continue;
             const childErr = promoteSingleKey(`${key}.${child}`, false);
             if (childErr) return childErr;
           }
@@ -626,7 +629,7 @@ export function promotePolicyKeys(input: {
           promoted.push(canonical);
         }
         deleteNested(nextRepo, key);
-        if (isReviewerFamily && allowAliasLookup) {
+        if (isReviewerFamily) {
           deleteNested(nextRepo, "cross_family.reviewer");
           deleteNested(nextRepo, "review.reviewer_family");
         }

@@ -253,6 +253,41 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
       if (!liveBlocked.ok) expect(liveBlocked.code).toBe("POLICY_CONFLICT");
       expect(existsSync(liveLockPath)).toBe(true);
       rmSync(liveLockPath, { force: true });
+
+      // F10: promoting cross_family or [review, cross_family] on a repo with both canonical & shadowed legacy reviewer_family preserves canonical precedence and cleans up shadowed key
+      const repoF10 = join(dir, "repo-f10");
+      mkdirSync(join(repoF10, ".owlgate"), { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoF10, stdio: "ignore" });
+      const f10Global = join(dir, "f10-global.yaml");
+      const f10Env = { OWLGATE_GLOBAL_POLICY_PATH: f10Global };
+      writeFileSync(
+        join(repoF10, ".owlgate", "policy.yaml"),
+        "cross_family:\n  reviewer: prefer_cross\nreview:\n  reviewer_family: require_cross\n",
+        "utf8",
+      );
+      const beforeF10 = loadPolicy(repoF10, { env: f10Env });
+      expect(beforeF10.ok && beforeF10.policy.cross_family?.reviewer).toBe("prefer_cross");
+      const promF10 = promotePolicyKeys({ repoRoot: repoF10, keys: ["cross_family"], env: f10Env });
+      expect(promF10.ok).toBe(true);
+      if (promF10.ok) {
+        expect(promF10.policy.cross_family?.reviewer).toBe("prefer_cross");
+      }
+      expect(readFileSync(join(repoF10, ".owlgate", "policy.yaml"), "utf8")).not.toContain("reviewer");
+
+      // Also verify order ["review", "cross_family"] promotes canonical value (not shadowed legacy)
+      writeFileSync(
+        join(repoF10, ".owlgate", "policy.yaml"),
+        "cross_family:\n  reviewer: any\nreview:\n  max_rounds: 5\n  reviewer_family: require_cross\n",
+        "utf8",
+      );
+      const promBoth = promotePolicyKeys({ repoRoot: repoF10, keys: ["review", "cross_family"], env: f10Env });
+      expect(promBoth.ok).toBe(true);
+      if (promBoth.ok) {
+        expect(promBoth.policy.cross_family?.reviewer).toBe("any");
+        expect(promBoth.policy.review?.max_rounds).toBe(5);
+      }
+      expect(readFileSync(f10Global, "utf8")).toContain("reviewer: any");
+      expect(readFileSync(join(repoF10, ".owlgate", "policy.yaml"), "utf8")).not.toContain("reviewer");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
