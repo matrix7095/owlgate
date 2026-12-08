@@ -75,6 +75,7 @@ function readGitConfigSection(
   configPath: string,
   sectionRe: RegExp,
   abortRe?: RegExp,
+  firstWins = false,
 ): ReadonlyMap<string, string> | null {
   const raw = readFileSync(configPath, "utf8");
   if (INCLUDE_RE.test(raw) || (abortRe && abortRe.test(raw))) return null;
@@ -98,6 +99,7 @@ function readGitConfigSection(
     } else {
       val = val.replace(/\s+[#;].*$/, "").trim();
     }
+    if (firstWins && (!val || entries.has(key))) continue;
     entries.set(key, val);
   }
   return entries;
@@ -249,7 +251,9 @@ export function resolveOriginUrl(cwd: string): string | null {
   if (!hasGitConfigEnv()) {
     try {
       const cfg = resolveGitConfigPath(cwd);
-      const url = cfg ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i)?.get("url") : undefined;
+      const url = cfg
+        ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)?.get("url")
+        : undefined;
       if (url !== undefined) return url;
     } catch {
     }

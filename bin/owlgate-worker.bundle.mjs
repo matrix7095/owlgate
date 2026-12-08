@@ -14083,7 +14083,7 @@ var resolveCurrentBranch = (cwd) => runGit(cwd, ["rev-parse", "--abbrev-ref", "H
 var hasGitConfigEnv = (includeWorkTree = false) => Boolean(
   process.env["GIT_DIR"] || includeWorkTree && process.env["GIT_WORK_TREE"] || process.env["GIT_CONFIG_GLOBAL"] || process.env["GIT_CONFIG_PARAMETERS"]
 );
-function readGitConfigSection(configPath, sectionRe, abortRe) {
+function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = false) {
   const raw = readFileSync3(configPath, "utf8");
   if (INCLUDE_RE.test(raw) || abortRe && abortRe.test(raw)) return null;
   let active = false;
@@ -14106,6 +14106,7 @@ function readGitConfigSection(configPath, sectionRe, abortRe) {
     } else {
       val = val.replace(/\s+[#;].*$/, "").trim();
     }
+    if (firstWins && (!val || entries.has(key))) continue;
     entries.set(key, val);
   }
   return entries;
@@ -14243,7 +14244,7 @@ function resolveOriginUrl(cwd) {
   if (!hasGitConfigEnv()) {
     try {
       const cfg = resolveGitConfigPath(cwd);
-      const url = cfg ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i)?.get("url") : void 0;
+      const url = cfg ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)?.get("url") : void 0;
       if (url !== void 0) return url;
     } catch {
     }
