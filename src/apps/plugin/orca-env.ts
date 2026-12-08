@@ -348,6 +348,34 @@ export async function discoverOrcaCliHostsAsync(
   }
 }
 
+function formatPairedWorktreeLabel(w: {
+  readonly path: string;
+  readonly displayName?: string;
+  readonly project?: string | null;
+  readonly repoName?: string | null;
+  readonly branch?: string | null;
+}): string {
+  const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+  const leaf = parts[parts.length - 1] || w.path;
+  const parent = parts.length >= 2 ? parts[parts.length - 2]! : "";
+  const grandParent = parts.length >= 3 ? parts[parts.length - 3]!.toLowerCase() : "";
+  const explicitProject = (w.project ?? w.repoName ?? "").trim();
+  const inferredProject =
+    explicitProject ||
+    (parent && (grandParent === "workspaces" || grandParent === "worktrees" || grandParent === "projects")
+      ? parent
+      : "");
+  const wtName = (w.displayName ?? "").trim() || leaf;
+  if (inferredProject && wtName.toLowerCase() !== inferredProject.toLowerCase()) {
+    return `${inferredProject} / ${wtName}`;
+  }
+  if (inferredProject) return inferredProject;
+  if (parent && leaf && parent.toLowerCase() !== leaf.toLowerCase() && !/^(home|users|root|var|opt|tmp)$/i.test(parent)) {
+    return `${parent} / ${leaf}`;
+  }
+  return wtName;
+}
+
 function parsePairedEnvWorktrees(
   parsed: {
     readonly result?: {
@@ -356,6 +384,9 @@ function parsePairedEnvWorktrees(
         readonly path?: string;
         readonly isArchived?: boolean;
         readonly displayName?: string;
+        readonly project?: string | null;
+        readonly repoName?: string | null;
+        readonly branch?: string | null;
       }>;
     };
   },
@@ -366,13 +397,30 @@ function parsePairedEnvWorktrees(
   const target = active[0] ?? wts.find((w) => w.id);
   if (!target?.id) return null;
   const seen = new Set<string>();
-  const repos: RepoOptionView[] = [];
+  const rawRepos: Array<{ readonly path: string; readonly baseName: string; readonly branch: string }> = [];
   for (const w of active) {
     if (!w.path || seen.has(w.path)) continue;
     seen.add(w.path);
-    const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/);
-    repos.push({ path: w.path, name: parts[parts.length - 1] || w.displayName || w.path });
+    rawRepos.push({
+      path: w.path,
+      baseName: formatPairedWorktreeLabel({
+        path: w.path,
+        ...(w.displayName ? { displayName: w.displayName } : {}),
+        ...(w.project !== undefined ? { project: w.project } : {}),
+        ...(w.repoName !== undefined ? { repoName: w.repoName } : {}),
+        ...(w.branch !== undefined ? { branch: w.branch } : {}),
+      }),
+      branch: (w.branch ?? "").trim(),
+    });
   }
+  const counts = new Map<string, number>();
+  for (const r of rawRepos) counts.set(r.baseName, (counts.get(r.baseName) ?? 0) + 1);
+  const repos: RepoOptionView[] = rawRepos.map((r) => {
+    if ((counts.get(r.baseName) ?? 0) <= 1) return { path: r.path, name: r.baseName };
+    const leaf = r.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() ?? r.path;
+    const suffix = r.branch || leaf;
+    return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
+  });
   return {
     selector: `id:${target.id}`,
     isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)),
@@ -504,22 +552,43 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
       .join(" ");
     return (
       `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; $env:ELECTRON_RUN_AS_NODE="1"; ` +
-      `Write-Output ("@@OG" + "-BEGIN"); ` +
+      `Write-Output ("@@OG" + "-BEGIN-B64"); ` +
       `if (Get-Command owlgate -ErrorAction SilentlyContinue) { ` +
-      `& owlgate ${psArgs}; $rc = $LASTEXITCODE; Write-Output ("@@OG" + "-END " + $rc) ` +
+      `$raw = (& owlgate ${psArgs} | Out-String); $rc = $LASTEXITCODE; ` +
+      `$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw)); ` +
+      `for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; ` +
+      `Write-Output ("@@OG" + "-END " + $rc) ` +
       `} else { Write-Output ("@@OG" + "-ERR 127") }`
     );
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return (
-    `PATH="$HOME/.local/bin:$PATH"; printf '%s%s\\n' '@@OG' '-BEGIN'; ` +
-    `if command -v owlgate >/dev/null 2>&1; then owlgate ${shArgs}; RC=$?; printf '\\n%s%s %s\\n' '@@OG' '-END' "$RC"; ` +
+    `PATH="$HOME/.local/bin:$PATH"; printf '%s%s\\n' '@@OG' '-BEGIN-B64'; ` +
+    `if command -v owlgate >/dev/null 2>&1; then ` +
+    `_OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); ` +
+    `owlgate ${shArgs} >"$_OG_T"; _OG_RC=$?; ` +
+    `base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; ` +
+    `rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '-END' "$_OG_RC"; ` +
     `else printf '%s%s 127\\n' '@@OG' '-ERR'; fi`
   );
 }
 
 function cleanTerminalLine(line: string): string {
   return line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
+}
+
+function tryExtractJsonObject(rawText: string): string | null {
+  const start = rawText.indexOf("{");
+  const end = rawText.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    const slice = rawText.slice(start, end + 1);
+    try {
+      JSON.parse(slice);
+      return slice;
+    } catch {
+    }
+  }
+  return null;
 }
 
 export function extractMarkedCliJson(
@@ -551,9 +620,17 @@ export function extractMarkedCliJson(
     };
   }
   let beginIdx = -1;
+  let isBase64 = false;
   for (let i = endIdx - 1; i >= 0; i -= 1) {
-    if (lines[i]!.trim() === "@@OG-BEGIN") {
+    const trimmed = lines[i]!.trim();
+    if (trimmed === "@@OG-BEGIN-B64") {
       beginIdx = i;
+      isBase64 = true;
+      break;
+    }
+    if (trimmed === "@@OG-BEGIN") {
+      beginIdx = i;
+      isBase64 = false;
       break;
     }
   }
@@ -561,19 +638,19 @@ export function extractMarkedCliJson(
     return { ok: false, error: "未收到远端 CLI 起始标记。" };
   }
   const bodyLines = lines.slice(beginIdx + 1, endIdx);
-  const withNewlines = bodyLines.join("\n").trim();
-  const candidates = [withNewlines, bodyLines.join("").trim()];
-  for (const cand of candidates) {
-    const start = cand.indexOf("{");
-    const end = cand.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      const slice = cand.slice(start, end + 1);
-      try {
-        JSON.parse(slice);
-        return { ok: true, jsonText: slice, exitCode };
-      } catch {
-      }
+  if (isBase64) {
+    const b64 = bodyLines.join("").replace(/[^A-Za-z0-9+/=]/g, "");
+    if (b64.length > 0) {
+      const decoded = Buffer.from(b64, "base64").toString("utf8").trim();
+      const jsonText = tryExtractJsonObject(decoded);
+      if (jsonText) return { ok: true, jsonText, exitCode };
     }
+    return { ok: false, error: `远端 CLI Base64 输出未包含有效 JSON（exit=${exitCode}）。` };
+  }
+  const candidates = [bodyLines.join("\n").trim(), bodyLines.join("").trim()];
+  for (const cand of candidates) {
+    const jsonText = tryExtractJsonObject(cand);
+    if (jsonText) return { ok: true, jsonText, exitCode };
   }
   return { ok: false, error: `远端 CLI 未返回有效 JSON（exit=${exitCode}）。` };
 }

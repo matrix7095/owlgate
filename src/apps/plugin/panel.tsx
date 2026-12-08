@@ -704,9 +704,11 @@ export default function Panel() {
                             </Text>
                           </Stack>
                         </Box>
-                        <Text size="xs" muted>
-                          {isOpen ? "收起" : "切换"}
-                        </Text>
+                        <Box minWidth={32}>
+                          <Text size="xs" muted truncate>
+                            {isOpen ? "收起" : "切换"}
+                          </Text>
+                        </Box>
                       </Row>
                     </ListItem>
                   </List>
@@ -1302,8 +1304,22 @@ export default function Panel() {
           </Row>
         </Callout>
       ) : snap?.hostError ? (
-        <Callout tone="warning" title={`主机 ${hostLabel} 连接异常`}>
-          {snap.hostError}
+        <Callout tone="warning" title={snap.cliUpdateAvailable ? `${hostLabel} CLI 需要升级` : `主机 ${hostLabel} 连接异常`}>
+          <Row justify="between" align="center" gap="xs" wrap>
+            <Text size="xs">{snap.hostError}</Text>
+            {snap.cliUpdateAvailable ? (
+              <Button
+                size="xs"
+                variant="solid"
+                tone="accent"
+                icon="upload"
+                disabled={isBusy}
+                onPress={handleInstallCli}
+              >
+                {pending === "install-cli" ? "升级中…" : `升级至 v${snap.pluginVersion}`}
+              </Button>
+            ) : null}
+          </Row>
         </Callout>
       ) : null}
 

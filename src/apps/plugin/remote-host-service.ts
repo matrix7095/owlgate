@@ -159,10 +159,20 @@ export async function buildPairedEnvSnapshot(
 
   if (!statusRes.ok || !statusRes.output?.data) {
     const cliMissing = Boolean(statusRes.cliMissing);
-    const errText = statusRes.error ?? `无法连接主机 ${envName}`;
+    let cliVersion: string | null = null;
+    if (!cliMissing) {
+      const verRes = await runRemote(envName, ["version"]).catch(() => null);
+      if (verRes?.ok && verRes.output?.data) {
+        cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
+      }
+    }
+    const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
+    const errText = cliUpdateAvailable
+      ? `远端主机 ${envName} CLI 版本过旧（v${cliVersion}），请升级至 v${PLUGIN_VERSION}。`
+      : (statusRes.error ?? `无法连接主机 ${envName}`);
     const updatedHosts = options.hosts.map((h) =>
       h.hostId === options.hostId
-        ? { ...h, reachable: false, stale: true, errorMessage: errText }
+        ? { ...h, reachable: Boolean(cliVersion), stale: !cliVersion, errorMessage: errText }
         : h,
     );
     return {
@@ -171,9 +181,9 @@ export async function buildPairedEnvSnapshot(
       repos,
       repoRoot: targetRepo,
       pluginVersion: PLUGIN_VERSION,
-      cliVersion: null,
+      cliVersion,
       cliMissing,
-      cliUpdateAvailable: false,
+      cliUpdateAvailable,
       presence: "online",
       paused: false,
       hostError: errText,
@@ -208,8 +218,12 @@ export async function buildPairedEnvSnapshot(
       cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
     }
   }
+  const cliUpdateAvailable = Boolean(
+    cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0,
+  );
+  const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
   const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
-  if (!policy && effectiveRepo) {
+  if (!isLegacyV0Cli && !policy && effectiveRepo) {
     const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch(
       () => null,
     );
@@ -220,9 +234,6 @@ export async function buildPairedEnvSnapshot(
     }
   }
 
-  const cliUpdateAvailable = Boolean(
-    cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0,
-  );
   const updatedHosts = options.hosts.map((h) =>
     h.hostId === options.hostId
       ? { ...h, reachable: true, stale: false, errorMessage: null }
@@ -244,7 +255,9 @@ export async function buildPairedEnvSnapshot(
     cliUpdateAvailable,
     presence,
     paused,
-    hostError: null,
+    hostError: isLegacyV0Cli
+      ? `远端主机 ${envName} CLI 版本为 v${cliVersion}（v0），请升级至 v${PLUGIN_VERSION} 以启用 v1 面板。`
+      : null,
     reviewers,
     oracles,
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),

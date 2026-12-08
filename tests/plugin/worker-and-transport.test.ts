@@ -398,7 +398,38 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
     ]);
 
     const posixCmd = buildPairedEnvCommand(["status", "--all"], false);
-    expect(posixCmd).not.toContain("@@OG-BEGIN");
+    expect(posixCmd).not.toContain("@@OG-BEGIN-B64");
+    expect(posixCmd).toContain("base64");
+    expect(posixCmd).toContain("fold -w 100");
+    const winCmd = buildPairedEnvCommand(["status", "--all"], true);
+    expect(winCmd).not.toContain("@@OG-BEGIN-B64");
+    expect(winCmd).toContain("ToBase64String");
+
+    // Large (>45 KB) Base64-chunked output survives terminal line splitting intact
+    const largePayload = JSON.stringify({
+      schema_version: 1,
+      ok: true,
+      command: "status",
+      protocol_version: 1,
+      data: { paused: false, filler: "x".repeat(45_000) },
+    });
+    const b64 = Buffer.from(largePayload, "utf8").toString("base64");
+    const chunkedLines: string[] = [];
+    for (let i = 0; i < b64.length; i += 100) chunkedLines.push(b64.slice(i, i + 100));
+    const extractedB64 = extractMarkedCliJson([
+      "prompt$ echoed command",
+      "\x1B[32m@@OG-BEGIN-B64\x1B[0m",
+      ...chunkedLines,
+      "@@OG-END 0",
+    ]);
+    expect(extractedB64.ok).toBe(true);
+    if (extractedB64.ok) {
+      const parsed = JSON.parse(extractedB64.jsonText) as { ok: boolean; data: { filler: string } };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.data.filler.length).toBe(45_000);
+    }
+
+    // Legacy plain @@OG-BEGIN still works for backwards compatibility
     const extracted = extractMarkedCliJson([
       "prompt$ some echoed command",
       "\x1B[32m@@OG-BEGIN\x1B[0m",
@@ -410,10 +441,99 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
     if (extracted.ok) {
       expect(JSON.parse(extracted.jsonText)).toEqual(expect.objectContaining({ ok: true, command: "status" }));
     }
-    const missing = extractMarkedCliJson(["@@OG-BEGIN", "@@OG-ERR 127"]);
+    const missing = extractMarkedCliJson(["@@OG-BEGIN-B64", "@@OG-ERR 127"]);
     expect(missing).toEqual(expect.objectContaining({ ok: false, cliMissing: true }));
 
     expect(buildCliInstallCommand(false, "v1.1.0")).toContain("policy/default.yaml");
     expect(buildCliInstallCommand(true, "v1.1.0")).toContain("policy/default.yaml");
+  });
+
+  it("disambiguates multi-worktree repo labels on local hosts and surfaces upgrade prompt for legacy v0 remote CLIs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-v1-labels-"));
+    try {
+      const dbPath = join(dir, "owlgate.v1.sqlite");
+      const fake = createFakeOrca({
+        workspaces: [
+          { id: "ws-1", path: "/repos/owlgate/trevally" },
+          { id: "ws-2", path: "/repos/owlgate/angelfish" },
+        ],
+        activeWorkspaceId: "ws-1",
+      });
+      // Override workspace.list to include identical `project` across multiple worktrees
+      const origCall = fake.api.host.call;
+      fake.api.host.call = async (method, params) => {
+        if (method === "workspace.list") {
+          return {
+            workspaces: [
+              { id: "ws-1", path: "/repos/owlgate/trevally", name: "trevally", project: "owlgate", branch: "feat/a" },
+              { id: "ws-2", path: "/repos/owlgate/angelfish", name: "angelfish", project: "owlgate", branch: "feat/b" },
+              { id: "ws-3", path: "/repos/matrix-script/main", name: "matrix-script", project: "matrix-script", branch: "main" },
+            ],
+          };
+        }
+        return origCall(method, params);
+      };
+
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:gcp-dev-box", label: "gcp-dev-box", kind: "environment", envName: "gcp-dev-box" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/workspaces/owlgate/arapaima", name: "owlgate / arapaima" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: { activeRuns: [], recentRuns: [] },
+                },
+              };
+            }
+            if (args[0] === "version") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "version",
+                  protocol_version: 1,
+                  data: { version: "0.4.0" },
+                },
+              };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })(fake.api);
+      await Promise.resolve();
+
+      const localSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local" })) as {
+        repos: readonly { path: string; name: string }[];
+      };
+      expect(localSnap.repos.map((r) => r.name)).toEqual([
+        "owlgate / trevally",
+        "owlgate / angelfish",
+        "matrix-script",
+      ]);
+
+      const legacySnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:gcp-dev-box" })) as {
+        cliVersion: string | null;
+        cliUpdateAvailable: boolean;
+        hostError?: string | null;
+      };
+      expect(legacySnap.cliVersion).toBe("0.4.0");
+      expect(legacySnap.cliUpdateAvailable).toBe(true);
+      expect(legacySnap.hostError).toContain("v0.4.0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

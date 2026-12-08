@@ -249,7 +249,7 @@ interface LocalWorkspacesScan {
 
 async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorkspacesScan> {
   const pathsById = new Map<string, string>();
-  const repos: RepoOptionView[] = [];
+  const rawRepos: Array<{ readonly path: string; readonly baseName: string; readonly branch: string }> = [];
   const seenPaths = new Set<string>();
   try {
     const listed = (await orca.host.call("workspace.list", {})) as {
@@ -258,6 +258,7 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorksp
         readonly path?: string;
         readonly name?: string;
         readonly project?: string | null;
+        readonly branch?: string | null;
         readonly hostId?: string | null;
       }[];
     } | null;
@@ -269,11 +270,24 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorksp
       if (!isLocal || seenPaths.has(w.path)) continue;
       seenPaths.add(w.path);
       const fallbackName = basename(w.path.replace(/[\\/]+$/, "")) || w.path;
-      const name = w.project?.trim() || w.name?.trim() || fallbackName;
-      repos.push({ path: w.path, name });
+      const project = w.project?.trim() ?? "";
+      const wtName = w.name?.trim() || fallbackName;
+      const baseName =
+        project && wtName && project.toLowerCase() !== wtName.toLowerCase()
+          ? `${project} / ${wtName}`
+          : project || wtName;
+      rawRepos.push({ path: w.path, baseName, branch: w.branch?.trim() ?? "" });
     }
   } catch {
   }
+  const counts = new Map<string, number>();
+  for (const r of rawRepos) counts.set(r.baseName, (counts.get(r.baseName) ?? 0) + 1);
+  const repos: RepoOptionView[] = rawRepos.map((r) => {
+    if ((counts.get(r.baseName) ?? 0) <= 1) return { path: r.path, name: r.baseName };
+    const leaf = basename(r.path.replace(/[\\/]+$/, "")) || r.path;
+    const suffix = r.branch || leaf;
+    return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
+  });
   return { pathsById, repos };
 }
 
