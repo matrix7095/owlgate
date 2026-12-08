@@ -971,22 +971,61 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       okMsg: string,
       failMsg: string,
     ): Promise<V1ActionResult> => {
-      if (!res.ok) {
-        if (!res.conflict) return { ok: false, error: res.error ?? failMsg };
-        const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...(ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}), force: true });
-        const reloadedPolicy =
-          ctx.scope === "global"
-            ? (snapshot.globalPolicy ?? (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null)).policy)
-            : (ctx.repoRoot ? snapshot.policy : (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot)).policy);
-        return { ok: false, conflict: true, error: res.error ?? "文件已被其他地方修改，已重新读取", policy: reloadedPolicy, snapshot };
-      }
+      if (!res.ok && !res.conflict) return { ok: false, error: res.error ?? failMsg };
       const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...(ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}), force: true });
-      const latestPolicy =
-        ctx.scope === "global"
-          ? (snapshot.globalPolicy ?? (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null)).policy)
-          : snapshot.policy;
-      orca.panels.post("v1.snapshot.updated", snapshot);
-      return { ok: true, message: okMsg, policy: latestPolicy, snapshot };
+      const snapshotFresh = !snapshot.dataStale && !snapshot.cliMissing;
+      let resolvedPolicy: PolicySummaryView | undefined;
+      let effectiveSnapshot: V1PanelSnapshot = snapshot;
+      if (snapshotFresh) {
+        if (ctx.scope === "global") {
+          if (snapshot.globalPolicy) {
+            resolvedPolicy = snapshot.globalPolicy;
+          } else {
+            const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null);
+            if (reloaded.ok && reloaded.policy.source !== "error") {
+              resolvedPolicy = reloaded.policy;
+              effectiveSnapshot = { ...snapshot, globalPolicy: reloaded.policy };
+            }
+          }
+        } else if (ctx.repoRoot && snapshot.repoRoot === ctx.repoRoot) {
+          resolvedPolicy = snapshot.policy;
+        } else {
+          const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+          if (reloaded.ok && reloaded.policy.source !== "error") resolvedPolicy = reloaded.policy;
+        }
+      } else {
+        const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+        if (reloaded.ok && reloaded.policy.source !== "error") {
+          resolvedPolicy = reloaded.policy;
+          effectiveSnapshot =
+            ctx.scope === "global"
+              ? { ...snapshot, globalPolicy: reloaded.policy }
+              : ctx.repoRoot && snapshot.repoRoot === ctx.repoRoot
+                ? { ...snapshot, policy: reloaded.policy }
+                : snapshot;
+        } else if (snapshot.globalPolicy) {
+          const { globalPolicy: _staleGlobal, ...withoutStaleGlobal } = snapshot;
+          effectiveSnapshot = withoutStaleGlobal;
+        }
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          conflict: true,
+          error: res.error ?? "文件已被其他地方修改，已重新读取",
+          ...(resolvedPolicy ? { policy: resolvedPolicy } : {}),
+          snapshot: effectiveSnapshot,
+        };
+      }
+      if (snapshotFresh || resolvedPolicy) {
+        orca.panels.post("v1.snapshot.updated", effectiveSnapshot);
+      }
+      return {
+        ok: true,
+        message: okMsg,
+        ...(resolvedPolicy ? { policy: resolvedPolicy } : {}),
+        snapshot: effectiveSnapshot,
+      };
     };
 
     orca.panels.handle<{ readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null }, V1ConfigShowResponse>("v1.config.show", async (req) => {

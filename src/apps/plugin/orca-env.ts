@@ -1267,26 +1267,37 @@ export async function listModelsViaOrca(
   readonly error?: string;
 }> {
   if (environment && hostCtx.hostApi) {
+    if (syncTransportDeactivated) return { models: [] };
+    const startEpoch = syncTerminalEpoch;
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, environment, hostCtx.envId, 10_000, {
       runtimeId: hostCtx.runtimeId ?? null,
     });
+    if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) return { models: [] };
     if (viaHost.ok) {
       const attemptProbe = async (reuse: boolean) => {
         const nonce = randomBytes(4).toString("hex");
         const rawCmd = buildRemoteModelsProbeCommand(viaHost.wt.isWindows, nonce);
         const hostCmd = viaHost.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
         if (!hostCmd) return null;
-        const res = await enqueueEnvCommand(environment, () =>
-          runPairedTerminalViaHostApi(hostCtx.hostApi!, environment, viaHost.wt, "[owlgate · sync]", hostCmd, {
+        const res = await enqueueEnvCommand(environment, () => {
+          if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
+            return Promise.resolve({
+              ok: false as const,
+              fallback: false,
+              error: "插件已卸载，取消探测模型。",
+              metrics: { mode: "create" as const, stageMs: 0, readPolls: 0, readMs: 0, totalMs: 0, spawns: 0 },
+            });
+          }
+          return runPairedTerminalViaHostApi(hostCtx.hostApi!, environment, viaHost.wt, "[owlgate · sync]", hostCmd, {
             timeoutMs: 60_000,
             pollIntervalMs: 200,
-            startEpoch: syncTerminalEpoch,
+            startEpoch,
             isReadOnly: true,
             reuse,
             isDone: (lines) => isMarkedCommandDone(lines, nonce),
-          }),
-        );
-        if (!res.ok) return null;
+          });
+        });
+        if (!res.ok) return !res.fallback && (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) ? ({ aborted: true } as const) : null;
         const ext = extractMarkedCliJson(res.lines, { nonce, truncated: res.truncated });
         if (!ext.ok) {
           if (!ext.cliMissing) closeSyncTerminalForEnv(environment);
@@ -1316,13 +1327,16 @@ export async function listModelsViaOrca(
         }
       };
       const first = await attemptProbe(true);
+      if (first && "aborted" in first && first.aborted) return { models: [] };
       if (first && "result" in first && first.result) return first.result;
       if (first && "retryBroken" in first && first.retryBroken) {
         const second = await attemptProbe(true);
+        if (second && "aborted" in second && second.aborted) return { models: [] };
         if (second && "result" in second && second.result) return second.result;
       }
     }
   }
+  if (syncTransportDeactivated) return { models: [] };
 
   const envArgs = environment ? ["--environment", environment] : [];
   let targetAgents: readonly string[] = FALLBACK_GATE_AGENTS;
@@ -1837,6 +1851,11 @@ function isHostApiUnsupportedError(err: unknown): boolean {
   return /not_permitted|method_not_found|unsupported|unknown method|invalid_params|capability|permission|not supported|unavailable/.test(detail);
 }
 
+function isPermanentHostApiMethodUnsupportedError(err: unknown): boolean {
+  const detail = extractExecErrorDetail(err).toLowerCase();
+  return /not_permitted|method_not_found|unsupported|unknown method|capability|permission|not supported/.test(detail);
+}
+
 function isConfirmedHostApiHandleGoneError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as { code?: unknown; message?: unknown; data?: { code?: unknown } };
@@ -1958,7 +1977,6 @@ async function runPairedTerminalViaHostApi(
         invalidateHostApiWorkspaceCache();
         hostApiSyncTerminals.delete(envName);
         closeTerm(cached.terminalId);
-        if (sent == null) hostApiSendTextUnsupported.add(hostApi);
         mode = "recreate";
       } else {
         invalidateHostApiWorkspaceCache();
@@ -1977,7 +1995,7 @@ async function runPairedTerminalViaHostApi(
       hostApiSyncTerminals.delete(envName);
       if (isConfirmedHostApiHandleGoneError(err)) {
         mode = "recreate";
-      } else if (isHostApiUnsupportedError(err)) {
+      } else if (isPermanentHostApiMethodUnsupportedError(err)) {
         hostApiSendTextUnsupported.add(hostApi);
         closeTerm(cached.terminalId);
         mode = "recreate";
@@ -2059,7 +2077,6 @@ async function runPairedTerminalViaHostApi(
         } else if ((sent && typeof sent === "object" && sent.accepted === false) || opts.isReadOnly) {
           invalidateHostApiWorkspaceCache();
           closeTerm(created.terminalId);
-          if (sent == null) hostApiSendTextUnsupported.add(hostApi);
           needOneShotFallback = true;
         } else {
           invalidateHostApiWorkspaceCache();
@@ -2075,7 +2092,7 @@ async function runPairedTerminalViaHostApi(
         stageMs += Date.now() - tSend;
         invalidateHostApiWorkspaceCache();
         closeTerm(created.terminalId);
-        if (isHostApiUnsupportedError(err)) {
+        if (isPermanentHostApiMethodUnsupportedError(err)) {
           hostApiSendTextUnsupported.add(hostApi);
           needOneShotFallback = true;
         } else if (isConfirmedHostApiHandleGoneError(err)) {

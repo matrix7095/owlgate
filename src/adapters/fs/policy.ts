@@ -117,7 +117,11 @@ export function resolveGlobalPolicyPath(
 
 export function computePolicyFileHash(filePath: string | null): string | null {
   if (!filePath || !existsSync(filePath)) return null;
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  try {
+    return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  } catch {
+    return null;
+  }
 }
 
 export function isOwlgateDevCheckout(repoRoot: string): boolean {

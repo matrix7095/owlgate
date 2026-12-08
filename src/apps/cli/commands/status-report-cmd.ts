@@ -198,6 +198,7 @@ export function handleV1Status(
                 scope: "global",
                 path: globalPolicyPath,
                 exists: true,
+                hashes: { global: computePolicyFileHash(globalPolicyPath), repo: repoHash },
                 error: parsedGlobal.err.error,
               };
         }

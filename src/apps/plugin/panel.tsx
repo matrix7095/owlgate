@@ -227,7 +227,16 @@ const cachedModelsByHost = new Map<
     readonly error: string | null;
   }
 >();
+const PANEL_MODEL_TTL_MS = 10 * 60_000;
 const cachedDiagByHost = new Map<string, { readonly count: number; readonly reportText: string }>();
+
+function needsModelRefresh(hostId: string): boolean {
+  const ms = read(modelsStateAtom);
+  if (ms.loading && ms.hostId === hostId) return false;
+  if (ms.hostId !== hostId) return true;
+  if (ms.fetchedAt === null) return true;
+  return Date.now() - ms.fetchedAt >= PANEL_MODEL_TTL_MS;
+}
 
 const normalizeTab = (raw: string): PanelTab => (raw === "oracle" ? "oracle" : "reviewer");
 
@@ -849,7 +858,7 @@ async function switchHost(
     set(snapshotAtom, null);
     set(loadingAtom, true);
   }
-  if (inSettings && sTab === "system") {
+  if (inSettings && sTab === "system" && !panelCachedDiag) {
     void loadDiagnostics();
   }
   const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false);
@@ -1238,12 +1247,26 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQUEST_TIMEOUT_MS });
       if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
-      if (res?.snapshot) applySnapshot(res.snapshot, false);
+      const snapFresh = Boolean(res?.snapshot && !res.snapshot.dataStale && !res.snapshot.cliMissing);
+      if (res?.snapshot) {
+        if (res.ok && res.snapshot.dataStale && !res.policy) {
+          set(staleSnapshotAtom, true);
+          set(liveSnapshotAtom, false);
+          if (res.snapshot.hostError) set(lastFetchErrorAtom, res.snapshot.hostError);
+        } else {
+          applySnapshot(res.snapshot, false);
+        }
+      }
       const sameScope = (read(settingsScopeAtom) || GLOBAL_SCOPE) === actionScope;
       const nextPol =
         res?.policy ??
-        (actionScope === GLOBAL_SCOPE ? res?.snapshot?.globalPolicy : undefined) ??
-        res?.snapshot?.policy;
+        (snapFresh
+          ? actionScope === GLOBAL_SCOPE
+            ? res?.snapshot?.globalPolicy
+            : res?.snapshot?.repoRoot === actionScope
+              ? res?.snapshot?.policy
+              : undefined
+          : undefined);
       if (res?.conflict) {
         if (sameScope) {
           if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
@@ -1990,7 +2013,7 @@ export default function Panel() {
     ];
     const selectSettingsTab = (next: SettingsTab) => {
       set(settingsTabAtom, next);
-      if (next === "review" && read(modelsStateAtom).hostId !== hostId) void loadModels(false);
+      if (next === "review" && needsModelRefresh(hostId)) void loadModels(false);
       if (next === "system") void loadDiagnostics();
     };
     const enforceHint = read(draftEnforceAtom)
@@ -2614,7 +2637,7 @@ export default function Panel() {
                         void loadScopedPolicy(curScope, { preserveDirty: true });
                       }
                     }
-                    if (nextTab === "review" && read(modelsStateAtom).hostId !== hostId) {
+                    if (nextTab === "review" && needsModelRefresh(hostId)) {
                       void loadModels(false);
                     } else if (nextTab === "system") {
                       void loadDiagnostics();
