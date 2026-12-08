@@ -140,8 +140,10 @@ test("all 3 v1 tabs pass Orca runtime layout validation", async () => {
     assert.deepEqual(p.errors, [], "reviewer errors");
     assert.deepEqual(p.warnings, [], "reviewer warnings");
     await p.select({ type: "Tabs", label: "OwlGate 视图" }, "oracle");
+    await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "oracle errors");
     await p.select({ type: "Tabs", label: "OwlGate 视图" }, "policy");
+    await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "policy errors");
     const runBtn = p.find({ type: "Button", text: /用当前改动试跑/ });
     assert.ok(runBtn);
