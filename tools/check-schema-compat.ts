@@ -17,6 +17,23 @@ function isObj(v: unknown): v is JsonObj {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function normalizeSchemaTypes(raw: unknown): readonly string[] | null {
+  if (typeof raw === "string") return [raw];
+  if (Array.isArray(raw) && raw.every((x) => typeof x === "string")) {
+    return [...new Set(raw as string[])].sort();
+  }
+  return null;
+}
+
+function schemaTypesEqual(prevType: unknown, nextType: unknown): boolean {
+  const prevNorm = normalizeSchemaTypes(prevType);
+  const nextNorm = normalizeSchemaTypes(nextType);
+  if (prevNorm && nextNorm) {
+    return prevNorm.length === nextNorm.length && prevNorm.every((t, idx) => t === nextNorm[idx]);
+  }
+  return JSON.stringify(prevType) === JSON.stringify(nextType);
+}
+
 export function diffSchemas(
   schemaName: string,
   prev: JsonObj,
@@ -25,7 +42,7 @@ export function diffSchemas(
 ): SchemaBreakingChange[] {
   const issues: SchemaBreakingChange[] = [];
 
-  if (prev["type"] !== undefined && prev["type"] !== next["type"]) {
+  if (prev["type"] !== undefined && !schemaTypesEqual(prev["type"], next["type"])) {
     issues.push({
       schema: schemaName,
       path,

@@ -1,6 +1,6 @@
 # Dependencies Policy & Inventory
 
-Runtime dependencies are strictly capped at `<= 3` pinned packages (bundled into single-file `dist/owlgate.mjs` and `bin/owlgate.bundle.mjs` by `esbuild`), with zero lifecycle install scripts (`preinstall`/`install`/`postinstall`). Enforced by `npm run check:deps`.
+Runtime dependencies are strictly capped at `<= 3` pinned packages (bundled into single-file `dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, and `bin/owlgate-worker.bundle.mjs` by `esbuild`), with zero lifecycle install scripts (`preinstall`/`install`/`postinstall`). Enforced by `npm run check:deps`.
 
 ## Runtime Dependencies (2 / 3)
 
@@ -20,7 +20,7 @@ Node.js `>= 24.0.0` built-ins cover SQLite (`node:sqlite`), SHA-256 (`node:crypt
 | `@stryker-mutator/vitest-runner` | `10.1.1` | Vitest adapter for Stryker mutation runs. |
 | `@types/node` | `26.6.11` | TypeScript declarations for Node 24/26 built-ins including `node:sqlite`. |
 | `ajv` | `8.20.0` | Build-time JSON Schema standalone validator compiler; bundled to zero runtime imports. |
-| `esbuild` | `0.28.2` | Single-file CLI bundle (`dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`) and standalone validator inlining. |
+| `esbuild` | `0.28.2` | Single-file CLI/worker bundles (`dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, `bin/owlgate-worker.bundle.mjs`) and standalone validator inlining. |
 | `fast-check` | `4.11.0` | Property-based testing for pure kernel invariants. |
 | `json-schema-to-typescript` | `16.0.0` | Generates `src/contracts/types.generated.ts` from `contracts/schemas/*.schema.json`. |
 | `tsx` | `4.23.15` | Executes TypeScript build/verification scripts under `tools/`. |

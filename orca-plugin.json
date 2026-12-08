@@ -20,7 +20,7 @@
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
-  "main": "src/apps/plugin/worker.ts",
+  "main": "bin/owlgate-worker.bundle.mjs",
   "contributes": {
     "panels": [
       {

@@ -10,6 +10,12 @@ const BANNER = [
   "const require = __owlgateCreateRequire(import.meta.url);",
 ].join("\n");
 
+const WORKER_BANNER = [
+  "// owlgate single-file Orca plugin worker bundle (Node >= 24)",
+  'import { createRequire as __owlgateCreateRequire } from "node:module";',
+  "const require = __owlgateCreateRequire(import.meta.url);",
+].join("\n");
+
 async function main(): Promise<void> {
   const outDir = join(ROOT, "dist");
   mkdirSync(outDir, { recursive: true });
@@ -38,7 +44,23 @@ async function main(): Promise<void> {
     outfile: join(ROOT, "bin", "owlgate.bundle.mjs"),
   });
 
-  console.log("Built dist/owlgate.mjs and bin/owlgate.bundle.mjs");
+  // Ship a compact minified zero-dep Orca plugin worker bundle inside bin/
+  // so Orca GitHub plugin installs (which do not run npm install) start with zero node_modules.
+  await esbuild.build({
+    entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node24",
+    external: ["node:*", "orca", "orca/*"],
+    mainFields: ["module", "main"],
+    sourcemap: false,
+    minify: true,
+    banner: { js: WORKER_BANNER },
+    outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs"),
+  });
+
+  console.log("Built dist/owlgate.mjs, bin/owlgate.bundle.mjs, and bin/owlgate-worker.bundle.mjs");
 }
 
 await main();

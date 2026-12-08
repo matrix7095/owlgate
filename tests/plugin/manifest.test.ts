@@ -13,6 +13,7 @@ describe("Orca plugin manifest v2 validation (v1)", () => {
       name?: string;
       pluginApi: number;
       execution: string;
+      main: string;
       engines: { orca: string };
       capabilities: Array<{ kind: string }>;
       contributes: {
@@ -33,6 +34,7 @@ describe("Orca plugin manifest v2 validation (v1)", () => {
     expect(manifest.contributes.panels[0]?.title).toBe("OwlGate");
     expect(manifest.pluginApi).toBe(1);
     expect(manifest.execution).toBe("trusted-worker");
+    expect(manifest.main).toBe("bin/owlgate-worker.bundle.mjs");
     expect(manifest.engines.orca).toBe(">=1.4.292");
     expect(manifest.contributes.hooks).toContainEqual({
       event: "agent.tool.before",

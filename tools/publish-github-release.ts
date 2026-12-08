@@ -61,7 +61,7 @@ function verifyCommittedBundle(ref: string, expectedVersion: string, cwd: string
 function assertCleanReleaseFiles(cwd: string): void {
   const dirty = execFileSync(
     "git",
-    ["status", "--porcelain", "--", "bin/owlgate.bundle.mjs", "package.json", "orca-plugin.json"],
+    ["status", "--porcelain", "--", "bin/owlgate.bundle.mjs", "bin/owlgate-worker.bundle.mjs", "package.json", "orca-plugin.json"],
     { cwd, encoding: "utf8" },
   ).trim();
   if (dirty) {

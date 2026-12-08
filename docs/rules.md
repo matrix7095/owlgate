@@ -20,3 +20,4 @@ Every project rule carries its fix layer (1 = Architecture, 2 = Types, 3 = Lint/
 | `R-15` | 4 | Every new guard ships with a failing negative-sample test proving the guard catches violations | `tests/meta/guards-must-fail.test.ts` |
 | `R-16` | 5 | Architectural trade-offs, port boundary changes, and threat-model judgments are documented in ADRs | `无` |
 | `R-17` | 3 | GitHub workflows pin 40-hex action SHAs, reference existing npm/tool scripts, and avoid `run:` event interpolation | `tools/check-workflows.ts, npm:check:workflows` |
+| `R-18` | 3 | Orca plugin entrypoints (`orca-plugin.json` `main` and panels) have zero third-party `node_modules` imports and load cleanly in an isolated no-`node_modules` directory | `tools/check-plugin-deps.ts, npm:check:plugin-deps, tests/plugin/no-node-modules.test.ts` |
