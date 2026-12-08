@@ -67,52 +67,59 @@ export function handleCheckPush(
     });
   }
 
-  const firstUpdate = nonDeleteUpdates[0];
-  const targetHeadSha = firstUpdate?.localSha;
-  const targetBaseSha =
-    firstUpdate?.remoteSha && firstUpdate.remoteSha !== ZERO_SHA ? firstUpdate.remoteSha : undefined;
-  const gate = evaluateLocalReviewGate({
-    repoRoot,
-    event: "push",
-    ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
-    ...(targetHeadSha ? { targetHeadSha } : {}),
-    ...(targetBaseSha ? { targetBaseSha } : {}),
-  });
+  const targets =
+    nonDeleteUpdates.length > 0
+      ? nonDeleteUpdates.map((u) => ({
+          targetHeadSha: u.localSha,
+          ...(u.remoteSha && u.remoteSha !== ZERO_SHA ? { targetBaseSha: u.remoteSha } : {}),
+        }))
+      : [{}];
 
-  if (gate.decision === "allow") {
-    const warnings: string[] = [];
-    if (gate.notifyBody) warnings.push(gate.notifyBody);
-    const ok = okOutput(
-      "check-push",
-      {
-        allowed: true,
-        reason: gate.reason,
-        ...(gate.headSha ? { headSha: gate.headSha } : {}),
-        elapsedMs: gate.elapsedMs,
-      },
-      warnings,
-    );
-    return {
-      ...ok,
-      ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
-    };
+  const warnings: string[] = [];
+  let lastGate: ReturnType<typeof evaluateLocalReviewGate> | null = null;
+  for (const t of targets) {
+    const gate = evaluateLocalReviewGate({
+      repoRoot,
+      event: "push",
+      ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
+      ...t,
+    });
+    if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
+    if (gate.decision !== "allow") {
+      const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
+      const err = errorOutput(
+        "check-push",
+        "UNREVIEWED_HEAD",
+        msg,
+        1,
+        'owlgate review --skip --reason "<原因>"',
+        {
+          ...(gate.headSha ? { headSha: gate.headSha } : {}),
+          elapsedMs: gate.elapsedMs,
+        },
+      );
+      return {
+        ...err,
+        plainText: `${msg}\n`,
+      };
+    }
+    lastGate = gate;
   }
 
-  const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
-  const err = errorOutput(
+  const gate = lastGate!;
+  const ok = okOutput(
     "check-push",
-    "UNREVIEWED_HEAD",
-    msg,
-    1,
-    'owlgate review --skip --reason "<原因>"',
     {
+      allowed: true,
+      reason: gate.reason,
       ...(gate.headSha ? { headSha: gate.headSha } : {}),
       elapsedMs: gate.elapsedMs,
     },
+    warnings,
   );
   return {
-    ...err,
-    plainText: `${msg}\n`,
+    ...ok,
+    ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
   };
 }
 

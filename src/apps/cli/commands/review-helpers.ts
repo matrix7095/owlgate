@@ -231,10 +231,12 @@ export async function resolveAuthor(
     const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim();
     if (envHandle) callerPane = await lookupPaneForHandle(ctx, envHandle);
   }
+  const matchedByPane = callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined;
   const matched =
-    (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
-    agents.find((a) => a.state === "working") ??
-    agents[0];
+    matchedByPane ??
+    (callerPane && agents.some((a) => Boolean(a.paneKey))
+      ? undefined
+      : (agents.find((a) => a.state === "working") ?? agents[0]));
   const authorAgent = matched?.agent ?? null;
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
 }

@@ -75,6 +75,30 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
 
+    const resolveGateBaseSha = (): string | null => {
+      if (input.targetBaseSha) {
+        try {
+          return runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+        } catch {
+          return null;
+        }
+      }
+      return resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
+    };
+    const isGitAncestor = (anc: string, desc: string): boolean => {
+      try {
+        runGit(repoRoot, ["merge-base", "--is-ancestor", anc, desc]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let cachedBaseSha: string | null | undefined;
+    const getGateBaseSha = (): string | null => {
+      if (cachedBaseSha === undefined) cachedBaseSha = resolveGateBaseSha();
+      return cachedBaseSha;
+    };
+
     if (dbPath === ":memory:" || existsSync(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
@@ -85,17 +109,37 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             kind: "review",
             worktreePath: normalizeWorktreePath(repoRoot),
           });
-        if (
-          latest &&
-          latest.lastReviewedSha === headSha &&
-          (latest.status === "pass" || latest.status === "skipped")
-        ) {
-          return {
-            decision: "allow",
-            reason: "head_reviewed",
-            headSha,
-            elapsedMs: elapsed(),
-          };
+        if (latest && latest.lastReviewedSha === headSha) {
+          let reviewedCoversPush = latest.status === "pass";
+          if (!reviewedCoversPush && latest.status === "skipped") {
+            const round = store.getRound(latest.caseId, latest.round);
+            let isPolicySkip = false;
+            if (round?.result) {
+              try {
+                isPolicySkip = (JSON.parse(round.result) as { policySkip?: unknown }).policySkip === true;
+              } catch {
+                isPolicySkip = false;
+              }
+            }
+            if (!isPolicySkip) {
+              reviewedCoversPush = true;
+            } else {
+              const requiredBase = getGateBaseSha();
+              reviewedCoversPush =
+                requiredBase !== null &&
+                latest.baseSha !== null &&
+                (latest.baseSha === requiredBase ||
+                  (isGitAncestor(latest.baseSha, requiredBase) && isGitAncestor(requiredBase, headSha)));
+            }
+          }
+          if (reviewedCoversPush) {
+            return {
+              decision: "allow",
+              reason: "head_reviewed",
+              headSha,
+              elapsedMs: elapsed(),
+            };
+          }
         }
       } finally {
         store.close();
@@ -103,7 +147,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     }
 
     // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, input.targetBaseSha, branch);
+    const baseSha = getGateBaseSha();
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();

@@ -631,6 +631,11 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
       "t2",
     );
     expect(unmatchedAuth.authorFamily).toBeNull();
+    const envUnmatched = await resolveAuthor({
+      orca: { listAgents: async () => [{ agent: "claude", paneKey: "other", state: "working" }], showTerminal: async () => ({ handle: "t", status: "running", paneKey: "caller" }) },
+      env: { ORCA_TERMINAL_HANDLE: "t", ORCA_PANE_KEY: "caller" },
+    });
+    expect(envUnmatched.authorFamily).toBeNull();
 
     const repo = mkdtempSync(join(tmpdir(), "owlgate-b1-diff-"));
     try {

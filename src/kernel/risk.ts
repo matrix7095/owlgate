@@ -80,13 +80,43 @@ export function hasL2HumanGuardRule(policy: OwlGatePolicy): boolean {
   );
 }
 
+function parseLinesInterval(expr: string | undefined): readonly [number, number] | null {
+  if (expr === undefined) return [0, Number.POSITIVE_INFINITY];
+  const m = /^(<=|>=|==|<|>)\s*(\d+)$/.exec(expr.trim());
+  if (!m) return null;
+  const n = Number.parseInt(m[2]!, 10);
+  switch (m[1]) {
+    case "<":
+      return [0, n - 1];
+    case "<=":
+      return [0, n];
+    case ">":
+      return [n + 1, Number.POSITIVE_INFINITY];
+    case ">=":
+      return [n, Number.POSITIVE_INFINITY];
+    case "==":
+      return [n, n];
+    default:
+      return null;
+  }
+}
+
+function isLinesConditionSubset(prevExpr: string | undefined, nextExpr: string | undefined): boolean {
+  if (prevExpr === nextExpr) return true;
+  const prev = parseLinesInterval(prevExpr);
+  const next = parseLinesInterval(nextExpr);
+  if (!prev || !next) return false;
+  if (next[0] > next[1]) return true;
+  return prev[0] <= next[0] && next[1] <= prev[1];
+}
+
 function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule): boolean {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev && "default" in next) return true;
   if (!("when" in prev) || !("when" in next)) return false;
   if (prev.when.event !== undefined && prev.when.event !== next.when.event) return false;
   if (prev.when.risk !== undefined && prev.when.risk !== next.when.risk) return false;
-  if (prev.when.lines_changed !== next.when.lines_changed) return false;
+  if (!isLinesConditionSubset(prev.when.lines_changed, next.when.lines_changed)) return false;
   if (prev.when.only && !next.when.only) return false;
   if (
     prev.when.paths !== undefined &&
@@ -98,22 +128,20 @@ function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule): boolean {
 }
 
 function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolicy): boolean {
-  const prevNonSkipIndex = new Map<string, number>();
-  for (let i = 0; i < previous.rules.length; i += 1) {
-    const r = previous.rules[i]!;
-    if (r.then.action !== "skip") prevNonSkipIndex.set(JSON.stringify(r), i);
-  }
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni]!;
     if (nr.then.action !== "skip") continue;
-    const afterNonSkip = next.rules.slice(ni + 1).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r));
-    const covered = previous.rules.some((pr, pi) => {
-      if (!isSkipRuleCovered(pr, nr)) return false;
-      return !afterNonSkip.some((sig) => {
-        const prevIdx = prevNonSkipIndex.get(sig);
-        return prevIdx !== undefined && prevIdx < pi;
-      });
-    });
+    const nextBeforeNonSkip = new Set(
+      next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r)),
+    );
+    const covered = previous.rules.some(
+      (pr, pi) =>
+        isSkipRuleCovered(pr, nr) &&
+        previous.rules
+          .slice(0, pi)
+          .filter((r) => r.then.action !== "skip")
+          .every((r) => nextBeforeNonSkip.has(JSON.stringify(r))),
+    );
     if (!covered) return true;
   }
   return false;

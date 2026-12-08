@@ -12146,13 +12146,41 @@ function hasL2HumanGuardRule(policy) {
     (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human"
   );
 }
+function parseLinesInterval(expr) {
+  if (expr === void 0) return [0, Number.POSITIVE_INFINITY];
+  const m = /^(<=|>=|==|<|>)\s*(\d+)$/.exec(expr.trim());
+  if (!m) return null;
+  const n = Number.parseInt(m[2], 10);
+  switch (m[1]) {
+    case "<":
+      return [0, n - 1];
+    case "<=":
+      return [0, n];
+    case ">":
+      return [n + 1, Number.POSITIVE_INFINITY];
+    case ">=":
+      return [n, Number.POSITIVE_INFINITY];
+    case "==":
+      return [n, n];
+    default:
+      return null;
+  }
+}
+function isLinesConditionSubset(prevExpr, nextExpr) {
+  if (prevExpr === nextExpr) return true;
+  const prev = parseLinesInterval(prevExpr);
+  const next = parseLinesInterval(nextExpr);
+  if (!prev || !next) return false;
+  if (next[0] > next[1]) return true;
+  return prev[0] <= next[0] && next[1] <= prev[1];
+}
 function isSkipRuleCovered(prev, next) {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev && "default" in next) return true;
   if (!("when" in prev) || !("when" in next)) return false;
   if (prev.when.event !== void 0 && prev.when.event !== next.when.event) return false;
   if (prev.when.risk !== void 0 && prev.when.risk !== next.when.risk) return false;
-  if (prev.when.lines_changed !== next.when.lines_changed) return false;
+  if (!isLinesConditionSubset(prev.when.lines_changed, next.when.lines_changed)) return false;
   if (prev.when.only && !next.when.only) return false;
   if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((p) => prev.when.paths.includes(p)))) {
     return false;
@@ -12160,22 +12188,15 @@ function isSkipRuleCovered(prev, next) {
   return true;
 }
 function hasAddedOrBroadenedSkipRule(previous, next) {
-  const prevNonSkipIndex = /* @__PURE__ */ new Map();
-  for (let i = 0; i < previous.rules.length; i += 1) {
-    const r = previous.rules[i];
-    if (r.then.action !== "skip") prevNonSkipIndex.set(JSON.stringify(r), i);
-  }
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni];
     if (nr.then.action !== "skip") continue;
-    const afterNonSkip = next.rules.slice(ni + 1).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r));
-    const covered = previous.rules.some((pr, pi) => {
-      if (!isSkipRuleCovered(pr, nr)) return false;
-      return !afterNonSkip.some((sig) => {
-        const prevIdx = prevNonSkipIndex.get(sig);
-        return prevIdx !== void 0 && prevIdx < pi;
-      });
-    });
+    const nextBeforeNonSkip = new Set(
+      next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r))
+    );
+    const covered = previous.rules.some(
+      (pr, pi) => isSkipRuleCovered(pr, nr) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((r) => nextBeforeNonSkip.has(JSON.stringify(r)))
+    );
     if (!covered) return true;
   }
   return false;
@@ -12469,6 +12490,29 @@ function evaluateLocalReviewGate(input) {
     const branch = revOut[1]?.trim() || resolveCurrentBranch(repoRoot);
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
+    const resolveGateBaseSha = () => {
+      if (input.targetBaseSha) {
+        try {
+          return runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+        } catch {
+          return null;
+        }
+      }
+      return resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
+    };
+    const isGitAncestor = (anc, desc) => {
+      try {
+        runGit(repoRoot, ["merge-base", "--is-ancestor", anc, desc]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let cachedBaseSha;
+    const getGateBaseSha = () => {
+      if (cachedBaseSha === void 0) cachedBaseSha = resolveGateBaseSha();
+      return cachedBaseSha;
+    };
     if (dbPath === ":memory:" || existsSync6(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
@@ -12477,19 +12521,39 @@ function evaluateLocalReviewGate(input) {
           kind: "review",
           worktreePath: normalizeWorktreePath(repoRoot)
         });
-        if (latest && latest.lastReviewedSha === headSha && (latest.status === "pass" || latest.status === "skipped")) {
-          return {
-            decision: "allow",
-            reason: "head_reviewed",
-            headSha,
-            elapsedMs: elapsed()
-          };
+        if (latest && latest.lastReviewedSha === headSha) {
+          let reviewedCoversPush = latest.status === "pass";
+          if (!reviewedCoversPush && latest.status === "skipped") {
+            const round = store.getRound(latest.caseId, latest.round);
+            let isPolicySkip = false;
+            if (round?.result) {
+              try {
+                isPolicySkip = JSON.parse(round.result).policySkip === true;
+              } catch {
+                isPolicySkip = false;
+              }
+            }
+            if (!isPolicySkip) {
+              reviewedCoversPush = true;
+            } else {
+              const requiredBase = getGateBaseSha();
+              reviewedCoversPush = requiredBase !== null && latest.baseSha !== null && (latest.baseSha === requiredBase || isGitAncestor(latest.baseSha, requiredBase) && isGitAncestor(requiredBase, headSha));
+            }
+          }
+          if (reviewedCoversPush) {
+            return {
+              decision: "allow",
+              reason: "head_reviewed",
+              headSha,
+              elapsedMs: elapsed()
+            };
+          }
         }
       } finally {
         store.close();
       }
     }
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, input.targetBaseSha, branch);
+    const baseSha = getGateBaseSha();
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();

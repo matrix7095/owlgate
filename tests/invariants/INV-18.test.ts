@@ -84,6 +84,36 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     );
     expect(resSkipBroaden.tier).toBe("L2");
 
+    // Removing a preceding review rule exposes previously-reviewed files to a later skip rule -> L2
+    const resRemoveGuard = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rules: [{ when: { risk: "L2" }, then: { action: "human" } }, { when: { paths: ["docs/security.md"] }, then: { action: "review" } }, { when: { paths: ["docs/**"], only: true }, then: { action: "skip" } }, { default: null, then: { action: "review" } }] },
+          next: { ...loaded.policy, rules: [{ when: { risk: "L2" }, then: { action: "human" } }, { when: { paths: ["docs/**"], only: true }, then: { action: "skip" } }, { default: null, then: { action: "review" } }] },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(resRemoveGuard.tier).toBe("L2");
+
+    // Tightening lines_changed threshold (<100 -> <50) is NOT a relaxation -> L0
+    const resTightenLines = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rules: [{ when: { risk: "L2" }, then: { action: "human" } }, { when: { lines_changed: "<100" }, then: { action: "skip" } }, { default: null, then: { action: "review" } }] },
+          next: { ...loaded.policy, rules: [{ when: { risk: "L2" }, then: { action: "human" } }, { when: { lines_changed: "<50" }, then: { action: "skip" } }, { default: null, then: { action: "review" } }] },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(resTightenLines.tier).toBe("L0");
+
     const res3 = assessRisk(
       { changedPaths: ["policy/l2-rules.yaml"], modelProposedTier: "L0" },
       rules,
