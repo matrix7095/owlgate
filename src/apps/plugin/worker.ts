@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -159,6 +159,15 @@ function patchedPolicyKeys(patch: PolicySavePatch): string[] {
     }
   }
   return keys;
+}
+
+function canonicalizeLocalWorktreePath(p: string | null | undefined): string | null {
+  if (!p) return null;
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return p;
+  }
 }
 
 export interface PluginWorkerDeps {
@@ -935,11 +944,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const rawHost = workspaceHostById.get(wsId)!;
           const wsPath = workspacePathById.get(wsId) ?? parsedRawPath;
           if (rawHost === "local") {
+            const localWtPath = canonicalizeLocalWorktreePath(wsPath);
             return recordResolved({
               hostId: "local",
               workspaceId: wsId,
               repoRoot: wsPath,
-              ...(wsPath ? { worktreePath: wsPath } : {}),
+              ...(localWtPath ? { worktreePath: localWtPath } : {}),
               ...(displayName ? { displayName } : {}),
             });
           }
@@ -956,11 +966,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
         // Step 2: Local repoId match from workspace.list
         if (parsedRepoId && localRepoIdSet.has(parsedRepoId)) {
+          const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath);
           return recordResolved({
             hostId: "local",
             workspaceId: wsId,
             repoRoot: parsedRawPath,
-            ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),
+            ...(localWtPath ? { worktreePath: localWtPath } : {}),
             ...(displayName ? { displayName } : {}),
           });
         }
@@ -1027,11 +1038,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const pathOwners = normRawPath ? pathOwnersByNorm.get(normRawPath) : undefined;
           const ownedOnlyByPaired = Boolean(pathOwners && pathOwners.size > 0 && !pathOwners.has("local"));
           if (!ownedOnlyByPaired) {
+            const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath) ?? parsedRawPath;
             return recordResolved({
               hostId: "local",
               workspaceId: wsId,
               repoRoot: parsedRawPath,
-              worktreePath: parsedRawPath,
+              worktreePath: localWtPath,
               ...(displayName ? { displayName } : {}),
             });
           }

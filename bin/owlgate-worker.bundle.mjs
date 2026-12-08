@@ -9144,7 +9144,7 @@ var require_picomatch2 = __commonJS({
 });
 
 // src/apps/plugin/worker.ts
-import { existsSync as existsSync16, mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync16, mkdirSync as mkdirSync6, realpathSync as realpathSync10, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { join as join14 } from "node:path";
 
@@ -22624,6 +22624,14 @@ function patchedPolicyKeys(patch) {
   }
   return keys;
 }
+function canonicalizeLocalWorktreePath(p) {
+  if (!p) return null;
+  try {
+    return realpathSync10.native(p);
+  } catch {
+    return p;
+  }
+}
 function buildHostOptions(entries, activeHostId) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
@@ -23217,11 +23225,12 @@ function createPluginWorker(deps = {}) {
           const rawHost = workspaceHostById.get(wsId);
           const wsPath = workspacePathById.get(wsId) ?? parsedRawPath;
           if (rawHost === "local") {
+            const localWtPath = canonicalizeLocalWorktreePath(wsPath);
             return recordResolved({
               hostId: "local",
               workspaceId: wsId,
               repoRoot: wsPath,
-              ...wsPath ? { worktreePath: wsPath } : {},
+              ...localWtPath ? { worktreePath: localWtPath } : {},
               ...displayName ? { displayName } : {}
             });
           }
@@ -23236,11 +23245,12 @@ function createPluginWorker(deps = {}) {
           });
         }
         if (parsedRepoId && localRepoIdSet.has(parsedRepoId)) {
+          const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath);
           return recordResolved({
             hostId: "local",
             workspaceId: wsId,
             repoRoot: parsedRawPath,
-            ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
+            ...localWtPath ? { worktreePath: localWtPath } : {},
             ...displayName ? { displayName } : {}
           });
         }
@@ -23297,11 +23307,12 @@ function createPluginWorker(deps = {}) {
           const pathOwners = normRawPath ? pathOwnersByNorm.get(normRawPath) : void 0;
           const ownedOnlyByPaired = Boolean(pathOwners && pathOwners.size > 0 && !pathOwners.has("local"));
           if (!ownedOnlyByPaired) {
+            const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath) ?? parsedRawPath;
             return recordResolved({
               hostId: "local",
               workspaceId: wsId,
               repoRoot: parsedRawPath,
-              worktreePath: parsedRawPath,
+              worktreePath: localWtPath,
               ...displayName ? { displayName } : {}
             });
           }

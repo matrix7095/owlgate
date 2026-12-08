@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { transformSync } from "esbuild";
@@ -4798,7 +4798,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("F3 (rev-c6c4fc08): synchronizes worker activeHost on panel cache-hit switches (manual & auto-follow) so local agent.status.changed reaches the panel and reverse switches update worker host", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f3-integration-"));
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-f3-integration-")));
     const dbPath = join(tmpDir, "v1.sqlite");
     const store = new SqliteV1Store(dbPath);
     try {
