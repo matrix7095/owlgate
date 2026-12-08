@@ -250,6 +250,8 @@ let guidanceSeq = 0;
 let scopedSeq = 0;
 const presenceReqSeqByHost = new Map<string, number>();
 const pauseReqSeqByHost = new Map<string, number>();
+const presenceConfirmedSeqByHost = new Map<string, number>();
+const pauseConfirmedSeqByHost = new Map<string, number>();
 const presenceRollbackBaselineByHost = new Map<string, "online" | "resting">();
 const pauseRollbackBaselineByHost = new Map<string, boolean>();
 const presenceOptimisticTargetByHost = new Map<string, "online" | "resting">();
@@ -1095,8 +1097,9 @@ async function switchHost(
   const curHost = read(selectedHostAtom) || "local";
   const curSnap = read(snapshotAtom);
 
-  // Cross-host auto-follow while Settings has unsaved edits: preserve dirty draft, activeWorktreeAtom, and any pending refresh on curHost!
-  if (opts.auto && target !== curHost && isSettingsTabActive() && read(draftDirtyAtom)) {
+  // Cross-host auto-follow while any unsaved Settings draft exists (including when viewing Reviewer or Oracle):
+  // preserve dirty draft, host, scope, edit baseline, activeWorktreeAtom, and any pending refresh on curHost!
+  if (opts.auto && target !== curHost && read(draftDirtyAtom)) {
     set(noticeAtom, {
       tone: "warning",
       text: "当前设置页有未保存修改，已暂停自动切换主机；请先保存或撤销",
@@ -2254,7 +2257,12 @@ export default function Panel() {
       )
       .then((res) => {
         if (presenceReqSeqByHost.get(actionHost) !== reqId) {
-          if (res?.ok) {
+          if (
+            res?.ok &&
+            presenceOptimisticTargetByHost.has(actionHost) &&
+            reqId > (presenceConfirmedSeqByHost.get(actionHost) ?? 0)
+          ) {
+            presenceConfirmedSeqByHost.set(actionHost, reqId);
             presenceRollbackBaselineByHost.set(actionHost, res.snapshot?.presence ?? mode);
           }
           return;
@@ -2264,6 +2272,9 @@ export default function Panel() {
         presenceOptimisticTargetByHost.delete(actionHost);
         const stillOnHost = (read(selectedHostAtom) || "local") === actionHost;
         if (res?.ok) {
+          if (reqId > (presenceConfirmedSeqByHost.get(actionHost) ?? 0)) {
+            presenceConfirmedSeqByHost.set(actionHost, reqId);
+          }
           if (res.snapshot) {
             applySnapshot(res.snapshot, !stillOnHost);
           } else {
@@ -2346,7 +2357,12 @@ export default function Panel() {
       )
       .then((res) => {
         if (pauseReqSeqByHost.get(actionHost) !== reqId) {
-          if (res?.ok) {
+          if (
+            res?.ok &&
+            pauseOptimisticTargetByHost.has(actionHost) &&
+            reqId > (pauseConfirmedSeqByHost.get(actionHost) ?? 0)
+          ) {
+            pauseConfirmedSeqByHost.set(actionHost, reqId);
             pauseRollbackBaselineByHost.set(actionHost, res.snapshot?.paused ?? paused);
           }
           return;
@@ -2356,6 +2372,9 @@ export default function Panel() {
         pauseOptimisticTargetByHost.delete(actionHost);
         const stillOnHost = (read(selectedHostAtom) || "local") === actionHost;
         if (res?.ok) {
+          if (reqId > (pauseConfirmedSeqByHost.get(actionHost) ?? 0)) {
+            pauseConfirmedSeqByHost.set(actionHost, reqId);
+          }
           if (res.snapshot) {
             applySnapshot(res.snapshot, !stillOnHost);
           } else {

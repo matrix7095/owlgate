@@ -16,6 +16,7 @@ import {
   jumpToV1Session,
   SESSION_MISSING_MESSAGE,
   type PolicySummaryView,
+  type V1ActionResult,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
@@ -5040,5 +5041,355 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       store.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("rev-21617146 F1: preserves dirty global & repo Settings drafts across automatic workspace host changes while Reviewer or Oracle is open", async () => {
+    const flush = async () => {
+      for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+    };
+    const makePolicy = (
+      source: "global" | "repo",
+      path: string,
+      globalHash: string,
+      repoHash: string | null,
+      enforce = true,
+    ): PolicySummaryView => ({
+      source,
+      path,
+      layers: { global: "/cfg/policy.yaml", repo: repoHash ? path : null },
+      hashes: { global: globalHash, repo: repoHash },
+      fieldSources: { enforce: source },
+      enforce,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+
+    const gcpGlobalPol = makePolicy("global", "/home/dev/.config/owlgate/policy.yaml", "GGH1", null, true);
+    const gcpRepoPol = makePolicy("repo", "/home/dev/gcp-repo/.owlgate/policy.yaml", "GGH1", "GRH1", true);
+    const localGlobalPol = makePolicy("global", "/Users/lin/.config/owlgate/policy.yaml", "LGH1", null, true);
+
+    const makeSnap = (hostId: string): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repoRoot: hostId === "local" ? "/Users/lin/local-repo" : "/home/dev/gcp-repo",
+      repos:
+        hostId === "local"
+          ? [{ path: "/Users/lin/local-repo", name: "local-repo" }]
+          : [{ path: "/home/dev/gcp-repo", name: "gcp-repo", hasOverride: true }],
+      pluginVersion: "1.9.1",
+      cliVersion: "1.9.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: hostId === "local" ? localGlobalPol : gcpRepoPol,
+      globalPolicy: hostId === "local" ? localGlobalPol : gcpGlobalPol,
+      prompts: [],
+      refreshedAt: "2026-12-08T15:00:00.000Z",
+      lastSuccessAt: "2026-12-08T15:00:00.000Z",
+      dataStale: false,
+      hostError: null,
+    });
+
+    const saveCalls: Array<Record<string, unknown>> = [];
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({
+          hostId: "local",
+          workspaceId: "loc::/Users/lin/local-repo",
+          repoRoot: "/Users/lin/local-repo",
+          worktreePath: "/Users/lin/local-repo",
+        }),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+          if (req.cachedOnly) return null;
+          return makeSnap(req.hostId ?? "local");
+        },
+        "v1.models.list": (p) => ({ ok: true, hostId: ((p ?? {}) as { hostId?: string }).hostId ?? "local", models: [] }),
+        "v1.config.show": (p) => {
+          const req = (p ?? {}) as { hostId?: string; scope?: "global" | "repo" };
+          if (req.hostId === "env:Gcp") {
+            return { ok: true, scope: req.scope ?? "global", policy: req.scope === "repo" ? gcpRepoPol : gcpGlobalPol };
+          }
+          return { ok: true, scope: "global", policy: localGlobalPol };
+        },
+        "v1.config.save": (p) => {
+          const payload = (p ?? {}) as Record<string, unknown>;
+          saveCalls.push(payload);
+          const scope = payload["scope"] === "repo" ? "repo" : "global";
+          const nextPol =
+            scope === "repo"
+              ? makePolicy("repo", "/home/dev/gcp-repo/.owlgate/policy.yaml", "GGH1", "GRH2", false)
+              : makePolicy("global", "/home/dev/.config/owlgate/policy.yaml", "GGH2", null, false);
+          return { ok: true, policy: nextPol, snapshot: makeSnap(String(payload["hostId"] ?? "env:Gcp")) };
+        },
+      },
+      { initialStorage: { followWorkspace: true } },
+    );
+
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    const switchMainTab = (tab: "reviewer" | "oracle" | "settings") => {
+      selectMainTab(h.Panel(), tab);
+    };
+    const selectHost = (target: string) => {
+      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      (sel.props["onChange"] as (v: string) => void)(target);
+    };
+    const selectScope = (scopeVal: string) => {
+      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+      (sel.props["onChange"] as (v: string) => void)(scopeVal);
+    };
+    const setEnforceMode = (val: boolean) => {
+      const sw = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+      (sw.props["onChange"] as (v: boolean) => void)(val);
+    };
+
+    // Case 1: Manually select env:Gcp -> Settings (global scope) -> edit enforce -> switch to Reviewer -> auto local -> auto Gcp -> reopen Settings -> still dirty and saves to env:Gcp global!
+    selectHost("env:Gcp");
+    await flush();
+    switchMainTab("settings");
+    await flush();
+    setEnforceMode(false);
+    await flush();
+    switchMainTab("reviewer");
+    await flush();
+
+    // Auto-follow tries switching to local, then back to env:Gcp while Reviewer is open
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "local",
+      workspaceId: "loc::/Users/lin/local-repo",
+      repoRoot: "/Users/lin/local-repo",
+      worktreePath: "/Users/lin/local-repo",
+    });
+    await flush();
+    expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+    expect(collectText(h.Panel())).toContain("未保存修改");
+
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "env:Gcp",
+      workspaceId: "gcp::/home/dev/gcp-repo",
+      repoRoot: "/home/dev/gcp-repo",
+      worktreePath: "/home/dev/gcp-repo",
+    });
+    await flush();
+
+    switchMainTab("settings");
+    await flush();
+    const saveGlobalBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    expect(saveGlobalBtn.props["disabled"]).toBe(false);
+    (saveGlobalBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(saveCalls[0]).toMatchObject({
+      hostId: "env:Gcp",
+      scope: "global",
+      expectHash: "GGH1",
+      patch: { enforce: false },
+    });
+
+    // Case 2: Repo scope dirty draft on env:Gcp -> switch to Oracle tab -> auto local -> auto Gcp -> reopen Settings -> saves original repo edit to env:Gcp repo!
+    selectScope("/home/dev/gcp-repo");
+    await flush();
+    setEnforceMode(false);
+    await flush();
+    switchMainTab("oracle");
+    await flush();
+
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "local",
+      workspaceId: "loc::/Users/lin/local-repo",
+      repoRoot: "/Users/lin/local-repo",
+      worktreePath: "/Users/lin/local-repo",
+    });
+    await flush();
+    expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "env:Gcp",
+      workspaceId: "gcp::/home/dev/gcp-repo",
+      repoRoot: "/home/dev/gcp-repo",
+      worktreePath: "/home/dev/gcp-repo",
+    });
+    await flush();
+
+    switchMainTab("settings");
+    await flush();
+    const saveRepoBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    expect(saveRepoBtn.props["disabled"]).toBe(false);
+    (saveRepoBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(saveCalls[1]).toMatchObject({
+      hostId: "env:Gcp",
+      scope: "repo",
+      repoRoot: "/home/dev/gcp-repo",
+      expectHash: "GRH1",
+      patch: { enforce: false },
+    });
+  });
+
+  it("rev-21617146 F2: ignores late replies from superseded pause and presence toggles so a subsequent failure rolls back to the newest confirmed state (visible & cached)", async () => {
+    const flush = async () => {
+      for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+    };
+    const makeHostSnap = (hostId: string, paused = false, presence: "online" | "resting" = "online"): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repoRoot: hostId === "local" ? "/local" : "/gcp",
+      repos: [{ path: hostId === "local" ? "/local" : "/gcp", name: hostId === "local" ? "local" : "gcp" }],
+      pluginVersion: "1.9.1",
+      cliVersion: "1.9.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence,
+      paused,
+      reviewers: [],
+      oracles: [],
+      policy: {
+        source: "default",
+        path: "",
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [],
+        reviewerCandidates: [],
+        rules: [],
+      },
+      prompts: [],
+      refreshedAt: "2026-12-08T15:00:00.000Z",
+      lastSuccessAt: "2026-12-08T15:00:00.000Z",
+      dataStale: false,
+      hostError: null,
+    });
+
+    const pauseResolvers: Array<(r: V1ActionResult) => void> = [];
+    const presenceResolvers: Array<(r: V1ActionResult) => void> = [];
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: "/local" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        if (req.cachedOnly) return null;
+        return makeHostSnap(req.hostId ?? "local");
+      },
+      "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+      "v1.pause.set": () => new Promise<V1ActionResult>((resolve) => { pauseResolvers.push(resolve); }),
+      "v1.presence.set": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
+    });
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    const selectHost = (target: string) => {
+      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      (sel.props["onChange"] as (v: string) => void)(target);
+    };
+    const clickFooterPause = () => {
+      const btn = findNodes(
+        h.Panel(),
+        (n) => n.type === "IconButton" && (n.props["label"] === "暂停派发" || n.props["label"] === "恢复派发"),
+      )[0]!;
+      (btn.props["onPress"] as () => void)();
+    };
+    const clickFooterPresence = () => {
+      const btn = findNodes(
+        h.Panel(),
+        (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "托管中"),
+      )[0]!;
+      (btn.props["onPress"] as () => void)();
+    };
+
+    // Switch to env:Gcp so we can verify both visible state and cached state after switching local -> env:Gcp
+    selectHost("env:Gcp");
+    await flush();
+
+    // --- Pause out-of-order: #1 (pause=true), #2 (pause=false); resolve #2 FIRST, then late #1, then reject #3 (pause=true) ---
+    clickFooterPause();
+    clickFooterPause();
+    expect(pauseResolvers).toHaveLength(2);
+    pauseResolvers[1]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "online") });
+    await flush();
+    // Late reply from #1 arrives AFTER #2 settled — MUST NOT seed rollback baseline!
+    pauseResolvers[0]!({ ok: true, snapshot: makeHostSnap("env:Gcp", true, "online") });
+    await flush();
+
+    // Third write (pause=true) fails -> MUST roll back to false ("暂停派发"), NOT stale true ("恢复派发")!
+    clickFooterPause();
+    expect(pauseResolvers).toHaveLength(3);
+    pauseResolvers[2]!({ ok: false, error: "remote pause failed" });
+    await flush();
+
+    const pauseBtnAfterFail = findNodes(
+      h.Panel(),
+      (n) => n.type === "IconButton" && (n.props["label"] === "暂停派发" || n.props["label"] === "恢复派发"),
+    )[0]!;
+    expect(pauseBtnAfterFail.props["label"]).toBe("暂停派发");
+
+    // --- Presence out-of-order: #1 (resting), #2 (online); resolve #2 FIRST, then late #1, then reject #3 (resting) ---
+    clickFooterPresence();
+    clickFooterPresence();
+    expect(presenceResolvers).toHaveLength(2);
+    presenceResolvers[1]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "online") });
+    await flush();
+    // Late reply from #1 arrives AFTER #2 settled — MUST NOT seed rollback baseline!
+    presenceResolvers[0]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "resting") });
+    await flush();
+
+    // Third write (resting) fails -> MUST roll back to "online" ("托管"), NOT stale "resting" ("托管中")!
+    clickFooterPresence();
+    expect(presenceResolvers).toHaveLength(3);
+    presenceResolvers[2]!({ ok: false, error: "remote presence failed" });
+    await flush();
+
+    const presenceBtnAfterFail = findNodes(
+      h.Panel(),
+      (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "托管中"),
+    )[0]!;
+    expect(collectText(presenceBtnAfterFail)).toBe("托管");
+
+    // Verify cached snapshot after switching away to local and back to cached env:Gcp within 45s TTL also reflects paused=false & presence=online!
+    selectHost("local");
+    await flush();
+    selectHost("env:Gcp");
+    await flush();
+    const cachedPauseBtn = findNodes(
+      h.Panel(),
+      (n) => n.type === "IconButton" && (n.props["label"] === "暂停派发" || n.props["label"] === "恢复派发"),
+    )[0]!;
+    const cachedPresenceBtn = findNodes(
+      h.Panel(),
+      (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "托管中"),
+    )[0]!;
+    expect(cachedPauseBtn.props["label"]).toBe("暂停派发");
+    expect(collectText(cachedPresenceBtn)).toBe("托管");
+
+    // Also verify Settings -> System controls sharing handleSetPaused / handleSetPresence show confirmed state and survive out-of-order replies
+    selectMainTab(h.Panel(), "settings");
+    await flush();
+    const sysToolbar = findNodes(h.Panel(), (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0]!;
+    const sysBtn = findNodes(sysToolbar, (n) => n.type === "Button" && collectText(n) === "系统")[0]!;
+    (sysBtn.props["onPress"] as () => void)();
+    await flush();
+    const pauseSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "暂停自动派发")[0]!;
+    const presenceSelect = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "休息托管")[0]!;
+    expect(pauseSwitch.props["checked"]).toBe(false);
+    expect(presenceSelect.props["value"]).toBe("online");
   });
 });
