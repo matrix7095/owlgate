@@ -13193,7 +13193,7 @@ function evaluateLocalReviewGate(input) {
         const carryBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
         if (carryBaseDetails.baseSha) {
           let carryRiskTier = effectiveTier;
-          if (carryBaseDetails.baseSha !== baseSha) {
+          if (carryRiskTier !== "L2" && carryBaseDetails.baseSha !== baseSha) {
             const branchChanged = collectRangeChangedFiles(repoRoot, carryBaseDetails.baseSha, headSha);
             const branchPolicyDiff = resolvePolicyDiffForRange(repoRoot, carryBaseDetails.baseSha, headSha);
             const branchRisk = assessRisk(
@@ -13204,7 +13204,7 @@ function evaluateLocalReviewGate(input) {
               l2Rules,
               glob
             );
-            carryRiskTier = branchRisk.tier;
+            if (branchRisk.tier === "L2") carryRiskTier = "L2";
           }
           const store = new SqliteV1Store(dbPath);
           try {
