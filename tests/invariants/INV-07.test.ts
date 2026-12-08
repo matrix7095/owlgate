@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { checkGateInitiationWithDb } from "../../src/apps/cli/commands/guidance-cmd.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -170,5 +171,190 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
     const reviewStartIdx = reviewSrc.indexOf("await orca.workerStart(");
     expect(reviewUpsertIdx).toBeGreaterThan(-1);
     expect(reviewStartIdx).toBeGreaterThan(reviewUpsertIdx);
+  });
+
+  it("F2 regression: honors repo review.timeout_minutes (60m -> 65m liveness) across review --skip, oracle, config set/unset/promote, and remind", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-inv07-f2-"));
+    try {
+      const repoDir = join(tmp, "repo");
+      const otherDir = join(tmp, "elsewhere");
+      mkdirSync(join(repoDir, ".owlgate"), { recursive: true });
+      mkdirSync(otherDir, { recursive: true });
+
+      runGit(repoDir, ["init", "-b", "feat/stale-review"]);
+      runGit(repoDir, ["config", "user.name", "OwlGate Test"]);
+      runGit(repoDir, ["config", "user.email", "test@owlgate.local"]);
+      writeFileSync(
+        join(repoDir, ".owlgate", "policy.yaml"),
+        "version: 1\nreview:\n  timeout_minutes: 60\n",
+        "utf8",
+      );
+      writeFileSync(join(repoDir, "app.ts"), "export const v = 1;\n", "utf8");
+      runGit(repoDir, ["add", "."]);
+      runGit(repoDir, ["commit", "-m", "init"]);
+
+      const planFile = join(tmp, "plan.md");
+      writeFileSync(planFile, "# Plan\nShort plan\n", "utf8");
+
+      const dbPath = join(tmp, "owlgate.v1.sqlite");
+      const stateDir = join(tmp, "state");
+      const live40mIso = new Date(Date.now() - 40 * 60_000).toISOString();
+      const stale66mIso = new Date(Date.now() - 66 * 60_000).toISOString();
+
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.upsertCase({
+          caseId: "rev-40m",
+          role: "reviewer",
+          kind: "review",
+          repo: "local/repo",
+          branch: "feat/live-worker",
+          worktreePath: repoDir,
+          status: "running",
+          round: 1,
+          baseSha: "aaa",
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: live40mIso,
+          updatedAt: live40mIso,
+        });
+        store.upsertRound({
+          caseId: "rev-40m",
+          round: 1,
+          headSha: "bbb",
+          trigger: "manual",
+          ruleIndex: null,
+          reason: "default",
+          agent: "codex",
+          model: "gpt",
+          effort: "high",
+          family: "openai",
+          orcaRunId: "run-40m",
+          orcaTaskId: "task-40m",
+          orcaDispatchId: "disp-40m",
+          terminalHandle: "term-live-40m",
+          sessionId: null,
+          result: null,
+          startedAt: live40mIso,
+          endedAt: null,
+        });
+
+        store.upsertCase({
+          caseId: "rev-66m",
+          role: "reviewer",
+          kind: "review",
+          repo: "local/repo",
+          branch: "feat/stale-review",
+          worktreePath: repoDir,
+          status: "running",
+          round: 1,
+          baseSha: "aaa",
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: stale66mIso,
+          updatedAt: stale66mIso,
+        });
+        store.upsertRound({
+          caseId: "rev-66m",
+          round: 1,
+          headSha: "ccc",
+          trigger: "manual",
+          ruleIndex: null,
+          reason: "default",
+          agent: "codex",
+          model: "gpt",
+          effort: "high",
+          family: "openai",
+          orcaRunId: "run-66m",
+          orcaTaskId: "task-66m",
+          orcaDispatchId: "disp-66m",
+          terminalHandle: "term-stale-66m",
+          sessionId: null,
+          result: null,
+          startedAt: stale66mIso,
+          endedAt: null,
+        });
+      } finally {
+        store.close();
+      }
+
+      const liveEnv = { ORCA_TERMINAL_HANDLE: "term-live-40m" };
+      const staleEnv = { ORCA_TERMINAL_HANDLE: "term-stale-66m" };
+
+      // 1. review --skip: 40m live worker MUST be blocked even without OWLGATE_ACTIVE; 66m stale worker is allowed
+      const revLive = await runCli(["review", "--skip", "--reason", "urgent", "--json"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        env: liveEnv,
+      });
+      expect(revLive.exitCode).toBe(2);
+      expect(revLive.output.error?.code).toBe("RECURSIVE_GATE_BLOCKED");
+
+      const revStale = await runCli(["review", "--skip", "--reason", "urgent", "--json"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        env: staleEnv,
+      });
+      expect(revStale.output.error?.code).not.toBe("RECURSIVE_GATE_BLOCKED");
+
+      // 2. oracle plan / decide / arbitrate (including when invoked from outside repoDir): 40m live worker MUST be blocked
+      for (const oraArgs of [
+        ["oracle", "plan", planFile, "--json"],
+        ["oracle", "decide", planFile, "--json"],
+        ["oracle", "arbitrate", "rev-40m", "--json"],
+      ]) {
+        const oraLive = await runCli(oraArgs, {
+          cwd: otherDir,
+          v1DbPath: dbPath,
+          env: liveEnv,
+        });
+        expect(oraLive.exitCode, oraArgs.join(" ")).toBe(2);
+        expect(oraLive.output.error?.code, oraArgs.join(" ")).toBe("RECURSIVE_GATE_BLOCKED");
+      }
+
+      // 3. config set / unset / promote: 40m live worker MUST be blocked; 66m stale worker is allowed
+      for (const cfgArgs of [
+        ["config", "set", "enforce", "false", "--json"],
+        ["config", "unset", "enforce", "--json"],
+        ["config", "promote", "enforce", "--json"],
+      ]) {
+        const res = await runCli(cfgArgs, { cwd: repoDir, v1DbPath: dbPath, env: liveEnv });
+        expect(res.exitCode, cfgArgs.join(" ")).toBe(2);
+        expect(res.output.error?.code, cfgArgs.join(" ")).toBe("RECURSIVE_GATE_BLOCKED");
+      }
+
+      const cfgStale = await runCli(["config", "set", "enforce", "false", "--json"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        env: staleEnv,
+      });
+      expect(cfgStale.exitCode).toBe(0);
+
+      // 4. remind uses the exact same 65m liveness rule: 40m suppressed, 66m emits primer
+      const remLive = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s-40m", source: "compact" }),
+        env: liveEnv,
+      });
+      expect(JSON.parse(remLive.plainText ?? "")).toEqual({});
+
+      const remStale = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s-66m", source: "compact" }),
+        env: staleEnv,
+      });
+      expect(
+        (JSON.parse(remStale.plainText ?? "") as { hookSpecificOutput?: { additionalContext?: string } })
+          .hookSpecificOutput?.additionalContext,
+      ).toContain("owlgate oracle plan");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

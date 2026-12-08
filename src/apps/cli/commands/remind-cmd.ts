@@ -34,15 +34,15 @@ import {
   type GuidanceClient,
   type GuidanceEvent,
 } from "../../../kernel/guidance.js";
-import { decide, DEFAULT_REVIEW_CONFIG, resolveReviewConfig, type ChangedFileStat } from "../../../kernel/policy.js";
+import { decide, type ChangedFileStat } from "../../../kernel/policy.js";
 import {
-  DEFAULT_WORKER_LIVENESS_MARGIN_MS,
   isRunningCaseFresh,
   STARTUP_SUPPRESSION_WINDOW_MS,
 } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import { okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { resolveWorkerLivenessMaxAgeMs } from "./guidance-cmd.js";
 import { collectRangeChangedFiles, resolveReviewBaseDetails } from "./review-helpers.js";
 
 const DEBOUNCE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -284,15 +284,13 @@ export function handleRemind(
       return emptyRemindResult(client, event, "guidance_disabled");
     }
 
-    const loadedPolicy = loadPolicy(repoRoot, env ? { env } : undefined);
-    const timeoutMin = loadedPolicy.ok
-      ? resolveReviewConfig(loadedPolicy.policy).timeout_minutes
-      : DEFAULT_REVIEW_CONFIG.timeout_minutes;
-    const workerMaxAgeMs = timeoutMin * 60_000 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
-
-    // Guard 1: silence active OwlGate worker terminal (bounded by staleness window).
+    // Guard 1: silence active OwlGate worker terminal (bounded by policy timeout + staleness margin).
     if (dbState?.activeWorkerRound) {
       const refTs = dbState.activeWorkerRound.updatedAt || dbState.activeWorkerRound.startedAt;
+      const workerMaxAgeMs = resolveWorkerLivenessMaxAgeMs(
+        [dbState.activeWorkerRound.worktreePath, repoRoot],
+        env,
+      );
       if (isRunningCaseFresh(refTs, nowMs, workerMaxAgeMs)) {
         return emptyRemindResult(client, event, "active_worker_terminal");
       }

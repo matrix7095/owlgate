@@ -393,4 +393,233 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("F1 regression: preserves group metadata, sibling handlers, and exact Codex indices on Claude/Codex install, repair, and uninstall", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-guidance-f1-"));
+    try {
+      const homeDir = join(tmp, "home");
+      const claudeDir = join(homeDir, ".claude");
+      const codexDir = join(homeDir, ".codex");
+      mkdirSync(claudeDir, { recursive: true });
+      mkdirSync(codexDir, { recursive: true });
+
+      const claudePath = join(claudeDir, "settings.json");
+      const codexPath = join(codexDir, "hooks.json");
+
+      // Seed both SessionStart and UserPromptSubmit with an OwlGate handler + a sibling command
+      // in the SAME group (with matcher metadata) AND a following user group at index 1.
+      const seedDoc = (client: "claude" | "codex") => ({
+        hooks: {
+          SessionStart: [
+            {
+              matcher: "startup",
+              hooks: [
+                { type: "command", command: buildGuidanceHookCommand(client, "session_start", "linux"), timeout: 5 },
+                { type: "command", command: "echo sibling-session-start", timeout: 5 },
+              ],
+            },
+            {
+              matcher: "compact",
+              hooks: [{ type: "command", command: "echo following-session-group", timeout: 5 }],
+            },
+          ],
+          UserPromptSubmit: [
+            {
+              matcher: "custom-matcher",
+              hooks: [
+                { type: "command", command: "echo sibling-before-prompt", timeout: 5 },
+                { type: "command", command: buildGuidanceHookCommand(client, "turn_start", "linux"), timeout: 5 },
+                { type: "command", command: "echo sibling-after-prompt", timeout: 5 },
+              ],
+            },
+            {
+              hooks: [{ type: "command", command: "echo following-prompt-group", timeout: 5 }],
+            },
+          ],
+        },
+      });
+
+      writeFileSync(claudePath, JSON.stringify(seedDoc("claude"), null, 2), "utf8");
+      writeFileSync(codexPath, JSON.stringify(seedDoc("codex"), null, 2), "utf8");
+
+      const opts = {
+        homeDir,
+        env: { HOME: homeDir } as NodeJS.ProcessEnv,
+        platform: "linux" as NodeJS.Platform,
+        v1DbPath: join(tmp, "owlgate.v1.sqlite"),
+        installedAgents: [
+          { id: "claude", name: "Claude" },
+          { id: "codex", name: "Codex" },
+        ],
+      };
+
+      // Reinstall / repair through shared handleGuidance path (used by CLI & panel worker)
+      const repairRes = handleGuidance(
+        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { cwd: tmp, v1DbPath: opts.v1DbPath, env: opts.env },
+        opts,
+      );
+      expect(repairRes.exitCode).toBe(0);
+
+      // Assert Claude preserved matcher, sibling commands, and following groups in both events
+      const claudeAfter = JSON.parse(readFileSync(claudePath, "utf8")) as {
+        hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
+      };
+      expect(claudeAfter.hooks["SessionStart"]![0]!.matcher).toBe("startup");
+      expect(claudeAfter.hooks["SessionStart"]![0]!.hooks.map((h) => h.command)).toEqual([
+        buildGuidanceHookCommand("claude", "session_start", "linux"),
+        "echo sibling-session-start",
+      ]);
+      expect(claudeAfter.hooks["SessionStart"]![1]!.hooks[0]!.command).toBe("echo following-session-group");
+
+      expect(claudeAfter.hooks["UserPromptSubmit"]![0]!.matcher).toBe("custom-matcher");
+      expect(claudeAfter.hooks["UserPromptSubmit"]![0]!.hooks.map((h) => h.command)).toEqual([
+        "echo sibling-before-prompt",
+        buildGuidanceHookCommand("claude", "turn_start", "linux"),
+        "echo sibling-after-prompt",
+      ]);
+      expect(claudeAfter.hooks["UserPromptSubmit"]![1]!.hooks[0]!.command).toBe("echo following-prompt-group");
+
+      // Assert Codex install/repair preserved matcher, sibling commands, and exact indices in both events
+      const codexAfterInstall = JSON.parse(readFileSync(codexPath, "utf8")) as {
+        hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
+      };
+      expect(codexAfterInstall.hooks["SessionStart"]![0]!.matcher).toBe("startup");
+      expect(codexAfterInstall.hooks["SessionStart"]![0]!.hooks.map((h) => h.command)).toEqual([
+        buildGuidanceHookCommand("codex", "session_start", "linux"),
+        "echo sibling-session-start",
+      ]);
+      expect(codexAfterInstall.hooks["SessionStart"]![1]!.hooks[0]!.command).toBe("echo following-session-group");
+
+      expect(codexAfterInstall.hooks["UserPromptSubmit"]![0]!.matcher).toBe("custom-matcher");
+      expect(codexAfterInstall.hooks["UserPromptSubmit"]![0]!.hooks.map((h) => h.command)).toEqual([
+        "echo sibling-before-prompt",
+        buildGuidanceHookCommand("codex", "turn_start", "linux"),
+        "echo sibling-after-prompt",
+      ]);
+      expect(codexAfterInstall.hooks["UserPromptSubmit"]![1]!.hooks[0]!.command).toBe("echo following-prompt-group");
+
+      // Uninstall Codex -> MUST replace only OwlGate handler with inert slot, preserving sibling indices & group 1
+      const uninstRes = handleGuidance(
+        { positionals: ["guidance", "uninstall"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
+        { cwd: tmp, v1DbPath: opts.v1DbPath, env: opts.env },
+        opts,
+      );
+      expect(uninstRes.exitCode).toBe(0);
+      const codexAfterUninstall = JSON.parse(readFileSync(codexPath, "utf8")) as {
+        hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
+      };
+      expect(codexAfterUninstall.hooks["SessionStart"]).toHaveLength(2);
+      expect(codexAfterUninstall.hooks["SessionStart"]![0]!.matcher).toBe("startup");
+      expect(codexAfterUninstall.hooks["SessionStart"]![0]!.hooks.map((h) => h.command)).toEqual([
+        CODEX_INERT_CMD_POSIX,
+        "echo sibling-session-start",
+      ]);
+      expect(codexAfterUninstall.hooks["SessionStart"]![1]!.hooks[0]!.command).toBe("echo following-session-group");
+
+      expect(codexAfterUninstall.hooks["UserPromptSubmit"]).toHaveLength(2);
+      expect(codexAfterUninstall.hooks["UserPromptSubmit"]![0]!.matcher).toBe("custom-matcher");
+      expect(codexAfterUninstall.hooks["UserPromptSubmit"]![0]!.hooks.map((h) => h.command)).toEqual([
+        "echo sibling-before-prompt",
+        CODEX_INERT_CMD_POSIX,
+        "echo sibling-after-prompt",
+      ]);
+      expect(codexAfterUninstall.hooks["UserPromptSubmit"]![1]!.hooks[0]!.command).toBe("echo following-prompt-group");
+
+      // Reinstall Codex -> MUST reuse inert slots in place, keeping exact indices
+      const reinstRes = installClientGuidanceHooks("codex", opts);
+      expect(reinstRes.updatedPaths).toEqual([codexPath]);
+      const codexAfterReinstall = JSON.parse(readFileSync(codexPath, "utf8")) as {
+        hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
+      };
+      expect(codexAfterReinstall.hooks["SessionStart"]![0]!.hooks.map((h) => h.command)).toEqual([
+        buildGuidanceHookCommand("codex", "session_start", "linux"),
+        "echo sibling-session-start",
+      ]);
+      expect(codexAfterReinstall.hooks["UserPromptSubmit"]![0]!.hooks.map((h) => h.command)).toEqual([
+        "echo sibling-before-prompt",
+        buildGuidanceHookCommand("codex", "turn_start", "linux"),
+        "echo sibling-after-prompt",
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("F3 regression: unqualified bulk install only touches detected supported agents and never creates absent client dirs", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-guidance-f3-"));
+    try {
+      // Case 1: Unsupported-only inventory (e.g. only OpenCode installed)
+      const home1 = join(tmp, "home-unsupported-only");
+      mkdirSync(home1, { recursive: true });
+      const res1 = handleGuidance(
+        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { cwd: tmp, v1DbPath: join(tmp, "db1.sqlite"), env: { HOME: home1 } },
+        {
+          homeDir: home1,
+          platform: "linux",
+          installedAgents: [{ id: "opencode", name: "OpenCode" }],
+        },
+      );
+      expect(res1.exitCode).toBe(0);
+      expect(res1.output.data?.["updatedPaths"]).toEqual([]);
+      expect(existsSync(join(home1, ".claude"))).toBe(false);
+      expect(existsSync(join(home1, ".codex"))).toBe(false);
+      expect(existsSync(join(home1, ".gemini"))).toBe(false);
+
+      // Case 2: Empty inventory and no pre-existing client configs
+      const home2 = join(tmp, "home-empty");
+      mkdirSync(home2, { recursive: true });
+      const res2 = handleGuidance(
+        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { cwd: tmp, v1DbPath: join(tmp, "db2.sqlite"), env: { HOME: home2 } },
+        {
+          homeDir: home2,
+          platform: "linux",
+          installedAgents: [],
+        },
+      );
+      expect(res2.exitCode).toBe(0);
+      expect(res2.output.data?.["updatedPaths"]).toEqual([]);
+      expect(existsSync(join(home2, ".claude"))).toBe(false);
+      expect(existsSync(join(home2, ".codex"))).toBe(false);
+      expect(existsSync(join(home2, ".gemini"))).toBe(false);
+
+      // Case 3: Mixed inventory (Claude + OpenCode) -> updates ONLY Claude, creates zero .codex/.gemini dirs
+      const home3 = join(tmp, "home-mixed");
+      mkdirSync(join(home3, ".claude"), { recursive: true });
+      writeFileSync(join(home3, ".claude", "settings.json"), "{}\n", "utf8");
+      const res3 = handleGuidance(
+        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { cwd: tmp, v1DbPath: join(tmp, "db3.sqlite"), env: { HOME: home3 } },
+        {
+          homeDir: home3,
+          platform: "linux",
+          installedAgents: [
+            { id: "claude", name: "Claude" },
+            { id: "opencode", name: "OpenCode" },
+          ],
+        },
+      );
+      expect(res3.exitCode).toBe(0);
+      expect(res3.output.data?.["updatedPaths"]).toEqual([join(home3, ".claude", "settings.json")]);
+      expect(existsSync(join(home3, ".codex"))).toBe(false);
+      expect(existsSync(join(home3, ".gemini"))).toBe(false);
+
+      // Explicit --agent targeting remains separate and installs the requested client
+      const resExplicit = handleGuidance(
+        { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
+        { cwd: tmp, v1DbPath: join(tmp, "db3.sqlite"), env: { HOME: home3 } },
+        {
+          homeDir: home3,
+          platform: "linux",
+          installedAgents: [{ id: "opencode", name: "OpenCode" }],
+        },
+      );
+      expect(resExplicit.exitCode).toBe(0);
+      expect(resExplicit.output.data?.["updatedPaths"]).toEqual([join(home3, ".codex", "hooks.json")]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

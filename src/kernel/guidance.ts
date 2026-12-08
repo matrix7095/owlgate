@@ -181,20 +181,31 @@ export function mergeClaudeSettingsHooks(
   const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of CLAUDE_HOOK_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...(hooksObj[spec.eventKey] as unknown[])] : [];
-    const newGroup = {
-      hooks: [
-        {
-          type: "command",
-          command: buildGuidanceHookCommand("claude", spec.event, platform),
-          timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
-        },
-      ],
+    const newHandler = {
+      type: "command",
+      command: buildGuidanceHookCommand("claude", spec.event, platform),
+      timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
     };
     const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
     if (idx >= 0) {
-      existing[idx] = newGroup;
+      const group = existing[idx] as Record<string, unknown>;
+      const origHooks = Array.isArray(group["hooks"]) ? (group["hooks"] as unknown[]) : [];
+      let replaced = false;
+      const updatedHooks: unknown[] = [];
+      for (const h of origHooks) {
+        if (isPlainObject(h) && isAnyOwlgateHookCommand(h["command"])) {
+          if (!replaced) {
+            updatedHooks.push(newHandler);
+            replaced = true;
+          }
+        } else {
+          updatedHooks.push(h);
+        }
+      }
+      if (!replaced) updatedHooks.push(newHandler);
+      existing[idx] = { ...group, hooks: updatedHooks };
     } else {
-      existing.push(newGroup);
+      existing.push({ hooks: [newHandler] });
     }
     hooksObj[spec.eventKey] = existing;
   }
@@ -297,8 +308,8 @@ export function inspectCodexHooks(raw: unknown): {
 }
 
 /**
- * Append-only for new groups; updates existing active OR inert OwlGate slot in place so
- * pre-existing group indices (e.g. Orca's 0:0) never shift and never lose trust.
+ * Append-only for new groups; updates only OwlGate-owned handler(s) in place while preserving
+ * group metadata, sibling handlers, and exact Codex positional trust-key indices.
  */
 export function mergeCodexHooks(
   raw: unknown,
@@ -308,21 +319,29 @@ export function mergeCodexHooks(
   const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of CODEX_HOOK_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...(hooksObj[spec.eventKey] as unknown[])] : [];
-    const newGroup = {
-      hooks: [
-        {
-          type: "command",
-          command: buildGuidanceHookCommand("codex", spec.event, platform),
-          timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
-          statusMessage: "OwlGate guidance",
-        },
-      ],
+    const newHandler = {
+      type: "command",
+      command: buildGuidanceHookCommand("codex", spec.event, platform),
+      timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
+      statusMessage: "OwlGate guidance",
     };
     const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
     if (idx >= 0) {
-      existing[idx] = newGroup;
+      const group = existing[idx] as Record<string, unknown>;
+      const origHooks = Array.isArray(group["hooks"]) ? [...(group["hooks"] as unknown[])] : [];
+      const activeIdx = origHooks.findIndex((h) => isPlainObject(h) && isActiveOwlgateHookCommand(h["command"]));
+      const targetIdx =
+        activeIdx >= 0
+          ? activeIdx
+          : origHooks.findIndex((h) => isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"]));
+      if (targetIdx >= 0) {
+        origHooks[targetIdx] = newHandler;
+      } else {
+        origHooks.push(newHandler);
+      }
+      existing[idx] = { ...group, hooks: origHooks };
     } else {
-      existing.push(newGroup);
+      existing.push({ hooks: [newHandler] });
     }
     hooksObj[spec.eventKey] = existing;
   }
@@ -331,8 +350,9 @@ export function mergeCodexHooks(
 }
 
 /**
- * Trailing OwlGate groups are popped cleanly; non-trailing OwlGate groups are replaced in place
- * with an inert no-op marker so later groups keep their exact positional trust-key indices.
+ * Updates or removes only OwlGate-owned handlers. Sibling handlers and group metadata are always
+ * preserved at their exact indices; trailing OwlGate-only handlers/groups are popped cleanly, while
+ * non-trailing OwlGate slots become inert no-ops so later handlers/groups keep their trust keys.
  */
 export function removeCodexHooks(
   raw: unknown,
@@ -350,6 +370,12 @@ export function removeCodexHooks(
   let changed = false;
   let preservedInertSlots = 0;
   const inertCmd = platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX;
+  const inertHandler = {
+    type: "command",
+    command: inertCmd,
+    timeout: 1,
+    statusMessage: "OwlGate guidance (removed)",
+  };
 
   for (const spec of CODEX_HOOK_SPECS) {
     const groups = hooksObj[spec.eventKey];
@@ -357,29 +383,55 @@ export function removeCodexHooks(
     const arr = [...groups];
 
     for (let i = 0; i < arr.length; i++) {
-      if (!groupContainsPredicate(arr[i], isActiveOwlgateHookCommand)) continue;
-      changed = true;
-      arr[i] = {
-        hooks: [
-          {
-            type: "command",
-            command: inertCmd,
-            timeout: 1,
-            statusMessage: "OwlGate guidance (removed)",
-          },
-        ],
-      };
+      const group = arr[i];
+      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) continue;
+      const origHooks = group["hooks"] as unknown[];
+      let groupMutated = false;
+      const updatedHooks = origHooks.map((h) => {
+        if (isPlainObject(h) && isActiveOwlgateHookCommand(h["command"])) {
+          changed = true;
+          groupMutated = true;
+          return { ...inertHandler };
+        }
+        return h;
+      });
+
+      const hasSibling = updatedHooks.some((h) => !(isPlainObject(h) && isAnyOwlgateHookCommand(h["command"])));
+      if (hasSibling) {
+        // Pop only trailing inert OwlGate handlers inside a shared group so sibling indices never shift.
+        while (
+          updatedHooks.length > 0 &&
+          isPlainObject(updatedHooks[updatedHooks.length - 1]) &&
+          isRemovedOwlgateHookCommand((updatedHooks[updatedHooks.length - 1] as Record<string, unknown>)["command"])
+        ) {
+          updatedHooks.pop();
+          changed = true;
+          groupMutated = true;
+        }
+      }
+
+      if (groupMutated) {
+        arr[i] = { ...group, hooks: updatedHooks };
+      }
     }
 
-    // Pop any trailing OwlGate inert slots so normal install -> uninstall leaves zero residue.
-    while (arr.length > 0 && groupContainsPredicate(arr[arr.length - 1], isRemovedOwlgateHookCommand)) {
+    // Pop trailing groups that contain ONLY removed OwlGate handlers (never pop groups with siblings).
+    const isInertOnlyGroup = (g: unknown): boolean => {
+      if (!isPlainObject(g) || !Array.isArray(g["hooks"])) return false;
+      const hs = g["hooks"] as unknown[];
+      return hs.length > 0 && hs.every((h) => isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"]));
+    };
+    while (arr.length > 0 && isInertOnlyGroup(arr[arr.length - 1])) {
       arr.pop();
       changed = true;
     }
 
     for (const g of arr) {
-      if (groupContainsPredicate(g, isRemovedOwlgateHookCommand)) {
-        preservedInertSlots += 1;
+      if (!isPlainObject(g) || !Array.isArray(g["hooks"])) continue;
+      for (const h of g["hooks"] as unknown[]) {
+        if (isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"])) {
+          preservedInertSlots += 1;
+        }
       }
     }
 

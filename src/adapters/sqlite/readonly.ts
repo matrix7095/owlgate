@@ -12,6 +12,7 @@ export interface RemindDbQuery {
 
 export interface ActiveWorkerRoundRef {
   readonly caseId: string;
+  readonly worktreePath: string | null;
   readonly updatedAt: string;
   readonly startedAt: string | null;
 }
@@ -62,7 +63,7 @@ export function readRemindDbState(
       try {
         const row = db
           .prepare(
-            `SELECT c.case_id, c.updated_at, r.started_at
+            `SELECT c.case_id, c.worktree_path, c.updated_at, r.started_at
              FROM rounds r
              JOIN cases c ON c.case_id = r.case_id
              WHERE r.terminal_handle = ? AND c.status = 'running'
@@ -73,6 +74,7 @@ export function readRemindDbState(
         if (row && row["case_id"] != null && row["updated_at"] != null) {
           activeWorkerRound = {
             caseId: String(row["case_id"]),
+            worktreePath: row["worktree_path"] == null ? null : String(row["worktree_path"]),
             updatedAt: String(row["updated_at"]),
             startedAt: row["started_at"] == null ? null : String(row["started_at"]),
           };

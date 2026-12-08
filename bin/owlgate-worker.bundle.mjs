@@ -37,1782 +37,6 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/picomatch/lib/constants.js
-var require_constants = __commonJS({
-  "node_modules/picomatch/lib/constants.js"(exports, module) {
-    "use strict";
-    var WIN_SLASH = "\\\\/";
-    var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
-    var DEFAULT_MAX_EXTGLOB_RECURSION = 0;
-    var DOT_LITERAL = "\\.";
-    var PLUS_LITERAL = "\\+";
-    var QMARK_LITERAL = "\\?";
-    var SLASH_LITERAL = "\\/";
-    var ONE_CHAR = "(?=.)";
-    var QMARK = "[^/]";
-    var END_ANCHOR = `(?:${SLASH_LITERAL}|$)`;
-    var START_ANCHOR = `(?:^|${SLASH_LITERAL})`;
-    var DOTS_SLASH = `${DOT_LITERAL}{1,2}${END_ANCHOR}`;
-    var NO_DOT = `(?!${DOT_LITERAL})`;
-    var NO_DOTS = `(?!${START_ANCHOR}${DOTS_SLASH})`;
-    var NO_DOT_SLASH = `(?!${DOT_LITERAL}{0,1}${END_ANCHOR})`;
-    var NO_DOTS_SLASH = `(?!${DOTS_SLASH})`;
-    var QMARK_NO_DOT = `[^.${SLASH_LITERAL}]`;
-    var STAR = `${QMARK}*?`;
-    var SEP = "/";
-    var POSIX_CHARS = {
-      DOT_LITERAL,
-      PLUS_LITERAL,
-      QMARK_LITERAL,
-      SLASH_LITERAL,
-      ONE_CHAR,
-      QMARK,
-      END_ANCHOR,
-      DOTS_SLASH,
-      NO_DOT,
-      NO_DOTS,
-      NO_DOT_SLASH,
-      NO_DOTS_SLASH,
-      QMARK_NO_DOT,
-      STAR,
-      START_ANCHOR,
-      SEP
-    };
-    var WINDOWS_CHARS = {
-      ...POSIX_CHARS,
-      SLASH_LITERAL: `[${WIN_SLASH}]`,
-      QMARK: WIN_NO_SLASH,
-      STAR: `${WIN_NO_SLASH}*?`,
-      DOTS_SLASH: `${DOT_LITERAL}{1,2}(?:[${WIN_SLASH}]|$)`,
-      NO_DOT: `(?!${DOT_LITERAL})`,
-      NO_DOTS: `(?!(?:^|[${WIN_SLASH}])${DOT_LITERAL}{1,2}(?:[${WIN_SLASH}]|$))`,
-      NO_DOT_SLASH: `(?!${DOT_LITERAL}{0,1}(?:[${WIN_SLASH}]|$))`,
-      NO_DOTS_SLASH: `(?!${DOT_LITERAL}{1,2}(?:[${WIN_SLASH}]|$))`,
-      QMARK_NO_DOT: `[^.${WIN_SLASH}]`,
-      START_ANCHOR: `(?:^|[${WIN_SLASH}])`,
-      END_ANCHOR: `(?:[${WIN_SLASH}]|$)`,
-      SEP: "\\"
-    };
-    var POSIX_REGEX_SOURCE = {
-      __proto__: null,
-      alnum: "a-zA-Z0-9",
-      alpha: "a-zA-Z",
-      ascii: "\\x00-\\x7F",
-      blank: " \\t",
-      cntrl: "\\x00-\\x1F\\x7F",
-      digit: "0-9",
-      graph: "\\x21-\\x7E",
-      lower: "a-z",
-      print: "\\x20-\\x7E ",
-      punct: "\\-!\"#$%&'()\\*+,./:;<=>?@[\\]^_`{|}~",
-      space: " \\t\\r\\n\\v\\f",
-      upper: "A-Z",
-      word: "A-Za-z0-9_",
-      xdigit: "A-Fa-f0-9"
-    };
-    module.exports = {
-      DEFAULT_MAX_EXTGLOB_RECURSION,
-      MAX_LENGTH: 1024 * 64,
-      POSIX_REGEX_SOURCE,
-      // regular expressions
-      REGEX_BACKSLASH: /\\(?![*+?^${}(|)[\]])/g,
-      REGEX_NON_SPECIAL_CHARS: /^[^@![\].,$*+?^{}()|\\/]+/,
-      REGEX_SPECIAL_CHARS: /[-*+?.^${}(|)[\]]/,
-      REGEX_SPECIAL_CHARS_BACKREF: /(\\?)((\W)(\3*))/g,
-      REGEX_SPECIAL_CHARS_GLOBAL: /([-*+?.^${}(|)[\]])/g,
-      REGEX_REMOVE_BACKSLASH: /(?:\[.*?[^\\]\]|\\(?=.))/g,
-      // Replace globs with equivalent patterns to reduce parsing time.
-      REPLACEMENTS: {
-        __proto__: null,
-        "***": "*",
-        "**/**": "**",
-        "**/**/**": "**"
-      },
-      // Digits
-      CHAR_0: 48,
-      /* 0 */
-      CHAR_9: 57,
-      /* 9 */
-      // Alphabet chars.
-      CHAR_UPPERCASE_A: 65,
-      /* A */
-      CHAR_LOWERCASE_A: 97,
-      /* a */
-      CHAR_UPPERCASE_Z: 90,
-      /* Z */
-      CHAR_LOWERCASE_Z: 122,
-      /* z */
-      CHAR_LEFT_PARENTHESES: 40,
-      /* ( */
-      CHAR_RIGHT_PARENTHESES: 41,
-      /* ) */
-      CHAR_ASTERISK: 42,
-      /* * */
-      // Non-alphabetic chars.
-      CHAR_AMPERSAND: 38,
-      /* & */
-      CHAR_AT: 64,
-      /* @ */
-      CHAR_BACKWARD_SLASH: 92,
-      /* \ */
-      CHAR_CARRIAGE_RETURN: 13,
-      /* \r */
-      CHAR_CIRCUMFLEX_ACCENT: 94,
-      /* ^ */
-      CHAR_COLON: 58,
-      /* : */
-      CHAR_COMMA: 44,
-      /* , */
-      CHAR_DOT: 46,
-      /* . */
-      CHAR_DOUBLE_QUOTE: 34,
-      /* " */
-      CHAR_EQUAL: 61,
-      /* = */
-      CHAR_EXCLAMATION_MARK: 33,
-      /* ! */
-      CHAR_FORM_FEED: 12,
-      /* \f */
-      CHAR_FORWARD_SLASH: 47,
-      /* / */
-      CHAR_GRAVE_ACCENT: 96,
-      /* ` */
-      CHAR_HASH: 35,
-      /* # */
-      CHAR_HYPHEN_MINUS: 45,
-      /* - */
-      CHAR_LEFT_ANGLE_BRACKET: 60,
-      /* < */
-      CHAR_LEFT_CURLY_BRACE: 123,
-      /* { */
-      CHAR_LEFT_SQUARE_BRACKET: 91,
-      /* [ */
-      CHAR_LINE_FEED: 10,
-      /* \n */
-      CHAR_NO_BREAK_SPACE: 160,
-      /* \u00A0 */
-      CHAR_PERCENT: 37,
-      /* % */
-      CHAR_PLUS: 43,
-      /* + */
-      CHAR_QUESTION_MARK: 63,
-      /* ? */
-      CHAR_RIGHT_ANGLE_BRACKET: 62,
-      /* > */
-      CHAR_RIGHT_CURLY_BRACE: 125,
-      /* } */
-      CHAR_RIGHT_SQUARE_BRACKET: 93,
-      /* ] */
-      CHAR_SEMICOLON: 59,
-      /* ; */
-      CHAR_SINGLE_QUOTE: 39,
-      /* ' */
-      CHAR_SPACE: 32,
-      /*   */
-      CHAR_TAB: 9,
-      /* \t */
-      CHAR_UNDERSCORE: 95,
-      /* _ */
-      CHAR_VERTICAL_LINE: 124,
-      /* | */
-      CHAR_ZERO_WIDTH_NOBREAK_SPACE: 65279,
-      /* \uFEFF */
-      /**
-       * Create EXTGLOB_CHARS
-       */
-      extglobChars(chars) {
-        return {
-          "!": { type: "negate", open: "(?:(?!(?:", close: `))${chars.STAR})` },
-          "?": { type: "qmark", open: "(?:", close: ")?" },
-          "+": { type: "plus", open: "(?:", close: ")+" },
-          "*": { type: "star", open: "(?:", close: ")*" },
-          "@": { type: "at", open: "(?:", close: ")" }
-        };
-      },
-      /**
-       * Create GLOB_CHARS
-       */
-      globChars(win322) {
-        return win322 === true ? WINDOWS_CHARS : POSIX_CHARS;
-      }
-    };
-  }
-});
-
-// node_modules/picomatch/lib/utils.js
-var require_utils = __commonJS({
-  "node_modules/picomatch/lib/utils.js"(exports) {
-    "use strict";
-    var {
-      REGEX_BACKSLASH,
-      REGEX_REMOVE_BACKSLASH,
-      REGEX_SPECIAL_CHARS,
-      REGEX_SPECIAL_CHARS_GLOBAL
-    } = require_constants();
-    exports.isObject = (val) => val !== null && typeof val === "object" && !Array.isArray(val);
-    exports.hasRegexChars = (str) => REGEX_SPECIAL_CHARS.test(str);
-    exports.isRegexChar = (str) => str.length === 1 && exports.hasRegexChars(str);
-    exports.escapeRegex = (str) => str.replace(REGEX_SPECIAL_CHARS_GLOBAL, "\\$1");
-    exports.toPosixSlashes = (str) => str.replace(REGEX_BACKSLASH, "/");
-    exports.isWindows = () => {
-      if (typeof navigator !== "undefined" && navigator.platform) {
-        const platform = navigator.platform.toLowerCase();
-        return platform === "win32" || platform === "windows";
-      }
-      if (typeof process !== "undefined" && process.platform) {
-        return process.platform === "win32";
-      }
-      return false;
-    };
-    exports.removeBackslashes = (str) => {
-      return str.replace(REGEX_REMOVE_BACKSLASH, (match) => {
-        return match === "\\" ? "" : match;
-      });
-    };
-    exports.escapeLast = (input, char, lastIdx) => {
-      const idx = input.lastIndexOf(char, lastIdx);
-      if (idx === -1) return input;
-      if (input[idx - 1] === "\\") return exports.escapeLast(input, char, idx - 1);
-      return `${input.slice(0, idx)}\\${input.slice(idx)}`;
-    };
-    exports.removePrefix = (input, state = {}) => {
-      let output = input;
-      if (output.startsWith("./")) {
-        output = output.slice(2);
-        state.prefix = "./";
-      }
-      return output;
-    };
-    exports.wrapOutput = (input, state = {}, options = {}) => {
-      const prepend = options.contains ? "" : "^";
-      const append = options.contains ? "" : "$";
-      let output = `${prepend}(?:${input})${append}`;
-      if (state.negated === true) {
-        output = `(?:^(?!${output}).*$)`;
-      }
-      return output;
-    };
-    exports.basename = (path, { windows } = {}) => {
-      const segs = path.split(windows ? /[\\/]/ : "/");
-      const last = segs[segs.length - 1];
-      if (last === "") {
-        return segs[segs.length - 2];
-      }
-      return last;
-    };
-  }
-});
-
-// node_modules/picomatch/lib/scan.js
-var require_scan = __commonJS({
-  "node_modules/picomatch/lib/scan.js"(exports, module) {
-    "use strict";
-    var utils = require_utils();
-    var {
-      CHAR_ASTERISK,
-      /* * */
-      CHAR_AT,
-      /* @ */
-      CHAR_BACKWARD_SLASH,
-      /* \ */
-      CHAR_COMMA,
-      /* , */
-      CHAR_DOT,
-      /* . */
-      CHAR_EXCLAMATION_MARK,
-      /* ! */
-      CHAR_FORWARD_SLASH,
-      /* / */
-      CHAR_LEFT_CURLY_BRACE,
-      /* { */
-      CHAR_LEFT_PARENTHESES,
-      /* ( */
-      CHAR_LEFT_SQUARE_BRACKET,
-      /* [ */
-      CHAR_PLUS,
-      /* + */
-      CHAR_QUESTION_MARK,
-      /* ? */
-      CHAR_RIGHT_CURLY_BRACE,
-      /* } */
-      CHAR_RIGHT_PARENTHESES,
-      /* ) */
-      CHAR_RIGHT_SQUARE_BRACKET
-      /* ] */
-    } = require_constants();
-    var isPathSeparator = (code) => {
-      return code === CHAR_FORWARD_SLASH || code === CHAR_BACKWARD_SLASH;
-    };
-    var depth = (token) => {
-      if (token.isPrefix !== true) {
-        token.depth = token.isGlobstar ? Infinity : 1;
-      }
-    };
-    var scan = (input, options) => {
-      const opts = options || {};
-      const length = input.length - 1;
-      const scanToEnd = opts.parts === true || opts.tokens === true || opts.scanToEnd === true;
-      const slashes = [];
-      const tokens = [];
-      const parts = [];
-      let str = input;
-      let index = -1;
-      let start = 0;
-      let lastIndex = 0;
-      let isBrace = false;
-      let isBracket = false;
-      let isGlob = false;
-      let isExtglob = false;
-      let isGlobstar = false;
-      let braceEscaped = false;
-      let backslashes = false;
-      let negated = false;
-      let negatedExtglob = false;
-      let finished = false;
-      let braces = 0;
-      let prev;
-      let code;
-      let token = { value: "", depth: 0, isGlob: false };
-      const eos = () => index >= length;
-      const peek = () => str.charCodeAt(index + 1);
-      const advance = () => {
-        prev = code;
-        return str.charCodeAt(++index);
-      };
-      while (index < length) {
-        code = advance();
-        let next;
-        if (code === CHAR_BACKWARD_SLASH) {
-          backslashes = token.backslashes = true;
-          code = advance();
-          if (code === CHAR_LEFT_CURLY_BRACE) {
-            braceEscaped = true;
-          }
-          continue;
-        }
-        if (braceEscaped === true || code === CHAR_LEFT_CURLY_BRACE) {
-          braces++;
-          while (eos() !== true && (code = advance())) {
-            if (code === CHAR_BACKWARD_SLASH) {
-              backslashes = token.backslashes = true;
-              advance();
-              continue;
-            }
-            if (code === CHAR_LEFT_CURLY_BRACE) {
-              braces++;
-              continue;
-            }
-            if (braceEscaped !== true && code === CHAR_DOT && (code = advance()) === CHAR_DOT) {
-              isBrace = token.isBrace = true;
-              isGlob = token.isGlob = true;
-              finished = true;
-              if (scanToEnd === true) {
-                continue;
-              }
-              break;
-            }
-            if (braceEscaped !== true && code === CHAR_COMMA) {
-              isBrace = token.isBrace = true;
-              isGlob = token.isGlob = true;
-              finished = true;
-              if (scanToEnd === true) {
-                continue;
-              }
-              break;
-            }
-            if (code === CHAR_RIGHT_CURLY_BRACE) {
-              braces--;
-              if (braces === 0) {
-                braceEscaped = false;
-                isBrace = token.isBrace = true;
-                finished = true;
-                break;
-              }
-            }
-          }
-          if (scanToEnd === true) {
-            continue;
-          }
-          break;
-        }
-        if (code === CHAR_FORWARD_SLASH) {
-          slashes.push(index);
-          tokens.push(token);
-          token = { value: "", depth: 0, isGlob: false };
-          if (finished === true) continue;
-          if (prev === CHAR_DOT && index === start + 1) {
-            start += 2;
-            continue;
-          }
-          lastIndex = index + 1;
-          continue;
-        }
-        if (opts.noext !== true) {
-          const isExtglobChar = code === CHAR_PLUS || code === CHAR_AT || code === CHAR_ASTERISK || code === CHAR_QUESTION_MARK || code === CHAR_EXCLAMATION_MARK;
-          if (isExtglobChar === true && peek() === CHAR_LEFT_PARENTHESES) {
-            isGlob = token.isGlob = true;
-            isExtglob = token.isExtglob = true;
-            finished = true;
-            if (code === CHAR_EXCLAMATION_MARK && index === start) {
-              negatedExtglob = true;
-            }
-            if (scanToEnd === true) {
-              let parens = 0;
-              while (eos() !== true && (code = advance())) {
-                if (code === CHAR_BACKWARD_SLASH) {
-                  backslashes = token.backslashes = true;
-                  advance();
-                  continue;
-                }
-                if (code === CHAR_LEFT_PARENTHESES) {
-                  parens++;
-                  continue;
-                }
-                if (code === CHAR_RIGHT_PARENTHESES && --parens === 0) {
-                  finished = true;
-                  break;
-                }
-              }
-              continue;
-            }
-            break;
-          }
-        }
-        if (code === CHAR_ASTERISK) {
-          if (prev === CHAR_ASTERISK) isGlobstar = token.isGlobstar = true;
-          isGlob = token.isGlob = true;
-          finished = true;
-          if (scanToEnd === true) {
-            continue;
-          }
-          break;
-        }
-        if (code === CHAR_QUESTION_MARK) {
-          isGlob = token.isGlob = true;
-          finished = true;
-          if (scanToEnd === true) {
-            continue;
-          }
-          break;
-        }
-        if (code === CHAR_LEFT_SQUARE_BRACKET) {
-          while (eos() !== true && (next = advance())) {
-            if (next === CHAR_BACKWARD_SLASH) {
-              backslashes = token.backslashes = true;
-              advance();
-              continue;
-            }
-            if (next === CHAR_RIGHT_SQUARE_BRACKET) {
-              isBracket = token.isBracket = true;
-              isGlob = token.isGlob = true;
-              finished = true;
-              break;
-            }
-          }
-          if (scanToEnd === true) {
-            continue;
-          }
-          break;
-        }
-        if (opts.nonegate !== true && code === CHAR_EXCLAMATION_MARK && index === start) {
-          negated = token.negated = true;
-          start++;
-          continue;
-        }
-        if (opts.noparen !== true && code === CHAR_LEFT_PARENTHESES) {
-          isGlob = token.isGlob = true;
-          if (scanToEnd === true) {
-            let parens = 1;
-            while (eos() !== true && (code = advance())) {
-              if (code === CHAR_BACKWARD_SLASH) {
-                backslashes = token.backslashes = true;
-                advance();
-                continue;
-              }
-              if (code === CHAR_LEFT_PARENTHESES) {
-                parens++;
-                continue;
-              }
-              if (code === CHAR_RIGHT_PARENTHESES && --parens === 0) {
-                finished = true;
-                break;
-              }
-            }
-            continue;
-          }
-          break;
-        }
-        if (isGlob === true) {
-          finished = true;
-          if (scanToEnd === true) {
-            continue;
-          }
-          break;
-        }
-      }
-      if (opts.noext === true) {
-        isExtglob = false;
-        isGlob = false;
-      }
-      let base = str;
-      let prefix = "";
-      let glob = "";
-      if (start > 0) {
-        prefix = str.slice(0, start);
-        str = str.slice(start);
-        lastIndex -= start;
-      }
-      if (base && isGlob === true && lastIndex > 0) {
-        base = str.slice(0, lastIndex);
-        glob = str.slice(lastIndex);
-      } else if (isGlob === true) {
-        base = "";
-        glob = str;
-      } else {
-        base = str;
-      }
-      if (base && base !== "" && base !== "/" && base !== str) {
-        if (isPathSeparator(base.charCodeAt(base.length - 1))) {
-          base = base.slice(0, -1);
-        }
-      }
-      if (opts.unescape === true) {
-        if (glob) glob = utils.removeBackslashes(glob);
-        if (base && backslashes === true) {
-          base = utils.removeBackslashes(base);
-        }
-      }
-      const state = {
-        prefix,
-        input,
-        start,
-        base,
-        glob,
-        isBrace,
-        isBracket,
-        isGlob,
-        isExtglob,
-        isGlobstar,
-        negated,
-        negatedExtglob
-      };
-      if (opts.tokens === true) {
-        state.maxDepth = 0;
-        if (!isPathSeparator(code)) {
-          tokens.push(token);
-        }
-        state.tokens = tokens;
-      }
-      if (opts.parts === true || opts.tokens === true) {
-        let prevIndex;
-        for (let idx = 0; idx < slashes.length; idx++) {
-          const n2 = prevIndex !== void 0 ? prevIndex + 1 : start;
-          const i = slashes[idx];
-          const value2 = input.slice(n2, i);
-          if (opts.tokens) {
-            if (idx === 0 && start !== 0) {
-              tokens[idx].isPrefix = true;
-              tokens[idx].value = prefix;
-            } else {
-              tokens[idx].value = value2;
-            }
-            depth(tokens[idx]);
-            state.maxDepth += tokens[idx].depth;
-          }
-          if (i >= start) {
-            parts.push(value2);
-            prevIndex = i;
-          }
-        }
-        const n = prevIndex !== void 0 ? prevIndex + 1 : start;
-        const value = input.slice(n);
-        parts.push(value);
-        if (opts.tokens && prevIndex && prevIndex + 1 < input.length) {
-          tokens[tokens.length - 1].value = value;
-          depth(tokens[tokens.length - 1]);
-          state.maxDepth += tokens[tokens.length - 1].depth;
-        }
-        state.slashes = slashes;
-        state.parts = parts;
-      }
-      return state;
-    };
-    module.exports = scan;
-  }
-});
-
-// node_modules/picomatch/lib/parse.js
-var require_parse = __commonJS({
-  "node_modules/picomatch/lib/parse.js"(exports, module) {
-    "use strict";
-    var constants = require_constants();
-    var utils = require_utils();
-    var {
-      MAX_LENGTH,
-      POSIX_REGEX_SOURCE,
-      REGEX_NON_SPECIAL_CHARS,
-      REGEX_SPECIAL_CHARS_BACKREF,
-      REPLACEMENTS
-    } = constants;
-    var expandRange = (args, options) => {
-      if (typeof options.expandRange === "function") {
-        return options.expandRange(...args, options);
-      }
-      args.sort();
-      const value = `[${args.join("-")}]`;
-      try {
-        new RegExp(value);
-      } catch (ex) {
-        return args.map((v) => utils.escapeRegex(v)).join("..");
-      }
-      return value;
-    };
-    var syntaxError = (type, char) => {
-      return `Missing ${type}: "${char}" - use "\\\\${char}" to match literal characters`;
-    };
-    var splitTopLevel = (input) => {
-      const parts = [];
-      let bracket = 0;
-      let paren = 0;
-      let quote = 0;
-      let value = "";
-      let escaped = false;
-      for (const ch of input) {
-        if (escaped === true) {
-          value += ch;
-          escaped = false;
-          continue;
-        }
-        if (ch === "\\") {
-          value += ch;
-          escaped = true;
-          continue;
-        }
-        if (ch === '"') {
-          quote = quote === 1 ? 0 : 1;
-          value += ch;
-          continue;
-        }
-        if (quote === 0) {
-          if (ch === "[") {
-            bracket++;
-          } else if (ch === "]" && bracket > 0) {
-            bracket--;
-          } else if (bracket === 0) {
-            if (ch === "(") {
-              paren++;
-            } else if (ch === ")" && paren > 0) {
-              paren--;
-            } else if (ch === "|" && paren === 0) {
-              parts.push(value);
-              value = "";
-              continue;
-            }
-          }
-        }
-        value += ch;
-      }
-      parts.push(value);
-      return parts;
-    };
-    var isPlainBranch = (branch) => {
-      let escaped = false;
-      for (const ch of branch) {
-        if (escaped === true) {
-          escaped = false;
-          continue;
-        }
-        if (ch === "\\") {
-          escaped = true;
-          continue;
-        }
-        if (/[?*+@!()[\]{}]/.test(ch)) {
-          return false;
-        }
-      }
-      return true;
-    };
-    var normalizeSimpleBranch = (branch) => {
-      let value = branch.trim();
-      let changed = true;
-      while (changed === true) {
-        changed = false;
-        if (/^@\([^\\()[\]{}|]+\)$/.test(value)) {
-          value = value.slice(2, -1);
-          changed = true;
-        }
-      }
-      if (!isPlainBranch(value)) {
-        return;
-      }
-      return value.replace(/\\(.)/g, "$1");
-    };
-    var hasRepeatedCharPrefixOverlap = (branches) => {
-      const values = branches.map(normalizeSimpleBranch).filter(Boolean);
-      for (let i = 0; i < values.length; i++) {
-        for (let j = i + 1; j < values.length; j++) {
-          const a = values[i];
-          const b = values[j];
-          const char = a[0];
-          if (!char || a !== char.repeat(a.length) || b !== char.repeat(b.length)) {
-            continue;
-          }
-          if (a === b || a.startsWith(b) || b.startsWith(a)) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-    var parseRepeatedExtglob = (pattern, requireEnd = true) => {
-      if (pattern[0] !== "+" && pattern[0] !== "*" || pattern[1] !== "(") {
-        return;
-      }
-      let bracket = 0;
-      let paren = 0;
-      let quote = 0;
-      let escaped = false;
-      for (let i = 1; i < pattern.length; i++) {
-        const ch = pattern[i];
-        if (escaped === true) {
-          escaped = false;
-          continue;
-        }
-        if (ch === "\\") {
-          escaped = true;
-          continue;
-        }
-        if (ch === '"') {
-          quote = quote === 1 ? 0 : 1;
-          continue;
-        }
-        if (quote === 1) {
-          continue;
-        }
-        if (ch === "[") {
-          bracket++;
-          continue;
-        }
-        if (ch === "]" && bracket > 0) {
-          bracket--;
-          continue;
-        }
-        if (bracket > 0) {
-          continue;
-        }
-        if (ch === "(") {
-          paren++;
-          continue;
-        }
-        if (ch === ")") {
-          paren--;
-          if (paren === 0) {
-            if (requireEnd === true && i !== pattern.length - 1) {
-              return;
-            }
-            return {
-              type: pattern[0],
-              body: pattern.slice(2, i),
-              end: i
-            };
-          }
-        }
-      }
-    };
-    var buildCharClassStar = (chars) => {
-      const source = chars.length === 1 ? utils.escapeRegex(chars[0]) : `[${chars.map((ch) => utils.escapeRegex(ch)).join("")}]`;
-      return `${source}*`;
-    };
-    var getStarExtglobSequenceChars = (pattern) => {
-      let index = 0;
-      const chars = [];
-      while (index < pattern.length) {
-        const match = parseRepeatedExtglob(pattern.slice(index), false);
-        if (!match || match.type !== "*") {
-          return;
-        }
-        const branches = splitTopLevel(match.body).map((branch2) => branch2.trim());
-        if (branches.length !== 1) {
-          return;
-        }
-        const branch = normalizeSimpleBranch(branches[0]);
-        if (!branch || branch.length !== 1) {
-          return;
-        }
-        chars.push(branch);
-        index += match.end + 1;
-      }
-      if (chars.length < 1) {
-        return;
-      }
-      return chars;
-    };
-    var repeatedExtglobRecursion = (pattern) => {
-      let depth = 0;
-      let value = pattern.trim();
-      let match = parseRepeatedExtglob(value);
-      while (match) {
-        depth++;
-        value = match.body.trim();
-        match = parseRepeatedExtglob(value);
-      }
-      return depth;
-    };
-    var analyzeRepeatedExtglob = (body, options) => {
-      if (options.maxExtglobRecursion === false) {
-        return { risky: false };
-      }
-      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants.DEFAULT_MAX_EXTGLOB_RECURSION;
-      const branches = splitTopLevel(body).map((branch) => branch.trim());
-      if (branches.length > 1) {
-        if (branches.some((branch) => branch === "") || branches.some((branch) => /^[*?]+$/.test(branch)) || hasRepeatedCharPrefixOverlap(branches)) {
-          return { risky: true };
-        }
-      }
-      const safeChars = [];
-      let sawStarSequence = false;
-      let combinable = true;
-      for (const branch of branches) {
-        const chars = getStarExtglobSequenceChars(branch);
-        if (chars) {
-          sawStarSequence = true;
-          safeChars.push(...chars);
-          continue;
-        }
-        const literal = normalizeSimpleBranch(branch);
-        if (literal && literal.length === 1) {
-          safeChars.push(literal);
-          continue;
-        }
-        combinable = false;
-        if (repeatedExtglobRecursion(branch) > max) {
-          return { risky: true };
-        }
-      }
-      if (sawStarSequence) {
-        return combinable ? { risky: true, safeOutput: buildCharClassStar([...new Set(safeChars)]) } : { risky: true };
-      }
-      return { risky: false };
-    };
-    var parse = (input, options) => {
-      if (typeof input !== "string") {
-        throw new TypeError("Expected a string");
-      }
-      input = REPLACEMENTS[input] || input;
-      const opts = { ...options };
-      const max = typeof opts.maxLength === "number" ? Math.min(MAX_LENGTH, opts.maxLength) : MAX_LENGTH;
-      let len = input.length;
-      if (len > max) {
-        throw new SyntaxError(`Input length: ${len}, exceeds maximum allowed length: ${max}`);
-      }
-      const bos = { type: "bos", value: "", output: opts.prepend || "" };
-      const tokens = [bos];
-      const capture = opts.capture ? "" : "?:";
-      const PLATFORM_CHARS = constants.globChars(opts.windows);
-      const EXTGLOB_CHARS = constants.extglobChars(PLATFORM_CHARS);
-      const {
-        DOT_LITERAL,
-        PLUS_LITERAL,
-        SLASH_LITERAL,
-        ONE_CHAR,
-        DOTS_SLASH,
-        NO_DOT,
-        NO_DOT_SLASH,
-        NO_DOTS_SLASH,
-        QMARK,
-        QMARK_NO_DOT,
-        STAR,
-        START_ANCHOR
-      } = PLATFORM_CHARS;
-      const globstar = (opts2) => {
-        return `(${capture}(?:(?!${START_ANCHOR}${opts2.dot ? DOTS_SLASH : DOT_LITERAL}).)*?)`;
-      };
-      const nodot = opts.dot ? "" : NO_DOT;
-      const qmarkNoDot = opts.dot ? QMARK : QMARK_NO_DOT;
-      let star = opts.bash === true ? globstar(opts) : STAR;
-      if (opts.capture) {
-        star = `(${star})`;
-      }
-      if (typeof opts.noext === "boolean") {
-        opts.noextglob = opts.noext;
-      }
-      const state = {
-        input,
-        index: -1,
-        start: 0,
-        dot: opts.dot === true,
-        consumed: "",
-        output: "",
-        prefix: "",
-        backtrack: false,
-        negated: false,
-        brackets: 0,
-        braces: 0,
-        parens: 0,
-        quotes: 0,
-        globstar: false,
-        tokens
-      };
-      input = utils.removePrefix(input, state);
-      len = input.length;
-      const extglobs = [];
-      const braces = [];
-      const stack = [];
-      let prev = bos;
-      let value;
-      const eos = () => state.index === len - 1;
-      const peek = state.peek = (n = 1) => input[state.index + n];
-      const advance = state.advance = () => input[++state.index] || "";
-      const remaining = () => input.slice(state.index + 1);
-      const consume = (value2 = "", num = 0) => {
-        state.consumed += value2;
-        state.index += num;
-      };
-      const append = (token) => {
-        state.output += token.output != null ? token.output : token.value;
-        consume(token.value);
-      };
-      const negate = () => {
-        let count = 1;
-        while (peek() === "!" && (peek(2) !== "(" || peek(3) === "?")) {
-          advance();
-          state.start++;
-          count++;
-        }
-        if (count % 2 === 0) {
-          return false;
-        }
-        state.negated = true;
-        state.start++;
-        return true;
-      };
-      const increment = (type) => {
-        state[type]++;
-        stack.push(type);
-      };
-      const decrement = (type) => {
-        state[type]--;
-        stack.pop();
-      };
-      const push = (tok) => {
-        if (prev.type === "globstar") {
-          const isBrace = state.braces > 0 && (tok.type === "comma" || tok.type === "brace");
-          const isExtglob = tok.extglob === true || extglobs.length && (tok.type === "pipe" || tok.type === "paren");
-          if (tok.type !== "slash" && tok.type !== "paren" && !isBrace && !isExtglob) {
-            state.output = state.output.slice(0, -prev.output.length);
-            prev.type = "star";
-            prev.value = "*";
-            prev.output = star;
-            state.output += prev.output;
-          }
-        }
-        if (extglobs.length && tok.type !== "paren") {
-          extglobs[extglobs.length - 1].inner += tok.value;
-        }
-        if (tok.value || tok.output) append(tok);
-        if (prev && prev.type === "text" && tok.type === "text") {
-          prev.output = (prev.output || prev.value) + tok.value;
-          prev.value += tok.value;
-          return;
-        }
-        tok.prev = prev;
-        tokens.push(tok);
-        prev = tok;
-      };
-      const extglobOpen = (type, value2) => {
-        const token = { ...EXTGLOB_CHARS[value2], conditions: 1, inner: "" };
-        token.prev = prev;
-        token.parens = state.parens;
-        token.output = state.output;
-        token.startIndex = state.index;
-        token.tokensIndex = tokens.length;
-        const output = (opts.capture ? "(" : "") + token.open;
-        increment("parens");
-        push({ type, value: value2, output: state.output ? "" : ONE_CHAR });
-        push({ type: "paren", extglob: true, value: advance(), output });
-        extglobs.push(token);
-      };
-      const extglobClose = (token) => {
-        const literal = input.slice(token.startIndex, state.index + 1);
-        const body = input.slice(token.startIndex + 2, state.index);
-        const analysis = analyzeRepeatedExtglob(body, opts);
-        if ((token.type === "plus" || token.type === "star") && analysis.risky) {
-          const safeOutput = analysis.safeOutput ? (token.output ? "" : ONE_CHAR) + (opts.capture ? `(${analysis.safeOutput})` : analysis.safeOutput) : void 0;
-          const open = tokens[token.tokensIndex];
-          open.type = "text";
-          open.value = literal;
-          open.output = safeOutput || utils.escapeRegex(literal);
-          for (let i = token.tokensIndex + 1; i < tokens.length; i++) {
-            tokens[i].value = "";
-            tokens[i].output = "";
-            delete tokens[i].suffix;
-          }
-          state.output = token.output + open.output;
-          state.backtrack = true;
-          push({ type: "paren", extglob: true, value, output: "" });
-          decrement("parens");
-          return;
-        }
-        let output = token.close + (opts.capture ? ")" : "");
-        let rest;
-        if (token.type === "negate") {
-          let extglobStar = star;
-          if (token.inner && token.inner.length > 1 && token.inner.includes("/")) {
-            extglobStar = globstar(opts);
-          }
-          if (extglobStar !== star || eos() || /^\)+$/.test(remaining())) {
-            output = token.close = `)$))${extglobStar}`;
-          }
-          if (token.inner.includes("*") && (rest = remaining()) && /^\.[^\\/.]+$/.test(rest)) {
-            const expression = parse(rest, { ...options, fastpaths: false }).output;
-            output = token.close = `)${expression})${extglobStar})`;
-          }
-          if (token.prev.type === "bos") {
-            state.negatedExtglob = true;
-          }
-        }
-        push({ type: "paren", extglob: true, value, output });
-        decrement("parens");
-      };
-      if (opts.fastpaths !== false && !/(^[*!]|[/()[\]{}"])/.test(input)) {
-        let backslashes = false;
-        let output = input.replace(REGEX_SPECIAL_CHARS_BACKREF, (m, esc, chars, first, rest, index) => {
-          if (first === "\\") {
-            backslashes = true;
-            return m;
-          }
-          if (first === "?") {
-            if (esc) {
-              return esc + first + (rest ? QMARK.repeat(rest.length) : "");
-            }
-            if (index === 0) {
-              return qmarkNoDot + (rest ? QMARK.repeat(rest.length) : "");
-            }
-            return QMARK.repeat(chars.length);
-          }
-          if (first === ".") {
-            return DOT_LITERAL.repeat(chars.length);
-          }
-          if (first === "*") {
-            if (esc) {
-              return esc + first + (rest ? star : "");
-            }
-            return star;
-          }
-          return esc ? m : `\\${m}`;
-        });
-        if (backslashes === true) {
-          if (opts.unescape === true) {
-            output = output.replace(/\\/g, "");
-          } else {
-            output = output.replace(/\\+/g, (m) => {
-              return m.length % 2 === 0 ? "\\\\" : m ? "\\" : "";
-            });
-          }
-        }
-        if (output === input && opts.contains === true) {
-          state.output = input;
-          return state;
-        }
-        state.output = utils.wrapOutput(output, state, options);
-        return state;
-      }
-      while (!eos()) {
-        value = advance();
-        if (value === "\0") {
-          continue;
-        }
-        if (value === "\\") {
-          const next = peek();
-          if (next === "/" && opts.bash !== true) {
-            continue;
-          }
-          if (next === "." || next === ";") {
-            continue;
-          }
-          if (!next) {
-            value += "\\";
-            push({ type: "text", value });
-            continue;
-          }
-          const match = /^\\+/.exec(remaining());
-          let slashes = 0;
-          if (match && match[0].length > 2) {
-            slashes = match[0].length;
-            state.index += slashes;
-            if (slashes % 2 !== 0) {
-              value += "\\";
-            }
-          }
-          if (opts.unescape === true) {
-            value = advance();
-          } else {
-            value += advance();
-          }
-          if (state.brackets === 0) {
-            push({ type: "text", value });
-            continue;
-          }
-        }
-        if (state.brackets > 0 && (value !== "]" || prev.value === "[" || prev.value === "[^")) {
-          if (opts.posix !== false && value === ":") {
-            const inner = prev.value.slice(1);
-            if (inner.includes("[")) {
-              prev.posix = true;
-              if (inner.includes(":")) {
-                const idx = prev.value.lastIndexOf("[");
-                const pre = prev.value.slice(0, idx);
-                const rest2 = prev.value.slice(idx + 2);
-                const posix2 = POSIX_REGEX_SOURCE[rest2];
-                if (posix2) {
-                  prev.value = pre + posix2;
-                  state.backtrack = true;
-                  advance();
-                  if (!bos.output && tokens.indexOf(prev) === 1) {
-                    bos.output = ONE_CHAR;
-                  }
-                  continue;
-                }
-              }
-            }
-          }
-          if (value === "[" && peek() !== ":" || value === "-" && peek() === "]") {
-            value = `\\${value}`;
-          }
-          if (value === "]" && (prev.value === "[" || prev.value === "[^")) {
-            value = `\\${value}`;
-          }
-          if (opts.posix === true && value === "!" && prev.value === "[") {
-            value = "^";
-          }
-          prev.value += value;
-          append({ value });
-          continue;
-        }
-        if (state.quotes === 1 && value !== '"') {
-          value = utils.escapeRegex(value);
-          prev.value += value;
-          append({ value });
-          continue;
-        }
-        if (value === '"') {
-          state.quotes = state.quotes === 1 ? 0 : 1;
-          if (opts.keepQuotes === true) {
-            push({ type: "text", value });
-          }
-          continue;
-        }
-        if (value === "(") {
-          increment("parens");
-          push({ type: "paren", value });
-          continue;
-        }
-        if (value === ")") {
-          if (state.parens === 0 && opts.strictBrackets === true) {
-            throw new SyntaxError(syntaxError("opening", "("));
-          }
-          const extglob = extglobs[extglobs.length - 1];
-          if (extglob && state.parens === extglob.parens + 1) {
-            extglobClose(extglobs.pop());
-            continue;
-          }
-          push({ type: "paren", value, output: state.parens ? ")" : "\\)" });
-          decrement("parens");
-          continue;
-        }
-        if (value === "[") {
-          if (opts.nobracket === true || !remaining().includes("]")) {
-            if (opts.nobracket !== true && opts.strictBrackets === true) {
-              throw new SyntaxError(syntaxError("closing", "]"));
-            }
-            value = `\\${value}`;
-          } else {
-            increment("brackets");
-          }
-          push({ type: "bracket", value });
-          continue;
-        }
-        if (value === "]") {
-          if (opts.nobracket === true || prev && prev.type === "bracket" && prev.value.length === 1) {
-            push({ type: "text", value, output: `\\${value}` });
-            continue;
-          }
-          if (state.brackets === 0) {
-            if (opts.strictBrackets === true) {
-              throw new SyntaxError(syntaxError("opening", "["));
-            }
-            push({ type: "text", value, output: `\\${value}` });
-            continue;
-          }
-          decrement("brackets");
-          const prevValue = prev.value.slice(1);
-          if (prev.posix !== true && prevValue[0] === "^" && !prevValue.includes("/")) {
-            value = `/${value}`;
-          }
-          prev.value += value;
-          append({ value });
-          if (opts.literalBrackets === false || utils.hasRegexChars(prevValue)) {
-            continue;
-          }
-          const escaped = utils.escapeRegex(prev.value);
-          state.output = state.output.slice(0, -prev.value.length);
-          if (opts.literalBrackets === true) {
-            state.output += escaped;
-            prev.value = escaped;
-            continue;
-          }
-          prev.value = `(${capture}${escaped}|${prev.value})`;
-          state.output += prev.value;
-          continue;
-        }
-        if (value === "{" && opts.nobrace !== true) {
-          increment("braces");
-          const open = {
-            type: "brace",
-            value,
-            output: "(",
-            outputIndex: state.output.length,
-            tokensIndex: state.tokens.length
-          };
-          braces.push(open);
-          push(open);
-          continue;
-        }
-        if (value === "}") {
-          const brace = braces[braces.length - 1];
-          if (opts.nobrace === true || !brace) {
-            push({ type: "text", value, output: value });
-            continue;
-          }
-          let output = ")";
-          if (brace.dots === true) {
-            const arr = tokens.slice();
-            const range = [];
-            for (let i = arr.length - 1; i >= 0; i--) {
-              tokens.pop();
-              if (arr[i].type === "brace") {
-                break;
-              }
-              if (arr[i].type !== "dots") {
-                range.unshift(arr[i].value);
-              }
-            }
-            output = expandRange(range, opts);
-            state.backtrack = true;
-          }
-          if (brace.comma !== true && brace.dots !== true) {
-            const out = state.output.slice(0, brace.outputIndex);
-            const toks = state.tokens.slice(brace.tokensIndex);
-            brace.value = brace.output = "\\{";
-            value = output = "\\}";
-            state.output = out;
-            for (const t of toks) {
-              state.output += t.output || t.value;
-            }
-          }
-          push({ type: "brace", value, output });
-          decrement("braces");
-          braces.pop();
-          continue;
-        }
-        if (value === "|") {
-          if (extglobs.length > 0) {
-            extglobs[extglobs.length - 1].conditions++;
-          }
-          push({ type: "text", value });
-          continue;
-        }
-        if (value === ",") {
-          let output = value;
-          const brace = braces[braces.length - 1];
-          if (brace && stack[stack.length - 1] === "braces") {
-            brace.comma = true;
-            output = "|";
-          }
-          push({ type: "comma", value, output });
-          continue;
-        }
-        if (value === "/") {
-          if (prev.type === "dot" && state.index === state.start + 1) {
-            state.start = state.index + 1;
-            state.consumed = "";
-            state.output = "";
-            tokens.pop();
-            prev = bos;
-            continue;
-          }
-          push({ type: "slash", value, output: SLASH_LITERAL });
-          continue;
-        }
-        if (value === ".") {
-          if (state.braces > 0 && prev.type === "dot") {
-            if (prev.value === ".") prev.output = DOT_LITERAL;
-            const brace = braces[braces.length - 1];
-            prev.type = "dots";
-            prev.output += value;
-            prev.value += value;
-            brace.dots = true;
-            continue;
-          }
-          if (state.braces + state.parens === 0 && prev.type !== "bos" && prev.type !== "slash") {
-            push({ type: "text", value, output: DOT_LITERAL });
-            continue;
-          }
-          push({ type: "dot", value, output: DOT_LITERAL });
-          continue;
-        }
-        if (value === "?") {
-          const isGroup = prev && prev.value === "(";
-          if (!isGroup && opts.noextglob !== true && peek() === "(" && peek(2) !== "?") {
-            extglobOpen("qmark", value);
-            continue;
-          }
-          if (prev && prev.type === "paren") {
-            const next = peek();
-            let output = value;
-            if (prev.value === "(" && !/[!=<:]/.test(next) || next === "<" && !/<([!=]|\w+>)/.test(remaining())) {
-              output = `\\${value}`;
-            }
-            push({ type: "text", value, output });
-            continue;
-          }
-          if (opts.dot !== true && (prev.type === "slash" || prev.type === "bos")) {
-            push({ type: "qmark", value, output: QMARK_NO_DOT });
-            continue;
-          }
-          push({ type: "qmark", value, output: QMARK });
-          continue;
-        }
-        if (value === "!") {
-          if (opts.noextglob !== true && peek() === "(") {
-            if (peek(2) !== "?" || !/[!=<:]/.test(peek(3))) {
-              extglobOpen("negate", value);
-              continue;
-            }
-          }
-          if (opts.nonegate !== true && state.index === 0) {
-            negate();
-            continue;
-          }
-        }
-        if (value === "+") {
-          if (opts.noextglob !== true && peek() === "(" && peek(2) !== "?") {
-            extglobOpen("plus", value);
-            continue;
-          }
-          if (prev && prev.value === "(" || opts.regex === false) {
-            push({ type: "plus", value, output: PLUS_LITERAL });
-            continue;
-          }
-          if (prev && (prev.type === "bracket" || prev.type === "paren" || prev.type === "brace") || state.parens > 0) {
-            push({ type: "plus", value });
-            continue;
-          }
-          push({ type: "plus", value: PLUS_LITERAL });
-          continue;
-        }
-        if (value === "@") {
-          if (opts.noextglob !== true && peek() === "(" && peek(2) !== "?") {
-            push({ type: "at", extglob: true, value, output: "" });
-            continue;
-          }
-          push({ type: "text", value });
-          continue;
-        }
-        if (value !== "*") {
-          if (value === "$" || value === "^") {
-            value = `\\${value}`;
-          }
-          const match = REGEX_NON_SPECIAL_CHARS.exec(remaining());
-          if (match) {
-            value += match[0];
-            state.index += match[0].length;
-          }
-          push({ type: "text", value });
-          continue;
-        }
-        if (prev && (prev.type === "globstar" || prev.star === true)) {
-          prev.type = "star";
-          prev.star = true;
-          prev.value += value;
-          prev.output = star;
-          state.backtrack = true;
-          state.globstar = true;
-          consume(value);
-          continue;
-        }
-        let rest = remaining();
-        if (opts.noextglob !== true && /^\([^?]/.test(rest)) {
-          extglobOpen("star", value);
-          continue;
-        }
-        if (prev.type === "star") {
-          if (opts.noglobstar === true) {
-            consume(value);
-            continue;
-          }
-          const prior = prev.prev;
-          const before = prior.prev;
-          const isStart = prior.type === "slash" || prior.type === "bos";
-          const afterStar = before && (before.type === "star" || before.type === "globstar");
-          if (opts.bash === true && (!isStart || rest[0] && rest[0] !== "/")) {
-            push({ type: "star", value, output: "" });
-            continue;
-          }
-          const isBrace = state.braces > 0 && (prior.type === "comma" || prior.type === "brace");
-          const isExtglob = extglobs.length && (prior.type === "pipe" || prior.type === "paren");
-          if (!isStart && prior.type !== "paren" && !isBrace && !isExtglob) {
-            push({ type: "star", value, output: "" });
-            continue;
-          }
-          while (rest.slice(0, 3) === "/**") {
-            const after = input[state.index + 4];
-            if (after && after !== "/") {
-              break;
-            }
-            rest = rest.slice(3);
-            consume("/**", 3);
-          }
-          const isEnd = eos() || state.parens > 0 && rest === ")".repeat(state.parens) && !extglobs.some((extglob) => extglob.type === "negate");
-          if (prior.type === "bos" && eos()) {
-            prev.type = "globstar";
-            prev.value += value;
-            prev.output = globstar(opts);
-            state.output = prev.output;
-            state.globstar = true;
-            consume(value);
-            continue;
-          }
-          if (prior.type === "slash" && prior.prev.type !== "bos" && !afterStar && isEnd) {
-            state.output = state.output.slice(0, -(prior.output + prev.output).length);
-            prior.output = `(?:${prior.output}`;
-            prev.type = "globstar";
-            prev.output = globstar(opts) + (opts.strictSlashes ? ")" : "|$)");
-            prev.value += value;
-            state.globstar = true;
-            state.output += prior.output + prev.output;
-            consume(value);
-            continue;
-          }
-          if (prior.type === "slash" && prior.prev.type !== "bos" && rest[0] === "/") {
-            const end = rest[1] !== void 0 ? "|$" : "";
-            state.output = state.output.slice(0, -(prior.output + prev.output).length);
-            prior.output = `(?:${prior.output}`;
-            prev.type = "globstar";
-            prev.output = `${globstar(opts)}${SLASH_LITERAL}|${SLASH_LITERAL}${end})`;
-            prev.value += value;
-            state.output += prior.output + prev.output;
-            state.globstar = true;
-            consume(value + advance());
-            push({ type: "slash", value: "/", output: "" });
-            continue;
-          }
-          if (prior.type === "bos" && rest[0] === "/") {
-            prev.type = "globstar";
-            prev.value += value;
-            prev.output = `(?:^|${SLASH_LITERAL}|${globstar(opts)}${SLASH_LITERAL})`;
-            state.output = prev.output;
-            state.globstar = true;
-            consume(value + advance());
-            push({ type: "slash", value: "/", output: "" });
-            continue;
-          }
-          state.output = state.output.slice(0, -prev.output.length);
-          prev.type = "globstar";
-          prev.output = globstar(opts);
-          prev.value += value;
-          state.output += prev.output;
-          state.globstar = true;
-          consume(value);
-          continue;
-        }
-        const token = { type: "star", value, output: star };
-        if (opts.bash === true) {
-          token.output = ".*?";
-          if (prev.type === "bos" || prev.type === "slash") {
-            token.output = nodot + token.output;
-          }
-          push(token);
-          continue;
-        }
-        if (prev && (prev.type === "bracket" || prev.type === "paren") && opts.regex === true) {
-          token.output = value;
-          push(token);
-          continue;
-        }
-        if (state.index === state.start || prev.type === "slash" || prev.type === "dot") {
-          if (prev.type === "dot") {
-            state.output += NO_DOT_SLASH;
-            prev.output += NO_DOT_SLASH;
-          } else if (opts.dot === true) {
-            state.output += NO_DOTS_SLASH;
-            prev.output += NO_DOTS_SLASH;
-          } else {
-            state.output += nodot;
-            prev.output += nodot;
-          }
-          if (peek() !== "*") {
-            state.output += ONE_CHAR;
-            prev.output += ONE_CHAR;
-          }
-        }
-        push(token);
-      }
-      while (state.brackets > 0) {
-        if (opts.strictBrackets === true) throw new SyntaxError(syntaxError("closing", "]"));
-        state.output = utils.escapeLast(state.output, "[");
-        decrement("brackets");
-      }
-      while (state.parens > 0) {
-        if (opts.strictBrackets === true) throw new SyntaxError(syntaxError("closing", ")"));
-        state.output = utils.escapeLast(state.output, "(");
-        decrement("parens");
-      }
-      while (state.braces > 0) {
-        if (opts.strictBrackets === true) throw new SyntaxError(syntaxError("closing", "}"));
-        state.output = utils.escapeLast(state.output, "{");
-        decrement("braces");
-      }
-      if (opts.strictSlashes !== true && (prev.type === "star" || prev.type === "bracket")) {
-        push({ type: "maybe_slash", value: "", output: `${SLASH_LITERAL}?` });
-      }
-      if (state.backtrack === true) {
-        state.output = "";
-        for (const token of state.tokens) {
-          state.output += token.output != null ? token.output : token.value;
-          if (token.suffix) {
-            state.output += token.suffix;
-          }
-        }
-      }
-      return state;
-    };
-    parse.fastpaths = (input, options) => {
-      const opts = { ...options };
-      const max = typeof opts.maxLength === "number" ? Math.min(MAX_LENGTH, opts.maxLength) : MAX_LENGTH;
-      const len = input.length;
-      if (len > max) {
-        throw new SyntaxError(`Input length: ${len}, exceeds maximum allowed length: ${max}`);
-      }
-      input = REPLACEMENTS[input] || input;
-      const {
-        DOT_LITERAL,
-        SLASH_LITERAL,
-        ONE_CHAR,
-        DOTS_SLASH,
-        NO_DOT,
-        NO_DOTS,
-        NO_DOTS_SLASH,
-        STAR,
-        START_ANCHOR
-      } = constants.globChars(opts.windows);
-      const nodot = opts.dot ? NO_DOTS : NO_DOT;
-      const slashDot = opts.dot ? NO_DOTS_SLASH : NO_DOT;
-      const capture = opts.capture ? "" : "?:";
-      const state = { negated: false, prefix: "" };
-      let star = opts.bash === true ? ".*?" : STAR;
-      if (opts.capture) {
-        star = `(${star})`;
-      }
-      const globstar = (opts2) => {
-        if (opts2.noglobstar === true) return star;
-        return `(${capture}(?:(?!${START_ANCHOR}${opts2.dot ? DOTS_SLASH : DOT_LITERAL}).)*?)`;
-      };
-      const create = (str) => {
-        switch (str) {
-          case "*":
-            return `${nodot}${ONE_CHAR}${star}`;
-          case ".*":
-            return `${DOT_LITERAL}${ONE_CHAR}${star}`;
-          case "*.*":
-            return `${nodot}${star}${DOT_LITERAL}${ONE_CHAR}${star}`;
-          case "*/*":
-            return `${nodot}${star}${SLASH_LITERAL}${ONE_CHAR}${slashDot}${star}`;
-          case "**":
-            return nodot + globstar(opts);
-          case "**/*":
-            return `(?:${nodot}${globstar(opts)}${SLASH_LITERAL})?${slashDot}${ONE_CHAR}${star}`;
-          case "**/*.*":
-            return `(?:${nodot}${globstar(opts)}${SLASH_LITERAL})?${slashDot}${star}${DOT_LITERAL}${ONE_CHAR}${star}`;
-          case "**/.*":
-            return `(?:${nodot}${globstar(opts)}${SLASH_LITERAL})?${DOT_LITERAL}${ONE_CHAR}${star}`;
-          default: {
-            const match = /^(.*?)\.(\w+)$/.exec(str);
-            if (!match) return;
-            const source2 = create(match[1]);
-            if (!source2) return;
-            return source2 + DOT_LITERAL + match[2];
-          }
-        }
-      };
-      const output = utils.removePrefix(input, state);
-      let source = create(output);
-      if (source && opts.strictSlashes !== true) {
-        source += `${SLASH_LITERAL}?`;
-      }
-      return source;
-    };
-    module.exports = parse;
-  }
-});
-
-// node_modules/picomatch/lib/picomatch.js
-var require_picomatch = __commonJS({
-  "node_modules/picomatch/lib/picomatch.js"(exports, module) {
-    "use strict";
-    var scan = require_scan();
-    var parse = require_parse();
-    var utils = require_utils();
-    var constants = require_constants();
-    var isObject = (val) => val && typeof val === "object" && !Array.isArray(val);
-    var picomatch2 = (glob, options, returnState = false) => {
-      if (Array.isArray(glob)) {
-        const fns = glob.map((input) => picomatch2(input, options, returnState));
-        const arrayMatcher = (str) => {
-          for (const isMatch of fns) {
-            const state2 = isMatch(str);
-            if (state2) return state2;
-          }
-          return false;
-        };
-        return arrayMatcher;
-      }
-      const isState = isObject(glob) && glob.tokens && glob.input;
-      if (glob === "" || typeof glob !== "string" && !isState) {
-        throw new TypeError("Expected pattern to be a non-empty string");
-      }
-      const opts = options || {};
-      const posix2 = opts.windows;
-      const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
-      const state = regex.state;
-      delete regex.state;
-      let isIgnored = () => false;
-      if (opts.ignore) {
-        const ignoreOpts = { ...options, ignore: null, onMatch: null, onResult: null };
-        isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
-      }
-      const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
-        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
-        if (typeof opts.onResult === "function") {
-          opts.onResult(result);
-        }
-        if (isMatch === false) {
-          result.isMatch = false;
-          return returnObject ? result : false;
-        }
-        if (isIgnored(input)) {
-          if (typeof opts.onIgnore === "function") {
-            opts.onIgnore(result);
-          }
-          result.isMatch = false;
-          return returnObject ? result : false;
-        }
-        if (typeof opts.onMatch === "function") {
-          opts.onMatch(result);
-        }
-        return returnObject ? result : true;
-      };
-      if (returnState) {
-        matcher.state = state;
-      }
-      return matcher;
-    };
-    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
-      if (typeof input !== "string") {
-        throw new TypeError("Expected input to be a string");
-      }
-      if (input === "") {
-        return { isMatch: false, output: "" };
-      }
-      const opts = options || {};
-      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
-      let match = input === glob;
-      let output = match && format ? format(input) : input;
-      if (match === false) {
-        output = format ? format(input) : input;
-        match = output === glob;
-      }
-      if (match === false || opts.capture === true) {
-        if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch2.matchBase(input, regex, options, posix2);
-        } else {
-          match = regex.exec(output);
-        }
-      }
-      return { isMatch: Boolean(match), match, output };
-    };
-    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
-      const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix2 }));
-    };
-    picomatch2.isMatch = (str, patterns, options) => picomatch2(patterns, options)(str);
-    picomatch2.parse = (pattern, options) => {
-      if (Array.isArray(pattern)) return pattern.map((p) => picomatch2.parse(p, options));
-      return parse(pattern, { ...options, fastpaths: false });
-    };
-    picomatch2.scan = (input, options) => scan(input, options);
-    picomatch2.compileRe = (state, options, returnOutput = false, returnState = false) => {
-      if (returnOutput === true) {
-        return state.output;
-      }
-      const opts = options || {};
-      const prepend = opts.contains ? "" : "^";
-      const append = opts.contains ? "" : "$";
-      let source = `${prepend}(?:${state.output})${append}`;
-      if (state && state.negated === true) {
-        source = `^(?!${source}).*$`;
-      }
-      const regex = picomatch2.toRegex(source, options);
-      if (returnState === true) {
-        regex.state = state;
-      }
-      return regex;
-    };
-    picomatch2.makeRe = (input, options = {}, returnOutput = false, returnState = false) => {
-      if (!input || typeof input !== "string") {
-        throw new TypeError("Expected a non-empty string");
-      }
-      let parsed = { negated: false, fastpaths: true };
-      if (options.fastpaths !== false && (input[0] === "." || input[0] === "*")) {
-        parsed.output = parse.fastpaths(input, options);
-      }
-      if (!parsed.output) {
-        parsed = parse(input, options);
-      }
-      return picomatch2.compileRe(parsed, options, returnOutput, returnState);
-    };
-    picomatch2.toRegex = (source, options) => {
-      try {
-        const opts = options || {};
-        return new RegExp(source, opts.flags || (opts.nocase ? "i" : ""));
-      } catch (err) {
-        if (options && options.debug === true) throw err;
-        return /$^/;
-      }
-    };
-    picomatch2.constants = constants;
-    module.exports = picomatch2;
-  }
-});
-
-// node_modules/picomatch/index.js
-var require_picomatch2 = __commonJS({
-  "node_modules/picomatch/index.js"(exports, module) {
-    "use strict";
-    var pico = require_picomatch();
-    var utils = require_utils();
-    function picomatch2(glob, options, returnState = false) {
-      if (options && (options.windows === null || options.windows === void 0)) {
-        options = { ...options, windows: utils.isWindows() };
-      }
-      return pico(glob, options, returnState);
-    }
-    Object.assign(picomatch2, pico);
-    module.exports = picomatch2;
-  }
-});
-
 // node_modules/yaml/dist/nodes/identity.js
 var require_identity = __commonJS({
   "node_modules/yaml/dist/nodes/identity.js"(exports) {
@@ -9143,6 +7367,1782 @@ var require_dist = __commonJS({
   }
 });
 
+// node_modules/picomatch/lib/constants.js
+var require_constants = __commonJS({
+  "node_modules/picomatch/lib/constants.js"(exports, module) {
+    "use strict";
+    var WIN_SLASH = "\\\\/";
+    var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
+    var DEFAULT_MAX_EXTGLOB_RECURSION = 0;
+    var DOT_LITERAL = "\\.";
+    var PLUS_LITERAL = "\\+";
+    var QMARK_LITERAL = "\\?";
+    var SLASH_LITERAL = "\\/";
+    var ONE_CHAR = "(?=.)";
+    var QMARK = "[^/]";
+    var END_ANCHOR = `(?:${SLASH_LITERAL}|$)`;
+    var START_ANCHOR = `(?:^|${SLASH_LITERAL})`;
+    var DOTS_SLASH = `${DOT_LITERAL}{1,2}${END_ANCHOR}`;
+    var NO_DOT = `(?!${DOT_LITERAL})`;
+    var NO_DOTS = `(?!${START_ANCHOR}${DOTS_SLASH})`;
+    var NO_DOT_SLASH = `(?!${DOT_LITERAL}{0,1}${END_ANCHOR})`;
+    var NO_DOTS_SLASH = `(?!${DOTS_SLASH})`;
+    var QMARK_NO_DOT = `[^.${SLASH_LITERAL}]`;
+    var STAR = `${QMARK}*?`;
+    var SEP = "/";
+    var POSIX_CHARS = {
+      DOT_LITERAL,
+      PLUS_LITERAL,
+      QMARK_LITERAL,
+      SLASH_LITERAL,
+      ONE_CHAR,
+      QMARK,
+      END_ANCHOR,
+      DOTS_SLASH,
+      NO_DOT,
+      NO_DOTS,
+      NO_DOT_SLASH,
+      NO_DOTS_SLASH,
+      QMARK_NO_DOT,
+      STAR,
+      START_ANCHOR,
+      SEP
+    };
+    var WINDOWS_CHARS = {
+      ...POSIX_CHARS,
+      SLASH_LITERAL: `[${WIN_SLASH}]`,
+      QMARK: WIN_NO_SLASH,
+      STAR: `${WIN_NO_SLASH}*?`,
+      DOTS_SLASH: `${DOT_LITERAL}{1,2}(?:[${WIN_SLASH}]|$)`,
+      NO_DOT: `(?!${DOT_LITERAL})`,
+      NO_DOTS: `(?!(?:^|[${WIN_SLASH}])${DOT_LITERAL}{1,2}(?:[${WIN_SLASH}]|$))`,
+      NO_DOT_SLASH: `(?!${DOT_LITERAL}{0,1}(?:[${WIN_SLASH}]|$))`,
+      NO_DOTS_SLASH: `(?!${DOT_LITERAL}{1,2}(?:[${WIN_SLASH}]|$))`,
+      QMARK_NO_DOT: `[^.${WIN_SLASH}]`,
+      START_ANCHOR: `(?:^|[${WIN_SLASH}])`,
+      END_ANCHOR: `(?:[${WIN_SLASH}]|$)`,
+      SEP: "\\"
+    };
+    var POSIX_REGEX_SOURCE = {
+      __proto__: null,
+      alnum: "a-zA-Z0-9",
+      alpha: "a-zA-Z",
+      ascii: "\\x00-\\x7F",
+      blank: " \\t",
+      cntrl: "\\x00-\\x1F\\x7F",
+      digit: "0-9",
+      graph: "\\x21-\\x7E",
+      lower: "a-z",
+      print: "\\x20-\\x7E ",
+      punct: "\\-!\"#$%&'()\\*+,./:;<=>?@[\\]^_`{|}~",
+      space: " \\t\\r\\n\\v\\f",
+      upper: "A-Z",
+      word: "A-Za-z0-9_",
+      xdigit: "A-Fa-f0-9"
+    };
+    module.exports = {
+      DEFAULT_MAX_EXTGLOB_RECURSION,
+      MAX_LENGTH: 1024 * 64,
+      POSIX_REGEX_SOURCE,
+      // regular expressions
+      REGEX_BACKSLASH: /\\(?![*+?^${}(|)[\]])/g,
+      REGEX_NON_SPECIAL_CHARS: /^[^@![\].,$*+?^{}()|\\/]+/,
+      REGEX_SPECIAL_CHARS: /[-*+?.^${}(|)[\]]/,
+      REGEX_SPECIAL_CHARS_BACKREF: /(\\?)((\W)(\3*))/g,
+      REGEX_SPECIAL_CHARS_GLOBAL: /([-*+?.^${}(|)[\]])/g,
+      REGEX_REMOVE_BACKSLASH: /(?:\[.*?[^\\]\]|\\(?=.))/g,
+      // Replace globs with equivalent patterns to reduce parsing time.
+      REPLACEMENTS: {
+        __proto__: null,
+        "***": "*",
+        "**/**": "**",
+        "**/**/**": "**"
+      },
+      // Digits
+      CHAR_0: 48,
+      /* 0 */
+      CHAR_9: 57,
+      /* 9 */
+      // Alphabet chars.
+      CHAR_UPPERCASE_A: 65,
+      /* A */
+      CHAR_LOWERCASE_A: 97,
+      /* a */
+      CHAR_UPPERCASE_Z: 90,
+      /* Z */
+      CHAR_LOWERCASE_Z: 122,
+      /* z */
+      CHAR_LEFT_PARENTHESES: 40,
+      /* ( */
+      CHAR_RIGHT_PARENTHESES: 41,
+      /* ) */
+      CHAR_ASTERISK: 42,
+      /* * */
+      // Non-alphabetic chars.
+      CHAR_AMPERSAND: 38,
+      /* & */
+      CHAR_AT: 64,
+      /* @ */
+      CHAR_BACKWARD_SLASH: 92,
+      /* \ */
+      CHAR_CARRIAGE_RETURN: 13,
+      /* \r */
+      CHAR_CIRCUMFLEX_ACCENT: 94,
+      /* ^ */
+      CHAR_COLON: 58,
+      /* : */
+      CHAR_COMMA: 44,
+      /* , */
+      CHAR_DOT: 46,
+      /* . */
+      CHAR_DOUBLE_QUOTE: 34,
+      /* " */
+      CHAR_EQUAL: 61,
+      /* = */
+      CHAR_EXCLAMATION_MARK: 33,
+      /* ! */
+      CHAR_FORM_FEED: 12,
+      /* \f */
+      CHAR_FORWARD_SLASH: 47,
+      /* / */
+      CHAR_GRAVE_ACCENT: 96,
+      /* ` */
+      CHAR_HASH: 35,
+      /* # */
+      CHAR_HYPHEN_MINUS: 45,
+      /* - */
+      CHAR_LEFT_ANGLE_BRACKET: 60,
+      /* < */
+      CHAR_LEFT_CURLY_BRACE: 123,
+      /* { */
+      CHAR_LEFT_SQUARE_BRACKET: 91,
+      /* [ */
+      CHAR_LINE_FEED: 10,
+      /* \n */
+      CHAR_NO_BREAK_SPACE: 160,
+      /* \u00A0 */
+      CHAR_PERCENT: 37,
+      /* % */
+      CHAR_PLUS: 43,
+      /* + */
+      CHAR_QUESTION_MARK: 63,
+      /* ? */
+      CHAR_RIGHT_ANGLE_BRACKET: 62,
+      /* > */
+      CHAR_RIGHT_CURLY_BRACE: 125,
+      /* } */
+      CHAR_RIGHT_SQUARE_BRACKET: 93,
+      /* ] */
+      CHAR_SEMICOLON: 59,
+      /* ; */
+      CHAR_SINGLE_QUOTE: 39,
+      /* ' */
+      CHAR_SPACE: 32,
+      /*   */
+      CHAR_TAB: 9,
+      /* \t */
+      CHAR_UNDERSCORE: 95,
+      /* _ */
+      CHAR_VERTICAL_LINE: 124,
+      /* | */
+      CHAR_ZERO_WIDTH_NOBREAK_SPACE: 65279,
+      /* \uFEFF */
+      /**
+       * Create EXTGLOB_CHARS
+       */
+      extglobChars(chars) {
+        return {
+          "!": { type: "negate", open: "(?:(?!(?:", close: `))${chars.STAR})` },
+          "?": { type: "qmark", open: "(?:", close: ")?" },
+          "+": { type: "plus", open: "(?:", close: ")+" },
+          "*": { type: "star", open: "(?:", close: ")*" },
+          "@": { type: "at", open: "(?:", close: ")" }
+        };
+      },
+      /**
+       * Create GLOB_CHARS
+       */
+      globChars(win322) {
+        return win322 === true ? WINDOWS_CHARS : POSIX_CHARS;
+      }
+    };
+  }
+});
+
+// node_modules/picomatch/lib/utils.js
+var require_utils = __commonJS({
+  "node_modules/picomatch/lib/utils.js"(exports) {
+    "use strict";
+    var {
+      REGEX_BACKSLASH,
+      REGEX_REMOVE_BACKSLASH,
+      REGEX_SPECIAL_CHARS,
+      REGEX_SPECIAL_CHARS_GLOBAL
+    } = require_constants();
+    exports.isObject = (val) => val !== null && typeof val === "object" && !Array.isArray(val);
+    exports.hasRegexChars = (str) => REGEX_SPECIAL_CHARS.test(str);
+    exports.isRegexChar = (str) => str.length === 1 && exports.hasRegexChars(str);
+    exports.escapeRegex = (str) => str.replace(REGEX_SPECIAL_CHARS_GLOBAL, "\\$1");
+    exports.toPosixSlashes = (str) => str.replace(REGEX_BACKSLASH, "/");
+    exports.isWindows = () => {
+      if (typeof navigator !== "undefined" && navigator.platform) {
+        const platform = navigator.platform.toLowerCase();
+        return platform === "win32" || platform === "windows";
+      }
+      if (typeof process !== "undefined" && process.platform) {
+        return process.platform === "win32";
+      }
+      return false;
+    };
+    exports.removeBackslashes = (str) => {
+      return str.replace(REGEX_REMOVE_BACKSLASH, (match) => {
+        return match === "\\" ? "" : match;
+      });
+    };
+    exports.escapeLast = (input, char, lastIdx) => {
+      const idx = input.lastIndexOf(char, lastIdx);
+      if (idx === -1) return input;
+      if (input[idx - 1] === "\\") return exports.escapeLast(input, char, idx - 1);
+      return `${input.slice(0, idx)}\\${input.slice(idx)}`;
+    };
+    exports.removePrefix = (input, state = {}) => {
+      let output = input;
+      if (output.startsWith("./")) {
+        output = output.slice(2);
+        state.prefix = "./";
+      }
+      return output;
+    };
+    exports.wrapOutput = (input, state = {}, options = {}) => {
+      const prepend = options.contains ? "" : "^";
+      const append = options.contains ? "" : "$";
+      let output = `${prepend}(?:${input})${append}`;
+      if (state.negated === true) {
+        output = `(?:^(?!${output}).*$)`;
+      }
+      return output;
+    };
+    exports.basename = (path, { windows } = {}) => {
+      const segs = path.split(windows ? /[\\/]/ : "/");
+      const last = segs[segs.length - 1];
+      if (last === "") {
+        return segs[segs.length - 2];
+      }
+      return last;
+    };
+  }
+});
+
+// node_modules/picomatch/lib/scan.js
+var require_scan = __commonJS({
+  "node_modules/picomatch/lib/scan.js"(exports, module) {
+    "use strict";
+    var utils = require_utils();
+    var {
+      CHAR_ASTERISK,
+      /* * */
+      CHAR_AT,
+      /* @ */
+      CHAR_BACKWARD_SLASH,
+      /* \ */
+      CHAR_COMMA,
+      /* , */
+      CHAR_DOT,
+      /* . */
+      CHAR_EXCLAMATION_MARK,
+      /* ! */
+      CHAR_FORWARD_SLASH,
+      /* / */
+      CHAR_LEFT_CURLY_BRACE,
+      /* { */
+      CHAR_LEFT_PARENTHESES,
+      /* ( */
+      CHAR_LEFT_SQUARE_BRACKET,
+      /* [ */
+      CHAR_PLUS,
+      /* + */
+      CHAR_QUESTION_MARK,
+      /* ? */
+      CHAR_RIGHT_CURLY_BRACE,
+      /* } */
+      CHAR_RIGHT_PARENTHESES,
+      /* ) */
+      CHAR_RIGHT_SQUARE_BRACKET
+      /* ] */
+    } = require_constants();
+    var isPathSeparator = (code) => {
+      return code === CHAR_FORWARD_SLASH || code === CHAR_BACKWARD_SLASH;
+    };
+    var depth = (token) => {
+      if (token.isPrefix !== true) {
+        token.depth = token.isGlobstar ? Infinity : 1;
+      }
+    };
+    var scan = (input, options) => {
+      const opts = options || {};
+      const length = input.length - 1;
+      const scanToEnd = opts.parts === true || opts.tokens === true || opts.scanToEnd === true;
+      const slashes = [];
+      const tokens = [];
+      const parts = [];
+      let str = input;
+      let index = -1;
+      let start = 0;
+      let lastIndex = 0;
+      let isBrace = false;
+      let isBracket = false;
+      let isGlob = false;
+      let isExtglob = false;
+      let isGlobstar = false;
+      let braceEscaped = false;
+      let backslashes = false;
+      let negated = false;
+      let negatedExtglob = false;
+      let finished = false;
+      let braces = 0;
+      let prev;
+      let code;
+      let token = { value: "", depth: 0, isGlob: false };
+      const eos = () => index >= length;
+      const peek = () => str.charCodeAt(index + 1);
+      const advance = () => {
+        prev = code;
+        return str.charCodeAt(++index);
+      };
+      while (index < length) {
+        code = advance();
+        let next;
+        if (code === CHAR_BACKWARD_SLASH) {
+          backslashes = token.backslashes = true;
+          code = advance();
+          if (code === CHAR_LEFT_CURLY_BRACE) {
+            braceEscaped = true;
+          }
+          continue;
+        }
+        if (braceEscaped === true || code === CHAR_LEFT_CURLY_BRACE) {
+          braces++;
+          while (eos() !== true && (code = advance())) {
+            if (code === CHAR_BACKWARD_SLASH) {
+              backslashes = token.backslashes = true;
+              advance();
+              continue;
+            }
+            if (code === CHAR_LEFT_CURLY_BRACE) {
+              braces++;
+              continue;
+            }
+            if (braceEscaped !== true && code === CHAR_DOT && (code = advance()) === CHAR_DOT) {
+              isBrace = token.isBrace = true;
+              isGlob = token.isGlob = true;
+              finished = true;
+              if (scanToEnd === true) {
+                continue;
+              }
+              break;
+            }
+            if (braceEscaped !== true && code === CHAR_COMMA) {
+              isBrace = token.isBrace = true;
+              isGlob = token.isGlob = true;
+              finished = true;
+              if (scanToEnd === true) {
+                continue;
+              }
+              break;
+            }
+            if (code === CHAR_RIGHT_CURLY_BRACE) {
+              braces--;
+              if (braces === 0) {
+                braceEscaped = false;
+                isBrace = token.isBrace = true;
+                finished = true;
+                break;
+              }
+            }
+          }
+          if (scanToEnd === true) {
+            continue;
+          }
+          break;
+        }
+        if (code === CHAR_FORWARD_SLASH) {
+          slashes.push(index);
+          tokens.push(token);
+          token = { value: "", depth: 0, isGlob: false };
+          if (finished === true) continue;
+          if (prev === CHAR_DOT && index === start + 1) {
+            start += 2;
+            continue;
+          }
+          lastIndex = index + 1;
+          continue;
+        }
+        if (opts.noext !== true) {
+          const isExtglobChar = code === CHAR_PLUS || code === CHAR_AT || code === CHAR_ASTERISK || code === CHAR_QUESTION_MARK || code === CHAR_EXCLAMATION_MARK;
+          if (isExtglobChar === true && peek() === CHAR_LEFT_PARENTHESES) {
+            isGlob = token.isGlob = true;
+            isExtglob = token.isExtglob = true;
+            finished = true;
+            if (code === CHAR_EXCLAMATION_MARK && index === start) {
+              negatedExtglob = true;
+            }
+            if (scanToEnd === true) {
+              let parens = 0;
+              while (eos() !== true && (code = advance())) {
+                if (code === CHAR_BACKWARD_SLASH) {
+                  backslashes = token.backslashes = true;
+                  advance();
+                  continue;
+                }
+                if (code === CHAR_LEFT_PARENTHESES) {
+                  parens++;
+                  continue;
+                }
+                if (code === CHAR_RIGHT_PARENTHESES && --parens === 0) {
+                  finished = true;
+                  break;
+                }
+              }
+              continue;
+            }
+            break;
+          }
+        }
+        if (code === CHAR_ASTERISK) {
+          if (prev === CHAR_ASTERISK) isGlobstar = token.isGlobstar = true;
+          isGlob = token.isGlob = true;
+          finished = true;
+          if (scanToEnd === true) {
+            continue;
+          }
+          break;
+        }
+        if (code === CHAR_QUESTION_MARK) {
+          isGlob = token.isGlob = true;
+          finished = true;
+          if (scanToEnd === true) {
+            continue;
+          }
+          break;
+        }
+        if (code === CHAR_LEFT_SQUARE_BRACKET) {
+          while (eos() !== true && (next = advance())) {
+            if (next === CHAR_BACKWARD_SLASH) {
+              backslashes = token.backslashes = true;
+              advance();
+              continue;
+            }
+            if (next === CHAR_RIGHT_SQUARE_BRACKET) {
+              isBracket = token.isBracket = true;
+              isGlob = token.isGlob = true;
+              finished = true;
+              break;
+            }
+          }
+          if (scanToEnd === true) {
+            continue;
+          }
+          break;
+        }
+        if (opts.nonegate !== true && code === CHAR_EXCLAMATION_MARK && index === start) {
+          negated = token.negated = true;
+          start++;
+          continue;
+        }
+        if (opts.noparen !== true && code === CHAR_LEFT_PARENTHESES) {
+          isGlob = token.isGlob = true;
+          if (scanToEnd === true) {
+            let parens = 1;
+            while (eos() !== true && (code = advance())) {
+              if (code === CHAR_BACKWARD_SLASH) {
+                backslashes = token.backslashes = true;
+                advance();
+                continue;
+              }
+              if (code === CHAR_LEFT_PARENTHESES) {
+                parens++;
+                continue;
+              }
+              if (code === CHAR_RIGHT_PARENTHESES && --parens === 0) {
+                finished = true;
+                break;
+              }
+            }
+            continue;
+          }
+          break;
+        }
+        if (isGlob === true) {
+          finished = true;
+          if (scanToEnd === true) {
+            continue;
+          }
+          break;
+        }
+      }
+      if (opts.noext === true) {
+        isExtglob = false;
+        isGlob = false;
+      }
+      let base = str;
+      let prefix = "";
+      let glob = "";
+      if (start > 0) {
+        prefix = str.slice(0, start);
+        str = str.slice(start);
+        lastIndex -= start;
+      }
+      if (base && isGlob === true && lastIndex > 0) {
+        base = str.slice(0, lastIndex);
+        glob = str.slice(lastIndex);
+      } else if (isGlob === true) {
+        base = "";
+        glob = str;
+      } else {
+        base = str;
+      }
+      if (base && base !== "" && base !== "/" && base !== str) {
+        if (isPathSeparator(base.charCodeAt(base.length - 1))) {
+          base = base.slice(0, -1);
+        }
+      }
+      if (opts.unescape === true) {
+        if (glob) glob = utils.removeBackslashes(glob);
+        if (base && backslashes === true) {
+          base = utils.removeBackslashes(base);
+        }
+      }
+      const state = {
+        prefix,
+        input,
+        start,
+        base,
+        glob,
+        isBrace,
+        isBracket,
+        isGlob,
+        isExtglob,
+        isGlobstar,
+        negated,
+        negatedExtglob
+      };
+      if (opts.tokens === true) {
+        state.maxDepth = 0;
+        if (!isPathSeparator(code)) {
+          tokens.push(token);
+        }
+        state.tokens = tokens;
+      }
+      if (opts.parts === true || opts.tokens === true) {
+        let prevIndex;
+        for (let idx = 0; idx < slashes.length; idx++) {
+          const n2 = prevIndex !== void 0 ? prevIndex + 1 : start;
+          const i = slashes[idx];
+          const value2 = input.slice(n2, i);
+          if (opts.tokens) {
+            if (idx === 0 && start !== 0) {
+              tokens[idx].isPrefix = true;
+              tokens[idx].value = prefix;
+            } else {
+              tokens[idx].value = value2;
+            }
+            depth(tokens[idx]);
+            state.maxDepth += tokens[idx].depth;
+          }
+          if (i >= start) {
+            parts.push(value2);
+            prevIndex = i;
+          }
+        }
+        const n = prevIndex !== void 0 ? prevIndex + 1 : start;
+        const value = input.slice(n);
+        parts.push(value);
+        if (opts.tokens && prevIndex && prevIndex + 1 < input.length) {
+          tokens[tokens.length - 1].value = value;
+          depth(tokens[tokens.length - 1]);
+          state.maxDepth += tokens[tokens.length - 1].depth;
+        }
+        state.slashes = slashes;
+        state.parts = parts;
+      }
+      return state;
+    };
+    module.exports = scan;
+  }
+});
+
+// node_modules/picomatch/lib/parse.js
+var require_parse = __commonJS({
+  "node_modules/picomatch/lib/parse.js"(exports, module) {
+    "use strict";
+    var constants = require_constants();
+    var utils = require_utils();
+    var {
+      MAX_LENGTH,
+      POSIX_REGEX_SOURCE,
+      REGEX_NON_SPECIAL_CHARS,
+      REGEX_SPECIAL_CHARS_BACKREF,
+      REPLACEMENTS
+    } = constants;
+    var expandRange = (args, options) => {
+      if (typeof options.expandRange === "function") {
+        return options.expandRange(...args, options);
+      }
+      args.sort();
+      const value = `[${args.join("-")}]`;
+      try {
+        new RegExp(value);
+      } catch (ex) {
+        return args.map((v) => utils.escapeRegex(v)).join("..");
+      }
+      return value;
+    };
+    var syntaxError = (type, char) => {
+      return `Missing ${type}: "${char}" - use "\\\\${char}" to match literal characters`;
+    };
+    var splitTopLevel = (input) => {
+      const parts = [];
+      let bracket = 0;
+      let paren = 0;
+      let quote = 0;
+      let value = "";
+      let escaped = false;
+      for (const ch of input) {
+        if (escaped === true) {
+          value += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\") {
+          value += ch;
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') {
+          quote = quote === 1 ? 0 : 1;
+          value += ch;
+          continue;
+        }
+        if (quote === 0) {
+          if (ch === "[") {
+            bracket++;
+          } else if (ch === "]" && bracket > 0) {
+            bracket--;
+          } else if (bracket === 0) {
+            if (ch === "(") {
+              paren++;
+            } else if (ch === ")" && paren > 0) {
+              paren--;
+            } else if (ch === "|" && paren === 0) {
+              parts.push(value);
+              value = "";
+              continue;
+            }
+          }
+        }
+        value += ch;
+      }
+      parts.push(value);
+      return parts;
+    };
+    var isPlainBranch = (branch) => {
+      let escaped = false;
+      for (const ch of branch) {
+        if (escaped === true) {
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\") {
+          escaped = true;
+          continue;
+        }
+        if (/[?*+@!()[\]{}]/.test(ch)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    var normalizeSimpleBranch = (branch) => {
+      let value = branch.trim();
+      let changed = true;
+      while (changed === true) {
+        changed = false;
+        if (/^@\([^\\()[\]{}|]+\)$/.test(value)) {
+          value = value.slice(2, -1);
+          changed = true;
+        }
+      }
+      if (!isPlainBranch(value)) {
+        return;
+      }
+      return value.replace(/\\(.)/g, "$1");
+    };
+    var hasRepeatedCharPrefixOverlap = (branches) => {
+      const values = branches.map(normalizeSimpleBranch).filter(Boolean);
+      for (let i = 0; i < values.length; i++) {
+        for (let j = i + 1; j < values.length; j++) {
+          const a = values[i];
+          const b = values[j];
+          const char = a[0];
+          if (!char || a !== char.repeat(a.length) || b !== char.repeat(b.length)) {
+            continue;
+          }
+          if (a === b || a.startsWith(b) || b.startsWith(a)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    var parseRepeatedExtglob = (pattern, requireEnd = true) => {
+      if (pattern[0] !== "+" && pattern[0] !== "*" || pattern[1] !== "(") {
+        return;
+      }
+      let bracket = 0;
+      let paren = 0;
+      let quote = 0;
+      let escaped = false;
+      for (let i = 1; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (escaped === true) {
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\") {
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') {
+          quote = quote === 1 ? 0 : 1;
+          continue;
+        }
+        if (quote === 1) {
+          continue;
+        }
+        if (ch === "[") {
+          bracket++;
+          continue;
+        }
+        if (ch === "]" && bracket > 0) {
+          bracket--;
+          continue;
+        }
+        if (bracket > 0) {
+          continue;
+        }
+        if (ch === "(") {
+          paren++;
+          continue;
+        }
+        if (ch === ")") {
+          paren--;
+          if (paren === 0) {
+            if (requireEnd === true && i !== pattern.length - 1) {
+              return;
+            }
+            return {
+              type: pattern[0],
+              body: pattern.slice(2, i),
+              end: i
+            };
+          }
+        }
+      }
+    };
+    var buildCharClassStar = (chars) => {
+      const source = chars.length === 1 ? utils.escapeRegex(chars[0]) : `[${chars.map((ch) => utils.escapeRegex(ch)).join("")}]`;
+      return `${source}*`;
+    };
+    var getStarExtglobSequenceChars = (pattern) => {
+      let index = 0;
+      const chars = [];
+      while (index < pattern.length) {
+        const match = parseRepeatedExtglob(pattern.slice(index), false);
+        if (!match || match.type !== "*") {
+          return;
+        }
+        const branches = splitTopLevel(match.body).map((branch2) => branch2.trim());
+        if (branches.length !== 1) {
+          return;
+        }
+        const branch = normalizeSimpleBranch(branches[0]);
+        if (!branch || branch.length !== 1) {
+          return;
+        }
+        chars.push(branch);
+        index += match.end + 1;
+      }
+      if (chars.length < 1) {
+        return;
+      }
+      return chars;
+    };
+    var repeatedExtglobRecursion = (pattern) => {
+      let depth = 0;
+      let value = pattern.trim();
+      let match = parseRepeatedExtglob(value);
+      while (match) {
+        depth++;
+        value = match.body.trim();
+        match = parseRepeatedExtglob(value);
+      }
+      return depth;
+    };
+    var analyzeRepeatedExtglob = (body, options) => {
+      if (options.maxExtglobRecursion === false) {
+        return { risky: false };
+      }
+      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants.DEFAULT_MAX_EXTGLOB_RECURSION;
+      const branches = splitTopLevel(body).map((branch) => branch.trim());
+      if (branches.length > 1) {
+        if (branches.some((branch) => branch === "") || branches.some((branch) => /^[*?]+$/.test(branch)) || hasRepeatedCharPrefixOverlap(branches)) {
+          return { risky: true };
+        }
+      }
+      const safeChars = [];
+      let sawStarSequence = false;
+      let combinable = true;
+      for (const branch of branches) {
+        const chars = getStarExtglobSequenceChars(branch);
+        if (chars) {
+          sawStarSequence = true;
+          safeChars.push(...chars);
+          continue;
+        }
+        const literal = normalizeSimpleBranch(branch);
+        if (literal && literal.length === 1) {
+          safeChars.push(literal);
+          continue;
+        }
+        combinable = false;
+        if (repeatedExtglobRecursion(branch) > max) {
+          return { risky: true };
+        }
+      }
+      if (sawStarSequence) {
+        return combinable ? { risky: true, safeOutput: buildCharClassStar([...new Set(safeChars)]) } : { risky: true };
+      }
+      return { risky: false };
+    };
+    var parse = (input, options) => {
+      if (typeof input !== "string") {
+        throw new TypeError("Expected a string");
+      }
+      input = REPLACEMENTS[input] || input;
+      const opts = { ...options };
+      const max = typeof opts.maxLength === "number" ? Math.min(MAX_LENGTH, opts.maxLength) : MAX_LENGTH;
+      let len = input.length;
+      if (len > max) {
+        throw new SyntaxError(`Input length: ${len}, exceeds maximum allowed length: ${max}`);
+      }
+      const bos = { type: "bos", value: "", output: opts.prepend || "" };
+      const tokens = [bos];
+      const capture = opts.capture ? "" : "?:";
+      const PLATFORM_CHARS = constants.globChars(opts.windows);
+      const EXTGLOB_CHARS = constants.extglobChars(PLATFORM_CHARS);
+      const {
+        DOT_LITERAL,
+        PLUS_LITERAL,
+        SLASH_LITERAL,
+        ONE_CHAR,
+        DOTS_SLASH,
+        NO_DOT,
+        NO_DOT_SLASH,
+        NO_DOTS_SLASH,
+        QMARK,
+        QMARK_NO_DOT,
+        STAR,
+        START_ANCHOR
+      } = PLATFORM_CHARS;
+      const globstar = (opts2) => {
+        return `(${capture}(?:(?!${START_ANCHOR}${opts2.dot ? DOTS_SLASH : DOT_LITERAL}).)*?)`;
+      };
+      const nodot = opts.dot ? "" : NO_DOT;
+      const qmarkNoDot = opts.dot ? QMARK : QMARK_NO_DOT;
+      let star = opts.bash === true ? globstar(opts) : STAR;
+      if (opts.capture) {
+        star = `(${star})`;
+      }
+      if (typeof opts.noext === "boolean") {
+        opts.noextglob = opts.noext;
+      }
+      const state = {
+        input,
+        index: -1,
+        start: 0,
+        dot: opts.dot === true,
+        consumed: "",
+        output: "",
+        prefix: "",
+        backtrack: false,
+        negated: false,
+        brackets: 0,
+        braces: 0,
+        parens: 0,
+        quotes: 0,
+        globstar: false,
+        tokens
+      };
+      input = utils.removePrefix(input, state);
+      len = input.length;
+      const extglobs = [];
+      const braces = [];
+      const stack = [];
+      let prev = bos;
+      let value;
+      const eos = () => state.index === len - 1;
+      const peek = state.peek = (n = 1) => input[state.index + n];
+      const advance = state.advance = () => input[++state.index] || "";
+      const remaining = () => input.slice(state.index + 1);
+      const consume = (value2 = "", num = 0) => {
+        state.consumed += value2;
+        state.index += num;
+      };
+      const append = (token) => {
+        state.output += token.output != null ? token.output : token.value;
+        consume(token.value);
+      };
+      const negate = () => {
+        let count = 1;
+        while (peek() === "!" && (peek(2) !== "(" || peek(3) === "?")) {
+          advance();
+          state.start++;
+          count++;
+        }
+        if (count % 2 === 0) {
+          return false;
+        }
+        state.negated = true;
+        state.start++;
+        return true;
+      };
+      const increment = (type) => {
+        state[type]++;
+        stack.push(type);
+      };
+      const decrement = (type) => {
+        state[type]--;
+        stack.pop();
+      };
+      const push = (tok) => {
+        if (prev.type === "globstar") {
+          const isBrace = state.braces > 0 && (tok.type === "comma" || tok.type === "brace");
+          const isExtglob = tok.extglob === true || extglobs.length && (tok.type === "pipe" || tok.type === "paren");
+          if (tok.type !== "slash" && tok.type !== "paren" && !isBrace && !isExtglob) {
+            state.output = state.output.slice(0, -prev.output.length);
+            prev.type = "star";
+            prev.value = "*";
+            prev.output = star;
+            state.output += prev.output;
+          }
+        }
+        if (extglobs.length && tok.type !== "paren") {
+          extglobs[extglobs.length - 1].inner += tok.value;
+        }
+        if (tok.value || tok.output) append(tok);
+        if (prev && prev.type === "text" && tok.type === "text") {
+          prev.output = (prev.output || prev.value) + tok.value;
+          prev.value += tok.value;
+          return;
+        }
+        tok.prev = prev;
+        tokens.push(tok);
+        prev = tok;
+      };
+      const extglobOpen = (type, value2) => {
+        const token = { ...EXTGLOB_CHARS[value2], conditions: 1, inner: "" };
+        token.prev = prev;
+        token.parens = state.parens;
+        token.output = state.output;
+        token.startIndex = state.index;
+        token.tokensIndex = tokens.length;
+        const output = (opts.capture ? "(" : "") + token.open;
+        increment("parens");
+        push({ type, value: value2, output: state.output ? "" : ONE_CHAR });
+        push({ type: "paren", extglob: true, value: advance(), output });
+        extglobs.push(token);
+      };
+      const extglobClose = (token) => {
+        const literal = input.slice(token.startIndex, state.index + 1);
+        const body = input.slice(token.startIndex + 2, state.index);
+        const analysis = analyzeRepeatedExtglob(body, opts);
+        if ((token.type === "plus" || token.type === "star") && analysis.risky) {
+          const safeOutput = analysis.safeOutput ? (token.output ? "" : ONE_CHAR) + (opts.capture ? `(${analysis.safeOutput})` : analysis.safeOutput) : void 0;
+          const open = tokens[token.tokensIndex];
+          open.type = "text";
+          open.value = literal;
+          open.output = safeOutput || utils.escapeRegex(literal);
+          for (let i = token.tokensIndex + 1; i < tokens.length; i++) {
+            tokens[i].value = "";
+            tokens[i].output = "";
+            delete tokens[i].suffix;
+          }
+          state.output = token.output + open.output;
+          state.backtrack = true;
+          push({ type: "paren", extglob: true, value, output: "" });
+          decrement("parens");
+          return;
+        }
+        let output = token.close + (opts.capture ? ")" : "");
+        let rest;
+        if (token.type === "negate") {
+          let extglobStar = star;
+          if (token.inner && token.inner.length > 1 && token.inner.includes("/")) {
+            extglobStar = globstar(opts);
+          }
+          if (extglobStar !== star || eos() || /^\)+$/.test(remaining())) {
+            output = token.close = `)$))${extglobStar}`;
+          }
+          if (token.inner.includes("*") && (rest = remaining()) && /^\.[^\\/.]+$/.test(rest)) {
+            const expression = parse(rest, { ...options, fastpaths: false }).output;
+            output = token.close = `)${expression})${extglobStar})`;
+          }
+          if (token.prev.type === "bos") {
+            state.negatedExtglob = true;
+          }
+        }
+        push({ type: "paren", extglob: true, value, output });
+        decrement("parens");
+      };
+      if (opts.fastpaths !== false && !/(^[*!]|[/()[\]{}"])/.test(input)) {
+        let backslashes = false;
+        let output = input.replace(REGEX_SPECIAL_CHARS_BACKREF, (m, esc, chars, first, rest, index) => {
+          if (first === "\\") {
+            backslashes = true;
+            return m;
+          }
+          if (first === "?") {
+            if (esc) {
+              return esc + first + (rest ? QMARK.repeat(rest.length) : "");
+            }
+            if (index === 0) {
+              return qmarkNoDot + (rest ? QMARK.repeat(rest.length) : "");
+            }
+            return QMARK.repeat(chars.length);
+          }
+          if (first === ".") {
+            return DOT_LITERAL.repeat(chars.length);
+          }
+          if (first === "*") {
+            if (esc) {
+              return esc + first + (rest ? star : "");
+            }
+            return star;
+          }
+          return esc ? m : `\\${m}`;
+        });
+        if (backslashes === true) {
+          if (opts.unescape === true) {
+            output = output.replace(/\\/g, "");
+          } else {
+            output = output.replace(/\\+/g, (m) => {
+              return m.length % 2 === 0 ? "\\\\" : m ? "\\" : "";
+            });
+          }
+        }
+        if (output === input && opts.contains === true) {
+          state.output = input;
+          return state;
+        }
+        state.output = utils.wrapOutput(output, state, options);
+        return state;
+      }
+      while (!eos()) {
+        value = advance();
+        if (value === "\0") {
+          continue;
+        }
+        if (value === "\\") {
+          const next = peek();
+          if (next === "/" && opts.bash !== true) {
+            continue;
+          }
+          if (next === "." || next === ";") {
+            continue;
+          }
+          if (!next) {
+            value += "\\";
+            push({ type: "text", value });
+            continue;
+          }
+          const match = /^\\+/.exec(remaining());
+          let slashes = 0;
+          if (match && match[0].length > 2) {
+            slashes = match[0].length;
+            state.index += slashes;
+            if (slashes % 2 !== 0) {
+              value += "\\";
+            }
+          }
+          if (opts.unescape === true) {
+            value = advance();
+          } else {
+            value += advance();
+          }
+          if (state.brackets === 0) {
+            push({ type: "text", value });
+            continue;
+          }
+        }
+        if (state.brackets > 0 && (value !== "]" || prev.value === "[" || prev.value === "[^")) {
+          if (opts.posix !== false && value === ":") {
+            const inner = prev.value.slice(1);
+            if (inner.includes("[")) {
+              prev.posix = true;
+              if (inner.includes(":")) {
+                const idx = prev.value.lastIndexOf("[");
+                const pre = prev.value.slice(0, idx);
+                const rest2 = prev.value.slice(idx + 2);
+                const posix2 = POSIX_REGEX_SOURCE[rest2];
+                if (posix2) {
+                  prev.value = pre + posix2;
+                  state.backtrack = true;
+                  advance();
+                  if (!bos.output && tokens.indexOf(prev) === 1) {
+                    bos.output = ONE_CHAR;
+                  }
+                  continue;
+                }
+              }
+            }
+          }
+          if (value === "[" && peek() !== ":" || value === "-" && peek() === "]") {
+            value = `\\${value}`;
+          }
+          if (value === "]" && (prev.value === "[" || prev.value === "[^")) {
+            value = `\\${value}`;
+          }
+          if (opts.posix === true && value === "!" && prev.value === "[") {
+            value = "^";
+          }
+          prev.value += value;
+          append({ value });
+          continue;
+        }
+        if (state.quotes === 1 && value !== '"') {
+          value = utils.escapeRegex(value);
+          prev.value += value;
+          append({ value });
+          continue;
+        }
+        if (value === '"') {
+          state.quotes = state.quotes === 1 ? 0 : 1;
+          if (opts.keepQuotes === true) {
+            push({ type: "text", value });
+          }
+          continue;
+        }
+        if (value === "(") {
+          increment("parens");
+          push({ type: "paren", value });
+          continue;
+        }
+        if (value === ")") {
+          if (state.parens === 0 && opts.strictBrackets === true) {
+            throw new SyntaxError(syntaxError("opening", "("));
+          }
+          const extglob = extglobs[extglobs.length - 1];
+          if (extglob && state.parens === extglob.parens + 1) {
+            extglobClose(extglobs.pop());
+            continue;
+          }
+          push({ type: "paren", value, output: state.parens ? ")" : "\\)" });
+          decrement("parens");
+          continue;
+        }
+        if (value === "[") {
+          if (opts.nobracket === true || !remaining().includes("]")) {
+            if (opts.nobracket !== true && opts.strictBrackets === true) {
+              throw new SyntaxError(syntaxError("closing", "]"));
+            }
+            value = `\\${value}`;
+          } else {
+            increment("brackets");
+          }
+          push({ type: "bracket", value });
+          continue;
+        }
+        if (value === "]") {
+          if (opts.nobracket === true || prev && prev.type === "bracket" && prev.value.length === 1) {
+            push({ type: "text", value, output: `\\${value}` });
+            continue;
+          }
+          if (state.brackets === 0) {
+            if (opts.strictBrackets === true) {
+              throw new SyntaxError(syntaxError("opening", "["));
+            }
+            push({ type: "text", value, output: `\\${value}` });
+            continue;
+          }
+          decrement("brackets");
+          const prevValue = prev.value.slice(1);
+          if (prev.posix !== true && prevValue[0] === "^" && !prevValue.includes("/")) {
+            value = `/${value}`;
+          }
+          prev.value += value;
+          append({ value });
+          if (opts.literalBrackets === false || utils.hasRegexChars(prevValue)) {
+            continue;
+          }
+          const escaped = utils.escapeRegex(prev.value);
+          state.output = state.output.slice(0, -prev.value.length);
+          if (opts.literalBrackets === true) {
+            state.output += escaped;
+            prev.value = escaped;
+            continue;
+          }
+          prev.value = `(${capture}${escaped}|${prev.value})`;
+          state.output += prev.value;
+          continue;
+        }
+        if (value === "{" && opts.nobrace !== true) {
+          increment("braces");
+          const open = {
+            type: "brace",
+            value,
+            output: "(",
+            outputIndex: state.output.length,
+            tokensIndex: state.tokens.length
+          };
+          braces.push(open);
+          push(open);
+          continue;
+        }
+        if (value === "}") {
+          const brace = braces[braces.length - 1];
+          if (opts.nobrace === true || !brace) {
+            push({ type: "text", value, output: value });
+            continue;
+          }
+          let output = ")";
+          if (brace.dots === true) {
+            const arr = tokens.slice();
+            const range = [];
+            for (let i = arr.length - 1; i >= 0; i--) {
+              tokens.pop();
+              if (arr[i].type === "brace") {
+                break;
+              }
+              if (arr[i].type !== "dots") {
+                range.unshift(arr[i].value);
+              }
+            }
+            output = expandRange(range, opts);
+            state.backtrack = true;
+          }
+          if (brace.comma !== true && brace.dots !== true) {
+            const out = state.output.slice(0, brace.outputIndex);
+            const toks = state.tokens.slice(brace.tokensIndex);
+            brace.value = brace.output = "\\{";
+            value = output = "\\}";
+            state.output = out;
+            for (const t of toks) {
+              state.output += t.output || t.value;
+            }
+          }
+          push({ type: "brace", value, output });
+          decrement("braces");
+          braces.pop();
+          continue;
+        }
+        if (value === "|") {
+          if (extglobs.length > 0) {
+            extglobs[extglobs.length - 1].conditions++;
+          }
+          push({ type: "text", value });
+          continue;
+        }
+        if (value === ",") {
+          let output = value;
+          const brace = braces[braces.length - 1];
+          if (brace && stack[stack.length - 1] === "braces") {
+            brace.comma = true;
+            output = "|";
+          }
+          push({ type: "comma", value, output });
+          continue;
+        }
+        if (value === "/") {
+          if (prev.type === "dot" && state.index === state.start + 1) {
+            state.start = state.index + 1;
+            state.consumed = "";
+            state.output = "";
+            tokens.pop();
+            prev = bos;
+            continue;
+          }
+          push({ type: "slash", value, output: SLASH_LITERAL });
+          continue;
+        }
+        if (value === ".") {
+          if (state.braces > 0 && prev.type === "dot") {
+            if (prev.value === ".") prev.output = DOT_LITERAL;
+            const brace = braces[braces.length - 1];
+            prev.type = "dots";
+            prev.output += value;
+            prev.value += value;
+            brace.dots = true;
+            continue;
+          }
+          if (state.braces + state.parens === 0 && prev.type !== "bos" && prev.type !== "slash") {
+            push({ type: "text", value, output: DOT_LITERAL });
+            continue;
+          }
+          push({ type: "dot", value, output: DOT_LITERAL });
+          continue;
+        }
+        if (value === "?") {
+          const isGroup = prev && prev.value === "(";
+          if (!isGroup && opts.noextglob !== true && peek() === "(" && peek(2) !== "?") {
+            extglobOpen("qmark", value);
+            continue;
+          }
+          if (prev && prev.type === "paren") {
+            const next = peek();
+            let output = value;
+            if (prev.value === "(" && !/[!=<:]/.test(next) || next === "<" && !/<([!=]|\w+>)/.test(remaining())) {
+              output = `\\${value}`;
+            }
+            push({ type: "text", value, output });
+            continue;
+          }
+          if (opts.dot !== true && (prev.type === "slash" || prev.type === "bos")) {
+            push({ type: "qmark", value, output: QMARK_NO_DOT });
+            continue;
+          }
+          push({ type: "qmark", value, output: QMARK });
+          continue;
+        }
+        if (value === "!") {
+          if (opts.noextglob !== true && peek() === "(") {
+            if (peek(2) !== "?" || !/[!=<:]/.test(peek(3))) {
+              extglobOpen("negate", value);
+              continue;
+            }
+          }
+          if (opts.nonegate !== true && state.index === 0) {
+            negate();
+            continue;
+          }
+        }
+        if (value === "+") {
+          if (opts.noextglob !== true && peek() === "(" && peek(2) !== "?") {
+            extglobOpen("plus", value);
+            continue;
+          }
+          if (prev && prev.value === "(" || opts.regex === false) {
+            push({ type: "plus", value, output: PLUS_LITERAL });
+            continue;
+          }
+          if (prev && (prev.type === "bracket" || prev.type === "paren" || prev.type === "brace") || state.parens > 0) {
+            push({ type: "plus", value });
+            continue;
+          }
+          push({ type: "plus", value: PLUS_LITERAL });
+          continue;
+        }
+        if (value === "@") {
+          if (opts.noextglob !== true && peek() === "(" && peek(2) !== "?") {
+            push({ type: "at", extglob: true, value, output: "" });
+            continue;
+          }
+          push({ type: "text", value });
+          continue;
+        }
+        if (value !== "*") {
+          if (value === "$" || value === "^") {
+            value = `\\${value}`;
+          }
+          const match = REGEX_NON_SPECIAL_CHARS.exec(remaining());
+          if (match) {
+            value += match[0];
+            state.index += match[0].length;
+          }
+          push({ type: "text", value });
+          continue;
+        }
+        if (prev && (prev.type === "globstar" || prev.star === true)) {
+          prev.type = "star";
+          prev.star = true;
+          prev.value += value;
+          prev.output = star;
+          state.backtrack = true;
+          state.globstar = true;
+          consume(value);
+          continue;
+        }
+        let rest = remaining();
+        if (opts.noextglob !== true && /^\([^?]/.test(rest)) {
+          extglobOpen("star", value);
+          continue;
+        }
+        if (prev.type === "star") {
+          if (opts.noglobstar === true) {
+            consume(value);
+            continue;
+          }
+          const prior = prev.prev;
+          const before = prior.prev;
+          const isStart = prior.type === "slash" || prior.type === "bos";
+          const afterStar = before && (before.type === "star" || before.type === "globstar");
+          if (opts.bash === true && (!isStart || rest[0] && rest[0] !== "/")) {
+            push({ type: "star", value, output: "" });
+            continue;
+          }
+          const isBrace = state.braces > 0 && (prior.type === "comma" || prior.type === "brace");
+          const isExtglob = extglobs.length && (prior.type === "pipe" || prior.type === "paren");
+          if (!isStart && prior.type !== "paren" && !isBrace && !isExtglob) {
+            push({ type: "star", value, output: "" });
+            continue;
+          }
+          while (rest.slice(0, 3) === "/**") {
+            const after = input[state.index + 4];
+            if (after && after !== "/") {
+              break;
+            }
+            rest = rest.slice(3);
+            consume("/**", 3);
+          }
+          const isEnd = eos() || state.parens > 0 && rest === ")".repeat(state.parens) && !extglobs.some((extglob) => extglob.type === "negate");
+          if (prior.type === "bos" && eos()) {
+            prev.type = "globstar";
+            prev.value += value;
+            prev.output = globstar(opts);
+            state.output = prev.output;
+            state.globstar = true;
+            consume(value);
+            continue;
+          }
+          if (prior.type === "slash" && prior.prev.type !== "bos" && !afterStar && isEnd) {
+            state.output = state.output.slice(0, -(prior.output + prev.output).length);
+            prior.output = `(?:${prior.output}`;
+            prev.type = "globstar";
+            prev.output = globstar(opts) + (opts.strictSlashes ? ")" : "|$)");
+            prev.value += value;
+            state.globstar = true;
+            state.output += prior.output + prev.output;
+            consume(value);
+            continue;
+          }
+          if (prior.type === "slash" && prior.prev.type !== "bos" && rest[0] === "/") {
+            const end = rest[1] !== void 0 ? "|$" : "";
+            state.output = state.output.slice(0, -(prior.output + prev.output).length);
+            prior.output = `(?:${prior.output}`;
+            prev.type = "globstar";
+            prev.output = `${globstar(opts)}${SLASH_LITERAL}|${SLASH_LITERAL}${end})`;
+            prev.value += value;
+            state.output += prior.output + prev.output;
+            state.globstar = true;
+            consume(value + advance());
+            push({ type: "slash", value: "/", output: "" });
+            continue;
+          }
+          if (prior.type === "bos" && rest[0] === "/") {
+            prev.type = "globstar";
+            prev.value += value;
+            prev.output = `(?:^|${SLASH_LITERAL}|${globstar(opts)}${SLASH_LITERAL})`;
+            state.output = prev.output;
+            state.globstar = true;
+            consume(value + advance());
+            push({ type: "slash", value: "/", output: "" });
+            continue;
+          }
+          state.output = state.output.slice(0, -prev.output.length);
+          prev.type = "globstar";
+          prev.output = globstar(opts);
+          prev.value += value;
+          state.output += prev.output;
+          state.globstar = true;
+          consume(value);
+          continue;
+        }
+        const token = { type: "star", value, output: star };
+        if (opts.bash === true) {
+          token.output = ".*?";
+          if (prev.type === "bos" || prev.type === "slash") {
+            token.output = nodot + token.output;
+          }
+          push(token);
+          continue;
+        }
+        if (prev && (prev.type === "bracket" || prev.type === "paren") && opts.regex === true) {
+          token.output = value;
+          push(token);
+          continue;
+        }
+        if (state.index === state.start || prev.type === "slash" || prev.type === "dot") {
+          if (prev.type === "dot") {
+            state.output += NO_DOT_SLASH;
+            prev.output += NO_DOT_SLASH;
+          } else if (opts.dot === true) {
+            state.output += NO_DOTS_SLASH;
+            prev.output += NO_DOTS_SLASH;
+          } else {
+            state.output += nodot;
+            prev.output += nodot;
+          }
+          if (peek() !== "*") {
+            state.output += ONE_CHAR;
+            prev.output += ONE_CHAR;
+          }
+        }
+        push(token);
+      }
+      while (state.brackets > 0) {
+        if (opts.strictBrackets === true) throw new SyntaxError(syntaxError("closing", "]"));
+        state.output = utils.escapeLast(state.output, "[");
+        decrement("brackets");
+      }
+      while (state.parens > 0) {
+        if (opts.strictBrackets === true) throw new SyntaxError(syntaxError("closing", ")"));
+        state.output = utils.escapeLast(state.output, "(");
+        decrement("parens");
+      }
+      while (state.braces > 0) {
+        if (opts.strictBrackets === true) throw new SyntaxError(syntaxError("closing", "}"));
+        state.output = utils.escapeLast(state.output, "{");
+        decrement("braces");
+      }
+      if (opts.strictSlashes !== true && (prev.type === "star" || prev.type === "bracket")) {
+        push({ type: "maybe_slash", value: "", output: `${SLASH_LITERAL}?` });
+      }
+      if (state.backtrack === true) {
+        state.output = "";
+        for (const token of state.tokens) {
+          state.output += token.output != null ? token.output : token.value;
+          if (token.suffix) {
+            state.output += token.suffix;
+          }
+        }
+      }
+      return state;
+    };
+    parse.fastpaths = (input, options) => {
+      const opts = { ...options };
+      const max = typeof opts.maxLength === "number" ? Math.min(MAX_LENGTH, opts.maxLength) : MAX_LENGTH;
+      const len = input.length;
+      if (len > max) {
+        throw new SyntaxError(`Input length: ${len}, exceeds maximum allowed length: ${max}`);
+      }
+      input = REPLACEMENTS[input] || input;
+      const {
+        DOT_LITERAL,
+        SLASH_LITERAL,
+        ONE_CHAR,
+        DOTS_SLASH,
+        NO_DOT,
+        NO_DOTS,
+        NO_DOTS_SLASH,
+        STAR,
+        START_ANCHOR
+      } = constants.globChars(opts.windows);
+      const nodot = opts.dot ? NO_DOTS : NO_DOT;
+      const slashDot = opts.dot ? NO_DOTS_SLASH : NO_DOT;
+      const capture = opts.capture ? "" : "?:";
+      const state = { negated: false, prefix: "" };
+      let star = opts.bash === true ? ".*?" : STAR;
+      if (opts.capture) {
+        star = `(${star})`;
+      }
+      const globstar = (opts2) => {
+        if (opts2.noglobstar === true) return star;
+        return `(${capture}(?:(?!${START_ANCHOR}${opts2.dot ? DOTS_SLASH : DOT_LITERAL}).)*?)`;
+      };
+      const create = (str) => {
+        switch (str) {
+          case "*":
+            return `${nodot}${ONE_CHAR}${star}`;
+          case ".*":
+            return `${DOT_LITERAL}${ONE_CHAR}${star}`;
+          case "*.*":
+            return `${nodot}${star}${DOT_LITERAL}${ONE_CHAR}${star}`;
+          case "*/*":
+            return `${nodot}${star}${SLASH_LITERAL}${ONE_CHAR}${slashDot}${star}`;
+          case "**":
+            return nodot + globstar(opts);
+          case "**/*":
+            return `(?:${nodot}${globstar(opts)}${SLASH_LITERAL})?${slashDot}${ONE_CHAR}${star}`;
+          case "**/*.*":
+            return `(?:${nodot}${globstar(opts)}${SLASH_LITERAL})?${slashDot}${star}${DOT_LITERAL}${ONE_CHAR}${star}`;
+          case "**/.*":
+            return `(?:${nodot}${globstar(opts)}${SLASH_LITERAL})?${DOT_LITERAL}${ONE_CHAR}${star}`;
+          default: {
+            const match = /^(.*?)\.(\w+)$/.exec(str);
+            if (!match) return;
+            const source2 = create(match[1]);
+            if (!source2) return;
+            return source2 + DOT_LITERAL + match[2];
+          }
+        }
+      };
+      const output = utils.removePrefix(input, state);
+      let source = create(output);
+      if (source && opts.strictSlashes !== true) {
+        source += `${SLASH_LITERAL}?`;
+      }
+      return source;
+    };
+    module.exports = parse;
+  }
+});
+
+// node_modules/picomatch/lib/picomatch.js
+var require_picomatch = __commonJS({
+  "node_modules/picomatch/lib/picomatch.js"(exports, module) {
+    "use strict";
+    var scan = require_scan();
+    var parse = require_parse();
+    var utils = require_utils();
+    var constants = require_constants();
+    var isObject = (val) => val && typeof val === "object" && !Array.isArray(val);
+    var picomatch2 = (glob, options, returnState = false) => {
+      if (Array.isArray(glob)) {
+        const fns = glob.map((input) => picomatch2(input, options, returnState));
+        const arrayMatcher = (str) => {
+          for (const isMatch of fns) {
+            const state2 = isMatch(str);
+            if (state2) return state2;
+          }
+          return false;
+        };
+        return arrayMatcher;
+      }
+      const isState = isObject(glob) && glob.tokens && glob.input;
+      if (glob === "" || typeof glob !== "string" && !isState) {
+        throw new TypeError("Expected pattern to be a non-empty string");
+      }
+      const opts = options || {};
+      const posix2 = opts.windows;
+      const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
+      const state = regex.state;
+      delete regex.state;
+      let isIgnored = () => false;
+      if (opts.ignore) {
+        const ignoreOpts = { ...options, ignore: null, onMatch: null, onResult: null };
+        isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
+      }
+      const matcher = (input, returnObject = false) => {
+        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
+        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
+        if (typeof opts.onResult === "function") {
+          opts.onResult(result);
+        }
+        if (isMatch === false) {
+          result.isMatch = false;
+          return returnObject ? result : false;
+        }
+        if (isIgnored(input)) {
+          if (typeof opts.onIgnore === "function") {
+            opts.onIgnore(result);
+          }
+          result.isMatch = false;
+          return returnObject ? result : false;
+        }
+        if (typeof opts.onMatch === "function") {
+          opts.onMatch(result);
+        }
+        return returnObject ? result : true;
+      };
+      if (returnState) {
+        matcher.state = state;
+      }
+      return matcher;
+    };
+    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
+      if (typeof input !== "string") {
+        throw new TypeError("Expected input to be a string");
+      }
+      if (input === "") {
+        return { isMatch: false, output: "" };
+      }
+      const opts = options || {};
+      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
+      let match = input === glob;
+      let output = match && format ? format(input) : input;
+      if (match === false) {
+        output = format ? format(input) : input;
+        match = output === glob;
+      }
+      if (match === false || opts.capture === true) {
+        if (opts.matchBase === true || opts.basename === true) {
+          match = picomatch2.matchBase(input, regex, options, posix2);
+        } else {
+          match = regex.exec(output);
+        }
+      }
+      return { isMatch: Boolean(match), match, output };
+    };
+    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
+      const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
+      return regex.test(utils.basename(input, { windows: posix2 }));
+    };
+    picomatch2.isMatch = (str, patterns, options) => picomatch2(patterns, options)(str);
+    picomatch2.parse = (pattern, options) => {
+      if (Array.isArray(pattern)) return pattern.map((p) => picomatch2.parse(p, options));
+      return parse(pattern, { ...options, fastpaths: false });
+    };
+    picomatch2.scan = (input, options) => scan(input, options);
+    picomatch2.compileRe = (state, options, returnOutput = false, returnState = false) => {
+      if (returnOutput === true) {
+        return state.output;
+      }
+      const opts = options || {};
+      const prepend = opts.contains ? "" : "^";
+      const append = opts.contains ? "" : "$";
+      let source = `${prepend}(?:${state.output})${append}`;
+      if (state && state.negated === true) {
+        source = `^(?!${source}).*$`;
+      }
+      const regex = picomatch2.toRegex(source, options);
+      if (returnState === true) {
+        regex.state = state;
+      }
+      return regex;
+    };
+    picomatch2.makeRe = (input, options = {}, returnOutput = false, returnState = false) => {
+      if (!input || typeof input !== "string") {
+        throw new TypeError("Expected a non-empty string");
+      }
+      let parsed = { negated: false, fastpaths: true };
+      if (options.fastpaths !== false && (input[0] === "." || input[0] === "*")) {
+        parsed.output = parse.fastpaths(input, options);
+      }
+      if (!parsed.output) {
+        parsed = parse(input, options);
+      }
+      return picomatch2.compileRe(parsed, options, returnOutput, returnState);
+    };
+    picomatch2.toRegex = (source, options) => {
+      try {
+        const opts = options || {};
+        return new RegExp(source, opts.flags || (opts.nocase ? "i" : ""));
+      } catch (err) {
+        if (options && options.debug === true) throw err;
+        return /$^/;
+      }
+    };
+    picomatch2.constants = constants;
+    module.exports = picomatch2;
+  }
+});
+
+// node_modules/picomatch/index.js
+var require_picomatch2 = __commonJS({
+  "node_modules/picomatch/index.js"(exports, module) {
+    "use strict";
+    var pico = require_picomatch();
+    var utils = require_utils();
+    function picomatch2(glob, options, returnState = false) {
+      if (options && (options.windows === null || options.windows === void 0)) {
+        options = { ...options, windows: utils.isWindows() };
+      }
+      return pico(glob, options, returnState);
+    }
+    Object.assign(picomatch2, pico);
+    module.exports = picomatch2;
+  }
+});
+
 // src/apps/plugin/worker.ts
 import { mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
@@ -12329,20 +12329,31 @@ function mergeClaudeSettingsHooks(raw, platform) {
   const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of CLAUDE_HOOK_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [];
-    const newGroup = {
-      hooks: [
-        {
-          type: "command",
-          command: buildGuidanceHookCommand("claude", spec.event, platform),
-          timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC
-        }
-      ]
+    const newHandler = {
+      type: "command",
+      command: buildGuidanceHookCommand("claude", spec.event, platform),
+      timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC
     };
     const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
     if (idx >= 0) {
-      existing[idx] = newGroup;
+      const group = existing[idx];
+      const origHooks = Array.isArray(group["hooks"]) ? group["hooks"] : [];
+      let replaced = false;
+      const updatedHooks = [];
+      for (const h of origHooks) {
+        if (isPlainObject(h) && isAnyOwlgateHookCommand(h["command"])) {
+          if (!replaced) {
+            updatedHooks.push(newHandler);
+            replaced = true;
+          }
+        } else {
+          updatedHooks.push(h);
+        }
+      }
+      if (!replaced) updatedHooks.push(newHandler);
+      existing[idx] = { ...group, hooks: updatedHooks };
     } else {
-      existing.push(newGroup);
+      existing.push({ hooks: [newHandler] });
     }
     hooksObj[spec.eventKey] = existing;
   }
@@ -12425,21 +12436,26 @@ function mergeCodexHooks(raw, platform) {
   const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of CODEX_HOOK_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [];
-    const newGroup = {
-      hooks: [
-        {
-          type: "command",
-          command: buildGuidanceHookCommand("codex", spec.event, platform),
-          timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
-          statusMessage: "OwlGate guidance"
-        }
-      ]
+    const newHandler = {
+      type: "command",
+      command: buildGuidanceHookCommand("codex", spec.event, platform),
+      timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
+      statusMessage: "OwlGate guidance"
     };
     const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
     if (idx >= 0) {
-      existing[idx] = newGroup;
+      const group = existing[idx];
+      const origHooks = Array.isArray(group["hooks"]) ? [...group["hooks"]] : [];
+      const activeIdx = origHooks.findIndex((h) => isPlainObject(h) && isActiveOwlgateHookCommand(h["command"]));
+      const targetIdx = activeIdx >= 0 ? activeIdx : origHooks.findIndex((h) => isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"]));
+      if (targetIdx >= 0) {
+        origHooks[targetIdx] = newHandler;
+      } else {
+        origHooks.push(newHandler);
+      }
+      existing[idx] = { ...group, hooks: origHooks };
     } else {
-      existing.push(newGroup);
+      existing.push({ hooks: [newHandler] });
     }
     hooksObj[spec.eventKey] = existing;
   }
@@ -12455,31 +12471,56 @@ function removeCodexHooks(raw, platform) {
   let changed = false;
   let preservedInertSlots = 0;
   const inertCmd = platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX;
+  const inertHandler = {
+    type: "command",
+    command: inertCmd,
+    timeout: 1,
+    statusMessage: "OwlGate guidance (removed)"
+  };
   for (const spec of CODEX_HOOK_SPECS) {
     const groups = hooksObj[spec.eventKey];
     if (!Array.isArray(groups)) continue;
     const arr = [...groups];
     for (let i = 0; i < arr.length; i++) {
-      if (!groupContainsPredicate(arr[i], isActiveOwlgateHookCommand)) continue;
-      changed = true;
-      arr[i] = {
-        hooks: [
-          {
-            type: "command",
-            command: inertCmd,
-            timeout: 1,
-            statusMessage: "OwlGate guidance (removed)"
-          }
-        ]
-      };
+      const group = arr[i];
+      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) continue;
+      const origHooks = group["hooks"];
+      let groupMutated = false;
+      const updatedHooks = origHooks.map((h) => {
+        if (isPlainObject(h) && isActiveOwlgateHookCommand(h["command"])) {
+          changed = true;
+          groupMutated = true;
+          return { ...inertHandler };
+        }
+        return h;
+      });
+      const hasSibling = updatedHooks.some((h) => !(isPlainObject(h) && isAnyOwlgateHookCommand(h["command"])));
+      if (hasSibling) {
+        while (updatedHooks.length > 0 && isPlainObject(updatedHooks[updatedHooks.length - 1]) && isRemovedOwlgateHookCommand(updatedHooks[updatedHooks.length - 1]["command"])) {
+          updatedHooks.pop();
+          changed = true;
+          groupMutated = true;
+        }
+      }
+      if (groupMutated) {
+        arr[i] = { ...group, hooks: updatedHooks };
+      }
     }
-    while (arr.length > 0 && groupContainsPredicate(arr[arr.length - 1], isRemovedOwlgateHookCommand)) {
+    const isInertOnlyGroup = (g) => {
+      if (!isPlainObject(g) || !Array.isArray(g["hooks"])) return false;
+      const hs = g["hooks"];
+      return hs.length > 0 && hs.every((h) => isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"]));
+    };
+    while (arr.length > 0 && isInertOnlyGroup(arr[arr.length - 1])) {
       arr.pop();
       changed = true;
     }
     for (const g of arr) {
-      if (groupContainsPredicate(g, isRemovedOwlgateHookCommand)) {
-        preservedInertSlots += 1;
+      if (!isPlainObject(g) || !Array.isArray(g["hooks"])) continue;
+      for (const h of g["hooks"]) {
+        if (isPlainObject(h) && isRemovedOwlgateHookCommand(h["command"])) {
+          preservedInertSlots += 1;
+        }
       }
     }
     if (arr.length === 0) {
@@ -13612,6 +13653,9 @@ function errorOutput(command, code, message, exitCode = 1, nextCommand, details)
   return { exitCode, output: checked.value };
 }
 
+// src/apps/cli/commands/guidance-cmd.ts
+import { existsSync as existsSync7 } from "node:fs";
+
 // src/adapters/fs/client-hooks.ts
 import { randomBytes } from "node:crypto";
 import {
@@ -13917,54 +13961,726 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   return { updatedPaths, preservedInertSlots, warnings };
 }
 
+// src/adapters/fs/policy.ts
+var import_yaml2 = __toESM(require_dist(), 1);
+import { createHash } from "node:crypto";
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join4, posix, win32 } from "node:path";
+
+// src/adapters/fs/l2-rules.ts
+var import_picomatch = __toESM(require_picomatch2(), 1);
+var import_yaml = __toESM(require_dist(), 1);
+import { readFileSync as readFileSync2 } from "node:fs";
+var PicomatchGlobMatcher = class {
+  match(pattern, path) {
+    const isMatch = (0, import_picomatch.default)(pattern, { dot: true, posixSlashes: true });
+    return isMatch(path);
+  }
+};
+var VALID_RISK_CHANGE_TYPES = /* @__PURE__ */ new Set([
+  "schema_change",
+  "data_deletion",
+  "external_send",
+  "secret_file",
+  "gate_relaxation",
+  "regular"
+]);
+function parseL2RulesYaml(raw, sourceLabel) {
+  const parsed = (0, import_yaml.parse)(raw);
+  if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
+    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
+  }
+  const rules = parsed;
+  if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
+    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
+  }
+  for (const entry of rules.path_globs) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.pattern !== "string" || entry.pattern.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
+    }
+    (0, import_picomatch.default)(entry.pattern, { dot: true, posixSlashes: true });
+  }
+  for (const entry of rules.command_patterns) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.regex !== "string" || entry.regex.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
+    }
+    new RegExp(entry.regex, "i");
+  }
+  for (const entry of rules.change_types) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || !VALID_RISK_CHANGE_TYPES.has(entry.type) || typeof entry.reason !== "string") {
+      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
+    }
+  }
+  return rules;
+}
+function loadL2RulesFromYaml(filePath) {
+  return parseL2RulesYaml(readFileSync2(filePath, "utf8"), filePath);
+}
+
+// src/adapters/fs/package-asset.ts
+import { existsSync as existsSync2 } from "node:fs";
+import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
+var CURRENT_FILE = fileURLToPath(import.meta.url);
+var CURRENT_DIR = dirname3(CURRENT_FILE);
+var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve2(CURRENT_DIR, "..", "..", "..") : resolve2(CURRENT_DIR, "..");
+function resolvePackagedAsset(...segments) {
+  const candidate = join3(PACKAGE_ROOT, ...segments);
+  return existsSync2(candidate) ? candidate : null;
+}
+
+// src/adapters/fs/policy.ts
+var POLICY_REL_PATH = ".owlgate/policy.yaml";
+var EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
+function getEmbeddedDefaultPolicyRaw() {
+  return true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\nreview:\n  reviewer_family: prefer_cross\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
+}
+var REVIEW_SCALAR_KEYS = [
+  "arbitrate_after",
+  "max_rounds",
+  "rotate_after_rounds",
+  "rotate_after_tokens",
+  "timeout_minutes"
+];
+function resolveGlobalPolicyPath(env, platform = process.platform) {
+  const active = env ?? process.env;
+  const override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
+  if (override) return override;
+  if (platform === "win32") {
+    const appData = active["APPDATA"]?.trim();
+    if (appData && win32.isAbsolute(appData)) return win32.join(appData, "owlgate", "policy.yaml");
+    const home2 = active["USERPROFILE"]?.trim() || (env === void 0 ? homedir3() : "");
+    if (!home2 || !win32.isAbsolute(home2)) return null;
+    return win32.join(home2, "AppData", "Roaming", "owlgate", "policy.yaml");
+  }
+  const xdg = active["XDG_CONFIG_HOME"]?.trim();
+  if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, "owlgate", "policy.yaml");
+  const home = active["HOME"]?.trim() || (env === void 0 ? homedir3() : "");
+  if (!home || !posix.isAbsolute(home)) return null;
+  return posix.join(home, ".config", "owlgate", "policy.yaml");
+}
+function isOwlgateDevCheckout(repoRoot) {
+  const pkgPath = join4(repoRoot, "package.json");
+  if (!existsSync3(pkgPath)) return false;
+  try {
+    return JSON.parse(readFileSync3(pkgPath, "utf8")).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+function resolveDefaultPolicyPath(repoRoot) {
+  if (isOwlgateDevCheckout(repoRoot)) {
+    const repoDefault = join4(repoRoot, "policy", "default.yaml");
+    if (existsSync3(repoDefault)) return repoDefault;
+  }
+  return resolvePackagedAsset("policy", "default.yaml");
+}
+function failLoad(source, path, error, issues) {
+  return {
+    ok: false,
+    source,
+    path,
+    error,
+    issues: issues.map((i) => ({ path: i.path, keyword: i.keyword, message: i.message }))
+  };
+}
+function parseYamlRaw(raw, filePath, source) {
+  try {
+    return { ok: true, parsed: (0, import_yaml2.parse)(raw) };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, err: failLoad(source, filePath, `Invalid YAML syntax in ${filePath}: ${msg}`, [{ path: "/", keyword: "yaml", message: msg }]) };
+  }
+}
+function readYaml(filePath, source) {
+  let buf;
+  try {
+    buf = readFileSync3(filePath);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
+  }
+  const sha256 = createHash("sha256").update(buf).digest("hex");
+  const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
+  if (!parsed.ok) return parsed;
+  return { ok: true, parsed: parsed.parsed, sha256 };
+}
+function parsePolicyOverlayRaw(raw, filePath, source) {
+  const sha256 = createHash("sha256").update(raw, "utf8").digest("hex");
+  const y = parseYamlRaw(raw, filePath, source);
+  if (!y.ok) return y;
+  const checked = validateOwlGatePolicyOverlay2(y.parsed);
+  if (!checked.ok) {
+    const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
+  }
+  return { ok: true, overlay: checked.value, sha256 };
+}
+function parsePolicyOverlayFile(filePath, source) {
+  const y = readYaml(filePath, source);
+  if (!y.ok) return y;
+  const checked = validateOwlGatePolicyOverlay2(y.parsed);
+  if (!checked.ok) {
+    const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
+  }
+  return { ok: true, overlay: checked.value, sha256: y.sha256 };
+}
+function applyLayer(acc, fieldSources, warnings, layer, source, layerPath) {
+  if (layer.enforce !== void 0) {
+    acc["enforce"] = layer.enforce;
+    fieldSources["enforce"] = source;
+  }
+  const cf = { ...acc["cross_family"] };
+  const hasNew = layer.cross_family?.reviewer !== void 0;
+  const hasOld = layer.review?.reviewer_family !== void 0;
+  if (hasNew && hasOld) {
+    warnings.push(`\u7B56\u7565\u5C42 ${source}\uFF08${layerPath}\uFF09\u540C\u65F6\u8BBE\u7F6E\u4E86 cross_family.reviewer \u4E0E\u65E7\u5B57\u6BB5 review.reviewer_family\uFF0C\u4EE5 cross_family.reviewer \u4E3A\u51C6\u3002`);
+  }
+  if (hasNew) {
+    cf["reviewer"] = layer.cross_family.reviewer;
+    fieldSources["cross_family.reviewer"] = source;
+  } else if (hasOld) {
+    cf["reviewer"] = layer.review.reviewer_family;
+    fieldSources["cross_family.reviewer"] = source;
+  }
+  if (layer.cross_family?.oracle !== void 0) {
+    cf["oracle"] = layer.cross_family.oracle;
+    fieldSources["cross_family.oracle"] = source;
+  }
+  acc["cross_family"] = cf;
+  if (layer.review) {
+    const rev = { ...acc["review"] };
+    for (const k of REVIEW_SCALAR_KEYS) {
+      if (layer.review[k] !== void 0) {
+        rev[k] = layer.review[k];
+        fieldSources[`review.${k}`] = source;
+      }
+    }
+    delete rev["reviewer_family"];
+    acc["review"] = rev;
+  }
+  if (layer.roles) {
+    const roles = { ...acc["roles"] };
+    if (layer.roles.oracle !== void 0) {
+      roles["oracle"] = structuredClone(layer.roles.oracle);
+      fieldSources["roles.oracle"] = source;
+    }
+    if (layer.roles.reviewer !== void 0) {
+      roles["reviewer"] = structuredClone(layer.roles.reviewer);
+      fieldSources["roles.reviewer"] = source;
+    }
+    acc["roles"] = roles;
+  }
+  if (layer.rules !== void 0) {
+    acc["rules"] = structuredClone(layer.rules);
+    fieldSources["rules"] = source;
+  }
+}
+function loadPolicy(repoRoot, options) {
+  let defaultPath;
+  let defYaml;
+  if (options?.defaultPolicyOverride) {
+    defaultPath = options.defaultPolicyOverride.path;
+    defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
+  } else {
+    const resolvedDefault = resolveDefaultPolicyPath(repoRoot);
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      defYaml = readYaml(defaultPath, "default");
+    } else {
+      const embedded = getEmbeddedDefaultPolicyRaw();
+      if (embedded === null) {
+        return failLoad("default", join4(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+      }
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
+      defYaml = parseYamlRaw(embedded, defaultPath, "default");
+    }
+  }
+  if (!defYaml.ok) return defYaml.err;
+  const defChecked = validateOwlGatePolicy2(defYaml.parsed);
+  if (!defChecked.ok) {
+    const summary = defChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return failLoad("default", defaultPath, `Invalid policy config in ${defaultPath}: ${summary}`, defChecked.issues);
+  }
+  const base = defChecked.value;
+  const baseCf = resolveCrossFamilyConfig(base);
+  const rev = {};
+  for (const k of REVIEW_SCALAR_KEYS) {
+    if (base.review?.[k] !== void 0) rev[k] = base.review[k];
+  }
+  const acc = {
+    version: 1,
+    enforce: base.enforce ?? true,
+    cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
+    roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
+    ...Object.keys(rev).length > 0 ? { review: rev } : {},
+    rules: structuredClone(base.rules)
+  };
+  const fieldSources = {
+    enforce: "default",
+    "cross_family.reviewer": "default",
+    "cross_family.oracle": "default",
+    "roles.oracle": "default",
+    "roles.reviewer": "default",
+    rules: "default",
+    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"]))
+  };
+  const warnings = [];
+  const globalRelaxations = [];
+  let layers = {};
+  let globalHash = null;
+  let repoHash = null;
+  let topSource = "default";
+  let topPath = defaultPath;
+  const globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
+  if (globalPath && existsSync3(globalPath)) {
+    const gParsed = parsePolicyOverlayFile(globalPath, "global");
+    if (!gParsed.ok) return gParsed.err;
+    globalHash = gParsed.sha256;
+    applyLayer(acc, fieldSources, warnings, gParsed.overlay, "global", globalPath);
+    const afterGlobal = validateOwlGatePolicy2(acc);
+    if (!afterGlobal.ok) {
+      const summary = afterGlobal.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+      return failLoad("global", globalPath, `Invalid merged policy after global layer ${globalPath}: ${summary}`, afterGlobal.issues);
+    }
+    if (gParsed.overlay.rules !== void 0 && !hasL2HumanGuardRule(afterGlobal.value)) {
+      return failLoad("global", globalPath, `Global policy ${globalPath} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]);
+    }
+    const rel = detectPolicyRelaxation(
+      { previous: base, next: afterGlobal.value },
+      new PicomatchGlobMatcher()
+    );
+    if (rel.length > 0) {
+      globalRelaxations.push(...rel);
+      warnings.push(`\u5168\u5C40\u7B56\u7565 ${globalPath} \u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981\uFF1A${rel.join("\uFF1B")}`);
+    }
+    layers = { ...layers, global: globalPath };
+    topSource = "global";
+    topPath = globalPath;
+  }
+  if (options?.repoPolicyOverride !== void 0) {
+    if (options.repoPolicyOverride !== null) {
+      const rParsed = parsePolicyOverlayRaw(
+        options.repoPolicyOverride.raw,
+        options.repoPolicyOverride.path,
+        "repo"
+      );
+      if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
+      applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", options.repoPolicyOverride.path);
+      layers = { ...layers, repo: options.repoPolicyOverride.path };
+      topSource = "repo";
+      topPath = options.repoPolicyOverride.path;
+    }
+  } else {
+    const repoPolicyPath = join4(repoRoot, POLICY_REL_PATH);
+    if (existsSync3(repoPolicyPath)) {
+      const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
+      if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
+      applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
+      layers = { ...layers, repo: repoPolicyPath };
+      topSource = "repo";
+      topPath = repoPolicyPath;
+    }
+  }
+  const finalChecked = validateOwlGatePolicy2(acc);
+  if (!finalChecked.ok) {
+    const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+    return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
+  }
+  return {
+    ok: true,
+    source: topSource,
+    path: topPath,
+    policy: finalChecked.value,
+    layers,
+    hashes: { global: globalHash, repo: repoHash },
+    fieldSources,
+    warnings,
+    globalRelaxations
+  };
+}
+function resolvePolicyForHook(repoRoot, options) {
+  const res = loadPolicy(repoRoot, options);
+  if (res.ok) {
+    return {
+      passThrough: false,
+      source: res.source,
+      path: res.path,
+      policy: res.policy,
+      layers: res.layers,
+      fieldSources: res.fieldSources,
+      globalRelaxations: res.globalRelaxations
+    };
+  }
+  if (res.source === "global") {
+    const fb = loadPolicy(repoRoot, { ...options, ignoreGlobal: true });
+    if (fb.ok) {
+      return {
+        passThrough: false,
+        source: fb.source,
+        path: fb.path,
+        policy: fb.policy,
+        layers: fb.layers,
+        fieldSources: fb.fieldSources,
+        globalRelaxations: fb.globalRelaxations,
+        globalWarning: {
+          path: res.path,
+          notifyTitle: "owlgate: \u5168\u5C40\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565\u5168\u5C40\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09",
+          notifyBody: `${res.error}\u3002\u8BF7\u4FEE\u590D ${res.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`,
+          issues: res.issues
+        }
+      };
+    }
+    return {
+      passThrough: true,
+      path: fb.path,
+      notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09",
+      notifyBody: `${fb.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`,
+      issues: fb.issues
+    };
+  }
+  return {
+    passThrough: true,
+    path: res.path,
+    notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09",
+    notifyBody: `${res.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`,
+    issues: res.issues
+  };
+}
+function loadBundledL2Rules(repoRoot) {
+  const repoRules = join4(repoRoot, "policy", "l2-rules.yaml");
+  if (existsSync3(repoRules)) return loadL2RulesFromYaml(repoRules);
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged ? loadL2RulesFromYaml(packaged) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+}
+
+// src/adapters/git/index.ts
+import { execFileSync } from "node:child_process";
+import { chmodSync as chmodSync2, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync4, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename, dirname as dirname4, join as join5, resolve as resolve3 } from "node:path";
+var GIT_MAX_BUFFER = 64 * 1024 * 1024;
+function runGit(cwd, args, input) {
+  return execFileSync("git", [...args], {
+    cwd,
+    input,
+    encoding: "utf8",
+    maxBuffer: GIT_MAX_BUFFER,
+    stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"]
+  }).trim();
+}
+function runGitRaw(cwd, args, input) {
+  return execFileSync("git", [...args], {
+    cwd,
+    input,
+    encoding: "utf8",
+    maxBuffer: GIT_MAX_BUFFER,
+    stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"]
+  });
+}
+function isBareGitDir(dir) {
+  return existsSync4(join5(dir, "HEAD")) && existsSync4(join5(dir, "objects"));
+}
+function resolveRepoRoot(cwd) {
+  if (!process.env["GIT_DIR"] && !process.env["GIT_WORK_TREE"]) {
+    let cur = resolve3(cwd);
+    while (true) {
+      if (basename(cur) === ".git") break;
+      if (existsSync4(join5(cur, ".git"))) {
+        return cur;
+      }
+      if (isBareGitDir(cur)) {
+        break;
+      }
+      const parent = dirname4(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  return runGit(cwd, ["rev-parse", "--show-toplevel"]);
+}
+function resolveDefaultBranch(cwd, fallbackBranch) {
+  try {
+    const raw = runGit(cwd, [
+      "for-each-ref",
+      "--format=%(refname)	%(symref)",
+      "refs/remotes/origin/HEAD",
+      "refs/heads/main",
+      "refs/heads/master",
+      "refs/remotes/origin/main",
+      "refs/remotes/origin/master"
+    ]);
+    const refs = /* @__PURE__ */ new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const [refname, symref = ""] = line.split("	");
+      if (refname) refs.set(refname, symref);
+    }
+    const originHead = refs.get("refs/remotes/origin/HEAD");
+    if (originHead?.startsWith("refs/remotes/origin/")) {
+      const name = originHead.slice("refs/remotes/origin/".length);
+      if (name) return name;
+    }
+    for (const candidate of ["main", "master"]) {
+      if (refs.has(`refs/heads/${candidate}`)) return candidate;
+    }
+    for (const candidate of ["main", "master"]) {
+      if (refs.has(`refs/remotes/origin/${candidate}`)) return candidate;
+    }
+  } catch {
+  }
+  if (fallbackBranch) return fallbackBranch;
+  try {
+    return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
+  } catch {
+    return "main";
+  }
+}
+function resolveCurrentBranch(cwd) {
+  return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
+function readLinkedGitDirs(repoRoot) {
+  const dotGit = join5(repoRoot, ".git");
+  try {
+    if (!existsSync4(dotGit)) return null;
+    const st = statSync2(dotGit);
+    if (!st.isFile()) return null;
+    const content = readFileSync4(dotGit, "utf8");
+    const m = /^gitdir:\s*(.+)$/m.exec(content);
+    if (!m?.[1]) return null;
+    const gitDir = resolve3(repoRoot, m[1].trim());
+    const commonDirFile = join5(gitDir, "commondir");
+    const commonDir = existsSync4(commonDirFile) ? resolve3(gitDir, readFileSync4(commonDirFile, "utf8").trim()) : gitDir;
+    return { gitDir, commonDir };
+  } catch {
+    return null;
+  }
+}
+function resolveGitConfigPath(cwd) {
+  const dotGit = join5(cwd, ".git");
+  if (existsSync4(dotGit)) {
+    const st = statSync2(dotGit);
+    if (st.isDirectory()) {
+      const cfg = join5(dotGit, "config");
+      return existsSync4(cfg) ? cfg : null;
+    }
+    if (st.isFile()) {
+      const linked = readLinkedGitDirs(cwd);
+      if (!linked) return null;
+      const cfg = join5(linked.commonDir, "config");
+      return existsSync4(cfg) ? cfg : null;
+    }
+  }
+  if (existsSync4(join5(cwd, "HEAD")) && existsSync4(join5(cwd, "config"))) {
+    return join5(cwd, "config");
+  }
+  return null;
+}
+function readOriginUrlFromConfigFile(configPath) {
+  const raw = readFileSync4(configPath, "utf8");
+  if (/^\s*\[(?:include|includeIf)\b/im.test(raw) || /\b(?:insteadOf|pushInsteadOf)\b/i.test(raw)) {
+    return { found: false, url: null };
+  }
+  let inOrigin = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+    if (trimmed.startsWith("[")) {
+      inOrigin = /^\[remote\s+"origin"\]$/i.test(trimmed);
+      continue;
+    }
+    if (inOrigin) {
+      const m = /^url\s*=\s*(.+)$/i.exec(trimmed);
+      if (m?.[1]) {
+        const val = m[1].trim();
+        if (val.startsWith('"') && val.endsWith('"')) {
+          if (val.includes("\\")) return { found: false, url: null };
+          return { found: true, url: val.slice(1, -1) };
+        }
+        return { found: true, url: val };
+      }
+    }
+  }
+  return { found: false, url: null };
+}
+function resolvePrimaryRepoName(repoRoot) {
+  const dotGit = join5(repoRoot, ".git");
+  try {
+    if (existsSync4(dotGit)) {
+      const linked = readLinkedGitDirs(repoRoot);
+      if (linked) {
+        const base = basename(linked.commonDir);
+        if (base === ".git") return basename(dirname4(linked.commonDir)) || basename(repoRoot);
+        if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
+        return base || basename(repoRoot);
+      }
+    } else {
+      const base = basename(repoRoot);
+      if (base === ".git") return basename(dirname4(repoRoot)) || base;
+      if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
+    }
+  } catch {
+  }
+  return basename(repoRoot);
+}
+function resolveOriginUrl(cwd) {
+  if (!process.env["GIT_DIR"] && !process.env["GIT_CONFIG_GLOBAL"] && !process.env["GIT_CONFIG_PARAMETERS"]) {
+    try {
+      const cfg = resolveGitConfigPath(cwd);
+      if (cfg) {
+        const parsed = readOriginUrlFromConfigFile(cfg);
+        if (parsed.found) return parsed.url;
+      }
+    } catch {
+    }
+  }
+  try {
+    return runGit(cwd, ["remote", "get-url", "origin"]);
+  } catch {
+    return null;
+  }
+}
+function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
+  if (!remoteUrl) return `local/${fallbackName}`;
+  const cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, "");
+  const ssh = /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
+  if (ssh?.[1]) return ssh[1];
+  try {
+    const u = new URL(cleaned);
+    const parts = u.pathname.replace(/^\/+/, "").split("/").filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.slice(-2).join("/");
+    }
+  } catch {
+  }
+  return `local/${fallbackName}`;
+}
+function isCommitAncestor(repoRoot, ancestorRef, descendantRef) {
+  try {
+    runGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function resolveDefaultTargetRef(repoRoot, targetRef) {
+  if (targetRef.includes("/")) return targetRef;
+  const localRef = `refs/heads/${targetRef}`;
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  const shortRemoteRef = `origin/${targetRef}`;
+  let localSha = null;
+  let remoteSha = null;
+  try {
+    const raw = runGit(repoRoot, [
+      "for-each-ref",
+      "--format=%(refname)	%(objectname)",
+      localRef,
+      remoteRef
+    ]);
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const [refname, sha] = line.split("	");
+      if (refname === localRef && sha) localSha = sha;
+      if (refname === remoteRef && sha) remoteSha = sha;
+    }
+  } catch {
+  }
+  if (!localSha && !remoteSha) {
+    try {
+      localSha = runGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`]);
+    } catch {
+    }
+  }
+  if (localSha && remoteSha) {
+    if (localSha === remoteSha) return targetRef;
+    if (isCommitAncestor(repoRoot, localSha, remoteSha)) return shortRemoteRef;
+    if (isCommitAncestor(repoRoot, remoteSha, localSha)) return targetRef;
+    return shortRemoteRef;
+  }
+  if (remoteSha) return shortRemoteRef;
+  return targetRef;
+}
+function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
+  if (targetRef.includes("/")) {
+    try {
+      return runGit(repoRoot, ["merge-base", targetRef, headRef]);
+    } catch {
+      throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
+    }
+  }
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  let localMb = null;
+  let remoteMb = null;
+  try {
+    localMb = runGit(repoRoot, ["merge-base", targetRef, headRef]);
+  } catch {
+  }
+  try {
+    remoteMb = runGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  } catch {
+  }
+  if (localMb && remoteMb) {
+    if (localMb === remoteMb) return localMb;
+    if (isCommitAncestor(repoRoot, localMb, remoteMb)) return remoteMb;
+    if (isCommitAncestor(repoRoot, remoteMb, localMb)) return localMb;
+    return remoteMb;
+  }
+  if (remoteMb) return remoteMb;
+  if (localMb) return localMb;
+  throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
+}
+
 // src/adapters/orca-cli/index.ts
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync5 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join6 } from "node:path";
 
 // src/adapters/orca-cli/port.ts
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 // src/adapters/orca-cli/receipt.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 
 // src/adapters/orca-cli/port.ts
 var execFileAsync = promisify(execFile);
 var MAX_BUFFER = 16 * 1024 * 1024;
 
 // src/adapters/orca-cli/index.ts
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir3()) {
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir4()) {
   const candidates = [];
   const dataDir = process.env["ORCA_USER_DATA_PATH"];
   if (dataDir) {
     candidates.push(
-      ...platform === "win32" ? [join3(dataDir, "cli", "bin", "orca.exe"), join3(dataDir, "cli", "bin", "orca.cmd")] : [join3(dataDir, "cli", "bin", "orca")]
+      ...platform === "win32" ? [join6(dataDir, "cli", "bin", "orca.exe"), join6(dataDir, "cli", "bin", "orca.cmd")] : [join6(dataDir, "cli", "bin", "orca")]
     );
   }
   if (platform === "darwin") {
     candidates.push(
-      join3(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"),
+      join6(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"),
       "/Applications/Orca.app/Contents/Resources/cli/bin/orca",
       "/opt/homebrew/bin/orca",
       "/usr/local/bin/orca",
-      join3(homeDir, ".local", "bin", "orca")
+      join6(homeDir, ".local", "bin", "orca")
     );
   } else if (platform === "win32") {
-    const appData = process.env["APPDATA"] ?? join3(homeDir, "AppData", "Roaming");
-    const localAppData = process.env["LOCALAPPDATA"] ?? join3(homeDir, "AppData", "Local");
+    const appData = process.env["APPDATA"] ?? join6(homeDir, "AppData", "Roaming");
+    const localAppData = process.env["LOCALAPPDATA"] ?? join6(homeDir, "AppData", "Local");
     candidates.push(
-      join3(appData, "orca", "cli", "bin", "orca.exe"),
-      join3(appData, "orca", "cli", "bin", "orca.cmd"),
+      join6(appData, "orca", "cli", "bin", "orca.exe"),
+      join6(appData, "orca", "cli", "bin", "orca.cmd"),
       // Where the Windows installer puts the CLI; it is not on a worker's PATH.
-      join3(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")
+      join6(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")
     );
   } else {
-    const xdg = process.env["XDG_CONFIG_HOME"] ?? join3(homeDir, ".config");
-    candidates.push(join3(xdg, "orca", "cli", "bin", "orca"), join3(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+    const xdg = process.env["XDG_CONFIG_HOME"] ?? join6(homeDir, ".config");
+    candidates.push(join6(xdg, "orca", "cli", "bin", "orca"), join6(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
   }
-  return candidates.find((p) => existsSync2(p)) ?? "orca";
+  return candidates.find((p) => existsSync5(p)) ?? "orca";
 }
 function defaultOrcaExec(args) {
   const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
@@ -14011,10 +14727,10 @@ function parseWorktreeAgents(jsonRaw) {
 }
 
 // src/adapters/sqlite/readonly.ts
-import { existsSync as existsSync3 } from "node:fs";
+import { existsSync as existsSync6 } from "node:fs";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 function readRemindDbState(dbPath, query) {
-  if (!dbPath || dbPath === ":memory:" || !existsSync3(dbPath)) {
+  if (!dbPath || dbPath === ":memory:" || !existsSync6(dbPath)) {
     return null;
   }
   let db = null;
@@ -14036,7 +14752,7 @@ function readRemindDbState(dbPath, query) {
     if (handle) {
       try {
         const row = db.prepare(
-          `SELECT c.case_id, c.updated_at, r.started_at
+          `SELECT c.case_id, c.worktree_path, c.updated_at, r.started_at
              FROM rounds r
              JOIN cases c ON c.case_id = r.case_id
              WHERE r.terminal_handle = ? AND c.status = 'running'
@@ -14046,6 +14762,7 @@ function readRemindDbState(dbPath, query) {
         if (row && row["case_id"] != null && row["updated_at"] != null) {
           activeWorkerRound = {
             caseId: String(row["case_id"]),
+            worktreePath: row["worktree_path"] == null ? null : String(row["worktree_path"]),
             updatedAt: String(row["updated_at"]),
             startedAt: row["started_at"] == null ? null : String(row["started_at"])
           };
@@ -14240,7 +14957,7 @@ function resolveTargetAgents(explicitAgentRaw, installed) {
   const detectedSupported = installed.map((a) => normalizeGuidanceAgentId(a.id)).filter((id) => isSupportedGuidanceAgent(id));
   return {
     ok: true,
-    targets: detectedSupported.length > 0 ? detectedSupported : SUPPORTED_GUIDANCE_AGENTS
+    targets: detectedSupported
   };
 }
 function handleGuidance(args, ctx, extraOpts) {
@@ -14285,7 +15002,12 @@ function handleGuidance(args, ctx, extraOpts) {
       preservedInertSlots += res2.preservedInertSlots;
       warnings.push(...res2.warnings);
     }
-    if (sub === "install") {
+    if (targetRes.targets.length === 0) {
+      warnings.push(
+        sub === "install" ? "\u5F53\u524D\u4E3B\u673A\u672A\u68C0\u6D4B\u5230\u652F\u6301\u81EA\u52A8\u63D0\u9192\u7684\u5DF2\u5B89\u88C5 Agent\uFF0C\u672A\u5199\u5165\u4EFB\u4F55\u5BA2\u6237\u7AEF\u914D\u7F6E\u3002" : "\u5F53\u524D\u4E3B\u673A\u672A\u68C0\u6D4B\u5230\u652F\u6301\u81EA\u52A8\u63D0\u9192\u7684\u5DF2\u5B89\u88C5 Agent\uFF0C\u672A\u4FEE\u6539\u4EFB\u4F55\u5BA2\u6237\u7AEF\u914D\u7F6E\u3002"
+      );
+    }
+    if (sub === "install" && targetRes.targets.length > 0) {
       const store = new SqliteV1Store(dbPath);
       try {
         store.setSetting("guidance", "1");
@@ -14501,683 +15223,13 @@ function hostKeyLabel(raw) {
 }
 
 // src/apps/plugin/hook.ts
-import { existsSync as existsSync9 } from "node:fs";
+import { existsSync as existsSync10 } from "node:fs";
 
 // src/apps/shared/review-gate.ts
-import { existsSync as existsSync8 } from "node:fs";
-
-// src/adapters/fs/l2-rules.ts
-var import_picomatch = __toESM(require_picomatch2(), 1);
-var import_yaml = __toESM(require_dist(), 1);
-import { readFileSync as readFileSync2 } from "node:fs";
-var PicomatchGlobMatcher = class {
-  match(pattern, path) {
-    const isMatch = (0, import_picomatch.default)(pattern, { dot: true, posixSlashes: true });
-    return isMatch(path);
-  }
-};
-var VALID_RISK_CHANGE_TYPES = /* @__PURE__ */ new Set([
-  "schema_change",
-  "data_deletion",
-  "external_send",
-  "secret_file",
-  "gate_relaxation",
-  "regular"
-]);
-function parseL2RulesYaml(raw, sourceLabel) {
-  const parsed = (0, import_yaml.parse)(raw);
-  if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
-    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
-  }
-  const rules = parsed;
-  if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
-    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
-  }
-  for (const entry of rules.path_globs) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.pattern !== "string" || entry.pattern.trim().length === 0 || typeof entry.reason !== "string") {
-      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
-    }
-    (0, import_picomatch.default)(entry.pattern, { dot: true, posixSlashes: true });
-  }
-  for (const entry of rules.command_patterns) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.regex !== "string" || entry.regex.trim().length === 0 || typeof entry.reason !== "string") {
-      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
-    }
-    new RegExp(entry.regex, "i");
-  }
-  for (const entry of rules.change_types) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || !VALID_RISK_CHANGE_TYPES.has(entry.type) || typeof entry.reason !== "string") {
-      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
-    }
-  }
-  return rules;
-}
-function loadL2RulesFromYaml(filePath) {
-  return parseL2RulesYaml(readFileSync2(filePath, "utf8"), filePath);
-}
-
-// src/adapters/fs/package-asset.ts
-import { existsSync as existsSync4 } from "node:fs";
-import { dirname as dirname3, join as join4, resolve as resolve2 } from "node:path";
-import { fileURLToPath } from "node:url";
-var CURRENT_FILE = fileURLToPath(import.meta.url);
-var CURRENT_DIR = dirname3(CURRENT_FILE);
-var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve2(CURRENT_DIR, "..", "..", "..") : resolve2(CURRENT_DIR, "..");
-function resolvePackagedAsset(...segments) {
-  const candidate = join4(PACKAGE_ROOT, ...segments);
-  return existsSync4(candidate) ? candidate : null;
-}
-
-// src/adapters/fs/policy.ts
-var import_yaml2 = __toESM(require_dist(), 1);
-import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync3 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join5, posix, win32 } from "node:path";
-var POLICY_REL_PATH = ".owlgate/policy.yaml";
-var EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
-function getEmbeddedDefaultPolicyRaw() {
-  return true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\nreview:\n  reviewer_family: prefer_cross\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
-}
-var REVIEW_SCALAR_KEYS = [
-  "arbitrate_after",
-  "max_rounds",
-  "rotate_after_rounds",
-  "rotate_after_tokens",
-  "timeout_minutes"
-];
-function resolveGlobalPolicyPath(env, platform = process.platform) {
-  const active = env ?? process.env;
-  const override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
-  if (override) return override;
-  if (platform === "win32") {
-    const appData = active["APPDATA"]?.trim();
-    if (appData && win32.isAbsolute(appData)) return win32.join(appData, "owlgate", "policy.yaml");
-    const home2 = active["USERPROFILE"]?.trim() || (env === void 0 ? homedir4() : "");
-    if (!home2 || !win32.isAbsolute(home2)) return null;
-    return win32.join(home2, "AppData", "Roaming", "owlgate", "policy.yaml");
-  }
-  const xdg = active["XDG_CONFIG_HOME"]?.trim();
-  if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, "owlgate", "policy.yaml");
-  const home = active["HOME"]?.trim() || (env === void 0 ? homedir4() : "");
-  if (!home || !posix.isAbsolute(home)) return null;
-  return posix.join(home, ".config", "owlgate", "policy.yaml");
-}
-function isOwlgateDevCheckout(repoRoot) {
-  const pkgPath = join5(repoRoot, "package.json");
-  if (!existsSync5(pkgPath)) return false;
-  try {
-    return JSON.parse(readFileSync3(pkgPath, "utf8")).name === "owlgate";
-  } catch {
-    return false;
-  }
-}
-function resolveDefaultPolicyPath(repoRoot) {
-  if (isOwlgateDevCheckout(repoRoot)) {
-    const repoDefault = join5(repoRoot, "policy", "default.yaml");
-    if (existsSync5(repoDefault)) return repoDefault;
-  }
-  return resolvePackagedAsset("policy", "default.yaml");
-}
-function failLoad(source, path, error, issues) {
-  return {
-    ok: false,
-    source,
-    path,
-    error,
-    issues: issues.map((i) => ({ path: i.path, keyword: i.keyword, message: i.message }))
-  };
-}
-function parseYamlRaw(raw, filePath, source) {
-  try {
-    return { ok: true, parsed: (0, import_yaml2.parse)(raw) };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, err: failLoad(source, filePath, `Invalid YAML syntax in ${filePath}: ${msg}`, [{ path: "/", keyword: "yaml", message: msg }]) };
-  }
-}
-function readYaml(filePath, source) {
-  let buf;
-  try {
-    buf = readFileSync3(filePath);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
-  }
-  const sha256 = createHash2("sha256").update(buf).digest("hex");
-  const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
-  if (!parsed.ok) return parsed;
-  return { ok: true, parsed: parsed.parsed, sha256 };
-}
-function parsePolicyOverlayRaw(raw, filePath, source) {
-  const sha256 = createHash2("sha256").update(raw, "utf8").digest("hex");
-  const y = parseYamlRaw(raw, filePath, source);
-  if (!y.ok) return y;
-  const checked = validateOwlGatePolicyOverlay2(y.parsed);
-  if (!checked.ok) {
-    const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
-  }
-  return { ok: true, overlay: checked.value, sha256 };
-}
-function parsePolicyOverlayFile(filePath, source) {
-  const y = readYaml(filePath, source);
-  if (!y.ok) return y;
-  const checked = validateOwlGatePolicyOverlay2(y.parsed);
-  if (!checked.ok) {
-    const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
-  }
-  return { ok: true, overlay: checked.value, sha256: y.sha256 };
-}
-function applyLayer(acc, fieldSources, warnings, layer, source, layerPath) {
-  if (layer.enforce !== void 0) {
-    acc["enforce"] = layer.enforce;
-    fieldSources["enforce"] = source;
-  }
-  const cf = { ...acc["cross_family"] };
-  const hasNew = layer.cross_family?.reviewer !== void 0;
-  const hasOld = layer.review?.reviewer_family !== void 0;
-  if (hasNew && hasOld) {
-    warnings.push(`\u7B56\u7565\u5C42 ${source}\uFF08${layerPath}\uFF09\u540C\u65F6\u8BBE\u7F6E\u4E86 cross_family.reviewer \u4E0E\u65E7\u5B57\u6BB5 review.reviewer_family\uFF0C\u4EE5 cross_family.reviewer \u4E3A\u51C6\u3002`);
-  }
-  if (hasNew) {
-    cf["reviewer"] = layer.cross_family.reviewer;
-    fieldSources["cross_family.reviewer"] = source;
-  } else if (hasOld) {
-    cf["reviewer"] = layer.review.reviewer_family;
-    fieldSources["cross_family.reviewer"] = source;
-  }
-  if (layer.cross_family?.oracle !== void 0) {
-    cf["oracle"] = layer.cross_family.oracle;
-    fieldSources["cross_family.oracle"] = source;
-  }
-  acc["cross_family"] = cf;
-  if (layer.review) {
-    const rev = { ...acc["review"] };
-    for (const k of REVIEW_SCALAR_KEYS) {
-      if (layer.review[k] !== void 0) {
-        rev[k] = layer.review[k];
-        fieldSources[`review.${k}`] = source;
-      }
-    }
-    delete rev["reviewer_family"];
-    acc["review"] = rev;
-  }
-  if (layer.roles) {
-    const roles = { ...acc["roles"] };
-    if (layer.roles.oracle !== void 0) {
-      roles["oracle"] = structuredClone(layer.roles.oracle);
-      fieldSources["roles.oracle"] = source;
-    }
-    if (layer.roles.reviewer !== void 0) {
-      roles["reviewer"] = structuredClone(layer.roles.reviewer);
-      fieldSources["roles.reviewer"] = source;
-    }
-    acc["roles"] = roles;
-  }
-  if (layer.rules !== void 0) {
-    acc["rules"] = structuredClone(layer.rules);
-    fieldSources["rules"] = source;
-  }
-}
-function loadPolicy(repoRoot, options) {
-  let defaultPath;
-  let defYaml;
-  if (options?.defaultPolicyOverride) {
-    defaultPath = options.defaultPolicyOverride.path;
-    defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
-  } else {
-    const resolvedDefault = resolveDefaultPolicyPath(repoRoot);
-    if (resolvedDefault) {
-      defaultPath = resolvedDefault;
-      defYaml = readYaml(defaultPath, "default");
-    } else {
-      const embedded = getEmbeddedDefaultPolicyRaw();
-      if (embedded === null) {
-        return failLoad("default", join5(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
-      }
-      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
-      defYaml = parseYamlRaw(embedded, defaultPath, "default");
-    }
-  }
-  if (!defYaml.ok) return defYaml.err;
-  const defChecked = validateOwlGatePolicy2(defYaml.parsed);
-  if (!defChecked.ok) {
-    const summary = defChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return failLoad("default", defaultPath, `Invalid policy config in ${defaultPath}: ${summary}`, defChecked.issues);
-  }
-  const base = defChecked.value;
-  const baseCf = resolveCrossFamilyConfig(base);
-  const rev = {};
-  for (const k of REVIEW_SCALAR_KEYS) {
-    if (base.review?.[k] !== void 0) rev[k] = base.review[k];
-  }
-  const acc = {
-    version: 1,
-    enforce: base.enforce ?? true,
-    cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
-    roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
-    ...Object.keys(rev).length > 0 ? { review: rev } : {},
-    rules: structuredClone(base.rules)
-  };
-  const fieldSources = {
-    enforce: "default",
-    "cross_family.reviewer": "default",
-    "cross_family.oracle": "default",
-    "roles.oracle": "default",
-    "roles.reviewer": "default",
-    rules: "default",
-    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"]))
-  };
-  const warnings = [];
-  const globalRelaxations = [];
-  let layers = {};
-  let globalHash = null;
-  let repoHash = null;
-  let topSource = "default";
-  let topPath = defaultPath;
-  const globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
-  if (globalPath && existsSync5(globalPath)) {
-    const gParsed = parsePolicyOverlayFile(globalPath, "global");
-    if (!gParsed.ok) return gParsed.err;
-    globalHash = gParsed.sha256;
-    applyLayer(acc, fieldSources, warnings, gParsed.overlay, "global", globalPath);
-    const afterGlobal = validateOwlGatePolicy2(acc);
-    if (!afterGlobal.ok) {
-      const summary = afterGlobal.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-      return failLoad("global", globalPath, `Invalid merged policy after global layer ${globalPath}: ${summary}`, afterGlobal.issues);
-    }
-    if (gParsed.overlay.rules !== void 0 && !hasL2HumanGuardRule(afterGlobal.value)) {
-      return failLoad("global", globalPath, `Global policy ${globalPath} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]);
-    }
-    const rel = detectPolicyRelaxation(
-      { previous: base, next: afterGlobal.value },
-      new PicomatchGlobMatcher()
-    );
-    if (rel.length > 0) {
-      globalRelaxations.push(...rel);
-      warnings.push(`\u5168\u5C40\u7B56\u7565 ${globalPath} \u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981\uFF1A${rel.join("\uFF1B")}`);
-    }
-    layers = { ...layers, global: globalPath };
-    topSource = "global";
-    topPath = globalPath;
-  }
-  if (options?.repoPolicyOverride !== void 0) {
-    if (options.repoPolicyOverride !== null) {
-      const rParsed = parsePolicyOverlayRaw(
-        options.repoPolicyOverride.raw,
-        options.repoPolicyOverride.path,
-        "repo"
-      );
-      if (!rParsed.ok) return rParsed.err;
-      repoHash = rParsed.sha256;
-      applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", options.repoPolicyOverride.path);
-      layers = { ...layers, repo: options.repoPolicyOverride.path };
-      topSource = "repo";
-      topPath = options.repoPolicyOverride.path;
-    }
-  } else {
-    const repoPolicyPath = join5(repoRoot, POLICY_REL_PATH);
-    if (existsSync5(repoPolicyPath)) {
-      const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
-      if (!rParsed.ok) return rParsed.err;
-      repoHash = rParsed.sha256;
-      applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
-      layers = { ...layers, repo: repoPolicyPath };
-      topSource = "repo";
-      topPath = repoPolicyPath;
-    }
-  }
-  const finalChecked = validateOwlGatePolicy2(acc);
-  if (!finalChecked.ok) {
-    const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
-  }
-  return {
-    ok: true,
-    source: topSource,
-    path: topPath,
-    policy: finalChecked.value,
-    layers,
-    hashes: { global: globalHash, repo: repoHash },
-    fieldSources,
-    warnings,
-    globalRelaxations
-  };
-}
-function resolvePolicyForHook(repoRoot, options) {
-  const res = loadPolicy(repoRoot, options);
-  if (res.ok) {
-    return {
-      passThrough: false,
-      source: res.source,
-      path: res.path,
-      policy: res.policy,
-      layers: res.layers,
-      fieldSources: res.fieldSources,
-      globalRelaxations: res.globalRelaxations
-    };
-  }
-  if (res.source === "global") {
-    const fb = loadPolicy(repoRoot, { ...options, ignoreGlobal: true });
-    if (fb.ok) {
-      return {
-        passThrough: false,
-        source: fb.source,
-        path: fb.path,
-        policy: fb.policy,
-        layers: fb.layers,
-        fieldSources: fb.fieldSources,
-        globalRelaxations: fb.globalRelaxations,
-        globalWarning: {
-          path: res.path,
-          notifyTitle: "owlgate: \u5168\u5C40\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565\u5168\u5C40\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09",
-          notifyBody: `${res.error}\u3002\u8BF7\u4FEE\u590D ${res.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`,
-          issues: res.issues
-        }
-      };
-    }
-    return {
-      passThrough: true,
-      path: fb.path,
-      notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09",
-      notifyBody: `${fb.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`,
-      issues: fb.issues
-    };
-  }
-  return {
-    passThrough: true,
-    path: res.path,
-    notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09",
-    notifyBody: `${res.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`,
-    issues: res.issues
-  };
-}
-function loadBundledL2Rules(repoRoot) {
-  const repoRules = join5(repoRoot, "policy", "l2-rules.yaml");
-  if (existsSync5(repoRules)) return loadL2RulesFromYaml(repoRules);
-  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged ? loadL2RulesFromYaml(packaged) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
-}
-
-// src/adapters/git/index.ts
-import { execFileSync } from "node:child_process";
-import { chmodSync as chmodSync2, existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync4, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename, dirname as dirname4, join as join6, resolve as resolve3 } from "node:path";
-var GIT_MAX_BUFFER = 64 * 1024 * 1024;
-function runGit(cwd, args, input) {
-  return execFileSync("git", [...args], {
-    cwd,
-    input,
-    encoding: "utf8",
-    maxBuffer: GIT_MAX_BUFFER,
-    stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"]
-  }).trim();
-}
-function runGitRaw(cwd, args, input) {
-  return execFileSync("git", [...args], {
-    cwd,
-    input,
-    encoding: "utf8",
-    maxBuffer: GIT_MAX_BUFFER,
-    stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"]
-  });
-}
-function isBareGitDir(dir) {
-  return existsSync6(join6(dir, "HEAD")) && existsSync6(join6(dir, "objects"));
-}
-function resolveRepoRoot(cwd) {
-  if (!process.env["GIT_DIR"] && !process.env["GIT_WORK_TREE"]) {
-    let cur = resolve3(cwd);
-    while (true) {
-      if (basename(cur) === ".git") break;
-      if (existsSync6(join6(cur, ".git"))) {
-        return cur;
-      }
-      if (isBareGitDir(cur)) {
-        break;
-      }
-      const parent = dirname4(cur);
-      if (parent === cur) break;
-      cur = parent;
-    }
-  }
-  return runGit(cwd, ["rev-parse", "--show-toplevel"]);
-}
-function resolveDefaultBranch(cwd, fallbackBranch) {
-  try {
-    const raw = runGit(cwd, [
-      "for-each-ref",
-      "--format=%(refname)	%(symref)",
-      "refs/remotes/origin/HEAD",
-      "refs/heads/main",
-      "refs/heads/master",
-      "refs/remotes/origin/main",
-      "refs/remotes/origin/master"
-    ]);
-    const refs = /* @__PURE__ */ new Map();
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line) continue;
-      const [refname, symref = ""] = line.split("	");
-      if (refname) refs.set(refname, symref);
-    }
-    const originHead = refs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) {
-      const name = originHead.slice("refs/remotes/origin/".length);
-      if (name) return name;
-    }
-    for (const candidate of ["main", "master"]) {
-      if (refs.has(`refs/heads/${candidate}`)) return candidate;
-    }
-    for (const candidate of ["main", "master"]) {
-      if (refs.has(`refs/remotes/origin/${candidate}`)) return candidate;
-    }
-  } catch {
-  }
-  if (fallbackBranch) return fallbackBranch;
-  try {
-    return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
-  } catch {
-    return "main";
-  }
-}
-function resolveCurrentBranch(cwd) {
-  return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-}
-function readLinkedGitDirs(repoRoot) {
-  const dotGit = join6(repoRoot, ".git");
-  try {
-    if (!existsSync6(dotGit)) return null;
-    const st = statSync2(dotGit);
-    if (!st.isFile()) return null;
-    const content = readFileSync4(dotGit, "utf8");
-    const m = /^gitdir:\s*(.+)$/m.exec(content);
-    if (!m?.[1]) return null;
-    const gitDir = resolve3(repoRoot, m[1].trim());
-    const commonDirFile = join6(gitDir, "commondir");
-    const commonDir = existsSync6(commonDirFile) ? resolve3(gitDir, readFileSync4(commonDirFile, "utf8").trim()) : gitDir;
-    return { gitDir, commonDir };
-  } catch {
-    return null;
-  }
-}
-function resolveGitConfigPath(cwd) {
-  const dotGit = join6(cwd, ".git");
-  if (existsSync6(dotGit)) {
-    const st = statSync2(dotGit);
-    if (st.isDirectory()) {
-      const cfg = join6(dotGit, "config");
-      return existsSync6(cfg) ? cfg : null;
-    }
-    if (st.isFile()) {
-      const linked = readLinkedGitDirs(cwd);
-      if (!linked) return null;
-      const cfg = join6(linked.commonDir, "config");
-      return existsSync6(cfg) ? cfg : null;
-    }
-  }
-  if (existsSync6(join6(cwd, "HEAD")) && existsSync6(join6(cwd, "config"))) {
-    return join6(cwd, "config");
-  }
-  return null;
-}
-function readOriginUrlFromConfigFile(configPath) {
-  const raw = readFileSync4(configPath, "utf8");
-  if (/^\s*\[(?:include|includeIf)\b/im.test(raw) || /\b(?:insteadOf|pushInsteadOf)\b/i.test(raw)) {
-    return { found: false, url: null };
-  }
-  let inOrigin = false;
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
-    if (trimmed.startsWith("[")) {
-      inOrigin = /^\[remote\s+"origin"\]$/i.test(trimmed);
-      continue;
-    }
-    if (inOrigin) {
-      const m = /^url\s*=\s*(.+)$/i.exec(trimmed);
-      if (m?.[1]) {
-        const val = m[1].trim();
-        if (val.startsWith('"') && val.endsWith('"')) {
-          if (val.includes("\\")) return { found: false, url: null };
-          return { found: true, url: val.slice(1, -1) };
-        }
-        return { found: true, url: val };
-      }
-    }
-  }
-  return { found: false, url: null };
-}
-function resolvePrimaryRepoName(repoRoot) {
-  const dotGit = join6(repoRoot, ".git");
-  try {
-    if (existsSync6(dotGit)) {
-      const linked = readLinkedGitDirs(repoRoot);
-      if (linked) {
-        const base = basename(linked.commonDir);
-        if (base === ".git") return basename(dirname4(linked.commonDir)) || basename(repoRoot);
-        if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
-        return base || basename(repoRoot);
-      }
-    } else {
-      const base = basename(repoRoot);
-      if (base === ".git") return basename(dirname4(repoRoot)) || base;
-      if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
-    }
-  } catch {
-  }
-  return basename(repoRoot);
-}
-function resolveOriginUrl(cwd) {
-  if (!process.env["GIT_DIR"] && !process.env["GIT_CONFIG_GLOBAL"] && !process.env["GIT_CONFIG_PARAMETERS"]) {
-    try {
-      const cfg = resolveGitConfigPath(cwd);
-      if (cfg) {
-        const parsed = readOriginUrlFromConfigFile(cfg);
-        if (parsed.found) return parsed.url;
-      }
-    } catch {
-    }
-  }
-  try {
-    return runGit(cwd, ["remote", "get-url", "origin"]);
-  } catch {
-    return null;
-  }
-}
-function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
-  if (!remoteUrl) return `local/${fallbackName}`;
-  const cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, "");
-  const ssh = /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
-  if (ssh?.[1]) return ssh[1];
-  try {
-    const u = new URL(cleaned);
-    const parts = u.pathname.replace(/^\/+/, "").split("/").filter(Boolean);
-    if (parts.length >= 2) {
-      return parts.slice(-2).join("/");
-    }
-  } catch {
-  }
-  return `local/${fallbackName}`;
-}
-function isCommitAncestor(repoRoot, ancestorRef, descendantRef) {
-  try {
-    runGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function resolveDefaultTargetRef(repoRoot, targetRef) {
-  if (targetRef.includes("/")) return targetRef;
-  const localRef = `refs/heads/${targetRef}`;
-  const remoteRef = `refs/remotes/origin/${targetRef}`;
-  const shortRemoteRef = `origin/${targetRef}`;
-  let localSha = null;
-  let remoteSha = null;
-  try {
-    const raw = runGit(repoRoot, [
-      "for-each-ref",
-      "--format=%(refname)	%(objectname)",
-      localRef,
-      remoteRef
-    ]);
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line) continue;
-      const [refname, sha] = line.split("	");
-      if (refname === localRef && sha) localSha = sha;
-      if (refname === remoteRef && sha) remoteSha = sha;
-    }
-  } catch {
-  }
-  if (!localSha && !remoteSha) {
-    try {
-      localSha = runGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`]);
-    } catch {
-    }
-  }
-  if (localSha && remoteSha) {
-    if (localSha === remoteSha) return targetRef;
-    if (isCommitAncestor(repoRoot, localSha, remoteSha)) return shortRemoteRef;
-    if (isCommitAncestor(repoRoot, remoteSha, localSha)) return targetRef;
-    return shortRemoteRef;
-  }
-  if (remoteSha) return shortRemoteRef;
-  return targetRef;
-}
-function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
-  if (targetRef.includes("/")) {
-    try {
-      return runGit(repoRoot, ["merge-base", targetRef, headRef]);
-    } catch {
-      throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
-    }
-  }
-  const remoteRef = `refs/remotes/origin/${targetRef}`;
-  let localMb = null;
-  let remoteMb = null;
-  try {
-    localMb = runGit(repoRoot, ["merge-base", targetRef, headRef]);
-  } catch {
-  }
-  try {
-    remoteMb = runGit(repoRoot, ["merge-base", remoteRef, headRef]);
-  } catch {
-  }
-  if (localMb && remoteMb) {
-    if (localMb === remoteMb) return localMb;
-    if (isCommitAncestor(repoRoot, localMb, remoteMb)) return remoteMb;
-    if (isCommitAncestor(repoRoot, remoteMb, localMb)) return localMb;
-    return remoteMb;
-  }
-  if (remoteMb) return remoteMb;
-  if (localMb) return localMb;
-  throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
-}
+import { existsSync as existsSync9 } from "node:fs";
 
 // src/apps/cli/commands/review-helpers.ts
-import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { existsSync as existsSync8, readFileSync as readFileSync5 } from "node:fs";
 import { join as join7 } from "node:path";
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   if (explicitBase) {
@@ -15310,7 +15362,7 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync7(packaged)) {
+  if (packaged && existsSync8(packaged)) {
     return { raw: readFileSync5(packaged, "utf8"), path: packaged };
   }
   const embedded = getEmbeddedDefaultPolicyRaw();
@@ -15376,7 +15428,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync7(packaged) ? readFileSync5(packaged, "utf8") : null;
+  return packaged && existsSync8(packaged) ? readFileSync5(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let out = "";
@@ -15443,7 +15495,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return void 0;
   const workingL2Path = join7(repoRoot, "policy", "l2-rules.yaml");
-  const nextL2 = existsSync7(workingL2Path) ? readFileSync5(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const nextL2 = existsSync8(workingL2Path) ? readFileSync5(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return {
@@ -15625,7 +15677,7 @@ function evaluateLocalReviewGate(input) {
         enforceFromGlobalPath = policyRes.layers.global;
       }
     }
-    if (dbPath === ":memory:" || existsSync8(dbPath)) {
+    if (dbPath === ":memory:" || existsSync9(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
         const latest = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch }) ?? store.findLatestCase({
@@ -15726,7 +15778,7 @@ function evaluateLocalReviewGate(input) {
       lazyGlob = glob;
       const loadPackagedOrEmptyL2 = () => {
         const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
-        if (packagedL2 && existsSync8(packagedL2)) {
+        if (packagedL2 && existsSync9(packagedL2)) {
           try {
             return loadL2RulesFromYaml(packagedL2);
           } catch {
@@ -15786,7 +15838,7 @@ function evaluateLocalReviewGate(input) {
           };
         }
       }
-      if (dbPath === ":memory:" || existsSync8(dbPath)) {
+      if (dbPath === ":memory:" || existsSync9(dbPath)) {
         ensurePolicyDiffChecked();
         const effectiveTier = gateRelaxed ? "L2" : risk.tier;
         const carryBaseDetails = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
@@ -15887,16 +15939,16 @@ var BLOCKED_FALLBACK_PATTERNS = [
 ];
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
-  if (typeof event.input?.["cwd"] === "string" && existsSync9(event.input["cwd"])) {
+  if (typeof event.input?.["cwd"] === "string" && existsSync10(event.input["cwd"])) {
     return event.input["cwd"];
   }
   if (event.workspaceId) {
     const resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync9(resolved)) return resolved;
+    if (resolved && existsSync10(resolved)) return resolved;
     const sep = event.workspaceId.indexOf("::");
     if (sep !== -1) {
       const maybePath = event.workspaceId.slice(sep + 2);
-      if (maybePath && existsSync9(maybePath)) return maybePath;
+      if (maybePath && existsSync10(maybePath)) return maybePath;
     }
   }
   return null;
@@ -15936,7 +15988,7 @@ function evaluateToolBeforeHook(event, options) {
 // src/apps/plugin/orca-env.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
 import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync10, lstatSync, mkdirSync as mkdirSync4, readFileSync as readFileSync6, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync11, lstatSync, mkdirSync as mkdirSync4, readFileSync as readFileSync6, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -16013,14 +16065,14 @@ function resolvePluginRoot() {
 }
 function resolveBundledCliEntry(pluginRoot = resolvePluginRoot()) {
   const entry = join8(pluginRoot, "bin", "owlgate.mjs");
-  if (existsSync10(entry) && (existsSync10(join8(pluginRoot, "dist", "owlgate.mjs")) || existsSync10(join8(pluginRoot, "bin", "owlgate.bundle.mjs")))) {
+  if (existsSync11(entry) && (existsSync11(join8(pluginRoot, "dist", "owlgate.mjs")) || existsSync11(join8(pluginRoot, "bin", "owlgate.bundle.mjs")))) {
     return entry;
   }
   return null;
 }
 function resolveLocalCliPath(pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform) {
   const shimPath = platform === "win32" ? join8(process.env["LOCALAPPDATA"] ?? join8(homeDir, "AppData", "Local"), "owlgate", "owlgate.cmd") : join8(homeDir, ".local", "bin", "owlgate");
-  if (existsSync10(shimPath)) return shimPath;
+  if (existsSync11(shimPath)) return shimPath;
   return resolveBundledCliEntry(pluginRoot);
 }
 function parseNextLinkHeader(linkHeader) {
@@ -16227,7 +16279,7 @@ ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync10(file)) {
+  if (process.platform !== "win32" && existsSync11(file)) {
     let resolvedFile = file;
     try {
       resolvedFile = realpathSync3(file);
@@ -16241,8 +16293,8 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
         const cliJs = join8(contentsDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js");
         const helperNode = join8(contentsDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents");
         const appBin = join8(contentsDir, "MacOS", "Orca");
-        const useHelper = existsSync10(helperNode);
-        if (existsSync10(cliJs) && (useHelper || existsSync10(appBin))) {
+        const useHelper = existsSync11(helperNode);
+        if (existsSync11(cliJs) && (useHelper || existsSync11(appBin))) {
           const cleanEnv = { ...baseEnv };
           delete cleanEnv["NODE_OPTIONS"];
           delete cleanEnv["NODE_REPL_EXTERNAL_MODULE"];
@@ -16263,7 +16315,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
         const unsetMatch = /^\s*unset\s+([^\n]+)$/m.exec(script);
         if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1])) {
           const execMatch = /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script);
-          if (execMatch?.[1] && execMatch[2] && existsSync10(execMatch[1]) && existsSync10(execMatch[2])) {
+          if (execMatch?.[1] && execMatch[2] && existsSync11(execMatch[1]) && existsSync11(execMatch[2])) {
             const cleanEnv = { ...baseEnv };
             for (const token of unsetMatch[1].trim().split(/\s+/)) {
               if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) delete cleanEnv[token];
@@ -16363,7 +16415,7 @@ function environmentsFileStamp() {
 }
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync10(filePath)) return [];
+    if (!existsSync11(filePath)) return [];
     const parsed = JSON.parse(readFileSync6(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return [];
     const out = [];
@@ -17945,7 +17997,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   const fileNames = [];
   for (const rel of BUNDLED_CLI_REQUIRED_FILES) {
     const abs = join8(pluginRoot, ...rel.split("/"));
-    if (!existsSync10(abs)) {
+    if (!existsSync11(abs)) {
       return { ok: false, error: `\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u6587\u4EF6\uFF1A${rel}` };
     }
     files[rel] = readFileSync6(abs, "utf8");
@@ -17953,7 +18005,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   }
   for (const rel of BUNDLED_CLI_OPTIONAL_FILES) {
     const abs = join8(pluginRoot, ...rel.split("/"));
-    if (existsSync10(abs)) {
+    if (existsSync11(abs)) {
       files[rel] = readFileSync6(abs, "utf8");
       fileNames.push(rel);
     }
@@ -18214,7 +18266,7 @@ import {
   chmodSync as chmodSync4,
   closeSync,
   copyFileSync,
-  existsSync as existsSync11,
+  existsSync as existsSync12,
   mkdirSync as mkdirSync5,
   openSync,
   readFileSync as readFileSync7,
@@ -18375,7 +18427,7 @@ function ensureRepoBackupExcluded(repoRoot) {
     const rel = execFileSync2("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim();
     const excludePath = resolve5(repoRoot, rel);
     mkdirSync5(dirname6(excludePath), { recursive: true });
-    const existing = existsSync11(excludePath) ? readFileSync7(excludePath, "utf8") : "";
+    const existing = existsSync12(excludePath) ? readFileSync7(excludePath, "utf8") : "";
     const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
     const missing = patterns.filter((p) => !lines.has(p));
     if (missing.length > 0) {
@@ -18390,7 +18442,7 @@ function ensureRepoBackupExcluded(repoRoot) {
 function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
   mkdirSync5(dirname6(filePath), { recursive: true });
   let existingMode = null;
-  if (existsSync11(filePath)) {
+  if (existsSync12(filePath)) {
     if (process.platform !== "win32") {
       try {
         existingMode = statSync4(filePath).mode & 511;
@@ -18472,7 +18524,7 @@ function loadLayerForEdit(input) {
   const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
   if (!resolved.ok) return resolved;
   const targetPath = resolved.path;
-  if (!existsSync11(targetPath)) {
+  if (!existsSync12(targetPath)) {
     const conflict2 = checkExpectedHashValue(targetPath, null, input.expectHash);
     if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
     return { ok: true, targetPath, hash: null, data: {} };
@@ -18740,12 +18792,12 @@ function promotePolicyKeys(input) {
 // src/apps/plugin/v1-panel-service.ts
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync13, readFileSync as readFileSync9 } from "node:fs";
+import { existsSync as existsSync14, readFileSync as readFileSync9 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename as basename2, join as join11 } from "node:path";
 
 // src/adapters/fs/session-tokens.ts
-import { closeSync as closeSync2, existsSync as existsSync12, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync8, readSync, statSync as statSync5 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync13, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync8, readSync, statSync as statSync5 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join10 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
@@ -18863,7 +18915,7 @@ var LocalTranscriptTokenResolver = class {
     if (cached) return cached;
     const dir = join10(this.homeDir, ".claude", "projects", encoded);
     const out = [];
-    if (existsSync12(dir)) {
+    if (existsSync13(dir)) {
       try {
         for (const name of readdirSync2(dir)) {
           if (!name.endsWith(".jsonl")) continue;
@@ -18891,7 +18943,7 @@ var LocalTranscriptTokenResolver = class {
     if (cached) return cached;
     const dir = join10(this.homeDir, ".codex", "sessions", key);
     const out = [];
-    if (existsSync12(dir)) {
+    if (existsSync13(dir)) {
       try {
         for (const name of readdirSync2(dir)) {
           if (!name.endsWith(".jsonl")) continue;
@@ -19334,7 +19386,7 @@ var PROMPT_TEMPLATE_SPECS = [
 function buildPromptTemplatesSummary(repoRoot) {
   return PROMPT_TEMPLATE_SPECS.map((spec) => {
     const customPath = repoRoot ? join11(repoRoot, ".owlgate", "prompts", spec.file) : null;
-    if (customPath && existsSync13(customPath)) {
+    if (customPath && existsSync14(customPath)) {
       return {
         ...spec,
         source: "repo",
@@ -19475,7 +19527,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     }
     const baseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
-    const repos = (repoRoot && !baseRepos.some((r) => r.path === repoRoot) ? [{ path: repoRoot, name: basename2(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos] : [...baseRepos]).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync13(join11(r.path, POLICY_REL_PATH)) }));
+    const repos = (repoRoot && !baseRepos.some((r) => r.path === repoRoot) ? [{ path: repoRoot, name: basename2(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos] : [...baseRepos]).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync14(join11(r.path, POLICY_REL_PATH)) }));
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "\u672C\u5730", kind: "local", reachable: true, stale: false }];
     return {
       hostId: "local",

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
   discoverAntigravityHookPaths,
@@ -8,8 +9,10 @@ import {
   uninstallClientGuidanceHooks,
   type ClientHooksOptions,
 } from "../../../adapters/fs/client-hooks.js";
+import { loadPolicy } from "../../../adapters/fs/policy.js";
+import { resolveRepoRoot } from "../../../adapters/git/index.js";
 import { listInstalledOrcaAgents } from "../../../adapters/orca-cli/index.js";
-import { isActiveWorkerTerminalInDb, readRemindDbState } from "../../../adapters/sqlite/readonly.js";
+import { readRemindDbState } from "../../../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   isSupportedGuidanceAgent,
@@ -20,10 +23,11 @@ import {
   type GuidanceAgentStatus,
   type GuidanceStatusPayload,
 } from "../../../kernel/guidance.js";
-import { DEFAULT_REVIEW_CONFIG } from "../../../kernel/policy.js";
+import { DEFAULT_REVIEW_CONFIG, resolveReviewConfig } from "../../../kernel/policy.js";
 import {
   canInitiateGate,
   DEFAULT_WORKER_LIVENESS_MARGIN_MS,
+  isRunningCaseFresh,
 } from "../../../kernel/review-loop.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -39,17 +43,59 @@ export interface GuidanceRuntimeOptions extends ClientHooksOptions {
   readonly installedAgents?: readonly { readonly id: string; readonly name: string }[];
 }
 
+function resolvePolicyTimeoutMinutes(
+  dir: string | null | undefined,
+  env?: Readonly<Record<string, string | undefined>>,
+): number | null {
+  if (!dir || !existsSync(dir)) return null;
+  let policyRoot = dir;
+  try {
+    policyRoot = resolveRepoRoot(dir);
+  } catch {
+    policyRoot = dir;
+  }
+  const loaded = loadPolicy(policyRoot, env ? { env } : undefined);
+  if (!loaded.ok) return null;
+  return resolveReviewConfig(loaded.policy).timeout_minutes;
+}
+
+export function resolveWorkerLivenessMaxAgeMs(
+  dirs: readonly (string | null | undefined)[],
+  env?: Readonly<Record<string, string | undefined>>,
+  explicitTimeoutMinutes?: number,
+): number {
+  if (explicitTimeoutMinutes !== undefined) {
+    return explicitTimeoutMinutes * 60_000 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
+  }
+  for (const dir of dirs) {
+    const minutes = resolvePolicyTimeoutMinutes(dir, env);
+    if (minutes !== null) {
+      return minutes * 60_000 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
+    }
+  }
+  return DEFAULT_REVIEW_CONFIG.timeout_minutes * 60_000 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
+}
+
 export function checkGateInitiationWithDb(
   ctx: CliRuntimeContext,
-  timeoutMinutes = DEFAULT_REVIEW_CONFIG.timeout_minutes,
+  explicitTimeoutMinutes?: number,
 ): { readonly allowed: true } | { readonly allowed: false; readonly reason: string } {
   const env = ctx.env ?? process.env;
   const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
   const handle = env["ORCA_TERMINAL_HANDLE"]?.trim();
-  const maxAgeMs = timeoutMinutes * 60_000 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
-  const isActiveWorkerTerminal = handle
-    ? isActiveWorkerTerminalInDb(dbPath, handle, Date.now(), maxAgeMs)
-    : false;
+  let isActiveWorkerTerminal = false;
+  if (handle) {
+    const state = readRemindDbState(dbPath, { terminalHandle: handle });
+    if (state?.activeWorkerRound) {
+      const refTs = state.activeWorkerRound.updatedAt || state.activeWorkerRound.startedAt;
+      const maxAgeMs = resolveWorkerLivenessMaxAgeMs(
+        [state.activeWorkerRound.worktreePath, ctx.cwd],
+        env,
+        explicitTimeoutMinutes,
+      );
+      isActiveWorkerTerminal = isRunningCaseFresh(refTs, Date.now(), maxAgeMs);
+    }
+  }
   return canInitiateGate(env, { isActiveWorkerTerminal });
 }
 
@@ -154,7 +200,7 @@ function resolveTargetAgents(
     .filter((id): id is GuidanceAgentId => isSupportedGuidanceAgent(id));
   return {
     ok: true,
-    targets: detectedSupported.length > 0 ? detectedSupported : SUPPORTED_GUIDANCE_AGENTS,
+    targets: detectedSupported,
   };
 }
 
@@ -213,7 +259,15 @@ export function handleGuidance(
       warnings.push(...res.warnings);
     }
 
-    if (sub === "install") {
+    if (targetRes.targets.length === 0) {
+      warnings.push(
+        sub === "install"
+          ? "当前主机未检测到支持自动提醒的已安装 Agent，未写入任何客户端配置。"
+          : "当前主机未检测到支持自动提醒的已安装 Agent，未修改任何客户端配置。",
+      );
+    }
+
+    if (sub === "install" && targetRes.targets.length > 0) {
       const store = new SqliteV1Store(dbPath);
       try {
         store.setSetting("guidance", "1");
