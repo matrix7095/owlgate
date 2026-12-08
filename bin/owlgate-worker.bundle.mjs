@@ -12247,10 +12247,10 @@ function isPosixSafeLauncherPath(p) {
 }
 function buildGuidanceHookCommand(client, event, platform, launcher) {
   if (launcher && platform !== "win32") {
-    if (!isPosixSafeLauncherPath(launcher.interp) || !isPosixSafeLauncherPath(launcher.entry)) {
+    if (!isPosixSafeLauncherPath(launcher.interp) || !isPosixSafeLauncherPath(launcher.entry) || !launcher.path.split(":").every((d) => isPosixSafeLauncherPath(d))) {
       throw new Error("launcher paths must be absolute and free of quotes, backslashes and control characters");
     }
-    const env = launcher.electron ? "ELECTRON_RUN_AS_NODE=1 " : "";
+    const env = `${launcher.electron ? "ELECTRON_RUN_AS_NODE=1 " : ""}PATH='${launcher.path}' `;
     const run = `${env}'${launcher.interp}' '${launcher.entry}' remind --client ${client} --event ${event}`;
     return `[ "\${OWLGATE_ACTIVE:-}" = "1" ] && printf '{}\\n' || { [ -x '${launcher.interp}' ] && [ -f '${launcher.entry}' ] && ${run} || printf '{}\\n'; }`;
   }
@@ -13856,7 +13856,11 @@ function resolveGuidanceLauncher(input) {
     }
   })();
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate \u4E0D\u662F\u7528\u6237\u7EA7\u5B89\u88C5\uFF08\u63D2\u4EF6\u3001\u6258\u7BA1\u5B89\u88C5\u6216 npm \u5168\u5C40\uFF09");
-  return { ok: true, launcher: { interp, entry, electron: input.electron } };
+  const git = resolveExecutable(filterTrustedPath(input.pathEnv, input.cwd), input.cwd, "git");
+  if (!git) return no("\u672A\u627E\u5230\u4ED3\u5E93\u5916\u7684 git");
+  const path = [.../* @__PURE__ */ new Set([dirname2(git), "/usr/bin", "/bin"])].join(":");
+  if (!path.split(":").every((d) => isPosixSafeLauncherPath(d))) return no("git \u8DEF\u5F84\u65E0\u6CD5\u5B89\u5168\u5F15\u7528");
+  return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
 function defaultLauncherInput(homeDir, orcaUserDataDir, platform) {
   return {
@@ -13865,7 +13869,9 @@ function defaultLauncherInput(homeDir, orcaUserDataDir, platform) {
     electron: Boolean(process.versions["electron"]),
     moduleFile: fileURLToPath(import.meta.url),
     homeDir,
-    orcaUserDataDir
+    orcaUserDataDir,
+    pathEnv: process.env["PATH"],
+    cwd: process.cwd()
   };
 }
 function filterTrustedPath(pathValue, cwd) {
@@ -13888,9 +13894,12 @@ function filterTrustedPath(pathValue, cwd) {
   return out;
 }
 function resolveCodexExecutable(trustedPath, cwd) {
+  return resolveExecutable(trustedPath, cwd, "codex");
+}
+function resolveExecutable(trustedPath, cwd, name) {
   const repo = findGitRoot(cwd);
   for (const dir of trustedPath) {
-    const real = realFile(join2(dir, "codex"));
+    const real = realFile(join2(dir, name));
     if (!real) continue;
     if (repo && isWithin(real, repo)) continue;
     try {

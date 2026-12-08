@@ -56,6 +56,9 @@ export interface LauncherResolveInput {
   readonly moduleFile: string;
   readonly homeDir: string;
   readonly orcaUserDataDir: string;
+  /** Caller PATH and cwd: git for the reminder is resolved from PATH outside the caller's checkout. */
+  readonly pathEnv: string | undefined;
+  readonly cwd: string;
 }
 
 export type LauncherResolveResult =
@@ -113,7 +116,12 @@ export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherRe
   })();
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate 不是用户级安装（插件、托管安装或 npm 全局）");
 
-  return { ok: true, launcher: { interp, entry, electron: input.electron } };
+  const git = resolveExecutable(filterTrustedPath(input.pathEnv, input.cwd), input.cwd, "git");
+  if (!git) return no("未找到仓库外的 git");
+  const path = [...new Set([dirname(git), "/usr/bin", "/bin"])].join(":");
+  if (!path.split(":").every((d) => isPosixSafeLauncherPath(d))) return no("git 路径无法安全引用");
+
+  return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
 
 export function defaultLauncherInput(homeDir: string, orcaUserDataDir: string, platform: NodeJS.Platform): LauncherResolveInput {
@@ -124,6 +132,8 @@ export function defaultLauncherInput(homeDir: string, orcaUserDataDir: string, p
     moduleFile: fileURLToPath(import.meta.url),
     homeDir,
     orcaUserDataDir,
+    pathEnv: process.env["PATH"],
+    cwd: process.cwd(),
   };
 }
 
@@ -149,9 +159,13 @@ export function filterTrustedPath(pathValue: string | undefined, cwd: string): s
 }
 
 export function resolveCodexExecutable(trustedPath: readonly string[], cwd: string): string | null {
+  return resolveExecutable(trustedPath, cwd, "codex");
+}
+
+function resolveExecutable(trustedPath: readonly string[], cwd: string, name: string): string | null {
   const repo = findGitRoot(cwd);
   for (const dir of trustedPath) {
-    const real = realFile(join(dir, "codex"));
+    const real = realFile(join(dir, name));
     if (!real) continue;
     if (repo && isWithin(real, repo)) continue;
     try {

@@ -68,6 +68,8 @@ export interface GuidanceHookLauncher {
   readonly interp: string;
   readonly entry: string;
   readonly electron: boolean;
+  /** PATH the reminder runs with (it shells out to git), so project PATH entries cannot inject tools. */
+  readonly path: string;
 }
 
 const POSIX_SAFE_QUOTED_PATH_RE = /^\/[^'\\\u0000-\u001f\u007f]*$/;
@@ -83,10 +85,14 @@ export function buildGuidanceHookCommand(
   launcher?: GuidanceHookLauncher,
 ): string {
   if (launcher && platform !== "win32") {
-    if (!isPosixSafeLauncherPath(launcher.interp) || !isPosixSafeLauncherPath(launcher.entry)) {
+    if (
+      !isPosixSafeLauncherPath(launcher.interp) ||
+      !isPosixSafeLauncherPath(launcher.entry) ||
+      !launcher.path.split(":").every((d) => isPosixSafeLauncherPath(d))
+    ) {
       throw new Error("launcher paths must be absolute and free of quotes, backslashes and control characters");
     }
-    const env = launcher.electron ? "ELECTRON_RUN_AS_NODE=1 " : "";
+    const env = `${launcher.electron ? "ELECTRON_RUN_AS_NODE=1 " : ""}PATH='${launcher.path}' `;
     const run = `${env}'${launcher.interp}' '${launcher.entry}' remind --client ${client} --event ${event}`;
     return `[ "\${OWLGATE_ACTIVE:-}" = "1" ] && printf '{}\\n' || { [ -x '${launcher.interp}' ] && [ -f '${launcher.entry}' ] && ${run} || printf '{}\\n'; }`;
   }
