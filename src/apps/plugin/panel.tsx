@@ -62,8 +62,7 @@ type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
 type RoleKey = "reviewer" | "oracle";
-
-const OWLGATE_ICON_PATH = "assets/icon.png";
+type ModelKind = "model" | "alias" | "group";
 
 interface CandidateDraft {
   readonly agent: string;
@@ -71,68 +70,49 @@ interface CandidateDraft {
   readonly effort: Effort;
   readonly enabled?: boolean;
 }
-
 interface NoticeView {
   readonly tone: Tone;
   readonly title?: string;
   readonly text: string;
 }
+interface ScopedPolicyEntry {
+  readonly hostId: string;
+  readonly scopeKey: string;
+  readonly policy: PolicySummaryView;
+}
+interface DraftState {
+  readonly dirty: boolean;
+  readonly scope: string;
+  readonly baseline: ScopedPolicyEntry | null;
+  readonly enforce: boolean;
+  readonly reviewerFamily: ReviewerFamilyMode;
+  readonly oracleFamily: ReviewerFamilyMode;
+  readonly arbitrateAfter: string;
+  readonly maxRounds: string;
+  readonly rotateRounds: string;
+  readonly rotateTokens: string;
+  readonly oracle: readonly CandidateDraft[];
+  readonly reviewer: readonly CandidateDraft[];
+}
+interface PickerState {
+  readonly open: { readonly role: RoleKey; readonly index: number } | null;
+  readonly agent: string;
+  readonly query: string;
+}
+interface ModelsHostState {
+  readonly hostId: string | null;
+  readonly loading: boolean;
+  readonly fetchedAt: number | null;
+  readonly warnings: readonly string[];
+  readonly error: string | null;
+}
 
-const DEFAULT_HOSTS: readonly HostOptionView[] = [
-  { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
-];
-
-const AGENT_LABELS: Record<string, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  antigravity: "Antigravity",
-  opencode: "OpenCode",
-};
-
-const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode"] as const;
-
-const EFFORT_VALUES: readonly Effort[] = ["low", "medium", "high", "xhigh"];
-
-const FAMILY_MODE_OPTIONS: readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] = [
-  { value: "prefer_cross", label: "优先跨家族" },
-  { value: "require_cross", label: "必须跨家族" },
-  { value: "any", label: "不限家族" },
-];
-
-const PRESENCE_OPTIONS: readonly { readonly value: "online" | "resting"; readonly label: string }[] = [
-  { value: "online", label: "在线（人工拍板）" },
-  { value: "resting", label: "休息托管（Oracle 代理 L1）" },
-];
-
-const PICKER_BOX = {
-  direction: "column",
-  gap: "xs",
-  border: true,
-  radius: "sm",
-  background: "card",
-  padding: "sm",
-} as const;
-
-const RESULT_BOX = {
-  direction: "column",
-  gap: "xs",
-  border: true,
-  radius: "sm",
-  background: "muted",
-  padding: "sm",
-} as const;
-
-const SYSTEM_CARD = {
-  direction: "column",
-  gap: "xs",
-  border: true,
-  radius: "md",
-  background: "card",
-  padding: "sm",
-} as const;
-
-const REQUEST_TIMEOUT_MS = 60_000;
-const INSTALL_REQUEST_TIMEOUT_MS = 120_000;
+const OWLGATE_ICON_PATH = "assets/icon.png";
+const GLOBAL_SCOPE = "__global__";
+const REQ_TIMEOUT_MS = 60_000;
+const INSTALL_TIMEOUT_MS = 120_000;
+const PANEL_MODEL_TTL_MS = 10 * 60_000;
+const STALE_RED_BANNER_MS = 60_000;
 const SNAPSHOT_FRESHNESS_TTL_MS = 45_000;
 const AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const VISIBLE_KEEPALIVE_MS = 60_000;
@@ -144,13 +124,59 @@ export function normalizeWorktreePath(p: string | null | undefined): string {
   if (/^\/+$/.test(s)) return "/";
   if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0]!.toLowerCase()}:/`;
   s = s.replace(/\/+$/, "");
-  if (/^[A-Za-z]:(\/|$)/.test(s)) {
-    s = s.toLowerCase();
-  }
+  if (/^[A-Za-z]:(\/|$)/.test(s)) s = s.toLowerCase();
   return s;
 }
 
-const GLOBAL_SCOPE = "__global__";
+const DEFAULT_HOSTS: readonly HostOptionView[] = [
+  { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+];
+const AGENT_LABELS: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+};
+const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode"] as const;
+const EFFORT_VALUES: readonly Effort[] = ["low", "medium", "high", "xhigh"];
+const FAMILY_MODE_OPTIONS: readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] = [
+  { value: "prefer_cross", label: "优先跨家族" },
+  { value: "require_cross", label: "必须跨家族" },
+  { value: "any", label: "不限家族" },
+];
+const PRESENCE_OPTIONS: readonly { readonly value: "online" | "resting"; readonly label: string }[] = [
+  { value: "online", label: "在线（人工拍板）" },
+  { value: "resting", label: "休息托管（Oracle 代理 L1）" },
+];
+const KIND_ORDER: Record<ModelKind, number> = { model: 0, alias: 1, group: 2 };
+const KIND_BADGES: Record<ModelKind, string | undefined> = { model: undefined, alias: "跟随最新", group: "路由组" };
+const CARD_BASE = { direction: "column", gap: "xs", border: true, padding: "sm" } as const;
+const PICKER_BOX = { ...CARD_BASE, radius: "sm", background: "card" } as const;
+const RESULT_BOX = { ...CARD_BASE, radius: "sm", background: "muted" } as const;
+const SYSTEM_CARD = { ...CARD_BASE, radius: "md", background: "card" } as const;
+const UNINSTALLABLE_GUIDANCE_STATES = new Set<GuidanceAgentState>([
+  "active",
+  "needs_trust",
+  "disabled_by_user",
+  "paused_by_switch",
+]);
+
+const EMPTY_DRAFT: DraftState = {
+  dirty: false,
+  scope: GLOBAL_SCOPE,
+  baseline: null,
+  enforce: true,
+  reviewerFamily: "prefer_cross",
+  oracleFamily: "prefer_cross",
+  arbitrateAfter: "3",
+  maxRounds: "6",
+  rotateRounds: "3",
+  rotateTokens: "400000",
+  oracle: [],
+  reviewer: [],
+};
+const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
+
 const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
 const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
 const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
@@ -166,10 +192,10 @@ const conflictRetryAtom = atom<{
   readonly scopeKey: string;
   readonly patch: PolicySavePatch;
 } | null>(null);
+const selectedHostAtom = atom<string>("activeHost", "local", { persist: "storage" });
 const pendingScopeAtom = atom<string | null>(null);
 const scopedLoadingAtom = atom<boolean>(false);
-const scopedPolicyAtom = atom<{ readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView } | null>(null);
-const selectedHostAtom = atom<string>("activeHost", "local", { persist: "storage" });
+const scopedPolicyAtom = atom<ScopedPolicyEntry | null>(null);
 const selectedRepoAtom = atom<string>("");
 const knownHostsAtom = atom<readonly HostOptionView[]>(DEFAULT_HOSTS);
 const snapshotAtom = atom<V1PanelSnapshot | null>(null);
@@ -179,69 +205,36 @@ const staleSnapshotAtom = atom<boolean>(false);
 const liveSnapshotAtom = atom<boolean>(false);
 const staleClockTickAtom = atom<number>(0);
 const lastFetchErrorAtom = atom<string | null>(null);
-let staleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingActionAtom = atom<string | null>(null);
 const noticeAtom = atom<NoticeView | null>(null);
-
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
-const modelsStateAtom = atom<{
+interface DiagHostState {
   readonly hostId: string | null;
   readonly loading: boolean;
-  readonly fetchedAt: number | null;
-  readonly warnings: readonly string[];
+  readonly count: number;
+  readonly reportText: string;
+}
+interface GuidanceHostState {
+  readonly hostId: string | null;
+  readonly loading: boolean;
+  readonly status: GuidanceStatusPayload | null;
   readonly error: string | null;
-}>({
+}
+type CachedModelsEntry = Omit<ModelsHostState, "hostId" | "loading"> & { readonly models: readonly ModelOptionView[] };
+
+const modelsStateAtom = atom<ModelsHostState>({
   hostId: null,
   loading: false,
   fetchedAt: null,
   warnings: [],
   error: null,
 });
+const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false, count: 0, reportText: "" });
+const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false, status: null, error: null });
+const draftAtom = atom<DraftState>(EMPTY_DRAFT);
+const pickerAtom = atom<PickerState>(CLOSED_PICKER);
 
-const diagStateAtom = atom<{
-  readonly hostId: string | null;
-  readonly loading: boolean;
-  readonly count: number;
-  readonly reportText: string;
-}>({
-  hostId: null,
-  loading: false,
-  count: 0,
-  reportText: "",
-});
-
-const guidanceStateAtom = atom<{
-  readonly hostId: string | null;
-  readonly loading: boolean;
-  readonly status: GuidanceStatusPayload | null;
-  readonly error: string | null;
-}>({
-  hostId: null,
-  loading: false,
-  status: null,
-  error: null,
-});
-
-const draftDirtyAtom = atom<boolean>(false);
-const draftScopeAtom = atom<string>(GLOBAL_SCOPE);
-const draftBaselineAtom = atom<{
-  readonly hostId: string;
-  readonly scopeKey: string;
-  readonly policy: PolicySummaryView;
-} | null>(null);
-const draftEnforceAtom = atom<boolean>(true);
-const draftReviewerFamilyAtom = atom<ReviewerFamilyMode>("prefer_cross");
-const draftOracleFamilyAtom = atom<ReviewerFamilyMode>("prefer_cross");
-const draftArbitrateAfterAtom = atom<string>("3");
-const draftMaxRoundsAtom = atom<string>("6");
-const draftRotateRoundsAtom = atom<string>("3");
-const draftRotateTokensAtom = atom<string>("400000");
-const draftOracleAtom = atom<readonly CandidateDraft[]>([]);
-const draftReviewerAtom = atom<readonly CandidateDraft[]>([]);
-const openPickerAtom = atom<{ readonly role: RoleKey; readonly index: number } | null>(null);
-const pickerAgentAtom = atom<string>("");
-const pickerQueryAtom = atom<string>("");
-
+let staleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
 let snapshotSeq = 0;
 let hostSwitchSeq = 0;
 let modelsSeq = 0;
@@ -285,11 +278,7 @@ function clearAutoFollowRefreshTimer(): void {
 
 function syncWorkerActiveHost(hostId: string, repoRoot?: string | null): void {
   void plugin
-    .request(
-      "v1.activeHost.set",
-      { hostId, ...(repoRoot ? { repoRoot } : {}) },
-      { timeoutMs: 3_000 },
-    )
+    .request("v1.activeHost.set", { hostId, ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 3_000 })
     .catch(() => {});
 }
 
@@ -318,8 +307,7 @@ function syncKeepAliveTimer(visible: boolean): void {
       clearKeepAliveTimer();
       return;
     }
-    const curHost = read(selectedHostAtom) || "local";
-    if (curHost === "local" || read(refreshingAtom)) return;
+    if (curHost() === "local" || read(refreshingAtom)) return;
     void refreshSnapshot(undefined, false, { silent: true });
   }, VISIBLE_KEEPALIVE_MS);
   if (typeof keepAliveTimer === "object" && keepAliveTimer !== null && "unref" in keepAliveTimer) {
@@ -343,91 +331,47 @@ function resolveWorktreeDisplayName(
   return parts[parts.length - 1] ?? path;
 }
 
-const cachedModelsByHost = new Map<
-  string,
-  {
-    readonly models: readonly ModelOptionView[];
-    readonly fetchedAt: number | null;
-    readonly warnings: readonly string[];
-    readonly error: string | null;
-  }
->();
-const PANEL_MODEL_TTL_MS = 10 * 60_000;
+const cachedModelsByHost = new Map<string, CachedModelsEntry>();
 const cachedDiagByHost = new Map<string, { readonly count: number; readonly reportText: string }>();
+
+const curHost = (): string => read(selectedHostAtom) || "local";
+const curScopeRaw = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
+const normalizeTab = (raw: string): PanelTab => (raw === "oracle" || raw === "settings" ? raw : "reviewer");
+const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
+const normalizeSettingsTab = (raw: string): SettingsTab => (raw === "system" ? "system" : "review");
+const normalizeEffort = (raw: string | undefined, fallback: Effort): Effort =>
+  raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh" ? raw : fallback;
+const normalizeFamilyMode = (raw: string | undefined): ReviewerFamilyMode =>
+  raw === "require_cross" || raw === "any" ? raw : "prefer_cross";
+const errMsg = (err: unknown, fallback: string): string => (err instanceof Error ? err.message : fallback);
+const agentLabel = (agent: string): string => (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : agent);
 
 function needsModelRefresh(hostId: string): boolean {
   const ms = read(modelsStateAtom);
   if (ms.loading && ms.hostId === hostId) return false;
-  if (ms.hostId !== hostId) return true;
-  if (ms.fetchedAt === null) return true;
-  return Date.now() - ms.fetchedAt >= PANEL_MODEL_TTL_MS;
+  return ms.hostId !== hostId || ms.fetchedAt === null || Date.now() - ms.fetchedAt >= PANEL_MODEL_TTL_MS;
 }
 
-const normalizeTab = (raw: string): PanelTab =>
-  raw === "oracle" || raw === "settings" ? raw : "reviewer";
-
-const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
-
-const normalizeSettingsTab = (raw: string): SettingsTab =>
-  raw === "system" ? "system" : "review";
-
-function normalizeEffort(raw: string | undefined, fallback: Effort): Effort {
-  if (raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh") return raw;
-  return fallback;
-}
-
-function normalizeFamilyMode(raw: string | undefined): ReviewerFamilyMode {
-  if (raw === "require_cross" || raw === "any") return raw;
-  return "prefer_cross";
-}
-
-/** Resolve a bundled official brand PNG icon path for an agent/model, adapting monochrome marks to light/dark themes. */
 export function modelIconPath(agent: string, model: string, isDark: boolean): string | null {
   const a = agent.trim().toLowerCase();
   const m = model.trim().toLowerCase();
+  const themed = (base: string) => `assets/icons/${base}-${isDark ? "dark" : "light"}.png`;
   if (a === "antigravity") return "assets/icons/antigravity.png";
-  if (
-    a === "claude" ||
-    m.includes("claude") ||
-    m.includes("opus") ||
-    m.includes("sonnet") ||
-    m.includes("haiku")
-  ) {
-    return "assets/icons/claude.png";
+  if (a === "claude" || /claude|opus|sonnet|haiku/.test(m)) return "assets/icons/claude.png";
+  if (a === "codex" || /gpt|codex|(?:^|[/-])o[134](?:$|[.-])/.test(m)) return themed("openai");
+  for (const name of ["gemini", "deepseek", "qwen"] as const) {
+    if (m.includes(name)) return `assets/icons/${name}.png`;
   }
-  if (
-    a === "codex" ||
-    m.includes("gpt") ||
-    m.includes("codex") ||
-    /(?:^|[/-])o[134](?:$|[.-])/.test(m)
-  ) {
-    return isDark ? "assets/icons/openai-dark.png" : "assets/icons/openai-light.png";
-  }
-  if (m.includes("gemini")) return "assets/icons/gemini.png";
-  if (m.includes("deepseek")) return "assets/icons/deepseek.png";
-  if (m.includes("qwen")) return "assets/icons/qwen.png";
-  if (a === "grok" || m.includes("grok")) {
-    return isDark ? "assets/icons/grok-dark.png" : "assets/icons/grok-light.png";
-  }
-  if (a === "opencode") {
-    return isDark ? "assets/icons/opencode-dark.png" : "assets/icons/opencode-light.png";
-  }
-  return null;
+  if (a === "grok" || m.includes("grok")) return themed("grok");
+  return a === "opencode" ? themed("opencode") : null;
 }
 
-function parseAgentAndModel(
-  agent: string | null | undefined,
-  modelLabel: string | null | undefined,
-): { readonly agent: string; readonly model: string } {
-  const rawLabel = (modelLabel ?? "").trim();
-  const slashIdx = rawLabel.indexOf("/");
-  if (slashIdx > 0) {
-    return {
-      agent: (agent ?? rawLabel.slice(0, slashIdx)).trim(),
-      model: rawLabel.slice(slashIdx + 1).trim(),
-    };
-  }
-  return { agent: (agent ?? "").trim(), model: rawLabel };
+function parseAgentAndModel(agent: string | null | undefined, modelLabel: string | null | undefined) {
+  const raw = (modelLabel ?? "").trim();
+  const idx = raw.indexOf("/");
+  return idx > 0
+    ? { agent: (agent ?? raw.slice(0, idx)).trim(), model: raw.slice(idx + 1).trim() }
+    : { agent: (agent ?? "").trim(), model: raw };
 }
 
 function cleanCatalogWarningLine(raw: string): string {
@@ -436,11 +380,8 @@ function cleanCatalogWarningLine(raw: string): string {
   if (!match) return trimmed;
   const prefix = match[1]!;
   let rest = match[2]!.trim();
-  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const dupRe = new RegExp(`^${escaped}\\s*[:：]\\s*`, "i");
-  while (dupRe.test(rest)) {
-    rest = rest.replace(dupRe, "").trim();
-  }
+  const dupRe = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[:：]\\s*`, "i");
+  while (dupRe.test(rest)) rest = rest.replace(dupRe, "").trim();
   return `${prefix}: ${rest}`;
 }
 
@@ -449,16 +390,11 @@ function parseCatalogWarnings(res: V1ModelsListResponse | null | undefined): rea
   if (Array.isArray(res.warnings) && res.warnings.length > 0) {
     return res.warnings.map(cleanCatalogWarningLine).filter(Boolean);
   }
-  if (typeof res.error === "string" && res.error.trim().length > 0) {
-    return res.error
-      .split(";")
-      .map(cleanCatalogWarningLine)
-      .filter(Boolean);
+  if (typeof res.error === "string" && res.error.trim()) {
+    return res.error.split(";").map(cleanCatalogWarningLine).filter(Boolean);
   }
   return [];
 }
-
-type ModelKind = "model" | "alias" | "group";
 
 const modelKind = (m: ModelOptionView): ModelKind =>
   m.model.startsWith("group/") || m.model.includes("/group/")
@@ -466,36 +402,20 @@ const modelKind = (m: ModelOptionView): ModelKind =>
     : !/\d/.test(m.model) && !m.model.includes("-") && !m.model.includes("/")
       ? "alias"
       : "model";
-
-const KIND_ORDER: Record<ModelKind, number> = { model: 0, alias: 1, group: 2 };
-const KIND_BADGES: Record<ModelKind, string | undefined> = {
-  model: undefined,
-  alias: "跟随最新",
-  group: "路由组",
-};
-
-function sortModels(list: readonly ModelOptionView[]): ModelOptionView[] {
-  return [...list].sort((a, b) => KIND_ORDER[modelKind(a)] - KIND_ORDER[modelKind(b)]);
-}
-
-function modelDisplayName(m: ModelOptionView): string {
-  return (
-    (m.label ?? m.model)
-      .replace(/\s*·\s*routing group$/i, "")
-      .replace(/^Group\s+/i, "")
-      .trim() || m.model
-  );
-}
+const sortModels = (list: readonly ModelOptionView[]): ModelOptionView[] =>
+  [...list].sort((a, b) => KIND_ORDER[modelKind(a)] - KIND_ORDER[modelKind(b)]);
+const modelDisplayName = (m: ModelOptionView): string =>
+  (m.label ?? m.model).replace(/\s*·\s*routing group$/i, "").replace(/^Group\s+/i, "").trim() || m.model;
 
 function formatTokens(tokens: number | null | undefined): string {
-  if (tokens === null || tokens === undefined || !Number.isFinite(tokens)) return "—";
+  if (tokens == null || !Number.isFinite(tokens)) return "—";
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
   return String(Math.round(tokens));
 }
 
 function formatDurationMs(ms: number | null | undefined): string | null {
-  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 1_000) return null;
+  if (ms == null || !Number.isFinite(ms) || ms < 1_000) return null;
   const totalSec = Math.round(ms / 1_000);
   if (totalSec < 60) return `${totalSec}s`;
   const min = Math.floor(totalSec / 60);
@@ -520,135 +440,162 @@ function resolveRowDurationMs(row: {
   }
   const startMs = Date.parse(row.startedAt);
   if (!Number.isFinite(startMs)) return null;
-  if (row.running) {
-    const elapsed = Date.now() - startMs;
-    return elapsed >= 1_000 ? elapsed : null;
-  }
-  const endMs = Date.parse(row.endedAt ?? row.updatedAt);
-  if (!Number.isFinite(endMs) || endMs <= startMs) return null;
-  return endMs - startMs;
+  const delta = (row.running ? Date.now() : Date.parse(row.endedAt ?? row.updatedAt)) - startMs;
+  return Number.isFinite(delta) && delta >= 1_000 ? delta : null;
 }
 
-function formatReviewerBadge(row: ReviewerRowView): string {
-  if (row.running) return "审查中";
-  const st = row.status.toLowerCase();
-  if (st === "pass") return "通过";
-  if (st === "block") return "驳回";
-  if (st === "skipped") return row.userSkipped ? "用户跳过" : "已跳过";
-  if (st === "human") return "待人工";
-  if (st === "tampered") return "工作区已改";
-  if (st === "error") return "异常";
-  return "待处理";
-}
+const REVIEWER_BADGE_MAP: Record<string, string> = {
+  pass: "通过",
+  block: "驳回",
+  human: "待人工",
+  tampered: "工作区已改",
+  error: "异常",
+};
+const ORACLE_CONCLUSION_MAP: Record<string, string> = {
+  APPROVE: "通过",
+  APPROVED: "通过",
+  PASS: "通过",
+  REVISE: "需修改",
+  REJECTED: "需修改",
+  DENY: "需修改",
+  RULED: "已裁决",
+  ESCALATE_HUMAN: "待人工",
+  ESCALATED: "待人工",
+  HUMAN: "待人工",
+  DECIDE: "已决策",
+  DECIDED: "已决策",
+  ERROR: "异常",
+  FAILED: "异常",
+};
+const ORACLE_STATUS_MAP: Record<string, string> = {
+  approve: "通过",
+  revise: "需修改",
+  decided: "已决策",
+  human: "待人工",
+  error: "异常",
+};
+const STATUS_TONE_MAP: Record<string, Tone> = {
+  pass: "success",
+  approve: "success",
+  decided: "success",
+  block: "danger",
+  revise: "danger",
+  tampered: "danger",
+  error: "danger",
+  human: "warning",
+  skipped: "warning",
+  running: "accent",
+};
+const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; readonly label: string }> = {
+  active: { tone: "success", label: "已生效" },
+  needs_trust: { tone: "warning", label: "待确认信任" },
+  disabled_by_user: { tone: "neutral", label: "已被禁用" },
+  partial: { tone: "warning", label: "部分生效" },
+  paused_by_switch: { tone: "neutral", label: "已关闭" },
+  not_installed: { tone: "neutral", label: "未安装" },
+  unsupported: { tone: "neutral", label: "暂不支持" },
+};
+
+const statusTone = (status: string): Tone =>
+  Object.hasOwn(STATUS_TONE_MAP, status) ? STATUS_TONE_MAP[status]! : "neutral";
+const formatReviewerBadge = (row: ReviewerRowView): string =>
+  row.running
+    ? "审查中"
+    : row.status.toLowerCase() === "skipped"
+      ? row.userSkipped
+        ? "用户跳过"
+        : "已跳过"
+      : (REVIEWER_BADGE_MAP[row.status.toLowerCase()] ?? "待处理");
 
 function formatOracleBadge(row: OracleRowView): string {
   if (row.running) return "运行中";
   const c = row.conclusion.trim();
   const up = c.toUpperCase();
-  if (up === "APPROVE" || up === "APPROVED" || up === "PASS") return "通过";
-  if (up === "REVISE" || up === "REJECTED" || up === "DENY") return "需修改";
-  if (up === "RULED") return "已裁决";
-  if (up === "ESCALATE_HUMAN" || up === "ESCALATED" || up === "HUMAN") return "待人工";
-  if (up.startsWith("DECIDE ") || up === "DECIDE" || up === "DECIDED") return "已决策";
-  if (up === "ERROR" || up === "FAILED") return "异常";
-  const st = row.status.toLowerCase();
-  if (st === "approve") return "通过";
-  if (st === "revise") return "需修改";
-  if (st === "decided") return "已决策";
-  if (st === "human") return "待人工";
-  if (st === "error") return "异常";
-  return c || "完成";
+  if (up.startsWith("DECIDE ")) return "已决策";
+  return ORACLE_CONCLUSION_MAP[up] ?? ORACLE_STATUS_MAP[row.status.toLowerCase()] ?? (c || "完成");
 }
 
-function oracleKindTone(kind: OracleRowView["kind"]): Tone {
-  if (kind === "plan") return "accent";
-  if (kind === "arbitrate") return "warning";
-  return "neutral";
-}
+const oracleKindTone = (kind: OracleRowView["kind"]): Tone =>
+  kind === "plan" ? "accent" : kind === "arbitrate" ? "warning" : "neutral";
+const formatOracleTitle = (row: OracleRowView): string =>
+  row.kind === "arbitrate" ? row.title.trim().replace(/^仲裁\s+/, "") || row.title.trim() : row.title.trim();
 
-function formatOracleTitle(row: OracleRowView): string {
-  const raw = row.title.trim();
-  if (row.kind === "arbitrate") {
-    return raw.replace(/^仲裁\s+/, "") || raw;
-  }
-  return raw;
-}
-
-function reviewerMetaText(row: ReviewerRowView, catalog: readonly ModelOptionView[]): string {
+function formatRowMeta(
+  row: {
+    readonly agent: string | null;
+    readonly modelLabel: string;
+    readonly totalTokens: number | null;
+    readonly status: string;
+    readonly running: boolean;
+    readonly durationMs?: number | null;
+    readonly startedAt: string;
+    readonly endedAt?: string | null;
+    readonly updatedAt: string;
+  },
+  catalog: readonly ModelOptionView[],
+  prefix?: string,
+): string {
   const parsed = parseAgentAndModel(row.agent, row.modelLabel);
   const found = catalog.find((m) => m.agent === parsed.agent && m.model === parsed.model);
   const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
-  const parts: string[] = [];
-  if (mName && mName !== "—") parts.push(mName);
   const dur = formatDurationMs(resolveRowDurationMs(row));
-  if (dur) parts.push(dur);
   const tok = formatTokens(row.totalTokens);
-  if (tok !== "—") parts.push(`${tok} tok`);
-  return parts.join(" · ");
+  return [prefix, mName && mName !== "—" ? mName : "", dur ?? "", tok !== "—" ? `${tok} tok` : ""]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function oracleSubtitle(row: OracleRowView, catalog: readonly ModelOptionView[]): string {
-  const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-  const found = catalog.find((m) => m.agent === parsed.agent && m.model === parsed.model);
-  const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
-  const parts: string[] = [];
   const c = row.conclusion.trim();
-  if (c.toUpperCase().startsWith("DECIDE ")) {
-    const optId = c.slice(7).trim();
-    if (optId) parts.push(optId);
-  }
-  if (mName && mName !== "—") parts.push(mName);
-  const dur = formatDurationMs(resolveRowDurationMs(row));
-  if (dur) parts.push(dur);
-  const tok = formatTokens(row.totalTokens);
-  if (tok !== "—") parts.push(`${tok} tok`);
-  return parts.join(" · ") || row.kindLabel;
-}
-
-function statusTone(status: string): Tone {
-  if (status === "pass" || status === "approve" || status === "decided") return "success";
-  if (status === "block" || status === "revise" || status === "tampered" || status === "error") {
-    return "danger";
-  }
-  if (status === "human" || status === "skipped") return "warning";
-  if (status === "running") return "accent";
-  return "neutral";
+  const optId = c.toUpperCase().startsWith("DECIDE ") ? c.slice(7).trim() : "";
+  return formatRowMeta(row, catalog, optId || undefined) || row.kindLabel;
 }
 
 function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string, hostId?: string): void {
-  const effectiveScope = scopeKey ?? (read(settingsScopeAtom) || GLOBAL_SCOPE);
-  const effectiveHost = hostId ?? (read(selectedHostAtom) || "local");
-  set(draftEnforceAtom, pol.enforce);
-  set(draftReviewerFamilyAtom, normalizeFamilyMode(pol.crossFamily?.reviewer ?? pol.review?.reviewer_family ?? pol.reviewerFamily));
-  set(draftOracleFamilyAtom, normalizeFamilyMode(pol.crossFamily?.oracle ?? "prefer_cross"));
-  set(draftArbitrateAfterAtom, String(pol.review?.arbitrate_after ?? 3));
-  set(draftMaxRoundsAtom, String(pol.review?.max_rounds ?? 6));
-  set(draftRotateRoundsAtom, String(pol.review?.rotate_after_rounds ?? 3));
-  set(draftRotateTokensAtom, String(pol.review?.rotate_after_tokens ?? 400_000));
-  set(draftOracleAtom, pol.oracleCandidates.map((c) => ({ agent: c.agent, model: c.model, effort: normalizeEffort(c.effort, "xhigh"), ...(c.enabled === false ? { enabled: false } : {}) })));
-  set(draftReviewerAtom, pol.reviewerCandidates.map((c) => ({ agent: c.agent, model: c.model, effort: normalizeEffort(c.effort, "high"), ...(c.enabled === false ? { enabled: false } : {}) })));
-  set(draftScopeAtom, effectiveScope);
-  set(draftBaselineAtom, { hostId: effectiveHost, scopeKey: effectiveScope, policy: pol });
-  set(draftDirtyAtom, false);
+  const effectiveScope = scopeKey ?? curScopeRaw();
+  const effectiveHost = hostId ?? curHost();
+  const toDraft = (list: readonly PolicyCandidateView[], fallback: Effort): CandidateDraft[] =>
+    list.map((c) => ({
+      agent: c.agent,
+      model: c.model,
+      effort: normalizeEffort(c.effort, fallback),
+      ...(c.enabled === false ? { enabled: false } : {}),
+    }));
+  set(draftAtom, {
+    dirty: false,
+    scope: effectiveScope,
+    baseline: { hostId: effectiveHost, scopeKey: effectiveScope, policy: pol },
+    enforce: pol.enforce,
+    reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer ?? pol.review?.reviewer_family ?? pol.reviewerFamily),
+    oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle ?? "prefer_cross"),
+    arbitrateAfter: String(pol.review?.arbitrate_after ?? 3),
+    maxRounds: String(pol.review?.max_rounds ?? 6),
+    rotateRounds: String(pol.review?.rotate_after_rounds ?? 3),
+    rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
+    oracle: toDraft(pol.oracleCandidates, "xhigh"),
+    reviewer: toDraft(pol.reviewerCandidates, "high"),
+  });
 }
 
 async function loadScopedPolicy(scopeKey: string, opts: { readonly preserveDirty?: boolean } = {}): Promise<void> {
-  const hostId = read(selectedHostAtom) || "local";
+  const hostId = curHost();
   const seq = ++scopedSeq;
   const isGlobal = scopeKey === GLOBAL_SCOPE;
+  const shouldKeepDirty = () => {
+    const d = read(draftAtom);
+    return Boolean(opts.preserveDirty && d.dirty && d.scope === scopeKey);
+  };
   set(scopedLoadingAtom, true);
   try {
     const res = await plugin.request<V1ConfigShowResponse | null>(
       "v1.config.show",
       { hostId, scope: isGlobal ? "global" : "repo", ...(!isGlobal ? { repoRoot: scopeKey } : {}) },
-      { timeoutMs: REQUEST_TIMEOUT_MS },
+      { timeoutMs: REQ_TIMEOUT_MS },
     );
-    if (seq !== scopedSeq || (read(selectedHostAtom) || "local") !== hostId || (read(settingsScopeAtom) || GLOBAL_SCOPE) !== scopeKey) return;
+    if (seq !== scopedSeq || curHost() !== hostId || curScopeRaw() !== scopeKey) return;
     if (res?.policy) {
       set(scopedPolicyAtom, { hostId, scopeKey, policy: res.policy });
-      if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
-        syncDraftFromPolicy(res.policy, scopeKey, hostId);
-      }
+      if (!shouldKeepDirty()) syncDraftFromPolicy(res.policy, scopeKey, hostId);
       return;
     }
   } catch {
@@ -656,17 +603,16 @@ async function loadScopedPolicy(scopeKey: string, opts: { readonly preserveDirty
     if (seq === scopedSeq) set(scopedLoadingAtom, false);
   }
   const fallback = read(snapshotAtom)?.policy;
-  if (seq === scopedSeq && fallback && (read(selectedHostAtom) || "local") === hostId && (read(settingsScopeAtom) || GLOBAL_SCOPE) === scopeKey) {
-    if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
-      syncDraftFromPolicy(fallback, scopeKey, hostId);
-    }
+  if (seq === scopedSeq && fallback && curHost() === hostId && curScopeRaw() === scopeKey && !shouldKeepDirty()) {
+    syncDraftFromPolicy(fallback, scopeKey, hostId);
   }
 }
 
-const STALE_RED_BANNER_MS = 60_000;
-
 function clearStaleDeadlineTimer(): void {
-  if (staleDeadlineTimer !== null) { clearTimeout(staleDeadlineTimer); staleDeadlineTimer = null; }
+  if (staleDeadlineTimer !== null) {
+    clearTimeout(staleDeadlineTimer);
+    staleDeadlineTimer = null;
+  }
 }
 
 function scheduleStaleDeadline(snap: V1PanelSnapshot | null, isStale: boolean): void {
@@ -683,30 +629,27 @@ function scheduleStaleDeadline(snap: V1PanelSnapshot | null, isStale: boolean): 
 }
 
 function formatClockTime(iso: string | null | undefined): string {
-  if (!iso) return "未知时间";
-  const ms = Date.parse(iso);
+  const ms = iso ? Date.parse(iso) : Number.NaN;
   if (!Number.isFinite(ms)) return "未知时间";
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function formatLatencySec(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms)) return "—";
-  if (ms < 1_000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1_000).toFixed(1)} s`;
-}
+const formatLatencySec = (ms: number | null | undefined): string =>
+  ms == null || !Number.isFinite(ms) ? "—" : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`;
 
-function abbreviateHomePath(p: string): string {
-  return p
+const abbreviateHomePath = (p: string): string =>
+  p
     .replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+)(?=\/|$)/, "~")
     .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");
-}
 
 function normalizeScopePath(p: string): string {
-  const trimmed = p.replace(/[\\/]+$/, "");
-  const isWin = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
-  return isWin ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+  const t = p.replace(/[\\/]+$/, "");
+  const isWin = /^[A-Za-z]:[\\/]/.test(t) || t.startsWith("\\\\") || t.startsWith("//");
+  return isWin ? t.replace(/\//g, "\\").toLowerCase() : t;
 }
+
+const sameScopePath = (a: string, b: string): boolean => a === b || normalizeScopePath(a) === normalizeScopePath(b);
 
 function canonicalizeScopeKey(
   rawScope: string,
@@ -714,23 +657,30 @@ function canonicalizeScopeKey(
   hiddenRepoPaths?: readonly string[],
 ): string {
   if (!rawScope || rawScope === GLOBAL_SCOPE) return GLOBAL_SCOPE;
-  const norm = normalizeScopePath(rawScope);
-  const exact = repos.find((r) => r.path === rawScope || normalizeScopePath(r.path) === norm);
+  const exact = repos.find((r) => sameScopePath(r.path, rawScope));
   if (exact) return exact.path;
-  if (hiddenRepoPaths?.some((h) => h === rawScope || normalizeScopePath(h) === norm)) {
-    return GLOBAL_SCOPE;
-  }
-  const aliased = repos.find((r) =>
-    r.aliasPaths?.some((a) => a === rawScope || normalizeScopePath(a) === norm),
+  if (hiddenRepoPaths?.some((h) => sameScopePath(h, rawScope))) return GLOBAL_SCOPE;
+  return repos.find((r) => r.aliasPaths?.some((a) => sameScopePath(a, rawScope)))?.path ?? rawScope;
+}
+
+function resolveActiveScope(rawScope: string, snap: V1PanelSnapshot | null, hostId: string, hostChanged: boolean) {
+  const draft = read(draftAtom);
+  const isRawHidden = Boolean(
+    rawScope !== GLOBAL_SCOPE && snap?.hiddenRepoPaths?.some((h) => sameScopePath(h, rawScope)),
   );
-  return aliased ? aliased.path : rawScope;
+  const dirtyForRawScope = Boolean(
+    !hostChanged && !isRawHidden && draft.dirty && draft.scope === rawScope && draft.baseline?.hostId === hostId,
+  );
+  const scopeKey = dirtyForRawScope
+    ? rawScope
+    : canonicalizeScopeKey(rawScope, snap?.repos ?? [], snap?.hiddenRepoPaths);
+  return { scopeKey, dirtyForRawScope };
 }
 
 function formatRepoPolicyFilePath(scopeRoot: string, layerRepoPath: string | null | undefined): string {
-  if (layerRepoPath && layerRepoPath.trim()) return abbreviateHomePath(layerRepoPath);
+  if (layerRepoPath?.trim()) return abbreviateHomePath(layerRepoPath);
   const sep = /^[A-Za-z]:[\\/]/.test(scopeRoot) || scopeRoot.startsWith("\\\\") ? "\\" : "/";
-  const base = scopeRoot.replace(/[\\/]+$/, "");
-  return abbreviateHomePath(`${base}${sep}.owlgate${sep}policy.yaml`);
+  return abbreviateHomePath(`${scopeRoot.replace(/[\\/]+$/, "")}${sep}.owlgate${sep}policy.yaml`);
 }
 
 function applySnapshot(
@@ -738,7 +688,6 @@ function applySnapshot(
   fromPush = false,
   opts: { readonly stale?: boolean; readonly fromCache?: boolean } = {},
 ): void {
-  const curHost = read(selectedHostAtom) || "local";
   const nextHost = next.hostId || "local";
   const hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
   const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
@@ -746,12 +695,8 @@ function applySnapshot(
   if (fromPush && !isStale && !next.cliMissing && !next.dataStale && !next.hostError) {
     const pendingPresence = presenceOptimisticTargetByHost.get(nextHost);
     const pendingPaused = pauseOptimisticTargetByHost.get(nextHost);
-    if (pendingPresence !== undefined) {
-      presenceRollbackBaselineByHost.set(nextHost, next.presence);
-    }
-    if (pendingPaused !== undefined) {
-      pauseRollbackBaselineByHost.set(nextHost, next.paused);
-    }
+    if (pendingPresence !== undefined) presenceRollbackBaselineByHost.set(nextHost, next.presence);
+    if (pendingPaused !== undefined) pauseRollbackBaselineByHost.set(nextHost, next.paused);
     if (pendingPresence !== undefined || pendingPaused !== undefined) {
       effectiveNext = {
         ...next,
@@ -766,7 +711,7 @@ function applySnapshot(
   } else if (!prevCache || prevCache.liveAtMs === null) {
     panelSnapshotCacheByHost.set(nextHost, { snapshot: effectiveNext, liveAtMs: prevCache?.liveAtMs ?? null });
   }
-  if (fromPush && nextHost !== curHost) return;
+  if (fromPush && nextHost !== curHost()) return;
   const prevSnap = read(snapshotAtom);
   const hostChanged = !prevSnap || prevSnap.hostId !== nextHost;
   const contextChanged = hostChanged || prevSnap.repoRoot !== effectiveNext.repoRoot;
@@ -775,115 +720,77 @@ function applySnapshot(
   set(liveSnapshotAtom, opts.stale !== true);
   if (!isStale) set(lastFetchErrorAtom, null);
   scheduleStaleDeadline(effectiveNext, isStale);
-  if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) {
-    set(knownHostsAtom, effectiveNext.hosts);
-  }
+  if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
   set(selectedRepoAtom, effectiveNext.repoRoot ?? "");
   set(loadingAtom, false);
-  const rawScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-  const isRawHidden = Boolean(
-    rawScope !== GLOBAL_SCOPE &&
-      next.hiddenRepoPaths?.some(
-        (h) => h === rawScope || normalizeScopePath(h) === normalizeScopePath(rawScope),
-      ),
-  );
-  const dirtyForRawScope = Boolean(
-    !hostChanged &&
-      !isRawHidden &&
-      read(draftDirtyAtom) &&
-      read(draftScopeAtom) === rawScope &&
-      read(draftBaselineAtom)?.hostId === nextHost,
-  );
-  const curScope = dirtyForRawScope
-    ? rawScope
-    : canonicalizeScopeKey(rawScope, next.repos ?? [], next.hiddenRepoPaths);
+
+  const rawScope = curScopeRaw();
+  const { scopeKey: curScope, dirtyForRawScope } = resolveActiveScope(rawScope, effectiveNext, nextHost, hostChanged);
   const scopeRebound = curScope !== rawScope;
   if (scopeRebound) set(settingsScopeAtom, curScope);
   const prevScoped = read(scopedPolicyAtom);
-  const preserveScoped = Boolean(
-    prevScoped && prevScoped.hostId === nextHost && prevScoped.scopeKey === curScope,
-  );
   if (contextChanged || scopeRebound) {
-    if (!preserveScoped) set(scopedPolicyAtom, null);
+    if (!(prevScoped && prevScoped.hostId === nextHost && prevScoped.scopeKey === curScope)) {
+      set(scopedPolicyAtom, null);
+    }
     if (!dirtyForRawScope) set(pendingScopeAtom, null);
   }
-  if (curScope === GLOBAL_SCOPE && next.globalPolicy) {
-    set(scopedPolicyAtom, { hostId: nextHost, scopeKey: GLOBAL_SCOPE, policy: next.globalPolicy });
+  const draft = read(draftAtom);
+  if (curScope === GLOBAL_SCOPE && effectiveNext.globalPolicy) {
+    set(scopedPolicyAtom, { hostId: nextHost, scopeKey: GLOBAL_SCOPE, policy: effectiveNext.globalPolicy });
     set(scopedLoadingAtom, false);
-    if (hostChanged || scopeRebound || !(read(draftDirtyAtom) && read(draftScopeAtom) === GLOBAL_SCOPE)) {
-      syncDraftFromPolicy(next.globalPolicy, GLOBAL_SCOPE, nextHost);
+    if (hostChanged || scopeRebound || !(draft.dirty && draft.scope === GLOBAL_SCOPE)) {
+      syncDraftFromPolicy(effectiveNext.globalPolicy, GLOBAL_SCOPE, nextHost);
     }
     return;
   }
   const curScoped = read(scopedPolicyAtom);
-  const scopedMatchesActive = Boolean(
-    curScoped && curScoped.hostId === nextHost && curScoped.scopeKey === curScope,
-  );
+  const scopedMatchesActive = Boolean(curScoped && curScoped.hostId === nextHost && curScoped.scopeKey === curScope);
   if (
     !dirtyForRawScope &&
-    (contextChanged || scopeRebound || !read(draftDirtyAtom)) &&
+    (contextChanged || scopeRebound || !draft.dirty) &&
     !scopedMatchesActive &&
     !(isSettingsTabActive() && curScope === GLOBAL_SCOPE && read(scopedLoadingAtom))
   ) {
-    syncDraftFromPolicy(next.policy, curScope, nextHost);
+    syncDraftFromPolicy(effectiveNext.policy, curScope, nextHost);
   }
 }
 
 async function loadDiagnostics(): Promise<void> {
-  const hostId = read(selectedHostAtom) || "local";
+  const hostId = curHost();
   const seq = ++diagSeq;
   const prev = read(diagStateAtom);
   set(
     diagStateAtom,
-    prev.hostId === hostId
-      ? { ...prev, loading: true }
-      : { hostId, loading: true, count: 0, reportText: "" },
+    prev.hostId === hostId ? { ...prev, loading: true } : { hostId, loading: true, count: 0, reportText: "" },
   );
   try {
-    const res = await plugin.request<V1DiagnosticsListResponse>(
-      "diagnostics.list",
-      { hostId },
-      { timeoutMs: 10_000 },
-    );
-    if (seq !== diagSeq || (read(selectedHostAtom) || "local") !== hostId) return;
+    const res = await plugin.request<V1DiagnosticsListResponse>("diagnostics.list", { hostId }, { timeoutMs: 10_000 });
+    if (seq !== diagSeq || curHost() !== hostId) return;
     if (res && typeof res.reportText === "string") {
       const count = Array.isArray(res.entries) ? res.entries.length : 0;
       cachedDiagByHost.set(hostId, { count, reportText: res.reportText });
-      set(diagStateAtom, {
-        hostId,
-        loading: false,
-        count,
-        reportText: res.reportText,
-      });
+      set(diagStateAtom, { hostId, loading: false, count, reportText: res.reportText });
       return;
     }
   } catch {
   }
-  if (seq === diagSeq && (read(selectedHostAtom) || "local") === hostId) {
-    set(diagStateAtom, { ...read(diagStateAtom), hostId, loading: false });
-  }
+  if (seq === diagSeq && curHost() === hostId) set(diagStateAtom, { ...read(diagStateAtom), hostId, loading: false });
 }
 
-function buildFallbackDiagText(
-  hostId: string,
-  snap: V1PanelSnapshot | null,
-  warnings: readonly string[],
-): string {
-  const header = [
-    "=== OwlGate Diagnostics ===",
-    `Generated: ${new Date().toISOString()}`,
-    `Active Host: ${hostId} (CLI=${snap?.cliVersion ?? "unknown"})`,
-    ...(snap?.localCliPath ? [`CLI Path: ${snap.localCliPath}`] : []),
-    ...(snap?.connection ? [`Connection: ${snap.connection}`] : []),
-    "",
-  ];
+function buildFallbackDiagText(hostId: string, snap: V1PanelSnapshot | null, warnings: readonly string[]): string {
   const notes = [
     ...warnings.map((w) => `[WARN] [models] ${w}`),
     ...(snap?.hostError ? [`[WARN] [host] ${snap.hostError}`] : []),
     ...(snap?.policy?.error ? [`[ERROR] [policy] ${snap.policy.error}`] : []),
   ];
   return [
-    ...header,
+    "=== OwlGate Diagnostics ===",
+    `Generated: ${new Date().toISOString()}`,
+    `Active Host: ${hostId} (CLI=${snap?.cliVersion ?? "unknown"})`,
+    ...(snap?.localCliPath ? [`CLI Path: ${snap.localCliPath}`] : []),
+    ...(snap?.connection ? [`Connection: ${snap.connection}`] : []),
+    "",
     `--- Events (${notes.length}) ---`,
     ...(notes.length > 0 ? notes : ["(no events recorded)"]),
     "",
@@ -891,85 +798,82 @@ function buildFallbackDiagText(
 }
 
 async function loadGuidanceStatus(): Promise<void> {
-  const hostId = read(selectedHostAtom) || "local";
+  const hostId = curHost();
   const seq = ++guidanceSeq;
   const prev = read(guidanceStateAtom);
-  set(guidanceStateAtom, {
-    hostId,
-    loading: true,
-    status: prev.hostId === hostId ? prev.status : null,
-    error: null,
-  });
+  set(guidanceStateAtom, { hostId, loading: true, status: prev.hostId === hostId ? prev.status : null, error: null });
   try {
     const res = await plugin.request<V1GuidanceStatusResponse>(
       "v1.guidance.status",
       { hostId },
-      { timeoutMs: REQUEST_TIMEOUT_MS },
+      { timeoutMs: REQ_TIMEOUT_MS },
     );
-    if (seq !== guidanceSeq || (read(selectedHostAtom) || "local") !== hostId) return;
-    if (res?.ok && res.status) {
-      set(guidanceStateAtom, { hostId, loading: false, status: res.status, error: null });
-    } else {
-      set(guidanceStateAtom, {
-        hostId,
-        loading: false,
-        status: null,
-        error: res?.error ?? "读取 Agent 自动提醒状态失败",
-      });
-    }
+    if (seq !== guidanceSeq || curHost() !== hostId) return;
+    set(
+      guidanceStateAtom,
+      res?.ok && res.status
+        ? { hostId, loading: false, status: res.status, error: null }
+        : { hostId, loading: false, status: null, error: res?.error ?? "读取 Agent 自动提醒状态失败" },
+    );
   } catch (err) {
-    if (seq !== guidanceSeq || (read(selectedHostAtom) || "local") !== hostId) return;
-    set(guidanceStateAtom, {
-      hostId,
-      loading: false,
-      status: null,
-      error: err instanceof Error ? err.message : "读取 Agent 自动提醒状态失败",
-    });
+    if (seq !== guidanceSeq || curHost() !== hostId) return;
+    set(guidanceStateAtom, { hostId, loading: false, status: null, error: errMsg(err, "读取 Agent 自动提醒状态失败") });
   }
 }
 
 async function loadModels(force = false): Promise<void> {
-  const hostId = read(selectedHostAtom) || "local";
+  const hostId = curHost();
   const seq = ++modelsSeq;
-  const prevState = read(modelsStateAtom);
+  const prev = read(modelsStateAtom);
   set(modelsStateAtom, {
     hostId,
     loading: true,
-    fetchedAt: prevState.hostId === hostId ? prevState.fetchedAt : null,
-    warnings: prevState.hostId === hostId ? prevState.warnings : [],
+    fetchedAt: prev.hostId === hostId ? prev.fetchedAt : null,
+    warnings: prev.hostId === hostId ? prev.warnings : [],
     error: null,
   });
   try {
     const res = await plugin.request<V1ModelsListResponse>(
       "v1.models.list",
       { hostId, force },
-      { timeoutMs: REQUEST_TIMEOUT_MS },
+      { timeoutMs: REQ_TIMEOUT_MS },
     );
-    if (seq !== modelsSeq || (read(selectedHostAtom) || "local") !== hostId) return;
+    if (seq !== modelsSeq || curHost() !== hostId) return;
     const list = Array.isArray(res?.models) ? res.models : [];
     const warnings = parseCatalogWarnings(res);
     const fetchedAt = Date.now();
     const error = warnings.length > 0 ? warnings.join("; ") : null;
     cachedModelsByHost.set(hostId, { models: list, fetchedAt, warnings, error });
     set(modelsAtom, list);
-    set(modelsStateAtom, {
-      hostId,
-      loading: false,
-      fetchedAt,
-      warnings,
-      error,
-    });
+    set(modelsStateAtom, { hostId, loading: false, fetchedAt, warnings, error });
   } catch (err) {
-    if (seq !== modelsSeq || (read(selectedHostAtom) || "local") !== hostId) return;
-    const msg = err instanceof Error ? err.message : "读取模型列表失败";
-    set(modelsStateAtom, {
-      hostId,
-      loading: false,
-      fetchedAt: Date.now(),
-      warnings: [msg],
-      error: msg,
-    });
+    if (seq !== modelsSeq || curHost() !== hostId) return;
+    const msg = errMsg(err, "读取模型列表失败");
+    set(modelsStateAtom, { hostId, loading: false, fetchedAt: Date.now(), warnings: [msg], error: msg });
   }
+}
+
+function hydrateSettingsSubTab(subTab: SettingsTab, hostId: string, forceModels: boolean): void {
+  if (subTab === "review") {
+    if (forceModels || needsModelRefresh(hostId)) void loadModels(false);
+  } else {
+    void loadDiagnostics();
+    void loadGuidanceStatus();
+  }
+}
+
+function hydrateSettingsAfterLiveSnap(hostId: string, liveSnap: V1PanelSnapshot | null): void {
+  if (!isSettingsTabActive()) return;
+  const curScope = curScopeRaw();
+  if (
+    liveSnap &&
+    !liveSnap.cliMissing &&
+    !liveSnap.dataStale &&
+    !(curScope === GLOBAL_SCOPE && liveSnap.globalPolicy)
+  ) {
+    void loadScopedPolicy(curScope);
+  }
+  hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, true);
 }
 
 async function refreshSnapshot(
@@ -978,13 +882,11 @@ async function refreshSnapshot(
   opts: { readonly silent?: boolean; readonly maxAgeMs?: number } = {},
 ): Promise<V1PanelSnapshot | null> {
   clearAutoFollowRefreshTimer();
-  const hostId = read(selectedHostAtom) || "local";
+  const hostId = curHost();
   const seq = ++snapshotSeq;
   set(refreshingAtom, true);
-  const existingSnap = read(snapshotAtom);
-  if (!opts.silent && (!existingSnap || (existingSnap.hostId && existingSnap.hostId !== hostId))) {
-    set(loadingAtom, true);
-  }
+  const existing = read(snapshotAtom);
+  if (!opts.silent && (!existing || (existing.hostId && existing.hostId !== hostId))) set(loadingAtom, true);
   try {
     const repoRoot = repoOverride !== undefined ? repoOverride : read(selectedRepoAtom) || null;
     const snap = await plugin.request<V1PanelSnapshot>(
@@ -995,20 +897,18 @@ async function refreshSnapshot(
         ...(force ? { force: true } : {}),
         ...(!force && typeof opts.maxAgeMs === "number" && opts.maxAgeMs > 0 ? { maxAgeMs: opts.maxAgeMs } : {}),
       },
-      { timeoutMs: REQUEST_TIMEOUT_MS },
+      { timeoutMs: REQ_TIMEOUT_MS },
     );
-    if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return null;
+    if (seq !== snapshotSeq || curHost() !== hostId) return null;
     if (snap) applySnapshot(snap, false);
     if (force && isSettingsTabActive()) {
-      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-      if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) {
-        await loadScopedPolicy(curScope, { preserveDirty: true });
-      }
+      const curScope = curScopeRaw();
+      if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) await loadScopedPolicy(curScope, { preserveDirty: true });
     }
     return snap ?? null;
   } catch (err) {
-    if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return null;
-    const msg = err instanceof Error ? err.message : "加载 OwlGate 状态失败";
+    if (seq !== snapshotSeq || curHost() !== hostId) return null;
+    const msg = errMsg(err, "加载 OwlGate 状态失败");
     const cur = read(snapshotAtom);
     if (cur && (!cur.hostId || cur.hostId === hostId)) {
       if (!opts.silent) {
@@ -1036,14 +936,14 @@ function runPostHostSwitchSync(
   silent: boolean,
 ): Promise<void> {
   return (async () => {
-    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+    if (switchSeq !== hostSwitchSeq || curHost() !== target) return;
     const liveSnap = await refreshSnapshot(repoRoot, false, {
       maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS,
       ...(silent ? { silent: true } : {}),
     });
-    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+    if (switchSeq !== hostSwitchSeq || curHost() !== target) return;
     if (isSettingsTabActive()) {
-      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      const curScope = curScopeRaw();
       const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
       if (curScope === GLOBAL_SCOPE) {
         if (liveReady && !liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
@@ -1053,12 +953,7 @@ function runPostHostSwitchSync(
       } else {
         set(scopedLoadingAtom, false);
       }
-      const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-      if (nextTab === "review") void loadModels(false);
-      else if (nextTab === "system") {
-        void loadDiagnostics();
-        void loadGuidanceStatus();
-      }
+      hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), target, true);
     } else if (read(scopedLoadingAtom)) {
       set(scopedLoadingAtom, false);
     }
@@ -1094,12 +989,12 @@ async function switchHost(
 ): Promise<void> {
   const target = nextHost.trim() || "local";
   const wtPath = opts.worktreePath ?? opts.repoRoot ?? null;
-  const curHost = read(selectedHostAtom) || "local";
+  const activeHost = curHost();
   const curSnap = read(snapshotAtom);
 
   // Cross-host auto-follow while any unsaved Settings draft exists (including when viewing Reviewer or Oracle):
-  // preserve dirty draft, host, scope, edit baseline, activeWorktreeAtom, and any pending refresh on curHost!
-  if (opts.auto && target !== curHost && read(draftDirtyAtom)) {
+  // preserve dirty draft, host, scope, edit baseline, activeWorktreeAtom, and any pending refresh on activeHost!
+  if (opts.auto && target !== activeHost && read(draftAtom).dirty) {
     set(noticeAtom, {
       tone: "warning",
       text: "当前设置页有未保存修改，已暂停自动切换主机；请先保存或撤销",
@@ -1116,7 +1011,7 @@ async function switchHost(
   } else if (opts.auto) {
     set(showAllWorktreesAtom, false);
     if (wtPath) {
-      const hintSnap = curSnap?.hostId === target ? curSnap : panelSnapshotCacheByHost.get(target)?.snapshot ?? null;
+      const hintSnap = curSnap?.hostId === target ? curSnap : (panelSnapshotCacheByHost.get(target)?.snapshot ?? null);
       set(activeWorktreeAtom, {
         hostId: target,
         path: wtPath,
@@ -1128,23 +1023,16 @@ async function switchHost(
   }
 
   // Same-host switch: 0 status requests on list tabs (unless a debounced host refresh is still pending); on Settings repo scope, update scope or reconcile linked-worktree sibling.
-  if (target === curHost && curSnap?.hostId === target) {
+  if (target === activeHost && curSnap?.hostId === target) {
     const hasPendingRefresh = Boolean(
-      prevPendingRefresh &&
-        prevPendingRefresh.hostId === target &&
-        prevPendingRefresh.switchSeq === hostSwitchSeq,
+      prevPendingRefresh && prevPendingRefresh.hostId === target && prevPendingRefresh.switchSeq === hostSwitchSeq,
     );
     const nextPendingRepoRoot = opts.repoRoot ?? prevPendingRefresh?.repoRoot ?? null;
     let handledPendingRefresh = false;
     const preservePendingRefresh = (repoRootForSync: string | null): void => {
       if (!prevPendingRefresh) return;
       if (opts.manual) {
-        void runPostHostSwitchSync(
-          target,
-          prevPendingRefresh.switchSeq,
-          repoRootForSync,
-          prevPendingRefresh.silent,
-        );
+        void runPostHostSwitchSync(target, prevPendingRefresh.switchSeq, repoRootForSync, prevPendingRefresh.silent);
       } else if (prevPendingRefresh.awaitingCache) {
         pendingAutoFollowRefresh = {
           hostId: target,
@@ -1154,29 +1042,18 @@ async function switchHost(
           awaitingCache: true,
         };
       } else {
-        scheduleAutoFollowRefresh(
-          target,
-          prevPendingRefresh.switchSeq,
-          repoRootForSync,
-          prevPendingRefresh.silent,
-        );
+        scheduleAutoFollowRefresh(target, prevPendingRefresh.switchSeq, repoRootForSync, prevPendingRefresh.silent);
       }
     };
 
     if (opts.auto && opts.repoRoot) {
       set(selectedRepoAtom, opts.repoRoot);
       const inSettingsNow = isSettingsTabActive();
-      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-      if (inSettingsNow && curScope !== GLOBAL_SCOPE && !read(draftDirtyAtom)) {
+      const curScope = curScopeRaw();
+      if (inSettingsNow && curScope !== GLOBAL_SCOPE && !read(draftAtom).dirty) {
         const normRepo = normalizeScopePath(opts.repoRoot);
-        const isHiddenTarget = Boolean(
-          curSnap.hiddenRepoPaths?.some(
-            (h) => h === opts.repoRoot || normalizeScopePath(h) === normRepo,
-          ),
-        );
-        const aliasedRepo = curSnap.repos?.find((r) =>
-          r.aliasPaths?.some((a) => a === opts.repoRoot || normalizeScopePath(a) === normRepo),
-        );
+        const isHiddenTarget = Boolean(curSnap.hiddenRepoPaths?.some((h) => sameScopePath(h, opts.repoRoot!)));
+        const aliasedRepo = curSnap.repos?.find((r) => r.aliasPaths?.some((a) => sameScopePath(a, opts.repoRoot!)));
         if (isHiddenTarget) {
           set(pendingScopeAtom, null);
           set(settingsScopeAtom, GLOBAL_SCOPE);
@@ -1187,28 +1064,20 @@ async function switchHost(
           } else {
             set(scopedPolicyAtom, null);
             set(scopedLoadingAtom, true);
-            if (!hasPendingRefresh) {
-              void loadScopedPolicy(GLOBAL_SCOPE);
-            } else {
-              ++scopedSeq;
-            }
+            if (!hasPendingRefresh) void loadScopedPolicy(GLOBAL_SCOPE);
+            else ++scopedSeq;
           }
         } else if (aliasedRepo) {
-          const normCurScope = normalizeScopePath(curScope);
           const sameProject =
-            curScope === aliasedRepo.path ||
-            normCurScope === normalizeScopePath(aliasedRepo.path) ||
-            Boolean(
-              aliasedRepo.aliasPaths?.some((a) => a === curScope || normalizeScopePath(a) === normCurScope),
-            );
+            sameScopePath(curScope, aliasedRepo.path) ||
+            Boolean(aliasedRepo.aliasPaths?.some((a) => sameScopePath(a, curScope)));
           const curScoped = read(scopedPolicyAtom);
           const scopedLoadedForProject = Boolean(
             sameProject &&
               !read(scopedLoadingAtom) &&
               curScoped &&
               curScoped.hostId === target &&
-              (curScoped.scopeKey === aliasedRepo.path ||
-                normalizeScopePath(curScoped.scopeKey) === normalizeScopePath(aliasedRepo.path)),
+              sameScopePath(curScoped.scopeKey, aliasedRepo.path),
           );
           if (hasPendingRefresh && prevPendingRefresh) {
             if (!scopedLoadedForProject) {
@@ -1227,16 +1096,13 @@ async function switchHost(
             set(scopedLoadingAtom, true);
             const reqScopedSeq = ++scopedSeq;
             void refreshSnapshot(opts.repoRoot, false).then((liveSnap) => {
-              if ((read(selectedHostAtom) || "local") !== target || reqScopedSeq !== scopedSeq) return;
-              const resolvedScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+              if (curHost() !== target || reqScopedSeq !== scopedSeq) return;
+              const resolvedScope = curScopeRaw();
               const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
               if (liveReady && isSettingsTabActive()) {
                 if (resolvedScope === GLOBAL_SCOPE) {
-                  if (!liveSnap?.globalPolicy) {
-                    void loadScopedPolicy(GLOBAL_SCOPE);
-                  } else {
-                    set(scopedLoadingAtom, false);
-                  }
+                  if (!liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
+                  else set(scopedLoadingAtom, false);
                 } else {
                   void loadScopedPolicy(resolvedScope);
                 }
@@ -1273,9 +1139,9 @@ async function switchHost(
   const seq = ++snapshotSeq;
   const inSettings = isSettingsTabActive();
   const sTab = normalizeSettingsTab(read(settingsTabAtom));
-  const prevScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const prevScope = curScopeRaw();
   const syncAutoRepoScope = Boolean(
-    opts.auto && inSettings && prevScope !== GLOBAL_SCOPE && !read(draftDirtyAtom) && opts.repoRoot,
+    opts.auto && inSettings && prevScope !== GLOBAL_SCOPE && !read(draftAtom).dirty && opts.repoRoot,
   );
   const nextScope = syncAutoRepoScope && opts.repoRoot ? opts.repoRoot : GLOBAL_SCOPE;
 
@@ -1289,31 +1155,21 @@ async function switchHost(
   set(noticeAtom, null);
   set(conflictRetryAtom, null);
   set(lastFetchErrorAtom, null);
-  set(draftDirtyAtom, false);
-  set(draftBaselineAtom, null);
-  set(openPickerAtom, null);
-  set(pickerQueryAtom, "");
+  set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
+  set(pickerAtom, CLOSED_PICKER);
 
-  const panelCachedModels = cachedModelsByHost.get(target);
-  if (panelCachedModels) {
-    set(modelsAtom, panelCachedModels.models);
-    set(modelsStateAtom, {
-      hostId: target,
-      loading: false,
-      fetchedAt: panelCachedModels.fetchedAt,
-      warnings: panelCachedModels.warnings,
-      error: panelCachedModels.error,
-    });
-  } else {
-    set(modelsAtom, []);
-    set(modelsStateAtom, { hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
-  }
-  const panelCachedDiag = cachedDiagByHost.get(target);
+  const cModels = cachedModelsByHost.get(target);
+  set(modelsAtom, cModels?.models ?? []);
+  set(
+    modelsStateAtom,
+    cModels
+      ? { hostId: target, loading: false, fetchedAt: cModels.fetchedAt, warnings: cModels.warnings, error: cModels.error }
+      : { hostId: null, loading: false, fetchedAt: null, warnings: [], error: null },
+  );
+  const cDiag = cachedDiagByHost.get(target);
   set(
     diagStateAtom,
-    panelCachedDiag
-      ? { hostId: target, loading: false, count: panelCachedDiag.count, reportText: panelCachedDiag.reportText }
-      : { hostId: target, loading: false, count: 0, reportText: "" },
+    cDiag ? { hostId: target, loading: false, ...cDiag } : { hostId: target, loading: false, count: 0, reportText: "" },
   );
   set(guidanceStateAtom, { hostId: target, loading: false, status: null, error: null });
 
@@ -1337,19 +1193,11 @@ async function switchHost(
     set(loadingAtom, false);
     set(refreshingAtom, false);
     if (inSettings) {
-      const resolvedScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-      if (resolvedScope !== GLOBAL_SCOPE) {
-        void loadScopedPolicy(resolvedScope);
-      } else if (!panelCachedEntry.snapshot.globalPolicy) {
-        void loadScopedPolicy(GLOBAL_SCOPE);
-      } else {
-        set(scopedLoadingAtom, false);
-      }
-      if (sTab === "review" && needsModelRefresh(target)) void loadModels(false);
-      else if (sTab === "system") {
-        void loadDiagnostics();
-        void loadGuidanceStatus();
-      }
+      const resolvedScope = curScopeRaw();
+      if (resolvedScope !== GLOBAL_SCOPE) void loadScopedPolicy(resolvedScope);
+      else if (!panelCachedEntry.snapshot.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
+      else set(scopedLoadingAtom, false);
+      hydrateSettingsSubTab(sTab, target, false);
     }
     return;
   }
@@ -1383,48 +1231,33 @@ async function switchHost(
       awaitingCache: true,
     };
   }
-  const wantCachedModels = inSettings && sTab === "review" && !panelCachedModels;
+  const wantCachedModels = inSettings && sTab === "review" && !cModels;
+  const cachedReq = { hostId: target, ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}), cachedOnly: true };
   let cached: V1PanelSnapshot | null = warmNonStalePanelSnap;
   let cachedModelsRes: V1ModelsListResponse | null = null;
-  const cachedReq = { hostId: target, ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}), cachedOnly: true };
   try {
     if (!warmNonStalePanelSnap && wantCachedModels) {
       [cached, cachedModelsRes] = await Promise.all([
+        plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 }).catch(() => null),
         plugin
-          .request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 })
-          .catch(() => null),
-        plugin
-          .request<V1ModelsListResponse | null>(
-            "v1.models.list",
-            { hostId: target, cachedOnly: true },
-            { timeoutMs: 3_000 },
-          )
+          .request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 })
           .catch(() => null),
       ]);
     } else if (!warmNonStalePanelSnap) {
-      cached = await plugin.request<V1PanelSnapshot | null>(
-        "v1.snapshot",
-        cachedReq,
-        { timeoutMs: 3_000 },
-      );
+      cached = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 });
     } else if (wantCachedModels) {
       cachedModelsRes = await plugin
-        .request<V1ModelsListResponse | null>(
-          "v1.models.list",
-          { hostId: target, cachedOnly: true },
-          { timeoutMs: 3_000 },
-        )
+        .request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 })
         .catch(() => null);
     }
   } catch {
     if (!warmNonStalePanelSnap) cached = null;
   }
-  if (switchSeq !== hostSwitchSeq || seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== target) return;
-  if (cachedModelsRes && cachedModelsRes.cached && Array.isArray(cachedModelsRes.models)) {
+  if (switchSeq !== hostSwitchSeq || seq !== snapshotSeq || curHost() !== target) return;
+  if (cachedModelsRes?.cached && Array.isArray(cachedModelsRes.models)) {
     const warnings = parseCatalogWarnings(cachedModelsRes);
     const error = warnings.length > 0 ? warnings.join("; ") : null;
-    const entry = { models: cachedModelsRes.models, fetchedAt: null, warnings, error };
-    cachedModelsByHost.set(target, entry);
+    cachedModelsByHost.set(target, { models: cachedModelsRes.models, fetchedAt: null, warnings, error });
     set(modelsAtom, cachedModelsRes.models);
     set(modelsStateAtom, { hostId: target, loading: false, fetchedAt: null, warnings, error });
   }
@@ -1438,7 +1271,7 @@ async function switchHost(
     }
   }
   if (inSettings && sTab === "system") {
-    if (!panelCachedDiag) void loadDiagnostics();
+    if (!cDiag) void loadDiagnostics();
     void loadGuidanceStatus();
   }
   if (opts.auto) {
@@ -1464,18 +1297,12 @@ async function handleJump(target: {
 }): Promise<void> {
   set(noticeAtom, null);
   try {
-    const hostId = read(selectedHostAtom) || "local";
-    const res = await plugin.request<V1JumpResult>("v1.jump", { ...target, hostId });
-    if (!res?.ok && res?.message) {
-      set(noticeAtom, { tone: res.mode === "error" ? "danger" : "warning", text: res.message });
-    } else if (res?.ok && res?.message) {
-      set(noticeAtom, { tone: "neutral", text: res.message });
+    const res = await plugin.request<V1JumpResult>("v1.jump", { ...target, hostId: curHost() });
+    if (res?.message) {
+      set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
     }
   } catch (err) {
-    set(noticeAtom, {
-      tone: "danger",
-      text: err instanceof Error ? err.message : "跳转会话失败",
-    });
+    set(noticeAtom, { tone: "danger", text: errMsg(err, "跳转会话失败") });
   }
 }
 
@@ -1484,26 +1311,18 @@ async function runHostAction(
   method: string,
   payload: Record<string, unknown>,
   fallbackOk: string,
-  timeoutMs = REQUEST_TIMEOUT_MS,
+  timeoutMs = REQ_TIMEOUT_MS,
 ): Promise<boolean> {
-  const actionHost = read(selectedHostAtom) || "local";
+  const actionHost = curHost();
   set(pendingActionAtom, key);
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1ActionResult>(
-      method,
-      { hostId: actionHost, ...payload },
-      { timeoutMs },
-    );
-    if ((read(selectedHostAtom) || "local") !== actionHost) {
-      if (res?.snapshot) {
-        applySnapshot(res.snapshot, true);
-      }
+    const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs });
+    if (curHost() !== actionHost) {
+      if (res?.snapshot) applySnapshot(res.snapshot, true);
       return Boolean(res?.ok);
     }
-    if (res?.snapshot) {
-      applySnapshot(res.snapshot, false);
-    }
+    if (res?.snapshot) applySnapshot(res.snapshot, false);
     if (res?.ok) {
       set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
       return true;
@@ -1511,12 +1330,7 @@ async function runHostAction(
     set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "操作失败" });
     return false;
   } catch (err) {
-    if ((read(selectedHostAtom) || "local") === actionHost) {
-      set(noticeAtom, {
-        tone: "danger",
-        text: err instanceof Error ? err.message : "操作失败",
-      });
-    }
+    if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "操作失败") });
     return false;
   } finally {
     if (read(pendingActionAtom) === key) set(pendingActionAtom, null);
@@ -1524,59 +1338,69 @@ async function runHostAction(
 }
 
 function parsePositiveInt(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number.parseInt(trimmed, 10);
+  const t = raw.trim();
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number.parseInt(t, 10);
   return Number.isSafeInteger(n) && n >= 1 ? n : null;
 }
 
-function sameCandidates(a: readonly CandidateDraft[], b: readonly PolicyCandidateView[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((c, i) => {
+const sameCandidates = (a: readonly CandidateDraft[], b: readonly PolicyCandidateView[]): boolean =>
+  a.length === b.length &&
+  a.every((c, i) => {
     const o = b[i]!;
-    return c.agent.trim() === o.agent && c.model.trim() === o.model && c.effort === (o.effort ?? "high") && (c.enabled !== false) === (o.enabled !== false);
+    return (
+      c.agent.trim() === o.agent &&
+      c.model.trim() === o.model &&
+      c.effort === (o.effort ?? "high") &&
+      (c.enabled !== false) === (o.enabled !== false)
+    );
   });
-}
 
 function validateConfigDraft(
   baseline: PolicySummaryView | null,
-): { readonly ok: true; readonly patch: PolicySavePatch; readonly hasChanges: boolean } | { readonly ok: false; readonly reason: string } {
-  const oracle = read(draftOracleAtom);
-  const reviewer = read(draftReviewerAtom);
-  if (reviewer.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Reviewer 候选都需要选择模型" };
-  if (oracle.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Oracle 候选都需要选择模型" };
-  const arbitrateAfter = parsePositiveInt(read(draftArbitrateAfterAtom));
-  const maxRounds = parsePositiveInt(read(draftMaxRoundsAtom));
-  const rotateRounds = parsePositiveInt(read(draftRotateRoundsAtom));
-  const rotateTokens = parsePositiveInt(read(draftRotateTokensAtom));
+):
+  | { readonly ok: true; readonly patch: PolicySavePatch; readonly hasChanges: boolean }
+  | { readonly ok: false; readonly reason: string } {
+  const d = read(draftAtom);
+  if (d.reviewer.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Reviewer 候选都需要选择模型" };
+  if (d.oracle.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Oracle 候选都需要选择模型" };
+  const arbitrateAfter = parsePositiveInt(d.arbitrateAfter);
+  const maxRounds = parsePositiveInt(d.maxRounds);
+  const rotateRounds = parsePositiveInt(d.rotateRounds);
+  const rotateTokens = parsePositiveInt(d.rotateTokens);
   if (arbitrateAfter === null || maxRounds === null || rotateRounds === null || rotateTokens === null) {
     return { ok: false, reason: "轮数和 Token 阈值必须是正整数" };
   }
   if (maxRounds < arbitrateAfter) return { ok: false, reason: "轮数上限不能小于自动仲裁轮数" };
 
-  const enforce = read(draftEnforceAtom);
-  const revFam = read(draftReviewerFamilyAtom);
-  const oraFam = read(draftOracleFamilyAtom);
-  const baseRevFam = normalizeFamilyMode(baseline?.crossFamily?.reviewer ?? baseline?.review?.reviewer_family ?? baseline?.reviewerFamily);
+  const baseRevFam = normalizeFamilyMode(
+    baseline?.crossFamily?.reviewer ?? baseline?.review?.reviewer_family ?? baseline?.reviewerFamily,
+  );
   const baseOraFam = normalizeFamilyMode(baseline?.crossFamily?.oracle ?? "prefer_cross");
-  const rolesPatch: { oracle?: readonly CandidateDraft[]; reviewer?: readonly CandidateDraft[] } = {};
   const mapCands = (list: readonly CandidateDraft[]): CandidateDraft[] =>
-    list.map((c) => ({ agent: c.agent.trim(), model: c.model.trim(), effort: c.effort, ...(c.enabled === false ? { enabled: false } : {}) }));
-  if (!baseline || !sameCandidates(oracle, baseline.oracleCandidates)) rolesPatch.oracle = mapCands(oracle);
-  if (!baseline || !sameCandidates(reviewer, baseline.reviewerCandidates)) rolesPatch.reviewer = mapCands(reviewer);
+    list.map((c) => ({
+      agent: c.agent.trim(),
+      model: c.model.trim(),
+      effort: c.effort,
+      ...(c.enabled === false ? { enabled: false } : {}),
+    }));
+  const rolesPatch: { oracle?: readonly CandidateDraft[]; reviewer?: readonly CandidateDraft[] } = {};
+  if (!baseline || !sameCandidates(d.oracle, baseline.oracleCandidates)) rolesPatch.oracle = mapCands(d.oracle);
+  if (!baseline || !sameCandidates(d.reviewer, baseline.reviewerCandidates)) rolesPatch.reviewer = mapCands(d.reviewer);
   const cfPatch: { reviewer?: ReviewerFamilyMode; oracle?: ReviewerFamilyMode } = {};
-  if (!baseline || revFam !== baseRevFam) cfPatch.reviewer = revFam;
-  if (!baseline || oraFam !== baseOraFam) cfPatch.oracle = oraFam;
+  if (!baseline || d.reviewerFamily !== baseRevFam) cfPatch.reviewer = d.reviewerFamily;
+  if (!baseline || d.oracleFamily !== baseOraFam) cfPatch.oracle = d.oracleFamily;
   const revPatch: Record<string, number> = {};
-  const numDiffs: readonly [string, number, number | undefined][] = [
+  for (const [k, nextVal, prevVal] of [
     ["arbitrate_after", arbitrateAfter, baseline?.review?.arbitrate_after],
     ["max_rounds", maxRounds, baseline?.review?.max_rounds],
     ["rotate_after_rounds", rotateRounds, baseline?.review?.rotate_after_rounds],
     ["rotate_after_tokens", rotateTokens, baseline?.review?.rotate_after_tokens],
-  ];
-  for (const [k, nextVal, prevVal] of numDiffs) if (!baseline || nextVal !== prevVal) revPatch[k] = nextVal;
+  ] as const) {
+    if (!baseline || nextVal !== prevVal) revPatch[k] = nextVal;
+  }
   const patch: PolicySavePatch = {
-    ...(!baseline || enforce !== baseline.enforce ? { enforce } : {}),
+    ...(!baseline || d.enforce !== baseline.enforce ? { enforce: d.enforce } : {}),
     ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
     ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
     ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
@@ -1584,35 +1408,56 @@ function validateConfigDraft(
   return { ok: true, patch, hasChanges: Object.keys(patch).length > 0 };
 }
 
-function filterModels(
-  catalog: readonly ModelOptionView[],
-  agent: string,
-  query: string,
-): readonly ModelOptionView[] {
+function filterModels(catalog: readonly ModelOptionView[], agent: string, query: string): readonly ModelOptionView[] {
   const q = query.trim().toLowerCase();
   if (!q) return sortModels(catalog.filter((m) => m.agent === agent));
   return sortModels(
-    catalog.filter((m) => {
-      const aLabel = (AGENT_LABELS[m.agent] ?? m.agent).toLowerCase();
-      return (
-        m.agent.toLowerCase().includes(q) ||
-        aLabel.includes(q) ||
-        m.model.toLowerCase().includes(q) ||
-        m.family.toLowerCase().includes(q) ||
-        modelDisplayName(m).toLowerCase().includes(q)
-      );
-    }),
+    catalog.filter((m) =>
+      [m.agent, agentLabel(m.agent), m.model, m.family, modelDisplayName(m)].some((s) => s.toLowerCase().includes(q)),
+    ),
   );
+}
+
+function buildManualUpgradeCmd(isLocal: boolean, platform: string | null, version: string): string {
+  const npmUpgradeCmd = `npm install -g owlgate@${version}`;
+  if (isLocal) return npmUpgradeCmd;
+  if (platform === "win32") {
+    return [
+      `${npmUpgradeCmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g);`,
+      "if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd';",
+      "$n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source;",
+      "$nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' };",
+      "if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null;",
+      'if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd";',
+      "$i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue;",
+      "$owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)",
+      "-and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' -or $_ -like '*\\owlgate\\bin\\owlgate.mjs*' }));",
+      'if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null;',
+      '$t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd";',
+      "[IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set \"NODE_USE_ENV_PROXY=1\"',",
+      '"set `"PATH=$nd;%PATH%`"", "call `"$g`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false;',
+      'if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32";',
+      "& $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } };",
+      'if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } }',
+      "else { Remove-Item -Force -ErrorAction SilentlyContinue $t } }",
+      'elseif (Test-Path -LiteralPath $s -PathType Leaf) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32";',
+      "& $s version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp };",
+      'if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } } } } }',
+    ].join(" ");
+  }
+  return [
+    `${npmUpgradeCmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate";`,
+    '[ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && {',
+    'if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s";',
+    `elif [ -f "$_s" ] && [ ! -L "$_s" ] && (grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null || grep -Fq '/share/owlgate/bin/owlgate.mjs' "$_s" 2>/dev/null); then ln -sf "$_g" "$_s"; fi; }`,
+    '&& PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs; }',
+  ].join(" ");
 }
 
 async function syncFollowWorkspaceNow(): Promise<void> {
   if (!read(followWorkspaceAtom)) return;
   try {
-    const wsHost = await plugin.request<V1WorkspaceHostResponse | null>(
-      "v1.workspaceHost",
-      {},
-      { timeoutMs: 5_000 },
-    );
+    const wsHost = await plugin.request<V1WorkspaceHostResponse | null>("v1.workspaceHost", {}, { timeoutMs: 5_000 });
     if (!read(followWorkspaceAtom)) return;
     if (wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
       await switchHost(wsHost.hostId, {
@@ -1631,28 +1476,19 @@ async function initPanel(): Promise<void> {
   let initRepoRoot: string | null = null;
   if (read(followWorkspaceAtom)) {
     try {
-      const wsHost = await plugin.request<V1WorkspaceHostResponse | null>(
-        "v1.workspaceHost",
-        {},
-        { timeoutMs: 5_000 },
-      );
+      const wsHost = await plugin.request<V1WorkspaceHostResponse | null>("v1.workspaceHost", {}, { timeoutMs: 5_000 });
       if (read(followWorkspaceAtom) && wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
-        const prevHost = read(selectedHostAtom) || "local";
+        const prevHost = curHost();
         const hostChanged = wsHost.hostId !== prevHost;
-        if (hostChanged) {
-          set(selectedHostAtom, wsHost.hostId);
-        }
+        if (hostChanged) set(selectedHostAtom, wsHost.hostId);
         if (wsHost.repoRoot) {
           initRepoRoot = wsHost.repoRoot;
           set(selectedRepoAtom, wsHost.repoRoot);
         }
-        const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+        const curScope = curScopeRaw();
         if (curScope !== GLOBAL_SCOPE) {
-          if (wsHost.repoRoot) {
-            set(settingsScopeAtom, wsHost.repoRoot);
-          } else if (hostChanged) {
-            set(settingsScopeAtom, GLOBAL_SCOPE);
-          }
+          if (wsHost.repoRoot) set(settingsScopeAtom, wsHost.repoRoot);
+          else if (hostChanged) set(settingsScopeAtom, GLOBAL_SCOPE);
         }
         const wtPath = wsHost.worktreePath ?? wsHost.repoRoot ?? null;
         if (wtPath) {
@@ -1667,7 +1503,7 @@ async function initPanel(): Promise<void> {
     } catch {
     }
   }
-  const initHost = read(selectedHostAtom) || "local";
+  const initHost = curHost();
   if (initHost !== "local") {
     try {
       const cached = await plugin.request<V1PanelSnapshot | null>(
@@ -1675,92 +1511,160 @@ async function initPanel(): Promise<void> {
         { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true },
         { timeoutMs: 3_000 },
       );
-      if (
-        cached &&
-        (read(selectedHostAtom) || "local") === initHost &&
-        (!initRepoRoot || cached.repoRoot === initRepoRoot)
-      ) {
+      if (cached && curHost() === initHost && (!initRepoRoot || cached.repoRoot === initRepoRoot)) {
         applySnapshot(cached, false, { stale: true, fromCache: true });
       }
     } catch {
     }
   }
-  const liveRepoOverride = (read(selectedHostAtom) || "local") === initHost ? (initRepoRoot ?? undefined) : undefined;
-  const liveSnap = await refreshSnapshot(liveRepoOverride, false);
-  if (isSettingsTabActive()) {
-    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-    const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
-    if (liveReady && !(curScope === GLOBAL_SCOPE && liveSnap?.globalPolicy)) {
-      void loadScopedPolicy(curScope);
-    }
-    const sTab = normalizeSettingsTab(read(settingsTabAtom));
-    if (sTab === "review") void loadModels(false);
-    else if (sTab === "system") {
-      void loadDiagnostics();
-      void loadGuidanceStatus();
-    }
-  }
+  const liveSnap = await refreshSnapshot(curHost() === initHost ? (initRepoRoot ?? undefined) : undefined, false);
+  hydrateSettingsAfterLiveSnap(curHost(), liveSnap);
 }
 
-function BrandIcon(props: { readonly src: string | null; readonly size?: number }) {
-  if (!props.src) return null;
-  const px = props.size ?? 16;
+// Shared internal UI primitives (zero external runtime deps)
+const Grow = (p: { readonly children?: unknown }) => <Box grow minWidth={0}>{p.children}</Box>;
+const NoShrink = (p: { readonly children?: unknown }) => <Box shrink={false}>{p.children}</Box>;
+const HRow = (p: { readonly wrap?: boolean; readonly children?: unknown }) => (
+  <Row gap="xs" align="center" {...(p.wrap ? { wrap: true } : {})}>
+    {p.children}
+  </Row>
+);
+const SplitRow = (p: {
+  readonly align?: "start" | "center" | "end";
+  readonly gap?: "xs" | "sm";
+  readonly wrap?: boolean;
+  readonly children?: unknown;
+}) => (
+  <Row justify="between" align={p.align ?? "center"} gap={p.gap ?? "xs"} {...(p.wrap ? { wrap: true } : {})}>
+    {p.children}
+  </Row>
+);
+const GhostIcon = (p: {
+  readonly icon: string;
+  readonly label: string;
+  readonly tooltip?: string;
+  readonly size?: "xs" | "sm";
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+}) => (
+  <IconButton
+    icon={p.icon}
+    label={p.label}
+    tooltip={p.tooltip ?? p.label}
+    size={p.size ?? "xs"}
+    variant="ghost"
+    {...(p.disabled !== undefined ? { disabled: p.disabled } : {})}
+    onPress={p.onPress}
+  />
+);
+
+function BrandIcon(p: { readonly src: string | null; readonly size?: number }) {
+  if (!p.src) return null;
+  const px = p.size ?? 16;
   return (
     <Box width={px} height={px} shrink={false} align="center" justify="center">
-      <Image src={props.src} alt="" size="full" fit="contain" />
+      <Image src={p.src} alt="" size="full" fit="contain" />
     </Box>
   );
 }
 
-/** Unified status pill rendered with Box surface + border tokens so every status tone shares one visual weight. */
-function StatusPill(props: { readonly tone: Tone; readonly label: string }) {
-  const isNeutral = props.tone === "neutral";
-  return (
-    <Box
-      direction="row"
-      align="center"
-      shrink={false}
-      paddingX="sm"
-      paddingY="none"
-      radius="full"
-      border={isNeutral ? true : props.tone}
-      background={isNeutral ? "muted" : props.tone}
-    >
-      <Text size="xs" weight="medium" tone={props.tone}>
-        {props.label}
-      </Text>
-    </Box>
-  );
-}
-
-/** Compact square-rounded metadata chip for record types (方案/决策/仲裁) and round tags (R1/同家族). */
-function KindTag(props: { readonly label: string; readonly tone?: Tone }) {
-  const tone = props.tone ?? "neutral";
+function Chip(p: { readonly tone?: Tone; readonly label: string; readonly pill?: boolean }) {
+  const tone = p.tone ?? "neutral";
   const isNeutral = tone === "neutral";
   return (
     <Box
       direction="row"
       align="center"
       shrink={false}
-      paddingX="xs"
+      paddingX={p.pill ? "sm" : "xs"}
       paddingY="none"
-      radius="sm"
+      radius={p.pill ? "full" : "sm"}
       border={isNeutral ? true : tone}
       background={isNeutral ? "muted" : tone}
     >
-      <Text size="xs" weight="medium" tone={tone} muted={isNeutral}>
-        {props.label}
+      <Text size="xs" weight="medium" tone={tone} {...(!p.pill ? { muted: isNeutral } : {})}>
+        {p.label}
       </Text>
     </Box>
+  );
+}
+const StatusPill = (p: { readonly tone: Tone; readonly label: string }) => <Chip {...p} pill />;
+const KindTag = (p: { readonly label: string; readonly tone?: Tone }) => <Chip {...p} />;
+
+const Muted = (p: { readonly truncate?: boolean; readonly children?: unknown }) => (
+  <Text size="xs" muted {...(p.truncate ? { truncate: true } : {})}>
+    {p.children}
+  </Text>
+);
+const Btn = (p: {
+  readonly key?: string | number;
+  readonly v?: "solid" | "outline" | "ghost";
+  readonly tone?: Tone;
+  readonly icon?: string;
+  readonly tip?: string | undefined;
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+  readonly children?: unknown;
+}) => (
+  <Button
+    {...(p.key !== undefined ? { key: p.key } : {})}
+    size="xs"
+    variant={p.v ?? "ghost"}
+    {...(p.tone ? { tone: p.tone } : {})}
+    {...(p.icon ? { icon: p.icon } : {})}
+    {...(p.tip ? { tooltip: p.tip } : {})}
+    {...(p.disabled !== undefined ? { disabled: p.disabled } : {})}
+    onPress={p.onPress}
+  >
+    {p.children}
+  </Button>
+);
+const SysRow = (p: { readonly label: string; readonly right: unknown }) => (
+  <SplitRow>
+    <NoShrink><Muted>{p.label}</Muted></NoShrink>
+    <Box minWidth={0}>
+      {typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}
+    </Box>
+  </SplitRow>
+);
+
+const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly children?: unknown }) => (
+  <Box {...SYSTEM_CARD}>
+    <SplitRow>
+      <Text size="sm" weight="semibold">{p.title}</Text>
+      {p.right ?? null}
+    </SplitRow>
+    {p.children}
+  </Box>
+);
+
+function RecordListRow(p: {
+  readonly key: string;
+  readonly icon: string;
+  readonly badgeTone: Tone;
+  readonly badgeLabel: string;
+  readonly onPress: () => void;
+  readonly content: unknown;
+}) {
+  return (
+    <ListItem key={p.key} onPress={p.onPress}>
+      <SplitRow align="start" gap="sm">
+        <Grow>
+          <Row gap="sm" align="start">
+            <Box paddingY="xs" shrink={false}><BrandIcon src={p.icon} size={16} /></Box>
+            <Grow>{p.content}</Grow>
+          </Row>
+        </Grow>
+        <StatusPill tone={p.badgeTone} label={p.badgeLabel} />
+      </SplitRow>
+    </ListItem>
   );
 }
 
 export function setup(ctx: PanelContext): void {
   panelVisibleAtom = ctx?.visible ?? null;
   const snapSub = plugin.on("v1.snapshot.updated", (payload) => {
-    if (payload && typeof payload === "object") {
-      applySnapshot(payload as V1PanelSnapshot, true);
-    }
+    if (payload && typeof payload === "object") applySnapshot(payload as V1PanelSnapshot, true);
   });
   const hostSub = plugin.on("v1.workspaceHost.changed", (payload) => {
     if (!read(followWorkspaceAtom) || !payload || typeof payload !== "object") return;
@@ -1787,11 +1691,9 @@ export function setup(ctx: PanelContext): void {
 
 export default function Panel() {
   void read(staleClockTickAtom);
-  if (panelVisibleAtom) {
-    syncKeepAliveTimer(Boolean(read(panelVisibleAtom)));
-  }
+  if (panelVisibleAtom) syncKeepAliveTimer(Boolean(read(panelVisibleAtom)));
   const rawSnap = read(snapshotAtom);
-  const hostId = read(selectedHostAtom) || "local";
+  const hostId = curHost();
   const snap = rawSnap && (!rawSnap.hostId || rawSnap.hostId === hostId) ? rawSnap : null;
   const isLoading = read(loadingAtom) && !snap;
   const isRefreshing = read(refreshingAtom);
@@ -1803,63 +1705,44 @@ export default function Panel() {
   const models = read(modelsAtom);
   const mState = read(modelsStateAtom);
   const diag = read(diagStateAtom);
+  const draft = read(draftAtom);
+  const picker = read(pickerAtom);
   const repoPath = read(selectedRepoAtom) || snap?.repoRoot || "";
   const targetCliVersion = snap?.pluginVersion ?? null;
   const isDarkTheme = env?.theme?.colorScheme !== "light";
 
-  const hosts = snap?.hosts && snap.hosts.length > 0 ? snap.hosts : read(knownHostsAtom);
+  const hosts = snap?.hosts?.length ? snap.hosts : read(knownHostsAtom);
   const currentHost = hosts.find((h) => h.hostId === hostId);
-  const hostLabel =
-    currentHost?.label ?? (hostId === "local" ? "本地" : hostId.replace(/^env:/, ""));
+  const hostLabel = currentHost?.label ?? (hostId === "local" ? "本地" : hostId.replace(/^env:/, ""));
   const hostOptions = (
     hosts.some((h) => h.hostId === hostId)
       ? hosts
       : [{ hostId, label: hostLabel, kind: "environment" as const, reachable: true, stale: false }, ...hosts]
-  ).map((h) => ({
-    value: h.hostId,
-    label: h.stale
-      ? `${h.hostId === "local" ? "本地" : h.label}（离线）`
-      : h.hostId === "local"
-        ? "本地"
-        : h.label,
-  }));
+  ).map((h) => {
+    const base = h.hostId === "local" ? "本地" : h.label;
+    return { value: h.hostId, label: h.stale ? `${base}（离线）` : base };
+  });
 
   const rawRepos = snap?.repos ?? [];
-  const rawRenderScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-  const isRawRenderHidden = Boolean(
-    rawRenderScope !== GLOBAL_SCOPE &&
-      snap?.hiddenRepoPaths?.some(
-        (h) => h === rawRenderScope || normalizeScopePath(h) === normalizeScopePath(rawRenderScope),
-      ),
-  );
-  const keepDirtyRawScope = Boolean(
-    !isRawRenderHidden &&
-      read(draftDirtyAtom) &&
-      read(draftScopeAtom) === rawRenderScope &&
-      read(draftBaselineAtom)?.hostId === hostId,
-  );
-  const scopeKey = keepDirtyRawScope
-    ? rawRenderScope
-    : canonicalizeScopeKey(rawRenderScope, rawRepos, snap?.hiddenRepoPaths);
+  const { scopeKey } = resolveActiveScope(curScopeRaw(), snap, hostId, false);
   const isGlobalScope = scopeKey === GLOBAL_SCOPE;
   const scopeRepoRoot = isGlobalScope ? null : scopeKey;
   const pendingScope = read(pendingScopeAtom);
-  const overrideRepos = rawRepos.filter((r) => r.hasOverride === true);
-  const otherRepos = rawRepos.filter((r) => r.hasOverride !== true);
-  const scopeOptions: readonly { readonly value: string; readonly label: string }[] = [
+  const scopeOptions = [
     { value: GLOBAL_SCOPE, label: "全局默认" },
-    ...overrideRepos.map((r) => ({ value: r.path, label: `${r.name}（有覆盖）` })),
-    ...otherRepos.map((r) => ({ value: r.path, label: r.name })),
+    ...rawRepos.filter((r) => r.hasOverride === true).map((r) => ({ value: r.path, label: `${r.name}（有覆盖）` })),
+    ...rawRepos.filter((r) => r.hasOverride !== true).map((r) => ({ value: r.path, label: r.name })),
     ...(!isGlobalScope && !rawRepos.some((r) => r.path === scopeKey) ? [{ value: scopeKey, label: scopeKey }] : []),
   ];
   const scopedEntry = read(scopedPolicyAtom);
   const scopeLoading = read(scopedLoadingAtom);
   const scopeMatches = Boolean(scopedEntry && scopedEntry.hostId === hostId && scopedEntry.scopeKey === scopeKey);
   const livePol = scopeMatches ? scopedEntry!.policy : scopeLoading ? null : (snap?.policy ?? null);
-  const isDirty = read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey;
-  const draftBase = read(draftBaselineAtom);
-  const draftBaseMatches = Boolean(draftBase && draftBase.hostId === hostId && draftBase.scopeKey === scopeKey);
-  const activePol = isDirty && draftBaseMatches ? draftBase!.policy : livePol;
+  const isDirty = draft.dirty && draft.scope === scopeKey;
+  const draftBaseMatches = Boolean(
+    draft.baseline && draft.baseline.hostId === hostId && draft.baseline.scopeKey === scopeKey,
+  );
+  const activePol = isDirty && draftBaseMatches ? draft.baseline!.policy : livePol;
   const isStaleSnapshot = Boolean(
     read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)),
   );
@@ -1888,33 +1771,28 @@ export default function Panel() {
               : { tone: "success", text: "运行中" };
 
   const draftCheck = validateConfigDraft(activePol);
-  const reviewerFamilyDraft = read(draftReviewerFamilyAtom);
-  const oracleFamilyDraft = read(draftOracleFamilyAtom);
 
-  const markDraftDirty = () => {
-    const curBase = read(draftBaselineAtom);
-    if ((!curBase || curBase.hostId !== hostId || curBase.scopeKey !== scopeKey) && livePol) {
-      set(draftBaselineAtom, { hostId, scopeKey, policy: livePol });
-    }
-    set(draftScopeAtom, scopeKey);
-    set(draftDirtyAtom, true);
+  const patchDraft = (update: Partial<DraftState>) => {
+    const cur = read(draftAtom);
+    const keepBase = cur.baseline && cur.baseline.hostId === hostId && cur.baseline.scopeKey === scopeKey;
+    set(draftAtom, {
+      ...cur,
+      ...update,
+      dirty: true,
+      scope: scopeKey,
+      baseline: keepBase ? cur.baseline : livePol ? { hostId, scopeKey, policy: livePol } : cur.baseline,
+    });
   };
-
-  const updateCandidates = (
-    role: RoleKey,
-    fn: (prev: readonly CandidateDraft[]) => readonly CandidateDraft[],
-  ) => {
-    const targetAtom = role === "oracle" ? draftOracleAtom : draftReviewerAtom;
-    set(targetAtom, fn(read(targetAtom)));
-    markDraftDirty();
+  const updateCandidates = (role: RoleKey, fn: (prev: readonly CandidateDraft[]) => readonly CandidateDraft[]) => {
+    const cur = read(draftAtom);
+    patchDraft(role === "oracle" ? { oracle: fn(cur.oracle) } : { reviewer: fn(cur.reviewer) });
   };
-
   const fieldSourceDesc = (key: string, extra?: string): string | undefined => {
     const src = !isGlobalScope ? activePol?.fieldSources?.[key] : undefined;
     const tag = src === "repo" ? "仓库覆盖" : src === "global" ? "继承全局" : src === "default" ? "继承默认" : undefined;
     return [tag, extra].filter(Boolean).join(" · ") || undefined;
   };
-  const fieldProps = (label: string, key: string, extra?: string): { readonly label: string; readonly description?: string } => {
+  const fieldProps = (label: string, key: string, extra?: string) => {
     const desc = fieldSourceDesc(key, extra);
     return desc ? { label, description: desc } : { label };
   };
@@ -1923,10 +1801,8 @@ export default function Panel() {
     set(pendingScopeAtom, null);
     set(conflictRetryAtom, null);
     set(settingsScopeAtom, nextScope);
-    set(draftDirtyAtom, false);
-    set(draftBaselineAtom, null);
-    set(openPickerAtom, null);
-    set(pickerQueryAtom, "");
+    set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
+    set(pickerAtom, CLOSED_PICKER);
     if (nextScope === GLOBAL_SCOPE && snap?.globalPolicy && !isStaleSnapshot) {
       set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
       set(scopedLoadingAtom, false);
@@ -1938,30 +1814,43 @@ export default function Panel() {
     void loadScopedPolicy(nextScope);
   };
 
-  const resolveExpectHash = (layer: "global" | "repo"): string | undefined =>
-    activePol?.hashes ? ((layer === "global" ? activePol.hashes.global : activePol.hashes.repo) ?? "absent") : undefined;
+  const expectHash = (layer: "global" | "repo"): string | undefined =>
+    activePol?.hashes
+      ? ((layer === "global" ? activePol.hashes.global : activePol.hashes.repo) ?? "absent")
+      : undefined;
+  const expectRepoPath = (): string | undefined =>
+    !activePol
+      ? undefined
+      : activePol.layers !== undefined
+        ? (activePol.layers.repo ?? undefined)
+        : activePol.source === "repo" && activePol.path
+          ? activePol.path
+          : undefined;
 
-  const resolveExpectRepoPath = (): string | undefined => {
-    if (!activePol) return undefined;
-    if (activePol.layers !== undefined) return activePol.layers.repo ?? undefined;
-    return activePol.source === "repo" && activePol.path ? activePol.path : undefined;
-  };
-
-  const runConfigMutation = async (key: string, method: string, payload: Record<string, unknown>, fallbackOk: string): Promise<boolean> => {
-    const actionHost = read(selectedHostAtom) || "local";
+  const runConfigMutation = async (
+    key: string,
+    method: string,
+    payload: Record<string, unknown>,
+    fallbackOk: string,
+  ): Promise<boolean> => {
+    const actionHost = curHost();
     const actionScope = scopeKey;
     set(pendingActionAtom, key);
     set(noticeAtom, null);
     try {
-      const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQUEST_TIMEOUT_MS });
-      if ((read(selectedHostAtom) || "local") !== actionHost) {
+      const res = await plugin.request<V1ActionResult>(
+        method,
+        { hostId: actionHost, ...payload },
+        { timeoutMs: REQ_TIMEOUT_MS },
+      );
+      if (curHost() !== actionHost) {
         if (res?.snapshot && !(res.ok && res.snapshot.dataStale && !res.policy)) {
           applySnapshot(res.snapshot, true);
         }
         return Boolean(res?.ok);
       }
       const snapFresh = Boolean(res?.snapshot && !res.snapshot.dataStale && !res.snapshot.cliMissing);
-      const scopeBeforeSnap = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      const scopeBeforeSnap = curScopeRaw();
       if (res?.snapshot) {
         if (res.ok && res.snapshot.dataStale && !res.policy) {
           set(staleSnapshotAtom, true);
@@ -1973,11 +1862,9 @@ export default function Panel() {
       }
       const nextRepos = res?.snapshot?.repos ?? read(snapshotAtom)?.repos ?? [];
       const nextHidden = res?.snapshot?.hiddenRepoPaths ?? read(snapshotAtom)?.hiddenRepoPaths;
-      const resolvedActionScope = canonicalizeScopeKey(actionScope, nextRepos, nextHidden);
-      const curAfterSnap = read(settingsScopeAtom) || GLOBAL_SCOPE;
-      const sameScope =
-        scopeBeforeSnap === actionScope &&
-        (curAfterSnap === actionScope || curAfterSnap === resolvedActionScope);
+      const resolvedScope = canonicalizeScopeKey(actionScope, nextRepos, nextHidden);
+      const curAfter = curScopeRaw();
+      const sameScope = scopeBeforeSnap === actionScope && (curAfter === actionScope || curAfter === resolvedScope);
       const nextPol =
         res?.policy ??
         (snapFresh
@@ -1989,12 +1876,9 @@ export default function Panel() {
           : undefined);
       if (res?.conflict) {
         if (sameScope) {
-          set(draftDirtyAtom, false);
-          set(draftBaselineAtom, null);
+          set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
           set(pendingScopeAtom, null);
-          if (curAfterSnap !== resolvedActionScope) {
-            set(settingsScopeAtom, resolvedActionScope);
-          }
+          if (curAfter !== resolvedScope) set(settingsScopeAtom, resolvedScope);
           if (
             method === "v1.config.save" &&
             payload["patch"] &&
@@ -2003,18 +1887,18 @@ export default function Panel() {
           ) {
             set(conflictRetryAtom, {
               hostId: actionHost,
-              scopeKey: resolvedActionScope,
+              scopeKey: resolvedScope,
               patch: payload["patch"] as PolicySavePatch,
             });
           } else {
             set(conflictRetryAtom, null);
           }
           if (nextPol) {
-            set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedActionScope, policy: nextPol });
-            syncDraftFromPolicy(nextPol, resolvedActionScope, actionHost);
+            set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: nextPol });
+            syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
           } else {
             set(scopedPolicyAtom, null);
-            void loadScopedPolicy(resolvedActionScope);
+            void loadScopedPolicy(resolvedScope);
           }
         }
         set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
@@ -2023,9 +1907,13 @@ export default function Panel() {
       if (res?.ok) {
         set(conflictRetryAtom, null);
         if (sameScope) {
-          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
-          else { set(draftDirtyAtom, false); set(draftBaselineAtom, null); }
-          set(openPickerAtom, null);
+          if (nextPol) {
+            set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol });
+            syncDraftFromPolicy(nextPol, actionScope, actionHost);
+          } else {
+            set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
+          }
+          set(pickerAtom, { ...read(pickerAtom), open: null });
         }
         set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
         return true;
@@ -2033,7 +1921,7 @@ export default function Panel() {
       set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "操作失败" });
       return false;
     } catch (err) {
-      if ((read(selectedHostAtom) || "local") === actionHost) set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "操作失败" });
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "操作失败") });
       return false;
     } finally {
       if (read(pendingActionAtom) === key) set(pendingActionAtom, null);
@@ -2042,129 +1930,98 @@ export default function Panel() {
 
   const handleSaveConfig = async () => {
     if (scopeLoading || !activePol || !draftCheck.ok || !draftCheck.hasChanges) return;
-    const expectHash = resolveExpectHash(isGlobalScope ? "global" : "repo");
-    const expectPath = isGlobalScope ? undefined : resolveExpectRepoPath();
+    const h = expectHash(isGlobalScope ? "global" : "repo");
+    const p = isGlobalScope ? undefined : expectRepoPath();
     await runConfigMutation(
       "save-config",
       "v1.config.save",
       {
         scope: isGlobalScope ? "global" : "repo",
         ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}),
-        ...(expectHash !== undefined ? { expectHash } : {}),
-        ...(expectPath ? { expectPath } : {}),
+        ...(h !== undefined ? { expectHash: h } : {}),
+        ...(p ? { expectPath: p } : {}),
         patch: draftCheck.patch,
       },
       "配置已保存",
     );
   };
 
-  const handleUnsetKeys = (keys: readonly string[]) => {
+  const handleRepoKeyAction = (kind: "unset" | "promote", keys: readonly string[]) => {
     if (!scopeRepoRoot || isDirty || scopeLoading) return;
-    const expectHash = resolveExpectHash("repo");
-    const expectPath = resolveExpectRepoPath();
+    const ep = expectRepoPath();
+    const rh = expectHash("repo");
+    const isUnset = kind === "unset";
+    const gh = isUnset ? undefined : expectHash("global");
     void runConfigMutation(
-      "unset-config",
-      "v1.config.unset",
-      {
-        scope: "repo",
-        repoRoot: scopeRepoRoot,
-        keys,
-        ...(expectHash !== undefined ? { expectHash } : {}),
-        ...(expectPath ? { expectPath } : {}),
-      },
-      "已恢复继承全局设置",
-    );
-  };
-
-  const handlePromoteKeys = (keys: readonly string[]) => {
-    if (!scopeRepoRoot || isDirty || scopeLoading) return;
-    const expectRepoHash = resolveExpectHash("repo");
-    const expectGlobalHash = resolveExpectHash("global");
-    const expectRepoPath = resolveExpectRepoPath();
-    void runConfigMutation(
-      "promote-config",
-      "v1.config.promote",
-      {
-        repoRoot: scopeRepoRoot,
-        keys,
-        ...(expectRepoHash !== undefined ? { expectRepoHash } : {}),
-        ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}),
-        ...(expectRepoPath ? { expectRepoPath } : {}),
-      },
-      "已设为全局默认并清理仓库覆盖",
+      isUnset ? "unset-config" : "promote-config",
+      isUnset ? "v1.config.unset" : "v1.config.promote",
+      isUnset
+        ? { scope: "repo", repoRoot: scopeRepoRoot, keys, ...(rh !== undefined ? { expectHash: rh } : {}), ...(ep ? { expectPath: ep } : {}) }
+        : {
+            repoRoot: scopeRepoRoot,
+            keys,
+            ...(rh !== undefined ? { expectRepoHash: rh } : {}),
+            ...(gh !== undefined ? { expectGlobalHash: gh } : {}),
+            ...(ep ? { expectRepoPath: ep } : {}),
+          },
+      isUnset ? "已恢复继承全局设置" : "已设为全局默认并清理仓库覆盖",
     );
   };
 
   const renderFieldActions = (keys: readonly string[], disabled: boolean, label?: string) => {
     if (isGlobalScope || !keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return null;
-    const actionDisabled = disabled || isDirty || scopeLoading;
-    const tip = isDirty ? "请先保存或撤销当前修改" : undefined;
+    const actDis = disabled || isDirty || scopeLoading;
+    const tip = isDirty ? { tip: "请先保存或撤销当前修改" } : {};
     const buttons = (
       <Row gap="xs">
-        <Button size="xs" variant="ghost" disabled={actionDisabled} {...(tip ? { tooltip: tip } : {})} onPress={() => handleUnsetKeys(keys)}>恢复继承</Button>
-        <Button size="xs" variant="ghost" disabled={actionDisabled} {...(tip ? { tooltip: tip } : {})} onPress={() => handlePromoteKeys(keys)}>设为全局默认</Button>
+        <Btn disabled={actDis} {...tip} onPress={() => handleRepoKeyAction("unset", keys)}>恢复继承</Btn>
+        <Btn disabled={actDis} {...tip} onPress={() => handleRepoKeyAction("promote", keys)}>设为全局默认</Btn>
       </Row>
     );
-    if (!label) return buttons;
-    return (
-      <Row justify="between" align="center" gap="xs">
-        <Box shrink={false}><Text size="xs" muted>{label}</Text></Box>
-        {buttons}
-      </Row>
-    );
+    return label ? <SplitRow><NoShrink><Muted>{label}</Muted></NoShrink>{buttons}</SplitRow> : buttons;
   };
 
   const handleInstallCli = (opts?: { readonly reinstall?: boolean }) => {
     void runHostAction(
       opts?.reinstall ? "reinstall-cli" : "install-cli",
       "v1.installCli",
-      {
-        ...(opts?.reinstall ? { reinstall: true } : {}),
-        ...(repoPath ? { repoRoot: repoPath } : {}),
-      },
+      { ...(opts?.reinstall ? { reinstall: true } : {}), ...(repoPath ? { repoRoot: repoPath } : {}) },
       opts?.reinstall ? "CLI 已重装" : "CLI 已更新",
-      INSTALL_REQUEST_TIMEOUT_MS,
+      INSTALL_TIMEOUT_MS,
     ).then(() => {
-      if (isSettingsTabActive() && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
-        void loadDiagnostics();
-      }
+      if (isSettingsTabActive() && normalizeSettingsTab(read(settingsTabAtom)) === "system") void loadDiagnostics();
     });
   };
-
-  const handleCheckUpdate = () => {
-    void runHostAction(
-      "check-update",
-      "v1.checkUpdate",
-      { ...(repoPath ? { repoRoot: repoPath } : {}) },
-      "检查完成",
-    ).then(() => {
-      void loadDiagnostics();
-    });
-  };
-
+  const handleCheckUpdate = () =>
+    void runHostAction("check-update", "v1.checkUpdate", repoPath ? { repoRoot: repoPath } : {}, "检查完成").then(
+      () => void loadDiagnostics(),
+    );
   const getCurrentDiagText = () =>
     (diag.hostId === hostId && diag.reportText ? diag.reportText : "") ||
     buildFallbackDiagText(hostId, snap, mState.warnings);
 
   const copyTextWithNotice = (text: string, okText: string) => {
-    void plugin.request<{ readonly ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
-      .then((res) => set(noticeAtom, res?.ok ? { tone: "success", text: okText } : { tone: "warning", text: "复制失败：当前环境无可用剪贴板程序。" }))
-      .catch((err) => set(noticeAtom, { tone: "danger", text: `复制失败：${err instanceof Error ? err.message : String(err)}` }));
+    void plugin
+      .request<{ readonly ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
+      .then((res) =>
+        set(noticeAtom, res?.ok ? { tone: "success", text: okText } : { tone: "warning", text: "复制失败：当前环境无可用剪贴板程序。" }),
+      )
+      .catch((err) => set(noticeAtom, { tone: "danger", text: `复制失败：${errMsg(err, String(err))}` }));
   };
-  const handleCopyDiagnostics = () => copyTextWithNotice(getCurrentDiagText(), "日志已复制到剪贴板");
 
   const handlePing = async () => {
-    const targetHost = read(selectedHostAtom) || "local";
+    const targetHost = curHost();
     set(pendingActionAtom, "ping");
     try {
-      const res = await plugin.request<V1PingResult>("v1.ping", { hostId: targetHost }, { timeoutMs: REQUEST_TIMEOUT_MS });
-      if ((read(selectedHostAtom) || "local") !== targetHost) return;
+      const res = await plugin.request<V1PingResult>("v1.ping", { hostId: targetHost }, { timeoutMs: REQ_TIMEOUT_MS });
+      if (curHost() !== targetHost) return;
       const cur = read(snapshotAtom);
-      if (cur && cur.hostId === targetHost && res?.connectionStats) set(snapshotAtom, { ...cur, connectionStats: res.connectionStats });
+      if (cur?.hostId === targetHost && res?.connectionStats) {
+        set(snapshotAtom, { ...cur, connectionStats: res.connectionStats });
+      }
       if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.error ?? "测速失败" });
     } catch (err) {
-      if ((read(selectedHostAtom) || "local") !== targetHost) return;
-      set(noticeAtom, { tone: "danger", text: `测速失败：${err instanceof Error ? err.message : String(err)}` });
+      if (curHost() === targetHost) set(noticeAtom, { tone: "danger", text: `测速失败：${errMsg(err, String(err))}` });
     } finally {
       if (read(pendingActionAtom) === "ping") set(pendingActionAtom, null);
     }
@@ -2174,107 +2031,102 @@ export default function Panel() {
     const exportHost = hostId;
     const reportData = getCurrentDiagText();
     const suggestedName = `owlgate-diag-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`;
+    const exportViaWorker = () =>
+      plugin
+        .request<V1DiagnosticsExportResponse>(
+          "diagnostics.export",
+          { hostId: exportHost, text: reportData },
+          { timeoutMs: 10_000 },
+        )
+        .then((r) => {
+          if (curHost() === exportHost) {
+            set(
+              noticeAtom,
+              r?.ok && r.path
+                ? { tone: "success", text: `日志已导出到 ${r.path}` }
+                : { tone: "danger", text: r?.error ?? "导出日志失败" },
+            );
+          }
+        })
+        .catch((err) => {
+          if (curHost() === exportHost) set(noticeAtom, { tone: "danger", text: `导出失败：${errMsg(err, String(err))}` });
+        });
     if (files && typeof files.saveAs === "function") {
       void files
         .saveAs({ suggestedName, mimeType: "text/plain", data: reportData })
         .then((res) => {
-          if (res?.status === "saved" && (read(selectedHostAtom) || "local") === exportHost) {
+          if (res?.status === "saved" && curHost() === exportHost) {
             set(noticeAtom, { tone: "success", text: `已导出日志（${suggestedName}）` });
           }
         })
-        .catch(() => {
-          void plugin
-            .request<V1DiagnosticsExportResponse>(
-              "diagnostics.export",
-              { hostId: exportHost, text: reportData },
-              { timeoutMs: 10_000 },
-            )
-            .then((r) => {
-              if ((read(selectedHostAtom) || "local") !== exportHost) return;
-              set(
-                noticeAtom,
-                r?.ok && r.path
-                  ? { tone: "success", text: `日志已导出到 ${r.path}` }
-                  : { tone: "danger", text: r?.error ?? "导出日志失败" },
-              );
-            });
-        });
+        .catch(() => void exportViaWorker());
       return;
     }
-    void plugin
-      .request<V1DiagnosticsExportResponse>(
-        "diagnostics.export",
-        { hostId: exportHost, text: reportData },
-        { timeoutMs: 10_000 },
-      )
-      .then((r) => {
-        if ((read(selectedHostAtom) || "local") !== exportHost) return;
-        set(
-          noticeAtom,
-          r?.ok && r.path
-            ? { tone: "success", text: `日志已导出到 ${r.path}` }
-            : { tone: "danger", text: r?.error ?? "导出日志失败" },
-        );
-      })
-      .catch((err) => {
-        if ((read(selectedHostAtom) || "local") === exportHost) {
-          set(noticeAtom, {
-            tone: "danger",
-            text: `导出失败：${err instanceof Error ? err.message : String(err)}`,
-          });
-        }
-      });
+    void exportViaWorker();
   };
 
-  const handleClearDiagnostics = () => {
-    void plugin
-      .request<{ readonly ok: boolean }>("diagnostics.clear", { hostId }, { timeoutMs: 10_000 })
-      .then(() => loadDiagnostics())
-      .catch(() => {});
-  };
-
-  const handleSetPresence = (mode: "online" | "resting") => {
-    const actionHost = read(selectedHostAtom) || "local";
-    const reqId = (presenceReqSeqByHost.get(actionHost) ?? 0) + 1;
-    presenceReqSeqByHost.set(actionHost, reqId);
+  const runOptimisticHostSwitch = <T extends "online" | "resting" | boolean>(opts: {
+    readonly method: "v1.presence.set" | "v1.pause.set";
+    readonly payload: Record<string, unknown>;
+    readonly value: T;
+    readonly reqSeqMap: Map<string, number>;
+    readonly confirmedSeqMap: Map<string, number>;
+    readonly rollbackMap: Map<string, T>;
+    readonly optimisticMap: Map<string, T>;
+    readonly readField: (s: V1PanelSnapshot) => T;
+    readonly patchField: (s: V1PanelSnapshot, v: T) => V1PanelSnapshot;
+    readonly okText: string;
+    readonly failText: string;
+  }) => {
+    const actionHost = curHost();
+    const reqId = (opts.reqSeqMap.get(actionHost) ?? 0) + 1;
+    opts.reqSeqMap.set(actionHost, reqId);
     const prevSnap = read(snapshotAtom);
-    if (!presenceRollbackBaselineByHost.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
-      presenceRollbackBaselineByHost.set(actionHost, prevSnap.presence);
+    if (!opts.rollbackMap.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
+      opts.rollbackMap.set(actionHost, opts.readField(prevSnap));
     }
-    presenceOptimisticTargetByHost.set(actionHost, mode);
+    opts.optimisticMap.set(actionHost, opts.value);
     if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
-      const optimistic: V1PanelSnapshot = { ...prevSnap, presence: mode };
+      const optimistic = opts.patchField(prevSnap, opts.value);
       set(snapshotAtom, optimistic);
       const prevCache = panelSnapshotCacheByHost.get(actionHost);
       if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: optimistic });
     }
     set(noticeAtom, null);
+    const applyRollback = (rollbackVal: T | null, text: string) => {
+      if (rollbackVal !== null) {
+        const prevCache = panelSnapshotCacheByHost.get(actionHost);
+        if (prevCache) {
+          panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: opts.patchField(prevCache.snapshot, rollbackVal) });
+        }
+      }
+      if (curHost() !== actionHost) return;
+      const cur = read(snapshotAtom);
+      if (rollbackVal !== null && cur && (!cur.hostId || cur.hostId === actionHost)) {
+        set(snapshotAtom, opts.patchField(cur, rollbackVal));
+      }
+      set(noticeAtom, { tone: "danger", text });
+    };
     void plugin
       .request<V1ActionResult>(
-        "v1.presence.set",
-        { hostId: actionHost, mode, ...(repoPath ? { repoRoot: repoPath } : {}) },
-        { timeoutMs: REQUEST_TIMEOUT_MS },
+        opts.method,
+        { hostId: actionHost, ...opts.payload, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { timeoutMs: REQ_TIMEOUT_MS },
       )
       .then((res) => {
-        if (presenceReqSeqByHost.get(actionHost) !== reqId) {
-          if (
-            res?.ok &&
-            presenceOptimisticTargetByHost.has(actionHost) &&
-            reqId > (presenceConfirmedSeqByHost.get(actionHost) ?? 0)
-          ) {
-            presenceConfirmedSeqByHost.set(actionHost, reqId);
-            presenceRollbackBaselineByHost.set(actionHost, res.snapshot?.presence ?? mode);
+        if (opts.reqSeqMap.get(actionHost) !== reqId) {
+          if (res?.ok && opts.optimisticMap.has(actionHost) && reqId > (opts.confirmedSeqMap.get(actionHost) ?? 0)) {
+            opts.confirmedSeqMap.set(actionHost, reqId);
+            opts.rollbackMap.set(actionHost, res.snapshot ? opts.readField(res.snapshot) : opts.value);
           }
           return;
         }
-        const rollbackVal = presenceRollbackBaselineByHost.get(actionHost) ?? null;
-        presenceRollbackBaselineByHost.delete(actionHost);
-        presenceOptimisticTargetByHost.delete(actionHost);
-        const stillOnHost = (read(selectedHostAtom) || "local") === actionHost;
+        const rollbackVal = opts.rollbackMap.has(actionHost) ? opts.rollbackMap.get(actionHost)! : null;
+        opts.rollbackMap.delete(actionHost);
+        opts.optimisticMap.delete(actionHost);
+        const stillOnHost = curHost() === actionHost;
         if (res?.ok) {
-          if (reqId > (presenceConfirmedSeqByHost.get(actionHost) ?? 0)) {
-            presenceConfirmedSeqByHost.set(actionHost, reqId);
-          }
+          if (reqId > (opts.confirmedSeqMap.get(actionHost) ?? 0)) opts.confirmedSeqMap.set(actionHost, reqId);
           if (res.snapshot) {
             applySnapshot(res.snapshot, !stillOnHost);
           } else {
@@ -2282,213 +2134,70 @@ export default function Panel() {
             if (prevCache) {
               panelSnapshotCacheByHost.set(actionHost, {
                 ...prevCache,
-                snapshot: { ...prevCache.snapshot, presence: mode },
+                snapshot: opts.patchField(prevCache.snapshot, opts.value),
               });
             }
           }
-          if (stillOnHost) {
-            set(noticeAtom, {
-              tone: "success",
-              text: res.message ?? (mode === "resting" ? "已切为休息托管" : "已切回在线模式"),
-            });
-          }
+          if (stillOnHost) set(noticeAtom, { tone: "success", text: res.message ?? opts.okText });
           return;
         }
-        if (rollbackVal) {
-          const prevCache = panelSnapshotCacheByHost.get(actionHost);
-          if (prevCache) {
-            panelSnapshotCacheByHost.set(actionHost, {
-              ...prevCache,
-              snapshot: { ...prevCache.snapshot, presence: rollbackVal },
-            });
-          }
-        }
-        if (!stillOnHost) return;
-        const cur = read(snapshotAtom);
-        if (rollbackVal && cur && (!cur.hostId || cur.hostId === actionHost)) {
-          set(snapshotAtom, { ...cur, presence: rollbackVal });
-        }
-        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "切换托管状态失败" });
+        applyRollback(rollbackVal, res?.error ?? res?.message ?? opts.failText);
       })
       .catch((err) => {
-        if (presenceReqSeqByHost.get(actionHost) !== reqId) return;
-        const rollbackVal = presenceRollbackBaselineByHost.get(actionHost) ?? null;
-        presenceRollbackBaselineByHost.delete(actionHost);
-        presenceOptimisticTargetByHost.delete(actionHost);
-        if (rollbackVal) {
-          const prevCache = panelSnapshotCacheByHost.get(actionHost);
-          if (prevCache) {
-            panelSnapshotCacheByHost.set(actionHost, {
-              ...prevCache,
-              snapshot: { ...prevCache.snapshot, presence: rollbackVal },
-            });
-          }
-        }
-        if ((read(selectedHostAtom) || "local") !== actionHost) return;
-        const cur = read(snapshotAtom);
-        if (rollbackVal && cur && (!cur.hostId || cur.hostId === actionHost)) {
-          set(snapshotAtom, { ...cur, presence: rollbackVal });
-        }
-        set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "切换托管状态失败" });
+        if (opts.reqSeqMap.get(actionHost) !== reqId) return;
+        const rollbackVal = opts.rollbackMap.has(actionHost) ? opts.rollbackMap.get(actionHost)! : null;
+        opts.rollbackMap.delete(actionHost);
+        opts.optimisticMap.delete(actionHost);
+        applyRollback(rollbackVal, errMsg(err, opts.failText));
       });
   };
 
-  const handleSetPaused = (paused: boolean) => {
-    const actionHost = read(selectedHostAtom) || "local";
-    const reqId = (pauseReqSeqByHost.get(actionHost) ?? 0) + 1;
-    pauseReqSeqByHost.set(actionHost, reqId);
-    const prevSnap = read(snapshotAtom);
-    if (!pauseRollbackBaselineByHost.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
-      pauseRollbackBaselineByHost.set(actionHost, prevSnap.paused);
-    }
-    pauseOptimisticTargetByHost.set(actionHost, paused);
-    if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
-      const optimistic: V1PanelSnapshot = { ...prevSnap, paused };
-      set(snapshotAtom, optimistic);
-      const prevCache = panelSnapshotCacheByHost.get(actionHost);
-      if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: optimistic });
-    }
-    set(noticeAtom, null);
-    void plugin
-      .request<V1ActionResult>(
-        "v1.pause.set",
-        { hostId: actionHost, paused, ...(repoPath ? { repoRoot: repoPath } : {}) },
-        { timeoutMs: REQUEST_TIMEOUT_MS },
-      )
-      .then((res) => {
-        if (pauseReqSeqByHost.get(actionHost) !== reqId) {
-          if (
-            res?.ok &&
-            pauseOptimisticTargetByHost.has(actionHost) &&
-            reqId > (pauseConfirmedSeqByHost.get(actionHost) ?? 0)
-          ) {
-            pauseConfirmedSeqByHost.set(actionHost, reqId);
-            pauseRollbackBaselineByHost.set(actionHost, res.snapshot?.paused ?? paused);
-          }
-          return;
-        }
-        const rollbackVal = pauseRollbackBaselineByHost.get(actionHost) ?? null;
-        pauseRollbackBaselineByHost.delete(actionHost);
-        pauseOptimisticTargetByHost.delete(actionHost);
-        const stillOnHost = (read(selectedHostAtom) || "local") === actionHost;
-        if (res?.ok) {
-          if (reqId > (pauseConfirmedSeqByHost.get(actionHost) ?? 0)) {
-            pauseConfirmedSeqByHost.set(actionHost, reqId);
-          }
-          if (res.snapshot) {
-            applySnapshot(res.snapshot, !stillOnHost);
-          } else {
-            const prevCache = panelSnapshotCacheByHost.get(actionHost);
-            if (prevCache) {
-              panelSnapshotCacheByHost.set(actionHost, {
-                ...prevCache,
-                snapshot: { ...prevCache.snapshot, paused },
-              });
-            }
-          }
-          if (stillOnHost) {
-            set(noticeAtom, {
-              tone: "success",
-              text: res.message ?? (paused ? "已暂停派发" : "已恢复派发"),
-            });
-          }
-          return;
-        }
-        if (rollbackVal !== null) {
-          const prevCache = panelSnapshotCacheByHost.get(actionHost);
-          if (prevCache) {
-            panelSnapshotCacheByHost.set(actionHost, {
-              ...prevCache,
-              snapshot: { ...prevCache.snapshot, paused: rollbackVal },
-            });
-          }
-        }
-        if (!stillOnHost) return;
-        const cur = read(snapshotAtom);
-        if (rollbackVal !== null && cur && (!cur.hostId || cur.hostId === actionHost)) {
-          set(snapshotAtom, { ...cur, paused: rollbackVal });
-        }
-        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "切换暂停状态失败" });
-      })
-      .catch((err) => {
-        if (pauseReqSeqByHost.get(actionHost) !== reqId) return;
-        const rollbackVal = pauseRollbackBaselineByHost.get(actionHost) ?? null;
-        pauseRollbackBaselineByHost.delete(actionHost);
-        pauseOptimisticTargetByHost.delete(actionHost);
-        if (rollbackVal !== null) {
-          const prevCache = panelSnapshotCacheByHost.get(actionHost);
-          if (prevCache) {
-            panelSnapshotCacheByHost.set(actionHost, {
-              ...prevCache,
-              snapshot: { ...prevCache.snapshot, paused: rollbackVal },
-            });
-          }
-        }
-        if ((read(selectedHostAtom) || "local") !== actionHost) return;
-        const cur = read(snapshotAtom);
-        if (rollbackVal !== null && cur && (!cur.hostId || cur.hostId === actionHost)) {
-          set(snapshotAtom, { ...cur, paused: rollbackVal });
-        }
-        set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "切换暂停状态失败" });
-      });
-  };
+  const handleSetPresence = (mode: "online" | "resting") =>
+    runOptimisticHostSwitch({
+      method: "v1.presence.set",
+      payload: { mode },
+      value: mode,
+      reqSeqMap: presenceReqSeqByHost,
+      confirmedSeqMap: presenceConfirmedSeqByHost,
+      rollbackMap: presenceRollbackBaselineByHost,
+      optimisticMap: presenceOptimisticTargetByHost,
+      readField: (s) => s.presence,
+      patchField: (s, v) => ({ ...s, presence: v }),
+      okText: mode === "resting" ? "已切为休息托管" : "已切回在线模式",
+      failText: "切换托管状态失败",
+    });
 
-  const renderSaveBar = () => {
-    const locked = isBusy || !hostReady || scopeLoading;
-    const canSave = Boolean(isDirty && activePol && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot));
-    if (!isDirty && pending !== "save-config") return null;
-    return (
-      <Stack gap="xs">
-        <Separator />
-        <Row gap="xs" align="center">
-          <Button
-            size="xs"
-            variant="solid"
-            tone="accent"
-            disabled={!canSave}
-            onPress={() => void handleSaveConfig()}
-          >
-            {pending === "save-config" ? "保存中…" : "保存"}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={isBusy}
-            onPress={() => {
-              const resetPol = livePol ?? activePol;
-              if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId);
-              set(openPickerAtom, null);
-            }}
-          >
-            撤销
-          </Button>
-        </Row>
-        {!draftCheck.ok ? (
-          <Text size="xs" tone="warning">
-            {draftCheck.reason}
-          </Text>
-        ) : null}
-      </Stack>
-    );
-  };
+  const handleSetPaused = (paused: boolean) =>
+    runOptimisticHostSwitch({
+      method: "v1.pause.set",
+      payload: { paused },
+      value: paused,
+      reqSeqMap: pauseReqSeqByHost,
+      confirmedSeqMap: pauseConfirmedSeqByHost,
+      rollbackMap: pauseRollbackBaselineByHost,
+      optimisticMap: pauseOptimisticTargetByHost,
+      readField: (s) => s.paused,
+      patchField: (s, v) => ({ ...s, paused: v }),
+      okText: paused ? "已暂停派发" : "已恢复派发",
+      failText: "切换暂停状态失败",
+    });
+  const buildUpgradeAction = () => ({
+    label: pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion ?? snap?.pluginVersion ?? ""}`,
+    icon: "upload",
+    tone: "accent" as const,
+    onPress: () => handleInstallCli(),
+  });
 
   const renderCandidateEditor = (role: RoleKey, title: string) => {
-    const list = role === "oracle" ? read(draftOracleAtom) : read(draftReviewerAtom);
+    const list = role === "oracle" ? draft.oracle : draft.reviewer;
     const defaultEffort: Effort = role === "oracle" ? "xhigh" : "high";
-    const activePicker = read(openPickerAtom);
-    const curAgent = read(pickerAgentAtom);
-    const curQuery = read(pickerQueryAtom);
     const locked = isBusy || !hostReady || scopeLoading;
-    const familyMode = role === "oracle" ? oracleFamilyDraft : reviewerFamilyDraft;
+    const familyMode = role === "oracle" ? draft.oracleFamily : draft.reviewerFamily;
     const catalogLoaded = (mState.hostId === hostId && mState.fetchedAt !== null) || models.length > 0;
     const catalogComplete = catalogLoaded && !(models.length === 0 && (mState.error || mState.warnings.length > 0));
-
     const discoveredAgents = Array.from(new Set(models.map((m) => m.agent)));
     const orderedAgents = Array.from(
-      new Set([
-        ...(discoveredAgents.length > 0 ? discoveredAgents : [...KNOWN_AGENTS]),
-        ...list.map((c) => c.agent),
-      ]),
+      new Set([...(discoveredAgents.length > 0 ? discoveredAgents : [...KNOWN_AGENTS]), ...list.map((c) => c.agent)]),
     ).sort((a, b) => {
       const ia = KNOWN_AGENTS.indexOf(a as (typeof KNOWN_AGENTS)[number]);
       const ib = KNOWN_AGENTS.indexOf(b as (typeof KNOWN_AGENTS)[number]);
@@ -2496,234 +2205,177 @@ export default function Panel() {
     });
 
     const togglePicker = (index: number, item: CandidateDraft) => {
-      if (activePicker && activePicker.role === role && activePicker.index === index) {
-        set(openPickerAtom, null);
-        set(pickerQueryAtom, "");
-      } else {
-        set(openPickerAtom, { role, index });
-        set(pickerAgentAtom, item.agent);
-        set(pickerQueryAtom, "");
-      }
+      const cur = read(pickerAtom);
+      set(
+        pickerAtom,
+        cur.open?.role === role && cur.open.index === index
+          ? CLOSED_PICKER
+          : { open: { role, index }, agent: item.agent, query: "" },
+      );
     };
-
     const moveItem = (index: number, delta: -1 | 1) => {
-      const nextIndex = index + delta;
-      if (nextIndex < 0 || nextIndex >= list.length) return;
-      if (activePicker && activePicker.role === role) {
-        if (activePicker.index === index) set(openPickerAtom, { role, index: nextIndex });
-        else if (activePicker.index === nextIndex) set(openPickerAtom, { role, index });
+      const next = index + delta;
+      if (next < 0 || next >= list.length) return;
+      const cur = read(pickerAtom);
+      if (cur.open?.role === role && (cur.open.index === index || cur.open.index === next)) {
+        set(pickerAtom, { ...cur, open: { role, index: cur.open.index === index ? next : index } });
       }
       updateCandidates(role, (prev) => {
         const copy = [...prev];
-        [copy[index], copy[nextIndex]] = [copy[nextIndex]!, copy[index]!];
+        [copy[index], copy[next]] = [copy[next]!, copy[index]!];
         return copy;
       });
     };
-
     const removeItem = (index: number) => {
-      if (activePicker && activePicker.role === role) {
-        if (activePicker.index === index) set(openPickerAtom, null);
-        else if (activePicker.index > index) {
-          set(openPickerAtom, { role, index: activePicker.index - 1 });
-        }
+      const cur = read(pickerAtom);
+      if (cur.open?.role === role) {
+        if (cur.open.index === index) set(pickerAtom, { ...cur, open: null });
+        else if (cur.open.index > index) set(pickerAtom, { ...cur, open: { role, index: cur.open.index - 1 } });
       }
       updateCandidates(role, (prev) => prev.filter((_, i) => i !== index));
     };
-
     const addItem = () => {
       const pool = discoveredAgents.length > 0 ? discoveredAgents : ["claude", "codex"];
-      const last = list[list.length - 1];
-      const nextAgent =
-        last && pool.includes(last.agent)
-          ? pool[(pool.indexOf(last.agent) + 1) % pool.length]!
-          : pool[0]!;
+      const curList = role === "oracle" ? read(draftAtom).oracle : read(draftAtom).reviewer;
+      const last = curList[curList.length - 1];
+      const nextAgent = last && pool.includes(last.agent) ? pool[(pool.indexOf(last.agent) + 1) % pool.length]! : pool[0]!;
       const firstModel = sortModels(models.filter((m) => m.agent === nextAgent))[0]?.model ?? "";
-      const nextIdx = list.length;
-      updateCandidates(role, (prev) => [
-        ...prev,
-        { agent: nextAgent, model: firstModel, effort: defaultEffort },
-      ]);
-      set(openPickerAtom, { role, index: nextIdx });
-      set(pickerAgentAtom, nextAgent);
-      set(pickerQueryAtom, "");
+      updateCandidates(role, (prev) => [...prev, { agent: nextAgent, model: firstModel, effort: defaultEffort }]);
+      set(pickerAtom, { open: { role, index: curList.length }, agent: nextAgent, query: "" });
     };
-
     const roleSourceTag = fieldSourceDesc(`roles.${role}`) ?? fieldSourceDesc(`cross_family.${role}`);
 
     return (
       <Stack key={role} gap="xs">
-        <Row justify="between" align="center" gap="xs">
-          <Row gap="xs" align="center">
+        <SplitRow>
+          <HRow>
             <Text size="sm" weight="semibold">{title}</Text>
-            <Text size="xs" muted>{list.length > 0 ? `${list.length} 个候选` : "自动选择"}</Text>
+            <Muted>{list.length > 0 ? `${list.length} 个候选` : "自动选择"}</Muted>
             {roleSourceTag ? <KindTag label={roleSourceTag} /> : null}
-          </Row>
-        </Row>
-        <Row justify="between" align="center" gap="xs">
-          <Box shrink={false}>
-            <Text size="xs" muted>跨家族</Text>
-          </Box>
-          <Row gap="xs" align="center" wrap>
+          </HRow>
+        </SplitRow>
+        <SplitRow>
+          <NoShrink><Muted>跨家族</Muted></NoShrink>
+          <HRow wrap>
             {FAMILY_MODE_OPTIONS.map((opt) => (
-              <Button
+              <Btn
                 key={opt.value}
-                size="xs"
-                variant={familyMode === opt.value ? "solid" : "ghost"}
+                v={familyMode === opt.value ? "solid" : "ghost"}
                 tone={familyMode === opt.value ? "accent" : "neutral"}
                 disabled={locked}
-                onPress={() => {
-                  set(role === "oracle" ? draftOracleFamilyAtom : draftReviewerFamilyAtom, opt.value);
-                  markDraftDirty();
-                }}
+                onPress={() =>
+                  patchDraft(role === "oracle" ? { oracleFamily: opt.value } : { reviewerFamily: opt.value })
+                }
               >
                 {opt.label}
-              </Button>
+              </Btn>
             ))}
-          </Row>
-        </Row>
+          </HRow>
+        </SplitRow>
         {renderFieldActions([`roles.${role}`], locked, "模型列表已覆盖")}
         {renderFieldActions([`cross_family.${role}`], locked, "跨家族已覆盖")}
 
         {list.map((cand, idx) => {
-          const isOpen = Boolean(
-            activePicker && activePicker.role === role && activePicker.index === idx,
-          );
-          const tabAgent = curAgent || cand.agent;
-          const q = curQuery.trim();
-          const filtered = isOpen ? filterModels(models, tabAgent, curQuery) : [];
+          const isOpen = Boolean(picker.open?.role === role && picker.open.index === idx);
+          const tabAgent = picker.agent || cand.agent;
+          const q = picker.query.trim();
+          const filtered = isOpen ? filterModels(models, tabAgent, picker.query) : [];
           const modelMeta = models.find((m) => m.agent === cand.agent && m.model === cand.model);
           const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
           const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || "选择模型";
-          const providerUnavailable = mState.warnings.some((w) => {
+          const provUnavail = mState.warnings.some((w) => {
             const low = w.toLowerCase();
             return low.startsWith(`${cand.agent.toLowerCase()}:`) || low.startsWith("orca:");
           });
           const availWarn =
-            catalogLoaded && !modelMeta
-              ? !catalogComplete || providerUnavailable
-                ? "模型目录暂不可用"
-                : "当前主机未安装"
-              : null;
-          const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, cand.effort, availWarn]
-            .filter(Boolean)
-            .join(" · ");
+            catalogLoaded && !modelMeta ? (!catalogComplete || provUnavail ? "模型目录暂不可用" : "当前主机未安装") : null;
+          const candMeta = [agentLabel(cand.agent), cand.effort, availWarn].filter(Boolean).join(" · ");
           const allowedEfforts: readonly Effort[] =
-            modelMeta?.efforts && modelMeta.efforts.length > 0
-              ? EFFORT_VALUES.filter(
-                  (eff) => modelMeta.efforts!.includes(eff) || eff === cand.effort,
-                )
+            modelMeta?.efforts?.length
+              ? EFFORT_VALUES.filter((e) => modelMeta.efforts!.includes(e) || e === cand.effort)
               : EFFORT_VALUES;
-          const hasCurrentInList = filtered.some(
-            (m) => m.agent === cand.agent && m.model === cand.model,
-          );
+          const hasCurrentInList = filtered.some((m) => m.agent === cand.agent && m.model === cand.model);
 
           return (
             <Stack key={`${role}-${idx}`} gap="xs">
-              <Row gap="xs" align="center">
-                <Text size="xs" muted weight={idx === 0 ? "semibold" : "regular"}>
-                  {idx + 1}
-                </Text>
-                <Box
-                  grow
-                  minWidth={0}
-                  border={isOpen ? "accent" : true}
-                  radius="sm"
-                  background={isOpen ? "muted" : "card"}
-                >
+              <HRow>
+                <Text size="xs" muted weight={idx === 0 ? "semibold" : "regular"}>{idx + 1}</Text>
+                <Box grow minWidth={0} border={isOpen ? "accent" : true} radius="sm" background={isOpen ? "muted" : "card"}>
                   <List label={`${title} 候选 ${idx + 1}`}>
                     <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
-                      <Row justify="between" align="center" gap="xs">
-                        <Box grow minWidth={0}>
-                          <Row gap="xs" align="center">
+                      <SplitRow>
+                        <Grow>
+                          <HRow>
                             <BrandIcon src={candIcon} size={16} />
-                            <Box grow minWidth={0}>
+                            <Grow>
                               <Stack gap="none">
                                 <Text size="sm" weight="medium" truncate>{candName}</Text>
-                                <Text size="xs" muted truncate>{candMeta}</Text>
+                                <Muted truncate>{candMeta}</Muted>
                               </Stack>
-                            </Box>
-                          </Row>
-                        </Box>
-                        <Box shrink={false}>
-                          <Text size="xs" muted>{isOpen ? "收起" : "切换"}</Text>
-                        </Box>
-                      </Row>
+                            </Grow>
+                          </HRow>
+                        </Grow>
+                        <NoShrink><Muted>{isOpen ? "收起" : "切换"}</Muted></NoShrink>
+                      </SplitRow>
                     </ListItem>
                   </List>
                 </Box>
-                <IconButton
+                <GhostIcon
                   icon="collapse"
                   label={`上移 ${title} 候选 ${idx + 1}`}
                   tooltip="上移一位"
-                  size="xs"
-                  variant="ghost"
                   disabled={locked || idx === 0}
                   onPress={() => moveItem(idx, -1)}
                 />
-                <IconButton
+                <GhostIcon
                   icon="delete"
                   label={`删除 ${title} 候选 ${idx + 1}`}
                   tooltip="删除候选"
-                  size="xs"
-                  variant="ghost"
                   disabled={locked}
                   onPress={() => removeItem(idx)}
                 />
-              </Row>
+              </HRow>
 
               {isOpen ? (
                 <Box {...PICKER_BOX}>
-                  <Row gap="xs" align="center">
-                    <Box grow minWidth={0}>
+                  <HRow>
+                    <Grow>
                       <Input
                         type="search"
                         label={`${title} 候选 ${idx + 1} 搜索模型`}
                         labelHidden
-                        value={curQuery}
+                        value={picker.query}
                         placeholder="搜索所有 Agent 和模型…"
                         disabled={locked}
-                        onChange={(v: string) => set(pickerQueryAtom, v)}
+                        onChange={(v: string) => set(pickerAtom, { ...read(pickerAtom), query: v })}
                       />
-                    </Box>
-                    <IconButton
+                    </Grow>
+                    <GhostIcon
                       icon="refresh"
                       label="刷新模型目录"
                       tooltip="重新读取模型目录"
-                      size="xs"
-                      variant="ghost"
                       disabled={mState.loading}
                       onPress={() => void loadModels(true)}
                     />
-                    <IconButton
+                    <GhostIcon
                       icon="close"
                       label="收起模型选择"
                       tooltip="收起"
-                      size="xs"
-                      variant="ghost"
-                      onPress={() => {
-                        set(openPickerAtom, null);
-                        set(pickerQueryAtom, "");
-                      }}
+                      onPress={() => set(pickerAtom, CLOSED_PICKER)}
                     />
-                  </Row>
-
-                  <Row gap="xs" wrap align="center">
+                  </HRow>
+                  <HRow wrap>
                     {orderedAgents.map((ag) => (
-                      <Button
+                      <Btn
                         key={ag}
-                        size="xs"
-                        variant={!q && tabAgent === ag ? "solid" : "ghost"}
+                        v={!q && tabAgent === ag ? "solid" : "ghost"}
                         disabled={locked}
-                        onPress={() => {
-                          set(pickerAgentAtom, ag);
-                          set(pickerQueryAtom, "");
-                        }}
+                        onPress={() => set(pickerAtom, { ...read(pickerAtom), agent: ag, query: "" })}
                       >
-                        {AGENT_LABELS[ag] ?? ag}
-                      </Button>
+                        {agentLabel(ag)}
+                      </Btn>
                     ))}
-                  </Row>
-
+                  </HRow>
                   {models.length === 0 && !mState.loading ? (
                     <Input
                       label={`${title} 候选 ${idx + 1} 模型 ID`}
@@ -2733,18 +2385,14 @@ export default function Panel() {
                       disabled={locked}
                       onChange={(v: string) =>
                         updateCandidates(role, (prev) =>
-                          prev.map((item, j) =>
-                            j === idx ? { ...item, agent: tabAgent, model: v } : item,
-                          ),
+                          prev.map((it, j) => (j === idx ? { ...it, agent: tabAgent, model: v } : it)),
                         )
                       }
                     />
                   ) : (
                     <Box maxHeight={200} scroll="y">
                       {filtered.length === 0 && (q || !cand.model) ? (
-                        <Text size="xs" muted>
-                          {mState.loading ? "读取模型中…" : "无匹配模型"}
-                        </Text>
+                        <Muted>{mState.loading ? "读取模型中…" : "无匹配模型"}</Muted>
                       ) : (
                         <List label={`${title} 候选 ${idx + 1} 可选模型`}>
                           {!q && tabAgent === cand.agent && cand.model && !hasCurrentInList ? (
@@ -2761,9 +2409,7 @@ export default function Panel() {
                           {filtered.map((m) => {
                             const isSelected = m.agent === cand.agent && m.model === cand.model;
                             const badge = KIND_BADGES[modelKind(m)];
-                            const desc = q
-                              ? [AGENT_LABELS[m.agent] ?? m.agent, badge].filter(Boolean).join(" · ")
-                              : badge;
+                            const desc = q ? [agentLabel(m.agent), badge].filter(Boolean).join(" · ") : badge;
                             const iconSrc = modelIconPath(m.agent, m.model, isDarkTheme);
                             return (
                               <ListItem
@@ -2773,48 +2419,38 @@ export default function Panel() {
                                 disabled={locked}
                                 onPress={() =>
                                   updateCandidates(role, (prev) =>
-                                    prev.map((item, j) =>
+                                    prev.map((it, j) =>
                                       j === idx
                                         ? {
-                                            ...item,
+                                            ...it,
                                             agent: m.agent,
                                             model: m.model,
                                             effort:
-                                              m.efforts &&
-                                              m.efforts.length > 0 &&
-                                              !m.efforts.includes(item.effort)
+                                              m.efforts?.length && !m.efforts.includes(it.effort)
                                                 ? m.efforts[m.efforts.length - 1]!
-                                                : item.effort,
+                                                : it.effort,
                                           }
-                                        : item,
+                                        : it,
                                     ),
                                   )
                                 }
                               >
-                                <Row justify="between" align="center" gap="xs">
-                                  <Box grow minWidth={0}>
-                                    <Row gap="xs" align="center">
+                                <SplitRow>
+                                  <Grow>
+                                    <HRow>
                                       <BrandIcon src={iconSrc} size={16} />
-                                      <Box grow minWidth={0}>
+                                      <Grow>
                                         <Stack gap="none">
-                                          <Text
-                                            size="xs"
-                                            weight={isSelected ? "semibold" : "regular"}
-                                            truncate
-                                          >
+                                          <Text size="xs" weight={isSelected ? "semibold" : "regular"} truncate>
                                             {modelDisplayName(m)}
                                           </Text>
-                                          {desc ? (
-                                            <Text size="xs" muted truncate>
-                                              {desc}
-                                            </Text>
-                                          ) : null}
+                                          {desc ? <Muted truncate>{desc}</Muted> : null}
                                         </Stack>
-                                      </Box>
-                                    </Row>
-                                  </Box>
+                                      </Grow>
+                                    </HRow>
+                                  </Grow>
                                   {isSelected ? <StatusPill tone="accent" label="当前" /> : null}
-                                </Row>
+                                </SplitRow>
                               </ListItem>
                             );
                           })}
@@ -2822,31 +2458,27 @@ export default function Panel() {
                       )}
                     </Box>
                   )}
-
                   <Separator />
-                  <Row justify="between" align="center" gap="xs">
-                    <Box shrink={false}>
-                      <Text size="xs" muted>思考强度</Text>
-                    </Box>
-                    <Row gap="xs" align="center" wrap>
+                  <SplitRow>
+                    <NoShrink><Muted>思考强度</Muted></NoShrink>
+                    <HRow wrap>
                       {allowedEfforts.map((eff) => (
-                        <Button
+                        <Btn
                           key={eff}
-                          size="xs"
-                          variant={cand.effort === eff ? "solid" : "ghost"}
+                          v={cand.effort === eff ? "solid" : "ghost"}
                           tone={cand.effort === eff ? "accent" : "neutral"}
                           disabled={locked}
                           onPress={() =>
                             updateCandidates(role, (prev) =>
-                              prev.map((item, j) => (j === idx ? { ...item, effort: eff } : item)),
+                              prev.map((it, j) => (j === idx ? { ...it, effort: eff } : it)),
                             )
                           }
                         >
                           {eff}
-                        </Button>
+                        </Btn>
                       ))}
-                    </Row>
-                  </Row>
+                    </HRow>
+                  </SplitRow>
                 </Box>
               ) : null}
             </Stack>
@@ -2854,7 +2486,7 @@ export default function Panel() {
         })}
 
         <Row>
-          <Button size="xs" variant="ghost" icon="add" disabled={locked} onPress={addItem}>添加候选</Button>
+          <Btn icon="add" disabled={locked} onPress={addItem}>添加候选</Btn>
         </Row>
       </Stack>
     );
@@ -2863,30 +2495,20 @@ export default function Panel() {
   const followWorkspace = read(followWorkspaceAtom);
   const activeWt = read(activeWorktreeAtom);
   const showAllWorktrees = read(showAllWorktreesAtom);
-  const worktreeFilterActive = Boolean(
-    followWorkspace && activeWt && activeWt.hostId === hostId && activeWt.path,
-  );
+  const worktreeFilterActive = Boolean(followWorkspace && activeWt && activeWt.hostId === hostId && activeWt.path);
   const activeWorktreeNorm = worktreeFilterActive ? normalizeWorktreePath(activeWt!.path) : "";
 
   const renderWorktreeContextBar = (totalCount: number) => {
     if (!worktreeFilterActive || !activeWt) return null;
     return (
-      <Row justify="between" align="center" gap="xs">
-        <Box grow minWidth={0}>
-          <Text size="xs" muted truncate>
-            {`当前：${activeWt.displayName}`}
-          </Text>
-        </Box>
-        <Box shrink={false}>
-          <Button
-            size="xs"
-            variant="ghost"
-            onPress={() => set(showAllWorktreesAtom, !showAllWorktrees)}
-          >
+      <SplitRow>
+        <Grow><Muted truncate>{`当前：${activeWt.displayName}`}</Muted></Grow>
+        <NoShrink>
+          <Btn onPress={() => set(showAllWorktreesAtom, !showAllWorktrees)}>
             {showAllWorktrees ? "仅看当前" : `查看全部（${totalCount}）`}
-          </Button>
-        </Box>
-      </Row>
+          </Btn>
+        </NoShrink>
+      </SplitRow>
     );
   };
 
@@ -2894,9 +2516,7 @@ export default function Panel() {
     const allRows = snap?.reviewers ?? [];
     const rows =
       worktreeFilterActive && !showAllWorktrees
-        ? allRows.filter(
-            (row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm,
-          )
+        ? allRows.filter((row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm)
         : allRows;
     if (rows.length === 0) {
       if (worktreeFilterActive && !showAllWorktrees && allRows.length > 0) {
@@ -2909,9 +2529,9 @@ export default function Panel() {
               description="点击下方按钮可临时查看该主机的全部审查记录。"
             />
             <Row justify="center">
-              <Button size="xs" variant="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
+              <Btn v="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
                 {`查看该主机全部（${allRows.length}）`}
-              </Button>
+              </Btn>
             </Row>
           </Stack>
         );
@@ -2919,11 +2539,7 @@ export default function Panel() {
       return (
         <Stack gap="xs">
           {renderWorktreeContextBar(allRows.length)}
-          <EmptyState
-            icon="check"
-            title="暂无审查记录"
-            description="在 Orca 终端运行 owlgate review 启动代码审查。"
-          />
+          <EmptyState icon="check" title="暂无审查记录" description="在 Orca 终端运行 owlgate review 启动代码审查。" />
         </Stack>
       );
     }
@@ -2937,43 +2553,25 @@ export default function Panel() {
               row.status === "skipped"
                 ? OWLGATE_ICON_PATH
                 : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
-            const metaText = reviewerMetaText(row, models);
-            return (
-              <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
-                <Row justify="between" align="start" gap="sm">
-                  <Box grow minWidth={0}>
-                    <Row gap="sm" align="start">
-                      <Box paddingY="xs" shrink={false}>
-                        <BrandIcon src={rowIcon} size={16} />
-                      </Box>
-                      <Box grow minWidth={0}>
-                        <Stack gap="xs">
-                          <Text size="sm" weight="medium" truncate>
-                            {row.branch}
-                          </Text>
-                          <Row gap="xs" align="center">
-                            <KindTag label={`R${row.round}`} />
-                            {row.arbitrated ? <KindTag label="仲裁" tone="warning" /> : null}
-                            {row.sameFamily ? <KindTag label="同家族" tone="warning" /> : null}
-                            {metaText ? (
-                              <Box grow minWidth={0}>
-                                <Text size="xs" muted truncate>
-                                  {metaText}
-                                </Text>
-                              </Box>
-                            ) : null}
-                          </Row>
-                        </Stack>
-                      </Box>
-                    </Row>
-                  </Box>
-                  <StatusPill
-                    tone={row.running ? "accent" : statusTone(row.status)}
-                    label={formatReviewerBadge(row)}
-                  />
-                </Row>
-              </ListItem>
-            );
+            const metaText = formatRowMeta(row, models);
+            return RecordListRow({
+              key: row.caseId,
+              icon: rowIcon,
+              badgeTone: row.running ? "accent" : statusTone(row.status),
+              badgeLabel: formatReviewerBadge(row),
+              onPress: () => void handleJump(row),
+              content: (
+                <Stack gap="xs">
+                  <Text size="sm" weight="medium" truncate>{row.branch}</Text>
+                  <HRow>
+                    <KindTag label={`R${row.round}`} />
+                    {row.arbitrated ? <KindTag label="仲裁" tone="warning" /> : null}
+                    {row.sameFamily ? <KindTag label="同家族" tone="warning" /> : null}
+                    {metaText ? <Grow><Muted truncate>{metaText}</Muted></Grow> : null}
+                  </HRow>
+                </Stack>
+              ),
+            });
           })}
         </List>
       </Stack>
@@ -2984,9 +2582,7 @@ export default function Panel() {
     const allRows = snap?.oracles ?? [];
     const rows =
       worktreeFilterActive && !showAllWorktrees
-        ? allRows.filter(
-            (row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm,
-          )
+        ? allRows.filter((row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm)
         : allRows;
     if (rows.length === 0) {
       if (worktreeFilterActive && !showAllWorktrees && allRows.length > 0) {
@@ -2999,9 +2595,9 @@ export default function Panel() {
               description="点击下方按钮可临时查看该主机的全部 Oracle 记录。"
             />
             <Row justify="center">
-              <Button size="xs" variant="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
+              <Btn v="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
                 {`查看该主机全部（${allRows.length}）`}
-              </Button>
+              </Btn>
             </Row>
           </Stack>
         );
@@ -3023,39 +2619,22 @@ export default function Panel() {
         <List label="Oracle 记录">
           {rows.map((row) => {
             const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-            const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
-            return (
-              <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
-                <Row justify="between" align="start" gap="sm">
-                  <Box grow minWidth={0}>
-                    <Row gap="sm" align="start">
-                      <Box paddingY="xs" shrink={false}>
-                        <BrandIcon src={rowIcon} size={16} />
-                      </Box>
-                      <Box grow minWidth={0}>
-                        <Stack gap="xs">
-                          <Row gap="xs" align="center">
-                            <KindTag label={row.kindLabel} tone={oracleKindTone(row.kind)} />
-                            <Box grow minWidth={0}>
-                              <Text size="sm" weight="medium" truncate>
-                                {formatOracleTitle(row)}
-                              </Text>
-                            </Box>
-                          </Row>
-                          <Text size="xs" muted truncate>
-                            {oracleSubtitle(row, models)}
-                          </Text>
-                        </Stack>
-                      </Box>
-                    </Row>
-                  </Box>
-                  <StatusPill
-                    tone={row.running ? "accent" : statusTone(row.status)}
-                    label={formatOracleBadge(row)}
-                  />
-                </Row>
-              </ListItem>
-            );
+            return RecordListRow({
+              key: row.caseId,
+              icon: modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH,
+              badgeTone: row.running ? "accent" : statusTone(row.status),
+              badgeLabel: formatOracleBadge(row),
+              onPress: () => void handleJump(row),
+              content: (
+                <Stack gap="xs">
+                  <HRow>
+                    <KindTag label={row.kindLabel} tone={oracleKindTone(row.kind)} />
+                    <Grow><Text size="sm" weight="medium" truncate>{formatOracleTitle(row)}</Text></Grow>
+                  </HRow>
+                  <Muted truncate>{oracleSubtitle(row, models)}</Muted>
+                </Stack>
+              ),
+            });
           })}
         </List>
       </Stack>
@@ -3066,15 +2645,13 @@ export default function Panel() {
     const next = normalizeTab(nextRaw);
     set(activeTab, next);
     if (next !== "settings") {
-      set(openPickerAtom, null);
-      set(pickerQueryAtom, "");
+      set(pickerAtom, CLOSED_PICKER);
       set(pendingScopeAtom, null);
       return;
     }
-    const nextSubTab = normalizeSettingsTab(read(settingsTabAtom));
-    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-    const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
-    if (!keepDirtyDraft) {
+    const curScope = curScopeRaw();
+    const curDraft = read(draftAtom);
+    if (!(curDraft.dirty && curDraft.scope === curScope)) {
       if (curScope === GLOBAL_SCOPE && snap?.globalPolicy) {
         set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
         set(scopedLoadingAtom, false);
@@ -3083,52 +2660,422 @@ export default function Panel() {
         void loadScopedPolicy(curScope, { preserveDirty: true });
       }
     }
-    if (nextSubTab === "review" && needsModelRefresh(hostId)) {
-      void loadModels(false);
-    } else if (nextSubTab === "system") {
-      void loadDiagnostics();
-      void loadGuidanceStatus();
-    }
+    hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, false);
+  };
+
+  const renderCopyPathRow = (
+    label: string,
+    fullPath: string | null,
+    emptyText: string,
+    copyLabel: string,
+    okMsg: string,
+  ) => (
+    <SplitRow>
+      <NoShrink><Muted>{label}</Muted></NoShrink>
+      <Grow>
+        <Row justify="end" align="center" gap="xs">
+          <Grow>
+            <Text size="xs" muted={!fullPath} truncate>
+              {fullPath ? abbreviateHomePath(fullPath) : emptyText}
+            </Text>
+          </Grow>
+          {fullPath ? (
+            <GhostIcon icon="copy" label={copyLabel} onPress={() => copyTextWithNotice(fullPath, okMsg)} />
+          ) : null}
+        </Row>
+      </Grow>
+    </SplitRow>
+  );
+
+  const renderGuidanceCard = () => {
+    const gState = read(guidanceStateAtom);
+    const gStatus = gState.hostId === hostId ? gState.status : null;
+    const gLoading = gState.loading && gState.hostId === hostId;
+    const gAgents = gStatus?.agents ?? [];
+    const activeCount = gAgents.filter((a) => a.state === "active").length;
+    const supportedCount = gAgents.filter((a) => a.supported).length;
+    const gBadge: { readonly tone: Tone; readonly label: string } =
+      gLoading && !gStatus
+        ? { tone: "neutral", label: "读取中…" }
+        : gState.error && gState.hostId === hostId
+          ? { tone: "warning", label: "不可用" }
+          : !gStatus
+            ? { tone: "neutral", label: "—" }
+            : !gStatus.enabled
+              ? { tone: "neutral", label: "已关闭" }
+              : supportedCount > 0 && activeCount === supportedCount
+                ? { tone: "success", label: `${activeCount}/${supportedCount} 已生效` }
+                : activeCount > 0
+                  ? { tone: "warning", label: `${activeCount}/${supportedCount} 已生效` }
+                  : { tone: "neutral", label: "未安装" };
+
+    const runGuidance = async (action: "install" | "uninstall" | "on" | "off", agent?: string) => {
+      const actionHost = hostId;
+      const pKey = `guidance-${action}-${agent ?? "all"}`;
+      set(pendingActionAtom, pKey);
+      set(noticeAtom, null);
+      try {
+        const res = await plugin.request<V1GuidanceActionResponse>(
+          "v1.guidance.action",
+          { hostId: actionHost, action, ...(agent ? { agent } : {}) },
+          { timeoutMs: REQ_TIMEOUT_MS },
+        );
+        if (curHost() !== actionHost) return;
+        if (res?.ok) {
+          if (res.status) set(guidanceStateAtom, { hostId: actionHost, loading: false, status: res.status, error: null });
+          else void loadGuidanceStatus();
+          const hasWarn = Array.isArray(res.warnings) && res.warnings.length > 0;
+          set(noticeAtom, { tone: hasWarn ? "warning" : "success", text: res.message ?? "已更新 Agent 自动提醒" });
+        } else {
+          set(noticeAtom, { tone: "danger", text: res?.error ?? "更新 Agent 自动提醒失败" });
+        }
+      } catch (err) {
+        if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "更新 Agent 自动提醒失败") });
+      } finally {
+        if (read(pendingActionAtom) === pKey) set(pendingActionAtom, null);
+      }
+    };
+    const gDisabled = isBusy || gLoading || !hostReady;
+
+    return (
+      <SysCard
+        title="Agent 自动提醒"
+        right={
+          <HRow>
+            <StatusPill tone={gBadge.tone} label={gBadge.label} />
+            <GhostIcon
+              icon="refresh"
+              label="刷新 Agent 提醒状态"
+              disabled={gLoading || !hostReady}
+              onPress={() => void loadGuidanceStatus()}
+            />
+          </HRow>
+        }
+      >
+        <Muted>会话启动、压缩后与每轮开始按需提醒先审方案再审查，不拦截操作、不污染仓库。</Muted>
+        {gState.error && gState.hostId === hostId ? (
+          <Text size="xs" tone="warning">{gState.error}</Text>
+        ) : gLoading && !gStatus ? (
+          <Skeleton shape="text" lines={2} label="读取 Agent 自动提醒状态" />
+        ) : gStatus ? (
+          <Stack gap="xs">
+            <Switch
+              label="启用自动提醒"
+              checked={gStatus.enabled}
+              disabled={gDisabled}
+              onChange={(c: boolean) => void runGuidance(c ? "on" : "off")}
+            />
+            <Row gap="xs" wrap>
+              <Btn v="outline" disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("install")}>
+                {pending === "guidance-install-all" ? "安装中…" : "一键安装"}
+              </Btn>
+              <Btn disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("uninstall")}>
+                {pending === "guidance-uninstall-all" ? "移除中…" : "全部移除"}
+              </Btn>
+            </Row>
+            {gAgents.length === 0 ? (
+              <Muted>当前主机未检测到已安装 Agent。</Muted>
+            ) : (
+              <Stack gap="xs">
+                {gAgents.map((ag) => {
+                  const badge = AGENT_STATE_BADGES[ag.state];
+                  const subText = ag.state === "active" ? null : (ag.actionHint ?? ag.reason);
+                  const canInstall = ag.supported && (ag.state === "not_installed" || ag.state === "partial");
+                  const canUninstall = ag.supported && UNINSTALLABLE_GUIDANCE_STATES.has(ag.state);
+                  return (
+                    <Stack key={ag.id} gap="none">
+                      <SplitRow>
+                        <HRow>
+                          <BrandIcon src={modelIconPath(ag.id, "", isDarkTheme)} size={16} />
+                          <Text size="sm" weight="medium">{ag.name}</Text>
+                        </HRow>
+                        <HRow>
+                          <StatusPill tone={badge.tone} label={badge.label} />
+                          {canInstall ? (
+                            <Btn disabled={gDisabled} onPress={() => void runGuidance("install", ag.id)}>
+                              {ag.state === "partial" ? "补齐" : "安装"}
+                            </Btn>
+                          ) : canUninstall ? (
+                            <Btn disabled={gDisabled} onPress={() => void runGuidance("uninstall", ag.id)}>移除</Btn>
+                          ) : null}
+                        </HRow>
+                      </SplitRow>
+                      {subText ? <Muted>{subText}</Muted> : null}
+                    </Stack>
+                  );
+                })}
+              </Stack>
+            )}
+          </Stack>
+        ) : null}
+      </SysCard>
+    );
+  };
+
+  const renderSystemTab = (locked: boolean, diagnostics: readonly string[]) => {
+    const isLocal = hostId === "local";
+    const stats = snap?.connectionStats;
+    const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
+    const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
+    const connLastOkAtMs = stats?.lastOkAt ?? (Number.isFinite(parsedLastOk) ? parsedLastOk : null);
+    const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
+    const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
+    const connBadge: { readonly tone: Tone; readonly label: string } =
+      !snap || (isRefreshing && isStaleSnapshot && !connError)
+        ? { tone: "warning", label: "连接中…" }
+        : connFailed || snap.cliMissing
+          ? { tone: "danger", label: "失败" }
+          : { tone: "success", label: "已连接" };
+    const chKind = stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程";
+    const connChannel = isLocal
+      ? "本机 CLI"
+      : `${chKind}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
+    const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
+    const modeBadge: { readonly tone: Tone; readonly label: string } = snap?.paused
+      ? { tone: "warning", label: "已暂停" }
+      : snap?.presence === "resting"
+        ? { tone: "accent", label: "托管中" }
+        : { tone: "success", label: "在线" };
+    const manualUpgradeCmd = buildManualUpgradeCmd(
+      isLocal,
+      connPlatform,
+      targetCliVersion ?? snap?.pluginVersion ?? "latest",
+    );
+    const globalPolicyPath = snap?.policy?.layers?.global ?? null;
+    const repoPolicyPath = snap?.policy?.layers
+      ? (snap.policy.layers.repo ?? null)
+      : snap?.policy?.source === "repo" || snap?.policy?.source === "error"
+        ? (snap.policy.path || null)
+        : null;
+    const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;
+    const catalogFetchedAt = useLocalModels ? mState.fetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
+    const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
+    const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
+    const cliVersionText = snap?.cliMissing
+      ? "未安装"
+      : snap?.cliVersion
+        ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}`
+        : "—";
+
+    return (
+      <Stack gap="sm">
+        <SysCard title="主机连接" right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}>
+          {connFailed ? (
+            <Stack gap="none">
+              <Text size="xs" tone="warning">
+                {connLastOkAtMs != null
+                  ? `未更新 · 最后成功 ${formatClockTime(new Date(connLastOkAtMs).toISOString())}`
+                  : "未更新 · 尚未连接成功"}
+              </Text>
+              <Text size="xs" tone="danger" truncate>{connError}</Text>
+            </Stack>
+          ) : null}
+          <SysRow label="主机" right={`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`} />
+          <SysRow
+            label="延时"
+            right={
+              isLocal ? (
+                <Text size="xs">本机</Text>
+              ) : isLoading || (isRefreshing && !hasLatency) ? (
+                <Skeleton shape="text" lines={1} label="读取延时" />
+              ) : hasLatency ? (
+                <Text size="xs">
+                  {`最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats?.medianRoundTripMs)}`}
+                </Text>
+              ) : (
+                <Muted>—</Muted>
+              )
+            }
+          />
+          <SysRow
+            label="上次成功"
+            right={
+              isLoading ? (
+                <Skeleton shape="text" lines={1} label="读取上次成功时间" />
+              ) : connLastOkAtMs != null ? (
+                <RelativeTime at={connLastOkAtMs} />
+              ) : (
+                <Muted>—</Muted>
+              )
+            }
+          />
+          <SysRow label="通道" right={connChannel} />
+          {!isLocal ? (
+            <Row gap="xs">
+              <Btn v="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>
+                {pending === "ping" ? "测速中…" : "测速"}
+              </Btn>
+            </Row>
+          ) : null}
+        </SysCard>
+
+        <SysCard title="运行模式" right={<StatusPill tone={modeBadge.tone} label={modeBadge.label} />}>
+          <Select
+            label="休息托管"
+            value={snap?.presence ?? "online"}
+            options={PRESENCE_OPTIONS}
+            disabled={locked}
+            onChange={(v: string) => handleSetPresence(v === "resting" ? "resting" : "online")}
+          />
+          <Switch label="暂停自动派发" checked={Boolean(snap?.paused)} disabled={locked} onChange={handleSetPaused} />
+          <Separator />
+          <Stack gap="none">
+            <Switch
+              label="跟随左侧工作区"
+              checked={followWorkspace}
+              onChange={(checked: boolean) => {
+                set(followWorkspaceAtom, checked);
+                if (checked) {
+                  void syncFollowWorkspaceNow();
+                } else {
+                  set(activeWorktreeAtom, null);
+                  set(showAllWorktreesAtom, false);
+                }
+              }}
+            />
+            <Muted>关闭时保持手动切换；开启后点击左侧工作区自动切主机，列表仅展示当前 worktree 记录</Muted>
+          </Stack>
+        </SysCard>
+
+        {renderGuidanceCard()}
+
+        <SysCard
+          title="版本与维护"
+          right={snap && !snap.cliMissing && snap.cliUpdateAvailable ? <StatusPill tone="warning" label="版本过旧" /> : null}
+        >
+          <SysRow label="插件" right={`v${snap?.pluginVersion ?? "—"}`} />
+          <SysRow label="CLI" right={cliVersionText} />
+          {snap?.localCliPath ? renderCopyPathRow("路径", snap.localCliPath, "—", "复制 CLI 路径", "CLI 路径已复制") : null}
+          {snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
+            <SplitRow>
+              <Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow>
+              <GhostIcon
+                icon="copy"
+                label="复制升级命令"
+                onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")}
+              />
+            </SplitRow>
+          ) : null}
+          <Row gap="xs" wrap>
+            {snap?.cliMissing ? (
+              <Btn v="solid" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>
+                {pending === "install-cli" ? "安装中…" : "安装 CLI"}
+              </Btn>
+            ) : snap?.cliUpdateAvailable && targetCliVersion ? (
+              <Btn v="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>
+                {pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}
+              </Btn>
+            ) : null}
+            <Btn v="outline" disabled={isBusy} onPress={handleCheckUpdate}>
+              {pending === "check-update" ? "检查中…" : "检查更新"}
+            </Btn>
+            {snap && !snap.cliMissing ? (
+              <Btn icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>
+                {pending === "reinstall-cli" ? "重装中…" : "重装"}
+              </Btn>
+            ) : null}
+          </Row>
+        </SysCard>
+
+        <Collapsible
+          title="排查日志"
+          description={
+            diag.hostId === hostId && diag.count > 0
+              ? `${diag.count} 条`
+              : diagnostics.length > 0
+                ? `${diagnostics.length} 条告警`
+                : "暂无记录"
+          }
+        >
+          <Stack gap="xs">
+            <Row gap="xs" align="center">
+              <Btn v="outline" icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={handleExportDiagnostics}>
+                导出
+              </Btn>
+              <Btn
+                v="outline"
+                icon="copy"
+                disabled={diag.loading && diag.hostId !== hostId}
+                onPress={() => copyTextWithNotice(getCurrentDiagText(), "日志已复制到剪贴板")}
+              >
+                复制
+              </Btn>
+              <GhostIcon icon="refresh" label="刷新日志" disabled={diag.loading} onPress={() => void loadDiagnostics()} />
+              <GhostIcon
+                icon="delete"
+                label="清空日志"
+                tooltip="清空当前主机日志"
+                disabled={diag.count === 0}
+                onPress={() => {
+                  void plugin
+                    .request<{ readonly ok: boolean }>("diagnostics.clear", { hostId }, { timeoutMs: 10_000 })
+                    .then(() => loadDiagnostics())
+                    .catch(() => {});
+                }}
+              />
+            </Row>
+            <CodeView code={getCurrentDiagText()} language="log" maxHeight="md" wrap />
+          </Stack>
+        </Collapsible>
+
+        <Collapsible title="环境详情" description={catalogFetchedAt != null ? `${catalogCount} 个模型` : "策略路径与模型目录"}>
+          <Stack gap="xs">
+            {renderCopyPathRow("全局策略", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
+            {renderCopyPathRow("仓库覆盖", repoPolicyPath, "无覆盖", "复制仓库策略路径", "仓库策略路径已复制")}
+            <Separator />
+            <SysRow
+              label="模型数量"
+              right={catalogFetchedAt != null ? `${catalogCount} 个` : <Muted>—</Muted>}
+            />
+            <SysRow
+              label="上次读取"
+              right={catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} /> : <Muted>—</Muted>}
+            />
+            <SysRow label="告警" right={`${catalogWarnings} 条`} />
+          </Stack>
+        </Collapsible>
+      </Stack>
+    );
   };
 
   const renderSettings = () => {
     const locked = isBusy || !hostReady || scopeLoading;
-    const pol = activePol;
-    const arbVal = read(draftArbitrateAfterAtom) || "3";
-    const maxVal = read(draftMaxRoundsAtom) || "6";
-    const rotRoundsVal = read(draftRotateRoundsAtom) || "3";
-    const rotTokensNum = parsePositiveInt(read(draftRotateTokensAtom));
-    const rotTokensDisplay = rotTokensNum ? formatTokens(rotTokensNum) : read(draftRotateTokensAtom);
-    const diagnostics: string[] = [
+    const rotTokensNum = parsePositiveInt(draft.rotateTokens);
+    const rotTokensDisplay = rotTokensNum ? formatTokens(rotTokensNum) : draft.rotateTokens;
+    const diagnostics = [
       ...mState.warnings,
       ...(snap?.hostError ? [`主机: ${snap.hostError}`] : []),
-      ...(pol?.error ? [`策略: ${pol.error}`] : []),
+      ...(activePol?.error ? [`策略: ${activePol.error}`] : []),
     ];
     const selectSettingsTab = (next: SettingsTab) => {
       set(settingsTabAtom, next);
-      if (next === "review" && needsModelRefresh(hostId)) void loadModels(false);
-      if (next === "system") {
-        void loadDiagnostics();
-        void loadGuidanceStatus();
-      }
+      hydrateSettingsSubTab(next, hostId, false);
     };
-    const enforceHint = read(draftEnforceAtom)
-      ? "未过审拦截推送（可用 --skip 跳过）"
-      : "仅提示未审查，不阻止推送";
+    const loopFieldRows = [
+      [
+        { label: "自动仲裁（轮）", key: "review.arbitrate_after", field: "arbitrateAfter" as const, placeholder: "3" },
+        { label: "轮数上限（轮）", key: "review.max_rounds", field: "maxRounds" as const, placeholder: "6" },
+      ],
+      [
+        { label: "轮换间隔（轮）", key: "review.rotate_after_rounds", field: "rotateRounds" as const, placeholder: "3" },
+        { label: "轮换 Token", key: "review.rotate_after_tokens", field: "rotateTokens" as const, placeholder: "400000" },
+      ],
+    ] as const;
+    const canSave = Boolean(
+      isDirty && activePol && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot),
+    );
 
     return (
       <Stack gap="sm">
-        <Row justify="between" align="center" gap="xs">
+        <SplitRow>
           <Toolbar label="设置项" gap="xs">
-            <Button size="xs" variant={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
+            <Btn v={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
               {isDirty ? "审查 •" : "审查"}
-            </Button>
-            <Button size="xs" variant={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>
-              系统
-            </Button>
+            </Btn>
+            <Btn v={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>系统</Btn>
           </Toolbar>
           {isDirty ? <StatusPill tone="accent" label="未保存" /> : null}
-        </Row>
+        </SplitRow>
 
         {sTab === "review" ? (
           <Stack gap="sm">
@@ -3144,40 +3091,30 @@ export default function Panel() {
               }}
             />
             {!isGlobalScope ? (
-              <Text size="xs" muted truncate>
-                {`策略文件：${formatRepoPolicyFilePath(scopeKey, activePol?.layers?.repo)}`}
-              </Text>
+              <Muted truncate>{`策略文件：${formatRepoPolicyFilePath(scopeKey, activePol?.layers?.repo)}`}</Muted>
             ) : null}
-
             {pendingScope ? (
               <Box {...RESULT_BOX}>
                 <Text size="xs" weight="medium">当前范围有未保存的修改，放弃修改？</Text>
                 <Row gap="xs">
-                  <Button size="xs" variant="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Button>
-                  <Button size="xs" variant="ghost" onPress={() => set(pendingScopeAtom, null)}>取消</Button>
+                  <Btn v="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Btn>
+                  <Btn onPress={() => set(pendingScopeAtom, null)}>取消</Btn>
                 </Row>
               </Box>
             ) : null}
 
-            <Row justify="between" align="center" gap="xs">
-              <Text size="xs" muted>
-                {mState.loading ? "读取模型中…" : `${models.length} 个模型`}
-              </Text>
-              <IconButton
+            <SplitRow>
+              <Muted>{mState.loading ? "读取模型中…" : `${models.length} 个模型`}</Muted>
+              <GhostIcon
                 icon="refresh"
                 label="刷新模型"
                 tooltip="重新读取模型目录"
-                size="xs"
-                variant="ghost"
                 disabled={mState.loading}
                 onPress={() => void loadModels(true)}
               />
-            </Row>
-
+            </SplitRow>
             {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? (
-              <Text size="xs" muted>
-                未读取到可用模型，详情见「系统」中的排查日志。
-              </Text>
+              <Muted>未读取到可用模型，详情见「系统」中的排查日志。</Muted>
             ) : null}
 
             {renderCandidateEditor("reviewer", "Reviewer")}
@@ -3186,15 +3123,12 @@ export default function Panel() {
             <Separator />
 
             <Stack gap="xs">
-              <Field {...fieldProps("推送防线", "enforce", enforceHint)}>
+              <Field {...fieldProps("推送防线", "enforce", draft.enforce ? "未过审拦截推送（可用 --skip 跳过）" : "仅提示未审查，不阻止推送")}>
                 <Switch
                   label="未过审禁止推送"
-                  checked={read(draftEnforceAtom)}
+                  checked={draft.enforce}
                   disabled={locked}
-                  onChange={(checked: boolean) => {
-                    set(draftEnforceAtom, checked);
-                    markDraftDirty();
-                  }}
+                  onChange={(c: boolean) => patchDraft({ enforce: c })}
                 />
               </Field>
               {renderFieldActions(["enforce"], locked)}
@@ -3203,470 +3137,70 @@ export default function Panel() {
             <Collapsible title="高级：循环控制" defaultOpen={false}>
               <Stack gap="xs">
                 <Text size="xs" muted>
-                  {`连续驳回 ${arbVal} 轮后交 Oracle 仲裁，最多 ${maxVal} 轮；每 ${rotRoundsVal} 轮或 ${rotTokensDisplay} Token 轮换会话。`}
+                  {[
+                    `连续驳回 ${draft.arbitrateAfter || "3"} 轮后交 Oracle 仲裁，`,
+                    `最多 ${draft.maxRounds || "6"} 轮；每 ${draft.rotateRounds || "3"} 轮或 ${rotTokensDisplay} Token 轮换会话。`,
+                  ].join("")}
                 </Text>
-                <Row gap="xs">
-                  <Box grow minWidth={0}>
-                    <Field {...fieldProps("自动仲裁（轮）", "review.arbitrate_after")}>
-                      <Input label="自动仲裁（轮）" labelHidden value={read(draftArbitrateAfterAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftArbitrateAfterAtom, v); markDraftDirty(); }} />
-                    </Field>
-                  </Box>
-                  <Box grow minWidth={0}>
-                    <Field {...fieldProps("轮数上限（轮）", "review.max_rounds")}>
-                      <Input label="轮数上限（轮）" labelHidden value={read(draftMaxRoundsAtom)} placeholder="6" disabled={locked} onChange={(v: string) => { set(draftMaxRoundsAtom, v); markDraftDirty(); }} />
-                    </Field>
-                  </Box>
-                </Row>
-                <Row gap="xs">
-                  <Box grow minWidth={0}>
-                    <Field {...fieldProps("轮换间隔（轮）", "review.rotate_after_rounds")}>
-                      <Input label="轮换间隔（轮）" labelHidden value={read(draftRotateRoundsAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftRotateRoundsAtom, v); markDraftDirty(); }} />
-                    </Field>
-                  </Box>
-                  <Box grow minWidth={0}>
-                    <Field {...fieldProps("轮换 Token", "review.rotate_after_tokens")}>
-                      <Input label="轮换 Token" labelHidden value={read(draftRotateTokensAtom)} placeholder="400000" disabled={locked} onChange={(v: string) => { set(draftRotateTokensAtom, v); markDraftDirty(); }} />
-                    </Field>
-                  </Box>
-                </Row>
-                {renderFieldActions(["review.arbitrate_after", "review.max_rounds", "review.rotate_after_rounds", "review.rotate_after_tokens"], locked)}
+                {loopFieldRows.map((rowItems, rowIdx) => (
+                  <Row key={rowIdx} gap="xs">
+                    {rowItems.map((item) => (
+                      <Box key={item.key} grow minWidth={0}>
+                        <Field {...fieldProps(item.label, item.key)}>
+                          <Input
+                            label={item.label}
+                            labelHidden
+                            value={draft[item.field]}
+                            placeholder={item.placeholder}
+                            disabled={locked}
+                            onChange={(v: string) => patchDraft({ [item.field]: v })}
+                          />
+                        </Field>
+                      </Box>
+                    ))}
+                  </Row>
+                ))}
+                {renderFieldActions(
+                  [
+                    "review.arbitrate_after",
+                    "review.max_rounds",
+                    "review.rotate_after_rounds",
+                    "review.rotate_after_tokens",
+                  ],
+                  locked,
+                )}
               </Stack>
             </Collapsible>
 
-            {renderSaveBar()}
-          </Stack>
-        ) : null}
-
-        {sTab === "system" ? (
-          (() => {
-            const isLocal = hostId === "local";
-            const stats = snap?.connectionStats;
-            const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
-            const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
-            const connLastOkAtMs = stats?.lastOkAt ?? (Number.isFinite(parsedLastOk) ? parsedLastOk : null);
-            const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
-            const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
-            const connBadge: { readonly tone: Tone; readonly label: string } =
-              !snap || (isRefreshing && isStaleSnapshot && !connError) ? { tone: "warning", label: "连接中…" }
-              : connFailed || snap.cliMissing ? { tone: "danger", label: "失败" }
-              : { tone: "success", label: "已连接" };
-            const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
-            const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
-            const showLatencySkeleton = !isLocal && (isLoading || (isRefreshing && !hasLatency));
-            const modeBadge: { readonly tone: Tone; readonly label: string } = snap?.paused
-              ? { tone: "warning", label: "已暂停" }
-              : snap?.presence === "resting"
-                ? { tone: "accent", label: "托管中" }
-                : { tone: "success", label: "在线" };
-            const npmUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
-            const manualUpgradeCmd = isLocal
-              ? npmUpgradeCmd
-              : connPlatform === "win32"
-                ? `${npmUpgradeCmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd'; $n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source; $nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' }; if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null; if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd"; $i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; $owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' -or $_ -like '*\\owlgate\\bin\\owlgate.mjs*' })); if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null; $t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd"; [IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"', "set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false; if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } }; if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } else { Remove-Item -Force -ErrorAction SilentlyContinue $t } } elseif (Test-Path -LiteralPath $s -PathType Leaf) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp }; if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } } } } }`
-                : `${npmUpgradeCmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate"; [ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && { if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s"; elif [ -f "$_s" ] && [ ! -L "$_s" ] && (grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null || grep -Fq '/share/owlgate/bin/owlgate.mjs' "$_s" 2>/dev/null); then ln -sf "$_g" "$_s"; fi; } && PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs; }`;
-            const globalPolicyPath = snap?.policy?.layers?.global ?? null;
-            const repoPolicyPath = snap?.policy?.layers ? (snap.policy.layers.repo ?? null) : (snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null);
-            const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;
-            const catalogFetchedAt = useLocalModels ? mState.fetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
-            const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
-            const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
-            const cliVersionText = snap?.cliMissing
-              ? "未安装"
-              : snap?.cliVersion
-                ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}`
-                : "—";
-            const renderSysRow = (label: string, right: unknown) => (
-              <Row justify="between" align="center" gap="xs">
-                <Box shrink={false}><Text size="xs" muted>{label}</Text></Box>
-                <Box minWidth={0}>{right}</Box>
-              </Row>
-            );
-            const renderCopyPathRow = (label: string, fullPath: string | null, emptyText: string, copyLabel: string, okMsg: string) => (
-              <Row justify="between" align="center" gap="xs">
-                <Box shrink={false}><Text size="xs" muted>{label}</Text></Box>
-                <Box grow minWidth={0}>
-                  <Row justify="end" align="center" gap="xs">
-                    <Box grow minWidth={0}><Text size="xs" muted={!fullPath} truncate>{fullPath ? abbreviateHomePath(fullPath) : emptyText}</Text></Box>
-                    {fullPath ? <IconButton icon="copy" label={copyLabel} tooltip={copyLabel} size="xs" variant="ghost" onPress={() => copyTextWithNotice(fullPath, okMsg)} /> : null}
-                  </Row>
-                </Box>
-              </Row>
-            );
-            return (
-              <Stack gap="sm">
-                <Box {...SYSTEM_CARD}>
-                  <Row justify="between" align="center" gap="xs">
-                    <Text size="sm" weight="semibold">主机连接</Text>
-                    <StatusPill tone={connBadge.tone} label={connBadge.label} />
-                  </Row>
-                  {connFailed ? (
-                    <Stack gap="none">
-                      <Text size="xs" tone="warning">{connLastOkAtMs != null ? `未更新 · 最后成功 ${formatClockTime(new Date(connLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
-                      <Text size="xs" tone="danger" truncate>{connError}</Text>
-                    </Stack>
-                  ) : null}
-                  {renderSysRow("主机", <Text size="xs" truncate>{`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`}</Text>)}
-                  {renderSysRow("延时", isLocal ? <Text size="xs">本机</Text> : showLatencySkeleton ? <Skeleton shape="text" lines={1} label="读取延时" /> : hasLatency ? <Text size="xs">{`最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats?.medianRoundTripMs)}`}</Text> : <Text size="xs" muted>—</Text>)}
-                  {renderSysRow("上次成功", isLoading ? <Skeleton shape="text" lines={1} label="读取上次成功时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} /> : <Text size="xs" muted>—</Text>)}
-                  {renderSysRow("通道", <Text size="xs" truncate>{connChannel}</Text>)}
-                  {!isLocal ? (
-                    <Row gap="xs">
-                      <Button size="xs" variant="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>
-                        {pending === "ping" ? "测速中…" : "测速"}
-                      </Button>
-                    </Row>
-                  ) : null}
-                </Box>
-
-                <Box {...SYSTEM_CARD}>
-                  <Row justify="between" align="center" gap="xs">
-                    <Text size="sm" weight="semibold">运行模式</Text>
-                    <StatusPill tone={modeBadge.tone} label={modeBadge.label} />
-                  </Row>
-                  <Select
-                    label="休息托管"
-                    value={snap?.presence ?? "online"}
-                    options={PRESENCE_OPTIONS}
-                    disabled={locked}
-                    onChange={(v: string) => handleSetPresence(v === "resting" ? "resting" : "online")}
-                  />
-                  <Switch
-                    label="暂停自动派发"
-                    checked={Boolean(snap?.paused)}
-                    disabled={locked}
-                    onChange={(checked: boolean) => handleSetPaused(checked)}
-                  />
-                  <Separator />
-                  <Stack gap="none">
-                    <Switch
-                      label="跟随左侧工作区"
-                      checked={followWorkspace}
-                      onChange={(checked: boolean) => {
-                        set(followWorkspaceAtom, checked);
-                        if (checked) {
-                          void syncFollowWorkspaceNow();
-                        } else {
-                          set(activeWorktreeAtom, null);
-                          set(showAllWorktreesAtom, false);
-                        }
-                      }}
-                    />
-                    <Text size="xs" muted>
-                      关闭时保持手动切换；开启后点击左侧工作区自动切主机，列表仅展示当前 worktree 记录
-                    </Text>
-                  </Stack>
-                </Box>
-
-                {(() => {
-                  const gState = read(guidanceStateAtom);
-                  const gReady = gState.hostId === hostId && gState.status !== null;
-                  const gStatus = gReady ? gState.status : null;
-                  const gLoading = gState.loading && gState.hostId === hostId;
-                  const gAgents = gStatus?.agents ?? [];
-                  const activeCount = gAgents.filter((a) => a.state === "active").length;
-                  const supportedCount = gAgents.filter((a) => a.supported).length;
-                  const gBadge: { readonly tone: Tone; readonly label: string } = gLoading && !gStatus
-                    ? { tone: "neutral", label: "读取中…" }
-                    : gState.error && gState.hostId === hostId
-                      ? { tone: "warning", label: "不可用" }
-                      : !gStatus
-                        ? { tone: "neutral", label: "—" }
-                        : !gStatus.enabled
-                          ? { tone: "neutral", label: "已关闭" }
-                          : supportedCount > 0 && activeCount === supportedCount
-                            ? { tone: "success", label: `${activeCount}/${supportedCount} 已生效` }
-                            : activeCount > 0
-                              ? { tone: "warning", label: `${activeCount}/${supportedCount} 已生效` }
-                              : { tone: "neutral", label: "未安装" };
-
-                  const agentBadgeInfo = (state: GuidanceAgentState): { readonly tone: Tone; readonly label: string } => {
-                    switch (state) {
-                      case "active":
-                        return { tone: "success", label: "已生效" };
-                      case "needs_trust":
-                        return { tone: "warning", label: "待确认信任" };
-                      case "disabled_by_user":
-                        return { tone: "neutral", label: "已被禁用" };
-                      case "partial":
-                        return { tone: "warning", label: "部分生效" };
-                      case "paused_by_switch":
-                        return { tone: "neutral", label: "已关闭" };
-                      case "not_installed":
-                        return { tone: "neutral", label: "未安装" };
-                      case "unsupported":
-                        return { tone: "neutral", label: "暂不支持" };
-                    }
-                  };
-
-                  const runGuidance = async (action: "install" | "uninstall" | "on" | "off", agent?: string) => {
-                    const actionHost = hostId;
-                    const pKey = `guidance-${action}-${agent ?? "all"}`;
-                    set(pendingActionAtom, pKey);
-                    set(noticeAtom, null);
-                    try {
-                      const res = await plugin.request<V1GuidanceActionResponse>(
-                        "v1.guidance.action",
-                        { hostId: actionHost, action, ...(agent ? { agent } : {}) },
-                        { timeoutMs: REQUEST_TIMEOUT_MS },
-                      );
-                      if ((read(selectedHostAtom) || "local") !== actionHost) return;
-                      if (res?.ok) {
-                        if (res.status) {
-                          set(guidanceStateAtom, { hostId: actionHost, loading: false, status: res.status, error: null });
-                        } else {
-                          void loadGuidanceStatus();
-                        }
-                        const hasWarn = Array.isArray(res.warnings) && res.warnings.length > 0;
-                        set(noticeAtom, {
-                          tone: hasWarn ? "warning" : "success",
-                          text: res.message ?? "已更新 Agent 自动提醒",
-                        });
-                      } else {
-                        set(noticeAtom, { tone: "danger", text: res?.error ?? "更新 Agent 自动提醒失败" });
-                      }
-                    } catch (err) {
-                      if ((read(selectedHostAtom) || "local") === actionHost) {
-                        set(noticeAtom, {
-                          tone: "danger",
-                          text: err instanceof Error ? err.message : "更新 Agent 自动提醒失败",
-                        });
-                      }
-                    } finally {
-                      if (read(pendingActionAtom) === pKey) set(pendingActionAtom, null);
-                    }
-                  };
-
-                  const gActionDisabled = isBusy || gLoading || !hostReady;
-                  return (
-                    <Box {...SYSTEM_CARD}>
-                      <Row justify="between" align="center" gap="xs">
-                        <Text size="sm" weight="semibold">Agent 自动提醒</Text>
-                        <Row gap="xs" align="center">
-                          <StatusPill tone={gBadge.tone} label={gBadge.label} />
-                          <IconButton
-                            icon="refresh"
-                            label="刷新 Agent 提醒状态"
-                            tooltip="刷新 Agent 提醒状态"
-                            size="xs"
-                            variant="ghost"
-                            disabled={gLoading || !hostReady}
-                            onPress={() => void loadGuidanceStatus()}
-                          />
-                        </Row>
-                      </Row>
-                      <Text size="xs" muted>
-                        会话启动、压缩后与每轮开始按需提醒先审方案再审查，不拦截操作、不污染仓库。
-                      </Text>
-                      {gState.error && gState.hostId === hostId ? (
-                        <Text size="xs" tone="warning">{gState.error}</Text>
-                      ) : gLoading && !gStatus ? (
-                        <Skeleton shape="text" lines={2} label="读取 Agent 自动提醒状态" />
-                      ) : gStatus ? (
-                        <Stack gap="xs">
-                          <Switch
-                            label="启用自动提醒"
-                            checked={gStatus.enabled}
-                            disabled={gActionDisabled}
-                            onChange={(checked: boolean) => void runGuidance(checked ? "on" : "off")}
-                          />
-                          <Row gap="xs" wrap>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={gActionDisabled || supportedCount === 0}
-                              onPress={() => void runGuidance("install")}
-                            >
-                              {pending === "guidance-install-all" ? "安装中…" : "一键安装"}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              disabled={gActionDisabled || supportedCount === 0}
-                              onPress={() => void runGuidance("uninstall")}
-                            >
-                              {pending === "guidance-uninstall-all" ? "移除中…" : "全部移除"}
-                            </Button>
-                          </Row>
-                          {gAgents.length === 0 ? (
-                            <Text size="xs" muted>当前主机未检测到已安装 Agent。</Text>
-                          ) : (
-                            <Stack gap="xs">
-                              {gAgents.map((ag) => {
-                                const badge = agentBadgeInfo(ag.state);
-                                const iconSrc = modelIconPath(ag.id, "", isDarkTheme);
-                                const subText =
-                                  ag.state === "active"
-                                    ? null
-                                    : ag.actionHint ?? ag.reason;
-                                return (
-                                  <Stack key={ag.id} gap="none">
-                                    <Row justify="between" align="center" gap="xs">
-                                      <Row gap="xs" align="center">
-                                        <BrandIcon src={iconSrc} size={16} />
-                                        <Text size="sm" weight="medium">{ag.name}</Text>
-                                      </Row>
-                                      <Row gap="xs" align="center">
-                                        <StatusPill tone={badge.tone} label={badge.label} />
-                                        {ag.supported && (ag.state === "not_installed" || ag.state === "partial") ? (
-                                          <Button
-                                            size="xs"
-                                            variant="ghost"
-                                            disabled={gActionDisabled}
-                                            onPress={() => void runGuidance("install", ag.id)}
-                                          >
-                                            {ag.state === "partial" ? "补齐" : "安装"}
-                                          </Button>
-                                        ) : ag.supported && (ag.state === "active" || ag.state === "needs_trust" || ag.state === "disabled_by_user" || ag.state === "paused_by_switch") ? (
-                                          <Button
-                                            size="xs"
-                                            variant="ghost"
-                                            disabled={gActionDisabled}
-                                            onPress={() => void runGuidance("uninstall", ag.id)}
-                                          >
-                                            移除
-                                          </Button>
-                                        ) : null}
-                                      </Row>
-                                    </Row>
-                                    {subText ? (
-                                      <Text size="xs" muted>{subText}</Text>
-                                    ) : null}
-                                  </Stack>
-                                );
-                              })}
-                            </Stack>
-                          )}
-                        </Stack>
-                      ) : null}
-                    </Box>
-                  );
-                })()}
-
-                <Box {...SYSTEM_CARD}>
-                  <Row justify="between" align="center" gap="xs">
-                    <Text size="sm" weight="semibold">版本与维护</Text>
-                    {snap && !snap.cliMissing && snap.cliUpdateAvailable ? <StatusPill tone="warning" label="版本过旧" /> : null}
-                  </Row>
-                  {renderSysRow("插件", <Text size="xs">{`v${snap?.pluginVersion ?? "—"}`}</Text>)}
-                  {renderSysRow("CLI", <Text size="xs">{cliVersionText}</Text>)}
-                  {snap?.localCliPath
-                    ? renderCopyPathRow("路径", snap.localCliPath, "—", "复制 CLI 路径", "CLI 路径已复制")
-                    : null}
-                  {snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
-                    <Row justify="between" align="center" gap="xs">
-                      <Box grow minWidth={0}><Text size="xs" muted truncate>{manualUpgradeCmd}</Text></Box>
-                      <IconButton icon="copy" label="复制升级命令" tooltip="复制升级命令" size="xs" variant="ghost" onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")} />
-                    </Row>
-                  ) : null}
-                  <Row gap="xs" wrap>
-                    {snap?.cliMissing ? (
-                      <Button size="xs" variant="solid" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装 CLI"}</Button>
-                    ) : snap?.cliUpdateAvailable && targetCliVersion ? (
-                      <Button size="xs" variant="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Button>
-                    ) : null}
-                    <Button size="xs" variant="outline" disabled={isBusy} onPress={handleCheckUpdate}>{pending === "check-update" ? "检查中…" : "检查更新"}</Button>
-                    {snap && !snap.cliMissing ? <Button size="xs" variant="ghost" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? "重装中…" : "重装"}</Button> : null}
-                  </Row>
-                </Box>
-
-                <Collapsible
-                  title="排查日志"
-                  description={
-                    diag.hostId === hostId && diag.count > 0
-                      ? `${diag.count} 条`
-                      : diagnostics.length > 0
-                        ? `${diagnostics.length} 条告警`
-                        : "暂无记录"
-                  }
-                >
-                  <Stack gap="xs">
-                    <Row gap="xs" align="center">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        icon="download"
-                        disabled={diag.loading && diag.hostId !== hostId}
-                        onPress={handleExportDiagnostics}
-                      >
-                        导出
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        icon="copy"
-                        disabled={diag.loading && diag.hostId !== hostId}
-                        onPress={handleCopyDiagnostics}
-                      >
-                        复制
-                      </Button>
-                      <IconButton
-                        icon="refresh"
-                        label="刷新日志"
-                        tooltip="刷新日志"
-                        size="xs"
-                        variant="ghost"
-                        disabled={diag.loading}
-                        onPress={() => void loadDiagnostics()}
-                      />
-                      <IconButton
-                        icon="delete"
-                        label="清空日志"
-                        tooltip="清空当前主机日志"
-                        size="xs"
-                        variant="ghost"
-                        disabled={diag.count === 0}
-                        onPress={handleClearDiagnostics}
-                      />
-                    </Row>
-                    <CodeView
-                      code={getCurrentDiagText()}
-                      language="log"
-                      maxHeight="md"
-                      wrap
-                    />
-                  </Stack>
-                </Collapsible>
-
-                <Collapsible
-                  title="环境详情"
-                  description={catalogFetchedAt != null ? `${catalogCount} 个模型` : "策略路径与模型目录"}
-                >
-                  <Stack gap="xs">
-                    {renderCopyPathRow("全局策略", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
-                    {renderCopyPathRow("仓库覆盖", repoPolicyPath, "无覆盖", "复制仓库策略路径", "仓库策略路径已复制")}
-                    <Separator />
-                    {renderSysRow("模型数量", <Text size="xs" muted={catalogFetchedAt == null}>{catalogFetchedAt != null ? `${catalogCount} 个` : "—"}</Text>)}
-                    {renderSysRow("上次读取", catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} /> : <Text size="xs" muted>—</Text>)}
-                    {renderSysRow("告警", <Text size="xs">{`${catalogWarnings} 条`}</Text>)}
-                  </Stack>
-                </Collapsible>
+            {isDirty || pending === "save-config" ? (
+              <Stack gap="xs">
+                <Separator />
+                <Row gap="xs" align="center">
+                  <Btn v="solid" tone="accent" disabled={!canSave} onPress={() => void handleSaveConfig()}>
+                    {pending === "save-config" ? "保存中…" : "保存"}
+                  </Btn>
+                  <Btn
+                    disabled={isBusy}
+                    onPress={() => {
+                      const resetPol = livePol ?? activePol;
+                      if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId);
+                      set(pickerAtom, { ...read(pickerAtom), open: null });
+                    }}
+                  >
+                    撤销
+                  </Btn>
+                </Row>
+                {!draftCheck.ok ? <Text size="xs" tone="warning">{draftCheck.reason}</Text> : null}
               </Stack>
-            );
-          })()
-        ) : null}
+            ) : null}
+          </Stack>
+        ) : (
+          renderSystemTab(locked, diagnostics)
+        )}
       </Stack>
     );
   };
 
-  const renderMain = () => (
-    <Tabs
-      value={tab}
-      label="OwlGate 视图"
-      onChange={handleTabChange}
-    >
-      <Tab value="reviewer" icon="check" label="Reviewer">
-        {renderReviewerTab()}
-      </Tab>
-      <Tab value="oracle" icon="bot" label="Oracle">
-        {renderOracleTab()}
-      </Tab>
-      <Tab value="settings" icon="settings" label={isDirty ? "设置 •" : "设置"}>
-        {renderSettings()}
-      </Tab>
-    </Tabs>
-  );
-
-  // ONE single unified notice bar at the top of the panel (no scattered Callouts inside tabs/pickers).
   const hasPriorSuccess = Boolean(snap && snap.lastSuccessAt !== null);
   const staleSinceIso = snap ? (snap.lastSuccessAt ?? snap.refreshedAt) : null;
   const staleSinceMs = staleSinceIso ? Date.parse(staleSinceIso) : Number.NaN;
@@ -3676,15 +3210,7 @@ export default function Panel() {
   const staleClock = formatClockTime(staleSinceIso);
   const staleErr = lastFetchErr ?? snap?.hostError ?? null;
   const staleTitle = hasPriorSuccess ? `未更新 · 最后成功 ${staleClock}` : "未更新 · 尚未连接成功";
-  const staleUpgradeAction =
-    cliUpgradeReady && snap?.cliUpdateAvailable
-      ? {
-          label: pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion ?? snap.pluginVersion}`,
-          icon: "upload",
-          tone: "accent" as const,
-          onPress: () => handleInstallCli(),
-        }
-      : undefined;
+  const staleUpgradeAction = cliUpgradeReady && snap?.cliUpdateAvailable ? buildUpgradeAction() : undefined;
   const staleNotice = isOverOneMinuteStale
     ? {
         tone: "danger" as const,
@@ -3699,7 +3225,12 @@ export default function Panel() {
         ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}),
       }
     : snap && isStaleSnapshot && staleErr && !snap.cliMissing
-      ? { tone: "warning" as const, title: staleTitle, text: staleErr, ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}) }
+      ? {
+          tone: "warning" as const,
+          title: staleTitle,
+          text: staleErr,
+          ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}),
+        }
       : null;
 
   const conflictRetry = read(conflictRetryAtom);
@@ -3713,20 +3244,18 @@ export default function Panel() {
       activePol,
   );
 
-  const unifiedNotice:
-    | {
-        readonly tone: Tone;
-        readonly title?: string;
-        readonly text: string;
-        readonly dismissible?: boolean;
-        readonly action?: {
-          readonly label: string;
-          readonly icon?: string;
-          readonly tone?: Tone;
-          readonly onPress: () => void;
-        };
-      }
-    | null = notice
+  const unifiedNotice: {
+    readonly tone: Tone;
+    readonly title?: string;
+    readonly text: string;
+    readonly dismissible?: boolean;
+    readonly action?: {
+      readonly label: string;
+      readonly icon?: string;
+      readonly tone?: Tone;
+      readonly onPress: () => void;
+    };
+  } | null = notice
     ? {
         tone: notice.tone,
         ...(notice.title ? { title: notice.title } : {}),
@@ -3738,16 +3267,16 @@ export default function Panel() {
                 label: "用我的修改覆盖",
                 tone: "warning" as const,
                 onPress: () => {
-                  const expectHash = resolveExpectHash(isGlobalScope ? "global" : "repo");
-                  const expectPath = isGlobalScope ? undefined : resolveExpectRepoPath();
+                  const h = expectHash(isGlobalScope ? "global" : "repo");
+                  const p = isGlobalScope ? undefined : expectRepoPath();
                   void runConfigMutation(
                     "save-config",
                     "v1.config.save",
                     {
                       scope: isGlobalScope ? "global" : "repo",
                       ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}),
-                      ...(expectHash !== undefined ? { expectHash } : {}),
-                      ...(expectPath ? { expectPath } : {}),
+                      ...(h !== undefined ? { expectHash: h } : {}),
+                      ...(p ? { expectPath: p } : {}),
                       patch: conflictRetry.patch,
                     },
                     "配置已覆盖保存",
@@ -3759,55 +3288,37 @@ export default function Panel() {
       }
     : staleNotice
       ? staleNotice
-    : snap?.cliMissing
-      ? {
-          tone: "warning",
-          title: `${hostLabel} 尚未安装 owlgate CLI`,
-          text: snap.hostError ?? "安装后即可在该主机查看记录并保存策略。",
-          action: {
-            label: pending === "install-cli" ? "安装中…" : "一键安装 CLI",
-            icon: "download",
-            onPress: () => handleInstallCli(),
-          },
-        }
-      : snap?.hostError
+      : snap?.cliMissing
         ? {
             tone: "warning",
-            title: snap.cliUpdateAvailable
-              ? `${hostLabel} CLI 需要升级`
-              : `主机 ${hostLabel} 连接异常`,
-            text: snap.hostError,
-            ...(snap.cliUpdateAvailable
-              ? {
-                  action: {
-                    label:
-                      pending === "install-cli"
-                        ? "升级中…"
-                        : `升级至 v${targetCliVersion ?? snap.pluginVersion}`,
-                    icon: "upload",
-                    tone: "accent" as const,
-                    onPress: () => handleInstallCli(),
-                  },
-                }
-              : {}),
+            title: `${hostLabel} 尚未安装 owlgate CLI`,
+            text: snap.hostError ?? "安装后即可在该主机查看记录并保存策略。",
+            action: {
+              label: pending === "install-cli" ? "安装中…" : "一键安装 CLI",
+              icon: "download",
+              onPress: () => handleInstallCli(),
+            },
           }
-        : snap?.policy?.error
+        : snap?.hostError
           ? {
-              tone: "danger",
-              title: "策略配置错误",
-              text: snap.policy.error,
+              tone: "warning",
+              title: snap.cliUpdateAvailable ? `${hostLabel} CLI 需要升级` : `主机 ${hostLabel} 连接异常`,
+              text: snap.hostError,
+              ...(snap.cliUpdateAvailable ? { action: buildUpgradeAction() } : {}),
             }
-          : null;
+          : snap?.policy?.error
+            ? { tone: "danger", title: "策略配置错误", text: snap.policy.error }
+            : null;
 
   return (
     <Box direction="column" gap="xs" height="100%" minHeight={0}>
       <Box direction="column" gap="xs" shrink={false}>
-        <Row justify="between" align="center" gap="xs">
-          <Row gap="xs" align="center">
+        <SplitRow>
+          <HRow>
             <Heading level={2}>OwlGate</Heading>
             <StatusPill tone={headerStatus.tone} label={headerStatus.text} />
-          </Row>
-          <Row gap="xs" align="center">
+          </HRow>
+          <HRow>
             <Box maxWidth={168} shrink={false}>
               <Select
                 label="服务器主机"
@@ -3817,130 +3328,116 @@ export default function Panel() {
                 onChange={(v: string) => void switchHost(v, { manual: true })}
               />
             </Box>
-            <IconButton
+            <GhostIcon
               icon="refresh"
               label="刷新"
               tooltip="刷新当前主机状态"
               size="sm"
-              variant="ghost"
               disabled={isRefreshing}
               onPress={() => void refreshSnapshot(undefined, true)}
             />
-          </Row>
-        </Row>
+          </HRow>
+        </SplitRow>
 
         {unifiedNotice ? (
-          <Callout
-            tone={unifiedNotice.tone}
-            {...(unifiedNotice.title ? { title: unifiedNotice.title } : {})}
-          >
-            <Row justify="between" align="center" gap="xs" wrap>
-              <Box grow minWidth={0}>
-                <Text size="xs">{unifiedNotice.text}</Text>
-              </Box>
+          <Callout tone={unifiedNotice.tone} {...(unifiedNotice.title ? { title: unifiedNotice.title } : {})}>
+            <SplitRow wrap>
+              <Grow><Text size="xs">{unifiedNotice.text}</Text></Grow>
               {unifiedNotice.action ? (
-                <Button
-                  size="xs"
-                  variant="solid"
+                <Btn
+                  v="solid"
                   {...(unifiedNotice.action.tone ? { tone: unifiedNotice.action.tone } : {})}
                   {...(unifiedNotice.action.icon ? { icon: unifiedNotice.action.icon } : {})}
                   disabled={cliActionLocked}
                   onPress={unifiedNotice.action.onPress}
                 >
                   {unifiedNotice.action.label}
-                </Button>
+                </Btn>
               ) : null}
               {unifiedNotice.dismissible ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
+                <Btn
                   onPress={() => {
                     set(noticeAtom, null);
                     set(conflictRetryAtom, null);
                   }}
                 >
                   关闭
-                </Button>
+                </Btn>
               ) : null}
-            </Row>
+            </SplitRow>
           </Callout>
         ) : null}
 
         {isLoading ? (
-          <Row gap="xs" align="center">
+          <HRow>
             <Spinner label={`正在连接 ${hostLabel}…`} labelHidden />
-            <Text size="xs" muted>{`连接 ${hostLabel}…`}</Text>
-          </Row>
+            <Muted>{`连接 ${hostLabel}…`}</Muted>
+          </HRow>
         ) : null}
       </Box>
 
       <Box direction="column" gap="sm" grow minHeight={0} scroll="y">
-        {renderMain()}
+        <Tabs value={tab} label="OwlGate 视图" onChange={handleTabChange}>
+          <Tab value="reviewer" icon="check" label="Reviewer">{renderReviewerTab()}</Tab>
+          <Tab value="oracle" icon="bot" label="Oracle">{renderOracleTab()}</Tab>
+          <Tab value="settings" icon="settings" label={isDirty ? "设置 •" : "设置"}>{renderSettings()}</Tab>
+        </Tabs>
       </Box>
 
       <Box direction="column" gap="xs" shrink={false}>
         <Separator />
-        <Row justify="between" align="center" gap="xs">
-          <Box grow minWidth={0}>
-            <Row gap="xs" align="center">
+        <SplitRow>
+          <Grow>
+            <HRow>
               {snap?.cliMissing ? (
-                <Row gap="xs" align="center">
-                  <Text size="xs" muted truncate>
-                    {`v${snap.pluginVersion}`}
-                  </Text>
+                <HRow>
+                  <Muted truncate>{`v${snap.pluginVersion}`}</Muted>
                   <StatusPill tone="danger" label="CLI 未装" />
-                  <Button
-                    size="xs"
-                    variant="solid"
+                  <Btn
+                    v="solid"
                     icon="download"
-                    tooltip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`}
+                    tip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`}
                     disabled={cliActionLocked}
                     onPress={() => handleInstallCli()}
                   >
                     {pending === "install-cli" ? "安装中…" : "安装"}
-                  </Button>
-                </Row>
+                  </Btn>
+                </HRow>
               ) : snap?.cliVersion && snap.cliUpdateAvailable ? (
-                <Row gap="xs" align="center">
-                  <Text size="xs" muted truncate>
-                    {`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}
-                  </Text>
-                  <Button
-                    size="xs"
-                    variant="solid"
+                <HRow>
+                  <Muted truncate>{`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}</Muted>
+                  <Btn
+                    v="solid"
                     tone="accent"
                     icon="upload"
-                    tooltip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`}
+                    tip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`}
                     disabled={cliActionLocked}
                     onPress={() => handleInstallCli()}
                   >
                     {pending === "install-cli" ? "升级中…" : "升级"}
-                  </Button>
-                </Row>
+                  </Btn>
+                </HRow>
               ) : (
-                <Text size="xs" muted truncate>
+                <Muted truncate>
                   {snap?.cliVersion
                     ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}`
                     : `插件 v${snap?.pluginVersion ?? "—"} · CLI —`}
-                </Text>
+                </Muted>
               )}
-            </Row>
-          </Box>
+            </HRow>
+          </Grow>
           {hostReady ? (
-            <Box shrink={false}>
-              <Row gap="xs" align="center">
-                <Button
-                  size="xs"
-                  variant={snap?.presence === "resting" ? "solid" : "outline"}
+            <NoShrink>
+              <HRow>
+                <Btn
+                  v={snap?.presence === "resting" ? "solid" : "outline"}
                   tone={snap?.presence === "resting" ? "accent" : "neutral"}
-                  tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
+                  tip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
                   disabled={isBusy}
-                  onPress={() =>
-                    handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
-                  }
+                  onPress={() => handleSetPresence(snap?.presence === "resting" ? "online" : "resting")}
                 >
                   {snap?.presence === "resting" ? "托管中" : "托管"}
-                </Button>
+                </Btn>
                 <IconButton
                   icon={snap?.paused ? "play" : "pause"}
                   label={snap?.paused ? "恢复派发" : "暂停派发"}
@@ -3951,10 +3448,10 @@ export default function Panel() {
                   disabled={isBusy}
                   onPress={() => handleSetPaused(!snap?.paused)}
                 />
-              </Row>
-            </Box>
+              </HRow>
+            </NoShrink>
           ) : null}
-        </Row>
+        </SplitRow>
       </Box>
     </Box>
   );

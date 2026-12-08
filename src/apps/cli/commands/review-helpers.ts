@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
@@ -6,6 +7,7 @@ import {
   EMBEDDED_DEFAULT_POLICY_PATH,
   getEmbeddedDefaultPolicyRaw,
   loadPolicy,
+  parsePolicyOverlayFile,
   POLICY_REL_PATH,
   resolvePolicyForHook,
   type HookPolicyResolution,
@@ -13,32 +15,50 @@ import {
   type PolicyLayerRawOverride,
   type PolicyLoadResult,
 } from "../../../adapters/fs/policy.js";
+import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
 import {
   getMergeBase,
+  parseNumstatZ,
   resolveCurrentBranch,
   resolveDefaultBranch,
   resolveDefaultTargetRef,
   runGit,
   runGitRaw,
 } from "../../../adapters/git/index.js";
-import { listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
-import { inferAuthorFamily, type ChangedFileStat } from "../../../kernel/policy.js";
+import {
+  deriveRetryRequestUUID,
+  discoverOrcaModelCatalog,
+  listOrcaWorktreeAgents,
+  OrcaCliPort,
+} from "../../../adapters/orca-cli/index.js";
+import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import {
+  inferAuthorFamily,
+  type AvailableModel,
+  type ChangedFileStat,
+  type ModelPick,
+} from "../../../kernel/policy.js";
 import type { PolicyRelaxationInput } from "../../../kernel/risk.js";
-import type { OrcaPort, OrcaWorkerReadResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
+import type {
+  OrcaPort,
+  OrcaWorkerReadResult,
+  OrcaWorkerStartRequest,
+  OrcaWorkerStartResult,
+  OrcaWorktreeAgent,
+} from "../../../ports/orca.js";
+import type { RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import type { CliRuntimeContext } from "../context.js";
 
 export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<原因>"';
-
-export function withSkipFooter(lines: readonly string[]): string {
-  return `${[...lines, SKIP_ESCAPE_COMMAND].join("\n")}\n`;
-}
+export const withSkipFooter = (lines: readonly string[]): string => `${[...lines, SKIP_ESCAPE_COMMAND].join("\n")}\n`;
+export { parseNumstatZ };
 
 export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string): boolean {
   try {
-    const curHead = runGit(repoRoot, ["rev-parse", "HEAD"]);
-    if (curHead !== expectedHeadSha) return true;
-    const status = runGitRaw(repoRoot, ["status", "--porcelain"]).trim();
-    return status.length > 0;
+    return (
+      runGit(repoRoot, ["rev-parse", "HEAD"]) !== expectedHeadSha ||
+      runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0
+    );
   } catch {
     return true;
   }
@@ -55,24 +75,20 @@ export function resolveReviewBaseDetails(
   explicitBase?: string,
   knownBranch?: string,
 ): ResolvedReviewBase {
-  if (explicitBase) {
+  const tryBase = (ref: string): string | null => {
     try {
-      return { baseSha: getMergeBase(repoRoot, explicitBase, headSha), usedRollingParentFallback: false };
+      return getMergeBase(repoRoot, ref, headSha);
     } catch {
-      return { baseSha: null, usedRollingParentFallback: false };
+      return null;
     }
-  }
+  };
+  if (explicitBase) return { baseSha: tryBase(explicitBase), usedRollingParentFallback: false };
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
   const defaultBranch = resolveDefaultBranch(repoRoot, currentBranch);
   const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
   if (targetRef !== currentBranch) {
-    try {
-      const mb = getMergeBase(repoRoot, targetRef, headSha);
-      if (mb && mb !== headSha) {
-        return { baseSha: mb, usedRollingParentFallback: false };
-      }
-    } catch {
-    }
+    const mb = tryBase(targetRef);
+    if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: false };
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
@@ -84,70 +100,286 @@ export function resolveReviewBaseDetails(
       return { baseSha: null, usedRollingParentFallback: false };
     }
   }
-  try {
-    return { baseSha: getMergeBase(repoRoot, targetRef, headSha), usedRollingParentFallback: false };
-  } catch {
-    return { baseSha: null, usedRollingParentFallback: false };
-  }
+  return { baseSha: tryBase(targetRef), usedRollingParentFallback: false };
 }
 
-export function resolveReviewBaseSha(
-  repoRoot: string,
-  headSha: string,
-  explicitBase?: string,
-  knownBranch?: string,
-): string | null {
-  return resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch).baseSha;
-}
-
-export function collectRangeChangedFiles(
+export const collectRangeChangedFiles = (
   repoRoot: string,
   baseSha: string,
   headSha: string,
-): readonly ChangedFileStat[] {
-  const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]);
-  const tokens = raw.split("\0");
-  const out: ChangedFileStat[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
-    if (!entry) continue;
-    const parts = entry.split("\t");
-    if (parts.length < 3) continue;
-    const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0] ?? "0", 10) || 0;
-    const deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1] ?? "0", 10) || 0;
-    const pathPart = parts.slice(2).join("\t");
-    if (pathPart === "") {
-      const oldPath = tokens[i + 1];
-      const newPath = tokens[i + 2];
-      i += 2;
-      const target = newPath || oldPath;
-      if (target) out.push({ path: target, added, deleted });
-    } else {
-      out.push({ path: pathPart, added, deleted });
-    }
+): readonly ChangedFileStat[] => parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]));
+
+export function loadPromptTemplate(repoRoot: string, fileName: string, fallback: string): string {
+  const local = join(repoRoot, "prompts", fileName);
+  if (existsSync(local)) return readFileSync(local, "utf8");
+  const packaged = resolvePackagedAsset("prompts", fileName);
+  return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : fallback;
+}
+
+export const hashPromptTemplate = (template: string): string =>
+  createHash("sha256").update(template).digest("hex").slice(0, 12);
+
+export const loadReviewerPromptTemplate = (repoRoot: string): string =>
+  loadPromptTemplate(
+    repoRoot,
+    "reviewer.md",
+    "# OwlGate Reviewer\n" +
+      "Inspect base..head without modifying repository files, write JSON conclusion, then send worker_done.",
+  );
+
+export function resolveOrcaPort(
+  ctx: CliRuntimeContext,
+  repoRoot: string,
+): { readonly orca: OrcaPort; readonly isFake: boolean } {
+  const fallback = new OrcaCliPort({ defaultCwd: repoRoot });
+  if (!ctx.orca) return { orca: fallback, isFake: false };
+  const partial = ctx.orca as Record<string, unknown>;
+  const orca = new Proxy(fallback, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && typeof partial[prop] === "function") {
+        return (partial[prop] as (...a: unknown[]) => unknown).bind(partial);
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+  return { orca, isFake: true };
+}
+
+export async function listAvailableModels(
+  orca: Pick<OrcaPort, "listInstalledAgents" | "listModels">,
+): Promise<AvailableModel[]> {
+  const out: AvailableModel[] = [];
+  for (const a of await orca.listInstalledAgents()) {
+    for (const m of await orca.listModels(a.id)) out.push({ agent: m.agent, model: m.model, family: m.family });
   }
   return out;
 }
 
-export function loadReviewerPromptTemplate(repoRoot: string): string {
-  const localPath = join(repoRoot, "prompts", "reviewer.md");
-  if (existsSync(localPath)) return readFileSync(localPath, "utf8");
-  const packaged = resolvePackagedAsset("prompts", "reviewer.md");
-  if (packaged && existsSync(packaged)) return readFileSync(packaged, "utf8");
-  return "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.";
+export async function resolveAvailableModelsFromCtx(ctx: CliRuntimeContext): Promise<AvailableModel[]> {
+  try {
+    if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
+      return await listAvailableModels({
+        listInstalledAgents: ctx.orca.listInstalledAgents.bind(ctx.orca),
+        listModels: ctx.orca.listModels.bind(ctx.orca),
+      });
+    }
+    return discoverOrcaModelCatalog().map((m) => ({ agent: m.agent, model: m.model, family: m.family }));
+  } catch {
+    return [];
+  }
+}
+
+export function detectRedundantRepoKeys(
+  repoRoot: string,
+  layers: { readonly global?: string | null | undefined; readonly repo?: string | null | undefined },
+  env?: NodeJS.ProcessEnv,
+): string[] {
+  if (!layers.repo) return [];
+  const repoOverlay = parsePolicyOverlayFile(layers.repo, "repo");
+  const lower = loadPolicy(repoRoot, {
+    ...(env ? { env } : {}),
+    globalPolicyPath: layers.global ?? null,
+    repoPolicyOverride: null,
+  });
+  return repoOverlay.ok && lower.ok ? findRedundantRepoOverrides(repoOverlay.overlay, lower.policy) : [];
+}
+
+export const countDecidedArbitrations = (store: SqliteV1Store, repo: string, reviewCaseId: string): number =>
+  store
+    .listCases({ role: "oracle", kind: "arbitrate", repo })
+    .filter((c) => c.planPath === reviewCaseId && c.status === "decided").length;
+
+export async function closeCaseLastTerminal(store: SqliteV1Store, orca: OrcaPort, caseId: string): Promise<void> {
+  const rounds = store.listRounds(caseId);
+  const handle = rounds[rounds.length - 1]?.terminalHandle ?? null;
+  if (handle) await orca.closeTerminal(handle, { tab: true }).catch(() => {});
+}
+
+export type WorkerPick = Pick<ModelPick, "agent" | "model" | "effort" | "family">;
+type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord };
+
+export type WorkerSessionResult<TConclusion> =
+  | (SessionBase & {
+      readonly ok: true;
+      readonly conclusion: TConclusion;
+      readonly sessionId: string | null;
+      readonly dispatchId: string;
+      readonly runId: string | undefined;
+    })
+  | {
+      readonly ok: false;
+      readonly kind: "dispatch_failed";
+      readonly errorMessage: string | undefined;
+      readonly notes: readonly string[];
+    }
+  | (SessionBase & { readonly ok: false; readonly kind: "tampered" })
+  | (SessionBase & { readonly ok: false; readonly kind: "timeout"; readonly dispatchId: string })
+  | (SessionBase & {
+      readonly ok: false;
+      readonly kind: "question";
+      readonly dispatchId: string;
+      readonly runId: string | undefined;
+      readonly questionBody: string;
+    })
+  | (SessionBase & { readonly ok: false; readonly kind: "invalid"; readonly errors: readonly string[] });
+
+export async function runWorkerSessionLoop<TConclusion>(input: {
+  readonly orca: OrcaPort;
+  readonly startWorker: (req: OrcaWorkerStartRequest) => Promise<OrcaWorkerStartResult>;
+  readonly store: SqliteV1Store;
+  readonly repoRoot: string;
+  readonly roundDir: string;
+  readonly caseId: string;
+  readonly round: number;
+  readonly headSha: string | null;
+  readonly trigger: RoundTrigger;
+  readonly ruleIndex: number | null;
+  readonly reason: string;
+  readonly pick: WorkerPick;
+  readonly cliVersion: string | null;
+  readonly promptHash: string | null;
+  readonly startedAt: string;
+  readonly fromTerminal: string | undefined;
+  readonly checkTamper: boolean;
+  readonly timeoutMinutes: number;
+  readonly pollIntervalMs: number;
+  readonly retrySeedPrefix: string;
+  readonly initialTerminal?: string | null;
+  readonly initialRunId?: string | undefined;
+  readonly initialSessionId?: string | null;
+  readonly missingConclusionError: (conclusionPath: string) => string;
+  readonly invalidJsonError: (errMsg: string) => string;
+  readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
+  readonly validateConclusion: (
+    parsed: unknown,
+  ) =>
+    | { readonly ok: true; readonly conclusion: TConclusion }
+    | { readonly ok: false; readonly errors: readonly string[] };
+  readonly canRetryInvalid: (retryCount: number, errors: readonly string[]) => boolean;
+}): Promise<WorkerSessionResult<TConclusion>> {
+  mkdirSync(input.roundDir, { recursive: true });
+  const specPath = join(input.roundDir, "spec.md");
+  const conclusionPath = join(input.roundDir, "conclusion.json");
+  let activeTerminal = input.initialTerminal ?? null;
+  let activeRunId = input.initialRunId;
+  let sessionId = input.initialSessionId ?? null;
+  let retryCount = 0;
+  let retryErrors: readonly string[] | undefined;
+
+  while (true) {
+    if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
+    writeFileSync(specPath, input.renderSpec(conclusionPath, retryErrors), "utf8");
+    const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
+    const targetOpts = activeTerminal
+      ? { terminal: activeTerminal }
+      : { worktree: "current", model: input.pick.model, effort: input.pick.effort };
+    const startRes = await input.startWorker({
+      specPath,
+      agent: input.pick.agent,
+      ...targetOpts,
+      ...(activeRunId ? { runId: activeRunId } : {}),
+      retryRequestId: deriveRetryRequestUUID(seed),
+      keepOpen: true,
+      ...(input.fromTerminal ? { fromTerminal: input.fromTerminal } : {}),
+      cwd: input.repoRoot,
+    });
+    const accepted = startRes.status === "ready" || startRes.recoverableStartUnknown;
+    if (!accepted || !startRes.dispatchId || !startRes.terminal) {
+      return {
+        ok: false,
+        kind: "dispatch_failed",
+        errorMessage: startRes.errorMessage,
+        notes: startRes.notes,
+      };
+    }
+
+    activeTerminal = startRes.terminal;
+    activeRunId = startRes.runId ?? activeRunId;
+    const dispatchId = startRes.dispatchId;
+    sessionId = (await resolveSessionIdForTerminal(input.orca, activeTerminal)) ?? sessionId;
+    const roundRecord: RoundRecord = {
+      caseId: input.caseId,
+      round: input.round,
+      headSha: input.headSha,
+      trigger: input.trigger,
+      ruleIndex: input.ruleIndex,
+      reason: input.reason,
+      agent: input.pick.agent,
+      model: input.pick.model,
+      effort: input.pick.effort,
+      family: input.pick.family,
+      cliVersion: input.cliVersion,
+      promptHash: input.promptHash,
+      orcaRunId: activeRunId ?? null,
+      orcaTaskId: startRes.taskId ?? null,
+      orcaDispatchId: dispatchId,
+      terminalHandle: activeTerminal,
+      sessionId,
+      result: null,
+      startedAt: input.startedAt,
+      endedAt: null,
+    };
+    input.store.upsertRound(roundRecord);
+
+    const poll = await pollWorkerUntilDone({
+      orca: input.orca,
+      dispatchId,
+      runId: activeRunId,
+      repoRoot: input.repoRoot,
+      headSha: input.headSha ?? "",
+      checkTamper: input.checkTamper,
+      timeoutMs: Math.round(input.timeoutMinutes * 60_000),
+      pollIntervalMs: input.pollIntervalMs,
+    });
+    const base = { terminalHandle: activeTerminal, roundRecord };
+    if (
+      input.checkTamper &&
+      input.headSha &&
+      (poll.kind === "tampered" || isWorktreeTampered(input.repoRoot, input.headSha))
+    ) {
+      return { ok: false, kind: "tampered", ...base };
+    }
+    if (poll.kind === "timeout") return { ok: false, kind: "timeout", dispatchId, ...base };
+    if (poll.kind === "question") {
+      return { ok: false, kind: "question", dispatchId, runId: activeRunId, questionBody: poll.questionBody ?? "", ...base };
+    }
+
+    let parsed: unknown = null;
+    let parseErrors: string[] = [];
+    if (!existsSync(conclusionPath)) parseErrors = [input.missingConclusionError(conclusionPath)];
+    else {
+      try {
+        parsed = JSON.parse(readFileSync(conclusionPath, "utf8"));
+      } catch (err) {
+        parseErrors = [input.invalidJsonError(err instanceof Error ? err.message : String(err))];
+      }
+    }
+    const validated =
+      parseErrors.length === 0 ? input.validateConclusion(parsed) : ({ ok: false, errors: parseErrors } as const);
+    if (!validated.ok) {
+      if (input.canRetryInvalid(retryCount, validated.errors)) {
+        retryCount += 1;
+        retryErrors = validated.errors;
+        continue;
+      }
+      return { ok: false, kind: "invalid", errors: validated.errors, ...base };
+    }
+    return { ok: true, conclusion: validated.conclusion, sessionId, dispatchId, runId: activeRunId, ...base };
+  }
 }
 
 const SETTLED_WORKER_STATES = new Set(["succeeded", "failed", "completed", "stopped", "lost"]);
 const SETTLED_DISPATCH_STATES = new Set(["completed", "failed", "closed"]);
-
-function isWorkerSettled(read: OrcaWorkerReadResult): boolean {
-  if (!read.ok) return false;
-  if (read.outcome === "succeeded" || read.outcome === "failed") return true;
-  if (read.workerState && SETTLED_WORKER_STATES.has(read.workerState)) return true;
-  if (read.dispatchState && SETTLED_DISPATCH_STATES.has(read.dispatchState)) return true;
-  if (read.activity === "done") return true;
-  return false;
-}
+const isWorkerSettled = (r: OrcaWorkerReadResult): boolean =>
+  Boolean(
+    r.ok &&
+      (r.outcome === "succeeded" ||
+        r.outcome === "failed" ||
+        r.activity === "done" ||
+        (r.workerState && SETTLED_WORKER_STATES.has(r.workerState)) ||
+        (r.dispatchState && SETTLED_DISPATCH_STATES.has(r.dispatchState))),
+  );
 
 export interface PollWorkerOutcome {
   readonly kind: "settled" | "tampered" | "timeout" | "question";
@@ -168,45 +400,27 @@ export async function pollWorkerUntilDone(input: {
   const enforceTamper = input.checkTamper !== false;
   const deadline = Date.now() + input.timeoutMs;
   while (Date.now() <= deadline) {
-    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) {
-      return { kind: "tampered" };
-    }
+    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) return { kind: "tampered" };
     const read = await input.orca.workerRead({ dispatchId: input.dispatchId });
-    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) {
-      return { kind: "tampered" };
-    }
-    if (isWorkerSettled(read)) {
-      return { kind: "settled", read };
-    }
+    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) return { kind: "tampered" };
+    if (isWorkerSettled(read)) return { kind: "settled", read };
     if (read.ok && read.attention.includes("input") && input.runId) {
       const inbox = await input.orca.readInbox(`run:${input.runId}`);
-      const q = inbox.find(
-        (m) =>
-          m.type === "question" &&
-          (!m.dispatchId || m.dispatchId === input.dispatchId),
-      );
-      if (q) {
-        return { kind: "question", read, questionBody: q.body };
-      }
+      const q = inbox.find((m) => m.type === "question" && (!m.dispatchId || m.dispatchId === input.dispatchId));
+      if (q) return { kind: "question", read, questionBody: q.body };
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
-    await new Promise<void>((resolve) =>
-      setTimeout(resolve, Math.min(input.pollIntervalMs, remaining)),
-    );
+    await new Promise<void>((r) => setTimeout(r, Math.min(input.pollIntervalMs, remaining)));
   }
   return { kind: "timeout" };
 }
 
-export async function resolveSessionIdForTerminal(
-  orca: OrcaPort,
-  terminalHandle: string,
-): Promise<string | null> {
+export async function resolveSessionIdForTerminal(orca: OrcaPort, terminalHandle: string): Promise<string | null> {
   try {
     const info = await orca.showTerminal(terminalHandle);
     if (!info?.paneKey) return null;
-    const agents = await orca.listAgents("current");
-    const matched = agents.find((a) => a.paneKey === info.paneKey);
+    const matched = (await orca.listAgents("current")).find((a) => a.paneKey === info.paneKey);
     return matched?.sessionId ?? matched?.orcaSessionId ?? null;
   } catch {
     return null;
@@ -234,15 +448,8 @@ async function listAgentsInWorktree(
   ctx: Pick<CliRuntimeContext, "orca">,
   worktreeId: string,
 ): Promise<readonly OrcaWorktreeAgent[]> {
-  if (ctx.orca?.listAgents) {
-    try {
-      return await ctx.orca.listAgents(worktreeId);
-    } catch {
-      return [];
-    }
-  }
   try {
-    return listOrcaWorktreeAgents(worktreeId);
+    return ctx.orca?.listAgents ? await ctx.orca.listAgents(worktreeId) : listOrcaWorktreeAgents(worktreeId);
   } catch {
     return [];
   }
@@ -254,27 +461,22 @@ export async function resolveAuthor(
 ): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
   const env = ctx.env ?? process.env;
   const explicit = explicitFromTerminal?.trim();
-  if (explicit) {
-    const termInfo = await lookupTerminalInfo(ctx, explicit);
-    if (!termInfo?.paneKey) return { authorAgent: null, authorFamily: null };
-    const agents = await listAgentsInWorktree(ctx, termInfo.worktreeId ?? "current");
-    const matched = agents.find((a) => a.paneKey === termInfo.paneKey);
-    const authorAgent = matched?.agent ?? null;
-    return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
-  }
-  let callerPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
-  let targetWorktree = "current";
   const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || undefined;
-  if (!callerPane && envHandle) {
-    const termInfo = await lookupTerminalInfo(ctx, envHandle);
+  let callerPane = explicit ? undefined : env["ORCA_PANE_KEY"]?.trim() || undefined;
+  let targetWorktree = "current";
+  const lookupHandle = explicit ?? (!callerPane ? envHandle : undefined);
+  if (lookupHandle) {
+    const termInfo = await lookupTerminalInfo(ctx, lookupHandle);
     callerPane = termInfo?.paneKey;
     if (termInfo?.worktreeId) targetWorktree = termInfo.worktreeId;
   }
+  if (explicit && !callerPane) return { authorAgent: null, authorFamily: null };
   const agents = await listAgentsInWorktree(ctx, targetWorktree);
-  if (agents.length === 0) return { authorAgent: null, authorFamily: null };
-  const hasCallerHint = Boolean(env["ORCA_PANE_KEY"]?.trim() || envHandle);
+  const hasCallerHint = Boolean(explicit || env["ORCA_PANE_KEY"]?.trim() || envHandle);
   const matched = hasCallerHint
-    ? (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined)
+    ? callerPane
+      ? agents.find((a) => a.paneKey === callerPane)
+      : undefined
     : (agents.find((a) => a.state === "working") ?? agents[0]);
   const authorAgent = matched?.agent ?? null;
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
@@ -286,21 +488,16 @@ type GitTreeBlobResult =
   | { readonly status: "broken"; readonly reason: string };
 
 function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): GitTreeBlobResult {
-  const parts = relPath
-    .replace(/^\/+/, "")
-    .split("/")
-    .filter(Boolean)
-    .map((seg) => ({ seg, fromSymlink: false }));
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean).map((seg) => ({ seg, fromSymlink: false }));
   const prefix: string[] = [];
   let hops = 0;
   while (parts.length > 0) {
-    const item = parts.shift()!;
-    const { seg, fromSymlink } = item;
+    const { seg, fromSymlink } = parts.shift()!;
+    const failOrAbsent = (reason: string): GitTreeBlobResult =>
+      fromSymlink ? { status: "broken", reason } : { status: "absent" };
     if (seg === ".") continue;
     if (seg === "..") {
-      if (prefix.length === 0) {
-        return { status: "broken", reason: `Symlink escapes repository at ${relPath}` };
-      }
+      if (prefix.length === 0) return { status: "broken", reason: `Symlink escapes repository at ${relPath}` };
       prefix.pop();
       continue;
     }
@@ -309,53 +506,31 @@ function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): Git
     try {
       line = runGitRaw(repoRoot, ["ls-tree", ref, "--", candidate]).trim();
     } catch {
-      return fromSymlink
-        ? { status: "broken", reason: `Broken symlink target ${candidate}` }
-        : { status: "absent" };
+      return failOrAbsent(`Broken symlink target ${candidate}`);
     }
-    if (!line) {
-      return fromSymlink
-        ? { status: "broken", reason: `Broken symlink target ${candidate}` }
-        : { status: "absent" };
-    }
+    if (!line) return failOrAbsent(`Broken symlink target ${candidate}`);
     const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
     if (!m) return { status: "broken", reason: `Unreadable tree entry at ${candidate}` };
-    const mode = m[1]!;
-    const kind = m[2]!;
-    const sha = m[3]!;
+    const [, mode, kind, sha] = m;
     if (mode === "120000") {
-      hops += 1;
-      if (hops > 8) return { status: "broken", reason: `Symlink loop at ${relPath}` };
+      if (++hops > 8) return { status: "broken", reason: `Symlink loop at ${relPath}` };
       let linkTarget = "";
       try {
-        linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", sha]).trim();
+        linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", sha!]).trim();
       } catch {
         return { status: "broken", reason: `Unreadable symlink at ${candidate}` };
       }
       if (!linkTarget || linkTarget.startsWith("/")) {
         return { status: "broken", reason: `Absolute or empty symlink at ${candidate}` };
       }
-      const linkParts = linkTarget
-        .split("/")
-        .filter(Boolean)
-        .map((s) => ({ seg: s, fromSymlink: true }));
-      parts.unshift(...linkParts);
+      parts.unshift(...linkTarget.split("/").filter(Boolean).map((s) => ({ seg: s, fromSymlink: true })));
       continue;
     }
     if (parts.length > 0) {
-      if (kind !== "tree") {
-        return fromSymlink
-          ? { status: "broken", reason: `Expected directory at ${candidate}` }
-          : { status: "absent" };
-      }
+      if (kind !== "tree") return failOrAbsent(`Expected directory at ${candidate}`);
       prefix.push(seg);
     } else {
-      if (kind !== "blob") {
-        return fromSymlink
-          ? { status: "broken", reason: `Expected blob at ${candidate}` }
-          : { status: "absent" };
-      }
-      return { status: "found", blobSha: sha };
+      return kind !== "blob" ? failOrAbsent(`Expected blob at ${candidate}`) : { status: "found", blobSha: sha! };
     }
   }
   return { status: "broken", reason: `Empty path at ${relPath}` };
@@ -365,7 +540,10 @@ export function readGitFileAtRef(
   repoRoot: string,
   ref: string,
   relPath: string,
-): { readonly status: "found"; readonly raw: string; readonly blobSha: string } | { readonly status: "absent" } | { readonly status: "broken"; readonly reason: string } {
+):
+  | { readonly status: "found"; readonly raw: string; readonly blobSha: string }
+  | { readonly status: "absent" }
+  | { readonly status: "broken"; readonly reason: string } {
   const res = resolveGitTreeBlob(repoRoot, ref, relPath);
   if (res.status !== "found") return res;
   try {
@@ -377,135 +555,91 @@ export function readGitFileAtRef(
 
 function readPackagedDefaultOverride(): PolicyLayerRawOverride | null {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync(packaged)) {
-    return { raw: readFileSync(packaged, "utf8"), path: packaged };
-  }
+  if (packaged && existsSync(packaged)) return { raw: readFileSync(packaged, "utf8"), path: packaged };
   const embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
 
 function isOwlgateDevCheckoutAtRef(repoRoot: string, ref: string): boolean {
-  const pkgEntry = readGitFileAtRef(repoRoot, ref, "package.json");
-  if (pkgEntry.status !== "found") return false;
+  const pkg = readGitFileAtRef(repoRoot, ref, "package.json");
+  if (pkg.status !== "found") return false;
   try {
-    return (JSON.parse(pkgEntry.raw) as { name?: unknown }).name === "owlgate";
+    return (JSON.parse(pkg.raw) as { name?: unknown }).name === "owlgate";
   } catch {
     return false;
   }
 }
 
+type RefLoadOverrides = Pick<LoadPolicyOptions, "repoPolicyOverride" | "defaultPolicyOverride">;
+
 function resolveRefPolicyOverrides(
   repoRoot: string,
   ref: string | null,
 ):
-  | {
-      readonly ok: true;
-      readonly repoPolicyOverride: PolicyLayerRawOverride | null;
-      readonly defaultPolicyOverride?: PolicyLayerRawOverride;
-    }
+  | { readonly ok: true; readonly loadOverrides: RefLoadOverrides }
   | { readonly ok: false; readonly path: string; readonly error: string } {
   let repoPolicyOverride: PolicyLayerRawOverride | null = null;
   let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
-
   if (ref) {
+    const short = ref.slice(0, 7);
     const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
     if (repoEntry.status === "broken") {
       return {
         ok: false,
-        path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`,
-        error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}`,
+        path: `${short}:${POLICY_REL_PATH}`,
+        error: `Invalid policy at ${short}: ${repoEntry.reason}`,
       };
     }
-    if (repoEntry.status === "found") {
-      repoPolicyOverride = {
-        raw: repoEntry.raw,
-        path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`,
-      };
-    }
-
+    if (repoEntry.status === "found") repoPolicyOverride = { raw: repoEntry.raw, path: `${short}:${POLICY_REL_PATH}` };
     const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
     if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
       if (defEntry.status === "broken") {
         return {
           ok: false,
-          path: `${ref.slice(0, 7)}:policy/default.yaml`,
-          error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}`,
+          path: `${short}:policy/default.yaml`,
+          error: `Invalid policy at ${short}: ${defEntry.reason}`,
         };
       }
-      defaultPolicyOverride = {
-        raw: defEntry.raw,
-        path: `${ref.slice(0, 7)}:policy/default.yaml`,
-      };
+      defaultPolicyOverride = { raw: defEntry.raw, path: `${short}:policy/default.yaml` };
     } else {
       const packaged = readPackagedDefaultOverride();
       if (!packaged) {
         return {
           ok: false,
           path: "policy/default.yaml",
-          error: `Unable to load default policy for commit ${ref.slice(0, 7)}`,
+          error: `Unable to load default policy for commit ${short}`,
         };
       }
       defaultPolicyOverride = packaged;
     }
   } else {
-    const packaged = readPackagedDefaultOverride();
-    if (packaged) defaultPolicyOverride = packaged;
+    defaultPolicyOverride = readPackagedDefaultOverride() ?? undefined;
   }
-
   return {
     ok: true,
-    repoPolicyOverride,
-    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
+    loadOverrides: { repoPolicyOverride, ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}) },
   };
 }
 
-export function loadPolicyForRef(
-  repoRoot: string,
-  ref: string | null,
-  options?: LoadPolicyOptions,
-): PolicyLoadResult {
-  const resolved = resolveRefPolicyOverrides(repoRoot, ref);
-  if (!resolved.ok) {
-    return {
-      ok: false,
-      source: "repo",
-      path: resolved.path,
-      error: resolved.error,
-      issues: [],
-    };
-  }
-  return loadPolicy(repoRoot, {
-    ...options,
-    ...(resolved.defaultPolicyOverride ? { defaultPolicyOverride: resolved.defaultPolicyOverride } : {}),
-    repoPolicyOverride: resolved.repoPolicyOverride,
-  });
+export function loadPolicyForRef(repoRoot: string, ref: string | null, options?: LoadPolicyOptions): PolicyLoadResult {
+  const res = resolveRefPolicyOverrides(repoRoot, ref);
+  if (!res.ok) return { ok: false, source: "repo", path: res.path, error: res.error, issues: [] };
+  return loadPolicy(repoRoot, { ...options, ...res.loadOverrides });
 }
+
+type ActiveHookPolicy = Extract<HookPolicyResolution, { passThrough: false }>;
 
 export function resolvePolicyForRef(
   repoRoot: string,
   ref: string | null,
   options?: LoadPolicyOptions,
 ):
-  | {
-      readonly ok: true;
-      readonly policy: OwlGatePolicy;
-      readonly hook: Extract<HookPolicyResolution, { passThrough: false }>;
-    }
+  | { readonly ok: true; readonly policy: OwlGatePolicy; readonly hook: ActiveHookPolicy }
   | { readonly ok: false; readonly error: string } {
-  const resolved = resolveRefPolicyOverrides(repoRoot, ref);
-  if (!resolved.ok) {
-    return { ok: false, error: resolved.error };
-  }
-
-  const hookRes = resolvePolicyForHook(repoRoot, {
-    ...options,
-    ...(resolved.defaultPolicyOverride ? { defaultPolicyOverride: resolved.defaultPolicyOverride } : {}),
-    repoPolicyOverride: resolved.repoPolicyOverride,
-  });
-  if (hookRes.passThrough) {
-    return { ok: false, error: hookRes.notifyBody };
-  }
-  return { ok: true, policy: hookRes.policy, hook: hookRes };
+  const res = resolveRefPolicyOverrides(repoRoot, ref);
+  if (!res.ok) return { ok: false, error: res.error };
+  const hook = resolvePolicyForHook(repoRoot, { ...options, ...res.loadOverrides });
+  return hook.passThrough ? { ok: false, error: hook.notifyBody } : { ok: true, policy: hook.policy, hook };
 }
 
 function readL2RulesRawAtRef(repoRoot: string, ref: string | null): string | null {
@@ -525,14 +659,7 @@ function resolveRefPolicyAndL2Keys(
   let out = "";
   try {
     out = runGitRaw(repoRoot, [
-      "ls-tree",
-      ref,
-      "--",
-      ".owlgate",
-      "policy",
-      POLICY_REL_PATH,
-      "policy/default.yaml",
-      "policy/l2-rules.yaml",
+      "ls-tree", ref, "--", ".owlgate", "policy", POLICY_REL_PATH, "policy/default.yaml", "policy/l2-rules.yaml",
     ]).trim();
   } catch {
     return null;
@@ -543,31 +670,24 @@ function resolveRefPolicyAndL2Keys(
     if (m) entries.set(m[4]!, { mode: m[1]!, kind: m[2]!, sha: m[3]! });
   }
   const keyFor = (rel: string): string | null => {
-    const topDir = rel.split("/")[0]!;
-    const dirEntry = entries.get(topDir);
-    if (dirEntry && dirEntry.mode === "120000") {
-      const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
-      return resolved.status === "found"
-        ? resolved.blobSha
-        : resolved.status === "broken"
-          ? `broken:${rel}`
-          : null;
+    const dirEntry = entries.get(rel.split("/")[0]!);
+    if (dirEntry?.mode === "120000") {
+      const r = resolveGitTreeBlob(repoRoot, ref, rel);
+      return r.status === "found" ? r.blobSha : r.status === "broken" ? `broken:${rel}` : null;
     }
     const e = entries.get(rel);
     if (!e) return null;
     if (e.mode !== "120000" && e.kind === "blob") return e.sha;
-    const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
-    return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
+    const r = resolveGitTreeBlob(repoRoot, ref, rel);
+    return r.status === "found" ? r.blobSha : `broken:${rel}`;
   };
   const repoKey = keyFor(POLICY_REL_PATH) ?? "none";
   const rawDefaultKey = keyFor("policy/default.yaml");
-  const defaultKey =
-    rawDefaultKey !== null && isOwlgateDevCheckoutAtRef(repoRoot, ref)
-      ? rawDefaultKey
-      : "packaged:policy";
-  const policyKey = `${repoKey}|${defaultKey}`;
-  const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
-  return { policyKey, l2Key };
+  const isDev = rawDefaultKey !== null && isOwlgateDevCheckoutAtRef(repoRoot, ref);
+  return {
+    policyKey: `${repoKey}|${isDev ? rawDefaultKey : "packaged:policy"}`,
+    l2Key: keyFor("policy/l2-rules.yaml") ?? "packaged:l2",
+  };
 }
 
 export function resolvePolicyDiffForRange(
@@ -578,42 +698,27 @@ export function resolvePolicyDiffForRange(
   options?: LoadPolicyOptions,
 ): PolicyRelaxationInput | undefined {
   if (baseSha && targetRef !== null) {
-    const prevKeys = resolveRefPolicyAndL2Keys(repoRoot, baseSha);
-    const nextKeys = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
-    if (
-      prevKeys &&
-      nextKeys &&
-      prevKeys.policyKey === nextKeys.policyKey &&
-      prevKeys.l2Key === nextKeys.l2Key
-    ) {
-      return undefined;
-    }
+    const prevK = resolveRefPolicyAndL2Keys(repoRoot, baseSha);
+    const nextK = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
+    if (prevK && nextK && prevK.policyKey === nextK.policyKey && prevK.l2Key === nextK.l2Key) return undefined;
   }
   const prevRes = resolvePolicyForRef(repoRoot, baseSha, options);
   if (!prevRes.ok) return undefined;
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   if (targetRef !== null) {
     const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);
-    const nextL2 = readL2RulesRawAtRef(repoRoot, targetRef);
-    const l2Changed = prevL2 !== nextL2;
     if (!nextRes.ok) return undefined;
-    return {
-      previous: prevRes.policy,
-      next: nextRes.policy,
-      ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}),
-    };
+    const l2Changed = prevL2 !== readL2RulesRawAtRef(repoRoot, targetRef);
+    return { previous: prevRes.policy, next: nextRes.policy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
   }
   if (!workingCopyPolicy) return undefined;
   const workingL2Path = join(repoRoot, "policy", "l2-rules.yaml");
-  const nextL2 = existsSync(workingL2Path)
-    ? readFileSync(workingL2Path, "utf8")
-    : readL2RulesRawAtRef(repoRoot, null);
-  const normEol = (s: string | null): string | null => (s === null ? null : s.replace(/\r\n/g, "\n"));
-  const l2Changed = normEol(prevL2) !== normEol(nextL2);
+  const nextL2 = existsSync(workingL2Path) ? readFileSync(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const norm = (s: string | null) => (s === null ? null : s.replace(/\r\n/g, "\n"));
   return {
     previous: prevRes.policy,
     next: workingCopyPolicy,
-    ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}),
+    ...(norm(prevL2) !== norm(nextL2) ? { l2RulesRemovedOrWeakened: true } : {}),
   };
 }
 
@@ -623,8 +728,7 @@ export function resolvePreviewPolicyDiff(
   options?: LoadPolicyOptions,
 ): PolicyRelaxationInput | undefined {
   try {
-    const dirty = runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0;
-    if (dirty) {
+    if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) {
       let headRef: string | null = "HEAD";
       try {
         runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
@@ -633,10 +737,8 @@ export function resolvePreviewPolicyDiff(
       }
       return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy, options);
     }
-    const defaultBranch = resolveDefaultBranch(repoRoot);
-    const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
-    const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
-    return resolvePolicyDiffForRange(repoRoot, baseSha, "HEAD", undefined, options);
+    const targetRef = resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot));
+    return resolvePolicyDiffForRange(repoRoot, getMergeBase(repoRoot, targetRef, "HEAD"), "HEAD", undefined, options);
   } catch {
     return undefined;
   }

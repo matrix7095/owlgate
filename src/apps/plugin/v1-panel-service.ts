@@ -6,20 +6,10 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { parse as parseYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
-import {
-  EMBEDDED_DEFAULT_POLICY_PATH,
-  getEmbeddedDefaultPolicyRaw,
-  loadBundledL2Rules,
-  loadPolicy,
-  POLICY_REL_PATH,
-  resolveEffectiveRepoPolicyPath,
-  resolvePolicyForHook,
-  type PolicyLayerRawOverride,
-} from "../../adapters/fs/policy.js";
+import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
 import { applyPolicyPatch } from "../../adapters/fs/policy-writer.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
-import { resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
+import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
@@ -31,16 +21,15 @@ import {
   resolveReviewConfig,
   type ChangedFileStat,
 } from "../../kernel/policy.js";
-import { assessRisk, type PolicyRelaxationInput } from "../../kernel/risk.js";
+import { assessRisk } from "../../kernel/risk.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
+import { resolvePolicyDiffForRange } from "../cli/commands/review-helpers.js";
 import {
   collapseWorktreesToProjects,
-  inferWorktreeProjectName,
-  isNestedWorktreePath,
+  enrichProjectsWithWorktrees,
   listModelsViaOrca,
   listWorktreeAgentsAsync,
-  normalizeProjectListToRepos,
   normRepoPathKey,
   PLUGIN_VERSION,
   reconcileActiveRepoIntoProjects,
@@ -52,6 +41,10 @@ import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
 
 export type { HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView };
+export type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload };
+
+export type PolicyFieldSource = "default" | "global" | "repo";
+type FamilyMode = "prefer_cross" | "require_cross" | "any";
 
 export interface HostOptionView {
   readonly hostId: string;
@@ -64,15 +57,13 @@ export interface HostOptionView {
 }
 
 export interface PolicyReviewConfigView {
-  readonly reviewer_family: "prefer_cross" | "require_cross" | "any";
+  readonly reviewer_family: FamilyMode;
   readonly arbitrate_after: number;
   readonly max_rounds: number;
   readonly rotate_after_rounds: number;
   readonly rotate_after_tokens: number;
   readonly timeout_minutes: number;
 }
-
-export type PolicyFieldSource = "default" | "global" | "repo";
 
 export interface PolicyCandidateView {
   readonly agent: string;
@@ -82,32 +73,23 @@ export interface PolicyCandidateView {
 }
 
 export interface PolicyCrossFamilyView {
-  readonly reviewer: "prefer_cross" | "require_cross" | "any";
-  readonly oracle: "prefer_cross" | "require_cross" | "any";
+  readonly reviewer: FamilyMode;
+  readonly oracle: FamilyMode;
+}
+
+interface PatchCandidate {
+  readonly agent: string;
+  readonly model: string;
+  readonly effort?: "low" | "medium" | "high" | "xhigh";
+  readonly enabled?: boolean;
 }
 
 export interface PolicySavePatch {
   readonly enforce?: boolean;
-  readonly cross_family?: {
-    readonly reviewer?: "prefer_cross" | "require_cross" | "any";
-    readonly oracle?: "prefer_cross" | "require_cross" | "any";
-  };
-  readonly roles?: {
-    readonly oracle?: readonly {
-      readonly agent: string;
-      readonly model: string;
-      readonly effort?: "low" | "medium" | "high" | "xhigh";
-      readonly enabled?: boolean;
-    }[];
-    readonly reviewer?: readonly {
-      readonly agent: string;
-      readonly model: string;
-      readonly effort?: "low" | "medium" | "high" | "xhigh";
-      readonly enabled?: boolean;
-    }[];
-  };
+  readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
+  readonly roles?: { readonly oracle?: readonly PatchCandidate[]; readonly reviewer?: readonly PatchCandidate[] };
   readonly review?: {
-    readonly reviewer_family?: "prefer_cross" | "require_cross" | "any";
+    readonly reviewer_family?: FamilyMode;
     readonly arbitrate_after?: number;
     readonly max_rounds?: number;
     readonly rotate_after_rounds?: number;
@@ -194,8 +176,6 @@ export interface V1GuidanceActionResponse {
   readonly error?: string;
 }
 
-export type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload };
-
 export interface OrcaSessionSummary {
   readonly sessionId: string;
   readonly agent: string;
@@ -209,17 +189,10 @@ export interface OrcaSessionSummary {
   readonly updatedAt?: string | number;
 }
 
-export interface ReviewerRowView {
+interface BaseCaseRowView {
   readonly caseId: string;
-  readonly repo: string;
-  readonly branch: string;
-  readonly worktreePath: string;
   readonly status: string;
-  readonly verdictLabel: string;
-  readonly round: number;
-  readonly arbitrated: boolean;
-  readonly sameFamily: boolean;
-  readonly userSkipped: boolean;
+  readonly worktreePath: string;
   readonly modelLabel: string;
   readonly agent: string | null;
   readonly totalTokens: number | null;
@@ -232,24 +205,21 @@ export interface ReviewerRowView {
   readonly updatedAt: string;
 }
 
-export interface OracleRowView {
-  readonly caseId: string;
+export interface ReviewerRowView extends BaseCaseRowView {
+  readonly repo: string;
+  readonly branch: string;
+  readonly verdictLabel: string;
+  readonly round: number;
+  readonly arbitrated: boolean;
+  readonly sameFamily: boolean;
+  readonly userSkipped: boolean;
+}
+
+export interface OracleRowView extends BaseCaseRowView {
   readonly title: string;
   readonly kind: "plan" | "decide" | "arbitrate";
   readonly kindLabel: "方案" | "决策" | "仲裁";
   readonly conclusion: string;
-  readonly status: string;
-  readonly worktreePath: string;
-  readonly modelLabel: string;
-  readonly agent: string | null;
-  readonly totalTokens: number | null;
-  readonly durationMs?: number | null;
-  readonly endedAt?: string | null;
-  readonly running: boolean;
-  readonly sessionId: string | null;
-  readonly terminalHandle: string | null;
-  readonly startedAt: string;
-  readonly updatedAt: string;
 }
 
 export interface PolicyRuleSummaryView {
@@ -271,7 +241,7 @@ export interface PolicySummaryView {
   readonly crossFamily?: PolicyCrossFamilyView;
   readonly error?: string;
   readonly enforce: boolean;
-  readonly reviewerFamily: "prefer_cross" | "require_cross" | "any";
+  readonly reviewerFamily: FamilyMode;
   readonly review: PolicyReviewConfigView;
   readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[];
@@ -351,40 +321,70 @@ export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
 const RUNNING_WORKSPACE_FOCUSED_MESSAGE = "会话运行中，已切换到对应工作区";
 const RUNNING_UNREACHABLE_MESSAGE = "会话运行中，但未找到可聚焦的终端或工作区";
 
-function parseSessionTimestamp(raw: unknown): string | number | undefined {
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  if (typeof raw === "string" && raw.trim().length > 0) return raw;
-  return undefined;
+const PROMPT_TEMPLATE_SPECS: readonly {
+  readonly id: PromptTemplateView["id"];
+  readonly file: string;
+  readonly role: string;
+  readonly purpose: string;
+}[] = [
+  { id: "reviewer", file: "reviewer.md", role: "Reviewer", purpose: "独立审查 base..head 差异、复现阻断问题并输出 PASS/BLOCK" },
+  { id: "oracle-plan", file: "oracle-plan.md", role: "Oracle · 方案", purpose: "编码前方案审查（owlgate oracle plan），输出 APPROVE/REVISE" },
+  { id: "oracle-decide", file: "oracle-decide.md", role: "Oracle · 决策", purpose: "托管期间代理可逆 L1 决策（owlgate oracle decide）" },
+  { id: "oracle-arbitrate", file: "oracle-arbitrate.md", role: "Oracle · 仲裁", purpose: "争议或连续 BLOCK 仲裁（owlgate oracle arbitrate）" },
+];
+
+export function formatReviewerVerdict(status: string, sameFamily: boolean, userSkipped: boolean): string {
+  const map: Record<string, string> = {
+    pass: sameFamily ? "PASS (同家族)" : "PASS",
+    block: "BLOCK",
+    running: "审查中",
+    skipped: userSkipped ? "用户跳过" : "策略跳过",
+    human: "需人工",
+    tampered: "工作区被改",
+    error: "异常",
+  };
+  return Object.hasOwn(map, status) ? map[status]! : status.toUpperCase();
 }
 
-function sessionTimeMs(value: string | number | undefined): number {
-  if (typeof value === "number") return Number.isFinite(value) ? value : Number.NaN;
-  if (typeof value === "string") return Date.parse(value);
-  return Number.NaN;
+export function policyHasRepoOverride(pol: PolicySummaryView | null | undefined): boolean | undefined {
+  if (!pol) return undefined;
+  return pol.layers !== undefined ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : undefined;
 }
 
-function normalizeSessions(raw: unknown): OrcaSessionSummary[] {
-  const list = Array.isArray(raw)
+const firstStr = (o: Record<string, unknown>, ...keys: string[]): string => {
+  for (const k of keys) {
+    if (typeof o[k] === "string" && o[k]) return o[k];
+  }
+  return "";
+};
+
+const extractList = (raw: unknown, key: string): readonly unknown[] =>
+  Array.isArray(raw)
     ? raw
-    : raw && typeof raw === "object" && Array.isArray((raw as { sessions?: unknown[] }).sessions)
-      ? (raw as { sessions: unknown[] }).sessions
+    : raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>)[key])
+      ? ((raw as Record<string, unknown>)[key] as readonly unknown[])
       : [];
+
+export function normalizeSessions(raw: unknown): OrcaSessionSummary[] {
+  const parseTs = (v: unknown) =>
+    (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.trim().length > 0) ? v : undefined;
   const out: OrcaSessionSummary[] = [];
-  for (const item of list) {
+  for (const item of extractList(raw, "sessions")) {
     if (!item || typeof item !== "object") continue;
     const s = item as Record<string, unknown>;
-    const sessionId = typeof s["sessionId"] === "string" ? s["sessionId"] : typeof s["id"] === "string" ? s["id"] : "";
-    const agent = typeof s["agent"] === "string" ? s["agent"] : "";
+    const sessionId = firstStr(s, "sessionId", "id");
     if (!sessionId) continue;
-    const createdAt = parseSessionTimestamp(s["createdAt"]);
-    const updatedAt = parseSessionTimestamp(s["updatedAt"]);
+    const createdAt = parseTs(s["createdAt"]);
+    const updatedAt = parseTs(s["updatedAt"]);
     out.push({
       sessionId,
-      agent,
+      agent: typeof s["agent"] === "string" ? s["agent"] : "",
       ...(typeof s["workspaceId"] === "string" ? { workspaceId: s["workspaceId"] } : {}),
       ...(typeof s["branch"] === "string" ? { branch: s["branch"] } : {}),
       ...(typeof s["messageCount"] === "number" ? { messageCount: s["messageCount"] } : {}),
-      ...(typeof s["totalTokens"] === "number" ? { totalTokens: s["totalTokens"] } : {}),
+      ...(typeof s["totalTokens"] === "number" && Number.isFinite(s["totalTokens"])
+        ? { totalTokens: s["totalTokens"] }
+        : {}),
       ...(typeof s["running"] === "boolean" ? { running: s["running"] } : {}),
       ...(typeof s["terminalId"] === "string" ? { terminalId: s["terminalId"] } : {}),
       ...(createdAt !== undefined ? { createdAt } : {}),
@@ -396,20 +396,10 @@ function normalizeSessions(raw: unknown): OrcaSessionSummary[] {
 
 async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaSessionSummary[]> {
   try {
-    const raw = await orca.host.call("agent.listSessions", { limit: 200 });
-    return normalizeSessions(raw);
+    return normalizeSessions(await orca.host.call("agent.listSessions", { limit: 200 }));
   } catch {
     return [];
   }
-}
-
-interface LocalWorkspacesScan {
-  readonly pathsById: ReadonlyMap<string, string>;
-  readonly repos: readonly RepoOptionView[];
-  readonly coveredPaths: ReadonlySet<string>;
-  readonly hiddenPaths: ReadonlySet<string>;
-  readonly hiddenRawPaths: readonly string[];
-  readonly ambiguousNames: ReadonlySet<string>;
 }
 
 function canonicalLocalPathKey(dirPath: string): string {
@@ -424,11 +414,19 @@ function canonicalLocalPathKey(dirPath: string): string {
 function isNonExactLocalGitRoot(dirPath: string): boolean {
   if (!dirPath.trim() || !existsSync(dirPath)) return false;
   try {
-    const resolved = resolveRepoRoot(dirPath);
-    return canonicalLocalPathKey(resolved) !== canonicalLocalPathKey(dirPath);
+    return canonicalLocalPathKey(resolveRepoRoot(dirPath)) !== canonicalLocalPathKey(dirPath);
   } catch {
     return true;
   }
+}
+
+interface LocalWorkspacesScan {
+  readonly pathsById: ReadonlyMap<string, string>;
+  readonly repos: readonly RepoOptionView[];
+  readonly coveredPaths: ReadonlySet<string>;
+  readonly hiddenPaths: ReadonlySet<string>;
+  readonly hiddenRawPaths: readonly string[];
+  readonly ambiguousNames: ReadonlySet<string>;
 }
 
 async function listLocalWorkspacesSafe(
@@ -436,69 +434,26 @@ async function listLocalWorkspacesSafe(
   opts: { readonly includeProjects?: boolean } = {},
 ): Promise<LocalWorkspacesScan> {
   const pathsById = new Map<string, string>();
-  const coveredPaths = new Set<string>();
-  const hiddenPaths = new Set<string>();
-  const hiddenRawPaths: string[] = [];
-  const ambiguousNames = new Set<string>();
-  const addHidden = (rawPath: string | undefined) => {
-    if (!rawPath?.trim()) return;
-    const key = normRepoPathKey(rawPath);
-    if (!key) return;
-    coveredPaths.add(key);
-    if (!hiddenPaths.has(key)) {
-      hiddenPaths.add(key);
-      hiddenRawPaths.push(rawPath);
-    }
-  };
-  const localWorkspaces: Array<{
-    readonly id?: string;
-    readonly path: string;
-    readonly name?: string;
-    readonly project?: string | null;
-    readonly projectId?: string | null;
-    readonly repoId?: string | null;
-    readonly repoName?: string | null;
-    readonly isMainWorktree?: boolean;
-  }> = [];
+  const localWorkspaces: Array<Parameters<typeof collapseWorktreesToProjects>[0][number]> = [];
   const seenPaths = new Set<string>();
   try {
     const listed = (await orca.host.call("workspace.list", {})) as {
-      readonly workspaces?: readonly {
-        readonly id?: string;
-        readonly path?: string;
-        readonly name?: string;
-        readonly project?: string | null;
-        readonly projectId?: string | null;
-        readonly repoId?: string | null;
-        readonly repoName?: string | null;
-        readonly isMainWorktree?: boolean;
-        readonly branch?: string | null;
+      readonly workspaces?: readonly (Partial<Parameters<typeof collapseWorktreesToProjects>[0][number]> & {
         readonly hostId?: string | null;
-      }[];
+      })[];
     } | null;
     for (const w of listed?.workspaces ?? []) {
       if (!w?.path) continue;
       const norm = normalizeWorktreePath(w.path);
       if (w.id && norm) pathsById.set(w.id, norm);
-      const isLocal = !w.hostId || w.hostId === "local";
-      if (!isLocal || seenPaths.has(w.path)) continue;
-      seenPaths.add(w.path);
-      localWorkspaces.push({
-        ...(w.id ? { id: w.id } : {}),
-        path: w.path,
-        ...(w.name ? { name: w.name } : {}),
-        ...(w.project !== undefined ? { project: w.project } : {}),
-        ...(w.projectId !== undefined ? { projectId: w.projectId } : {}),
-        ...(w.repoId !== undefined ? { repoId: w.repoId } : {}),
-        ...(w.repoName !== undefined ? { repoName: w.repoName } : {}),
-        ...(w.isMainWorktree !== undefined ? { isMainWorktree: w.isMainWorktree } : {}),
-      });
+      if ((!w.hostId || w.hostId === "local") && !seenPaths.has(w.path)) {
+        seenPaths.add(w.path);
+        localWorkspaces.push({ ...w, path: w.path });
+      }
     }
   } catch {
   }
 
-  let repos: RepoOptionView[] = [];
-  let authoritativeProjects = false;
   if (opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"))) {
     try {
       const listedProjects = (await orca.host.call("project.list", {})) as {
@@ -511,142 +466,53 @@ async function listLocalWorkspacesSafe(
           readonly hidden?: boolean;
         }[];
       } | null;
-      const allLocalProjects = (listedProjects?.projects ?? []).filter(
+      const allLocal = (listedProjects?.projects ?? []).filter(
         (p) => Boolean(p?.path) && (!p.hostId || p.hostId === "local"),
       );
-      if (allLocalProjects.length > 0) {
-        authoritativeProjects = true;
-        const projectRawName = (p: { readonly name?: string; readonly path?: string }): string => {
-          const explicit = p.name?.trim();
-          if (explicit) return explicit.toLowerCase();
-          const cleaned = (p.path ?? "").replace(/[\\/]+$/, "");
-          return (cleaned.split(/[\\/]/).pop() ?? "").toLowerCase();
-        };
-        const projectNameCounts = new Map<string, number>();
-        for (const p of allLocalProjects) {
-          const rn = projectRawName(p);
-          if (rn) projectNameCounts.set(rn, (projectNameCounts.get(rn) ?? 0) + 1);
-        }
-        for (const [rn, cnt] of projectNameCounts.entries()) {
-          if (cnt > 1) ambiguousNames.add(rn);
-        }
-        const hiddenIds = new Set<string>();
-        const hiddenUniqueNames = new Set<string>();
-        const visibleIdByNormPath = new Map<string, string>();
-        const visibleUniqueNameByNormPath = new Map<string, string>();
-        const filteredLocalProjects = allLocalProjects.map((p) =>
-          p.path && p.kind !== "folder" && isNonExactLocalGitRoot(p.path)
-            ? { ...p, kind: "folder" as const }
-            : p,
+      if (allLocal.length > 0) {
+        const filtered = allLocal.map((p) =>
+          p.path && p.kind !== "folder" && isNonExactLocalGitRoot(p.path) ? { ...p, kind: "folder" as const } : p,
         );
-        for (const p of filteredLocalProjects) {
-          const normP = p.path ? normRepoPathKey(p.path) : "";
-          const rn = projectRawName(p);
-          const isUniqueName = Boolean(rn && projectNameCounts.get(rn) === 1);
-          if (p.hidden === true || p.kind === "folder") {
-            if (p.id) hiddenIds.add(p.id);
-            addHidden(p.path);
-            if (isUniqueName) hiddenUniqueNames.add(rn);
-          } else if (normP) {
-            if (p.id) visibleIdByNormPath.set(normP, p.id);
-            if (isUniqueName) visibleUniqueNameByNormPath.set(normP, rn);
-            coveredPaths.add(normP);
-          }
-        }
-        const normalized = normalizeProjectListToRepos(filteredLocalProjects);
-        const wsByProjectId = new Map<string, string[]>();
-        const wsByPrimaryNorm = new Map<string, string[]>();
-        const wsByUniqueName = new Map<string, string[]>();
-        for (const w of localWorkspaces) {
-          const normW = normRepoPathKey(w.path);
-          if (isNonExactLocalGitRoot(w.path)) {
-            addHidden(w.path);
-            continue;
-          }
-          const primary = resolvePrimaryRepoRoot(w.path);
-          const normPrimary = primary ? normRepoPathKey(primary) : "";
-          const explicitProjName = (w.project ?? "").trim().toLowerCase();
-          const inferredBucket =
-            !w.projectId && !normPrimary && !explicitProjName && isNestedWorktreePath(w.path)
-              ? inferWorktreeProjectName({ path: w.path }).toLowerCase()
-              : "";
-          const wProjName = explicitProjName || inferredBucket;
-          if (
-            (w.projectId && hiddenIds.has(w.projectId)) ||
-            (normPrimary && hiddenPaths.has(normPrimary)) ||
-            (normW && hiddenPaths.has(normW)) ||
-            (!w.projectId && !normPrimary && wProjName && hiddenUniqueNames.has(wProjName))
-          ) {
-            addHidden(w.path);
-            continue;
-          }
-          if (w.projectId) {
-            const list = wsByProjectId.get(w.projectId) ?? [];
-            list.push(w.path);
-            wsByProjectId.set(w.projectId, list);
-          }
-          if (normPrimary) {
-            const list = wsByPrimaryNorm.get(normPrimary) ?? [];
-            list.push(w.path);
-            wsByPrimaryNorm.set(normPrimary, list);
-          }
-          if (!w.projectId && !normPrimary && wProjName && projectNameCounts.get(wProjName) === 1) {
-            const list = wsByUniqueName.get(wProjName) ?? [];
-            list.push(w.path);
-            wsByUniqueName.set(wProjName, list);
-          }
-        }
-        repos = normalized.map((r) => {
-          const normR = normRepoPathKey(r.path);
-          const pid = normR ? visibleIdByNormPath.get(normR) : undefined;
-          const uniqueName = normR ? visibleUniqueNameByNormPath.get(normR) : undefined;
-          const rawAliases = [
-            ...(pid ? (wsByProjectId.get(pid) ?? []) : []),
-            ...(normR ? (wsByPrimaryNorm.get(normR) ?? []) : []),
-            ...(uniqueName ? (wsByUniqueName.get(uniqueName) ?? []) : []),
-          ];
-          const seenAlias = new Set<string>([normR]);
-          const aliases: string[] = [];
-          for (const a of rawAliases) {
-            const na = normRepoPathKey(a);
-            if (!na || seenAlias.has(na)) continue;
-            seenAlias.add(na);
-            coveredPaths.add(na);
-            aliases.push(a);
-          }
-          return aliases.length > 0 ? { ...r, aliasPaths: aliases } : r;
+        const enriched = enrichProjectsWithWorktrees(filtered, localWorkspaces, {
+          isInvalidWorktree: isNonExactLocalGitRoot,
+          resolvePrimaryRoot: resolvePrimaryRepoRoot,
         });
+        return {
+          pathsById,
+          repos: enriched.repos,
+          coveredPaths: enriched.coveredPaths,
+          hiddenPaths: new Set(enriched.hiddenPaths.map(normRepoPathKey).filter(Boolean)),
+          hiddenRawPaths: enriched.hiddenPaths,
+          ambiguousNames: new Set(enriched.ambiguousNames),
+        };
       }
     } catch {
     }
   }
-  if (!authoritativeProjects) {
-    const gitWorkspaces = localWorkspaces.filter((w) => {
-      if (isNonExactLocalGitRoot(w.path)) {
-        addHidden(w.path);
-        return false;
-      }
-      return true;
-    });
-    repos = collapseWorktreesToProjects(gitWorkspaces, {
-      resolvePrimaryRoot: resolvePrimaryRepoRoot,
-    });
-    for (const r of repos) {
-      const nr = normRepoPathKey(r.path);
-      if (nr) coveredPaths.add(nr);
-      for (const a of r.aliasPaths ?? []) {
-        const na = normRepoPathKey(a);
-        if (na) coveredPaths.add(na);
+
+  const coveredPaths = new Set<string>();
+  const hiddenPaths = new Set<string>();
+  const hiddenRawPaths: string[] = [];
+  const gitWorkspaces = localWorkspaces.filter((w) => {
+    if (!isNonExactLocalGitRoot(w.path)) return true;
+    const k = normRepoPathKey(w.path);
+    if (k) {
+      coveredPaths.add(k);
+      if (!hiddenPaths.has(k)) {
+        hiddenPaths.add(k);
+        hiddenRawPaths.push(w.path);
       }
     }
+    return false;
+  });
+  const repos = collapseWorktreesToProjects(gitWorkspaces, { resolvePrimaryRoot: resolvePrimaryRepoRoot });
+  for (const r of repos) {
+    for (const p of [r.path, ...(r.aliasPaths ?? [])]) {
+      const nk = normRepoPathKey(p);
+      if (nk) coveredPaths.add(nk);
+    }
   }
-  return { pathsById, repos, coveredPaths, hiddenPaths, hiddenRawPaths, ambiguousNames };
-}
-
-async function listWorkspacePathsByIdSafe(
-  orca: OrcaWorkerApi,
-): Promise<ReadonlyMap<string, string>> {
-  return (await listLocalWorkspacesSafe(orca, { includeProjects: false })).pathsById;
+  return { pathsById, repos, coveredPaths, hiddenPaths, hiddenRawPaths, ambiguousNames: new Set() };
 }
 
 function matchOrcaSession(
@@ -667,23 +533,19 @@ function matchOrcaSession(
   const targetAgent = query.agent.toLowerCase();
   const targetPath = normalizeWorktreePath(query.worktreePath);
   const startedMs = query.startedAt ? Date.parse(query.startedAt) : Number.NaN;
-
   let best: OrcaSessionSummary | null = null;
   let bestDelta = 5 * 60_000;
   for (const s of sessions) {
     if (s.agent.toLowerCase() !== targetAgent) continue;
-    const wsMatches =
-      !s.workspaceId || workspaceIdMatchesPath(s.workspaceId, targetPath, workspacePathsById);
-    if (!wsMatches) continue;
+    if (s.workspaceId && !workspaceIdMatchesPath(s.workspaceId, targetPath, workspacePathsById)) continue;
     const ts = s.createdAt ?? s.updatedAt;
     if (Number.isNaN(startedMs) || ts === undefined) {
       if (!best) best = s;
       continue;
     }
-    const createdMs = sessionTimeMs(ts);
-    if (Number.isNaN(createdMs)) continue;
+    const createdMs = typeof ts === "number" ? (Number.isFinite(ts) ? ts : Number.NaN) : Date.parse(ts);
     const delta = Math.abs(createdMs - startedMs);
-    if (delta <= bestDelta) {
+    if (!Number.isNaN(createdMs) && delta <= bestDelta) {
       bestDelta = delta;
       best = s;
     }
@@ -694,22 +556,25 @@ function matchOrcaSession(
 function formatRuleWhen(rule: Record<string, unknown>): string {
   if ("default" in rule) return "default";
   const w = (rule["when"] as Record<string, unknown> | undefined) ?? {};
-  const parts: string[] = [];
-  if (w["risk"]) parts.push(`risk=${String(w["risk"])}`);
-  if (w["event"]) parts.push(`event=${String(w["event"])}`);
-  if (Array.isArray(w["paths"])) {
-    parts.push(`paths=${JSON.stringify(w["paths"])}${w["only"] ? " (only)" : ""}`);
-  }
-  if (w["lines_changed"]) parts.push(`lines ${String(w["lines_changed"])}`);
-  return parts.join(" & ") || "when";
+  return (
+    [
+      w["risk"] ? `risk=${String(w["risk"])}` : "",
+      w["event"] ? `event=${String(w["event"])}` : "",
+      Array.isArray(w["paths"]) ? `paths=${JSON.stringify(w["paths"])}${w["only"] ? " (only)" : ""}` : "",
+      w["lines_changed"] ? `lines ${String(w["lines_changed"])}` : "",
+    ]
+      .filter(Boolean)
+      .join(" & ") || "when"
+  );
 }
 
 function formatRuleThen(rule: Record<string, unknown>): string {
   const t = (rule["then"] as Record<string, unknown> | undefined) ?? {};
-  const parts = [String(t["action"] ?? "review")];
-  if (t["effort"]) parts.push(`effort=${String(t["effort"])}`);
-  if (t["model"]) parts.push(`model=${String(t["model"])}`);
-  return parts.join(" ");
+  return [
+    String(t["action"] ?? "review"),
+    ...(t["effort"] ? [`effort=${String(t["effort"])}`] : []),
+    ...(t["model"] ? [`model=${String(t["model"])}`] : []),
+  ].join(" ");
 }
 
 export function policyObjectToSummaryView(
@@ -719,32 +584,22 @@ export function policyObjectToSummaryView(
 ): PolicySummaryView {
   const cfg = resolveReviewConfig(policy);
   const cf = resolveCrossFamilyConfig(policy);
+  const mapCands = (list: readonly PatchCandidate[], def: string) =>
+    list.map((c) => ({
+      agent: c.agent,
+      model: c.model,
+      effort: c.effort ?? def,
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
+    }));
   return {
     source,
     path,
     enforce: policy.enforce ?? true,
     reviewerFamily: cf.reviewer,
     crossFamily: cf,
-    review: {
-      reviewer_family: cf.reviewer,
-      arbitrate_after: cfg.arbitrate_after,
-      max_rounds: cfg.max_rounds,
-      rotate_after_rounds: cfg.rotate_after_rounds,
-      rotate_after_tokens: cfg.rotate_after_tokens,
-      timeout_minutes: cfg.timeout_minutes,
-    },
-    oracleCandidates: policy.roles.oracle.map((c) => ({
-      agent: c.agent,
-      model: c.model,
-      effort: c.effort ?? "xhigh",
-      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-    })),
-    reviewerCandidates: policy.roles.reviewer.map((c) => ({
-      agent: c.agent,
-      model: c.model,
-      effort: c.effort ?? "high",
-      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-    })),
+    review: { ...cfg, reviewer_family: cf.reviewer },
+    oracleCandidates: mapCands(policy.roles.oracle, "xhigh"),
+    reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
       const zh = formatPolicyRuleZh(raw);
@@ -761,83 +616,35 @@ export function policyObjectToSummaryView(
   };
 }
 
-export function emptyPolicySummary(
-  source: "default" | "error",
-  path: string,
-  error?: string,
-): PolicySummaryView {
-  return {
-    source,
-    path,
-    ...(error ? { error } : {}),
-    enforce: true,
-    reviewerFamily: DEFAULT_REVIEW_CONFIG.reviewer_family,
-    review: { ...DEFAULT_REVIEW_CONFIG },
-    oracleCandidates: [],
-    reviewerCandidates: [],
-    rules: [],
-  };
-}
-
-const PROMPT_TEMPLATE_SPECS: readonly {
-  readonly id: PromptTemplateView["id"];
-  readonly file: string;
-  readonly role: string;
-  readonly purpose: string;
-}[] = [
-  {
-    id: "reviewer",
-    file: "reviewer.md",
-    role: "Reviewer",
-    purpose: "独立审查 base..head 差异、复现阻断问题并输出 PASS/BLOCK",
-  },
-  {
-    id: "oracle-plan",
-    file: "oracle-plan.md",
-    role: "Oracle · 方案",
-    purpose: "编码前方案审查（owlgate oracle plan），输出 APPROVE/REVISE",
-  },
-  {
-    id: "oracle-decide",
-    file: "oracle-decide.md",
-    role: "Oracle · 决策",
-    purpose: "托管期间代理可逆 L1 决策（owlgate oracle decide）",
-  },
-  {
-    id: "oracle-arbitrate",
-    file: "oracle-arbitrate.md",
-    role: "Oracle · 仲裁",
-    purpose: "争议或连续 BLOCK 仲裁（owlgate oracle arbitrate）",
-  },
-];
+export const emptyPolicySummary = (source: "default" | "error", path: string, error?: string): PolicySummaryView => ({
+  source,
+  path,
+  ...(error ? { error } : {}),
+  enforce: true,
+  reviewerFamily: DEFAULT_REVIEW_CONFIG.reviewer_family,
+  review: { ...DEFAULT_REVIEW_CONFIG },
+  oracleCandidates: [],
+  reviewerCandidates: [],
+  rules: [],
+});
 
 function buildPromptTemplatesSummary(repoRoot: string | null): readonly PromptTemplateView[] {
   return PROMPT_TEMPLATE_SPECS.map((spec) => {
-    const customPath = repoRoot ? join(repoRoot, ".owlgate", "prompts", spec.file) : null;
-    if (customPath && existsSync(customPath)) {
-      return {
-        ...spec,
-        source: "repo" as const,
-        path: `.owlgate/prompts/${spec.file}`,
-      };
-    }
+    const isRepo = Boolean(repoRoot && existsSync(join(repoRoot, ".owlgate", "prompts", spec.file)));
     return {
       ...spec,
-      source: "bundled" as const,
-      path: `prompts/${spec.file}`,
+      source: isRepo ? ("repo" as const) : ("bundled" as const),
+      path: `${isRepo ? ".owlgate/" : ""}prompts/${spec.file}`,
     };
   });
 }
 
 function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
-  if (!repoRoot) {
-    return emptyPolicySummary("default", "policy/default.yaml");
-  }
+  if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
   const loaded = loadPolicy(repoRoot);
-  if (!loaded.ok) {
-    return emptyPolicySummary("error", loaded.path, loaded.error);
-  }
-  return policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path);
+  return loaded.ok
+    ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path)
+    : emptyPolicySummary("error", loaded.path, loaded.error);
 }
 
 export function saveLocalPolicyPatch(
@@ -846,30 +653,23 @@ export function saveLocalPolicyPatch(
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
   try {
     const repoRoot = resolveRepoRoot(repoPath);
-    if (isNonExactLocalGitRoot(repoPath)) {
-      return { ok: false, error: `所选目录 ${repoPath} 不是独立的 Git 仓库根目录。` };
-    }
+    if (isNonExactLocalGitRoot(repoPath)) return { ok: false, error: `所选目录 ${repoPath} 不是独立的 Git 仓库根目录。` };
     const policyPath = resolveEffectiveRepoPolicyPath(repoRoot);
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
 
-    const baseObj = existsSync(policyPath)
-      ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : {};
+    const asObj = (v: unknown): Record<string, unknown> =>
+      v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+    const baseObj = existsSync(policyPath) ? asObj(parseYaml(readFileSync(policyPath, "utf8"))) : {};
     const currentReview = resolveReviewConfig(loaded.policy);
-    const currentEnforce = loaded.policy.enforce ?? true;
-    const sameCandidates = (
-      a: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
-      b: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
-      defaultEffort: string,
-    ): boolean =>
+    const sameCands = (a: readonly PatchCandidate[], b: readonly PatchCandidate[], def: string) =>
       a.length === b.length &&
       a.every((x, i) => {
         const y = b[i]!;
         return (
           x.agent === y.agent &&
           x.model === y.model &&
-          (x.effort ?? defaultEffort) === (y.effort ?? defaultEffort) &&
+          (x.effort ?? def) === (y.effort ?? def) &&
           (x.enabled !== false) === (y.enabled !== false)
         );
       });
@@ -877,62 +677,39 @@ export function saveLocalPolicyPatch(
     const filteredPatch: Record<string, unknown> = {};
     if (
       typeof patch.enforce === "boolean" &&
-      (baseObj["enforce"] !== undefined || patch.enforce !== currentEnforce)
+      (baseObj["enforce"] !== undefined || patch.enforce !== (loaded.policy.enforce ?? true))
     ) {
       filteredPatch["enforce"] = patch.enforce;
     }
     if (patch.roles) {
-      const baseRoles =
-        baseObj["roles"] && typeof baseObj["roles"] === "object" && !Array.isArray(baseObj["roles"])
-          ? (baseObj["roles"] as Record<string, unknown>)
-          : {};
+      const baseRoles = asObj(baseObj["roles"]);
       const nextRoles: Record<string, unknown> = {};
-      if (
-        patch.roles.oracle &&
-        (baseRoles["oracle"] !== undefined ||
-          !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))
-      ) {
-        nextRoles["oracle"] = patch.roles.oracle.map((c) => ({
-          agent: c.agent,
-          model: c.model,
-          ...(c.effort ? { effort: c.effort } : {}),
-          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-        }));
-      }
-      if (
-        patch.roles.reviewer &&
-        (baseRoles["reviewer"] !== undefined ||
-          !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))
-      ) {
-        nextRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
-          agent: c.agent,
-          model: c.model,
-          ...(c.effort ? { effort: c.effort } : {}),
-          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-        }));
+      for (const [role, defEffort] of [["oracle", "xhigh"], ["reviewer", "high"]] as const) {
+        const inc = patch.roles[role];
+        if (inc && (baseRoles[role] !== undefined || !sameCands(inc, loaded.policy.roles[role], defEffort))) {
+          nextRoles[role] = inc.map((c) => ({
+            agent: c.agent,
+            model: c.model,
+            ...(c.effort ? { effort: c.effort } : {}),
+            ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
+          }));
+        }
       }
       if (Object.keys(nextRoles).length > 0) filteredPatch["roles"] = nextRoles;
     }
     if (patch.review) {
-      const baseReview =
-        baseObj["review"] && typeof baseObj["review"] === "object" && !Array.isArray(baseObj["review"])
-          ? (baseObj["review"] as Record<string, unknown>)
-          : {};
-      const baseCf =
-        baseObj["cross_family"] && typeof baseObj["cross_family"] === "object" && !Array.isArray(baseObj["cross_family"])
-          ? (baseObj["cross_family"] as Record<string, unknown>)
-          : null;
+      const baseReview = asObj(baseObj["review"]);
+      const baseCf = asObj(baseObj["cross_family"]);
       const nextReview: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(patch.review)) {
         if (v === undefined || k === "reviewer_family") continue;
-        const currentVal = (currentReview as unknown as Record<string, unknown>)[k];
-        if (baseReview[k] !== undefined || v !== currentVal) {
+        if (baseReview[k] !== undefined || v !== (currentReview as unknown as Record<string, unknown>)[k]) {
           nextReview[k] = v;
         }
       }
       if (
         patch.review.reviewer_family !== undefined &&
-        ((baseCf && baseCf["reviewer"] !== undefined) ||
+        (baseCf["reviewer"] !== undefined ||
           baseReview["reviewer_family"] !== undefined ||
           patch.review.reviewer_family !== currentReview.reviewer_family)
       ) {
@@ -940,46 +717,19 @@ export function saveLocalPolicyPatch(
       }
       if (Object.keys(nextReview).length > 0) filteredPatch["review"] = nextReview;
     }
-
-    const written = applyPolicyPatch({
-      repoRoot,
-      scope: "repo",
-      patch: filteredPatch,
-    });
+    const written = applyPolicyPatch({ repoRoot, scope: "repo", patch: filteredPatch });
     return written.ok ? { ok: true, path: written.path } : { ok: false, error: written.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-function reviewerVerdictLabel(c: CaseRecord, lastRound: RoundRecord | null): {
-  readonly verdictLabel: string;
-  readonly sameFamily: boolean;
-  readonly userSkipped: boolean;
-} {
-  const reason = lastRound?.reason ?? "";
-  const sameFamily = reason.includes("已用同家族");
-  const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
-  const map: Record<string, string> = {
-    pass: sameFamily ? "PASS (同家族)" : "PASS",
-    block: "BLOCK",
-    running: "审查中",
-    skipped: userSkipped ? "用户跳过" : "策略跳过",
-    human: "需人工",
-    tampered: "工作区被改",
-    error: "异常",
-  };
-  return { verdictLabel: map[c.status] ?? c.status.toUpperCase(), sameFamily, userSkipped };
-}
-
 function oracleConclusionLabel(c: CaseRecord, lastRound: RoundRecord | null): string {
   if (lastRound?.result) {
     try {
-      const parsed = JSON.parse(lastRound.result) as { result?: string; option_id?: string };
-      if (parsed.result === "DECIDE" && parsed.option_id) {
-        return `DECIDE ${parsed.option_id}`;
-      }
-      if (parsed.result) return parsed.result;
+      const p = JSON.parse(lastRound.result) as { result?: string; option_id?: string };
+      if (p.result === "DECIDE" && p.option_id) return `DECIDE ${p.option_id}`;
+      if (p.result) return p.result;
     } catch {
     }
   }
@@ -1002,39 +752,34 @@ export async function buildV1PanelSnapshot(
     const allCases = store.listCases({ limit: 100 });
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
     const paused = store.getSetting("paused") === "1";
-    const arbitratedReviewIds = new Set(
-      allCases
-        .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
-        .map((c) => c.planPath!),
+    const arbitratedIds = new Set(
+      allCases.filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map((c) => c.planPath!),
     );
-    const casesWithLastRound = allCases.map((c) => {
+    const casesWithLast = allCases.map((c) => {
       const rounds = store.listRounds(c.caseId);
       return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null };
     });
     const tokenResolver = new LocalTranscriptTokenResolver();
-    const needsWorkspaceMap =
+    const needsWs =
       options.repos === undefined ||
-      casesWithLastRound.some(({ lastRound }) => {
-        const sid = lastRound?.sessionId;
-        return !sid || !sessions.some((s) => s.sessionId === sid);
-      });
-    const wsScan = needsWorkspaceMap
+      casesWithLast.some(
+        ({ lastRound }) => !lastRound?.sessionId || !sessions.some((s) => s.sessionId === lastRound.sessionId),
+      );
+    const wsScan: LocalWorkspacesScan = needsWs
       ? await listLocalWorkspacesSafe(orca)
       : {
-          pathsById: new Map<string, string>(),
+          pathsById: new Map(),
           repos: [],
-          coveredPaths: new Set<string>(),
-          hiddenPaths: new Set<string>(),
-          hiddenRawPaths: [] as readonly string[],
-          ambiguousNames: new Set<string>(),
+          coveredPaths: new Set(),
+          hiddenPaths: new Set(),
+          hiddenRawPaths: [],
+          ambiguousNames: new Set(),
         };
-    const workspacePathsById = wsScan.pathsById;
 
     const reviewers: ReviewerRowView[] = [];
     const oracles: OracleRowView[] = [];
-
-    for (const { c, rounds, lastRound } of casesWithLastRound) {
-      const matchedSession = matchOrcaSession(
+    for (const { c, rounds, lastRound } of casesWithLast) {
+      const matched = matchOrcaSession(
         sessions,
         {
           sessionId: lastRound?.sessionId ?? null,
@@ -1042,47 +787,43 @@ export async function buildV1PanelSnapshot(
           agent: lastRound?.agent ?? null,
           startedAt: lastRound?.startedAt ?? c.createdAt,
         },
-        workspacePathsById,
+        wsScan.pathsById,
       );
-      const modelLabel =
-        lastRound?.agent && lastRound?.model
-          ? `${lastRound.agent}/${lastRound.model}`
-          : "—";
-      const running = matchedSession?.running ?? c.status === "running";
-      const durationMs =
-        c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running });
-      const totalTokens =
-        c.status === "skipped"
-          ? null
-          : (matchedSession?.totalTokens ?? tokenResolver.resolveCaseTokens(c.worktreePath, rounds));
-
+      const running = matched?.running ?? c.status === "running";
+      const common: BaseCaseRowView = {
+        caseId: c.caseId,
+        status: c.status,
+        worktreePath: c.worktreePath,
+        modelLabel: lastRound?.agent && lastRound?.model ? `${lastRound.agent}/${lastRound.model}` : "—",
+        agent: lastRound?.agent ?? null,
+        totalTokens:
+          c.status === "skipped"
+            ? null
+            : (matched?.totalTokens ?? tokenResolver.resolveCaseTokens(c.worktreePath, rounds)),
+        durationMs: c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running }),
+        endedAt: lastRound?.endedAt ?? null,
+        running,
+        sessionId: matched?.sessionId ?? lastRound?.sessionId ?? null,
+        terminalHandle: lastRound?.terminalHandle ?? null,
+        startedAt: lastRound?.startedAt ?? c.createdAt,
+        updatedAt: c.updatedAt,
+      };
       if (c.role === "reviewer") {
-        const meta = reviewerVerdictLabel(c, lastRound);
+        const reason = lastRound?.reason ?? "";
+        const sameFamily = reason.includes("已用同家族");
+        const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
         reviewers.push({
-          caseId: c.caseId,
+          ...common,
           repo: c.repo,
           branch: c.branch ?? "(detached)",
-          worktreePath: c.worktreePath,
-          status: c.status,
-          verdictLabel: meta.verdictLabel,
+          verdictLabel: formatReviewerVerdict(c.status, sameFamily, userSkipped),
           round: c.round,
-          arbitrated: arbitratedReviewIds.has(c.caseId),
-          sameFamily: meta.sameFamily,
-          userSkipped: meta.userSkipped,
-          modelLabel,
-          agent: lastRound?.agent ?? null,
-          totalTokens,
-          durationMs,
-          endedAt: lastRound?.endedAt ?? null,
-          running,
-          sessionId: matchedSession?.sessionId ?? lastRound?.sessionId ?? null,
-          terminalHandle: lastRound?.terminalHandle ?? null,
-          startedAt: lastRound?.startedAt ?? c.createdAt,
-          updatedAt: c.updatedAt,
+          arbitrated: arbitratedIds.has(c.caseId),
+          sameFamily,
+          userSkipped,
         });
       } else {
-        const kind: "plan" | "decide" | "arbitrate" =
-          c.kind === "plan" || c.kind === "decide" || c.kind === "arbitrate" ? c.kind : "plan";
+        const kind: "plan" | "decide" | "arbitrate" = c.kind === "decide" || c.kind === "arbitrate" ? c.kind : "plan";
         const kindLabel = kind === "plan" ? "方案" : kind === "decide" ? "决策" : "仲裁";
         const title =
           kind === "plan" && c.planPath
@@ -1090,91 +831,66 @@ export async function buildV1PanelSnapshot(
             : kind === "arbitrate" && c.planPath
               ? `仲裁 ${c.planPath}`
               : lastRound?.reason || c.caseId;
-        oracles.push({
-          caseId: c.caseId,
-          title,
-          kind,
-          kindLabel,
-          conclusion: oracleConclusionLabel(c, lastRound),
-          status: c.status,
-          worktreePath: c.worktreePath,
-          modelLabel,
-          agent: lastRound?.agent ?? null,
-          totalTokens,
-          durationMs,
-          endedAt: lastRound?.endedAt ?? null,
-          running,
-          sessionId: matchedSession?.sessionId ?? lastRound?.sessionId ?? null,
-          terminalHandle: lastRound?.terminalHandle ?? null,
-          startedAt: lastRound?.startedAt ?? c.createdAt,
-          updatedAt: c.updatedAt,
-        });
+        oracles.push({ ...common, title, kind, kindLabel, conclusion: oracleConclusionLabel(c, lastRound) });
       }
     }
 
     const rawBaseRepos = options.repos ?? wsScan.repos;
-    const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const repoRoot =
+      options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
     const activeWorkspace = options.activeWorkspaceRepo !== undefined ? options.activeWorkspaceRepo : repoRoot;
     const primaryOfActive = activeWorkspace ? resolvePrimaryRepoRoot(activeWorkspace) : null;
-    const normPrimaryOfActive = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
-    const effectiveHiddenPaths = new Set<string>(wsScan.hiddenPaths);
-    const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
-    const hideLocalPath = (p: string | null) => {
+    const normPrimary = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
+    const effectiveHidden = new Set<string>(wsScan.hiddenPaths);
+    const effectiveHiddenRaw = [...wsScan.hiddenRawPaths];
+    const hidePath = (p: string | null) => {
       if (!p) return;
-      const normP = normRepoPathKey(p);
-      if (!effectiveHiddenPaths.has(normP)) {
-        effectiveHiddenPaths.add(normP);
-        effectiveHiddenRawPaths.push(p);
+      const k = normRepoPathKey(p);
+      if (!effectiveHidden.has(k)) {
+        effectiveHidden.add(k);
+        effectiveHiddenRaw.push(p);
       }
     };
-    if (activeWorkspace && isNonExactLocalGitRoot(activeWorkspace)) {
-      hideLocalPath(activeWorkspace);
-    }
-    if (repoRoot && repoRoot !== activeWorkspace && isNonExactLocalGitRoot(repoRoot)) {
-      hideLocalPath(repoRoot);
-    }
+    if (activeWorkspace && isNonExactLocalGitRoot(activeWorkspace)) hidePath(activeWorkspace);
+    if (repoRoot && repoRoot !== activeWorkspace && isNonExactLocalGitRoot(repoRoot)) hidePath(repoRoot);
     if (
       activeWorkspace &&
-      normPrimaryOfActive &&
-      (effectiveHiddenPaths.has(normPrimaryOfActive) ||
-        effectiveHiddenRawPaths.some((hp) => canonicalLocalPathKey(hp) === normPrimaryOfActive))
+      normPrimary &&
+      (effectiveHidden.has(normPrimary) || effectiveHiddenRaw.some((hp) => canonicalLocalPathKey(hp) === normPrimary))
     ) {
-      hideLocalPath(activeWorkspace);
+      hidePath(activeWorkspace);
     }
-    const linkedBaseRepos =
-      activeWorkspace && normPrimaryOfActive
+    const linkedBase =
+      activeWorkspace && normPrimary
         ? rawBaseRepos.map((r) =>
-            canonicalLocalPathKey(r.path) === normPrimaryOfActive
-              ? {
-                  ...r,
-                  aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), activeWorkspace])),
-                }
+            canonicalLocalPathKey(r.path) === normPrimary
+              ? { ...r, aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), activeWorkspace])) }
               : r,
           )
         : rawBaseRepos;
-    const activeEffectivePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null;
-    const activeHasRepoPolicy = Boolean(activeEffectivePolicyPath && existsSync(activeEffectivePolicyPath));
-    const reconciled = reconcileActiveRepoIntoProjects(linkedBaseRepos, activeWorkspace, {
-      activePolicyRepoPath: activeHasRepoPolicy ? activeEffectivePolicyPath : null,
-      activeRepoOverride: activeWorkspace ? activeHasRepoPolicy : undefined,
+    const activePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null;
+    const activeHasPolicy = Boolean(activePolicyPath && existsSync(activePolicyPath));
+    const reconciled = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
+      activePolicyRepoPath: activeHasPolicy ? activePolicyPath : null,
+      activeRepoOverride: activeWorkspace ? activeHasPolicy : undefined,
       coveredPaths: wsScan.coveredPaths,
-      hiddenPaths: effectiveHiddenPaths,
+      hiddenPaths: effectiveHidden,
       ambiguousNames: wsScan.ambiguousNames,
     });
-    const repos: RepoOptionView[] = reconciled.map((r) => ({
+    const repos = reconciled.map((r) => ({
       ...r,
       hasOverride: r.hasOverride ?? existsSync(resolveEffectiveRepoPolicyPath(r.path)),
     }));
-    const hosts: readonly HostOptionView[] =
+    const hosts =
       options.hosts && options.hosts.length > 0
         ? options.hosts
-        : [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }];
+        : [{ hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false }];
 
     return {
       hostId: "local",
       hosts,
       repos,
-      ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
+      ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot,
       pluginVersion: PLUGIN_VERSION,
       cliVersion: PLUGIN_VERSION,
@@ -1201,9 +917,7 @@ function workspaceIdMatchesPath(
   workspacePathsById?: ReadonlyMap<string, string>,
 ): boolean {
   const mapped = workspacePathsById?.get(workspaceId);
-  if (mapped) {
-    return mapped === normalizedTarget;
-  }
+  if (mapped) return mapped === normalizedTarget;
   const sep = workspaceId.indexOf("::");
   const candidate = sep !== -1 ? workspaceId.slice(sep + 2) : workspaceId;
   return (
@@ -1212,13 +926,10 @@ function workspaceIdMatchesPath(
   );
 }
 
-function findWorkspaceIdInMap(
-  workspacePathsById: ReadonlyMap<string, string>,
-  worktreePath: string,
-): string | null {
+function findWorkspaceIdInMap(workspacePathsById: ReadonlyMap<string, string>, worktreePath: string): string | null {
   const target = normalizeWorktreePath(worktreePath);
   if (!target) return null;
-  for (const [id, path] of workspacePathsById.entries()) {
+  for (const [id, path] of workspacePathsById) {
     if (path === target || workspaceIdMatchesPath(id, target)) return id;
   }
   return null;
@@ -1234,128 +945,77 @@ async function findRunningTerminalIdSafe(
   },
 ): Promise<string | null> {
   try {
-    const raw = await orca.host.call(
-      "terminal.list",
-      opts.workspaceId ? { workspaceId: opts.workspaceId } : {},
-    );
-    const list = Array.isArray(raw)
-      ? raw
-      : raw && typeof raw === "object" && Array.isArray((raw as { terminals?: unknown[] }).terminals)
-        ? (raw as { terminals: unknown[] }).terminals
-        : [];
+    const raw = await orca.host.call("terminal.list", opts.workspaceId ? { workspaceId: opts.workspaceId } : {});
     const targetPath = normalizeWorktreePath(opts.worktreePath);
     const targetAgent = opts.agent?.trim().toLowerCase() ?? "";
-
-    const matchingWorkspace: Array<{
-      readonly id: string;
-      readonly agent: string;
-      readonly title: string;
-    }> = [];
-    for (const item of list) {
+    const matching: { readonly id: string; readonly agent: string; readonly title: string }[] = [];
+    for (const item of extractList(raw, "terminals")) {
       if (!item || typeof item !== "object") continue;
       const t = item as Record<string, unknown>;
-      const id =
-        typeof t["id"] === "string"
-          ? t["id"]
-          : typeof t["terminalId"] === "string"
-            ? t["terminalId"]
-            : typeof t["handle"] === "string"
-              ? t["handle"]
-              : "";
+      const id = firstStr(t, "id", "terminalId", "handle");
       if (!id) continue;
-      const tWsId =
-        typeof t["workspaceId"] === "string"
-          ? t["workspaceId"]
-          : typeof t["worktreeId"] === "string"
-            ? t["worktreeId"]
-            : "";
-      const tPath =
-        typeof t["worktreePath"] === "string" ? normalizeWorktreePath(t["worktreePath"]) : "";
+      const tWsId = firstStr(t, "workspaceId", "worktreeId");
+      const tPath = typeof t["worktreePath"] === "string" ? normalizeWorktreePath(t["worktreePath"]) : "";
       const wsMatches =
         (opts.workspaceId !== null && tWsId === opts.workspaceId) ||
         (tPath !== "" && targetPath !== "" && tPath === targetPath) ||
-        (tWsId !== "" &&
-          targetPath !== "" &&
-          workspaceIdMatchesPath(tWsId, targetPath, opts.workspacePathsById));
+        (tWsId !== "" && targetPath !== "" && workspaceIdMatchesPath(tWsId, targetPath, opts.workspacePathsById));
       if (!wsMatches) continue;
-      const tAgent =
-        typeof t["agent"] === "string"
-          ? t["agent"]
-          : typeof t["agentIdentity"] === "string"
-            ? t["agentIdentity"]
-            : "";
-      const tTitle = typeof t["title"] === "string" ? t["title"] : "";
-      matchingWorkspace.push({ id, agent: tAgent.toLowerCase(), title: tTitle.toLowerCase() });
+      matching.push({
+        id,
+        agent: firstStr(t, "agent", "agentIdentity").toLowerCase(),
+        title: typeof t["title"] === "string" ? t["title"].toLowerCase() : "",
+      });
     }
-    if (matchingWorkspace.length === 0) return null;
+    if (matching.length === 0) return null;
     if (targetAgent) {
-      const byAgent = matchingWorkspace.find(
-        (t) => t.agent === targetAgent || t.title.includes(targetAgent),
-      );
+      const byAgent = matching.find((t) => t.agent === targetAgent || t.title.includes(targetAgent));
       if (byAgent) return byAgent.id;
     }
-    if (matchingWorkspace.length === 1) return matchingWorkspace[0]!.id;
-    return null;
+    return matching.length === 1 ? matching[0]!.id : null;
   } catch {
     return null;
   }
 }
 
-export async function jumpToV1Session(
-  orca: OrcaWorkerApi,
-  req: V1JumpRequest,
-): Promise<V1JumpResult> {
+export async function jumpToV1Session(orca: OrcaWorkerApi, req: V1JumpRequest): Promise<V1JumpResult> {
   const sessions = await listOrcaSessionsSafe(orca);
-  let cachedWorkspacePaths: ReadonlyMap<string, string> | null = null;
-  const getWorkspacePathsById = async (): Promise<ReadonlyMap<string, string>> => {
-    if (cachedWorkspacePaths === null) {
-      cachedWorkspacePaths = await listWorkspacePathsByIdSafe(orca);
-    }
-    return cachedWorkspacePaths;
-  };
-  const resolveWorkspaceId = async (worktreePath: string): Promise<string | null> =>
-    findWorkspaceIdInMap(await getWorkspacePathsById(), worktreePath);
+  let cachedWsPaths: ReadonlyMap<string, string> | null = null;
+  const getWsPaths = async () =>
+    (cachedWsPaths ??= (await listLocalWorkspacesSafe(orca, { includeProjects: false })).pathsById);
+  const resolveWsId = async (p: string) => findWorkspaceIdInMap(await getWsPaths(), p);
+  const tryNotify = (body: string) => orca.host.call("notifications.show", { title: "OwlGate", body }).catch(() => {});
 
-  let matched = req.sessionId
-    ? (sessions.find((s) => s.sessionId === req.sessionId) ?? null)
-    : null;
+  let matched = req.sessionId ? (sessions.find((s) => s.sessionId === req.sessionId) ?? null) : null;
   if (!matched && req.agent && req.worktreePath) {
-    const wsMap = await getWorkspacePathsById();
     matched = matchOrcaSession(
       sessions,
-      {
-        sessionId: null,
-        worktreePath: req.worktreePath,
-        agent: req.agent,
-        startedAt: req.startedAt ?? null,
-      },
-      wsMap,
+      { sessionId: null, worktreePath: req.worktreePath, agent: req.agent, startedAt: req.startedAt ?? null },
+      await getWsPaths(),
     );
   }
 
   if (matched) {
     if (matched.running === true) {
-      const directTerminalId = matched.terminalId || req.terminalHandle || null;
-      if (directTerminalId) {
+      const directTid = matched.terminalId || req.terminalHandle || null;
+      if (directTid) {
         try {
-          await orca.host.call("terminal.focus", { terminalId: directTerminalId });
+          await orca.host.call("terminal.focus", { terminalId: directTid });
           return { ok: true, mode: "focused" };
         } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err);
-          return { ok: false, mode: "error", message: `无法聚焦运行中的终端：${detail}` };
+          return { ok: false, mode: "error", message: `无法聚焦运行中的终端：${err instanceof Error ? err.message : String(err)}` };
         }
       }
-      const workspaceId = matched.workspaceId ?? (await resolveWorkspaceId(req.worktreePath));
-      const wsMap = cachedWorkspacePaths ?? new Map<string, string>();
-      const activeTerminalId = await findRunningTerminalIdSafe(orca, {
+      const workspaceId = matched.workspaceId ?? (await resolveWsId(req.worktreePath));
+      const activeTid = await findRunningTerminalIdSafe(orca, {
         workspaceId,
         worktreePath: req.worktreePath,
         agent: matched.agent || req.agent || null,
-        workspacePathsById: wsMap,
+        workspacePathsById: cachedWsPaths ?? new Map(),
       });
-      if (activeTerminalId) {
+      if (activeTid) {
         try {
-          await orca.host.call("terminal.focus", { terminalId: activeTerminalId });
+          await orca.host.call("terminal.focus", { terminalId: activeTid });
           return { ok: true, mode: "focused" };
         } catch {
         }
@@ -1363,90 +1023,46 @@ export async function jumpToV1Session(
       if (workspaceId) {
         try {
           await orca.host.call("workspace.open", { workspaceId });
-          return {
-            ok: true,
-            mode: "workspace_focused",
-            message: RUNNING_WORKSPACE_FOCUSED_MESSAGE,
-          };
+          return { ok: true, mode: "workspace_focused", message: RUNNING_WORKSPACE_FOCUSED_MESSAGE };
         } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err);
-          return { ok: false, mode: "error", message: `无法打开运行中的工作区：${detail}` };
+          return { ok: false, mode: "error", message: `无法打开运行中的工作区：${err instanceof Error ? err.message : String(err)}` };
         }
       }
       return { ok: false, mode: "error", message: RUNNING_UNREACHABLE_MESSAGE };
-    } else {
-      const workspaceId = matched.workspaceId ?? (await resolveWorkspaceId(req.worktreePath));
-      const agent = (matched.agent || req.agent || "").trim();
-      if (workspaceId && agent) {
-        try {
-          const resumed = (await orca.host.call("agent.resume", {
-            workspaceId,
-            agent,
-            sessionId: matched.sessionId,
-          })) as { terminalId?: string; terminal?: string; handle?: string } | null;
-          const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
-          if (terminalId) {
-            try {
-              await orca.host.call("terminal.focus", { terminalId });
-            } catch {
-            }
-          }
-          return { ok: true, mode: "resumed" };
-        } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err);
-          const message = `无法恢复会话：${detail}`;
-          try {
-            await orca.host.call("notifications.show", {
-              title: "OwlGate",
-              body: message,
-            });
-          } catch {
-          }
-          return { ok: false, mode: "error", message };
-        }
+    }
+
+    const workspaceId = matched.workspaceId ?? (await resolveWsId(req.worktreePath));
+    const agent = (matched.agent || req.agent || "").trim();
+    if (workspaceId && agent) {
+      try {
+        const resumed = (await orca.host.call("agent.resume", {
+          workspaceId,
+          agent,
+          sessionId: matched.sessionId,
+        })) as { terminalId?: string; terminal?: string; handle?: string } | null;
+        const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
+        if (terminalId) await orca.host.call("terminal.focus", { terminalId }).catch(() => {});
+        return { ok: true, mode: "resumed" };
+      } catch (err) {
+        const message = `无法恢复会话：${err instanceof Error ? err.message : String(err)}`;
+        await tryNotify(message);
+        return { ok: false, mode: "error", message };
       }
     }
   }
 
-  try {
-    const workspaceId = await resolveWorkspaceId(req.worktreePath);
-    if (workspaceId) {
-      await orca.host.call("workspace.open", { workspaceId });
-    }
-  } catch {
-  }
-  try {
-    await orca.host.call("notifications.show", {
-      title: "OwlGate",
-      body: SESSION_MISSING_MESSAGE,
-    });
-  } catch {
-  }
+  const workspaceId = await resolveWsId(req.worktreePath).catch(() => null);
+  if (workspaceId) await orca.host.call("workspace.open", { workspaceId }).catch(() => {});
+  await tryNotify(SESSION_MISSING_MESSAGE);
   return { ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE };
 }
 
-function execGitAsync(cwd: string, args: readonly string[]): Promise<string> {
-  return new Promise((resolvePromise, reject) => {
+const execGitAsync = (cwd: string, args: readonly string[]): Promise<string> =>
+  new Promise((res, rej) => {
     execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (err, stdout) =>
-      err ? reject(err) : resolvePromise(String(stdout)),
+      err ? rej(err) : res(String(stdout)),
     );
   });
-}
-
-function parseNumstatZ(raw: string): ChangedFileStat[] {
-  const tokens = raw.split("\0");
-  const out: ChangedFileStat[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const parts = tokens[i]?.split("\t");
-    if (!parts || parts.length < 3) continue;
-    const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0] ?? "0", 10) || 0;
-    const deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1] ?? "0", 10) || 0;
-    const pathPart = parts.slice(2).join("\t");
-    const target = pathPart === "" ? ((i += 2), tokens[i] || tokens[i - 1]) : pathPart;
-    if (target) out.push({ path: target, added, deleted });
-  }
-  return out;
-}
 
 function countBufferLines(buf: Buffer): number {
   if (buf.length === 0) return 0;
@@ -1458,17 +1074,17 @@ function countBufferLines(buf: Buffer): number {
   return buf[buf.length - 1] === 0x0a ? count - 1 : count;
 }
 
-async function collectChangedFileStatsAsync(
-  repoRoot: string,
-): Promise<{
+async function collectChangedFileStatsAsync(repoRoot: string): Promise<{
   readonly changedFiles: readonly ChangedFileStat[];
   readonly baseRef: string | null;
   readonly targetRef: "WORKING" | "HEAD" | null;
 }> {
-  const statusRaw = (await execGitAsync(repoRoot, ["status", "--porcelain"])).trim();
-  if (statusRaw.length > 0) {
+  if ((await execGitAsync(repoRoot, ["status", "--porcelain"])).trim().length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
-    const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(
+      () => true,
+      () => false,
+    );
     const trackedRaw = await execGitAsync(repoRoot, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]);
     for (const s of parseNumstatZ(trackedRaw)) {
       const prev = byPath.get(s.path);
@@ -1481,27 +1097,43 @@ async function collectChangedFileStatsAsync(
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
     return {
-      changedFiles: Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted })),
+      changedFiles: Array.from(byPath.entries(), ([path, s]) => ({ path, added: s.added, deleted: s.deleted })),
       baseRef: hasHead ? "HEAD" : null,
       targetRef: "WORKING",
     };
   }
-  const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
+  const allRefsRaw = await execGitAsync(repoRoot, [
+    "for-each-ref",
+    "--format=%(refname)\t%(symref)\t%(objectname)",
+    "refs/remotes/origin/HEAD",
+    "refs/heads/main",
+    "refs/heads/master",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+  ]).catch(() => "");
   const refMap = new Map<string, { readonly sym: string; readonly sha: string }>();
   for (const line of allRefsRaw.split(/\r?\n/)) {
-    if (!line) continue;
     const [ref, sym = "", sha = ""] = line.split("\t");
     if (ref) refMap.set(ref, { sym, sha });
   }
   const ohSym = refMap.get("refs/remotes/origin/HEAD")?.sym ?? "";
-  let branch = ohSym.startsWith("refs/remotes/origin/") ? ohSym.slice("refs/remotes/origin/".length) : "";
-  if (!branch) branch = ["main", "master"].find((c) => refMap.has(`refs/heads/${c}`)) ?? ["main", "master"].find((c) => refMap.has(`refs/remotes/origin/${c}`)) ?? ((await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main");
+  const branch =
+    (ohSym.startsWith("refs/remotes/origin/") ? ohSym.slice("refs/remotes/origin/".length) : "") ||
+    ["main", "master"].find((c) => refMap.has(`refs/heads/${c}`)) ||
+    ["main", "master"].find((c) => refMap.has(`refs/remotes/origin/${c}`)) ||
+    (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() ||
+    "main";
   let targetRef = branch;
   if (!branch.includes("/")) {
     let localSha = refMap.get(`refs/heads/${branch}`)?.sha ?? "";
     let remoteSha = refMap.get(`refs/remotes/origin/${branch}`)?.sha ?? "";
     if (!localSha && !remoteSha) {
-      const extra = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(objectname)", `refs/heads/${branch}`, `refs/remotes/origin/${branch}`]).catch(() => "");
+      const extra = await execGitAsync(repoRoot, [
+        "for-each-ref",
+        "--format=%(refname)\t%(objectname)",
+        `refs/heads/${branch}`,
+        `refs/remotes/origin/${branch}`,
+      ]).catch(() => "");
       for (const line of extra.split(/\r?\n/)) {
         const [ref, sha = ""] = line.split("\t");
         if (ref === `refs/heads/${branch}`) localSha = sha;
@@ -1510,142 +1142,20 @@ async function collectChangedFileStatsAsync(
     }
     targetRef = remoteSha ? `refs/remotes/origin/${branch}` : branch;
     if (localSha && remoteSha && localSha !== remoteSha) {
-      const localAnc = await execGitAsync(repoRoot, ["merge-base", "--is-ancestor", localSha, remoteSha]).then(() => true, () => false);
-      const remoteAnc = localAnc ? false : await execGitAsync(repoRoot, ["merge-base", "--is-ancestor", remoteSha, localSha]).then(() => true, () => false);
-      targetRef = remoteAnc ? branch : `refs/remotes/origin/${branch}`;
+      const isAnc = (a: string, b: string) =>
+        execGitAsync(repoRoot, ["merge-base", "--is-ancestor", a, b]).then(
+          () => true,
+          () => false,
+        );
+      const localAnc = await isAnc(localSha, remoteSha);
+      targetRef = !localAnc && (await isAnc(remoteSha, localSha)) ? branch : `refs/remotes/origin/${branch}`;
     }
   }
   const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
-  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  const changedFiles = baseSha
+    ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"]))
+    : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
-}
-
-async function readGitFileAtRefAsync(repoRoot: string, ref: string, relPath: string): Promise<string | null> {
-  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
-  const prefix: string[] = [];
-  let hops = 0;
-  while (parts.length > 0) {
-    const seg = parts.shift()!;
-    if (seg === ".") continue;
-    if (seg === "..") {
-      if (prefix.length === 0) return null;
-      prefix.pop();
-      continue;
-    }
-    const candidate = [...prefix, seg].join("/");
-    const line = (await execGitAsync(repoRoot, ["ls-tree", ref, "--", candidate]).catch(() => "")).trim();
-    if (!line) return null;
-    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
-    if (!m) return null;
-    const mode = m[1]!;
-    const kind = m[2]!;
-    const sha = m[3]!;
-    if (mode === "120000") {
-      hops += 1;
-      if (hops > 8) return null;
-      const linkTarget = (await execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => "")).trim();
-      if (!linkTarget || linkTarget.startsWith("/")) return null;
-      parts.unshift(...linkTarget.split("/").filter(Boolean));
-      continue;
-    }
-    if (parts.length > 0) {
-      if (kind !== "tree") return null;
-      prefix.push(seg);
-    } else {
-      if (kind !== "blob") return null;
-      return execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => null);
-    }
-  }
-  return null;
-}
-
-async function isOwlgateDevCheckoutAtRefAsync(repoRoot: string, ref: string): Promise<boolean> {
-  const raw = await readGitFileAtRefAsync(repoRoot, ref, "package.json");
-  if (raw === null) return false;
-  try {
-    return (JSON.parse(raw) as { name?: unknown }).name === "owlgate";
-  } catch {
-    return false;
-  }
-}
-
-async function resolvePolicyAtRefAsync(
-  repoRoot: string,
-  ref: string | null,
-): Promise<OwlGatePolicy | null> {
-  let repoPolicyOverride: PolicyLayerRawOverride | null = null;
-  let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
-  const readPackaged = async (): Promise<PolicyLayerRawOverride | null> => {
-    const packaged = resolvePackagedAsset("policy", "default.yaml");
-    if (packaged) {
-      const raw = await readFile(packaged, "utf8").catch(() => null);
-      if (raw !== null) return { raw, path: packaged };
-    }
-    const embedded = getEmbeddedDefaultPolicyRaw();
-    return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
-  };
-  if (ref) {
-    const [repoRaw, defRaw] = await Promise.all([
-      readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH),
-      readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml"),
-    ]);
-    if (repoRaw !== null) {
-      repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
-    }
-    if (defRaw !== null && (await isOwlgateDevCheckoutAtRefAsync(repoRoot, ref))) {
-      defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
-    } else {
-      const packaged = await readPackaged();
-      if (!packaged) return null;
-      defaultPolicyOverride = packaged;
-    }
-  } else {
-    const packaged = await readPackaged();
-    if (packaged) defaultPolicyOverride = packaged;
-  }
-  const hookRes = resolvePolicyForHook(repoRoot, {
-    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
-    repoPolicyOverride,
-  });
-  return hookRes.passThrough ? null : hookRes.policy;
-}
-
-async function readL2RulesRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
-  if (ref) {
-    const raw = await readGitFileAtRefAsync(repoRoot, ref, "policy/l2-rules.yaml");
-    if (raw !== null) return raw;
-  }
-  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
-}
-
-async function resolvePolicyDiffAsync(
-  repoRoot: string,
-  baseRef: string | null,
-  targetRef: "WORKING" | "HEAD" | null,
-  workingCopyPolicy: OwlGatePolicy,
-): Promise<PolicyRelaxationInput | undefined> {
-  if (targetRef === null) return undefined;
-  const [previous, prevL2] = await Promise.all([
-    resolvePolicyAtRefAsync(repoRoot, baseRef),
-    readL2RulesRawAtRefAsync(repoRoot, baseRef),
-  ]);
-  if (!previous) return undefined;
-  if (targetRef === "HEAD") {
-    const [next, nextL2] = await Promise.all([
-      resolvePolicyAtRefAsync(repoRoot, "HEAD"),
-      readL2RulesRawAtRefAsync(repoRoot, "HEAD"),
-    ]);
-    const l2Changed = prevL2 !== nextL2;
-    if (!next) return undefined;
-    return { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
-  }
-  const nextL2 =
-    (await readFile(join(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null)) ??
-    (await readL2RulesRawAtRefAsync(repoRoot, null));
-  const normEol = (s: string | null): string | null => (s === null ? null : s.replace(/\r\n/g, "\n"));
-  const l2Changed = normEol(prevL2) !== normEol(nextL2);
-  return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
 }
 
 export async function runV1PolicyTest(
@@ -1659,9 +1169,7 @@ export async function runV1PolicyTest(
   try {
     const repoRoot = (await execGitAsync(repoPath, ["rev-parse", "--show-toplevel"])).trim();
     const loaded = loadPolicy(repoRoot);
-    if (!loaded.ok) {
-      return { ok: false, error: loaded.error };
-    }
+    if (!loaded.ok) return { ok: false, error: loaded.error };
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
     const [diffStats, modelsList, wtAgents] = await Promise.all([
@@ -1675,36 +1183,34 @@ export async function runV1PolicyTest(
         ? deps.listWorktreeAgents().catch(() => [] as readonly OrcaWorktreeAgent[])
         : listWorktreeAgentsAsync("current"),
     ]);
-    const { changedFiles, baseRef, targetRef } = diffStats;
-    const policyDiff = await resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, loaded.policy);
+    const policyDiff =
+      diffStats.targetRef === null
+        ? undefined
+        : resolvePolicyDiffForRange(
+            repoRoot,
+            diffStats.baseRef,
+            diffStats.targetRef === "HEAD" ? "HEAD" : null,
+            diffStats.targetRef === "WORKING" ? loaded.policy : undefined,
+          );
     const risk = assessRisk(
-      { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
+      { changedPaths: diffStats.changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
       l2Rules,
       glob,
     );
-    const available = modelsList.map((m) => ({
-      agent: m.agent,
-      model: m.model,
-      family: m.family,
-    }));
     const author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0];
-    const authorAgent = author?.agent ?? null;
-    const authorFamily = inferAuthorFamily(authorAgent, author?.model ?? null);
-
     const decision = decide(
       loaded.policy,
       {
         event: "manual",
-        changedFiles,
+        changedFiles: diffStats.changedFiles,
         risk: risk.tier,
-        authorAgent,
-        authorFamily,
-        available,
+        authorAgent: author?.agent ?? null,
+        authorFamily: inferAuthorFamily(author?.agent ?? null, author?.model ?? null),
+        available: modelsList.map((m) => ({ agent: m.agent, model: m.model, family: m.family })),
         reviewState: null,
       },
       glob,
     );
-
     if (decision.action === "review") {
       return {
         ok: true,

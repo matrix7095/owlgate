@@ -1,4 +1,5 @@
 import type { CliOutput } from "../../contracts/index.js";
+import { defaultV1DbPath } from "../../adapters/sqlite/store.js";
 import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/index.js";
 import { errorOutput, okOutput, parseCliArgs } from "./args.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
@@ -71,88 +72,67 @@ export async function dispatchCli(
   argv: readonly string[],
   ctx: CliRuntimeContext,
 ): Promise<CliExecutionResult> {
-  const runtimeCtx: CliRuntimeContext = ctx.cliVersion ? ctx : { ...ctx, cliVersion: CLI_VERSION };
+  const envDbPath =
+    !ctx.v1DbPath && ctx.env && (ctx.env["OWLGATE_V1_DB_PATH"]?.trim() || ctx.env["OWLGATE_STATE_DIR"]?.trim())
+      ? defaultV1DbPath(ctx.env)
+      : undefined;
+  const runtimeCtx: CliRuntimeContext = {
+    ...ctx,
+    ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }),
+    ...(envDbPath ? { v1DbPath: envDbPath } : {}),
+  };
   const parsed = parseCliArgs(argv);
   const command = parsed.positionals[0] ?? "help";
 
   try {
-    let res: { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string };
-    switch (command) {
-      case "version":
-      case "--version":
-      case "-v":
-        res = okOutput("version", {
-          version: CLI_VERSION,
-          protocolVersion: PROTOCOL_VERSION,
-          protocolRange: PROTOCOL_RANGE,
-          nodeVersion: process.version,
-        });
-        break;
-      case "help":
-      case "--help":
-      case "-h":
-        res = okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
-        break;
-      case "init":
-        res = await handleV1Init(parsed, runtimeCtx);
-        break;
-      case "doctor":
-        res = await handleV1Doctor(parsed, runtimeCtx);
-        break;
-      case "config":
-        res = await handleConfig(parsed, runtimeCtx);
-        break;
-      case "guidance":
-        res = await handleGuidance(parsed, runtimeCtx);
-        break;
-      case "remind":
-        res = handleRemind(parsed, runtimeCtx);
-        break;
-      case "policy":
-        res = await handlePolicy(parsed, runtimeCtx);
-        break;
-      case "why":
-        res = await handleWhy(parsed, runtimeCtx);
-        break;
-      case "review":
-        res = await handleReview(parsed, runtimeCtx);
-        break;
-      case "oracle":
-        res = await handleOracle(parsed, runtimeCtx);
-        break;
-      case "dispute":
-        res = await handleV1Dispute(parsed, runtimeCtx);
-        break;
-      case "status":
-        res = handleV1Status(parsed, runtimeCtx, runtimeCtx.cliVersion ?? CLI_VERSION);
-        break;
-      case "report":
-        res = handleV1Report(parsed, runtimeCtx);
-        break;
-      case "check-push":
-        res = handleCheckPush(parsed, runtimeCtx);
-        break;
-      case "presence":
-        res = handleV1Presence(parsed, runtimeCtx);
-        break;
-      case "pause":
-        res = handleV1PauseResume("pause", runtimeCtx);
-        break;
-      case "resume":
-        res = handleV1PauseResume("resume", runtimeCtx);
-        break;
-      default: {
-        const replacement = REMOVED_COMMAND_HINTS[command];
-        if (replacement) {
-          const msg = `未知命令 "${command}"（已在 v1 移除）。请改用：${replacement}`;
-          const errRes = errorOutput(command, "UNKNOWN_COMMAND", msg, 1, replacement);
-          res = { ...errRes, plainText: `${msg}\n` };
-        } else {
-          const msg = `未知命令 "${command}"。`;
-          const errRes = errorOutput(command || "unknown", "UNKNOWN_COMMAND", msg, 1, "owlgate help --json");
-          res = { ...errRes, plainText: `${msg} 请运行 \`owlgate help\` 查看 v1 命令列表。\n` };
-        }
-        break;
+    const versionRes = () =>
+      okOutput("version", {
+        version: CLI_VERSION,
+        protocolVersion: PROTOCOL_VERSION,
+        protocolRange: PROTOCOL_RANGE,
+        nodeVersion: process.version,
+      });
+    const helpRes = () => okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
+    const handlers: Readonly<Record<string, () => Promise<CliExecutionResult> | CliExecutionResult>> = {
+      version: versionRes,
+      "--version": versionRes,
+      "-v": versionRes,
+      help: helpRes,
+      "--help": helpRes,
+      "-h": helpRes,
+      init: () => handleV1Init(parsed, runtimeCtx),
+      doctor: () => handleV1Doctor(parsed, runtimeCtx),
+      config: () => handleConfig(parsed, runtimeCtx),
+      guidance: () => handleGuidance(parsed, runtimeCtx),
+      remind: () => handleRemind(parsed, runtimeCtx),
+      policy: () => handlePolicy(parsed, runtimeCtx),
+      why: () => handleWhy(parsed, runtimeCtx),
+      review: () => handleReview(parsed, runtimeCtx),
+      oracle: () => handleOracle(parsed, runtimeCtx),
+      dispute: () => handleV1Dispute(parsed, runtimeCtx),
+      status: () => handleV1Status(parsed, runtimeCtx, runtimeCtx.cliVersion ?? CLI_VERSION),
+      report: () => handleV1Report(parsed, runtimeCtx),
+      "check-push": () => handleCheckPush(parsed, runtimeCtx),
+      presence: () => handleV1Presence(parsed, runtimeCtx),
+      pause: () => handleV1PauseResume("pause", runtimeCtx),
+      resume: () => handleV1PauseResume("resume", runtimeCtx),
+    };
+    const handler = Object.hasOwn(handlers, command) ? handlers[command] : undefined;
+    let res: CliExecutionResult;
+    if (handler) {
+      res = await handler();
+    } else {
+      const replacement = Object.hasOwn(REMOVED_COMMAND_HINTS, command)
+        ? REMOVED_COMMAND_HINTS[command]
+        : undefined;
+      if (replacement) {
+        const msg = `未知命令 "${command}"（已在 v1 移除）。请改用：${replacement}`;
+        const errRes = errorOutput(command, "UNKNOWN_COMMAND", msg, 1, replacement);
+        res = { ...errRes, plainText: `${msg}\n` };
+      } else {
+        const msg = `未知命令 "${command}"。`;
+        const errRes = errorOutput(command || "unknown", "UNKNOWN_COMMAND", msg, 1, "owlgate help --json");
+        res = { ...errRes, plainText: `${msg} 请运行 \`owlgate help\` 查看 v1 命令列表。\n` };
       }
     }
     return {

@@ -30,8 +30,7 @@ export function parseRawDiffZ(raw: string): readonly RawDiffEntry[] {
     const meta = tokens[i];
     const path = tokens[i + 1];
     if (!meta || !path) continue;
-    const trimmed = meta.startsWith(":") ? meta.slice(1) : meta;
-    const parts = trimmed.trim().split(/\s+/);
+    const parts = (meta.startsWith(":") ? meta.slice(1) : meta).trim().split(/\s+/);
     if (parts.length < 5) continue;
     out.push({
       path,
@@ -47,98 +46,66 @@ export function parseRawDiffZ(raw: string): readonly RawDiffEntry[] {
 
 export function parseBinaryPathsFromNumstatZ(raw: string): ReadonlySet<string> {
   const out = new Set<string>();
-  if (!raw) return out;
-  for (const entry of raw.split("\0")) {
-    if (!entry) continue;
+  for (const entry of raw ? raw.split("\0") : []) {
     const parts = entry.split("\t");
     if (parts.length >= 3 && parts[0] === "-" && parts[1] === "-") {
-      const pathPart = parts.slice(2).join("\t");
-      if (pathPart) out.add(pathPart);
+      const p = parts.slice(2).join("\t");
+      if (p) out.add(p);
     }
   }
   return out;
 }
 
-function collectRawDiffEntries(repoRoot: string, baseSha: string, headSha: string): readonly RawDiffEntry[] {
-  const raw = runGitRaw(repoRoot, ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", baseSha, headSha]);
-  return parseRawDiffZ(raw);
-}
-
-function collectBinaryPaths(repoRoot: string, baseSha: string, headSha: string): ReadonlySet<string> {
-  const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "--no-renames", "--no-ext-diff", baseSha, headSha]);
-  return parseBinaryPathsFromNumstatZ(raw);
-}
-
-/**
- * Fail-closed clean-sync PASS carry-forward matcher (INV-16).
- * Catches all git/storage errors internally and returns `null` on any uncertainty so
- * callers always fall through to normal review / `unreviewed_head` deny (never fail-open).
- */
+/** Fail-closed clean-sync PASS carry-forward matcher (INV-16). */
 export function findCleanSyncPassedCase(input: CleanSyncCandidateInput): CleanSyncMatch | null {
   try {
-    if (input.riskTier === "L2") return null;
-    if (input.usedRollingParentFallback || input.hasExplicitBase) return null;
-    if (!input.branch || input.branch === "HEAD") return null;
-
-    // Look up strictly by (repo, branch) — never via worktreePath fallback — and require the
-    // LATEST case to be a genuine `pass` (never bypass a newer `block`/`human`/`running` case).
+    if (
+      input.riskTier === "L2" ||
+      input.usedRollingParentFallback ||
+      input.hasExplicitBase ||
+      !input.branch ||
+      input.branch === "HEAD"
+    ) {
+      return null;
+    }
     const latest = input.store.findLatestCase({
       role: "reviewer",
       kind: "review",
       repo: input.repo,
       branch: input.branch,
     });
-    if (!latest || latest.status !== "pass") return null;
-    if (!latest.baseSha || !latest.lastReviewedSha) return null;
-    if (latest.lastReviewedSha === input.headSha) return null;
-
-    // Base must not move backward, and newBase must be an ancestor of headSha.
-    if (!isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha)) return null;
-    if (!isCommitAncestor(input.repoRoot, input.baseSha, input.headSha)) return null;
-
-    const prevRaw = collectRawDiffEntries(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
-    const currRaw = collectRawDiffEntries(input.repoRoot, input.baseSha, input.headSha);
-    const upstreamRaw =
-      latest.baseSha === input.baseSha
-        ? []
-        : collectRawDiffEntries(input.repoRoot, latest.baseSha, input.baseSha);
-
-    const prevBinaries = collectBinaryPaths(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
-    const currBinaries = collectBinaryPaths(input.repoRoot, input.baseSha, input.headSha);
-    const binaryPaths = new Set<string>([...prevBinaries, ...currBinaries]);
-
-    const prevUnifiedDiff = runGitRaw(input.repoRoot, [
-      "diff",
-      "--no-ext-diff",
-      "--no-renames",
-      "-U3",
-      latest.baseSha,
-      latest.lastReviewedSha,
+    if (
+      !latest ||
+      latest.status !== "pass" ||
+      !latest.baseSha ||
+      !latest.lastReviewedSha ||
+      latest.lastReviewedSha === input.headSha
+    ) {
+      return null;
+    }
+    if (
+      !isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha) ||
+      !isCommitAncestor(input.repoRoot, input.baseSha, input.headSha)
+    ) {
+      return null;
+    }
+    const gitDiff = (flags: readonly string[], a: string, b: string) =>
+      runGitRaw(input.repoRoot, ["diff", "--no-renames", "--no-ext-diff", ...flags, a, b]);
+    const rawDiff = (a: string, b: string) => parseRawDiffZ(gitDiff(["--raw", "-z"], a, b));
+    const binPaths = (a: string, b: string) => parseBinaryPathsFromNumstatZ(gitDiff(["-z", "--numstat"], a, b));
+    const binaryPaths = new Set([
+      ...binPaths(latest.baseSha, latest.lastReviewedSha),
+      ...binPaths(input.baseSha, input.headSha),
     ]);
-    const currUnifiedDiff = runGitRaw(input.repoRoot, [
-      "diff",
-      "--no-ext-diff",
-      "--no-renames",
-      "-U3",
-      input.baseSha,
-      input.headSha,
-    ]);
-
     const check = canCarryForwardCleanSync({
-      prevRaw,
-      currRaw,
-      upstreamRaw,
-      prevUnifiedDiff,
-      currUnifiedDiff,
+      prevRaw: rawDiff(latest.baseSha, latest.lastReviewedSha),
+      currRaw: rawDiff(input.baseSha, input.headSha),
+      upstreamRaw: latest.baseSha === input.baseSha ? [] : rawDiff(latest.baseSha, input.baseSha),
+      prevUnifiedDiff: gitDiff(["-U3"], latest.baseSha, latest.lastReviewedSha),
+      currUnifiedDiff: gitDiff(["-U3"], input.baseSha, input.headSha),
       binaryPaths,
     });
-    if (!check.ok) return null;
-
-    return {
-      passedCase: latest,
-      sourceFileCount: check.sourceFileCount,
-      reason: check.reason,
-    };
+    return check.ok ? { passedCase: latest, sourceFileCount: check.sourceFileCount, reason: check.reason } : null;
   } catch {
     return null;
   }

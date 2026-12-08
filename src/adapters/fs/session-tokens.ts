@@ -5,15 +5,13 @@ import type { RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "./path.js";
 
 const MATCH_WINDOW_MS = 120_000;
-const CLAUDE_HEAD_BYTES = 16_384;
-const CODEX_HEAD_BYTES = 16_384;
+const HEAD_BYTES = 16_384;
 const CODEX_TAIL_BYTES = 131_072;
 
 export function computeRoundsDurationMs(
   rounds: readonly Pick<RoundRecord, "startedAt" | "endedAt" | "agent" | "result">[],
   opts: { readonly running?: boolean; readonly nowMs?: number } = {},
 ): number | null {
-  if (rounds.length === 0) return null;
   let total = 0;
   let hasMeasured = false;
   const nowMs = opts.nowMs ?? Date.now();
@@ -21,80 +19,88 @@ export function computeRoundsDurationMs(
     const r = rounds[i]!;
     const startMs = Date.parse(r.startedAt);
     if (!Number.isFinite(startMs)) continue;
-    if (r.endedAt) {
-      const endMs = Date.parse(r.endedAt);
-      if (Number.isFinite(endMs) && endMs > startMs) {
-        total += endMs - startMs;
-        hasMeasured = true;
-      }
-    } else if (opts.running && i === rounds.length - 1 && nowMs > startMs) {
-      total += nowMs - startMs;
+    const endMs = r.endedAt
+      ? Date.parse(r.endedAt)
+      : opts.running && i === rounds.length - 1
+        ? nowMs
+        : Number.NaN;
+    if (Number.isFinite(endMs) && endMs > startMs) {
+      total += endMs - startMs;
       hasMeasured = true;
     }
   }
   return hasMeasured ? total : null;
 }
 
-function readHeadUtf8(filePath: string, maxBytes: number): string {
-  const fd = openSync(filePath, "r");
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    const n = readSync(fd, buf, 0, maxBytes, 0);
-    return buf.toString("utf8", 0, n);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function readTailUtf8(filePath: string, size: number, maxBytes: number): string {
-  const len = Math.min(size, maxBytes);
+function readSliceUtf8(filePath: string, offset: number, len: number): string {
   if (len <= 0) return "";
   const fd = openSync(filePath, "r");
   try {
     const buf = Buffer.alloc(len);
-    const n = readSync(fd, buf, 0, len, size - len);
-    return buf.toString("utf8", 0, n);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, len, offset));
   } finally {
     closeSync(fd);
   }
 }
 
-function encodeClaudeProjectDir(worktreePath: string): string {
-  return worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
-}
-
-interface IndexedClaudeFile {
+interface IndexedFile {
   readonly path: string;
-  readonly startMs: number;
-  readonly mtimeMs: number;
-}
-
-interface IndexedCodexFile {
-  readonly path: string;
-  readonly cwdNorm: string;
   readonly startMs: number;
   readonly mtimeMs: number;
   readonly size: number;
+  readonly cwdNorm?: string;
+}
+
+function scanJsonlDir<T>(
+  dir: string,
+  parse: (
+    fp: string,
+    st: { readonly birthtimeMs: number; readonly mtimeMs: number; readonly size: number },
+    head: string,
+  ) => T | null,
+): T[] {
+  if (!existsSync(dir)) return [];
+  const out: T[] = [];
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".jsonl")) continue;
+      const fp = join(dir, name);
+      try {
+        const item = parse(fp, statSync(fp), readSliceUtf8(fp, 0, HEAD_BYTES));
+        if (item) out.push(item);
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return out;
+}
+
+function pickClosest<T extends { readonly startMs: number }>(
+  items: readonly T[],
+  startedMs: number,
+  accept: (f: T) => boolean,
+): T | null {
+  let best: T | null = null;
+  let bestDelta = MATCH_WINDOW_MS;
+  for (const f of items) {
+    if (!accept(f)) continue;
+    const delta = Math.abs(f.startMs - startedMs);
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      best = f;
+    }
+  }
+  return best;
 }
 
 function parseClaudeUsageTokens(filePath: string): number | null {
   try {
-    const content = readFileSync(filePath, "utf8");
     const byMsgId = new Map<string, number>();
     let anonymousSum = 0;
-    for (const line of content.split("\n")) {
+    for (const line of readFileSync(filePath, "utf8").split("\n")) {
       if (!line.includes('"usage"')) continue;
-      let parsed: {
-        readonly message?: {
-          readonly id?: string;
-          readonly usage?: {
-            readonly input_tokens?: number;
-            readonly output_tokens?: number;
-            readonly cache_creation_input_tokens?: number;
-            readonly cache_read_input_tokens?: number;
-          };
-        };
-      };
+      let parsed: { readonly message?: { readonly id?: string; readonly usage?: Record<string, unknown> } };
       try {
         parsed = JSON.parse(line) as typeof parsed;
       } catch {
@@ -102,19 +108,14 @@ function parseClaudeUsageTokens(filePath: string): number | null {
       }
       const u = parsed.message?.usage;
       if (!u) continue;
-      const tot =
-        (typeof u.input_tokens === "number" ? u.input_tokens : 0) +
-        (typeof u.output_tokens === "number" ? u.output_tokens : 0) +
-        (typeof u.cache_creation_input_tokens === "number" ? u.cache_creation_input_tokens : 0) +
-        (typeof u.cache_read_input_tokens === "number" ? u.cache_read_input_tokens : 0);
+      const tot = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce(
+        (acc, k) => acc + (typeof u[k] === "number" ? u[k] : 0),
+        0,
+      );
       if (tot <= 0) continue;
       const msgId = typeof parsed.message?.id === "string" && parsed.message.id ? parsed.message.id : null;
-      if (msgId) {
-        const prev = byMsgId.get(msgId) ?? 0;
-        if (tot > prev) byMsgId.set(msgId, tot);
-      } else {
-        anonymousSum += tot;
-      }
+      if (msgId) byMsgId.set(msgId, Math.max(byMsgId.get(msgId) ?? 0, tot));
+      else anonymousSum += tot;
     }
     let total = anonymousSum;
     for (const v of byMsgId.values()) total += v;
@@ -126,18 +127,14 @@ function parseClaudeUsageTokens(filePath: string): number | null {
 
 function parseCodexUsageTokens(filePath: string, size: number): number | null {
   try {
-    const tail = readTailUtf8(filePath, size, CODEX_TAIL_BYTES);
-    const lines = tail.split("\n");
+    const len = Math.min(size, CODEX_TAIL_BYTES);
+    const lines = readSliceUtf8(filePath, size - len, len).split("\n");
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       const line = lines[i]!;
       if (!line.includes("total_token_usage")) continue;
       try {
         const o = JSON.parse(line) as {
-          readonly payload?: {
-            readonly info?: {
-              readonly total_token_usage?: { readonly total_tokens?: number };
-            };
-          };
+          readonly payload?: { readonly info?: { readonly total_token_usage?: { readonly total_tokens?: number } } };
         };
         const t = o.payload?.info?.total_token_usage?.total_tokens;
         if (typeof t === "number" && Number.isFinite(t) && t > 0) return Math.round(t);
@@ -151,115 +148,42 @@ function parseCodexUsageTokens(filePath: string, size: number): number | null {
 
 export class LocalTranscriptTokenResolver {
   private readonly homeDir: string;
-  private readonly claudeDirCache = new Map<string, readonly IndexedClaudeFile[]>();
-  private readonly codexDateCache = new Map<string, readonly IndexedCodexFile[]>();
+  private readonly claudeDirCache = new Map<string, readonly IndexedFile[]>();
+  private readonly codexDateCache = new Map<string, readonly IndexedFile[]>();
   private readonly tokenCache = new Map<string, number | null>();
 
   constructor(homeDir = homedir()) {
     this.homeDir = homeDir;
   }
 
-  private listClaudeFiles(worktreePath: string): readonly IndexedClaudeFile[] {
-    const encoded = encodeClaudeProjectDir(worktreePath);
+  private listClaudeFiles(worktreePath: string): readonly IndexedFile[] {
+    const encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
     const cached = this.claudeDirCache.get(encoded);
     if (cached) return cached;
-    const dir = join(this.homeDir, ".claude", "projects", encoded);
-    const out: IndexedClaudeFile[] = [];
-    if (existsSync(dir)) {
-      try {
-        for (const name of readdirSync(dir)) {
-          if (!name.endsWith(".jsonl")) continue;
-          const fp = join(dir, name);
-          try {
-            const st = statSync(fp);
-            const head = readHeadUtf8(fp, CLAUDE_HEAD_BYTES);
-            const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
-            const ts = m ? Date.parse(m[1]!) : st.birthtimeMs;
-            if (Number.isFinite(ts)) {
-              out.push({ path: fp, startMs: ts, mtimeMs: st.mtimeMs });
-            }
-          } catch {
-          }
-        }
-      } catch {
-      }
-    }
+    const out = scanJsonlDir(join(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
+      const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
+      const ts = m ? Date.parse(m[1]!) : st.birthtimeMs;
+      return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: 0 } : null;
+    });
     this.claudeDirCache.set(encoded, out);
     return out;
   }
 
-  private listCodexFilesForDate(dateObj: Date): readonly IndexedCodexFile[] {
-    const key = `${dateObj.getFullYear()}/${String(dateObj.getMonth() + 1).padStart(2, "0")}/${String(dateObj.getDate()).padStart(2, "0")}`;
+  private listCodexFilesForDate(d: Date): readonly IndexedFile[] {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
     const cached = this.codexDateCache.get(key);
     if (cached) return cached;
-    const dir = join(this.homeDir, ".codex", "sessions", key);
-    const out: IndexedCodexFile[] = [];
-    if (existsSync(dir)) {
-      try {
-        for (const name of readdirSync(dir)) {
-          if (!name.endsWith(".jsonl")) continue;
-          const fp = join(dir, name);
-          try {
-            const st = statSync(fp);
-            const head = readHeadUtf8(fp, CODEX_HEAD_BYTES);
-            const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
-            const cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
-            if (!tsM || !cwdM) continue;
-            const ts = Date.parse(tsM[1]!);
-            if (!Number.isFinite(ts)) continue;
-            out.push({
-              path: fp,
-              cwdNorm: normalizeWorktreePath(cwdM[1]!),
-              startMs: ts,
-              mtimeMs: st.mtimeMs,
-              size: st.size,
-            });
-          } catch {
-          }
-        }
-      } catch {
-      }
-    }
+    const out = scanJsonlDir(join(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
+      const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
+      const cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
+      const ts = tsM ? Date.parse(tsM[1]!) : Number.NaN;
+      return cwdM && Number.isFinite(ts)
+        ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]!), startMs: ts, mtimeMs: st.mtimeMs, size: st.size }
+        : null;
+    });
     this.codexDateCache.set(key, out);
     return out;
-  }
-
-  private matchClaudeFile(worktreePath: string, startedMs: number, endedMs: number | null): string | null {
-    const files = this.listClaudeFiles(worktreePath);
-    let best: IndexedClaudeFile | null = null;
-    let bestDelta = MATCH_WINDOW_MS;
-    for (const f of files) {
-      if (f.mtimeMs < startedMs - 60_000) continue;
-      if (endedMs !== null && f.startMs > endedMs + 60_000) continue;
-      const delta = Math.abs(f.startMs - startedMs);
-      if (delta < bestDelta) {
-        bestDelta = delta;
-        best = f;
-      }
-    }
-    return best?.path ?? null;
-  }
-
-  private matchCodexFile(worktreePath: string, startedMs: number): IndexedCodexFile | null {
-    const targetNorm = normalizeWorktreePath(worktreePath);
-    const dates = [
-      new Date(startedMs),
-      new Date(startedMs - 86_400_000),
-      new Date(startedMs + 86_400_000),
-    ];
-    let best: IndexedCodexFile | null = null;
-    let bestDelta = MATCH_WINDOW_MS;
-    for (const d of dates) {
-      for (const f of this.listCodexFilesForDate(d)) {
-        if (f.cwdNorm !== targetNorm) continue;
-        const delta = Math.abs(f.startMs - startedMs);
-        if (delta < bestDelta) {
-          bestDelta = delta;
-          best = f;
-        }
-      }
-    }
-    return best;
   }
 
   private getFileTokens(agent: "claude" | "codex", filePath: string, size = 0): number | null {
@@ -274,6 +198,7 @@ export class LocalTranscriptTokenResolver {
     rounds: readonly Pick<RoundRecord, "agent" | "startedAt" | "endedAt" | "sessionId" | "terminalHandle">[],
   ): number | null {
     if (!worktreePath || rounds.length === 0) return null;
+    const targetNorm = normalizeWorktreePath(worktreePath);
     const seenPaths = new Set<string>();
     let total = 0;
     let found = false;
@@ -283,25 +208,25 @@ export class LocalTranscriptTokenResolver {
       if (ag !== "claude" && ag !== "codex") continue;
       const startMs = Date.parse(r.startedAt);
       if (!Number.isFinite(startMs)) continue;
-      const endMs = r.endedAt ? Date.parse(r.endedAt) : null;
-      if (ag === "claude") {
-        const fp = this.matchClaudeFile(worktreePath, startMs, endMs !== null && Number.isFinite(endMs) ? endMs : null);
-        if (!fp || seenPaths.has(fp)) continue;
-        seenPaths.add(fp);
-        const tok = this.getFileTokens("claude", fp);
-        if (tok !== null) {
-          total += tok;
-          found = true;
-        }
-      } else {
-        const f = this.matchCodexFile(worktreePath, startMs);
-        if (!f || seenPaths.has(f.path)) continue;
-        seenPaths.add(f.path);
-        const tok = this.getFileTokens("codex", f.path, f.size);
-        if (tok !== null) {
-          total += tok;
-          found = true;
-        }
+      const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
+      const matched =
+        ag === "claude"
+          ? pickClosest(
+              this.listClaudeFiles(worktreePath),
+              startMs,
+              (f) => f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000),
+            )
+          : pickClosest(
+              [0, -86_400_000, 86_400_000].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt))),
+              startMs,
+              (f) => f.cwdNorm === targetNorm,
+            );
+      if (!matched || seenPaths.has(matched.path)) continue;
+      seenPaths.add(matched.path);
+      const tok = this.getFileTokens(ag, matched.path, matched.size);
+      if (tok !== null) {
+        total += tok;
+        found = true;
       }
     }
     return found ? total : null;

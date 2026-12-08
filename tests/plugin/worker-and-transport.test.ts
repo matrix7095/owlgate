@@ -27,6 +27,7 @@ import {
   listModelsViaOrca,
   listPairedEnvReposAsync,
   listPairedEnvReposWithMetaAsync,
+  listPairedEnvWorktreesAsync,
   mergeOrcaEnvironmentsIntoHosts,
   packBundledCliPayload,
   parseOrcaHostListJson,
@@ -3222,6 +3223,34 @@ if (args[0] === "worktree" && args[1] === "list") {
       await new Promise((r) => setTimeout(r, 30));
       const resolvedPush = posted.find((p) => p.event === "v1.workspaceHost.changed" && (p.payload as { hostId?: string }).hostId === "env:Gcp");
       expect(resolvedPush).toBeDefined();
+
+      // 4b. Paired worktree whose explicit w.repoId differs from the `::` prefix in w.id still indexes the `::` prefix for <1ms brand-new sibling worktree lookup
+      const parsedMixedRepoId = await listPairedEnvWorktreesAsync(
+        "MixedRepoHost",
+        "orca",
+        async () => ({
+          ok: true,
+          result: {
+            worktrees: [
+              { id: "prefix-uuid::/home/dev/alt/wt1", repoId: "db-internal-id", path: "/home/dev/alt/wt1", displayName: "wt1" },
+            ],
+          },
+        }),
+        {},
+        { force: true },
+      );
+      expect(parsedMixedRepoId[0]?.repoId).toBe("prefix-uuid");
+      gcpWorktrees = [
+        ...gcpWorktrees,
+        { id: "prefix-uuid::/home/dev/alt/wt1", repoId: "db-internal-id", path: "/home/dev/alt/wt1", displayName: "wt1" },
+      ];
+      focusedWs = { workspaceId: "prefix-uuid::/home/dev/alt/wt2", displayName: "wt2" };
+      const mixedBefore = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; unresolved?: boolean };
+      expect(mixedBefore.unresolved).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      const mixedAfter = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; worktreePath?: string | null };
+      expect(mixedAfter.hostId).toBe("env:Gcp");
+      expect(mixedAfter.worktreePath).toBe("/home/dev/alt/wt2");
 
       // 5. Config write coalescing + written.hash chaining (0 self-conflicts) + in-place snapshot update (0 extra status --all) + real external conflict + presence/pause coalescing
       let nowMs = Date.parse("2026-12-08T12:00:00.000Z");
