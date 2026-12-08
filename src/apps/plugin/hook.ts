@@ -18,22 +18,16 @@ export interface ToolBeforeHookOptions {
   readonly onNotify?: (title: string, body: string) => void;
 }
 
-function extractRepoPathFromEvent(
-  event: OrcaToolBeforeEvent,
-  options?: ToolBeforeHookOptions,
-): string | null {
+function extractRepoPathFromEvent(event: OrcaToolBeforeEvent, options?: ToolBeforeHookOptions): string | null {
   if (options?.repoRoot) return options.repoRoot;
-  if (typeof event.input?.["cwd"] === "string" && existsSync(event.input["cwd"])) {
-    return event.input["cwd"];
-  }
+  const cwd = event.input?.["cwd"];
+  if (typeof cwd === "string" && existsSync(cwd)) return cwd;
   if (event.workspaceId) {
     const resolved = options?.resolveWorkspacePath?.(event.workspaceId);
     if (resolved && existsSync(resolved)) return resolved;
     const sep = event.workspaceId.indexOf("::");
-    if (sep !== -1) {
-      const maybePath = event.workspaceId.slice(sep + 2);
-      if (maybePath && existsSync(maybePath)) return maybePath;
-    }
+    const maybePath = sep !== -1 ? event.workspaceId.slice(sep + 2) : "";
+    if (maybePath && existsSync(maybePath)) return maybePath;
   }
   return null;
 }
@@ -50,7 +44,6 @@ export function evaluateToolBeforeHook(
           ? String(event.input["command"])
           : "";
     if (!cmdText) return undefined;
-
     const repoRoot = extractRepoPathFromEvent(event, options);
     if (repoRoot) {
       const matched = matchGatedShellCommand(cmdText);
@@ -60,21 +53,11 @@ export function evaluateToolBeforeHook(
         event: matched.event,
         ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}),
       });
-      if (gate.notifyTitle && gate.notifyBody && options?.onNotify) {
-        options.onNotify(gate.notifyTitle, gate.notifyBody);
-      }
-      if (gate.decision === "deny" && gate.denyMessage) {
-        return { deny: gate.denyMessage };
-      }
-      return undefined;
+      if (gate.notifyTitle && gate.notifyBody) options?.onNotify?.(gate.notifyTitle, gate.notifyBody);
+      return gate.decision === "deny" && gate.denyMessage ? { deny: gate.denyMessage } : undefined;
     }
-
-    for (const rule of BLOCKED_FALLBACK_PATTERNS) {
-      if (rule.re.test(cmdText)) {
-        return { deny: rule.reason };
-      }
-    }
-    return undefined;
+    const hit = BLOCKED_FALLBACK_PATTERNS.find((r) => r.re.test(cmdText));
+    return hit ? { deny: hit.reason } : undefined;
   } catch {
     return undefined;
   }

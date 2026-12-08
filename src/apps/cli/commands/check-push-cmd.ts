@@ -6,8 +6,7 @@ import {
   resolveRepoForgePort,
 } from "../../../adapters/forge/status-port.js";
 import { defaultV1StateDir } from "../../../adapters/sqlite/store.js";
-import { loadPolicy, parsePolicyOverlayFile, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
-import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
+import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
 import {
   installPrePushHook,
   resolveDefaultBranch,
@@ -17,7 +16,6 @@ import {
   runGit,
 } from "../../../adapters/git/index.js";
 import {
-  discoverOrcaModelCatalog,
   getOrcaVersion,
   isOrcaVersionSupported,
   MIN_ORCA_VERSION,
@@ -26,6 +24,7 @@ import { pickModel } from "../../../kernel/policy.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
 import type { CliRuntimeContext } from "../context.js";
+import { detectRedundantRepoKeys, resolveAvailableModelsFromCtx } from "./review-helpers.js";
 
 const ZERO_SHA = "0000000000000000000000000000000000000000";
 
@@ -38,21 +37,15 @@ export interface PushRefUpdate {
 
 function parsePrePushStdin(stdinText: string | undefined): readonly PushRefUpdate[] {
   if (!stdinText) return [];
-  const out: PushRefUpdate[] = [];
-  for (const rawLine of stdinText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const parts = line.split(/\s+/);
-    if (parts.length < 4) continue;
-    out.push({
-      localRef: parts[0]!,
-      localSha: parts[1]!,
-      remoteRef: parts[2]!,
-      remoteSha: parts[3]!,
-    });
-  }
-  return out;
+  return stdinText
+    .split(/\r?\n/)
+    .map((l) => l.trim().split(/\s+/))
+    .filter((p) => p.length >= 4)
+    .map((p) => ({ localRef: p[0]!, localSha: p[1]!, remoteRef: p[2]!, remoteSha: p[3]! }));
 }
+
+const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
+  ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true }) : resolveRepoForgePort(repoRoot);
 
 export function handleCheckPush(
   args: ParsedArgs,
@@ -198,15 +191,9 @@ export async function handleV1Init(
   }
 
   const hook = installPrePushHook(repoRoot);
-  const forgeRes = ctx.forge
-    ? { forge: ctx.forge, remoteUrl: null, hasToken: true }
-    : await resolveRepoForgePort(repoRoot);
+  const forgeRes = await resolveForge(repoRoot, ctx);
   const reqStatus = await forgeRes.forge.requireStatus(defaultBranch, OWLGATE_REVIEW_CONTEXT);
-
-  if (!reqStatus.configured && reqStatus.manualSteps.length > 0) {
-    warnings.push(...reqStatus.manualSteps);
-  }
-
+  if (!reqStatus.configured && reqStatus.manualSteps.length > 0) warnings.push(...reqStatus.manualSteps);
   return okOutput(
     "init",
     {
@@ -261,38 +248,15 @@ export async function handleV1Doctor(
     warnings.push(loadedPolicy.error);
   } else {
     warnings.push(...loadedPolicy.warnings);
-    if (loadedPolicy.layers.repo) {
-      const repoOverlay = parsePolicyOverlayFile(loadedPolicy.layers.repo, "repo");
-      const lower = loadPolicy(repoRoot, {
-        ...(ctx.env ? { env: ctx.env } : {}),
-        globalPolicyPath: loadedPolicy.layers.global ?? null,
-        repoPolicyOverride: null,
-      });
-      if (repoOverlay.ok && lower.ok) {
-        const redundant = findRedundantRepoOverrides(repoOverlay.overlay, lower.policy);
-        if (redundant.length > 0) {
-          warnings.push(
-            `Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`,
-          );
-        }
-      }
+    const redundant = detectRedundantRepoKeys(repoRoot, loadedPolicy.layers, ctx.env);
+    if (redundant.length > 0) {
+      warnings.push(
+        `Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`,
+      );
     }
   }
 
-  let available: { agent: string; model: string; family: string }[] = [];
-  if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
-    const installed = await ctx.orca.listInstalledAgents();
-    for (const a of installed) {
-      const models = await ctx.orca.listModels(a.id);
-      for (const m of models) available.push({ agent: m.agent, model: m.model, family: m.family });
-    }
-  } else {
-    available = discoverOrcaModelCatalog().map((m) => ({
-      agent: m.agent,
-      model: m.model,
-      family: m.family,
-    }));
-  }
+  const available = await resolveAvailableModelsFromCtx(ctx);
 
   if (loadedPolicy.ok) {
     const oraclePick = pickModel(loadedPolicy.policy.roles.oracle, available, null, "xhigh");
@@ -320,9 +284,7 @@ export async function handleV1Doctor(
     }
   }
 
-  const forgeRes = ctx.forge
-    ? { forge: ctx.forge, remoteUrl: null, hasToken: true }
-    : await resolveRepoForgePort(repoRoot);
+  const forgeRes = await resolveForge(repoRoot, ctx);
   checks["forge"] = {
     kind: forgeRes.forge.kind,
     hasToken: forgeRes.hasToken,
@@ -334,20 +296,15 @@ export async function handleV1Doctor(
     warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
   }
 
-  const gitDir = resolveGitDir(repoRoot);
-  const hookPath = join(gitDir, "hooks", "pre-push");
-  const hookInstalled =
-    existsSync(hookPath) && readFileSync(hookPath, "utf8").includes("owlgate check-push");
+  const hookPath = join(resolveGitDir(repoRoot), "hooks", "pre-push");
+  const hookInstalled = existsSync(hookPath) && readFileSync(hookPath, "utf8").includes("owlgate check-push");
   checks["prePushHook"] = { installed: hookInstalled, path: hookPath };
-  if (!hookInstalled) {
-    warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
-  }
+  if (!hookInstalled) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
 
   const legacyLedger = join(ctx.stateDir ?? defaultV1StateDir(), "ledger.v1.sqlite");
   if (existsSync(legacyLedger)) {
     checks["legacyLedger"] = { exists: true, path: legacyLedger };
     warnings.push(`旧版台账 ${legacyLedger} 在 v1 中不再读取或迁移，可手动删除。`);
   }
-
   return okOutput("doctor", { repoRoot, checks, ok: warnings.length === 0 }, warnings);
 }

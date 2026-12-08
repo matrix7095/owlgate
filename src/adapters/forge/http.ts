@@ -23,12 +23,7 @@ export function defaultFetch(): FetchLike {
       ...(init?.headers ? { headers: { ...init.headers } } : {}),
       ...(init?.body !== undefined ? { body: init.body } : {}),
     });
-    return {
-      ok: res.ok,
-      status: res.status,
-      json: () => res.json(),
-      text: () => res.text(),
-    };
+    return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text() };
   };
 }
 
@@ -52,51 +47,41 @@ export function resolveForgeToken(remoteUrl: string | null): string | null {
   }
   if (host) {
     try {
-      const input = `protocol=${protocol}\nhost=${host}\n\n`;
       const out = execFileSync("git", ["credential", "fill"], {
-        input,
+        input: `protocol=${protocol}\nhost=${host}\n\n`,
         encoding: "utf8",
         stdio: ["pipe", "pipe", "ignore"],
         timeout: 3000,
       });
-      for (const line of out.split("\n")) {
-        if (line.startsWith("password=")) {
-          const val = line.slice("password=".length).trim();
-          if (val) return val;
-        }
-      }
+      const pw = out.split("\n").find((l) => l.startsWith("password="))?.slice(9).trim();
+      if (pw) return pw;
     } catch {
     }
   }
   if (host === "github.com") {
     try {
-      const ghToken = execFileSync("gh", ["auth", "token"], {
+      const tok = execFileSync("gh", ["auth", "token"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 3000,
       }).trim();
-      if (ghToken) return ghToken;
+      if (tok) return tok;
     } catch {
     }
   }
   return null;
 }
 
-export function trimTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, "");
-}
+export const trimTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
 
 export function extractOriginBase(remoteUrl: string | null): string | null {
   if (!remoteUrl) return null;
   const ssh = /^[^@]+@([^:]+):(.+)$/.exec(remoteUrl);
-  if (ssh?.[1]) {
-    return `https://${ssh[1]}`;
-  }
+  if (ssh?.[1]) return `https://${ssh[1]}`;
   try {
     const u = new URL(remoteUrl);
     const parts = u.pathname.replace(/\.git$/, "").split("/").filter(Boolean);
-    const prefix = parts.length > 2 ? `/${parts.slice(0, -2).join("/")}` : "";
-    return `${u.protocol}//${u.host}${prefix}`;
+    return `${u.protocol}//${u.host}${parts.length > 2 ? `/${parts.slice(0, -2).join("/")}` : ""}`;
   } catch {
     return null;
   }

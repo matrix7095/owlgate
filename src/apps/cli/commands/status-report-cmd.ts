@@ -15,26 +15,52 @@ import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
-function latestRound(rounds: readonly RoundRecord[]): RoundRecord | null {
-  return rounds.length > 0 ? (rounds[rounds.length - 1] ?? null) : null;
-}
-
-function isSameFamilyReason(reason: string | null | undefined): boolean {
-  return Boolean(reason && reason.includes("同家族"));
-}
+const latestRound = (rounds: readonly RoundRecord[]): RoundRecord | null => rounds.at(-1) ?? null;
+const isSameFamilyReason = (reason: string | null | undefined): boolean => Boolean(reason?.includes("同家族"));
+const parseJsonResult = (raw: string | null | undefined): Record<string, unknown> | null => {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
 
 function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
-  if (last?.result) {
-    try {
-      const parsed = JSON.parse(last.result) as { result?: string; option_id?: string };
-      if (parsed.result === "DECIDE" && parsed.option_id) {
-        return `DECIDE ${parsed.option_id}`;
-      }
-      if (parsed.result) return parsed.result;
-    } catch {
-    }
+  const parsed = parseJsonResult(last?.result);
+  if (parsed?.["result"] === "DECIDE" && typeof parsed["option_id"] === "string" && parsed["option_id"]) {
+    return `DECIDE ${parsed["option_id"]}`;
   }
-  return c.status.toUpperCase();
+  return typeof parsed?.["result"] === "string" && parsed["result"] ? parsed["result"] : c.status.toUpperCase();
+}
+
+function buildGlobalPolicyPayload(
+  globalPolicyPath: string,
+  targetRoot: string | null,
+): Record<string, unknown> {
+  const repoHash = computePolicyFileHash(targetRoot ? resolveEffectiveRepoPolicyPath(targetRoot) : null);
+  const base = { scope: "global", path: globalPolicyPath };
+  if (!existsSync(globalPolicyPath)) {
+    return { ok: true, ...base, exists: false, hash: null, hashes: { global: null, repo: repoHash }, layer: {} };
+  }
+  const parsed = parsePolicyOverlayFile(globalPolicyPath, "global");
+  return parsed.ok
+    ? {
+        ok: true,
+        ...base,
+        exists: true,
+        hash: parsed.sha256,
+        hashes: { global: parsed.sha256, repo: repoHash },
+        layer: parsed.overlay,
+      }
+    : {
+        ok: false,
+        ...base,
+        exists: true,
+        hashes: { global: computePolicyFileHash(globalPolicyPath), repo: repoHash },
+        error: parsed.err.error,
+      };
 }
 
 export function handleV1Status(
@@ -69,6 +95,29 @@ export function handleV1Status(
         .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
         .map((c) => c.planPath!),
     );
+    const buildCommonCaseFields = (
+      c: CaseRecord,
+      last: RoundRecord | null,
+      durationMs: number | null,
+      totalTokens: number | null,
+    ) => ({
+      caseId: c.caseId,
+      repo: c.repo,
+      branch: c.branch,
+      worktreePath: c.worktreePath,
+      status: c.status,
+      agent: last?.agent ?? null,
+      model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+      sameFamily: isSameFamilyReason(last?.reason),
+      sessionId: last?.sessionId ?? null,
+      terminalHandle: last?.terminalHandle ?? null,
+      startedAt: last?.startedAt ?? c.createdAt,
+      endedAt: last?.endedAt ?? null,
+      durationMs,
+      totalTokens,
+      updatedAt: c.updatedAt,
+    });
+
     const reviewers = allCases
       .filter((c) => c.role === "reviewer")
       .map((c) => {
@@ -76,34 +125,16 @@ export function handleV1Status(
         const last = latestRound(rounds);
         const findings = store.listFindings(c.caseId);
         const reason = last?.reason ?? "";
-        const sameFamily = isSameFamilyReason(reason);
-        const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
-        const running = c.status === "running";
-        const durationMs =
-          c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running });
-        const totalTokens =
-          c.status === "skipped" ? null : tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
+        const isSkipped = c.status === "skipped";
+        const durationMs = isSkipped ? null : computeRoundsDurationMs(rounds, { running: c.status === "running" });
+        const totalTokens = isSkipped ? null : tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
         return {
-          caseId: c.caseId,
-          repo: c.repo,
-          branch: c.branch,
-          worktreePath: c.worktreePath,
-          status: c.status,
+          ...buildCommonCaseFields(c, last, durationMs, totalTokens),
           round: c.round,
           arbitrated: arbitratedReviewIds.has(c.caseId),
           lastReviewedSha: c.lastReviewedSha,
-          agent: last?.agent ?? null,
-          model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
-          sameFamily,
-          userSkipped,
-          sessionId: last?.sessionId ?? null,
-          terminalHandle: last?.terminalHandle ?? null,
-          startedAt: last?.startedAt ?? c.createdAt,
-          endedAt: last?.endedAt ?? null,
-          durationMs,
-          totalTokens,
+          userSkipped: isSkipped && reason.startsWith("用户跳过"),
           openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
-          updatedAt: c.updatedAt,
         };
       });
 
@@ -112,8 +143,7 @@ export function handleV1Status(
       .map((c) => {
         const rounds = store.listRounds(c.caseId);
         const last = latestRound(rounds);
-        const running = c.status === "running";
-        const durationMs = computeRoundsDurationMs(rounds, { running });
+        const durationMs = computeRoundsDurationMs(rounds, { running: c.status === "running" });
         const totalTokens = tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
         const title =
           c.kind === "plan" && c.planPath
@@ -122,25 +152,11 @@ export function handleV1Status(
               ? `仲裁 ${c.planPath}`
               : last?.reason || c.caseId;
         return {
-          caseId: c.caseId,
-          repo: c.repo,
+          ...buildCommonCaseFields(c, last, durationMs, totalTokens),
           kind: c.kind,
           title,
           conclusion: oracleConclusion(c, last),
-          branch: c.branch,
-          worktreePath: c.worktreePath,
-          status: c.status,
           planPath: c.planPath,
-          agent: last?.agent ?? null,
-          model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
-          sameFamily: isSameFamilyReason(last?.reason),
-          sessionId: last?.sessionId ?? null,
-          terminalHandle: last?.terminalHandle ?? null,
-          startedAt: last?.startedAt ?? c.createdAt,
-          endedAt: last?.endedAt ?? null,
-          durationMs,
-          totalTokens,
-          updatedAt: c.updatedAt,
         };
       });
 
@@ -167,42 +183,7 @@ export function handleV1Status(
           }
         : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
       const globalPolicyPath = resolveGlobalPolicyPath(ctx.env);
-      if (globalPolicyPath) {
-        const repoPolicyPath = targetRoot ? resolveEffectiveRepoPolicyPath(targetRoot) : null;
-        const repoHash = computePolicyFileHash(repoPolicyPath);
-        const exists = existsSync(globalPolicyPath);
-        if (!exists) {
-          globalPolicyPayload = {
-            ok: true,
-            scope: "global",
-            path: globalPolicyPath,
-            exists: false,
-            hash: null,
-            hashes: { global: null, repo: repoHash },
-            layer: {},
-          };
-        } else {
-          const parsedGlobal = parsePolicyOverlayFile(globalPolicyPath, "global");
-          globalPolicyPayload = parsedGlobal.ok
-            ? {
-                ok: true,
-                scope: "global",
-                path: globalPolicyPath,
-                exists: true,
-                hash: parsedGlobal.sha256,
-                hashes: { global: parsedGlobal.sha256, repo: repoHash },
-                layer: parsedGlobal.overlay,
-              }
-            : {
-                ok: false,
-                scope: "global",
-                path: globalPolicyPath,
-                exists: true,
-                hashes: { global: computePolicyFileHash(globalPolicyPath), repo: repoHash },
-                error: parsedGlobal.err.error,
-              };
-        }
-      }
+      if (globalPolicyPath) globalPolicyPayload = buildGlobalPolicyPayload(globalPolicyPath, targetRoot);
     }
 
     const lines: string[] = [
@@ -299,33 +280,16 @@ export function handleV1Report(
 
     const oracleSummary = oracles.map((c) => {
       const last = latestRound(store.listRounds(c.caseId));
-      let softLanded = false;
-      let planMaxRounds: number | null = null;
-      if (last?.result) {
-        try {
-          const parsed = JSON.parse(last.result) as {
-            soft_landed?: unknown;
-            plan_max_rounds?: unknown;
-          };
-          softLanded = parsed.soft_landed === true;
-          if (typeof parsed.plan_max_rounds === "number" && Number.isInteger(parsed.plan_max_rounds)) {
-            planMaxRounds = parsed.plan_max_rounds;
-          }
-        } catch {
-          softLanded = false;
-          planMaxRounds = null;
-        }
-      }
+      const parsed = parseJsonResult(last?.result);
+      const softLanded = parsed?.["soft_landed"] === true;
+      const rawMax = parsed?.["plan_max_rounds"];
+      const planMaxRounds = typeof rawMax === "number" && Number.isInteger(rawMax) ? rawMax : null;
       const openWatchpoints =
         c.kind === "plan" && softLanded
           ? store
               .listFindings(c.caseId, "open")
               .filter((f) => f.severity === "blocker")
-              .map((f) => ({
-                id: f.findingId,
-                section: f.file,
-                claim: f.claim,
-              }))
+              .map((f) => ({ id: f.findingId, section: f.file, claim: f.claim }))
           : [];
       return {
         caseId: c.caseId,

@@ -10,14 +10,12 @@ import {
   resolveRepoRoot,
   runGitRaw,
 } from "../../../adapters/git/index.js";
-import { discoverOrcaModelCatalog } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
   pickOracleModel,
   resolveCrossFamilyConfig,
   totalLinesChanged,
-  type AvailableModel,
   type ChangedFileStat,
   type PolicyDecision,
   type PolicyEvent,
@@ -25,38 +23,14 @@ import {
 import { assessRisk } from "../../../kernel/risk.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { resolveAuthor, resolvePreviewPolicyDiff } from "./review-helpers.js";
+import {
+  parseNumstatZ,
+  resolveAuthor,
+  resolveAvailableModelsFromCtx,
+  resolvePreviewPolicyDiff,
+} from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
-
-function parseNumstatZ(raw: string): ChangedFileStat[] {
-  const tokens = raw.split("\0");
-  const out: ChangedFileStat[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
-    if (!entry) continue;
-    const parts = entry.split("\t");
-    if (parts.length < 3) continue;
-    const addedRaw = parts[0] ?? "0";
-    const deletedRaw = parts[1] ?? "0";
-    const pathPart = parts.slice(2).join("\t");
-    const added = addedRaw === "-" ? 0 : Number.parseInt(addedRaw, 10) || 0;
-    const deleted = deletedRaw === "-" ? 0 : Number.parseInt(deletedRaw, 10) || 0;
-    if (pathPart === "") {
-      // Rename/copy with -z: "\0<old>\0<new>"
-      const oldPath = tokens[i + 1];
-      const newPath = tokens[i + 2];
-      i += 2;
-      const target = newPath || oldPath;
-      if (target) {
-        out.push({ path: target, added, deleted });
-      }
-    } else {
-      out.push({ path: pathPart, added, deleted });
-    }
-  }
-  return out;
-}
 
 function countFileLines(filePath: string): number {
   try {
@@ -123,33 +97,6 @@ export function collectChangedFileStats(repoRoot: string): readonly ChangedFileS
     const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
     const diffRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
     return parseNumstatZ(diffRaw);
-  } catch {
-    return [];
-  }
-}
-
-async function resolveAvailableModels(ctx: CliRuntimeContext): Promise<readonly AvailableModel[]> {
-  if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
-    try {
-      const agents = await ctx.orca.listInstalledAgents();
-      const out: AvailableModel[] = [];
-      for (const agent of agents) {
-        const models = await ctx.orca.listModels(agent.id);
-        for (const m of models) {
-          out.push({ agent: m.agent, model: m.model, family: m.family });
-        }
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }
-  try {
-    return discoverOrcaModelCatalog().map((entry) => ({
-      agent: entry.agent,
-      model: entry.model,
-      family: entry.family,
-    }));
   } catch {
     return [];
   }
@@ -230,7 +177,7 @@ async function evaluatePolicyForRepo(
     l2Rules,
     glob,
   );
-  const available = await resolveAvailableModels(ctx);
+  const available = await resolveAvailableModelsFromCtx(ctx);
   const { authorAgent, authorFamily } = await resolveAuthor(ctx);
 
   const decision = decide(
@@ -287,9 +234,23 @@ async function evaluatePolicyForRepo(
   return okOutput(commandName, data, loaded.warnings);
 }
 
-function parseEventFlag(args: ParsedArgs): PolicyEvent | null {
+function requireEventFlag(
+  args: ParsedArgs,
+  cmd: string,
+):
+  | { readonly ok: true; readonly event: PolicyEvent }
+  | { readonly ok: false; readonly res: { readonly exitCode: number; readonly output: CliOutput } } {
   const raw = stringFlag(args.flags, "event") ?? "manual";
-  return VALID_POLICY_EVENTS.has(raw as PolicyEvent) ? (raw as PolicyEvent) : null;
+  if (VALID_POLICY_EVENTS.has(raw as PolicyEvent)) return { ok: true, event: raw as PolicyEvent };
+  return {
+    ok: false,
+    res: errorOutput(
+      cmd,
+      "INVALID_EVENT",
+      `Invalid --event "${raw}". Expected one of: push, pr_create, pr_merge, manual.`,
+      2,
+    ),
+  };
 }
 
 export async function handlePolicy(
@@ -306,39 +267,24 @@ export async function handlePolicy(
       "owlgate policy test --json",
     );
   }
-
-  const event = parseEventFlag(args);
-  if (!event) {
-    return errorOutput(
-      "policy test",
-      "INVALID_EVENT",
-      `Invalid --event "${stringFlag(args.flags, "event") ?? ""}". Expected one of: push, pr_create, pr_merge, manual.`,
-      2,
-    );
-  }
-
-  return evaluatePolicyForRepo(event, ctx, "policy test", stringFlag(args.flags, "repo-root"));
+  const ev = requireEventFlag(args, "policy test");
+  if (!ev.ok) return ev.res;
+  return evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"));
 }
 
 function extractPolicyTestPayload(stdinText: string): Record<string, unknown> | null {
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(stdinText);
+    const parsed: unknown = JSON.parse(stdinText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const cand =
+      obj["data"] && typeof obj["data"] === "object" && !Array.isArray(obj["data"])
+        ? (obj["data"] as Record<string, unknown>)
+        : obj;
+    return typeof cand["action"] === "string" && typeof cand["reason"] === "string" ? cand : null;
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
-  if (obj["data"] && typeof obj["data"] === "object" && !Array.isArray(obj["data"])) {
-    const data = obj["data"] as Record<string, unknown>;
-    if (typeof data["action"] === "string" && typeof data["reason"] === "string") {
-      return data;
-    }
-  }
-  if (typeof obj["action"] === "string" && typeof obj["reason"] === "string") {
-    return obj;
-  }
-  return null;
 }
 
 export async function handleWhy(
@@ -357,11 +303,7 @@ export async function handleWhy(
         2,
       );
     }
-    return okOutput("why", {
-      source: "policy_test_stdin",
-      ...payload,
-      summary: buildHumanSummary(payload),
-    });
+    return okOutput("why", { source: "policy_test_stdin", ...payload, summary: buildHumanSummary(payload) });
   }
 
   if (target) {
@@ -369,18 +311,18 @@ export async function handleWhy(
     try {
       const found = store.findByShaOrCaseId(target);
       if (found) {
-        const { caseRecord, round } = found;
+        const { caseRecord: c, round } = found;
         const payload: Record<string, unknown> = {
           source: "store",
-          caseId: caseRecord.caseId,
-          role: caseRecord.role,
-          kind: caseRecord.kind,
-          repo: caseRecord.repo,
-          branch: caseRecord.branch,
-          status: caseRecord.status,
-          round: round?.round ?? caseRecord.round,
-          headSha: round?.headSha ?? caseRecord.lastReviewedSha,
-          action: caseRecord.status,
+          caseId: c.caseId,
+          role: c.role,
+          kind: c.kind,
+          repo: c.repo,
+          branch: c.branch,
+          status: c.status,
+          round: round?.round ?? c.round,
+          headSha: round?.headSha ?? c.lastReviewedSha,
+          action: c.status,
           ruleIndex: round?.ruleIndex ?? null,
           reason: round?.reason ?? "",
           ...(round?.agent ? { agent: round.agent } : {}),
@@ -388,43 +330,27 @@ export async function handleWhy(
           ...(round?.effort ? { effort: round.effort } : {}),
           ...(round?.family ? { family: round.family } : {}),
         };
-        return okOutput("why", {
-          ...payload,
-          summary: buildHumanSummary(payload),
-        });
+        return okOutput("why", { ...payload, summary: buildHumanSummary(payload) });
       }
     } finally {
       store.close();
     }
   }
 
-  const event = parseEventFlag(args);
-  if (!event) {
-    return errorOutput(
-      "why",
-      "INVALID_EVENT",
-      `Invalid --event "${stringFlag(args.flags, "event") ?? ""}". Expected one of: push, pr_create, pr_merge, manual.`,
-      2,
-    );
-  }
-
-  const evaluated = await evaluatePolicyForRepo(event, ctx, "why", stringFlag(args.flags, "repo-root"));
-  if (evaluated.exitCode !== 0 || !evaluated.output.data) {
-    return evaluated;
-  }
-
-  const data = evaluated.output.data;
+  const ev = requireEventFlag(args, "why");
+  if (!ev.ok) return ev.res;
+  const evaluated = await evaluatePolicyForRepo(ev.event, ctx, "why", stringFlag(args.flags, "repo-root"));
+  if (evaluated.exitCode !== 0 || !evaluated.output.data) return evaluated;
   const warnings = target
     ? [`Phase 2 \`why\` explains current \`policy test\` output; stored lookup for "${target}" lands in Phase 3.`]
     : undefined;
-
   return okOutput(
     "why",
     {
       source: "policy_test",
       ...(target ? { requestedRef: target } : {}),
-      ...data,
-      summary: buildHumanSummary(data),
+      ...evaluated.output.data,
+      summary: buildHumanSummary(evaluated.output.data),
     },
     warnings,
   );

@@ -10,17 +10,12 @@ export type ModelCatalogEntry = OrcaModelInfo;
 export const MIN_ORCA_VERSION = "1.4.290";
 
 export function isOrcaVersionSupported(version: string): boolean {
-  const parse = (v: string): [number, number, number] | null => {
-    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
-  };
-  const current = parse(version);
-  const minimum = parse(MIN_ORCA_VERSION);
-  if (!current || !minimum) return false;
-  if (current[0] !== minimum[0]) return current[0] > minimum[0];
-  if (current[1] !== minimum[1]) return current[1] > minimum[1];
-  return current[2] >= minimum[2];
+  const parse = (v: string) => /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim())?.slice(1, 4).map(Number) ?? null;
+  const cur = parse(version);
+  const min = parse(MIN_ORCA_VERSION);
+  if (!cur || !min) return false;
+  for (let i = 0; i < 3; i += 1) if (cur[i] !== min[i]) return cur[i]! > min[i]!;
+  return true;
 }
 
 // GUI apps and non-login SSH shells do not put Orca's CLI dir on PATH, so probe known install paths.
@@ -135,54 +130,32 @@ export function discoverOrcaModelCatalog(
   execFn: OrcaExecFn = defaultOrcaExec,
 ): readonly ModelCatalogEntry[] {
   const envArgs = environment ? ["--environment", environment] : [];
-  const installedRaw = execFn(["agent", "installed", ...envArgs, "--json"]);
-  if (!installedRaw) return [];
-  const agents = parseInstalledAgents(installedRaw);
   const catalog: ModelCatalogEntry[] = [];
-  for (const agent of agents) {
+  for (const agent of listInstalledOrcaAgents(environment, execFn)) {
     if (!isSupportedGateAgent(agent.id)) continue;
     const modelsRaw = execFn(["agent", "models", "--agent", agent.id, ...envArgs, "--json"]);
-    if (!modelsRaw) continue;
-    catalog.push(...parseAgentModels(agent.id, modelsRaw));
+    if (modelsRaw) catalog.push(...parseAgentModels(agent.id, modelsRaw));
   }
   return catalog;
 }
 
 export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent[] {
-  let parsed: {
-    ok?: boolean;
-    result?: {
-      agents?: Array<{
-        agent?: unknown;
-        model?: unknown;
-        state?: unknown;
-        paneKey?: unknown;
-        title?: unknown;
-        orcaSessionId?: unknown;
-        sessionId?: unknown;
-      }>;
-    };
-  };
   try {
-    parsed = JSON.parse(jsonRaw) as typeof parsed;
+    const parsed = JSON.parse(jsonRaw) as { ok?: boolean; result?: { agents?: Record<string, unknown>[] } };
+    if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+    const out: OrcaWorktreeAgent[] = [];
+    for (const a of parsed.result.agents) {
+      if (typeof a["agent"] !== "string" || !a["agent"].trim()) continue;
+      const item: Record<string, string> = { agent: a["agent"] };
+      for (const k of ["model", "state", "paneKey", "title", "orcaSessionId", "sessionId"] as const) {
+        if (typeof a[k] === "string") item[k] = a[k];
+      }
+      out.push(item as unknown as OrcaWorktreeAgent);
+    }
+    return out;
   } catch {
     return [];
   }
-  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
-  const out: OrcaWorktreeAgent[] = [];
-  for (const a of parsed.result.agents) {
-    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
-    out.push({
-      agent: a.agent,
-      ...(typeof a.model === "string" ? { model: a.model } : {}),
-      ...(typeof a.state === "string" ? { state: a.state } : {}),
-      ...(typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {}),
-      ...(typeof a.title === "string" ? { title: a.title } : {}),
-      ...(typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {}),
-      ...(typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}),
-    });
-  }
-  return out;
 }
 
 export function listOrcaWorktreeAgents(
@@ -190,8 +163,7 @@ export function listOrcaWorktreeAgents(
   execFn: OrcaExecFn = defaultOrcaExec,
 ): readonly OrcaWorktreeAgent[] {
   const raw = execFn(["agent", "list", "--worktree", worktree, "--json"]);
-  if (!raw) return [];
-  return parseWorktreeAgents(raw);
+  return raw ? parseWorktreeAgents(raw) : [];
 }
 
 export { OrcaCliPort, type OrcaCliPortOptions } from "./port.js";

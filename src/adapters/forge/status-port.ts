@@ -44,299 +44,68 @@ function normalizeStandardState(state: string | undefined): CommitStatusRecord["
   return "missing";
 }
 
-export class GitHubForgePort implements ForgePort {
-  readonly kind = "github" as const;
-  private readonly apiBaseUrl: string;
-  private readonly repo: string;
-  private readonly token: string | null;
-  private readonly fetchFn: FetchLike;
+abstract class BaseHttpForgePort implements ForgePort {
+  abstract readonly kind: ForgeKind;
+  protected readonly apiBaseUrl: string;
+  protected readonly repo: string;
+  protected readonly token: string | null;
+  protected readonly fetchFn: FetchLike;
 
-  constructor(options: ForgePortOptions = {}) {
-    this.apiBaseUrl = trimTrailingSlash(options.apiBaseUrl ?? "https://api.github.com");
+  constructor(options: ForgePortOptions, defaultApiBaseUrl: string) {
+    this.apiBaseUrl = trimTrailingSlash(options.apiBaseUrl ?? defaultApiBaseUrl);
     this.repo = options.repo ?? "";
     this.token = options.token ?? null;
     this.fetchFn = options.fetchFn ?? defaultFetch();
   }
 
-  private headers(): Record<string, string> {
-    return {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-    };
+  protected abstract headers(): Record<string, string>;
+
+  protected async postJsonStatus(
+    url: string,
+    payload: Record<string, unknown>,
+    label: string,
+  ): Promise<CommitStatusResult> {
+    const res = await this.fetchFn(url, {
+      method: "POST",
+      headers: { ...this.headers(), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      return { ok: false, message: `${label} status API HTTP ${res.status}: ${detail.slice(0, 200)}` };
+    }
+    return { ok: true };
   }
 
-  async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
-    if (!this.repo) return { ok: false, message: "GitHub repo slug missing" };
-    if (!this.token) return { ok: false, message: "GitHub token unavailable" };
-    const res = await this.fetchFn(
+  protected async getJson<T>(url: string): Promise<T | null> {
+    const res = await this.fetchFn(url, { method: "GET", headers: this.headers() });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  }
+
+  protected postStandardCommitStatus(
+    input: CommitStatusInput,
+    maxDesc: number,
+    label: string,
+  ): Promise<CommitStatusResult> {
+    return this.postJsonStatus(
       `${this.apiBaseUrl}/repos/${this.repo}/statuses/${input.sha}`,
       {
-        method: "POST",
-        headers: { ...this.headers(), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          state: input.state,
-          context: input.context,
-          description: input.description.slice(0, 140),
-          ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
-        }),
+        state: input.state,
+        context: input.context,
+        description: input.description.slice(0, maxDesc),
+        ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
       },
+      label,
     );
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      return { ok: false, message: `GitHub status API HTTP ${res.status}: ${detail.slice(0, 200)}` };
-    }
-    return { ok: true };
   }
 
-  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
-    if (!this.repo) return null;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/commits/${sha}/status`,
-      { method: "GET", headers: this.headers() },
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      statuses?: Array<{
-        context?: string;
-        state?: string;
-        description?: string;
-        updated_at?: string;
-      }>;
-    };
-    const match = data.statuses?.find((s) => s.context === context);
-    if (!match) return null;
-    return {
-      sha,
-      context,
-      state: normalizeStandardState(match.state),
-      description: match.description ?? "",
-      ...(match.updated_at ? { updatedAt: match.updated_at } : {}),
-    };
-  }
-
-  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
-    const manualSteps = [
-      `GitHub -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection rule for "${branch}" -> Require status checks to pass -> add "${context}".`,
-    ];
-    if (!this.repo || !this.token) {
-      return { configured: false, manualSteps };
-    }
-    const baseHeaders = this.headers();
-    const curRes = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`,
-      { method: "GET", headers: baseHeaders },
-    );
-    const existing: string[] = [];
-    if (curRes.ok) {
-      const data = (await curRes.json()) as {
-        contexts?: string[];
-        checks?: Array<{ context?: string }>;
-      };
-      if (Array.isArray(data.contexts)) existing.push(...data.contexts);
-      if (Array.isArray(data.checks)) {
-        for (const c of data.checks) {
-          if (c.context) existing.push(c.context);
-        }
-      }
-    }
-    const contexts = Array.from(new Set([...existing, context]));
-    const patchRes = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`,
-      {
-        method: "PATCH",
-        headers: { ...baseHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({ strict: true, contexts }),
-      },
-    );
-    if (patchRes.ok) {
-      return { configured: true, manualSteps: [] };
-    }
-    return { configured: false, manualSteps };
-  }
-
-  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
-    if (!this.repo) return null;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`,
-      { method: "GET", headers: this.headers() },
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      number?: number;
-      state?: string;
-      merged?: boolean;
-      head?: { sha?: string; ref?: string };
-      base?: { ref?: string };
-    };
-    return {
-      number: String(data.number ?? prRef),
-      headSha: data.head?.sha ?? "",
-      ...(data.head?.ref ? { headBranch: data.head.ref } : {}),
-      baseBranch: data.base?.ref ?? "",
-      state: data.merged ? "merged" : data.state === "closed" ? "closed" : "open",
-    };
-  }
-}
-
-export class GitLabForgePort implements ForgePort {
-  readonly kind = "gitlab" as const;
-  private readonly apiBaseUrl: string;
-  private readonly encodedProject: string;
-  private readonly projectPath: string;
-  private readonly token: string | null;
-  private readonly fetchFn: FetchLike;
-
-  constructor(options: ForgePortOptions = {}) {
-    this.apiBaseUrl = trimTrailingSlash(options.apiBaseUrl ?? "https://gitlab.com/api/v4");
-    this.projectPath = options.repo ?? "";
-    this.encodedProject = this.projectPath ? encodeURIComponent(this.projectPath) : "";
-    this.token = options.token ?? null;
-    this.fetchFn = options.fetchFn ?? defaultFetch();
-  }
-
-  private headers(): Record<string, string> {
-    return {
-      Accept: "application/json",
-      ...(this.token ? { "PRIVATE-TOKEN": this.token } : {}),
-    };
-  }
-
-  async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
-    if (!this.encodedProject) return { ok: false, message: "GitLab project path missing" };
-    if (!this.token) return { ok: false, message: "GitLab token unavailable" };
-    const glState = input.state === "failure" ? "failed" : input.state;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/projects/${this.encodedProject}/statuses/${input.sha}`,
-      {
-        method: "POST",
-        headers: { ...this.headers(), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          state: glState,
-          name: input.context,
-          description: input.description.slice(0, 255),
-          ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
-        }),
-      },
-    );
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      return { ok: false, message: `GitLab status API HTTP ${res.status}: ${detail.slice(0, 200)}` };
-    }
-    return { ok: true };
-  }
-
-  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
-    if (!this.encodedProject) return null;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/projects/${this.encodedProject}/repository/commits/${sha}/statuses?name=${encodeURIComponent(context)}`,
-      { method: "GET", headers: this.headers() },
-    );
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{
-      name?: string;
-      status?: string;
-      description?: string;
-      finished_at?: string;
-      created_at?: string;
-    }>;
-    const match = Array.isArray(rows) ? rows.find((r) => r.name === context) ?? rows[0] : undefined;
-    if (!match) return null;
-    const updatedAt = match.finished_at ?? match.created_at;
-    return {
-      sha,
-      context,
-      state: normalizeGitLabState(match.status),
-      description: match.description ?? "",
-      ...(updatedAt ? { updatedAt } : {}),
-    };
-  }
-
-  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
-    return {
-      configured: false,
-      manualSteps: [
-        `GitLab -> ${this.projectPath || "<group/project>"} -> Settings -> Merge requests -> enable "Pipelines must succeed" and protect branch "${branch}" requiring "${context}".`,
-      ],
-    };
-  }
-
-  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
-    if (!this.encodedProject) return null;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/projects/${this.encodedProject}/merge_requests/${prRef}`,
-      { method: "GET", headers: this.headers() },
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      iid?: number;
-      sha?: string;
-      source_branch?: string;
-      target_branch?: string;
-      state?: string;
-    };
-    return {
-      number: String(data.iid ?? prRef),
-      headSha: data.sha ?? "",
-      ...(data.source_branch ? { headBranch: data.source_branch } : {}),
-      baseBranch: data.target_branch ?? "",
-      state: data.state === "merged" ? "merged" : data.state === "closed" ? "closed" : "open",
-    };
-  }
-}
-
-export class GiteaForgePort implements ForgePort {
-  readonly kind = "gitea" as const;
-  private readonly apiBaseUrl: string;
-  private readonly repo: string;
-  private readonly token: string | null;
-  private readonly fetchFn: FetchLike;
-
-  constructor(options: ForgePortOptions = {}) {
-    this.apiBaseUrl = trimTrailingSlash(options.apiBaseUrl ?? "");
-    this.repo = options.repo ?? "";
-    this.token = options.token ?? null;
-    this.fetchFn = options.fetchFn ?? defaultFetch();
-  }
-
-  private headers(): Record<string, string> {
-    return {
-      Accept: "application/json",
-      ...(this.token ? { Authorization: `token ${this.token}` } : {}),
-    };
-  }
-
-  async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
-    if (!this.apiBaseUrl || !this.repo) return { ok: false, message: "Gitea API base or repo missing" };
-    if (!this.token) return { ok: false, message: "Gitea token unavailable" };
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/statuses/${input.sha}`,
-      {
-        method: "POST",
-        headers: { ...this.headers(), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          state: input.state,
-          context: input.context,
-          description: input.description.slice(0, 255),
-          ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
-        }),
-      },
-    );
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      return { ok: false, message: `Gitea status API HTTP ${res.status}: ${detail.slice(0, 200)}` };
-    }
-    return { ok: true };
-  }
-
-  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
-    if (!this.apiBaseUrl || !this.repo) return null;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/commits/${sha}/status`,
-      { method: "GET", headers: this.headers() },
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
+  protected async getStandardCommitStatus(
+    sha: string,
+    context: string,
+    url: string,
+  ): Promise<CommitStatusRecord | null> {
+    const data = await this.getJson<{
       statuses?: Array<{
         context?: string;
         status?: string;
@@ -344,8 +113,8 @@ export class GiteaForgePort implements ForgePort {
         description?: string;
         updated_at?: string;
       }>;
-    };
-    const match = data.statuses?.find((s) => s.context === context);
+    }>(url);
+    const match = data?.statuses?.find((s) => s.context === context);
     if (!match) return null;
     return {
       sha,
@@ -356,50 +125,15 @@ export class GiteaForgePort implements ForgePort {
     };
   }
 
-  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
-    const manualSteps = [
-      `Gitea -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection "${branch}" -> Enable Status Check -> add "${context}".`,
-    ];
-    if (!this.apiBaseUrl || !this.repo || !this.token) {
-      return { configured: false, manualSteps };
-    }
-    const headers = this.headers();
-    const curRes = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/branch_protections/${encodeURIComponent(branch)}`,
-      { method: "GET", headers },
-    );
-    const existing: string[] = [];
-    if (curRes.ok) {
-      const data = (await curRes.json()) as { status_check_contexts?: string[] };
-      if (Array.isArray(data.status_check_contexts)) existing.push(...data.status_check_contexts);
-    }
-    const contexts = Array.from(new Set([...existing, context]));
-    const patchRes = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/branch_protections/${encodeURIComponent(branch)}`,
-      {
-        method: "PATCH",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ enable_status_check: true, status_check_contexts: contexts }),
-      },
-    );
-    if (patchRes.ok) return { configured: true, manualSteps: [] };
-    return { configured: false, manualSteps };
-  }
-
-  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
-    if (!this.apiBaseUrl || !this.repo) return null;
-    const res = await this.fetchFn(
-      `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`,
-      { method: "GET", headers: this.headers() },
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
+  protected async getStandardPullRequest(prRef: string, url: string): Promise<PullRequestInfo | null> {
+    const data = await this.getJson<{
       number?: number;
       state?: string;
       merged?: boolean;
       head?: { sha?: string; ref?: string };
       base?: { ref?: string };
-    };
+    }>(url);
+    if (!data) return null;
     return {
       number: String(data.number ?? prRef),
       headSha: data.head?.sha ?? "",
@@ -408,29 +142,197 @@ export class GiteaForgePort implements ForgePort {
       state: data.merged ? "merged" : data.state === "closed" ? "closed" : "open",
     };
   }
+
+  protected async patchRequiredCheck(
+    url: string,
+    context: string,
+    manualSteps: readonly string[],
+    extractExisting: (data: Record<string, unknown>) => readonly string[],
+    buildBody: (contexts: readonly string[]) => Record<string, unknown>,
+  ): Promise<RequireStatusResult> {
+    const cur = await this.getJson<Record<string, unknown>>(url);
+    const contexts = Array.from(new Set([...(cur ? extractExisting(cur) : []), context]));
+    const patchRes = await this.fetchFn(url, {
+      method: "PATCH",
+      headers: { ...this.headers(), "Content-Type": "application/json" },
+      body: JSON.stringify(buildBody(contexts)),
+    });
+    return patchRes.ok ? { configured: true, manualSteps: [] } : { configured: false, manualSteps };
+  }
+
+  abstract setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
+  abstract getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null>;
+  abstract requireStatus(branch: string, context: string): Promise<RequireStatusResult>;
+  abstract getPullRequest(prRef: string): Promise<PullRequestInfo | null>;
+}
+
+export class GitHubForgePort extends BaseHttpForgePort {
+  readonly kind = "github" as const;
+  constructor(options: ForgePortOptions = {}) {
+    super(options, "https://api.github.com");
+  }
+  protected headers(): Record<string, string> {
+    return {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+    };
+  }
+  async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
+    if (!this.repo) return { ok: false, message: "GitHub repo slug missing" };
+    if (!this.token) return { ok: false, message: "GitHub token unavailable" };
+    return this.postStandardCommitStatus(input, 140, "GitHub");
+  }
+  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
+    return this.repo
+      ? this.getStandardCommitStatus(sha, context, `${this.apiBaseUrl}/repos/${this.repo}/commits/${sha}/status`)
+      : null;
+  }
+  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
+    const manualSteps = [
+      `GitHub -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection rule for "${branch}" -> Require status checks to pass -> add "${context}".`,
+    ];
+    if (!this.repo || !this.token) return { configured: false, manualSteps };
+    return this.patchRequiredCheck(
+      `${this.apiBaseUrl}/repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`,
+      context,
+      manualSteps,
+      (data) => [
+        ...(Array.isArray(data["contexts"]) ? (data["contexts"] as string[]) : []),
+        ...(Array.isArray(data["checks"])
+          ? (data["checks"] as Array<{ context?: string }>).flatMap((c) => (c.context ? [c.context] : []))
+          : []),
+      ],
+      (contexts) => ({ strict: true, contexts }),
+    );
+  }
+  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
+    return this.repo
+      ? this.getStandardPullRequest(prRef, `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`)
+      : null;
+  }
+}
+
+export class GitLabForgePort extends BaseHttpForgePort {
+  readonly kind = "gitlab" as const;
+  private readonly encodedProject: string;
+  constructor(options: ForgePortOptions = {}) {
+    super(options, "https://gitlab.com/api/v4");
+    this.encodedProject = this.repo ? encodeURIComponent(this.repo) : "";
+  }
+  protected headers(): Record<string, string> {
+    return { Accept: "application/json", ...(this.token ? { "PRIVATE-TOKEN": this.token } : {}) };
+  }
+  async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
+    if (!this.encodedProject) return { ok: false, message: "GitLab project path missing" };
+    if (!this.token) return { ok: false, message: "GitLab token unavailable" };
+    return this.postJsonStatus(
+      `${this.apiBaseUrl}/projects/${this.encodedProject}/statuses/${input.sha}`,
+      {
+        state: input.state === "failure" ? "failed" : input.state,
+        name: input.context,
+        description: input.description.slice(0, 255),
+        ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
+      },
+      "GitLab",
+    );
+  }
+  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
+    if (!this.encodedProject) return null;
+    const rows = await this.getJson<
+      Array<{ name?: string; status?: string; description?: string; finished_at?: string; created_at?: string }>
+    >(
+      `${this.apiBaseUrl}/projects/${this.encodedProject}/repository/commits/${sha}/statuses?` +
+        `name=${encodeURIComponent(context)}`,
+    );
+    const match = Array.isArray(rows) ? (rows.find((r) => r.name === context) ?? rows[0]) : undefined;
+    if (!match) return null;
+    const updatedAt = match.finished_at ?? match.created_at;
+    return {
+      sha,
+      context,
+      state: normalizeGitLabState(match.status),
+      description: match.description ?? "",
+      ...(updatedAt ? { updatedAt } : {}),
+    };
+  }
+  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
+    return {
+      configured: false,
+      manualSteps: [
+        `GitLab -> ${this.repo || "<group/project>"} -> Settings -> Merge requests -> enable "Pipelines must succeed" and protect branch "${branch}" requiring "${context}".`,
+      ],
+    };
+  }
+  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
+    if (!this.encodedProject) return null;
+    const data = await this.getJson<{
+      iid?: number;
+      sha?: string;
+      source_branch?: string;
+      target_branch?: string;
+      state?: string;
+    }>(`${this.apiBaseUrl}/projects/${this.encodedProject}/merge_requests/${prRef}`);
+    if (!data) return null;
+    return {
+      number: String(data.iid ?? prRef),
+      headSha: data.sha ?? "",
+      ...(data.source_branch ? { headBranch: data.source_branch } : {}),
+      baseBranch: data.target_branch ?? "",
+      state: data.state === "merged" ? "merged" : data.state === "closed" ? "closed" : "open",
+    };
+  }
+}
+
+export class GiteaForgePort extends BaseHttpForgePort {
+  readonly kind = "gitea" as const;
+  constructor(options: ForgePortOptions = {}) {
+    super(options, "");
+  }
+  protected headers(): Record<string, string> {
+    return { Accept: "application/json", ...(this.token ? { Authorization: `token ${this.token}` } : {}) };
+  }
+  async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
+    if (!this.apiBaseUrl || !this.repo) return { ok: false, message: "Gitea API base or repo missing" };
+    if (!this.token) return { ok: false, message: "Gitea token unavailable" };
+    return this.postStandardCommitStatus(input, 255, "Gitea");
+  }
+  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
+    return this.apiBaseUrl && this.repo
+      ? this.getStandardCommitStatus(sha, context, `${this.apiBaseUrl}/repos/${this.repo}/commits/${sha}/status`)
+      : null;
+  }
+  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
+    const manualSteps = [
+      `Gitea -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection "${branch}" -> Enable Status Check -> add "${context}".`,
+    ];
+    if (!this.apiBaseUrl || !this.repo || !this.token) return { configured: false, manualSteps };
+    return this.patchRequiredCheck(
+      `${this.apiBaseUrl}/repos/${this.repo}/branch_protections/${encodeURIComponent(branch)}`,
+      context,
+      manualSteps,
+      (data) => (Array.isArray(data["status_check_contexts"]) ? (data["status_check_contexts"] as string[]) : []),
+      (contexts) => ({ enable_status_check: true, status_check_contexts: contexts }),
+    );
+  }
+  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
+    return this.apiBaseUrl && this.repo
+      ? this.getStandardPullRequest(prRef, `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`)
+      : null;
+  }
 }
 
 export class GenericGitForgePort implements ForgePort {
   readonly kind = "generic-git" as const;
-
   async setCommitStatus(_input: CommitStatusInput): Promise<CommitStatusResult> {
-    return {
-      ok: false,
-      message: "generic-git 远端不支持提交状态检查，仅提供本地 pre-push 软拦截。",
-    };
+    return { ok: false, message: "generic-git 远端不支持提交状态检查，仅提供本地 pre-push 软拦截。" };
   }
-
   async getCommitStatus(_sha: string, _context: string): Promise<CommitStatusRecord | null> {
     return null;
   }
-
   async requireStatus(_branch: string, _context: string): Promise<RequireStatusResult> {
-    return {
-      configured: false,
-      manualSteps: ["纯 git 远端不支持必需状态检查，只能软拦截（依赖本地 pre-push）。"],
-    };
+    return { configured: false, manualSteps: ["纯 git 远端不支持必需状态检查，只能软拦截（依赖本地 pre-push）。"] };
   }
-
   async getPullRequest(_prRef: string): Promise<PullRequestInfo | null> {
     return null;
   }

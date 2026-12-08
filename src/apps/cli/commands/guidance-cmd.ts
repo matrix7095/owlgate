@@ -208,6 +208,15 @@ function resolveTargetAgents(
   };
 }
 
+function setGuidanceSetting(dbPath: string, value: "0" | "1"): void {
+  const store = new SqliteV1Store(dbPath);
+  try {
+    store.setSetting("guidance", value);
+  } finally {
+    store.close();
+  }
+}
+
 export async function handleGuidance(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
@@ -230,38 +239,34 @@ export async function handleGuidance(
     ...(extraOpts?.launcherInput ? { launcherInput: extraOpts.launcherInput } : {}),
     ...(extraOpts?.openCodexSession ? { openCodexSession: extraOpts.openCodexSession } : {}),
   };
-
-  if (sub === "status") {
+  const renderResult = (
+    extraData: Record<string, unknown> = {},
+    warnings?: readonly string[],
+    extraLines: readonly string[] = [],
+  ) => {
     const status = buildGuidanceStatus(baseOpts);
-    const res = okOutput("guidance", { ...status });
-    return { ...res, plainText: formatGuidanceStatusText(status) };
-  }
+    return {
+      ...okOutput("guidance", { ...extraData, ...status }, warnings),
+      plainText: `${formatGuidanceStatusText(status)}${extraLines.length > 0 ? `${extraLines.join("\n")}\n` : ""}`,
+    };
+  };
 
+  if (sub === "status") return renderResult();
   if (sub === "on" || sub === "off") {
-    const store = new SqliteV1Store(dbPath);
-    try {
-      store.setSetting("guidance", sub === "on" ? "1" : "0");
-    } finally {
-      store.close();
-    }
-    const status = buildGuidanceStatus(baseOpts);
-    const res = okOutput("guidance", { action: sub, ...status });
-    return { ...res, plainText: formatGuidanceStatusText(status) };
+    setGuidanceSetting(dbPath, sub === "on" ? "1" : "0");
+    return renderResult({ action: sub });
   }
-
   if (sub === "install" || sub === "uninstall") {
-    const explicitAgent = stringFlag(args.flags, "agent");
-    const installed = discoverInstalledAgentsForGuidance(baseOpts);
-    const targetRes = resolveTargetAgents(explicitAgent, installed);
-    if (!targetRes.ok) {
-      return errorOutput("guidance", "UNSUPPORTED_AGENT", targetRes.error, 2);
-    }
+    const targetRes = resolveTargetAgents(
+      stringFlag(args.flags, "agent"),
+      discoverInstalledAgentsForGuidance(baseOpts),
+    );
+    if (!targetRes.ok) return errorOutput("guidance", "UNSUPPORTED_AGENT", targetRes.error, 2);
 
     const updatedPaths: string[] = [];
     const warnings: string[] = [];
     let preservedInertSlots = 0;
     let codexTrust: CodexTrustReceipt | undefined;
-
     for (const agentId of targetRes.targets) {
       const res =
         sub === "install"
@@ -270,52 +275,31 @@ export async function handleGuidance(
       updatedPaths.push(...res.updatedPaths);
       preservedInertSlots += res.preservedInertSlots;
       warnings.push(...res.warnings);
-      if (res.codexPending) {
-        codexTrust = await trustInstalledCodexHooks(res.codexPending, baseOpts);
-      }
+      if (res.codexPending) codexTrust = await trustInstalledCodexHooks(res.codexPending, baseOpts);
     }
-
     if (targetRes.targets.length === 0) {
       warnings.push(
-        sub === "install"
-          ? "当前主机未检测到支持自动提醒的已安装 Agent，未写入任何客户端配置。"
-          : "当前主机未检测到支持自动提醒的已安装 Agent，未修改任何客户端配置。",
+        `当前主机未检测到支持自动提醒的已安装 Agent，未${sub === "install" ? "写入" : "修改"}任何客户端配置。`,
       );
+    } else if (sub === "install") {
+      setGuidanceSetting(dbPath, "1");
     }
-
-    if (sub === "install" && targetRes.targets.length > 0) {
-      const store = new SqliteV1Store(dbPath);
-      try {
-        store.setSetting("guidance", "1");
-      } finally {
-        store.close();
-      }
-    }
-
-    const status = buildGuidanceStatus(baseOpts);
-    const res = okOutput(
-      "guidance",
+    return renderResult(
       {
         action: sub,
         targets: targetRes.targets,
         updatedPaths,
         preservedInertSlots,
         ...(codexTrust ? { codexTrust } : {}),
-        ...status,
       },
       warnings,
+      [
+        ...(updatedPaths.length > 0 ? [`已更新：${updatedPaths.join("、")}`] : []),
+        ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []),
+        ...warnings.map((w) => `注意：${w}`),
+      ],
     );
-    const extraLines = [
-      ...(updatedPaths.length > 0 ? [`已更新：${updatedPaths.join("、")}`] : []),
-      ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []),
-      ...warnings.map((w) => `注意：${w}`),
-    ];
-    return {
-      ...res,
-      plainText: `${formatGuidanceStatusText(status)}${extraLines.length > 0 ? `${extraLines.join("\n")}\n` : ""}`,
-    };
   }
-
   return errorOutput(
     "guidance",
     "INVALID_SUBCOMMAND",
