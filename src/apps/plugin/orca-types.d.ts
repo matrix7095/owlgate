@@ -308,6 +308,18 @@ declare module "orca" {
     readonly label?: string;
   }
 
+  export interface FieldProps extends OrcaCommonProps {
+    readonly label: string;
+    readonly description?: string;
+    readonly error?: string;
+    readonly required?: boolean;
+  }
+
+  export interface ToolbarProps extends OrcaCommonProps {
+    readonly label: string;
+    readonly gap?: OrcaGap;
+  }
+
   export function Stack(props: StackProps): unknown;
   export function Row(props: RowProps): unknown;
   export function Box(props: BoxProps): unknown;
@@ -343,6 +355,8 @@ declare module "orca" {
   export function Spinner(props: SpinnerProps): unknown;
   export function Skeleton(props: SkeletonProps): unknown;
   export function RelativeTime(props: RelativeTimeProps): unknown;
+  export function Field(props: FieldProps): unknown;
+  export function Toolbar(props: ToolbarProps): unknown;
   export function Separator(props: SeparatorProps): unknown;
   export const files: {
     saveAs(options: {

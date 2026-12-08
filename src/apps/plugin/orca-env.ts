@@ -33,6 +33,7 @@ export interface OrcaCliHostEntry {
 export interface RepoOptionView {
   readonly path: string;
   readonly name: string;
+  readonly hasOverride?: boolean;
 }
 
 export interface ModelOptionView {

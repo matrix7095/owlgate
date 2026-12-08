@@ -101,6 +101,7 @@ function loadV1PanelHarness(
     CodeView: "CodeView",
     Collapsible: "Collapsible",
     EmptyState: "EmptyState",
+    Field: "Field",
     Heading: "Heading",
     IconButton: "IconButton",
     Image: "Image",
@@ -119,6 +120,7 @@ function loadV1PanelHarness(
     Tab: "Tab",
     Tabs: "Tabs",
     Text: "Text",
+    Toolbar: "Toolbar",
   };
 
   const mod = { exports: {} as Record<string, unknown> };
@@ -963,7 +965,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(dismissBtn).toBeDefined();
     (dismissBtn!.props["onPress"] as () => void)();
 
-    // 4. Open Settings via bottom-right gear button -> 3 sub-tabs (models / policy / system)
+    // 4. Open Settings via bottom-right gear button -> Toolbar with 3 segmented buttons (审查 / 规则 / 系统)
     const gearBtn = findNodes(
       Panel(),
       (n) => n.type === "IconButton" && n.props["icon"] === "settings",
@@ -971,17 +973,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (gearBtn.props["onPress"] as () => void)();
     await Promise.resolve();
     const settingsTree = Panel();
-    const settingsTabs = findNodes(settingsTree, (n) => n.type === "Tab");
-    expect(settingsTabs.map((t) => t.props["value"])).toEqual(["models", "policy", "system"]);
+    const settingsToolbar = findNodes(settingsTree, (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0];
+    expect(settingsToolbar).toBeDefined();
+    expect(findNodes(settingsTree, (n) => n.type === "Tabs" && n.props["label"] === "设置项")).toHaveLength(0);
+    const settingsBtns = findNodes(settingsToolbar, (n) => n.type === "Button");
+    expect(settingsBtns.map((b) => collectText(b))).toEqual(["审查", "规则", "系统"]);
+    expect(settingsBtns[0]!.props["variant"]).toBe("solid");
+    expect(settingsBtns[1]!.props["variant"]).toBe("ghost");
     const settingsText = collectText(settingsTree);
     expect(settingsText).toContain("← 设置");
     expect(settingsText).toContain("3 个模型");
-    // ZERO yellow Callouts inside Models tab even when partial model catalog warning existed!
+    // ZERO yellow Callouts inside Review view even when partial model catalog warning existed!
     expect(findNodes(settingsTree, (n) => n.type === "Callout")).toHaveLength(0);
     expect(settingsText).not.toContain("模型目录读取提示");
     expect(settingsText).not.toContain("claude: claude:");
 
-    // 5. Open Oracle candidate 1 picker in Models tab -> verify PNG icons & plain Chinese effort
+    // 5. Open Oracle candidate 1 picker in Review view -> verify PNG icons & plain Chinese effort
     const oracleCandItem = findNodes(
       settingsTree,
       (n) => n.type === "ListItem" && collectText(n).includes("Claude Opus 5.5") && collectText(n).includes("切换"),
@@ -998,26 +1005,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(effortSel).toBeDefined();
     (effortSel!.props["onChange"] as (v: string) => void)("high");
 
-    // 6. Policy tab inside Settings: plain-Chinese rules, dry-run with brand icon, enforce/family/presence/save
-    const policyText = collectText(Panel());
-    expect(policyText).toContain("高风险改动（L2 红线）");
-    expect(policyText).toContain("人工确认");
-    expect(policyText).toContain("仅改动文档或变更记录");
-    expect(policyText).toContain("跳过审查");
-    expect(policyText).toContain("其余代码改动（兜底）");
-    expect(policyText).toContain("标准审查");
-
-    const testBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("试跑当前改动"))[0];
-    expect(testBtn).toBeDefined();
-    await (testBtn!.props["onPress"] as () => Promise<void>)();
-    await Promise.resolve();
-    const afterPolicyTree = Panel();
-    const afterPolicyText = collectText(afterPolicyTree);
-    expect(afterPolicyText).toContain("试跑结果");
-    expect(afterPolicyText).toContain("其余代码改动（兜底）");
-    expect(afterPolicyText).toContain("GPT-6.2 Astra");
-    expect(afterPolicyText).toContain("跨家族");
-
     const enforceSwitch = findNodes(
       Panel(),
       (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
@@ -1027,7 +1014,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const familySel = findNodes(
       Panel(),
-      (n) => n.type === "Select" && n.props["label"] === "跨家族审查策略",
+      (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族",
     )[0];
     expect(familySel).toBeDefined();
     (familySel!.props["onChange"] as (v: string) => void)("require_cross");
@@ -1040,25 +1027,52 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(savedPayloads[0]).toEqual(
       expect.objectContaining({
         hostId: "local",
-        repoRoot: "/repo",
+        scope: "global",
         patch: expect.objectContaining({
           enforce: false,
-          review: expect.objectContaining({ reviewer_family: "require_cross" }),
+          cross_family: expect.objectContaining({ reviewer: "require_cross" }),
         }),
       }),
     );
 
-    // Pause (in footer) works cleanly; Presence moved from Policy tab to System tab
-    const policyTabNode = findNodes(Panel(), (n) => n.type === "Tab" && n.props["value"] === "policy")[0]!;
-    expect(findNodes(policyTabNode, (n) => n.type === "Select" && n.props["label"] === "休息托管")).toHaveLength(0);
+    // 6. Rules view inside Settings: plain-Chinese rules, disabled dry-run under global scope, enabled under repo scope
+    const rulesSegBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).startsWith("规则"))[0]!;
+    (rulesSegBtn.props["onPress"] as () => void)();
+    const rulesGlobalTree = Panel();
+    const policyText = collectText(rulesGlobalTree);
+    expect(policyText).toContain("高风险改动（L2 红线）");
+    expect(policyText).toContain("人工确认");
+    expect(policyText).toContain("仅改动文档或变更记录");
+    expect(policyText).toContain("跳过审查");
+    expect(policyText).toContain("其余代码改动（兜底）");
+    expect(policyText).toContain("标准审查");
+    expect(policyText).toContain("选择一个仓库后可试跑");
+    expect(findNodes(rulesGlobalTree, (n) => n.type === "Select" && n.props["label"] === "休息托管")).toHaveLength(0);
+    const disabledTestBtn = findNodes(rulesGlobalTree, (n) => n.type === "Button" && collectText(n).includes("试跑当前改动"))[0]!;
+    expect(disabledTestBtn.props["disabled"]).toBe(true);
+
+    const scopeSel = findNodes(rulesGlobalTree, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (scopeSel.props["onChange"] as (v: string) => void)("/repo");
+    await Promise.resolve();
+    const testBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("试跑当前改动"))[0];
+    expect(testBtn).toBeDefined();
+    expect(testBtn!.props["disabled"]).toBe(false);
+    await (testBtn!.props["onPress"] as () => Promise<void>)();
+    await Promise.resolve();
+    const afterPolicyTree = Panel();
+    const afterPolicyText = collectText(afterPolicyTree);
+    expect(afterPolicyText).toContain("试跑结果");
+    expect(afterPolicyText).toContain("其余代码改动（兜底）");
+    expect(afterPolicyText).toContain("GPT-6.2 Astra");
+    expect(afterPolicyText).toContain("跨家族");
 
     const pauseBtn = findNodes(Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0];
     await (pauseBtn!.props["onPress"] as () => Promise<void>)();
     expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
 
-    // 7. System tab inside Settings: Connection (with Presence), Version, Policy Sources, Model Catalog, Diagnostics, Prompts
-    const settingsTabCtrl = findNodes(Panel(), (n) => n.type === "Tabs" && n.props["label"] === "设置项")[0]!;
-    (settingsTabCtrl.props["onChange"] as (v: string) => void)("system");
+    // 7. System view inside Settings: Connection (with Presence), Version, Policy Sources, Model Catalog, Diagnostics, Prompts
+    const sysSegBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!;
+    (sysSegBtn.props["onPress"] as () => void)();
     await Promise.resolve();
     await Promise.resolve();
     const sysTree = Panel();
@@ -1299,7 +1313,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
       (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
       await Promise.resolve();
-      (findNodes(h.Panel(), (n) => n.type === "Tabs" && n.props["label"] === "设置项")[0]!.props["onChange"] as (v: string) => void)("system");
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
       await Promise.resolve(); await Promise.resolve();
       return h;
     };
@@ -1344,5 +1358,95 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(localTxt).not.toContain("最近 ");
     expect(localTxt).not.toContain("版本过旧");
     expect(findNodes(localTree, (n) => n.type === "Button" && collectText(n).includes("测速"))).toHaveLength(0);
+  });
+
+  it("supports Settings scope grouping, dirty guard, candidate cards, inheritance actions, and POLICY_CONFLICT reload", async () => {
+    const unsetCalls: unknown[] = [];
+    const promoteCalls: unknown[] = [];
+    const saveCalls: unknown[] = [];
+    const globalPol = {
+      source: "global" as const, path: "/home/dev/.config/owlgate/policy.yaml", enforce: true, reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
+      fieldSources: { enforce: "global" as const, "cross_family.reviewer": "global" as const, "cross_family.oracle": "global" as const, "roles.reviewer": "global" as const, "roles.oracle": "global" as const, "review.max_rounds": "global" as const },
+      hashes: { global: "hash-g1", repo: null },
+      review: { reviewer_family: "prefer_cross" as const, arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "claude", model: "missing-model", effort: "high" }, { agent: "codex", model: "gpt-6.2-astra", effort: "high", enabled: false }],
+      rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" as const }],
+    };
+    const repoPol = {
+      ...globalPol, source: "repo" as const, path: "/repo-ov/.owlgate/policy.yaml", enforce: false,
+      fieldSources: { ...globalPol.fieldSources, enforce: "repo" as const, "cross_family.reviewer": "repo" as const },
+      hashes: { global: "hash-g1", repo: "hash-r1" },
+    };
+    const snap: V1PanelSnapshot = {
+      hostId: "local", hosts: [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }],
+      repos: [{ path: "/repo-plain", name: "plain", hasOverride: false }, { path: "/repo-ov", name: "overridden", hasOverride: true }],
+      repoRoot: "/repo-ov", pluginVersion: "1.1.3", cliVersion: "1.1.3", cliMissing: false, cliUpdateAvailable: false,
+      localCliPath: "/bin/owlgate", connection: "本机 CLI", presence: "online", paused: false,
+      reviewers: [{ caseId: "r1", repo: "x", branch: "main", worktreePath: "/repo-ov", status: "pass", verdictLabel: "PASS", round: 1, arbitrated: false, sameFamily: false, userSkipped: false, modelLabel: "codex/gpt-6.2-astra", agent: "codex", totalTokens: 1000, running: false, sessionId: null, terminalHandle: null, startedAt: "2026-12-08T00:00:00Z", updatedAt: "2026-12-08T00:00:00Z" }],
+      oracles: [], policy: globalPol, refreshedAt: "2026-12-08T00:00:00Z",
+    };
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
+      "v1.snapshot": () => snap,
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] }] }),
+      "v1.config.show": (p) => {
+        const req = p as { scope?: string };
+        return { ok: true, scope: req.scope ?? "global", policy: req.scope === "repo" ? repoPol : globalPol };
+      },
+      "v1.config.save": (p) => {
+        saveCalls.push(p);
+        return { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取", policy: { ...repoPol, enforce: true, hashes: { global: "hash-g1", repo: "hash-r2" } } };
+      },
+      "v1.config.unset": (p) => { unsetCalls.push(p); return { ok: true, message: "已恢复继承全局设置", policy: globalPol }; },
+      "v1.config.promote": (p) => { promoteCalls.push(p); return { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: globalPol }; },
+    });
+    h.setup({ subscriptions: [] });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+
+    // Grouped scope options: 全局默认 first, overridden repos next with （有覆盖）, then other repos
+    const tree1 = h.Panel();
+    const scopeSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((scopeSel.props["options"] as { label: string }[]).map((o) => o.label)).toEqual(["全局默认", "overridden（有覆盖）", "plain"]);
+    // Candidate cards: #1/#2, availability, disabled badge, last-run footer
+    const txt1 = collectText(tree1);
+    for (const s of ["#1", "#2", "已停用", "当前主机未安装此模型", "可用", "上次由 #2 codex/gpt-6.2-astra 审查（#1 不可用）"]) expect(txt1).toContain(s);
+
+    // Dirty scope switch prompts 放弃修改？
+    const oracleFamSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族")[0]!;
+    (oracleFamSel.props["onChange"] as (v: string) => void)("require_cross");
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    expect(collectText(h.Panel())).toContain("放弃修改？");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+
+    // Repo scope shows Field source descriptions + 恢复继承 / 设为全局默认
+    const repoTree = h.Panel();
+    const repoTxt = collectText(repoTree);
+    expect(repoTxt).toContain("仓库覆盖");
+    expect(repoTxt).toContain("继承全局");
+    await (findNodes(repoTree, (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!.props["onPress"] as () => Promise<void>)();
+    expect(unsetCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1" }));
+
+    // Re-switch to /repo-ov, test promote + changed-only save with POLICY_CONFLICT reload
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-plain");
+    await Promise.resolve();
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    await Promise.resolve(); await Promise.resolve();
+    await (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!.props["onPress"] as () => Promise<void>)();
+    expect(promoteCalls[0]).toEqual(expect.objectContaining({ repoRoot: "/repo-ov", expectRepoHash: "hash-r1", expectGlobalHash: "hash-g1" }));
+
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-plain");
+    await Promise.resolve();
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    await Promise.resolve(); await Promise.resolve();
+    (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
+    await (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
+    await Promise.resolve();
+    expect(saveCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1", patch: { enforce: true } }));
+    expect(collectText(h.Panel())).toContain("文件已被其他地方修改，已重新读取");
   });
 });

@@ -8,6 +8,7 @@ import {
   Collapsible,
   EmptyState,
   env,
+  Field,
   files,
   Heading,
   IconButton,
@@ -30,12 +31,14 @@ import {
   Tab,
   Tabs,
   Text,
+  Toolbar,
   type PanelContext,
 } from "orca";
 import type {
   HostOptionView,
   ModelOptionView,
   OracleRowView,
+  PolicyCandidateView,
   PolicyRuleSummaryView,
   PolicySavePatch,
   PolicySummaryView,
@@ -43,6 +46,7 @@ import type {
   PromptTemplateView,
   ReviewerRowView,
   V1ActionResult,
+  V1ConfigShowResponse,
   V1DiagnosticsExportResponse,
   V1DiagnosticsListResponse,
   V1JumpResult,
@@ -53,7 +57,7 @@ import type {
 } from "./v1-panel-service.js";
 
 type PanelTab = "reviewer" | "oracle";
-type SettingsTab = "models" | "policy" | "system";
+type SettingsTab = "review" | "rules" | "system";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
@@ -63,6 +67,7 @@ interface CandidateDraft {
   readonly agent: string;
   readonly model: string;
   readonly effort: Effort;
+  readonly enabled?: boolean;
 }
 
 interface NoticeView {
@@ -174,9 +179,13 @@ const SYSTEM_CARD = {
 const REQUEST_TIMEOUT_MS = 60_000;
 const INSTALL_REQUEST_TIMEOUT_MS = 120_000;
 
+const GLOBAL_SCOPE = "__global__";
 const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
 const settingsOpenAtom = atom<boolean>("settingsOpen", false, { persist: "storage" });
-const settingsTabAtom = atom<string>("settingsTab", "models", { persist: "storage" });
+const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
+const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
+const pendingScopeAtom = atom<string | null>(null);
+const scopedPolicyAtom = atom<{ readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView } | null>(null);
 const selectedHostAtom = atom<string>("activeHost", "local", { persist: "storage" });
 const selectedRepoAtom = atom<string>("");
 const knownHostsAtom = atom<readonly HostOptionView[]>(DEFAULT_HOSTS);
@@ -221,8 +230,10 @@ const diagStateAtom = atom<{
 });
 
 const draftDirtyAtom = atom<boolean>(false);
+const draftScopeAtom = atom<string>(GLOBAL_SCOPE);
 const draftEnforceAtom = atom<boolean>(true);
 const draftReviewerFamilyAtom = atom<ReviewerFamilyMode>("prefer_cross");
+const draftOracleFamilyAtom = atom<ReviewerFamilyMode>("prefer_cross");
 const draftArbitrateAfterAtom = atom<string>("3");
 const draftMaxRoundsAtom = atom<string>("6");
 const draftRotateRoundsAtom = atom<string>("3");
@@ -236,12 +247,13 @@ const pickerQueryAtom = atom<string>("");
 let snapshotSeq = 0;
 let modelsSeq = 0;
 let diagSeq = 0;
+let scopedSeq = 0;
 let manualHostSelected = false;
 
 const normalizeTab = (raw: string): PanelTab => (raw === "oracle" ? "oracle" : "reviewer");
 
 const normalizeSettingsTab = (raw: string): SettingsTab =>
-  raw === "policy" ? "policy" : raw === "system" ? "system" : "models";
+  raw === "rules" || raw === "policy" ? "rules" : raw === "system" ? "system" : "review";
 
 function normalizeEffort(raw: string | undefined, fallback: Effort): Effort {
   if (raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh") return raw;
@@ -503,30 +515,40 @@ function formatPolicyTestActionZh(res: PolicyTestView): { readonly label: string
   return { label: "标准审查", tone: "success" };
 }
 
-function syncDraftFromPolicy(pol: PolicySummaryView): void {
+function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string): void {
   set(draftEnforceAtom, pol.enforce);
-  set(draftReviewerFamilyAtom, normalizeFamilyMode(pol.review?.reviewer_family ?? pol.reviewerFamily));
+  set(draftReviewerFamilyAtom, normalizeFamilyMode(pol.crossFamily?.reviewer ?? pol.review?.reviewer_family ?? pol.reviewerFamily));
+  set(draftOracleFamilyAtom, normalizeFamilyMode(pol.crossFamily?.oracle ?? "prefer_cross"));
   set(draftArbitrateAfterAtom, String(pol.review?.arbitrate_after ?? 3));
   set(draftMaxRoundsAtom, String(pol.review?.max_rounds ?? 6));
   set(draftRotateRoundsAtom, String(pol.review?.rotate_after_rounds ?? 3));
   set(draftRotateTokensAtom, String(pol.review?.rotate_after_tokens ?? 400_000));
-  set(
-    draftOracleAtom,
-    pol.oracleCandidates.map((c) => ({
-      agent: c.agent,
-      model: c.model,
-      effort: normalizeEffort(c.effort, "xhigh"),
-    })),
-  );
-  set(
-    draftReviewerAtom,
-    pol.reviewerCandidates.map((c) => ({
-      agent: c.agent,
-      model: c.model,
-      effort: normalizeEffort(c.effort, "high"),
-    })),
-  );
+  set(draftOracleAtom, pol.oracleCandidates.map((c) => ({ agent: c.agent, model: c.model, effort: normalizeEffort(c.effort, "xhigh"), ...(c.enabled === false ? { enabled: false } : {}) })));
+  set(draftReviewerAtom, pol.reviewerCandidates.map((c) => ({ agent: c.agent, model: c.model, effort: normalizeEffort(c.effort, "high"), ...(c.enabled === false ? { enabled: false } : {}) })));
+  set(draftScopeAtom, scopeKey ?? (read(settingsScopeAtom) || GLOBAL_SCOPE));
   set(draftDirtyAtom, false);
+}
+
+async function loadScopedPolicy(scopeKey: string): Promise<void> {
+  const hostId = read(selectedHostAtom) || "local";
+  const seq = ++scopedSeq;
+  const isGlobal = scopeKey === GLOBAL_SCOPE;
+  try {
+    const res = await plugin.request<V1ConfigShowResponse | null>(
+      "v1.config.show",
+      { hostId, scope: isGlobal ? "global" : "repo", ...(!isGlobal ? { repoRoot: scopeKey } : {}) },
+      { timeoutMs: REQUEST_TIMEOUT_MS },
+    );
+    if (seq !== scopedSeq || (read(selectedHostAtom) || "local") !== hostId || (read(settingsScopeAtom) || GLOBAL_SCOPE) !== scopeKey) return;
+    if (res?.policy) {
+      set(scopedPolicyAtom, { hostId, scopeKey, policy: res.policy });
+      syncDraftFromPolicy(res.policy, scopeKey);
+      return;
+    }
+  } catch {
+  }
+  const fallback = read(snapshotAtom)?.policy;
+  if (seq === scopedSeq && fallback && (read(selectedHostAtom) || "local") === hostId) syncDraftFromPolicy(fallback, scopeKey);
 }
 
 const STALE_RED_BANNER_MS = 60_000;
@@ -593,8 +615,11 @@ function applySnapshot(
   set(loadingAtom, false);
   if (contextChanged) {
     set(policyTestAtom, null);
+    set(scopedPolicyAtom, null);
+    set(pendingScopeAtom, null);
   }
-  if (contextChanged || !read(draftDirtyAtom)) {
+  const curScoped = read(scopedPolicyAtom);
+  if ((contextChanged || !read(draftDirtyAtom)) && (!curScoped || curScoped.hostId !== nextHost)) {
     syncDraftFromPolicy(next.policy);
   }
 }
@@ -752,6 +777,9 @@ async function switchHost(
   const seq = ++snapshotSeq;
   set(selectedHostAtom, target);
   set(selectedRepoAtom, opts.repoRoot ?? "");
+  set(settingsScopeAtom, GLOBAL_SCOPE);
+  set(pendingScopeAtom, null);
+  set(scopedPolicyAtom, null);
   set(policyTestAtom, null);
   set(noticeAtom, null);
   set(lastFetchErrorAtom, null);
@@ -785,8 +813,9 @@ async function switchHost(
   }
   if (read(settingsOpenAtom)) {
     const sTab = normalizeSettingsTab(read(settingsTabAtom));
-    if (sTab === "models") void loadModels(false);
+    if (sTab === "review") void loadModels(false);
     else if (sTab === "system") void loadDiagnostics();
+    void loadScopedPolicy(GLOBAL_SCOPE);
   }
   await refreshSnapshot(opts.repoRoot ?? null, false);
 }
@@ -815,13 +844,13 @@ async function handleJump(target: {
   }
 }
 
-async function handlePolicyTest(): Promise<void> {
+async function handlePolicyTest(repoOverride?: string | null): Promise<void> {
   set(testingPolicyAtom, true);
   set(noticeAtom, null);
   try {
     const hostId = read(selectedHostAtom) || "local";
     const snap = read(snapshotAtom);
-    const repoRoot = read(selectedRepoAtom) || snap?.repoRoot || null;
+    const repoRoot = repoOverride ?? (read(selectedRepoAtom) || snap?.repoRoot || null);
     const res = await plugin.request<PolicyTestView>(
       "v1.policyTest",
       { hostId, ...(repoRoot ? { repoRoot } : {}) },
@@ -895,57 +924,58 @@ function parsePositiveInt(raw: string): number | null {
   return Number.isSafeInteger(n) && n >= 1 ? n : null;
 }
 
-function validateConfigDraft():
-  | { readonly ok: true; readonly patch: PolicySavePatch }
-  | { readonly ok: false; readonly reason: string } {
+function sameCandidates(a: readonly CandidateDraft[], b: readonly PolicyCandidateView[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((c, i) => {
+    const o = b[i]!;
+    return c.agent.trim() === o.agent && c.model.trim() === o.model && c.effort === (o.effort ?? "high") && (c.enabled !== false) === (o.enabled !== false);
+  });
+}
+
+function validateConfigDraft(
+  baseline: PolicySummaryView | null,
+): { readonly ok: true; readonly patch: PolicySavePatch; readonly hasChanges: boolean } | { readonly ok: false; readonly reason: string } {
   const oracle = read(draftOracleAtom);
   const reviewer = read(draftReviewerAtom);
-  if (reviewer.some((c) => !c.agent.trim() || !c.model.trim())) {
-    return { ok: false, reason: "每个 Reviewer 候选都需要选择模型" };
-  }
-  if (oracle.some((c) => !c.agent.trim() || !c.model.trim())) {
-    return { ok: false, reason: "每个 Oracle 候选都需要选择模型" };
-  }
+  if (reviewer.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Reviewer 候选都需要选择模型" };
+  if (oracle.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Oracle 候选都需要选择模型" };
   const arbitrateAfter = parsePositiveInt(read(draftArbitrateAfterAtom));
   const maxRounds = parsePositiveInt(read(draftMaxRoundsAtom));
   const rotateRounds = parsePositiveInt(read(draftRotateRoundsAtom));
   const rotateTokens = parsePositiveInt(read(draftRotateTokensAtom));
-  if (
-    arbitrateAfter === null ||
-    maxRounds === null ||
-    rotateRounds === null ||
-    rotateTokens === null
-  ) {
+  if (arbitrateAfter === null || maxRounds === null || rotateRounds === null || rotateTokens === null) {
     return { ok: false, reason: "轮数和 Token 阈值必须是正整数" };
   }
-  if (maxRounds < arbitrateAfter) {
-    return { ok: false, reason: "轮数上限不能小于自动仲裁轮数" };
-  }
-  return {
-    ok: true,
-    patch: {
-      enforce: read(draftEnforceAtom),
-      roles: {
-        oracle: oracle.map((c) => ({
-          agent: c.agent.trim(),
-          model: c.model.trim(),
-          effort: c.effort,
-        })),
-        reviewer: reviewer.map((c) => ({
-          agent: c.agent.trim(),
-          model: c.model.trim(),
-          effort: c.effort,
-        })),
-      },
-      review: {
-        reviewer_family: read(draftReviewerFamilyAtom),
-        arbitrate_after: arbitrateAfter,
-        max_rounds: maxRounds,
-        rotate_after_rounds: rotateRounds,
-        rotate_after_tokens: rotateTokens,
-      },
-    },
+  if (maxRounds < arbitrateAfter) return { ok: false, reason: "轮数上限不能小于自动仲裁轮数" };
+
+  const enforce = read(draftEnforceAtom);
+  const revFam = read(draftReviewerFamilyAtom);
+  const oraFam = read(draftOracleFamilyAtom);
+  const baseRevFam = normalizeFamilyMode(baseline?.crossFamily?.reviewer ?? baseline?.review?.reviewer_family ?? baseline?.reviewerFamily);
+  const baseOraFam = normalizeFamilyMode(baseline?.crossFamily?.oracle ?? "prefer_cross");
+  const rolesPatch: { oracle?: readonly CandidateDraft[]; reviewer?: readonly CandidateDraft[] } = {};
+  const mapCands = (list: readonly CandidateDraft[]): CandidateDraft[] =>
+    list.map((c) => ({ agent: c.agent.trim(), model: c.model.trim(), effort: c.effort, ...(c.enabled === false ? { enabled: false } : {}) }));
+  if (!baseline || !sameCandidates(oracle, baseline.oracleCandidates)) rolesPatch.oracle = mapCands(oracle);
+  if (!baseline || !sameCandidates(reviewer, baseline.reviewerCandidates)) rolesPatch.reviewer = mapCands(reviewer);
+  const cfPatch: { reviewer?: ReviewerFamilyMode; oracle?: ReviewerFamilyMode } = {};
+  if (!baseline || revFam !== baseRevFam) cfPatch.reviewer = revFam;
+  if (!baseline || oraFam !== baseOraFam) cfPatch.oracle = oraFam;
+  const revPatch: Record<string, number> = {};
+  const numDiffs: readonly [string, number, number | undefined][] = [
+    ["arbitrate_after", arbitrateAfter, baseline?.review?.arbitrate_after],
+    ["max_rounds", maxRounds, baseline?.review?.max_rounds],
+    ["rotate_after_rounds", rotateRounds, baseline?.review?.rotate_after_rounds],
+    ["rotate_after_tokens", rotateTokens, baseline?.review?.rotate_after_tokens],
+  ];
+  for (const [k, nextVal, prevVal] of numDiffs) if (!baseline || nextVal !== prevVal) revPatch[k] = nextVal;
+  const patch: PolicySavePatch = {
+    ...(!baseline || enforce !== baseline.enforce ? { enforce } : {}),
+    ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
+    ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
+    ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
   };
+  return { ok: true, patch, hasChanges: Object.keys(patch).length > 0 };
 }
 
 function filterModels(
@@ -986,12 +1016,13 @@ async function initPanel(): Promise<void> {
     }
   } catch {
   }
-  if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "models") {
+  if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "review") {
     void loadModels(false);
   }
   await refreshSnapshot(undefined, false);
-  if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
-    void loadDiagnostics();
+  if (read(settingsOpenAtom)) {
+    void loadScopedPolicy(read(settingsScopeAtom) || GLOBAL_SCOPE);
+    if (normalizeSettingsTab(read(settingsTabAtom)) === "system") void loadDiagnostics();
   }
 }
 
@@ -1060,7 +1091,21 @@ export default function Panel() {
         : h.label,
   }));
 
-  const repoOptions = (snap?.repos ?? []).map((r) => ({ value: r.path, label: r.name }));
+  const rawRepos = snap?.repos ?? [];
+  const scopeKey = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const isGlobalScope = scopeKey === GLOBAL_SCOPE;
+  const scopeRepoRoot = isGlobalScope ? null : scopeKey;
+  const pendingScope = read(pendingScopeAtom);
+  const overrideRepos = rawRepos.filter((r) => r.hasOverride === true);
+  const otherRepos = rawRepos.filter((r) => r.hasOverride !== true);
+  const scopeOptions: readonly { readonly value: string; readonly label: string }[] = [
+    { value: GLOBAL_SCOPE, label: "全局默认" },
+    ...overrideRepos.map((r) => ({ value: r.path, label: `${r.name}（有覆盖）` })),
+    ...otherRepos.map((r) => ({ value: r.path, label: r.name })),
+    ...(!isGlobalScope && !rawRepos.some((r) => r.path === scopeKey) ? [{ value: scopeKey, label: scopeKey }] : []),
+  ];
+  const scopedEntry = read(scopedPolicyAtom);
+  const activePol = scopedEntry && scopedEntry.hostId === hostId && scopedEntry.scopeKey === scopeKey ? scopedEntry.policy : (snap?.policy ?? null);
   const isStaleSnapshot = Boolean(
     read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)),
   );
@@ -1090,9 +1135,15 @@ export default function Panel() {
               ? { tone: "accent", text: "托管中" }
               : { tone: "success", text: "运行中" };
 
-  const draftCheck = validateConfigDraft();
-  const isDirty = read(draftDirtyAtom);
+  const draftCheck = validateConfigDraft(activePol);
+  const isDirty = read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey;
   const reviewerFamilyDraft = read(draftReviewerFamilyAtom);
+  const oracleFamilyDraft = read(draftOracleFamilyAtom);
+
+  const markDraftDirty = () => {
+    set(draftScopeAtom, scopeKey);
+    set(draftDirtyAtom, true);
+  };
 
   const updateCandidates = (
     role: RoleKey,
@@ -1100,21 +1151,102 @@ export default function Panel() {
   ) => {
     const targetAtom = role === "oracle" ? draftOracleAtom : draftReviewerAtom;
     set(targetAtom, fn(read(targetAtom)));
-    set(draftDirtyAtom, true);
+    markDraftDirty();
+  };
+
+  const fieldSourceDesc = (key: string, extra?: string): string | undefined => {
+    const src = !isGlobalScope ? activePol?.fieldSources?.[key] : undefined;
+    const tag = src === "repo" ? "仓库覆盖" : src === "global" ? "继承全局" : src === "default" ? "继承默认" : undefined;
+    return [tag, extra].filter(Boolean).join(" · ") || undefined;
+  };
+  const fieldProps = (label: string, key: string, extra?: string): { readonly label: string; readonly description?: string } => {
+    const desc = fieldSourceDesc(key, extra);
+    return desc ? { label, description: desc } : { label };
+  };
+
+  const applyScopeSwitch = (nextScope: string) => {
+    set(pendingScopeAtom, null);
+    set(settingsScopeAtom, nextScope);
+    if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
+    set(policyTestAtom, null);
+    set(draftDirtyAtom, false);
+    set(openPickerAtom, null);
+    set(pickerQueryAtom, "");
+    void loadScopedPolicy(nextScope);
+  };
+
+  const runConfigMutation = async (key: string, method: string, payload: Record<string, unknown>, fallbackOk: string): Promise<boolean> => {
+    const actionHost = read(selectedHostAtom) || "local";
+    const actionScope = scopeKey;
+    set(pendingActionAtom, key);
+    set(noticeAtom, null);
+    try {
+      const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQUEST_TIMEOUT_MS });
+      if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
+      if (res?.snapshot) applySnapshot(res.snapshot, false);
+      const nextPol = res?.policy ?? res?.snapshot?.policy;
+      if (res?.conflict) {
+        if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
+        else void loadScopedPolicy(actionScope);
+        set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
+        return false;
+      }
+      if (res?.ok) {
+        if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
+        else set(draftDirtyAtom, false);
+        set(openPickerAtom, null);
+        set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
+        return true;
+      }
+      set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "操作失败" });
+      return false;
+    } catch (err) {
+      if ((read(selectedHostAtom) || "local") === actionHost) set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "操作失败" });
+      return false;
+    } finally {
+      set(pendingActionAtom, null);
+    }
   };
 
   const handleSaveConfig = async () => {
-    if (!draftCheck.ok || !repoPath) return;
-    const ok = await runHostAction(
+    if (!draftCheck.ok || !draftCheck.hasChanges) return;
+    const expectHash = (isGlobalScope ? activePol?.hashes?.global : activePol?.hashes?.repo) ?? "absent";
+    await runConfigMutation(
       "save-config",
       "v1.config.save",
-      { repoRoot: repoPath, patch: draftCheck.patch },
+      { scope: isGlobalScope ? "global" : "repo", ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}), expectHash, patch: draftCheck.patch },
       "配置已保存",
     );
-    if (ok) {
-      set(draftDirtyAtom, false);
-      set(openPickerAtom, null);
-    }
+  };
+
+  const handleUnsetKeys = (keys: readonly string[]) => {
+    if (!scopeRepoRoot) return;
+    void runConfigMutation(
+      "unset-config",
+      "v1.config.unset",
+      { scope: "repo", repoRoot: scopeRepoRoot, keys, expectHash: activePol?.hashes?.repo ?? "absent" },
+      "已恢复继承全局设置",
+    );
+  };
+
+  const handlePromoteKeys = (keys: readonly string[]) => {
+    if (!scopeRepoRoot) return;
+    void runConfigMutation(
+      "promote-config",
+      "v1.config.promote",
+      { repoRoot: scopeRepoRoot, keys, expectRepoHash: activePol?.hashes?.repo ?? "absent", expectGlobalHash: activePol?.hashes?.global ?? "absent" },
+      "已设为全局默认并清理仓库覆盖",
+    );
+  };
+
+  const renderFieldActions = (keys: readonly string[], disabled: boolean) => {
+    if (isGlobalScope || !keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return null;
+    return (
+      <Row gap="xs">
+        <Button size="xs" variant="ghost" disabled={disabled} onPress={() => handleUnsetKeys(keys)}>恢复继承</Button>
+        <Button size="xs" variant="ghost" disabled={disabled} onPress={() => handlePromoteKeys(keys)}>设为全局默认</Button>
+      </Row>
+    );
   };
 
   const handleInstallCli = (opts?: { readonly reinstall?: boolean }) => {
@@ -1254,7 +1386,7 @@ export default function Panel() {
 
   const renderSaveBar = () => {
     const locked = isBusy || !hostReady;
-    const canSave = Boolean(isDirty && draftCheck.ok && !locked && repoPath);
+    const canSave = Boolean(isDirty && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot));
     if (!isDirty && pending !== "save-config") return null;
     return (
       <Stack gap="xs">
@@ -1274,7 +1406,7 @@ export default function Panel() {
             variant="ghost"
             disabled={isBusy}
             onPress={() => {
-              if (snap) syncDraftFromPolicy(snap.policy);
+              if (activePol) syncDraftFromPolicy(activePol, scopeKey);
               set(openPickerAtom, null);
             }}
           >
@@ -1290,13 +1422,25 @@ export default function Panel() {
     );
   };
 
-  const renderCandidateEditor = (role: RoleKey, title: string, showCrossFamilyToggle: boolean) => {
+  const renderCandidateEditor = (role: RoleKey, title: string) => {
     const list = role === "oracle" ? read(draftOracleAtom) : read(draftReviewerAtom);
     const defaultEffort: Effort = role === "oracle" ? "xhigh" : "high";
     const activePicker = read(openPickerAtom);
     const curAgent = read(pickerAgentAtom);
     const curQuery = read(pickerQueryAtom);
-    const locked = isBusy || !hostReady || !repoPath;
+    const locked = isBusy || !hostReady;
+    const familyMode = role === "oracle" ? oracleFamilyDraft : reviewerFamilyDraft;
+    const catalogLoaded = (mState.hostId === hostId && mState.fetchedAt !== null) || models.length > 0;
+    const lastRow = role === "oracle" ? snap?.oracles?.[0] : snap?.reviewers?.[0];
+    const lastRunText = (() => {
+      if (!lastRow?.modelLabel) return null;
+      const parsed = parseAgentAndModel(lastRow.agent, lastRow.modelLabel);
+      const hitIdx = list.findIndex((c) => c.agent === parsed.agent && c.model === parsed.model);
+      const verb = role === "oracle" ? "裁决" : "审查";
+      const prefix = hitIdx >= 0 ? `#${hitIdx + 1} ` : "";
+      const note = hitIdx > 0 ? "（#1 不可用）" : "";
+      return `上次由 ${prefix}${lastRow.modelLabel} ${verb}${note}`;
+    })();
 
     const discoveredAgents = Array.from(new Set(models.map((m) => m.agent)));
     const orderedAgents = Array.from(
@@ -1364,28 +1508,30 @@ export default function Panel() {
     };
 
     return (
-      <Stack key={role} gap="xs">
+      <Box key={role} {...SYSTEM_CARD}>
         <Row justify="between" align="center" gap="xs">
           <Row gap="xs" align="center">
-            <Text size="xs" weight="semibold">
-              {title}
-            </Text>
-            <Text size="xs" muted>
-              {list.length > 0 ? `${list.length} 个候选` : "自动选择"}
-            </Text>
+            <Text size="xs" weight="semibold">{title}</Text>
+            <Text size="xs" muted>{list.length > 0 ? `${list.length} 个候选` : "自动选择"}</Text>
           </Row>
-          {showCrossFamilyToggle ? (
-            <Switch
-              label="跨家族优先"
-              checked={reviewerFamilyDraft !== "any"}
-              disabled={locked}
-              onChange={(checked: boolean) => {
-                set(draftReviewerFamilyAtom, checked ? "prefer_cross" : "any");
-                set(draftDirtyAtom, true);
-              }}
-            />
-          ) : null}
+          {fieldSourceDesc(`roles.${role}`) ? <Text size="xs" muted>{fieldSourceDesc(`roles.${role}`)}</Text> : null}
         </Row>
+        {renderFieldActions([`roles.${role}`], locked)}
+
+        <Field {...fieldProps("跨家族", `cross_family.${role}`)}>
+          <Select
+            label={`${title} 跨家族`}
+            labelHidden
+            value={familyMode}
+            options={FAMILY_MODE_OPTIONS}
+            disabled={locked}
+            onChange={(v: string) => {
+              set(role === "oracle" ? draftOracleFamilyAtom : draftReviewerFamilyAtom, normalizeFamilyMode(v));
+              markDraftDirty();
+            }}
+          />
+        </Field>
+        {renderFieldActions([`cross_family.${role}`], locked)}
 
         {list.map((cand, idx) => {
           const isOpen = Boolean(
@@ -1397,7 +1543,9 @@ export default function Panel() {
           const modelMeta = models.find((m) => m.agent === cand.agent && m.model === cand.model);
           const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme);
           const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || "选择模型";
-          const candMeta = `${AGENT_LABELS[cand.agent] ?? cand.agent} · ${EFFORT_LABELS[cand.effort]}`;
+          const candEnabled = cand.enabled !== false;
+          const availText = catalogLoaded ? (modelMeta ? "可用" : "当前主机未安装此模型") : null;
+          const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, EFFORT_LABELS[cand.effort], !candEnabled ? "已停用" : null, availText].filter(Boolean).join(" · ");
           const allowedEfforts =
             modelMeta?.efforts && modelMeta.efforts.length > 0
               ? EFFORT_OPTIONS.filter(
@@ -1410,61 +1558,54 @@ export default function Panel() {
 
           return (
             <Stack key={`${role}-${idx}`} gap="xs">
-              <Row gap="xs" align="center">
-                <Text size="xs" muted weight={idx === 0 ? "semibold" : "regular"}>
-                  {idx + 1}
-                </Text>
-                <Box
-                  grow
-                  minWidth={0}
-                  border={isOpen ? "accent" : true}
-                  radius="sm"
-                  background={isOpen ? "muted" : "card"}
-                >
-                  <List label={`${title} 候选 ${idx + 1}`}>
-                    <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
-                      <Row justify="between" align="center" gap="xs">
-                        <Box grow minWidth={0}>
-                          <Row gap="xs" align="center">
-                            <BrandIcon src={candIcon} />
-                            <Box grow minWidth={0}>
-                              <Stack gap="none">
-                                <Text size="xs" weight="medium" truncate>
-                                  {candName}
-                                </Text>
-                                <Text size="xs" muted truncate>
-                                  {candMeta}
-                                </Text>
-                              </Stack>
-                            </Box>
-                          </Row>
-                        </Box>
-                        <Text size="xs" muted>
-                          {isOpen ? "收起" : "切换"}
-                        </Text>
-                      </Row>
-                    </ListItem>
-                  </List>
-                </Box>
-                <IconButton
-                  icon="collapse"
-                  label={`上移 ${title} 候选 ${idx + 1}`}
-                  tooltip="上移一位"
-                  size="xs"
-                  variant="ghost"
-                  disabled={locked || idx === 0}
-                  onPress={() => moveItem(idx, -1)}
-                />
-                <IconButton
-                  icon="delete"
-                  label={`删除 ${title} 候选 ${idx + 1}`}
-                  tooltip="删除候选"
-                  size="xs"
-                  variant="ghost"
-                  disabled={locked}
-                  onPress={() => removeItem(idx)}
-                />
-              </Row>
+              <Box
+                direction="column"
+                gap="xs"
+                border={isOpen ? "accent" : true}
+                radius="sm"
+                background={isOpen || !candEnabled ? "muted" : "card"}
+                padding="xs"
+              >
+                <Row justify="between" align="center" gap="xs">
+                  <Row gap="xs" align="center">
+                    <Badge tone={candEnabled ? (idx === 0 ? "accent" : "neutral") : "neutral"}>{`#${idx + 1}`}</Badge>
+                    {!candEnabled ? <Badge tone="warning">已停用</Badge> : null}
+                  </Row>
+                  <Row gap="none" align="center">
+                    <Switch
+                      label={`启用 ${title} 候选 ${idx + 1}`}
+                      checked={candEnabled}
+                      disabled={locked}
+                      onChange={(checked: boolean) =>
+                        updateCandidates(role, (prev) => prev.map((item, j) => (j === idx ? { ...item, enabled: checked } : item)))
+                      }
+                    />
+                  </Row>
+                </Row>
+                <List label={`${title} 候选 ${idx + 1}`}>
+                  <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
+                    <Row justify="between" align="center" gap="xs">
+                      <Box grow minWidth={0}>
+                        <Row gap="xs" align="center">
+                          <BrandIcon src={candIcon} />
+                          <Box grow minWidth={0}>
+                            <Stack gap="none">
+                              <Text size="xs" weight="medium" muted={!candEnabled} truncate>{candName}</Text>
+                              <Text size="xs" muted truncate>{candMeta}</Text>
+                            </Stack>
+                          </Box>
+                        </Row>
+                      </Box>
+                      <Text size="xs" muted>{isOpen ? "收起" : "切换"}</Text>
+                    </Row>
+                  </ListItem>
+                </List>
+                <Row justify="end" gap="xs" align="center">
+                  <Button size="xs" variant="ghost" disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)}>上移</Button>
+                  <Button size="xs" variant="ghost" disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)}>下移</Button>
+                  <Button size="xs" variant="ghost" disabled={locked} onPress={() => removeItem(idx)}>删除</Button>
+                </Row>
+              </Box>
 
               {isOpen ? (
                 <Box {...PICKER_BOX}>
@@ -1639,12 +1780,11 @@ export default function Panel() {
           );
         })}
 
-        <Row>
-          <Button size="xs" variant="ghost" icon="add" disabled={locked} onPress={addItem}>
-            添加候选
-          </Button>
+        <Row justify="between" align="center" gap="xs">
+          <Button size="xs" variant="ghost" icon="add" disabled={locked} onPress={addItem}>添加候选</Button>
         </Row>
-      </Stack>
+        {lastRunText ? <Text size="xs" muted truncate>{lastRunText}</Text> : null}
+      </Box>
     );
   };
 
@@ -1816,7 +1956,7 @@ export default function Panel() {
 
   const renderSettings = () => {
     const locked = isBusy || !hostReady;
-    const pol = snap?.policy;
+    const pol = activePol;
     const rules = pol?.rules ?? [];
     const arbVal = read(draftArbitrateAfterAtom) || "3";
     const maxVal = read(draftMaxRoundsAtom) || "6";
@@ -1826,8 +1966,16 @@ export default function Panel() {
     const diagnostics: string[] = [
       ...mState.warnings,
       ...(snap?.hostError ? [`主机: ${snap.hostError}`] : []),
-      ...(snap?.policy?.error ? [`策略: ${snap.policy.error}`] : []),
+      ...(pol?.error ? [`策略: ${pol.error}`] : []),
     ];
+    const selectSettingsTab = (next: SettingsTab) => {
+      set(settingsTabAtom, next);
+      if (next === "review" && read(modelsStateAtom).hostId !== hostId) void loadModels(false);
+      if (next === "system") void loadDiagnostics();
+    };
+    const enforceHint = read(draftEnforceAtom)
+      ? "已开启：推送未过审代码会被拦截（可用 --skip 强制跳过）。"
+      : "已关闭：仅提示未审查，不阻止推送。";
 
     return (
       <Stack gap="sm">
@@ -1839,6 +1987,7 @@ export default function Panel() {
               set(settingsOpenAtom, false);
               set(openPickerAtom, null);
               set(pickerQueryAtom, "");
+              set(pendingScopeAtom, null);
             }}
           >
             ← 设置
@@ -1846,17 +1995,41 @@ export default function Panel() {
           {isDirty ? <Badge tone="accent">未保存</Badge> : null}
         </Row>
 
-        <Tabs
-          label="设置项"
-          value={sTab}
-          onChange={(v: string) => {
-            const next = normalizeSettingsTab(v);
-            set(settingsTabAtom, next);
-            if (next === "models" && read(modelsStateAtom).hostId !== hostId) void loadModels(false);
-            if (next === "system") void loadDiagnostics();
+        <Select
+          label="作用范围"
+          value={scopeKey}
+          options={scopeOptions}
+          disabled={isBusy}
+          onChange={(nextScope: string) => {
+            if (nextScope === scopeKey) return;
+            if (isDirty) set(pendingScopeAtom, nextScope);
+            else applyScopeSwitch(nextScope);
           }}
-        >
-          <Tab value="models" icon="bot" label={isDirty ? "模型 •" : "模型"}>
+        />
+
+        {pendingScope ? (
+          <Box {...RESULT_BOX}>
+            <Text size="xs" weight="medium">当前范围有未保存的修改，放弃修改？</Text>
+            <Row gap="xs">
+              <Button size="xs" variant="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Button>
+              <Button size="xs" variant="ghost" onPress={() => set(pendingScopeAtom, null)}>取消</Button>
+            </Row>
+          </Box>
+        ) : null}
+
+        <Toolbar label="设置项" gap="xs">
+          <Button size="xs" variant={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
+            {isDirty ? "审查 •" : "审查"}
+          </Button>
+          <Button size="xs" variant={sTab === "rules" ? "solid" : "ghost"} onPress={() => selectSettingsTab("rules")}>
+            {isDirty ? "规则 •" : "规则"}
+          </Button>
+          <Button size="xs" variant={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>
+            系统
+          </Button>
+        </Toolbar>
+
+        {sTab === "review" ? (
             <Stack gap="sm">
               <Row justify="between" align="center" gap="xs">
                 <Text size="xs" muted>
@@ -1879,55 +2052,42 @@ export default function Panel() {
                 </Text>
               ) : null}
 
-              {renderCandidateEditor("reviewer", "Reviewer", true)}
-              <Separator />
-              {renderCandidateEditor("oracle", "Oracle", false)}
-              {renderSaveBar()}
-            </Stack>
-          </Tab>
+              {renderCandidateEditor("reviewer", "Reviewer")}
+              {renderCandidateEditor("oracle", "Oracle")}
 
-          <Tab value="policy" icon="layers" label={isDirty ? "策略 •" : "策略"}>
-            <Stack gap="sm">
-              <Stack gap="xs">
-                {repoOptions.length > 0 ? (
-                  <Select
-                    label="仓库工作区"
-                    value={repoPath}
-                    placeholder="选择仓库"
-                    options={repoOptions}
-                    disabled={isBusy}
-                    onChange={(nextRepo: string) => {
-                      if (nextRepo === read(selectedRepoAtom)) return;
-                      set(selectedRepoAtom, nextRepo);
-                      set(policyTestAtom, null);
-                      set(draftDirtyAtom, false);
-                      set(openPickerAtom, null);
-                      void refreshSnapshot(nextRepo, false);
+              <Box {...SYSTEM_CARD}>
+                <Field {...fieldProps("推送防线", "enforce", enforceHint)}>
+                  <Switch
+                    label="未过审禁止推送"
+                    checked={read(draftEnforceAtom)}
+                    disabled={locked}
+                    onChange={(checked: boolean) => {
+                      set(draftEnforceAtom, checked);
+                      markDraftDirty();
                     }}
                   />
-                ) : (
-                  <Text size="xs" muted>
-                    当前主机暂无已打开的仓库工作区
-                  </Text>
-                )}
-              </Stack>
+                </Field>
+                {renderFieldActions(["enforce"], locked)}
+              </Box>
+              {renderSaveBar()}
+            </Stack>
+        ) : null}
 
-              <Separator />
-
+        {sTab === "rules" ? (
+            <Stack gap="sm">
               <Stack gap="xs">
                 <Row justify="between" align="center" gap="xs">
-                  <Text size="xs" weight="semibold">
-                    匹配规则（按顺序生效）
-                  </Text>
+                  <Text size="xs" weight="semibold">匹配规则（按顺序生效）</Text>
                   <Button
                     size="xs"
                     variant="solid"
-                    disabled={testingPolicy || !hostReady || !repoPath}
-                    onPress={() => void handlePolicyTest()}
+                    disabled={testingPolicy || !hostReady || isGlobalScope || !scopeRepoRoot}
+                    onPress={() => void handlePolicyTest(scopeRepoRoot)}
                   >
                     {testingPolicy ? "试跑中…" : "试跑当前改动"}
                   </Button>
                 </Row>
+                {isGlobalScope ? <Text size="xs" muted>选择一个仓库后可试跑</Text> : null}
 
                 {rules.length > 0 ? (
                   <List label="审查规则">
@@ -1938,14 +2098,8 @@ export default function Panel() {
                           <Row justify="between" align="center" gap="xs">
                             <Box grow minWidth={0}>
                               <Stack gap="none">
-                                <Text size="xs" weight="medium" truncate>
-                                  {`${r.index + 1}. ${view.title}`}
-                                </Text>
-                                {view.subtitle ? (
-                                  <Text size="xs" muted truncate>
-                                    {view.subtitle}
-                                  </Text>
-                                ) : null}
+                                <Text size="xs" weight="medium" truncate>{`${r.index + 1}. ${view.title}`}</Text>
+                                {view.subtitle ? <Text size="xs" muted truncate>{view.subtitle}</Text> : null}
                               </Stack>
                             </Box>
                             <Badge tone={view.actionTone}>{view.actionLabel}</Badge>
@@ -1955,110 +2109,51 @@ export default function Panel() {
                     })}
                   </List>
                 ) : (
-                  <Text size="xs" muted>
-                    暂无规则
-                  </Text>
+                  <Text size="xs" muted>暂无规则</Text>
                 )}
 
                 {policyTest && policyTest.ok ? renderPolicyDryRunResult(policyTest, rules) : null}
               </Stack>
 
-              <Separator />
-
-              <Stack gap="xs">
-                <Text size="xs" weight="semibold">
-                  防线与循环控制
-                </Text>
-                <Switch
-                  label="未过审禁止推送"
-                  checked={read(draftEnforceAtom)}
-                  disabled={locked || !repoPath}
-                  onChange={(checked: boolean) => {
-                    set(draftEnforceAtom, checked);
-                    set(draftDirtyAtom, true);
-                  }}
-                />
-                <Text size="xs" muted>
-                  {read(draftEnforceAtom)
-                    ? "已开启：推送未过审代码会被拦截（可用 --skip 强制跳过）。"
-                    : "已关闭：仅提示未审查，不阻止推送。"}
-                </Text>
-
-                <Select
-                  label="跨家族审查策略"
-                  value={reviewerFamilyDraft}
-                  options={FAMILY_MODE_OPTIONS}
-                  disabled={locked || !repoPath}
-                  onChange={(v: string) => {
-                    set(draftReviewerFamilyAtom, normalizeFamilyMode(v));
-                    set(draftDirtyAtom, true);
-                  }}
-                />
-
-                <Text size="xs" muted>
-                  {`连续驳回 ${arbVal} 轮后交 Oracle 仲裁，最多 ${maxVal} 轮；每 ${rotRoundsVal} 轮或 ${rotTokensDisplay} Token 轮换会话。`}
-                </Text>
-
-                <Row gap="xs">
-                  <Box grow minWidth={0}>
-                    <Input
-                      label="自动仲裁（轮）"
-                      value={read(draftArbitrateAfterAtom)}
-                      placeholder="3"
-                      disabled={locked || !repoPath}
-                      onChange={(v: string) => {
-                        set(draftArbitrateAfterAtom, v);
-                        set(draftDirtyAtom, true);
-                      }}
-                    />
-                  </Box>
-                  <Box grow minWidth={0}>
-                    <Input
-                      label="轮数上限（轮）"
-                      value={read(draftMaxRoundsAtom)}
-                      placeholder="6"
-                      disabled={locked || !repoPath}
-                      onChange={(v: string) => {
-                        set(draftMaxRoundsAtom, v);
-                        set(draftDirtyAtom, true);
-                      }}
-                    />
-                  </Box>
-                </Row>
-                <Row gap="xs">
-                  <Box grow minWidth={0}>
-                    <Input
-                      label="轮换间隔（轮）"
-                      value={read(draftRotateRoundsAtom)}
-                      placeholder="3"
-                      disabled={locked || !repoPath}
-                      onChange={(v: string) => {
-                        set(draftRotateRoundsAtom, v);
-                        set(draftDirtyAtom, true);
-                      }}
-                    />
-                  </Box>
-                  <Box grow minWidth={0}>
-                    <Input
-                      label="轮换阈值（Token）"
-                      value={read(draftRotateTokensAtom)}
-                      placeholder="400000"
-                      disabled={locked || !repoPath}
-                      onChange={(v: string) => {
-                        set(draftRotateTokensAtom, v);
-                        set(draftDirtyAtom, true);
-                      }}
-                    />
-                  </Box>
-                </Row>
-              </Stack>
+              <Collapsible title="高级：循环控制" defaultOpen={false}>
+                <Stack gap="xs">
+                  <Text size="xs" muted>
+                    {`连续驳回 ${arbVal} 轮后交 Oracle 仲裁，最多 ${maxVal} 轮；每 ${rotRoundsVal} 轮或 ${rotTokensDisplay} Token 轮换会话。`}
+                  </Text>
+                  <Row gap="xs">
+                    <Box grow minWidth={0}>
+                      <Field {...fieldProps("自动仲裁（轮）", "review.arbitrate_after")}>
+                        <Input label="自动仲裁（轮）" labelHidden value={read(draftArbitrateAfterAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftArbitrateAfterAtom, v); markDraftDirty(); }} />
+                      </Field>
+                    </Box>
+                    <Box grow minWidth={0}>
+                      <Field {...fieldProps("轮数上限（轮）", "review.max_rounds")}>
+                        <Input label="轮数上限（轮）" labelHidden value={read(draftMaxRoundsAtom)} placeholder="6" disabled={locked} onChange={(v: string) => { set(draftMaxRoundsAtom, v); markDraftDirty(); }} />
+                      </Field>
+                    </Box>
+                  </Row>
+                  <Row gap="xs">
+                    <Box grow minWidth={0}>
+                      <Field {...fieldProps("轮换间隔（轮）", "review.rotate_after_rounds")}>
+                        <Input label="轮换间隔（轮）" labelHidden value={read(draftRotateRoundsAtom)} placeholder="3" disabled={locked} onChange={(v: string) => { set(draftRotateRoundsAtom, v); markDraftDirty(); }} />
+                      </Field>
+                    </Box>
+                    <Box grow minWidth={0}>
+                      <Field {...fieldProps("轮换阈值（Token）", "review.rotate_after_tokens")}>
+                        <Input label="轮换阈值（Token）" labelHidden value={read(draftRotateTokensAtom)} placeholder="400000" disabled={locked} onChange={(v: string) => { set(draftRotateTokensAtom, v); markDraftDirty(); }} />
+                      </Field>
+                    </Box>
+                  </Row>
+                  {renderFieldActions(["review.arbitrate_after", "review.max_rounds", "review.rotate_after_rounds", "review.rotate_after_tokens"], locked)}
+                </Stack>
+              </Collapsible>
 
               {renderSaveBar()}
             </Stack>
-          </Tab>
+        ) : null}
 
-          <Tab value="system" icon="terminal" label="系统">
-            {(() => {
+        {sTab === "system" ? (
+            (() => {
               const isLocal = hostId === "local";
               const stats = snap?.connectionStats;
               const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
@@ -2232,9 +2327,8 @@ export default function Panel() {
               </Collapsible>
             </Stack>
               );
-            })()}
-          </Tab>
-        </Tabs>
+            })()
+        ) : null}
       </Stack>
     );
   };
@@ -2498,7 +2592,8 @@ export default function Panel() {
                 }
                 if (nextOpen) {
                   const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-                  if (nextTab === "models" && read(modelsStateAtom).hostId !== hostId) {
+                  void loadScopedPolicy(read(settingsScopeAtom) || GLOBAL_SCOPE);
+                  if (nextTab === "review" && read(modelsStateAtom).hostId !== hostId) {
                     void loadModels(false);
                   } else if (nextTab === "system") {
                     void loadDiagnostics();

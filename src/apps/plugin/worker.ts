@@ -35,12 +35,22 @@ import {
   type OrcaCliHostEntry,
 } from "./orca-env.js";
 import {
+  loadLocalScopedPolicy,
+  promoteLocalPolicyKeys,
+  saveLocalScopedPolicyPatch,
+  unsetLocalPolicyKeys,
+  type PolicyScope,
+} from "./policy-scope-store.js";
+import {
   buildPairedEnvSnapshot,
   installRemoteCli,
+  loadRemoteScopedPolicy,
+  promoteRemotePolicyKeys,
   runRemotePolicyTest,
   saveRemotePolicyPatch,
   setRemotePaused,
   setRemotePresence,
+  unsetRemotePolicyKeys,
   type RemoteHostOps,
 } from "./remote-host-service.js";
 import {
@@ -48,12 +58,12 @@ import {
   emptyPolicySummary,
   jumpToV1Session,
   runV1PolicyTest,
-  saveLocalPolicyPatch,
   type HostOptionView,
   type PolicySavePatch,
   type PolicyTestView,
   type V1ActionResult,
   type V1CheckUpdateResponse,
+  type V1ConfigShowResponse,
   type V1DiagnosticsExportResponse,
   type V1DiagnosticsListResponse,
   type V1JumpRequest,
@@ -427,12 +437,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (parsed.kind === "local") {
         const repoRoot =
           req.repoRoot ?? selectedRepoByHost.get("local") ?? (await resolveCurrentRepoRoot());
+        const rawLocal = await buildV1PanelSnapshot(orca, {
+          repoRoot,
+          hosts,
+          ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
+        });
         const snap = decorateSnapshot(
-          await buildV1PanelSnapshot(orca, {
-            repoRoot,
-            hosts,
-            ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
-          }),
+          { ...rawLocal, policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot) },
           hostFetchSeq.get(targetHost) === fetchSeq,
         );
         logDiag({
@@ -685,52 +696,76 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         };
     };
 
-    orca.panels.handle<
-      { readonly hostId?: string; readonly repoRoot?: string | null; readonly patch: PolicySavePatch },
-      V1ActionResult
-    >("v1.config.save", async (req) => {
+    const loadScopedPolicyForHost = async (parsed: ReturnType<typeof parseHostKey>, scope: PolicyScope, repoRoot: string | null) =>
+      parsed.kind === "local"
+        ? { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) }
+        : loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
+
+    const resolveConfigContext = async (req?: { readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null }) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
       const parsed = parseHostKey(targetHost);
-      const repoRoot =
-        req?.repoRoot ??
-        selectedRepoByHost.get(targetHost) ??
-        (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
-      if (!repoRoot) {
-        return { ok: false, error: "请先选择一个仓库工作区再保存配置。" };
-      }
-      if (!req?.patch || typeof req.patch !== "object") {
-        return { ok: false, error: "配置更新内容为空。" };
-      }
+      const scope: PolicyScope = req?.scope === "global" ? "global" : "repo";
+      const repoRoot = scope === "global" ? null : (req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null));
+      return { targetHost, parsed, scope, repoRoot };
+    };
 
-      if (parsed.kind === "local") {
-        const startedAt = Date.now();
-        const saved = saveLocalPolicyPatch(repoRoot, req.patch);
-        logDiag({
-          level: saved.ok ? "info" : "error",
-          event: "v1.config.save",
-          hostId: "local",
-          durationMs: Date.now() - startedAt,
-          detail: saved.ok ? `saved ${saved.path}` : saved.error,
-        });
-        if (!saved.ok) return { ok: false, error: saved.error };
-        const snapshot = await buildSnapshotForHost({ hostId: "local", repoRoot, force: true });
-        orca.panels.post("v1.snapshot.updated", snapshot);
-        return { ok: true, message: "策略配置已保存到 .owlgate/policy.yaml", snapshot };
+    const finishConfigMutation = async (
+      ctx: { readonly targetHost: string; readonly parsed: ReturnType<typeof parseHostKey>; readonly scope: PolicyScope; readonly repoRoot: string | null },
+      res: { readonly ok: boolean; readonly conflict?: boolean; readonly error?: string },
+      okMsg: string,
+      failMsg: string,
+    ): Promise<V1ActionResult> => {
+      if (!res.ok) {
+        if (!res.conflict) return { ok: false, error: res.error ?? failMsg };
+        const [reloaded, snapshot] = await Promise.all([
+          loadScopedPolicyForHost(ctx.parsed, ctx.scope, ctx.repoRoot),
+          buildSnapshotForHost({ hostId: ctx.targetHost, ...(ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}), force: true }),
+        ]);
+        return { ok: false, conflict: true, error: res.error ?? "文件已被其他地方修改，已重新读取", policy: reloaded.policy, snapshot };
       }
-
-      const startedAt = Date.now();
-      const saved = await saveRemotePolicyPatch(parsed.envName, repoRoot, req.patch, effectiveRemoteOps);
-      logDiag({
-        level: saved.ok ? "info" : "error",
-        event: "v1.config.save",
-        hostId: targetHost,
-        durationMs: Date.now() - startedAt,
-        detail: saved.ok ? `saved remote policy in ${repoRoot}` : (saved.error ?? "failed"),
-      });
-      if (!saved.ok) return { ok: false, error: saved.error ?? "远端保存策略失败" };
-      const snapshot = await buildSnapshotForHost({ hostId: targetHost, repoRoot, force: true });
+      const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...(ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}), force: true });
+      const latestPolicy = ctx.scope === "global" ? (await loadScopedPolicyForHost(ctx.parsed, "global", null)).policy : snapshot.policy;
       orca.panels.post("v1.snapshot.updated", snapshot);
-      return { ok: true, message: `${parsed.envName} 策略配置已保存`, snapshot };
+      return { ok: true, message: okMsg, policy: latestPolicy, snapshot };
+    };
+
+    orca.panels.handle<{ readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null }, V1ConfigShowResponse>("v1.config.show", async (req) => {
+      const ctx = await resolveConfigContext(req);
+      const res = await loadScopedPolicyForHost(ctx.parsed, ctx.scope, ctx.repoRoot);
+      return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...(res.policy.error ? { error: res.policy.error } : {}) };
+    });
+
+    orca.panels.handle<{ readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null; readonly expectHash?: string; readonly patch: PolicySavePatch }, V1ActionResult>("v1.config.save", async (req) => {
+      const ctx = await resolveConfigContext(req);
+      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区再保存配置。" };
+      if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "配置更新内容为空。" };
+      const startedAt = nowFn();
+      const saved = ctx.parsed.kind === "local"
+        ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch: req.patch, ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}) })
+        : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, req.patch, effectiveRemoteOps, { ...(req.scope ? { scope: ctx.scope } : {}), ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}) });
+      logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : (saved.error ?? "failed") });
+      const okMsg = ctx.scope === "global" ? "全局默认策略已保存" : ctx.parsed.kind === "local" ? "策略配置已保存到 .owlgate/policy.yaml" : `${ctx.parsed.envName} 策略配置已保存`;
+      return finishConfigMutation(ctx, saved, okMsg, "保存策略失败");
+    });
+
+    orca.panels.handle<{ readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null; readonly keys: readonly string[]; readonly expectHash?: string }, V1ActionResult>("v1.config.unset", async (req) => {
+      const ctx = await resolveConfigContext(req);
+      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区。" };
+      if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "未指定要恢复继承的字段。" };
+      const res = ctx.parsed.kind === "local"
+        ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys: req.keys, ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}) })
+        : await unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, req.keys, req.expectHash, effectiveRemoteOps);
+      return finishConfigMutation(ctx, res, "已恢复继承全局设置", "恢复继承失败");
+    });
+
+    orca.panels.handle<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string }, V1ActionResult>("v1.config.promote", async (req) => {
+      const ctx = await resolveConfigContext({ ...req, scope: "repo" });
+      if (!ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区。" };
+      if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "未指定要设为全局默认的字段。" };
+      const res = ctx.parsed.kind === "local"
+        ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot, keys: req.keys, ...(req.expectRepoHash !== undefined ? { expectRepoHash: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { expectGlobalHash: req.expectGlobalHash } : {}) })
+        : await promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot, req.keys, { ...(req.expectRepoHash !== undefined ? { repo: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { global: req.expectGlobalHash } : {}) }, effectiveRemoteOps);
+      return finishConfigMutation(ctx, res, "已设为全局默认并清理仓库覆盖", "设为全局默认失败");
     });
 
     orca.panels.handle<

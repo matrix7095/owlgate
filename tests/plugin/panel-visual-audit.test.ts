@@ -74,6 +74,9 @@ describe("Orca plugin visual & UX contracts", () => {
         "settings_models",
         "settings_policy",
         "settings_system",
+        "settings_global_scope",
+        "settings_repo_override",
+        "settings_remote_host",
         "remote_host",
         "cli_missing",
         "jump_missing",
@@ -166,7 +169,11 @@ test("main 2 tabs and 3 settings tabs pass Orca runtime layout validation", asyn
           { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["low", "medium", "high", "xhigh"] },
         ],
       },
-      "v1.config.save": { ok: true, message: "配置已保存", snapshot: snap },
+      "v1.config.show": { ok: true, scope: "global", policy: snap.policy },
+      "v1.config.save": { ok: true, message: "配置已保存", policy: snap.policy, snapshot: snap },
+      "v1.config.unset": { ok: true, message: "已恢复继承全局设置", policy: snap.policy, snapshot: snap },
+      "v1.config.promote": { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: snap.policy, snapshot: snap },
+      "v1.ping": { ok: true, roundTripMs: 100 },
       "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
       "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
       "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
@@ -190,16 +197,22 @@ test("main 2 tabs and 3 settings tabs pass Orca runtime layout validation", asyn
     assert.ok(gearBtn);
     await p.press(gearBtn);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "settings models errors");
-    assert.deepEqual(p.warnings, [], "settings models warnings");
-    await p.select({ type: "Tabs", label: "设置项" }, "policy");
+    assert.deepEqual(p.errors, [], "settings review errors");
+    assert.deepEqual(p.warnings, [], "settings review warnings");
+    const rulesBtn = p.find({ type: "Button", text: /^规则/ });
+    assert.ok(rulesBtn);
+    await p.press(rulesBtn);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "settings policy errors");
+    assert.deepEqual(p.errors, [], "settings rules errors");
+    await p.select({ type: "Select", label: "作用范围" }, "/repo");
+    await new Promise((r) => setTimeout(r, 50));
     const runBtn = p.find({ type: "Button", text: /试跑当前改动/ });
     assert.ok(runBtn);
     await p.press(runBtn);
     assert.deepEqual(p.errors, [], "policy dry-run errors");
-    await p.select({ type: "Tabs", label: "设置项" }, "system");
+    const sysBtn = p.find({ type: "Button", text: /^系统$/ });
+    assert.ok(sysBtn);
+    await p.press(sysBtn);
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "settings system errors");
     assert.deepEqual(p.warnings, [], "settings system warnings");

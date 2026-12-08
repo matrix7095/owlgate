@@ -1368,6 +1368,65 @@ if (args[0] === "worktree" && args[1] === "list") {
       await pingP;
       const afterRace = (await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
       expect(afterRace.reviewers[0]?.caseId).toBe("rev-2");
+
+      // Package C1: scoped v1.config.show / save (--expect-hash + POLICY_CONFLICT) / unset / promote (local + remote)
+      const prevXdg = process.env["XDG_CONFIG_HOME"];
+      const xdgDir = mkdtempSync(join(tmpdir(), "owlgate-c1-xdg-"));
+      try {
+        process.env["XDG_CONFIG_HOME"] = xdgDir;
+        const c1Fake = createFakeOrca({ workspaces: [{ id: `ws::${dir}`, path: dir }], activeWorkspaceId: `ws::${dir}` });
+        const remoteCmds: string[][] = [];
+        let remoteConflict = false;
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" }] }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/r", name: "r" }],
+            runRemote: async (_e, args) => {
+              remoteCmds.push([...args]);
+              if (args[0] === "config" && args[1] === "set" && remoteConflict) {
+                return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } }, error: "POLICY_CONFLICT" };
+              }
+              if (args[0] === "config" && args[1] === "show") {
+                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/u/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } } } };
+              }
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.1.3", reviewers: [], oracles: [] } } };
+            },
+          },
+        })(c1Fake.api);
+
+        const gSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "absent", patch: { enforce: false, cross_family: { reviewer: "require_cross", oracle: "any" } } })) as { ok: boolean; policy?: { enforce: boolean; hashes?: { global: string | null }; crossFamily?: { reviewer: string; oracle: string } } };
+        expect(gSave.ok).toBe(true);
+        expect(gSave.policy?.enforce).toBe(false);
+        expect(gSave.policy?.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
+        const gHash = gSave.policy?.hashes?.global ?? "";
+        expect(gHash.length).toBeGreaterThan(10);
+
+        const staleSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "wrong-hash", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean };
+        expect([staleSave.ok, staleSave.conflict]).toEqual([false, true]);
+
+        const rSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: dir, expectHash: "absent", patch: { review: { max_rounds: 5 } } })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
+        expect(rSave.ok).toBe(true);
+        expect(rSave.policy?.review.max_rounds).toBe(5);
+        expect([rSave.policy?.fieldSources?.["review.max_rounds"], rSave.policy?.fieldSources?.["enforce"]]).toEqual(["repo", "global"]);
+
+        const promoted = (await c1Fake.handlers.get("v1.config.promote")!({ hostId: "local", repoRoot: dir, keys: ["review.max_rounds"] })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
+        expect(promoted.ok).toBe(true);
+        expect([promoted.policy?.fieldSources?.["review.max_rounds"], promoted.policy?.review.max_rounds]).toEqual(["global", 5]);
+
+        await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: dir, patch: { review: { max_rounds: 8 } } });
+        const unsetRes = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: dir, keys: ["review.max_rounds"] })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
+        expect(unsetRes.ok).toBe(true);
+        expect([unsetRes.policy?.fieldSources?.["review.max_rounds"], unsetRes.policy?.review.max_rounds]).toEqual(["global", 5]);
+
+        remoteConflict = true;
+        const remConf = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "old", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean; policy?: { enforce: boolean } };
+        expect([remConf.ok, remConf.conflict, remConf.policy?.enforce]).toEqual([false, true, false]);
+        expect(remoteCmds.some((c) => c[0] === "config" && c[1] === "set" && c.includes("--scope") && c.includes("--expect-hash"))).toBe(true);
+      } finally {
+        if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"]; else process.env["XDG_CONFIG_HOME"] = prevXdg;
+        rmSync(xdgDir, { recursive: true, force: true });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

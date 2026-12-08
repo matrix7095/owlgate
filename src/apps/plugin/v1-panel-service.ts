@@ -52,18 +52,38 @@ export interface PolicyReviewConfigView {
   readonly timeout_minutes: number;
 }
 
+export type PolicyFieldSource = "default" | "global" | "repo";
+
+export interface PolicyCandidateView {
+  readonly agent: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly enabled?: boolean;
+}
+
+export interface PolicyCrossFamilyView {
+  readonly reviewer: "prefer_cross" | "require_cross" | "any";
+  readonly oracle: "prefer_cross" | "require_cross" | "any";
+}
+
 export interface PolicySavePatch {
   readonly enforce?: boolean;
+  readonly cross_family?: {
+    readonly reviewer?: "prefer_cross" | "require_cross" | "any";
+    readonly oracle?: "prefer_cross" | "require_cross" | "any";
+  };
   readonly roles?: {
     readonly oracle?: readonly {
       readonly agent: string;
       readonly model: string;
       readonly effort?: "low" | "medium" | "high" | "xhigh";
+      readonly enabled?: boolean;
     }[];
     readonly reviewer?: readonly {
       readonly agent: string;
       readonly model: string;
       readonly effort?: "low" | "medium" | "high" | "xhigh";
+      readonly enabled?: boolean;
     }[];
   };
   readonly review?: {
@@ -120,9 +140,18 @@ export interface PromptTemplateView {
 
 export interface V1ActionResult {
   readonly ok: boolean;
+  readonly conflict?: boolean;
   readonly message?: string;
   readonly error?: string;
+  readonly policy?: PolicySummaryView;
   readonly snapshot?: V1PanelSnapshot;
+}
+
+export interface V1ConfigShowResponse {
+  readonly ok: boolean;
+  readonly scope: "global" | "repo";
+  readonly policy: PolicySummaryView;
+  readonly error?: string;
 }
 
 export interface OrcaSessionSummary {
@@ -188,15 +217,18 @@ export interface PolicyRuleSummaryView {
 }
 
 export interface PolicySummaryView {
-  readonly source: "repo" | "default" | "error";
+  readonly source: "repo" | "global" | "default" | "error";
   readonly path: string;
   readonly layers?: { readonly global?: string | null; readonly repo?: string | null };
+  readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
+  readonly hashes?: { readonly global: string | null; readonly repo: string | null };
+  readonly crossFamily?: PolicyCrossFamilyView;
   readonly error?: string;
   readonly enforce: boolean;
   readonly reviewerFamily: "prefer_cross" | "require_cross" | "any";
   readonly review: PolicyReviewConfigView;
-  readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
-  readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
+  readonly oracleCandidates: readonly PolicyCandidateView[];
+  readonly reviewerCandidates: readonly PolicyCandidateView[];
   readonly rules: readonly PolicyRuleSummaryView[];
 }
 
@@ -443,7 +475,7 @@ function formatRuleThen(rule: Record<string, unknown>): string {
 
 export function policyObjectToSummaryView(
   policy: OwlGatePolicy,
-  source: "repo" | "default",
+  source: "repo" | "global" | "default",
   path: string,
 ): PolicySummaryView {
   const cfg = resolveReviewConfig(policy);
@@ -770,10 +802,11 @@ export async function buildV1PanelSnapshot(
 
     const baseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
-    const repos: RepoOptionView[] =
+    const repos: RepoOptionView[] = (
       repoRoot && !baseRepos.some((r) => r.path === repoRoot)
         ? [{ path: repoRoot, name: basename(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos]
-        : [...baseRepos];
+        : [...baseRepos]
+    ).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync(join(r.path, POLICY_REL_PATH)) }));
     const hosts: readonly HostOptionView[] =
       options.hosts && options.hosts.length > 0
         ? options.hosts
