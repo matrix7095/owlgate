@@ -36,7 +36,12 @@ import {
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
-import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import {
+  canInitiateGate,
+  shouldAutoArbitrateRound,
+  stepReviewLoop,
+  type ReviewState,
+} from "../../../kernel/review-loop.js";
 import type { ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
@@ -317,8 +322,29 @@ export async function runOracleArbitration(input: {
   }
 
   const allFindings = input.store.listFindings(reviewCase.caseId);
-  const openFindings = allFindings.filter((f) => f.status === "open" || f.status === "upheld");
+  const openFindings = allFindings.filter(
+    (f) => (f.status === "open" || f.status === "upheld") && f.severity === "blocker",
+  );
   if (openFindings.length === 0) {
+    if (reviewCase.status === "block") {
+      const endIso = new Date().toISOString();
+      input.store.upsertCase({ ...reviewCase, status: "pass", updatedAt: endIso });
+      const rounds = input.store.listRounds(reviewCase.caseId);
+      const lastRevTerminal = rounds[rounds.length - 1]?.terminalHandle ?? null;
+      if (lastRevTerminal) {
+        await input.orca.closeTerminal(lastRevTerminal, { tab: true }).catch(() => {});
+      }
+      if (reviewCase.lastReviewedSha) {
+        await input.forge
+          .setCommitStatus({
+            sha: reviewCase.lastReviewedSha,
+            context: OWLGATE_REVIEW_CONTEXT,
+            state: "success",
+            description: formatReviewStatusDescription("无剩余阻断项，审查通过", reviewCase.caseId),
+          })
+          .catch(() => {});
+      }
+    }
     return {
       exitCode: 0,
       oracleCaseId: "",
@@ -326,7 +352,7 @@ export async function runOracleArbitration(input: {
       outcome: "pass_by_arbitration",
       rulings: [],
       arbitrationsCount: 0,
-      message: "No open findings remaining.",
+      message: "No open blocking findings remaining.",
     };
   }
 
@@ -377,7 +403,7 @@ export async function runOracleArbitration(input: {
 
   const priorArbs = input.store
     .listCases({ role: "oracle", kind: "arbitrate", repo: reviewCase.repo })
-    .filter((c) => c.planPath === reviewCase.caseId && c.status !== "running" && c.status !== "error").length;
+    .filter((c) => c.planPath === reviewCase.caseId && c.status === "decided").length;
 
   const oracleCaseId = `arb-${randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
@@ -991,8 +1017,16 @@ export async function handleV1Dispute(
     }
 
     const loadedPolicy = loadPolicy(repoRoot);
-    const threshold = loadedPolicy.ok ? resolveReviewConfig(loadedPolicy.policy).arbitrate_after : 3;
-    const shouldArbitrate = boolFlag(args.flags, "arbitrate") || reviewCase.round >= threshold;
+    const reviewCfg = loadedPolicy.ok ? resolveReviewConfig(loadedPolicy.policy) : null;
+    const priorDecidedArbs = store
+      .listCases({ role: "oracle", kind: "arbitrate", repo: reviewCase.repo })
+      .filter((c) => c.planPath === caseId && c.status === "decided").length;
+    const shouldArbitrate =
+      boolFlag(args.flags, "arbitrate") ||
+      shouldAutoArbitrateRound(reviewCase.round, priorDecidedArbs, {
+        arbitrateAfter: reviewCfg?.arbitrate_after ?? 3,
+        maxRounds: reviewCfg?.max_rounds ?? 6,
+      });
     if (shouldArbitrate) {
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
       const { authorFamily } = await resolveAuthor(ctx, explicitFrom);

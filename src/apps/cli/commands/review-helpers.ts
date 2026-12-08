@@ -35,17 +35,22 @@ export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string): b
   }
 }
 
-export function resolveReviewBaseSha(
+export interface ResolvedReviewBase {
+  readonly baseSha: string | null;
+  readonly usedRollingParentFallback: boolean;
+}
+
+export function resolveReviewBaseDetails(
   repoRoot: string,
   headSha: string,
   explicitBase?: string,
   knownBranch?: string,
-): string | null {
+): ResolvedReviewBase {
   if (explicitBase) {
     try {
-      return getMergeBase(repoRoot, explicitBase, headSha);
+      return { baseSha: getMergeBase(repoRoot, explicitBase, headSha), usedRollingParentFallback: false };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
@@ -54,22 +59,36 @@ export function resolveReviewBaseSha(
   if (targetRef !== currentBranch) {
     try {
       const mb = getMergeBase(repoRoot, targetRef, headSha);
-      if (mb && mb !== headSha) return mb;
+      if (mb && mb !== headSha) {
+        return { baseSha: mb, usedRollingParentFallback: false };
+      }
     } catch {
     }
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]);
+      return {
+        baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]),
+        usedRollingParentFallback: true,
+      };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   try {
-    return getMergeBase(repoRoot, targetRef, headSha);
+    return { baseSha: getMergeBase(repoRoot, targetRef, headSha), usedRollingParentFallback: false };
   } catch {
-    return null;
+    return { baseSha: null, usedRollingParentFallback: false };
   }
+}
+
+export function resolveReviewBaseSha(
+  repoRoot: string,
+  headSha: string,
+  explicitBase?: string,
+  knownBranch?: string,
+): string | null {
+  return resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch).baseSha;
 }
 
 export function collectRangeChangedFiles(

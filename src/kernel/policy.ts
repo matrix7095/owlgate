@@ -154,8 +154,56 @@ export function evaluateLinesChanged(expr: string, totalLines: number): boolean 
   return m[1] === "==" ? totalLines === threshold : false;
 }
 
+const GENERATED_BASENAMES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "go.sum",
+  "gemfile.lock",
+  "poetry.lock",
+  "composer.lock",
+]);
+
+const GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.ts",
+  ".generated.js",
+  ".generated.mjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map",
+] as const;
+
+/** Identify generated bundles, lockfiles, and codegen artifacts whose churn should not inflate diff-size thresholds or crowd out source diffs. */
+export function isGeneratedArtifactPath(filePath: string): boolean {
+  const normalized = normalizePath(filePath).toLowerCase();
+  const slashIdx = normalized.lastIndexOf("/");
+  const base = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  if (GENERATED_BASENAMES.has(base)) return true;
+  return GENERATED_SUFFIXES.some((suffix) => base.endsWith(suffix));
+}
+
 export function totalLinesChanged(files: readonly ChangedFileStat[]): number {
   return files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+}
+
+/**
+ * Count changed lines excluding generated artifacts (bundles, lockfiles, codegen)
+ * when non-generated source files are present. Used only for `review` action rules
+ * (e.g. `lines_changed: ">800"` -> `effort: xhigh`), while `skip` and `human`
+ * action rules always use raw `totalLinesChanged` so required action selection is preserved.
+ */
+export function sourceLinesChanged(files: readonly ChangedFileStat[]): number {
+  const nonGenerated = files.filter((f) => !isGeneratedArtifactPath(f.path));
+  const counted = nonGenerated.length > 0 ? nonGenerated : files;
+  return totalLinesChanged(counted);
 }
 
 function normalizePath(p: string): string {
@@ -349,23 +397,36 @@ export function decide(
           : "确定性风险为 L2，内核强制转人工处理（不受规则顺序影响）",
     };
   }
-  const lines = totalLinesChanged(input.changedFiles);
-  let matchedRule: PolicyRule | null = null;
-  let ruleIndex = -1;
+  const rawLines = totalLinesChanged(input.changedFiles);
+  const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
 
-  for (let i = 0; i < policy.rules.length; i++) {
-    const rule = policy.rules[i]!;
-    if ("default" in rule) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+  const matchFirstRule = (lines: number): { rule: PolicyRule; index: number } | null => {
+    for (let i = 0; i < policy.rules.length; i++) {
+      const rule = policy.rules[i]!;
+      if ("default" in rule) {
+        return { rule, index: i };
+      }
+      if (matchesCondition(rule.when, input, lines, glob)) {
+        return { rule, index: i };
+      }
     }
-    if (matchesCondition(rule.when, input, lines, glob)) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+    return null;
+  };
+
+  // Always determine the required action (skip / human / review) using raw total lines first,
+  // so generated-file filtering can never bypass a human-review or skip boundary under any
+  // rule ordering. Only when the raw match already selects `review` do we re-evaluate with
+  // non-generated source lines to avoid false review effort/model escalation (e.g. >800 -> xhigh).
+  const rawMatch = matchFirstRule(rawLines);
+  let effectiveMatch = rawMatch;
+  if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
+    const sourceMatch = matchFirstRule(nonGeneratedLines);
+    if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
+      effectiveMatch = sourceMatch;
     }
   }
+  const matchedRule = effectiveMatch?.rule ?? null;
+  const ruleIndex = effectiveMatch?.index ?? -1;
 
   const thenAction = matchedRule?.then ?? { action: "review" as const };
   const baseReason = matchedRule
