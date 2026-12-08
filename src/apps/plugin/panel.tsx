@@ -252,6 +252,8 @@ const presenceReqSeqByHost = new Map<string, number>();
 const pauseReqSeqByHost = new Map<string, number>();
 const presenceRollbackBaselineByHost = new Map<string, "online" | "resting">();
 const pauseRollbackBaselineByHost = new Map<string, boolean>();
+const presenceOptimisticTargetByHost = new Map<string, "online" | "resting">();
+const pauseOptimisticTargetByHost = new Map<string, boolean>();
 let autoFollowRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
@@ -720,25 +722,43 @@ function applySnapshot(
   const nextHost = next.hostId || "local";
   const hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
   const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
+  let effectiveNext = next;
+  if (fromPush && !isStale && !next.cliMissing && !next.dataStale && !next.hostError) {
+    const pendingPresence = presenceOptimisticTargetByHost.get(nextHost);
+    const pendingPaused = pauseOptimisticTargetByHost.get(nextHost);
+    if (pendingPresence !== undefined) {
+      presenceRollbackBaselineByHost.set(nextHost, next.presence);
+    }
+    if (pendingPaused !== undefined) {
+      pauseRollbackBaselineByHost.set(nextHost, next.paused);
+    }
+    if (pendingPresence !== undefined || pendingPaused !== undefined) {
+      effectiveNext = {
+        ...next,
+        ...(pendingPresence !== undefined ? { presence: pendingPresence } : {}),
+        ...(pendingPaused !== undefined ? { paused: pendingPaused } : {}),
+      };
+    }
+  }
   const prevCache = panelSnapshotCacheByHost.get(nextHost);
-  if (!opts.fromCache && !isStale && !next.cliMissing && !next.dataStale && !next.hostError) {
-    panelSnapshotCacheByHost.set(nextHost, { snapshot: next, liveAtMs: Date.now() });
+  if (!opts.fromCache && !isStale && !effectiveNext.cliMissing && !effectiveNext.dataStale && !effectiveNext.hostError) {
+    panelSnapshotCacheByHost.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
   } else if (!prevCache || prevCache.liveAtMs === null) {
-    panelSnapshotCacheByHost.set(nextHost, { snapshot: next, liveAtMs: prevCache?.liveAtMs ?? null });
+    panelSnapshotCacheByHost.set(nextHost, { snapshot: effectiveNext, liveAtMs: prevCache?.liveAtMs ?? null });
   }
   if (fromPush && nextHost !== curHost) return;
   const prevSnap = read(snapshotAtom);
   const hostChanged = !prevSnap || prevSnap.hostId !== nextHost;
-  const contextChanged = hostChanged || prevSnap.repoRoot !== next.repoRoot;
-  set(snapshotAtom, next);
+  const contextChanged = hostChanged || prevSnap.repoRoot !== effectiveNext.repoRoot;
+  set(snapshotAtom, effectiveNext);
   set(staleSnapshotAtom, isStale);
   set(liveSnapshotAtom, opts.stale !== true);
   if (!isStale) set(lastFetchErrorAtom, null);
-  scheduleStaleDeadline(next, isStale);
-  if (Array.isArray(next.hosts) && next.hosts.length > 0) {
-    set(knownHostsAtom, next.hosts);
+  scheduleStaleDeadline(effectiveNext, isStale);
+  if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) {
+    set(knownHostsAtom, effectiveNext.hosts);
   }
-  set(selectedRepoAtom, next.repoRoot ?? "");
+  set(selectedRepoAtom, effectiveNext.repoRoot ?? "");
   set(loadingAtom, false);
   const rawScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
   const isRawHidden = Boolean(
@@ -1043,10 +1063,8 @@ async function switchHost(
             (h) => h === opts.repoRoot || normalizeScopePath(h) === normRepo,
           ),
         );
-        const isAliasedWorktree = Boolean(
-          curSnap.repos?.some((r) =>
-            r.aliasPaths?.some((a) => a === opts.repoRoot || normalizeScopePath(a) === normRepo),
-          ),
+        const aliasedRepo = curSnap.repos?.find((r) =>
+          r.aliasPaths?.some((a) => a === opts.repoRoot || normalizeScopePath(a) === normRepo),
         );
         if (isHiddenTarget) {
           set(pendingScopeAtom, null);
@@ -1060,9 +1078,22 @@ async function switchHost(
             set(scopedLoadingAtom, true);
             void loadScopedPolicy(GLOBAL_SCOPE);
           }
-        } else if (isAliasedWorktree) {
+        } else if (aliasedRepo) {
+          const normCurScope = normalizeScopePath(curScope);
+          const sameProject =
+            curScope === aliasedRepo.path ||
+            normCurScope === normalizeScopePath(aliasedRepo.path) ||
+            Boolean(
+              aliasedRepo.aliasPaths?.some((a) => a === curScope || normalizeScopePath(a) === normCurScope),
+            );
+          if (!sameProject) {
+            set(pendingScopeAtom, null);
+            set(settingsScopeAtom, opts.repoRoot);
+            set(scopedPolicyAtom, null);
+            set(scopedLoadingAtom, true);
+          }
           void refreshSnapshot(opts.repoRoot, false);
-        } else if (curScope !== opts.repoRoot) {
+        } else if (normalizeScopePath(curScope) !== normRepo) {
           set(pendingScopeAtom, null);
           set(settingsScopeAtom, opts.repoRoot);
           set(scopedPolicyAtom, null);
@@ -1141,10 +1172,13 @@ async function switchHost(
     set(loadingAtom, false);
     set(refreshingAtom, false);
     if (inSettings) {
-      if (nextScope !== GLOBAL_SCOPE) {
-        void loadScopedPolicy(nextScope);
+      const resolvedScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      if (resolvedScope !== GLOBAL_SCOPE) {
+        void loadScopedPolicy(resolvedScope);
       } else if (!panelCachedEntry.snapshot.globalPolicy) {
         void loadScopedPolicy(GLOBAL_SCOPE);
+      } else {
+        set(scopedLoadingAtom, false);
       }
       if (sTab === "review" && needsModelRefresh(target)) void loadModels(false);
       else if (sTab === "system") {
@@ -1306,7 +1340,12 @@ async function runHostAction(
       { hostId: actionHost, ...payload },
       { timeoutMs },
     );
-    if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
+    if ((read(selectedHostAtom) || "local") !== actionHost) {
+      if (res?.snapshot) {
+        applySnapshot(res.snapshot, true);
+      }
+      return Boolean(res?.ok);
+    }
     if (res?.snapshot) {
       applySnapshot(res.snapshot, false);
     }
@@ -1325,7 +1364,7 @@ async function runHostAction(
     }
     return false;
   } finally {
-    set(pendingActionAtom, null);
+    if (read(pendingActionAtom) === key) set(pendingActionAtom, null);
   }
 }
 
@@ -1842,7 +1881,7 @@ export default function Panel() {
       if ((read(selectedHostAtom) || "local") === actionHost) set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "操作失败" });
       return false;
     } finally {
-      set(pendingActionAtom, null);
+      if (read(pendingActionAtom) === key) set(pendingActionAtom, null);
     }
   };
 
@@ -2047,6 +2086,7 @@ export default function Panel() {
     if (!presenceRollbackBaselineByHost.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
       presenceRollbackBaselineByHost.set(actionHost, prevSnap.presence);
     }
+    presenceOptimisticTargetByHost.set(actionHost, mode);
     if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
       const optimistic: V1PanelSnapshot = { ...prevSnap, presence: mode };
       set(snapshotAtom, optimistic);
@@ -2061,9 +2101,15 @@ export default function Panel() {
         { timeoutMs: REQUEST_TIMEOUT_MS },
       )
       .then((res) => {
-        if (presenceReqSeqByHost.get(actionHost) !== reqId) return;
+        if (presenceReqSeqByHost.get(actionHost) !== reqId) {
+          if (res?.ok) {
+            presenceRollbackBaselineByHost.set(actionHost, res.snapshot?.presence ?? mode);
+          }
+          return;
+        }
         const rollbackVal = presenceRollbackBaselineByHost.get(actionHost) ?? null;
         presenceRollbackBaselineByHost.delete(actionHost);
+        presenceOptimisticTargetByHost.delete(actionHost);
         const stillOnHost = (read(selectedHostAtom) || "local") === actionHost;
         if (res?.ok) {
           if (res.snapshot) {
@@ -2105,6 +2151,7 @@ export default function Panel() {
         if (presenceReqSeqByHost.get(actionHost) !== reqId) return;
         const rollbackVal = presenceRollbackBaselineByHost.get(actionHost) ?? null;
         presenceRollbackBaselineByHost.delete(actionHost);
+        presenceOptimisticTargetByHost.delete(actionHost);
         if (rollbackVal) {
           const prevCache = panelSnapshotCacheByHost.get(actionHost);
           if (prevCache) {
@@ -2131,6 +2178,7 @@ export default function Panel() {
     if (!pauseRollbackBaselineByHost.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
       pauseRollbackBaselineByHost.set(actionHost, prevSnap.paused);
     }
+    pauseOptimisticTargetByHost.set(actionHost, paused);
     if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
       const optimistic: V1PanelSnapshot = { ...prevSnap, paused };
       set(snapshotAtom, optimistic);
@@ -2145,9 +2193,15 @@ export default function Panel() {
         { timeoutMs: REQUEST_TIMEOUT_MS },
       )
       .then((res) => {
-        if (pauseReqSeqByHost.get(actionHost) !== reqId) return;
+        if (pauseReqSeqByHost.get(actionHost) !== reqId) {
+          if (res?.ok) {
+            pauseRollbackBaselineByHost.set(actionHost, res.snapshot?.paused ?? paused);
+          }
+          return;
+        }
         const rollbackVal = pauseRollbackBaselineByHost.get(actionHost) ?? null;
         pauseRollbackBaselineByHost.delete(actionHost);
+        pauseOptimisticTargetByHost.delete(actionHost);
         const stillOnHost = (read(selectedHostAtom) || "local") === actionHost;
         if (res?.ok) {
           if (res.snapshot) {
@@ -2189,6 +2243,7 @@ export default function Panel() {
         if (pauseReqSeqByHost.get(actionHost) !== reqId) return;
         const rollbackVal = pauseRollbackBaselineByHost.get(actionHost) ?? null;
         pauseRollbackBaselineByHost.delete(actionHost);
+        pauseOptimisticTargetByHost.delete(actionHost);
         if (rollbackVal !== null) {
           const prevCache = panelSnapshotCacheByHost.get(actionHost);
           if (prevCache) {

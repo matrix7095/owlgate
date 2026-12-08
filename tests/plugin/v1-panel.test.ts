@@ -4087,4 +4087,195 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("恢复派发"))).toHaveLength(1);
   });
+
+  it("handles same-host cross-project aliased worktree switch, fresh-cache cross-host hidden/alias canonicalization, push-protected double-toggle rollback, and background runHostAction cache + pendingAction isolation", async () => {
+    const mkPol = (repoLayer: string | null, enforce = true, hash = "h-1"): PolicySummaryView => ({
+      source: repoLayer ? "repo" : "global",
+      path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
+      enforce,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+      hashes: { global: "h-g", repo: repoLayer ? hash : null },
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+    ];
+    const localSnap: V1PanelSnapshot = {
+      hostId: "local",
+      hosts,
+      repos: [
+        { path: "/repos/main", name: "main", aliasPaths: ["/worktrees/main/wt2"], hasOverride: true },
+        { path: "/repos/other", name: "other", hasOverride: true },
+      ],
+      repoRoot: "/repos/other",
+      pluginVersion: "1.9.1",
+      cliVersion: "1.9.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: mkPol("/repos/other/.owlgate/policy.yaml"),
+      globalPolicy: mkPol(null),
+      lastSuccessAt: "2026-12-08T10:00:00Z",
+      refreshedAt: "2026-12-08T10:00:00Z",
+    };
+    const gcpSnap: V1PanelSnapshot = {
+      ...localSnap,
+      hostId: "env:Gcp",
+      repos: [{ path: "/gcp/app", name: "app", aliasPaths: ["/gcp/wt-alias"], hasOverride: true }],
+      hiddenRepoPaths: ["/gcp/hidden-folder"],
+      repoRoot: "/gcp/hidden-folder",
+      cliVersion: "1.8.0",
+      cliUpdateAvailable: true,
+      policy: mkPol("/gcp/app/.owlgate/policy.yaml"),
+      globalPolicy: mkPol(null),
+    };
+
+    const configShowCalls: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
+    const presenceResolvers: Array<(r: unknown) => void> = [];
+    let resolveCheckUpdate: ((r: unknown) => void) | null = null;
+    let resolveLocalSave: ((r: unknown) => void) | null = null;
+    let liveSnapCalls: string[] = [];
+
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "loc::/repos/other", repoRoot: "/repos/other" }),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+          const hid = req.hostId ?? "local";
+          if (!req.cachedOnly) liveSnapCalls.push(hid);
+          if (hid === "env:Gcp") return gcpSnap;
+          if (req.repoRoot === "/worktrees/main/wt2") {
+            return {
+              ...localSnap,
+              repoRoot: "/worktrees/main/wt2",
+              policy: mkPol("/repos/main/.owlgate/policy.yaml"),
+            };
+          }
+          return localSnap;
+        },
+        "v1.config.show": (p) => {
+          const req = (p ?? {}) as { hostId?: string; scope?: string; repoRoot?: string };
+          configShowCalls.push(req);
+          return { ok: true, scope: req.scope ?? "repo", policy: mkPol(req.scope === "global" ? null : `${req.repoRoot ?? "/repos/main"}/.owlgate/policy.yaml`) };
+        },
+        "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+        "v1.guidance.status": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", status: { enabled: true, agents: [] } }),
+        "v1.presence.set": () => new Promise((r) => { presenceResolvers.push(r); }),
+        "v1.checkUpdate": () => new Promise((r) => { resolveCheckUpdate = r; }),
+        "v1.config.save": () => new Promise((r) => { resolveLocalSave = r; }),
+      },
+      { initialStorage: { followWorkspace: true, panelTab: "settings", settingsTab: "review", settingsScope: "/repos/other" } },
+    );
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+    const selectHost = (target: string) => {
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(target);
+    };
+
+    h.setup({ subscriptions: [] });
+    await flush();
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/other");
+
+    // 1. Bug 2a: same-host click on aliased worktree of a DIFFERENT project (/worktrees/main/wt2) switches scope from /repos/other to /repos/main!
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "local",
+      workspaceId: "loc::/worktrees/main/wt2",
+      repoRoot: "/worktrees/main/wt2",
+      worktreePath: "/worktrees/main/wt2",
+    });
+    await flush();
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/main");
+
+    // 2. Bug 2b: warm env:Gcp cache, switch back to local /repos/main, then auto-follow to hidden folder on env:Gcp within 45s TTL -> canonicalizes to __global__ with 0 bogus v1.config.show for hidden folder!
+    selectHost("env:Gcp");
+    await flush();
+    selectHost("local");
+    await flush();
+    const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (scopeSel.props["onChange"] as (v: string) => void)("/repos/main");
+    await flush();
+    configShowCalls.length = 0;
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "env:Gcp",
+      workspaceId: "gcp::/gcp/hidden-folder",
+      repoRoot: "/gcp/hidden-folder",
+      worktreePath: "/gcp/hidden-folder",
+    });
+    await flush();
+    expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+    expect(h.atoms.get("settingsScope")?.value).toBe("__global__");
+    expect(configShowCalls.some((c) => c.repoRoot === "/gcp/hidden-folder")).toBe(false);
+
+    // 3. Bug 4: start checkUpdate on env:Gcp, switch to local and start save-config -> checkUpdate settles in background -> caches updated env:Gcp snapshot AND does NOT clear local's pendingActionAtom!
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "检查更新")[0]!.props["onPress"] as () => void)();
+    selectHost("local");
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "审查")[0]!.props["onPress"] as () => void)();
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+    await flush();
+    expect(collectText(h.Panel())).toContain("保存中…");
+
+    // Settle background env:Gcp checkUpdate with updated cliVersion 1.9.1
+    resolveCheckUpdate!({
+      ok: true,
+      message: "已是最新",
+      snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false },
+    });
+    await flush();
+    // Local's save-config MUST still be pending ("保存中…")!
+    expect(collectText(h.Panel())).toContain("保存中…");
+    resolveLocalSave!({ ok: true, policy: mkPol(null, false), snapshot: { ...localSnap, globalPolicy: mkPol(null, false) } });
+    await flush();
+
+    // Switch back to env:Gcp within 45s TTL -> 0 live snapshot calls and shows updated CLI v1.9.1!
+    liveSnapCalls = [];
+    selectHost("env:Gcp");
+    await flush();
+    expect(liveSnapCalls).toHaveLength(0);
+    expect(collectText(h.Panel())).toContain("CLI v1.9.1");
+
+    // 4. Bug 3: rapid double-toggle presence (#1 online->resting SUCCEEDS + pushes intermediate snapshot, #2 resting->online FAILS) -> no flicker during #2 AND rolls back to confirmed "resting"!
+    // Click #1: online -> resting
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
+    expect(collectText(h.Panel())).toContain("托管中");
+    // Click #2 while #1 in flight: resting -> online
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
+    expect(collectText(h.Panel())).toContain("运行中");
+    // Intermediate push from #1 arrives with presence="resting" while #2 ("online") is still in flight -> UI MUST NOT flicker back to "托管中"!
+    h.emit("v1.snapshot.updated", { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" });
+    await flush();
+    expect(collectText(h.Panel())).toContain("运行中");
+    // #1 RPC resolves ok=true (confirmed server state is "resting")
+    presenceResolvers[0]!({ ok: true, snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" } });
+    await flush();
+    expect(collectText(h.Panel())).toContain("运行中");
+    // #2 RPC FAILS -> must roll back to confirmed server state "resting" ("托管中"), NOT stale "online"!
+    presenceResolvers[1]!({ ok: false, error: "network blip" });
+    await flush();
+    expect(collectText(h.Panel())).toContain("托管中");
+    expect(collectText(h.Panel())).toContain("network blip");
+  });
 });

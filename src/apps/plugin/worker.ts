@@ -1526,9 +1526,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     ): { readonly policy: PolicySummaryView; readonly snapshot: V1PanelSnapshot } | null => {
       if (!res.policy) return null;
       const nowIso = new Date(nowFn()).toISOString();
+      const nonEmptyHash = (v: string | null | undefined): string | null =>
+        typeof v === "string" && v.trim() ? v : null;
       if (ctx.scope === "global") {
         const prevGlobal = baseSnap.globalPolicy ?? baseSnap.policy;
-        const nextHash = res.hash ?? prevGlobal?.hashes?.global ?? null;
+        const nextHash =
+          res.hash !== undefined ? nonEmptyHash(res.hash) : nonEmptyHash(prevGlobal?.hashes?.global);
         const nextPath = res.path ?? prevGlobal?.layers?.global ?? prevGlobal?.path ?? "~/.config/owlgate/policy.yaml";
         const fieldSources: Record<string, PolicyFieldSource> = { ...(prevGlobal?.fieldSources ?? {}) };
         if (mutation.kind === "save") {
@@ -1551,7 +1554,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
                   : {}),
               }
             : parsedGlobal;
-        invalidateHostRepoPolicyCaches(ctx.targetHost);
         const nextSnap = decorateSnapshot(
           {
             ...baseSnap,
@@ -1564,6 +1566,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           },
           true,
         );
+        // Invalidate AFTER decorateSnapshot so baseSnap.repoRoot is not immediately re-seeded with stale inherited global fields.
+        invalidateHostRepoPolicyCaches(ctx.targetHost);
         return { policy: parsedGlobal, snapshot: nextSnap };
       }
 
@@ -1574,8 +1578,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             ? lastGoodByHostRepo.get(`${ctx.targetHost}\0${ctx.repoRoot}`)
             : undefined;
       const prevPol = prevRepoSnap?.policy ?? baseSnap.policy;
-      const nextGlobalHash = res.globalHash ?? prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global ?? null;
-      const nextRepoHash = res.repoHash !== undefined ? res.repoHash : (res.hash ?? prevPol?.hashes?.repo ?? null);
+      const nextGlobalHash =
+        res.globalHash !== undefined
+          ? nonEmptyHash(res.globalHash)
+          : nonEmptyHash(prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global);
+      const nextRepoHash =
+        res.repoHash !== undefined
+          ? nonEmptyHash(res.repoHash)
+          : res.hash !== undefined
+            ? nonEmptyHash(res.hash)
+            : nonEmptyHash(prevPol?.hashes?.repo);
       const nextGlobalPath = res.globalPath ?? prevPol?.layers?.global ?? baseSnap.globalPolicy?.layers?.global ?? null;
       const nextRepoPath =
         res.repoPath ??

@@ -17303,9 +17303,11 @@ var cacheEpoch = 0;
 var hostApiWorkspaceCacheEpoch = 0;
 var cliHostsCache = null;
 var envWorktreeCache = /* @__PURE__ */ new Map();
+var envProjectSetupsCache = /* @__PURE__ */ new Map();
 var envReposStale = /* @__PURE__ */ new Set();
 var hostApiWorkspaceCache = /* @__PURE__ */ new WeakMap();
 var hostApiNoPairedWorkspaces = /* @__PURE__ */ new WeakMap();
+var hostApiNoPairedProjects = /* @__PURE__ */ new WeakMap();
 var hostApiProjectCache = /* @__PURE__ */ new WeakMap();
 var hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet();
 var envSyncTerminals = /* @__PURE__ */ new Map();
@@ -17382,8 +17384,12 @@ function invalidateHostApiWorkspaceCache() {
 }
 function invalidatePairedEnvRepos(envName) {
   hostApiWorkspaceCacheEpoch += 1;
-  if (envName) envReposStale.add(envName);
-  else for (const k of envWorktreeCache.keys()) envReposStale.add(k);
+  if (envName) {
+    envReposStale.add(envName);
+  } else {
+    for (const k of envWorktreeCache.keys()) envReposStale.add(k);
+    for (const k of envProjectSetupsCache.keys()) envReposStale.add(k);
+  }
 }
 function enqueueEnvCommand(envName, fn) {
   const next = (envCommandChains.get(envName) ?? Promise.resolve()).catch(() => {
@@ -18005,6 +18011,10 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
   if (hostApi.has && !hostApi.has("project.list")) {
     return { ok: false, reason: "project.list not supported by host" };
   }
+  const existingNoPairedProjects = !opts.force ? hostApiNoPairedProjects.get(hostApi) : void 0;
+  if (existingNoPairedProjects && existingNoPairedProjects.epoch === hostApiWorkspaceCacheEpoch) {
+    return { ok: false, reason: "project.list has no paired host projects" };
+  }
   const runtimeId = opts.runtimeId ?? null;
   const hasExplicitId = Boolean((envId ?? "").trim() || (runtimeId ?? "").trim());
   const matchProjects = (allProjects) => {
@@ -18017,6 +18027,11 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
     const allProjects = (listed?.projects ?? []).filter((p) => Boolean(p?.path));
     if (hostApiWorkspaceCacheEpoch === epochBefore) {
       hostApiProjectCache.set(hostApi, { epoch: epochBefore, atMs: Date.now(), projects: allProjects });
+      if (allProjects.length > 0 && !allProjects.some((p) => isPairedHostApiWorkspaceHost(p.hostId))) {
+        hostApiNoPairedProjects.set(hostApi, { epoch: epochBefore });
+      } else {
+        hostApiNoPairedProjects.delete(hostApi);
+      }
     }
     return allProjects;
   };
@@ -18026,9 +18041,17 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
       cached && cached.epoch === hostApiWorkspaceCacheEpoch && Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS
     );
     let allProjects = cacheValid ? cached.projects : await fetchFreshProjects();
+    const freshNoPaired = hostApiNoPairedProjects.get(hostApi);
+    if (freshNoPaired && freshNoPaired.epoch === hostApiWorkspaceCacheEpoch) {
+      return { ok: false, reason: "project.list has no paired host projects" };
+    }
     let matched = matchProjects(allProjects);
     if (matched.length === 0 && cacheValid) {
       allProjects = await fetchFreshProjects();
+      const postRefreshNoPaired = hostApiNoPairedProjects.get(hostApi);
+      if (postRefreshNoPaired && postRefreshNoPaired.epoch === hostApiWorkspaceCacheEpoch) {
+        return { ok: false, reason: "project.list has no paired host projects" };
+      }
       matched = matchProjects(allProjects);
     }
     if (matched.length === 0) {
@@ -18109,7 +18132,20 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
       return aliases ? { ...r, aliasPaths: aliases } : r;
     });
     const ambiguousNames = Array.from(projectNameCounts.entries()).filter(([, count]) => count > 1).map(([name]) => name);
-    return { ok: true, repos: enriched, hiddenPaths: hiddenPathsRaw, ambiguousNames, authoritative: true };
+    const worktrees = [];
+    const seenWtIds = /* @__PURE__ */ new Set();
+    for (const w of hostWorkspaces) {
+      if (!w.id || !w.path || seenWtIds.has(w.id)) continue;
+      seenWtIds.add(w.id);
+      worktrees.push({
+        id: w.id,
+        repoId: (w.repoId ?? "").trim() || extractRepoIdFromWorktreeId(w.id),
+        path: w.path,
+        ...w.name ? { displayName: w.name } : {},
+        ...w.branch !== void 0 ? { branch: w.branch } : {}
+      });
+    }
+    return { ok: true, repos: enriched, hiddenPaths: hiddenPathsRaw, ambiguousNames, worktrees, authoritative: true };
   } catch (err) {
     return { ok: false, reason: `project.list failed: ${extractExecErrorDetail(err)}` };
   }
@@ -18134,6 +18170,7 @@ async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCli
       runtimeId: hostCtx.runtimeId ?? null
     });
     if (viaProjects.ok && viaProjects.authoritative) {
+      if (viaProjects.worktrees.length > 0) hostCtx.onWorktrees?.(envName, viaProjects.worktrees);
       return {
         repos: viaProjects.repos,
         hiddenPaths: viaProjects.hiddenPaths,
@@ -18155,6 +18192,20 @@ async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCli
     }
   }
   const refresh = envReposStale.delete(envName);
+  const stamp = environmentsConfigFingerprint();
+  const cachedMeta = !refresh ? envProjectSetupsCache.get(envName) : void 0;
+  if (cachedMeta && (stamp === null || cachedMeta.stamp === stamp)) {
+    const cachedWt = envWorktreeCache.get(envName);
+    if (cachedWt && cachedWt.worktrees.length > 0) {
+      hostCtx.onWorktrees?.(envName, cachedWt.worktrees);
+    }
+    return {
+      repos: cachedMeta.repos,
+      hiddenPaths: cachedMeta.hiddenPaths,
+      ambiguousNames: cachedMeta.ambiguousNames,
+      fromWorkspaceFallback: cachedMeta.fromWorkspaceFallback
+    };
+  }
   try {
     const setupRaw = await runJson(orcaBin, ["project", "setups", "--environment", envName], 1e4);
     const allLocalSetups = (setupRaw?.result?.setups ?? []).filter(
@@ -18246,17 +18297,28 @@ async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCli
         ]);
         return aliases ? { ...r, aliasPaths: aliases } : r;
       });
-      return { repos: enrichedSetups, hiddenPaths: setupHiddenPaths, ambiguousNames, fromWorkspaceFallback: false };
+      const setupsMeta = {
+        repos: enrichedSetups,
+        hiddenPaths: setupHiddenPaths,
+        ambiguousNames,
+        fromWorkspaceFallback: false
+      };
+      envProjectSetupsCache.set(envName, { ...setupsMeta, stamp });
+      return setupsMeta;
     }
   } catch {
   }
   const wtFallback = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
-  return {
+  const fallbackMeta = {
     repos: wtFallback?.repos ?? [],
     hiddenPaths: wtFallback?.hiddenPaths ?? [],
     ambiguousNames: [],
     fromWorkspaceFallback: true
   };
+  if (wtFallback) {
+    envProjectSetupsCache.set(envName, { ...fallbackMeta, stamp });
+  }
+  return fallbackMeta;
 }
 async function listWorktreeAgentsAsync(worktree = "current", orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync) {
   try {
@@ -18682,6 +18744,7 @@ async function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts)
       }
     } catch (err) {
       envWorktreeCache.delete(envName);
+      envProjectSetupsCache.delete(envName);
       return {
         ok: false,
         error: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${err instanceof Error ? err.message : String(err)}`,
@@ -18690,6 +18753,7 @@ async function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts)
     }
     if (!handle) {
       envWorktreeCache.delete(envName);
+      envProjectSetupsCache.delete(envName);
       return { ok: false, error: `\u4E3B\u673A ${envName} \u672A\u8FD4\u56DE\u7EC8\u7AEF\u53E5\u67C4\u3002`, metrics: snapMetrics() };
     }
     if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
@@ -23637,9 +23701,10 @@ function createPluginWorker(deps = {}) {
     const buildInPlaceUpdatedPolicy = (ctx, res, mutation, baseSnap) => {
       if (!res.policy) return null;
       const nowIso = new Date(nowFn()).toISOString();
+      const nonEmptyHash = (v) => typeof v === "string" && v.trim() ? v : null;
       if (ctx.scope === "global") {
         const prevGlobal = baseSnap.globalPolicy ?? baseSnap.policy;
-        const nextHash = res.hash ?? prevGlobal?.hashes?.global ?? null;
+        const nextHash = res.hash !== void 0 ? nonEmptyHash(res.hash) : nonEmptyHash(prevGlobal?.hashes?.global);
         const nextPath = res.path ?? prevGlobal?.layers?.global ?? prevGlobal?.path ?? "~/.config/owlgate/policy.yaml";
         const fieldSources2 = { ...prevGlobal?.fieldSources ?? {} };
         if (mutation.kind === "save") {
@@ -23657,7 +23722,6 @@ function createPluginWorker(deps = {}) {
           ...baseSnap.policy,
           ...baseSnap.policy.hashes ? { hashes: { global: nextHash, repo: baseSnap.policy.hashes.repo } } : {}
         } : parsedGlobal;
-        invalidateHostRepoPolicyCaches(ctx.targetHost);
         const nextSnap2 = decorateSnapshot(
           {
             ...baseSnap,
@@ -23670,12 +23734,13 @@ function createPluginWorker(deps = {}) {
           },
           true
         );
+        invalidateHostRepoPolicyCaches(ctx.targetHost);
         return { policy: parsedGlobal, snapshot: nextSnap2 };
       }
       const prevRepoSnap = ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? baseSnap : ctx.repoRoot ? lastGoodByHostRepo.get(`${ctx.targetHost}\0${ctx.repoRoot}`) : void 0;
       const prevPol = prevRepoSnap?.policy ?? baseSnap.policy;
-      const nextGlobalHash = res.globalHash ?? prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global ?? null;
-      const nextRepoHash = res.repoHash !== void 0 ? res.repoHash : res.hash ?? prevPol?.hashes?.repo ?? null;
+      const nextGlobalHash = res.globalHash !== void 0 ? nonEmptyHash(res.globalHash) : nonEmptyHash(prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global);
+      const nextRepoHash = res.repoHash !== void 0 ? nonEmptyHash(res.repoHash) : res.hash !== void 0 ? nonEmptyHash(res.hash) : nonEmptyHash(prevPol?.hashes?.repo);
       const nextGlobalPath = res.globalPath ?? prevPol?.layers?.global ?? baseSnap.globalPolicy?.layers?.global ?? null;
       const nextRepoPath = res.repoPath ?? res.path ?? prevPol?.layers?.repo ?? (ctx.repoRoot ? `${ctx.repoRoot}/.owlgate/policy.yaml` : prevPol?.path ?? ".owlgate/policy.yaml");
       const fieldSources = { ...prevPol?.fieldSources ?? {} };

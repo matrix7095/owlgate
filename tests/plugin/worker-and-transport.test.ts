@@ -5206,4 +5206,276 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("caches CLI project setups behind environmentsConfigFingerprint, short-circuits local-only project.list, forwards onWorktrees on project.list, and normalizes empty hashes + invalidates repo cache after global save", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-r2-review-fixes-"));
+    const prevUserData = process.env["ORCA_USER_DATA_PATH"];
+    try {
+      clearOrcaEnvCaches();
+      process.env["ORCA_USER_DATA_PATH"] = tmpDir;
+      const envFile = join(tmpDir, "orca-environments.json");
+      const writeEnvs = (lastUsedAt: string, endpoint = "https://gcp.example.com") => {
+        writeFileSync(
+          envFile,
+          JSON.stringify({
+            version: 1,
+            environments: [
+              {
+                id: "env-gcp-1",
+                name: "Gcp",
+                runtimeId: "rt-gcp-1",
+                preferredEndpointId: "ep-1",
+                lastUsedAt,
+                updatedAt: lastUsedAt,
+                endpoints: [{ id: "ep-1", endpoint }],
+              },
+            ],
+          }),
+          "utf8",
+        );
+      };
+      writeEnvs("2026-12-08T10:00:00.000Z");
+
+      // 1. CLI `project setups` + `worktree list` cached across lastUsedAt changes (0 extra subprocesses!), invalidated on endpoint change or invalidatePairedEnvRepos
+      let setupCalls = 0;
+      let wtCalls = 0;
+      let onWorktreesCalls = 0;
+      const runJson = async (_bin: string, args: readonly string[]) => {
+        if (args[0] === "project" && args[1] === "setups") {
+          setupCalls += 1;
+          return {
+            ok: true,
+            result: {
+              setups: [
+                { id: "s1", projectId: "github:u/owlgate", hostId: "local", path: "/home/dev/owlgate", displayName: "owlgate", kind: "git", setupState: "ready" },
+              ],
+            },
+          };
+        }
+        if (args[0] === "worktree" && args[1] === "list") {
+          wtCalls += 1;
+          return {
+            ok: true,
+            result: {
+              worktrees: [
+                { id: "gcp-uuid::/home/dev/owlgate", path: "/home/dev/owlgate", project: "owlgate", projectId: "github:u/owlgate", isMainWorktree: true },
+                { id: "gcp-uuid::/home/dev/wt2", path: "/home/dev/wt2", project: "owlgate", projectId: "github:u/owlgate" },
+              ],
+            },
+          };
+        }
+        throw new Error(`unexpected cli: ${args.join(" ")}`);
+      };
+      const meta1 = await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson, {
+        onWorktrees: () => {
+          onWorktreesCalls += 1;
+        },
+      });
+      expect(meta1.repos).toEqual([{ path: "/home/dev/owlgate", name: "owlgate", aliasPaths: ["/home/dev/wt2"] }]);
+      expect(setupCalls).toBe(1);
+      expect(wtCalls).toBe(1);
+      expect(onWorktreesCalls).toBe(1);
+
+      // Mutate lastUsedAt only -> 0 extra subprocesses and onWorktrees still notified!
+      writeEnvs("2026-12-08T10:05:00.000Z");
+      const meta2 = await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson, {
+        onWorktrees: () => {
+          onWorktreesCalls += 1;
+        },
+      });
+      expect(meta2.repos).toEqual(meta1.repos);
+      expect(setupCalls).toBe(1);
+      expect(wtCalls).toBe(1);
+      expect(onWorktreesCalls).toBe(2);
+
+      // Explicit invalidation (manual force refresh) re-runs both
+      invalidatePairedEnvRepos("Gcp");
+      await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson);
+      expect(setupCalls).toBe(2);
+      expect(wtCalls).toBe(2);
+
+      // Real endpoint change changes fingerprint and invalidates setups cache
+      writeEnvs("2026-12-08T10:06:00.000Z", "https://gcp-v2.example.com");
+      await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson);
+      expect(setupCalls).toBe(3);
+      expect(wtCalls).toBe(3);
+
+      // 2. Host API local-only project.list short-circuits, and authoritative paired project.list forwards onWorktrees
+      clearOrcaEnvCaches();
+      let localOnlyProjCalls = 0;
+      const localOnlyHostApi: HostApiBridge = {
+        has: (m) => m === "project.list" || m === "workspace.list",
+        call: async (method) => {
+          if (method === "project.list") {
+            localOnlyProjCalls += 1;
+            return { projects: [{ id: "p-loc", name: "loc", kind: "git", hostId: "local", path: "/local/repo" }] };
+          }
+          if (method === "workspace.list") {
+            return { workspaces: [{ id: "w-loc", hostId: "local", path: "/local/repo" }] };
+          }
+          return null;
+        },
+      };
+      await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson, { hostApi: localOnlyHostApi, runtimeId: "rt-gcp-1" });
+      await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson, { hostApi: localOnlyHostApi, runtimeId: "rt-gcp-1" });
+      expect(localOnlyProjCalls).toBe(1);
+
+      let receivedHostApiWts = 0;
+      const pairedHostApi: HostApiBridge = {
+        has: (m) => m === "project.list" || m === "workspace.list",
+        call: async (method) => {
+          if (method === "project.list") {
+            return { projects: [{ id: "p-gcp", name: "owlgate", kind: "git", hostId: "runtime:rt-gcp-1", path: "/home/dev/owlgate" }] };
+          }
+          if (method === "workspace.list") {
+            return { workspaces: [{ id: "gcp-repo-id::/home/dev/owlgate", hostId: "runtime:rt-gcp-1", path: "/home/dev/owlgate", projectId: "p-gcp" }] };
+          }
+          return null;
+        },
+      };
+      await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson, {
+        hostApi: pairedHostApi,
+        runtimeId: "rt-gcp-1",
+        onWorktrees: (_env, wts) => {
+          receivedHostApiWts = wts.length;
+        },
+      });
+      expect(receivedHostApiWts).toBe(1);
+
+      // 3. Worker in-place policy updates: empty string hash -> null (not ""), and global save invalidates lastGoodByHostRepo AFTER decorateSnapshot
+      const basePolicyObj = {
+        version: 1,
+        enforce: true,
+        roles: {
+          oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+          reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        },
+        review: { reviewer_family: "prefer_cross" },
+        rules: [{ default: null, then: { action: "review" } }],
+      };
+      const fakeWorker = createFakeOrca({ workspaces: [{ id: "ws-loc", path: tmpDir, hostId: "local" }] });
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", runtimeId: "rt-gcp-1" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/owlgate", name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: PLUGIN_VERSION,
+                    presence: "online",
+                    paused: false,
+                    repoRoot: "/home/dev/owlgate",
+                    reviewers: [],
+                    oracles: [],
+                    policy: {
+                      ok: true,
+                      source: "repo",
+                      path: "/home/dev/owlgate/.owlgate/policy.yaml",
+                      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/home/dev/owlgate/.owlgate/policy.yaml" },
+                      hashes: { global: "h-g1", repo: "h-r1" },
+                      fieldSources: { enforce: "global", "review.max_rounds": "repo" },
+                      policy: basePolicyObj,
+                    },
+                    globalPolicy: {
+                      ok: true,
+                      scope: "global",
+                      path: "/home/dev/.config/owlgate/policy.yaml",
+                      exists: true,
+                      hash: "h-g1",
+                      hashes: { global: "h-g1", repo: null },
+                      layer: { enforce: true },
+                    },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "unset") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: {
+                    updated: true,
+                    scope: "repo",
+                    path: "/home/dev/owlgate/.owlgate/policy.yaml",
+                    hash: "",
+                    policy: basePolicyObj,
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: {
+                    updated: true,
+                    scope: "global",
+                    path: "/home/dev/.config/owlgate/policy.yaml",
+                    hash: "h-g2",
+                    policy: { ...basePolicyObj, enforce: false },
+                  },
+                },
+              };
+            }
+            throw new Error(`unexpected remote args: ${args.join(" ")}`);
+          },
+        },
+      })(fakeWorker.api);
+
+      await fakeWorker.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
+      // Unset returning empty string hash "" must normalize to null (not "")
+      const unsetRes = (await fakeWorker.handlers.get("v1.config.unset")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/home/dev/owlgate",
+        keys: ["review.max_rounds"],
+        expectHash: "h-r1",
+      })) as V1ActionResult;
+      expect(unsetRes.ok).toBe(true);
+      expect(unsetRes.policy?.hashes?.repo).toBeNull();
+
+      // Re-seed repo snapshot, then save global enforce=false -> lastGoodByHostRepo must NOT keep stale repo cache
+      await fakeWorker.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate", force: true });
+      const globalSaveRes = (await fakeWorker.handlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "global",
+        expectHash: "h-g1",
+        patch: { enforce: false },
+      })) as V1ActionResult;
+      expect(globalSaveRes.ok).toBe(true);
+      // Repo-specific maxAgeMs cache must have been invalidated after global save (triggers fresh fetch if requested with maxAgeMs)
+      const cachedSnapAfterGlobal = (await fakeWorker.handlers.get("v1.snapshot")!({
+        hostId: "env:Gcp",
+        repoRoot: "/home/dev/owlgate",
+        cachedOnly: true,
+      })) as V1PanelSnapshot | null;
+      expect(cachedSnapAfterGlobal?.globalPolicy?.enforce).toBe(false);
+    } finally {
+      if (prevUserData === undefined) delete process.env["ORCA_USER_DATA_PATH"];
+      else process.env["ORCA_USER_DATA_PATH"] = prevUserData;
+      clearOrcaEnvCaches();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

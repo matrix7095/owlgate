@@ -776,6 +776,16 @@ let cacheEpoch = 0;
 let hostApiWorkspaceCacheEpoch = 0;
 let cliHostsCache: { readonly atMs: number; readonly stamp: string | null; readonly epoch: number; readonly result: CliHostsRes } | null = null;
 const envWorktreeCache = new Map<string, PersistedEnvWorktree>();
+const envProjectSetupsCache = new Map<
+  string,
+  {
+    readonly repos: readonly RepoOptionView[];
+    readonly hiddenPaths: readonly string[];
+    readonly ambiguousNames: readonly string[];
+    readonly fromWorkspaceFallback: boolean;
+    readonly stamp: string | null;
+  }
+>();
 const envReposStale = new Set<string>();
 const hostApiWorkspaceCache = new WeakMap<
   HostApiBridge,
@@ -785,6 +795,7 @@ const hostApiNoPairedWorkspaces = new WeakMap<
   HostApiBridge,
   { readonly epoch: number; readonly hostIdsSummary: string; logged: boolean }
 >();
+const hostApiNoPairedProjects = new WeakMap<HostApiBridge, { readonly epoch: number }>();
 const hostApiProjectCache = new WeakMap<
   HostApiBridge,
   { readonly epoch: number; readonly atMs: number; readonly projects: readonly HostApiProjectRow[] }
@@ -870,13 +881,18 @@ export function clearOrcaEnvCaches(): void {
   hostApiWorkspaceCacheEpoch += 1;
   cliHostsCache = null;
   envWorktreeCache.clear();
+  envProjectSetupsCache.clear();
   envReposStale.clear();
 }
 
 export function invalidatePairedEnvRepos(envName?: string): void {
   hostApiWorkspaceCacheEpoch += 1;
-  if (envName) envReposStale.add(envName);
-  else for (const k of envWorktreeCache.keys()) envReposStale.add(k);
+  if (envName) {
+    envReposStale.add(envName);
+  } else {
+    for (const k of envWorktreeCache.keys()) envReposStale.add(k);
+    for (const k of envProjectSetupsCache.keys()) envReposStale.add(k);
+  }
 }
 
 export function enqueueEnvCommand<T>(envName: string, fn: () => Promise<T>): Promise<T> {
@@ -1714,12 +1730,17 @@ export async function listPairedEnvProjectsViaHostApi(
       readonly repos: readonly RepoOptionView[];
       readonly hiddenPaths: readonly string[];
       readonly ambiguousNames: readonly string[];
+      readonly worktrees: readonly PairedEnvWorktreeEntry[];
       readonly authoritative: boolean;
     }
   | { readonly ok: false; readonly reason: string }
 > {
   if (hostApi.has && !hostApi.has("project.list")) {
     return { ok: false, reason: "project.list not supported by host" };
+  }
+  const existingNoPairedProjects = !opts.force ? hostApiNoPairedProjects.get(hostApi) : undefined;
+  if (existingNoPairedProjects && existingNoPairedProjects.epoch === hostApiWorkspaceCacheEpoch) {
+    return { ok: false, reason: "project.list has no paired host projects" };
   }
   const runtimeId = opts.runtimeId ?? null;
   const hasExplicitId = Boolean((envId ?? "").trim() || (runtimeId ?? "").trim());
@@ -1739,6 +1760,11 @@ export async function listPairedEnvProjectsViaHostApi(
     const allProjects = (listed?.projects ?? []).filter((p) => Boolean(p?.path));
     if (hostApiWorkspaceCacheEpoch === epochBefore) {
       hostApiProjectCache.set(hostApi, { epoch: epochBefore, atMs: Date.now(), projects: allProjects });
+      if (allProjects.length > 0 && !allProjects.some((p) => isPairedHostApiWorkspaceHost(p.hostId))) {
+        hostApiNoPairedProjects.set(hostApi, { epoch: epochBefore });
+      } else {
+        hostApiNoPairedProjects.delete(hostApi);
+      }
     }
     return allProjects;
   };
@@ -1750,9 +1776,17 @@ export async function listPairedEnvProjectsViaHostApi(
         Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS,
     );
     let allProjects = cacheValid ? cached!.projects : await fetchFreshProjects();
+    const freshNoPaired = hostApiNoPairedProjects.get(hostApi);
+    if (freshNoPaired && freshNoPaired.epoch === hostApiWorkspaceCacheEpoch) {
+      return { ok: false, reason: "project.list has no paired host projects" };
+    }
     let matched = matchProjects(allProjects);
     if (matched.length === 0 && cacheValid) {
       allProjects = await fetchFreshProjects();
+      const postRefreshNoPaired = hostApiNoPairedProjects.get(hostApi);
+      if (postRefreshNoPaired && postRefreshNoPaired.epoch === hostApiWorkspaceCacheEpoch) {
+        return { ok: false, reason: "project.list has no paired host projects" };
+      }
       matched = matchProjects(allProjects);
     }
     if (matched.length === 0) {
@@ -1843,7 +1877,20 @@ export async function listPairedEnvProjectsViaHostApi(
     const ambiguousNames = Array.from(projectNameCounts.entries())
       .filter(([, count]) => count > 1)
       .map(([name]) => name);
-    return { ok: true, repos: enriched, hiddenPaths: hiddenPathsRaw, ambiguousNames, authoritative: true };
+    const worktrees: PairedEnvWorktreeEntry[] = [];
+    const seenWtIds = new Set<string>();
+    for (const w of hostWorkspaces) {
+      if (!w.id || !w.path || seenWtIds.has(w.id)) continue;
+      seenWtIds.add(w.id);
+      worktrees.push({
+        id: w.id,
+        repoId: (w.repoId ?? "").trim() || extractRepoIdFromWorktreeId(w.id),
+        path: w.path,
+        ...(w.name ? { displayName: w.name } : {}),
+        ...(w.branch !== undefined ? { branch: w.branch } : {}),
+      });
+    }
+    return { ok: true, repos: enriched, hiddenPaths: hiddenPathsRaw, ambiguousNames, worktrees, authoritative: true };
   } catch (err) {
     return { ok: false, reason: `project.list failed: ${extractExecErrorDetail(err)}` };
   }
@@ -1886,6 +1933,7 @@ export async function listPairedEnvReposWithMetaAsync(
       runtimeId: hostCtx.runtimeId ?? null,
     });
     if (viaProjects.ok && viaProjects.authoritative) {
+      if (viaProjects.worktrees.length > 0) hostCtx.onWorktrees?.(envName, viaProjects.worktrees);
       return {
         repos: viaProjects.repos,
         hiddenPaths: viaProjects.hiddenPaths,
@@ -1907,6 +1955,20 @@ export async function listPairedEnvReposWithMetaAsync(
     }
   }
   const refresh = envReposStale.delete(envName);
+  const stamp = environmentsConfigFingerprint();
+  const cachedMeta = !refresh ? envProjectSetupsCache.get(envName) : undefined;
+  if (cachedMeta && (stamp === null || cachedMeta.stamp === stamp)) {
+    const cachedWt = envWorktreeCache.get(envName);
+    if (cachedWt && cachedWt.worktrees.length > 0) {
+      hostCtx.onWorktrees?.(envName, cachedWt.worktrees);
+    }
+    return {
+      repos: cachedMeta.repos,
+      hiddenPaths: cachedMeta.hiddenPaths,
+      ambiguousNames: cachedMeta.ambiguousNames,
+      fromWorkspaceFallback: cachedMeta.fromWorkspaceFallback,
+    };
+  }
   try {
     const setupRaw = (await runJson(orcaBin, ["project", "setups", "--environment", envName], 10_000)) as {
       readonly ok?: boolean;
@@ -2023,17 +2085,28 @@ export async function listPairedEnvReposWithMetaAsync(
         ]);
         return aliases ? { ...r, aliasPaths: aliases } : r;
       });
-      return { repos: enrichedSetups, hiddenPaths: setupHiddenPaths, ambiguousNames, fromWorkspaceFallback: false };
+      const setupsMeta = {
+        repos: enrichedSetups,
+        hiddenPaths: setupHiddenPaths,
+        ambiguousNames,
+        fromWorkspaceFallback: false,
+      };
+      envProjectSetupsCache.set(envName, { ...setupsMeta, stamp });
+      return setupsMeta;
     }
   } catch {
   }
   const wtFallback = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
-  return {
+  const fallbackMeta = {
     repos: wtFallback?.repos ?? [],
     hiddenPaths: wtFallback?.hiddenPaths ?? [],
-    ambiguousNames: [],
+    ambiguousNames: [] as readonly string[],
     fromWorkspaceFallback: true,
   };
+  if (wtFallback) {
+    envProjectSetupsCache.set(envName, { ...fallbackMeta, stamp });
+  }
+  return fallbackMeta;
 }
 
 export async function listPairedEnvReposAsync(
@@ -2592,6 +2665,7 @@ async function runPairedTerminalOnce(
       }
     } catch (err) {
       envWorktreeCache.delete(envName);
+      envProjectSetupsCache.delete(envName);
       return {
         ok: false,
         error: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}`,
@@ -2600,6 +2674,7 @@ async function runPairedTerminalOnce(
     }
     if (!handle) {
       envWorktreeCache.delete(envName);
+      envProjectSetupsCache.delete(envName);
       return { ok: false, error: `主机 ${envName} 未返回终端句柄。`, metrics: snapMetrics() };
     }
     if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
