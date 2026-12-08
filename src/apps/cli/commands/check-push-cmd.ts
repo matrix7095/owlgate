@@ -75,7 +75,12 @@ export function handleCheckPush(
       return null;
     }
   };
-  const targets: Array<{ targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string }> = [];
+  const targets: Array<{
+    targetHeadSha?: string;
+    targetBaseSha?: string;
+    targetBranch?: string;
+    isNewRemoteRef?: boolean;
+  }> = [];
   if (nonDeleteUpdates.length > 0) {
     for (const u of nonDeleteUpdates) {
       const peeledHead = peelCommit(u.localSha);
@@ -83,12 +88,14 @@ export function handleCheckPush(
       const targetBranch = u.localRef.startsWith("refs/heads/")
         ? u.localRef.slice("refs/heads/".length)
         : undefined;
+      const isNewRemoteRef = u.remoteSha === ZERO_SHA;
       const targetBaseSha =
-        u.remoteSha && u.remoteSha !== ZERO_SHA ? (peelCommit(u.remoteSha) ?? u.remoteSha) : undefined;
+        u.remoteSha && !isNewRemoteRef ? (peelCommit(u.remoteSha) ?? u.remoteSha) : undefined;
       targets.push({
         targetHeadSha: peeledHead ?? u.localSha,
         ...(targetBaseSha ? { targetBaseSha } : {}),
         ...(targetBranch ? { targetBranch } : {}),
+        ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
       });
     }
     if (targets.length === 0) {

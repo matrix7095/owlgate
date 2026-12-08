@@ -110,16 +110,41 @@ function isLinesConditionSubset(prevExpr: string | undefined, nextExpr: string |
   return prev[0] <= next[0] && next[1] <= prev[1];
 }
 
-function isGlobPatternCovered(prevPattern: string, nextPattern: string): boolean {
+function matchesSimpleGlobLiteral(pattern: string, literal: string): boolean {
+  if (/[[\]{}!]/.test(pattern)) return false;
+  let re = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern.startsWith("**/", i)) {
+      re += "(?:.*/)?";
+      i += 2;
+    } else if (pattern.startsWith("**", i)) {
+      re += ".*";
+      i += 1;
+    } else if (pattern[i] === "*") {
+      re += "[^/]*";
+    } else if (pattern[i] === "?") {
+      re += "[^/]";
+    } else {
+      re += pattern[i]!.replace(/[.+^$|()\\]/g, "\\$&");
+    }
+  }
+  re += "$";
+  return new RegExp(re).test(literal);
+}
+
+function isGlobPatternCovered(
+  prevPattern: string,
+  nextPattern: string,
+  glob?: GlobMatcher,
+): boolean {
   if (prevPattern === nextPattern) return true;
+  if (nextPattern.includes("..") || /[{}!]/.test(nextPattern)) return false;
+  if (!/[*?[\]]/.test(nextPattern)) {
+    return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
+  }
   if (prevPattern.endsWith("/**")) {
     const prefix = prevPattern.slice(0, -2); // keep trailing '/'
-    if (
-      !/[*?[\]{}!]/.test(prefix) &&
-      !nextPattern.includes("..") &&
-      !/[{}!]/.test(nextPattern) &&
-      nextPattern.startsWith(prefix)
-    ) {
+    if (!/[*?[\]{}!]/.test(prefix) && nextPattern.startsWith(prefix)) {
       return true;
     }
   }
@@ -140,7 +165,7 @@ function canonicalRuleSignature(rule: PolicyRule): string {
   });
 }
 
-function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule): boolean {
+function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule, glob?: GlobMatcher): boolean {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev && "default" in next) return true;
   if (!("when" in prev) || !("when" in next)) return false;
@@ -151,14 +176,18 @@ function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule): boolean {
   if (
     prev.when.paths !== undefined &&
     (next.when.paths === undefined ||
-      !next.when.paths.every((np) => prev.when.paths!.some((pp) => isGlobPatternCovered(pp, np))))
+      !next.when.paths.every((np) => prev.when.paths!.some((pp) => isGlobPatternCovered(pp, np, glob))))
   ) {
     return false;
   }
   return true;
 }
 
-function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolicy): boolean {
+function hasAddedOrBroadenedSkipRule(
+  previous: OwlGatePolicy,
+  next: OwlGatePolicy,
+  glob?: GlobMatcher,
+): boolean {
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni]!;
     if (nr.then.action !== "skip") continue;
@@ -167,7 +196,7 @@ function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolic
     );
     const covered = previous.rules.some(
       (pr, pi) =>
-        isSkipRuleCovered(pr, nr) &&
+        isSkipRuleCovered(pr, nr, glob) &&
         previous.rules
           .slice(0, pi)
           .filter((r) => r.then.action !== "skip")
@@ -178,7 +207,10 @@ function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolic
   return false;
 }
 
-export function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] {
+export function detectPolicyRelaxation(
+  diff: PolicyRelaxationInput,
+  glob?: GlobMatcher,
+): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) {
     reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -207,7 +239,7 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly st
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
     reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
   }
-  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next)) {
+  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) {
     reasons.push("gate-relaxation: skip rule added or broadened");
   }
   return reasons;
@@ -253,7 +285,7 @@ export function assessRisk(
   }
 
   if (input.policyDiff) {
-    const relaxations = detectPolicyRelaxation(input.policyDiff);
+    const relaxations = detectPolicyRelaxation(input.policyDiff, glob);
     if (relaxations.length > 0) {
       matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION");
       reasons.push(...relaxations);

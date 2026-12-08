@@ -10,15 +10,14 @@ export class PicomatchGlobMatcher implements GlobMatcher {
   }
 }
 
-export function loadL2RulesFromYaml(filePath: string): L2RuleSet {
-  const raw = readFileSync(filePath, "utf8");
+export function parseL2RulesYaml(raw: string, sourceLabel: string): L2RuleSet {
   const parsed = parseYaml(raw) as unknown;
   if (
     typeof parsed !== "object" ||
     parsed === null ||
     (parsed as { version?: unknown }).version !== 1
   ) {
-    throw new Error(`Invalid L2 rules file (expected version: 1): ${filePath}`);
+    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
   }
   const rules = parsed as L2RuleSet;
   if (
@@ -26,7 +25,11 @@ export function loadL2RulesFromYaml(filePath: string): L2RuleSet {
     !Array.isArray(rules.command_patterns) ||
     !Array.isArray(rules.change_types)
   ) {
-    throw new Error(`L2 rules file missing required sections: ${filePath}`);
+    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
   }
   return rules;
+}
+
+export function loadL2RulesFromYaml(filePath: string): L2RuleSet {
+  return parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
 }

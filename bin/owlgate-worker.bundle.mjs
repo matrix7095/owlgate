@@ -9855,17 +9855,19 @@ var PicomatchGlobMatcher = class {
     return isMatch(path);
   }
 };
-function loadL2RulesFromYaml(filePath) {
-  const raw = readFileSync(filePath, "utf8");
+function parseL2RulesYaml(raw, sourceLabel) {
   const parsed = (0, import_yaml.parse)(raw);
   if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
-    throw new Error(`Invalid L2 rules file (expected version: 1): ${filePath}`);
+    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
   }
   const rules = parsed;
   if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
-    throw new Error(`L2 rules file missing required sections: ${filePath}`);
+    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
   }
   return rules;
+}
+function loadL2RulesFromYaml(filePath) {
+  return parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
 }
 
 // src/adapters/fs/policy.ts
@@ -12174,11 +12176,36 @@ function isLinesConditionSubset(prevExpr, nextExpr) {
   if (next[0] > next[1]) return true;
   return prev[0] <= next[0] && next[1] <= prev[1];
 }
-function isGlobPatternCovered(prevPattern, nextPattern) {
+function matchesSimpleGlobLiteral(pattern, literal) {
+  if (/[[\]{}!]/.test(pattern)) return false;
+  let re = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern.startsWith("**/", i)) {
+      re += "(?:.*/)?";
+      i += 2;
+    } else if (pattern.startsWith("**", i)) {
+      re += ".*";
+      i += 1;
+    } else if (pattern[i] === "*") {
+      re += "[^/]*";
+    } else if (pattern[i] === "?") {
+      re += "[^/]";
+    } else {
+      re += pattern[i].replace(/[.+^$|()\\]/g, "\\$&");
+    }
+  }
+  re += "$";
+  return new RegExp(re).test(literal);
+}
+function isGlobPatternCovered(prevPattern, nextPattern, glob) {
   if (prevPattern === nextPattern) return true;
+  if (nextPattern.includes("..") || /[{}!]/.test(nextPattern)) return false;
+  if (!/[*?[\]]/.test(nextPattern)) {
+    return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
+  }
   if (prevPattern.endsWith("/**")) {
     const prefix = prevPattern.slice(0, -2);
-    if (!/[*?[\]{}!]/.test(prefix) && !nextPattern.includes("..") && !/[{}!]/.test(nextPattern) && nextPattern.startsWith(prefix)) {
+    if (!/[*?[\]{}!]/.test(prefix) && nextPattern.startsWith(prefix)) {
       return true;
     }
   }
@@ -12197,7 +12224,7 @@ function canonicalRuleSignature(rule) {
     then: thenSig
   });
 }
-function isSkipRuleCovered(prev, next) {
+function isSkipRuleCovered(prev, next, glob) {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev && "default" in next) return true;
   if (!("when" in prev) || !("when" in next)) return false;
@@ -12205,12 +12232,12 @@ function isSkipRuleCovered(prev, next) {
   if (prev.when.risk !== void 0 && prev.when.risk !== next.when.risk) return false;
   if (!isLinesConditionSubset(prev.when.lines_changed, next.when.lines_changed)) return false;
   if (prev.when.only && !next.when.only) return false;
-  if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((np) => prev.when.paths.some((pp) => isGlobPatternCovered(pp, np))))) {
+  if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((np) => prev.when.paths.some((pp) => isGlobPatternCovered(pp, np, glob))))) {
     return false;
   }
   return true;
 }
-function hasAddedOrBroadenedSkipRule(previous, next) {
+function hasAddedOrBroadenedSkipRule(previous, next, glob) {
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni];
     if (nr.then.action !== "skip") continue;
@@ -12218,13 +12245,13 @@ function hasAddedOrBroadenedSkipRule(previous, next) {
       next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map(canonicalRuleSignature)
     );
     const covered = previous.rules.some(
-      (pr, pi) => isSkipRuleCovered(pr, nr) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((r) => nextBeforeNonSkip.has(canonicalRuleSignature(r)))
+      (pr, pi) => isSkipRuleCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((r) => nextBeforeNonSkip.has(canonicalRuleSignature(r)))
     );
     if (!covered) return true;
   }
   return false;
 }
-function detectPolicyRelaxation(diff) {
+function detectPolicyRelaxation(diff, glob) {
   const reasons = [];
   if (diff.l2RulesRemovedOrWeakened) {
     reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -12251,7 +12278,7 @@ function detectPolicyRelaxation(diff) {
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
     reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
   }
-  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next)) {
+  if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) {
     reasons.push("gate-relaxation: skip rule added or broadened");
   }
   return reasons;
@@ -12288,7 +12315,7 @@ function assessRisk(input, rules, glob) {
     }
   }
   if (input.policyDiff) {
-    const relaxations = detectPolicyRelaxation(input.policyDiff);
+    const relaxations = detectPolicyRelaxation(input.policyDiff, glob);
     if (relaxations.length > 0) {
       matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION");
       reasons.push(...relaxations);
@@ -12473,6 +12500,19 @@ function parsePolicyRaw(raw) {
     return null;
   }
 }
+function resolvePolicyForRef(repoRoot, ref) {
+  const raw = readPolicyRawAtRef(repoRoot, ref);
+  if (!raw) {
+    return { ok: false, error: `Unable to load policy for commit ${ref.slice(0, 7)}` };
+  }
+  try {
+    const checked = validateOwlGatePolicy2((0, import_yaml3.parse)(raw));
+    if (checked.ok) return { ok: true, policy: checked.value };
+    return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
 function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPolicy) {
   const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
   if (!prevRaw) return void 0;
@@ -12489,6 +12529,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
 }
 
 // src/apps/shared/review-gate.ts
+var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 function formatReviewDenyMessage(headSha) {
   const sha7 = headSha.slice(0, 7);
   return `owlgate: HEAD ${sha7} \u8FD8\u6CA1\u6709\u901A\u8FC7 Reviewer\u3002\u8FD0\u884C \`owlgate review\` \u5BA1\u67E5\uFF1B\u5982\u9700\u8DF3\u8FC7\uFF0C\u8FD0\u884C \`owlgate review --skip --reason "<\u539F\u56E0>"\`\u3002`;
@@ -12498,21 +12539,37 @@ function evaluateLocalReviewGate(input) {
   const elapsed = () => Math.round((performance.now() - t0) * 100) / 100;
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
-    const policyRes = resolvePolicyForHook(repoRoot);
-    if (policyRes.passThrough) {
-      return {
-        decision: "allow",
-        reason: "policy_config_error",
-        notifyTitle: policyRes.notifyTitle,
-        notifyBody: policyRes.notifyBody,
-        elapsedMs: elapsed()
-      };
-    }
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
     const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
+    let effectivePolicy;
+    if (input.targetHeadSha) {
+      const refPol = resolvePolicyForRef(repoRoot, headSha);
+      if (!refPol.ok) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09",
+          notifyBody: refPol.error,
+          elapsedMs: elapsed()
+        };
+      }
+      effectivePolicy = refPol.policy;
+    } else {
+      const policyRes = resolvePolicyForHook(repoRoot);
+      if (policyRes.passThrough) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: policyRes.notifyTitle,
+          notifyBody: policyRes.notifyBody,
+          elapsedMs: elapsed()
+        };
+      }
+      effectivePolicy = policyRes.policy;
+    }
     if (dbPath === ":memory:" || existsSync6(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
@@ -12547,20 +12604,48 @@ function evaluateLocalReviewGate(input) {
         store.close();
       }
     }
-    let baseSha;
+    let baseSha = null;
+    let diffBaseTree = null;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+        diffBaseTree = baseSha;
       } catch {
         baseSha = null;
       }
+    } else if (input.isNewRemoteRef) {
+      const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+      let publishedBase = null;
+      for (const candidate of [`refs/remotes/origin/${defaultBranch}`, "refs/remotes/origin/HEAD"]) {
+        try {
+          const mb = getMergeBase(repoRoot, candidate, headSha);
+          if (mb && mb !== headSha) {
+            publishedBase = mb;
+            break;
+          }
+        } catch {
+        }
+      }
+      baseSha = publishedBase;
+      diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
     } else {
       baseSha = resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
+      diffBaseTree = baseSha;
     }
-    if (baseSha) {
-      const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
+    let gateRelaxed = false;
+    if (diffBaseTree) {
+      const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
-      const l2Rules = loadBundledL2Rules(repoRoot);
+      let l2Rules = null;
+      if (input.targetHeadSha) {
+        try {
+          const rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
+          l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+        } catch {
+          l2Rules = null;
+        }
+      }
+      l2Rules = l2Rules ?? loadBundledL2Rules(repoRoot);
       const changedPaths = changedFiles.map((f) => f.path);
       const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
       const risk = assessRisk(
@@ -12568,8 +12653,9 @@ function evaluateLocalReviewGate(input) {
         l2Rules,
         glob
       );
+      gateRelaxed = risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION");
       const decision = decide(
-        policyRes.policy,
+        effectivePolicy,
         {
           event: input.event,
           changedFiles,
@@ -12590,7 +12676,7 @@ function evaluateLocalReviewGate(input) {
         };
       }
     }
-    if (policyRes.policy.enforce === false) {
+    if (effectivePolicy.enforce === false && !gateRelaxed) {
       return {
         decision: "allow",
         reason: "enforce_disabled",

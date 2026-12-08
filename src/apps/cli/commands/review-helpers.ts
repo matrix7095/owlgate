@@ -227,14 +227,15 @@ export async function resolveAuthor(
     return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
   }
   let callerPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
-  if (!callerPane) {
-    const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim();
-    if (envHandle) callerPane = await lookupPaneForHandle(ctx, envHandle);
+  const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || undefined;
+  if (!callerPane && envHandle) {
+    callerPane = await lookupPaneForHandle(ctx, envHandle);
   }
+  const hasCallerHint = Boolean(env["ORCA_PANE_KEY"]?.trim() || envHandle);
   const matchedByPane = callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined;
   const matched =
     matchedByPane ??
-    (callerPane && agents.some((a) => Boolean(a.paneKey))
+    (hasCallerHint && agents.some((a) => Boolean(a.paneKey))
       ? undefined
       : (agents.find((a) => a.state === "working") ?? agents[0]));
   const authorAgent = matched?.agent ?? null;
@@ -261,6 +262,23 @@ function parsePolicyRaw(raw: string): OwlGatePolicy | null {
     return checked.ok ? checked.value : null;
   } catch {
     return null;
+  }
+}
+
+export function resolvePolicyForRef(
+  repoRoot: string,
+  ref: string,
+): { readonly ok: true; readonly policy: OwlGatePolicy } | { readonly ok: false; readonly error: string } {
+  const raw = readPolicyRawAtRef(repoRoot, ref);
+  if (!raw) {
+    return { ok: false, error: `Unable to load policy for commit ${ref.slice(0, 7)}` };
+  }
+  try {
+    const checked = validateOwlGatePolicy(parseYaml(raw));
+    if (checked.ok) return { ok: true, policy: checked.value };
+    return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

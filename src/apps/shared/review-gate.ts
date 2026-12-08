@@ -1,23 +1,30 @@
 import { existsSync } from "node:fs";
-import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
+import { parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, resolvePolicyForHook } from "../../adapters/fs/policy.js";
 import {
+  getMergeBase,
   parseRepoSlugFromUrl,
   resolveCurrentBranch,
+  resolveDefaultBranch,
   resolveOriginUrl,
   resolvePrimaryRepoName,
   resolveRepoRoot,
   runGit,
+  runGitRaw,
 } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import type { OwlGatePolicy } from "../../contracts/index.js";
 import { decide, type PolicyEvent } from "../../kernel/policy.js";
-import { assessRisk } from "../../kernel/risk.js";
+import { assessRisk, type L2RuleSet } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles,
   resolvePolicyDiffForRange,
+  resolvePolicyForRef,
   resolveReviewBaseSha,
 } from "../cli/commands/review-helpers.js";
+
+const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 export interface ReviewGateInput {
   readonly repoRoot: string;
@@ -26,6 +33,7 @@ export interface ReviewGateInput {
   readonly targetHeadSha?: string;
   readonly targetBaseSha?: string;
   readonly targetBranch?: string;
+  readonly isNewRemoteRef?: boolean;
 }
 
 export interface ReviewGateResult {
@@ -59,22 +67,38 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
 
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
-    const policyRes = resolvePolicyForHook(repoRoot);
-    if (policyRes.passThrough) {
-      return {
-        decision: "allow",
-        reason: "policy_config_error",
-        notifyTitle: policyRes.notifyTitle,
-        notifyBody: policyRes.notifyBody,
-        elapsedMs: elapsed(),
-      };
-    }
-
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
     const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
+
+    let effectivePolicy: OwlGatePolicy;
+    if (input.targetHeadSha) {
+      const refPol = resolvePolicyForRef(repoRoot, headSha);
+      if (!refPol.ok) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: "owlgate: 策略配置无效（放行）",
+          notifyBody: refPol.error,
+          elapsedMs: elapsed(),
+        };
+      }
+      effectivePolicy = refPol.policy;
+    } else {
+      const policyRes = resolvePolicyForHook(repoRoot);
+      if (policyRes.passThrough) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: policyRes.notifyTitle,
+          notifyBody: policyRes.notifyBody,
+          elapsedMs: elapsed(),
+        };
+      }
+      effectivePolicy = policyRes.policy;
+    }
 
     if (dbPath === ":memory:" || existsSync(dbPath)) {
       const store = new SqliteV1Store(dbPath);
@@ -116,20 +140,50 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     }
 
     // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
-    let baseSha: string | null;
+    let baseSha: string | null = null;
+    let diffBaseTree: string | null = null;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+        diffBaseTree = baseSha;
       } catch {
         baseSha = null;
       }
+    } else if (input.isNewRemoteRef) {
+      const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+      let publishedBase: string | null = null;
+      for (const candidate of [`refs/remotes/origin/${defaultBranch}`, "refs/remotes/origin/HEAD"]) {
+        try {
+          const mb = getMergeBase(repoRoot, candidate, headSha);
+          if (mb && mb !== headSha) {
+            publishedBase = mb;
+            break;
+          }
+        } catch {
+          // Remote ref absent; try next fallback.
+        }
+      }
+      baseSha = publishedBase;
+      diffBaseTree = publishedBase ?? EMPTY_TREE_SHA;
     } else {
       baseSha = resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
+      diffBaseTree = baseSha;
     }
-    if (baseSha) {
-      const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
+
+    let gateRelaxed = false;
+    if (diffBaseTree) {
+      const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
-      const l2Rules = loadBundledL2Rules(repoRoot);
+      let l2Rules: L2RuleSet | null = null;
+      if (input.targetHeadSha) {
+        try {
+          const rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
+          l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+        } catch {
+          l2Rules = null;
+        }
+      }
+      l2Rules = l2Rules ?? loadBundledL2Rules(repoRoot);
       const changedPaths = changedFiles.map((f) => f.path);
       const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
       const risk = assessRisk(
@@ -137,8 +191,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         l2Rules,
         glob,
       );
+      gateRelaxed = risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION");
       const decision = decide(
-        policyRes.policy,
+        effectivePolicy,
         {
           event: input.event,
           changedFiles,
@@ -160,7 +215,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    if (policyRes.policy.enforce === false) {
+    if (effectivePolicy.enforce === false && !gateRelaxed) {
       return {
         decision: "allow",
         reason: "enforce_disabled",
