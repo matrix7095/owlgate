@@ -14702,15 +14702,18 @@ function loadPolicy(repoRoot, options) {
   } else {
     const effectiveRepoRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
     const repoPolicyPath = join5(effectiveRepoRoot, POLICY_REL_PATH);
+    const isInheritedPrimary = !sameFsPath(effectiveRepoRoot, repoRoot);
     if (existsSync4(repoPolicyPath)) {
       const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
-      if (!rParsed.ok) return rParsed.err;
+      if (!rParsed.ok) {
+        return { ...rParsed.err, ...isInheritedPrimary ? { inheritedFromPrimary: true } : {} };
+      }
       repoHash = rParsed.sha256;
       applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
       layers = { ...layers, repo: repoPolicyPath };
       topSource = "repo";
       topPath = repoPolicyPath;
-      if (!sameFsPath(effectiveRepoRoot, repoRoot)) {
+      if (isInheritedPrimary) {
         inheritedFromPrimary = true;
         warnings.push(`\u5F53\u524D\u5DE5\u4F5C\u6811\u7EE7\u627F\u4E86\u4E3B\u4ED3\u7B56\u7565\u6587\u4EF6\uFF1A${repoPolicyPath}`);
       }
@@ -14719,7 +14722,8 @@ function loadPolicy(repoRoot, options) {
   const finalChecked = validateOwlGatePolicy2(acc);
   if (!finalChecked.ok) {
     const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
+    const err = failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
+    return topSource === "repo" && inheritedFromPrimary ? { ...err, inheritedFromPrimary: true } : err;
   }
   if (inheritedFromPrimary) {
     const rel = detectPolicyRelaxation(
@@ -14745,38 +14749,40 @@ function loadPolicy(repoRoot, options) {
   };
 }
 function resolvePolicyForHook(repoRoot, options) {
+  const mkGlobalWarning = (err) => ({
+    path: err.path,
+    notifyTitle: "owlgate: \u5168\u5C40\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565\u5168\u5C40\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09",
+    notifyBody: `${err.error}\u3002\u8BF7\u4FEE\u590D ${err.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`,
+    issues: err.issues
+  });
+  const mkInheritedRepoWarning = (err) => ({
+    path: err.path,
+    notifyTitle: "owlgate: \u4E3B\u4ED3\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565\u4E3B\u4ED3\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09",
+    notifyBody: `${err.error}\u3002\u8BF7\u4FEE\u590D ${err.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`,
+    issues: err.issues
+  });
+  const toHookOk = (okRes, extra = {}) => ({
+    passThrough: false,
+    source: okRes.source,
+    path: okRes.path,
+    policy: okRes.policy,
+    layers: okRes.layers,
+    fieldSources: okRes.fieldSources,
+    globalRelaxations: okRes.globalRelaxations,
+    ...okRes.inheritedRepoRelaxations ? { inheritedRepoRelaxations: okRes.inheritedRepoRelaxations } : {},
+    ...extra.globalWarning ? { globalWarning: extra.globalWarning } : {},
+    ...extra.inheritedRepoWarning ? { inheritedRepoWarning: extra.inheritedRepoWarning } : {}
+  });
   const res = loadPolicy(repoRoot, options);
-  if (res.ok) {
-    return {
-      passThrough: false,
-      source: res.source,
-      path: res.path,
-      policy: res.policy,
-      layers: res.layers,
-      fieldSources: res.fieldSources,
-      globalRelaxations: res.globalRelaxations,
-      ...res.inheritedRepoRelaxations ? { inheritedRepoRelaxations: res.inheritedRepoRelaxations } : {}
-    };
-  }
+  if (res.ok) return toHookOk(res);
   if (res.source === "global") {
+    const globalWarning = mkGlobalWarning(res);
     const fb = loadPolicy(repoRoot, { ...options, ignoreGlobal: true });
-    if (fb.ok) {
-      return {
-        passThrough: false,
-        source: fb.source,
-        path: fb.path,
-        policy: fb.policy,
-        layers: fb.layers,
-        fieldSources: fb.fieldSources,
-        globalRelaxations: fb.globalRelaxations,
-        ...fb.inheritedRepoRelaxations ? { inheritedRepoRelaxations: fb.inheritedRepoRelaxations } : {},
-        globalWarning: {
-          path: res.path,
-          notifyTitle: "owlgate: \u5168\u5C40\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565\u5168\u5C40\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09",
-          notifyBody: `${res.error}\u3002\u8BF7\u4FEE\u590D ${res.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`,
-          issues: res.issues
-        }
-      };
+    if (fb.ok) return toHookOk(fb, { globalWarning });
+    if (fb.inheritedFromPrimary) {
+      const inheritedRepoWarning = mkInheritedRepoWarning(fb);
+      const defOnly = loadPolicy(repoRoot, { ...options, ignoreGlobal: true, repoPolicyOverride: null });
+      if (defOnly.ok) return toHookOk(defOnly, { globalWarning, inheritedRepoWarning });
     }
     return {
       passThrough: true,
@@ -14785,6 +14791,16 @@ function resolvePolicyForHook(repoRoot, options) {
       notifyBody: `${fb.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`,
       issues: fb.issues
     };
+  }
+  if (res.inheritedFromPrimary) {
+    const inheritedRepoWarning = mkInheritedRepoWarning(res);
+    const fb = loadPolicy(repoRoot, { ...options, repoPolicyOverride: null });
+    if (fb.ok) return toHookOk(fb, { inheritedRepoWarning });
+    if (fb.source === "global") {
+      const globalWarning = mkGlobalWarning(fb);
+      const defOnly = loadPolicy(repoRoot, { ...options, ignoreGlobal: true, repoPolicyOverride: null });
+      if (defOnly.ok) return toHookOk(defOnly, { globalWarning, inheritedRepoWarning });
+    }
   }
   return {
     passThrough: true,
@@ -15545,13 +15561,17 @@ function isOwlgateDevCheckoutAtRef(repoRoot, ref) {
     return false;
   }
 }
-function resolvePolicyForRef(repoRoot, ref, options) {
+function resolveRefPolicyOverrides(repoRoot, ref) {
   let repoPolicyOverride = null;
   let defaultPolicyOverride;
   if (ref) {
     const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
     if (repoEntry.status === "broken") {
-      return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}` };
+      return {
+        ok: false,
+        path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`,
+        error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}`
+      };
     }
     if (repoEntry.status === "found") {
       repoPolicyOverride = {
@@ -15562,7 +15582,11 @@ function resolvePolicyForRef(repoRoot, ref, options) {
     const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
     if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
       if (defEntry.status === "broken") {
-        return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}` };
+        return {
+          ok: false,
+          path: `${ref.slice(0, 7)}:policy/default.yaml`,
+          error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}`
+        };
       }
       defaultPolicyOverride = {
         raw: defEntry.raw,
@@ -15571,7 +15595,11 @@ function resolvePolicyForRef(repoRoot, ref, options) {
     } else {
       const packaged = readPackagedDefaultOverride();
       if (!packaged) {
-        return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
+        return {
+          ok: false,
+          path: "policy/default.yaml",
+          error: `Unable to load default policy for commit ${ref.slice(0, 7)}`
+        };
       }
       defaultPolicyOverride = packaged;
     }
@@ -15579,10 +15607,21 @@ function resolvePolicyForRef(repoRoot, ref, options) {
     const packaged = readPackagedDefaultOverride();
     if (packaged) defaultPolicyOverride = packaged;
   }
+  return {
+    ok: true,
+    repoPolicyOverride,
+    ...defaultPolicyOverride ? { defaultPolicyOverride } : {}
+  };
+}
+function resolvePolicyForRef(repoRoot, ref, options) {
+  const resolved = resolveRefPolicyOverrides(repoRoot, ref);
+  if (!resolved.ok) {
+    return { ok: false, error: resolved.error };
+  }
   const hookRes = resolvePolicyForHook(repoRoot, {
     ...options,
-    ...defaultPolicyOverride ? { defaultPolicyOverride } : {},
-    repoPolicyOverride
+    ...resolved.defaultPolicyOverride ? { defaultPolicyOverride: resolved.defaultPolicyOverride } : {},
+    repoPolicyOverride: resolved.repoPolicyOverride
   });
   if (hookRes.passThrough) {
     return { ok: false, error: hookRes.notifyBody };
@@ -15787,6 +15826,10 @@ function buildGlobalNotice(policyRes, opts = {}) {
     titles.push(policyRes.globalWarning.notifyTitle);
     bodies.push(policyRes.globalWarning.notifyBody);
   }
+  if (policyRes.inheritedRepoWarning) {
+    titles.push(policyRes.inheritedRepoWarning.notifyTitle);
+    bodies.push(policyRes.inheritedRepoWarning.notifyBody);
+  }
   if (policyRes.globalRelaxations.length > 0) {
     const globalPath = policyRes.layers.global ?? "\u5168\u5C40 policy.yaml";
     const suppressedOnlyEnforce = Boolean(opts.suppressGlobalEnforcePath && globalPath === opts.suppressGlobalEnforcePath) && policyRes.globalRelaxations.every((r) => r.includes("enforce"));
@@ -15814,7 +15857,7 @@ function evaluateLocalReviewGate(input) {
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
     const checkedOutHead = revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]);
     const headSha = input.targetHeadSha ?? checkedOutHead;
-    const useTargetCommitPolicy = Boolean(input.targetHeadSha && input.targetHeadSha !== checkedOutHead);
+    const useTargetCommitPolicy = Boolean(input.targetHeadSha);
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
@@ -16840,7 +16883,7 @@ function normalizeProjectListToRepos(projects) {
   const seenIds = /* @__PURE__ */ new Set();
   const raw = [];
   for (const p of projects) {
-    if (p.hidden === true || !p.path?.trim()) continue;
+    if (p.hidden === true || p.kind === "folder" || !p.path?.trim()) continue;
     const pathKey = normRepoPathKey(p.path);
     const idKey = p.id?.trim() ?? "";
     if (seenPaths.has(pathKey) || idKey && seenIds.has(idKey)) continue;
@@ -17303,7 +17346,7 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
     for (const p of matched) {
       const rn = projectRawName(p);
       const isUniqueName = Boolean(rn && projectNameCounts.get(rn) === 1);
-      if (p.hidden === true) {
+      if (p.hidden === true || p.kind === "folder") {
         if (p.id) hiddenIds.add(p.id);
         addHiddenPath(p.path);
         if (isUniqueName) hiddenUniqueNames.add(rn);
@@ -17320,8 +17363,10 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
       if (!w.path) continue;
       const normW = normRepoPathKey(w.path);
       const pid = (w.projectId ?? "").trim();
-      const pname = (w.project ?? "").trim().toLowerCase();
-      if (pid && hiddenIds.has(pid) || hiddenNormPaths.has(normW) || !pid && pname && hiddenUniqueNames.has(pname)) {
+      const explicitPname = (w.project ?? "").trim().toLowerCase();
+      const inferredBucket = !pid && !explicitPname && isNestedWorktreePath(w.path) ? inferWorktreeProjectName({ path: w.path }).toLowerCase() : "";
+      const effectiveName = explicitPname || inferredBucket;
+      if (pid && hiddenIds.has(pid) || hiddenNormPaths.has(normW) || !pid && effectiveName && hiddenUniqueNames.has(effectiveName)) {
         addHiddenPath(w.path);
         continue;
       }
@@ -17329,10 +17374,10 @@ async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutM
         const list = wsByProjectId.get(pid) ?? [];
         list.push(w.path);
         wsByProjectId.set(pid, list);
-      } else if (pname && projectNameCounts.get(pname) === 1) {
-        const list = wsByUniqueName.get(pname) ?? [];
+      } else if (effectiveName && projectNameCounts.get(effectiveName) === 1) {
+        const list = wsByUniqueName.get(effectiveName) ?? [];
         list.push(w.path);
-        wsByUniqueName.set(pname, list);
+        wsByUniqueName.set(effectiveName, list);
       }
     }
     const enriched = baseRepos.map((r) => {
@@ -17366,17 +17411,68 @@ async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCli
   const refresh = envReposStale.delete(envName);
   try {
     const setupRaw = await runJson(orcaBin, ["project", "setups", "--environment", envName], 1e4);
-    const setups = (setupRaw?.result?.setups ?? []).filter(
+    const allLocalSetups = (setupRaw?.result?.setups ?? []).filter(
       (s) => Boolean(s?.path) && (!s.hostId || s.hostId === "local") && s.setupState !== "missing"
     );
-    const setupRepos = normalizeProjectListToRepos(
-      setups.map((s) => ({
-        ...s.projectId || s.id ? { id: s.projectId ?? s.id } : {},
-        ...s.displayName ? { name: s.displayName } : {},
-        ...s.path ? { path: s.path } : {}
-      }))
-    );
-    if (setupRepos.length > 0) return { repos: setupRepos, hiddenPaths: [] };
+    if (allLocalSetups.length > 0) {
+      const setupHiddenPaths = [];
+      const setupNameCounts = /* @__PURE__ */ new Map();
+      const rawSetupName = (s) => {
+        const explicit = s.displayName?.trim();
+        if (explicit) return explicit.toLowerCase();
+        const segs = s.path ? pathSegments(s.path) : [];
+        return (segs[segs.length - 1] ?? "").toLowerCase();
+      };
+      for (const s of allLocalSetups) {
+        const rn = rawSetupName(s);
+        if (rn) setupNameCounts.set(rn, (setupNameCounts.get(rn) ?? 0) + 1);
+      }
+      for (const s of allLocalSetups) {
+        const kind = s.kind ?? s.projectKind;
+        if (s.hidden === true || kind === "folder") {
+          if (s.path) setupHiddenPaths.push(s.path);
+        }
+      }
+      const setupRepos = normalizeProjectListToRepos(
+        allLocalSetups.map((s) => ({
+          ...s.projectId || s.id ? { id: s.projectId ?? s.id } : {},
+          ...s.displayName ? { name: s.displayName } : {},
+          ...s.kind || s.projectKind ? { kind: s.kind ?? s.projectKind } : {},
+          ...s.hidden !== void 0 ? { hidden: s.hidden } : {},
+          ...s.path ? { path: s.path } : {}
+        }))
+      );
+      const wtInfo = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh);
+      const wtRepos = wtInfo?.repos ?? [];
+      if (wtRepos.length > 0 && setupRepos.length > 0) {
+        const wtByPath = /* @__PURE__ */ new Map();
+        const wtByName = /* @__PURE__ */ new Map();
+        for (const wr of wtRepos) {
+          wtByPath.set(normRepoPathKey(wr.path), wr);
+          const wn = wr.name.trim().toLowerCase();
+          if (wn) {
+            const list = wtByName.get(wn) ?? [];
+            list.push(wr);
+            wtByName.set(wn, list);
+          }
+        }
+        const enrichedSetups = setupRepos.map((r) => {
+          const rk = normRepoPathKey(r.path);
+          const byExact = wtByPath.get(rk);
+          const byNameList = !byExact && setupNameCounts.get(r.name.toLowerCase()) === 1 ? wtByName.get(r.name.toLowerCase()) ?? [] : [];
+          const matchedWt = byExact ?? (byNameList.length === 1 ? byNameList[0] : void 0);
+          if (!matchedWt) return r;
+          const aliases = dedupeAliasPaths(r.path, [
+            ...r.aliasPaths ?? [],
+            matchedWt.path,
+            ...matchedWt.aliasPaths ?? []
+          ]);
+          return aliases ? { ...r, aliasPaths: aliases } : r;
+        });
+        return { repos: enrichedSetups, hiddenPaths: setupHiddenPaths };
+      }
+      return { repos: setupRepos, hiddenPaths: setupHiddenPaths };
+    }
   } catch {
   }
   return { repos: (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh))?.repos ?? [], hiddenPaths: [] };
@@ -19364,7 +19460,7 @@ function promotePolicyKeys(input) {
 // src/apps/plugin/v1-panel-service.ts
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync14, readFileSync as readFileSync9 } from "node:fs";
+import { existsSync as existsSync14, readFileSync as readFileSync9, realpathSync as realpathSync4 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename as basename2, join as join11 } from "node:path";
 
@@ -19783,6 +19879,22 @@ async function listOrcaSessionsSafe(orca) {
     return [];
   }
 }
+function isNonExactLocalGitRoot(dirPath) {
+  if (!dirPath.trim() || !existsSync14(dirPath)) return false;
+  try {
+    const resolved = resolveRepoRoot(dirPath);
+    let realTarget = dirPath;
+    let realResolved = resolved;
+    try {
+      realTarget = realpathSync4(dirPath);
+      realResolved = realpathSync4(resolved);
+    } catch {
+    }
+    return normRepoPathKey(realResolved) !== normRepoPathKey(realTarget);
+  } catch {
+    return true;
+  }
+}
 async function listLocalWorkspacesSafe(orca, opts = {}) {
   const pathsById = /* @__PURE__ */ new Map();
   const coveredPaths = /* @__PURE__ */ new Set();
@@ -19847,11 +19959,14 @@ async function listLocalWorkspacesSafe(orca, opts = {}) {
         const hiddenUniqueNames = /* @__PURE__ */ new Set();
         const visibleIdByNormPath = /* @__PURE__ */ new Map();
         const visibleUniqueNameByNormPath = /* @__PURE__ */ new Map();
-        for (const p of allLocalProjects) {
+        const filteredLocalProjects = allLocalProjects.map(
+          (p) => p.path && p.kind !== "folder" && isNonExactLocalGitRoot(p.path) ? { ...p, kind: "folder" } : p
+        );
+        for (const p of filteredLocalProjects) {
           const normP = p.path ? normRepoPathKey(p.path) : "";
           const rn = projectRawName(p);
           const isUniqueName = Boolean(rn && projectNameCounts.get(rn) === 1);
-          if (p.hidden === true) {
+          if (p.hidden === true || p.kind === "folder") {
             if (p.id) hiddenIds.add(p.id);
             addHidden(p.path);
             if (isUniqueName) hiddenUniqueNames.add(rn);
@@ -19861,15 +19976,21 @@ async function listLocalWorkspacesSafe(orca, opts = {}) {
             coveredPaths.add(normP);
           }
         }
-        const normalized = normalizeProjectListToRepos(allLocalProjects);
+        const normalized = normalizeProjectListToRepos(filteredLocalProjects);
         const wsByProjectId = /* @__PURE__ */ new Map();
         const wsByPrimaryNorm = /* @__PURE__ */ new Map();
         const wsByUniqueName = /* @__PURE__ */ new Map();
         for (const w of localWorkspaces) {
           const normW = normRepoPathKey(w.path);
+          if (isNonExactLocalGitRoot(w.path)) {
+            addHidden(w.path);
+            continue;
+          }
           const primary = resolvePrimaryRepoRoot(w.path);
           const normPrimary = primary ? normRepoPathKey(primary) : "";
-          const wProjName = (w.project ?? "").trim().toLowerCase();
+          const explicitProjName = (w.project ?? "").trim().toLowerCase();
+          const inferredBucket = !w.projectId && !normPrimary && !explicitProjName && isNestedWorktreePath(w.path) ? inferWorktreeProjectName({ path: w.path }).toLowerCase() : "";
+          const wProjName = explicitProjName || inferredBucket;
           if (w.projectId && hiddenIds.has(w.projectId) || normPrimary && hiddenPaths.has(normPrimary) || normW && hiddenPaths.has(normW) || !w.projectId && !normPrimary && wProjName && hiddenUniqueNames.has(wProjName)) {
             addHidden(w.path);
             continue;
@@ -19915,7 +20036,14 @@ async function listLocalWorkspacesSafe(orca, opts = {}) {
     }
   }
   if (!authoritativeProjects) {
-    repos = collapseWorktreesToProjects(localWorkspaces, {
+    const gitWorkspaces = localWorkspaces.filter((w) => {
+      if (isNonExactLocalGitRoot(w.path)) {
+        addHidden(w.path);
+        return false;
+      }
+      return true;
+    });
+    repos = collapseWorktreesToProjects(gitWorkspaces, {
       resolvePrimaryRoot: resolvePrimaryRepoRoot
     });
     for (const r of repos) {
@@ -20218,6 +20346,13 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const normPrimaryOfActive = primaryOfActive ? normRepoPathKey(primaryOfActive) : "";
     const effectiveHiddenPaths = new Set(wsScan.hiddenPaths);
     const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
+    if (repoRoot && isNonExactLocalGitRoot(repoRoot)) {
+      const normActive = normRepoPathKey(repoRoot);
+      if (!effectiveHiddenPaths.has(normActive)) {
+        effectiveHiddenPaths.add(normActive);
+        effectiveHiddenRawPaths.push(repoRoot);
+      }
+    }
     if (repoRoot && normPrimaryOfActive && effectiveHiddenPaths.has(normPrimaryOfActive)) {
       const normActive = normRepoPathKey(repoRoot);
       if (!effectiveHiddenPaths.has(normActive)) {
@@ -21164,7 +21299,16 @@ async function buildPairedEnvSnapshot(envName, options) {
   );
   const effectiveHiddenPaths = new Set(hiddenPathsSet);
   const effectiveHiddenRawPaths = [...hiddenPathsRaw];
-  if (effectiveRepo && activeInheritsHidden) {
+  const remoteReportedRepoRoot = "repoRoot" in data ? asStr(data["repoRoot"]) : void 0;
+  const activeIsNonGitOrNestedSubdir = (() => {
+    if (!effectiveRepo || !("repoRoot" in data)) return false;
+    if (data["repoRoot"] === null) return true;
+    if (!remoteReportedRepoRoot) return false;
+    const normEff = normRepoPathKey(effectiveRepo);
+    const normRep = normRepoPathKey(remoteReportedRepoRoot);
+    return normEff !== normRep && (normEff.startsWith(`${normRep}/`) || normEff.startsWith(`${normRep}\\`));
+  })();
+  if (effectiveRepo && (activeInheritsHidden || activeIsNonGitOrNestedSubdir)) {
     const normEff = normRepoPathKey(effectiveRepo);
     if (!effectiveHiddenPaths.has(normEff)) {
       effectiveHiddenPaths.add(normEff);

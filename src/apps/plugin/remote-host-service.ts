@@ -442,7 +442,19 @@ export async function buildPairedEnvSnapshot(
     );
   const effectiveHiddenPaths = new Set<string>(hiddenPathsSet);
   const effectiveHiddenRawPaths = [...hiddenPathsRaw];
-  if (effectiveRepo && activeInheritsHidden) {
+  const remoteReportedRepoRoot = "repoRoot" in data ? asStr(data["repoRoot"]) : undefined;
+  const activeIsNonGitOrNestedSubdir = (() => {
+    if (!effectiveRepo || !("repoRoot" in data)) return false;
+    if (data["repoRoot"] === null) return true;
+    if (!remoteReportedRepoRoot) return false;
+    const normEff = normRepoPathKey(effectiveRepo);
+    const normRep = normRepoPathKey(remoteReportedRepoRoot);
+    return (
+      normEff !== normRep &&
+      (normEff.startsWith(`${normRep}/`) || normEff.startsWith(`${normRep}\\`))
+    );
+  })();
+  if (effectiveRepo && (activeInheritsHidden || activeIsNonGitOrNestedSubdir)) {
     const normEff = normRepoPathKey(effectiveRepo);
     if (!effectiveHiddenPaths.has(normEff)) {
       effectiveHiddenPaths.add(normEff);

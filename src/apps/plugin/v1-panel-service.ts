@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
@@ -36,6 +36,8 @@ import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import {
   collapseWorktreesToProjects,
+  inferWorktreeProjectName,
+  isNestedWorktreePath,
   listModelsViaOrca,
   listWorktreeAgentsAsync,
   normalizeProjectListToRepos,
@@ -406,6 +408,23 @@ interface LocalWorkspacesScan {
   readonly hiddenRawPaths: readonly string[];
 }
 
+function isNonExactLocalGitRoot(dirPath: string): boolean {
+  if (!dirPath.trim() || !existsSync(dirPath)) return false;
+  try {
+    const resolved = resolveRepoRoot(dirPath);
+    let realTarget = dirPath;
+    let realResolved = resolved;
+    try {
+      realTarget = realpathSync(dirPath);
+      realResolved = realpathSync(resolved);
+    } catch {
+    }
+    return normRepoPathKey(realResolved) !== normRepoPathKey(realTarget);
+  } catch {
+    return true;
+  }
+}
+
 async function listLocalWorkspacesSafe(
   orca: OrcaWorkerApi,
   opts: { readonly includeProjects?: boolean } = {},
@@ -505,11 +524,16 @@ async function listLocalWorkspacesSafe(
         const hiddenUniqueNames = new Set<string>();
         const visibleIdByNormPath = new Map<string, string>();
         const visibleUniqueNameByNormPath = new Map<string, string>();
-        for (const p of allLocalProjects) {
+        const filteredLocalProjects = allLocalProjects.map((p) =>
+          p.path && p.kind !== "folder" && isNonExactLocalGitRoot(p.path)
+            ? { ...p, kind: "folder" as const }
+            : p,
+        );
+        for (const p of filteredLocalProjects) {
           const normP = p.path ? normRepoPathKey(p.path) : "";
           const rn = projectRawName(p);
           const isUniqueName = Boolean(rn && projectNameCounts.get(rn) === 1);
-          if (p.hidden === true) {
+          if (p.hidden === true || p.kind === "folder") {
             if (p.id) hiddenIds.add(p.id);
             addHidden(p.path);
             if (isUniqueName) hiddenUniqueNames.add(rn);
@@ -519,15 +543,24 @@ async function listLocalWorkspacesSafe(
             coveredPaths.add(normP);
           }
         }
-        const normalized = normalizeProjectListToRepos(allLocalProjects);
+        const normalized = normalizeProjectListToRepos(filteredLocalProjects);
         const wsByProjectId = new Map<string, string[]>();
         const wsByPrimaryNorm = new Map<string, string[]>();
         const wsByUniqueName = new Map<string, string[]>();
         for (const w of localWorkspaces) {
           const normW = normRepoPathKey(w.path);
+          if (isNonExactLocalGitRoot(w.path)) {
+            addHidden(w.path);
+            continue;
+          }
           const primary = resolvePrimaryRepoRoot(w.path);
           const normPrimary = primary ? normRepoPathKey(primary) : "";
-          const wProjName = (w.project ?? "").trim().toLowerCase();
+          const explicitProjName = (w.project ?? "").trim().toLowerCase();
+          const inferredBucket =
+            !w.projectId && !normPrimary && !explicitProjName && isNestedWorktreePath(w.path)
+              ? inferWorktreeProjectName({ path: w.path }).toLowerCase()
+              : "";
+          const wProjName = explicitProjName || inferredBucket;
           if (
             (w.projectId && hiddenIds.has(w.projectId)) ||
             (normPrimary && hiddenPaths.has(normPrimary)) ||
@@ -578,7 +611,14 @@ async function listLocalWorkspacesSafe(
     }
   }
   if (!authoritativeProjects) {
-    repos = collapseWorktreesToProjects(localWorkspaces, {
+    const gitWorkspaces = localWorkspaces.filter((w) => {
+      if (isNonExactLocalGitRoot(w.path)) {
+        addHidden(w.path);
+        return false;
+      }
+      return true;
+    });
+    repos = collapseWorktreesToProjects(gitWorkspaces, {
       resolvePrimaryRoot: resolvePrimaryRepoRoot,
     });
     for (const r of repos) {
@@ -1063,6 +1103,13 @@ export async function buildV1PanelSnapshot(
     const normPrimaryOfActive = primaryOfActive ? normRepoPathKey(primaryOfActive) : "";
     const effectiveHiddenPaths = new Set<string>(wsScan.hiddenPaths);
     const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
+    if (repoRoot && isNonExactLocalGitRoot(repoRoot)) {
+      const normActive = normRepoPathKey(repoRoot);
+      if (!effectiveHiddenPaths.has(normActive)) {
+        effectiveHiddenPaths.add(normActive);
+        effectiveHiddenRawPaths.push(repoRoot);
+      }
+    }
     if (repoRoot && normPrimaryOfActive && effectiveHiddenPaths.has(normPrimaryOfActive)) {
       const normActive = normRepoPathKey(repoRoot);
       if (!effectiveHiddenPaths.has(normActive)) {

@@ -2840,5 +2840,30 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const scopeSel6After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     expect((scopeSel6After.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__"]);
     expect(scopeSel6After.props["value"]).toBe("__global__");
+
+    // 7. F3 & F4 (rev-6eab46d9): Saved inactive child /worktrees/api/prior canonicalizes to /repos/api, and filtered non-Git folder scope resets to __global__
+    const snapApiWithInactiveChild: V1PanelSnapshot = {
+      ...snapPrimaryBound,
+      repos: [{ path: "/repos/api", name: "api", aliasPaths: ["/worktrees/api/prior"] }],
+      hiddenRepoPaths: ["/tmp/notes", "/repos/api/subdir"],
+      repoRoot: "/repos/api",
+    };
+    currentSnap = snapApiWithInactiveChild;
+    h.emit("v1.snapshot.updated", snapApiWithInactiveChild);
+    await flush();
+    // Simulate persisted scope pointing to inactive child alias -> canonicalizes cleanly to /repos/api with 0 duplicates
+    const scopeSel7a = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (scopeSel7a.props["onChange"] as (v: string) => void)("/worktrees/api/prior");
+    await flush();
+    const scopeSel7b = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((scopeSel7b.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__", "/repos/api"]);
+    expect(scopeSel7b.props["value"]).toBe("/repos/api");
+
+    // Filtered non-Git folder /repos/api/subdir resets to __global__ instead of targeting ancestor /repos/api
+    (scopeSel7b.props["onChange"] as (v: string) => void)("/repos/api/subdir");
+    await flush();
+    const scopeSel7c = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((scopeSel7c.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__", "/repos/api"]);
+    expect(scopeSel7c.props["value"]).toBe("__global__");
   });
 });

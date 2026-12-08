@@ -75,6 +75,10 @@ function buildGlobalNotice(
     titles.push(policyRes.globalWarning.notifyTitle);
     bodies.push(policyRes.globalWarning.notifyBody);
   }
+  if (policyRes.inheritedRepoWarning) {
+    titles.push(policyRes.inheritedRepoWarning.notifyTitle);
+    bodies.push(policyRes.inheritedRepoWarning.notifyBody);
+  }
   if (policyRes.globalRelaxations.length > 0) {
     const globalPath = policyRes.layers.global ?? "全局 policy.yaml";
     const suppressedOnlyEnforce =
@@ -110,7 +114,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
     const checkedOutHead = revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]);
     const headSha = input.targetHeadSha ?? checkedOutHead;
-    const useTargetCommitPolicy = Boolean(input.targetHeadSha && input.targetHeadSha !== checkedOutHead);
+    const useTargetCommitPolicy = Boolean(input.targetHeadSha);
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();

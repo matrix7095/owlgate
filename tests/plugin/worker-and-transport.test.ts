@@ -3731,4 +3731,258 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/feat"] },
     ]);
   });
+
+  it("F3 & F4 (rev-6eab46d9): resolves opaque paired worktree buckets & CLI setup aliases, and filters non-Git kind=folder projects across local, paired, and CLI discovery", async () => {
+    const hosts = [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false }];
+    const baseOkPol = {
+      ok: true,
+      source: "global",
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null as string | null },
+      hashes: { global: "hg", repo: null as string | null },
+      policy: {
+        version: 1,
+        enforce: true,
+        roles: {
+          oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+          reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        },
+        review: { reviewer_family: "prefer_cross" },
+        rules: [{ default: null, then: { action: "review" } }],
+      },
+    };
+    const mkStatus = (policyObj: Record<string, unknown>, extraData: Record<string, unknown> = {}) => ({
+      ok: true as const,
+      output: {
+        schema_version: 1 as const,
+        ok: true,
+        command: "status",
+        protocol_version: 1 as const,
+        data: { cliVersion: PLUGIN_VERSION, presence: "online", paused: false, reviewers: [], oracles: [], policy: policyObj, ...extraData },
+      },
+    });
+
+    // F3 (a): Hidden /repos/secret + opaque workspace /worktrees/secret/fix (no projectId/project) with child-local policy OR no repo policy -> excluded!
+    clearOrcaEnvCaches();
+    const bucketApi: HostApiBridge = {
+      has: (m) => m === "project.list" || m === "workspace.list",
+      call: async (method) => {
+        if (method === "project.list") {
+          return {
+            projects: [
+              { id: "github:u/secret", name: "secret", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/secret", hidden: true },
+              { id: "github:u/api", name: "api", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/api" },
+              { id: "github:a/dup", name: "dup", kind: "git", hostId: "runtime:rt-gcp", path: "/owner-a/dup" },
+              { id: "github:b/dup", name: "dup", kind: "git", hostId: "runtime:rt-gcp", path: "/owner-b/dup" },
+            ],
+          };
+        }
+        if (method === "workspace.list") {
+          return {
+            workspaces: [
+              { id: "opaque-1", hostId: "runtime:rt-gcp", path: "/worktrees/secret/fix" },
+              { id: "opaque-2", hostId: "runtime:rt-gcp", path: "/worktrees/api/prior" },
+              { id: "opaque-3", hostId: "runtime:rt-gcp", path: "/worktrees/dup/wt" },
+            ],
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const hiddenWithChildPol = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/worktrees/secret/fix",
+      ops: {
+        hostApi: bucketApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () =>
+          mkStatus({
+            ...baseOkPol,
+            source: "repo",
+            path: "/worktrees/secret/fix/.owlgate/policy.yaml",
+            layers: { ...baseOkPol.layers, repo: "/worktrees/secret/fix/.owlgate/policy.yaml" },
+          }),
+      },
+    });
+    expect(hiddenWithChildPol.repos.map((r) => r.path)).not.toContain("/worktrees/secret/fix");
+    expect(hiddenWithChildPol.hiddenRepoPaths).toEqual(
+      expect.arrayContaining(["/repos/secret", "/worktrees/secret/fix"]),
+    );
+
+    const hiddenNoPol = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/worktrees/secret/fix",
+      ops: {
+        hostApi: bucketApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () => mkStatus(baseOkPol),
+      },
+    });
+    expect(hiddenNoPol.repos.map((r) => r.path)).not.toContain("/worktrees/secret/fix");
+    expect(hiddenNoPol.hiddenRepoPaths).toEqual(
+      expect.arrayContaining(["/repos/secret", "/worktrees/secret/fix"]),
+    );
+
+    // F3 (b): Visible primary /repos/api active -> inactive opaque child /worktrees/api/prior is present in aliasPaths; ambiguous /worktrees/dup/wt is NOT guessed onto either dup project
+    const visibleApiSnap = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/repos/api",
+      ops: {
+        hostApi: bucketApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () => mkStatus(baseOkPol),
+      },
+    });
+    const apiOpt = visibleApiSnap.repos.find((r) => r.path === "/repos/api");
+    expect(apiOpt?.aliasPaths).toContain("/worktrees/api/prior");
+    expect(visibleApiSnap.repos.filter((r) => r.name.startsWith("dup")).every((r) => !r.aliasPaths?.includes("/worktrees/dup/wt"))).toBe(true);
+
+    // Unrelated active repo stays selectable
+    const unrelatedSnap = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/other/standalone",
+      ops: {
+        hostApi: bucketApi,
+        resolveRuntimeId: () => "rt-gcp",
+        runRemote: async () => mkStatus(baseOkPol),
+      },
+    });
+    expect(unrelatedSnap.repos.map((r) => r.path)).toContain("/other/standalone");
+
+    // F3 (c) & F4: Paired CLI project-setups fallback preserves worktree aliases & filters kind=folder
+    clearOrcaEnvCaches();
+    const cliMeta = await listPairedEnvReposWithMetaAsync("Gcp", "orca", async (_bin, args) => {
+      if (args[0] === "project" && args[1] === "setups") {
+        return {
+          ok: true,
+          result: {
+            setups: [
+              { id: "s-git", projectId: "github:u/api", hostId: "local", path: "/repos/api", displayName: "api", kind: "git", setupState: "ready" },
+              { id: "s-folder", projectId: "folder:/tmp/notes", hostId: "local", path: "/tmp/notes", displayName: "notes", kind: "folder", setupState: "ready" },
+            ],
+          },
+        };
+      }
+      if (args[0] === "worktree" && args[1] === "list") {
+        return {
+          ok: true,
+          result: {
+            worktrees: [
+              { id: "wt-m", path: "/repos/api", project: "api", projectId: "github:u/api", isMainWorktree: true },
+              { id: "wt-c", path: "/worktrees/api/prior", project: "api", projectId: "github:u/api" },
+            ],
+          },
+        };
+      }
+      throw new Error(`unexpected ${args.join(" ")}`);
+    });
+    expect(cliMeta.repos).toEqual([
+      { path: "/repos/api", name: "api", aliasPaths: ["/worktrees/api/prior"] },
+    ]);
+    expect(cliMeta.hiddenPaths).toContain("/tmp/notes");
+
+    // F4: Local real filesystem test with visible durable folder outside Git, folder nested inside a Git repo, and real Git project alongside it
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-f4-folders-"));
+    try {
+      const outsideFolder = join(dir, "plain-notes");
+      const gitRepo = join(dir, "real-git");
+      const nestedFolder = join(gitRepo, "packages", "docs-folder");
+      mkdirSync(outsideFolder, { recursive: true });
+      mkdirSync(nestedFolder, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: gitRepo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitRepo });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: gitRepo });
+      writeFileSync(join(gitRepo, "README.md"), "# real\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: gitRepo });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: gitRepo, stdio: "ignore" });
+      const realGit = realpathSync(gitRepo);
+      const realOutside = realpathSync(outsideFolder);
+      const realNested = realpathSync(nestedFolder);
+
+      const fakeLocal = createFakeOrca({
+        workspaces: [
+          { id: "ws-out", path: realOutside },
+          { id: "ws-nest", path: realNested },
+          { id: "ws-git", path: realGit },
+        ],
+        activeWorkspaceId: "ws-nest",
+      });
+      const origCall = fakeLocal.api.host.call;
+      fakeLocal.api.host.call = async (method, params) => {
+        if (method === "project.list") {
+          return {
+            projects: [
+              { id: "folder:out", name: "plain-notes", kind: "folder", hostId: "local", path: realOutside },
+              { id: "folder:nest", name: "docs-folder", kind: "folder", hostId: "local", path: realNested },
+              { id: "github:u/real-git", name: "real-git", kind: "git", hostId: "local", path: realGit },
+            ],
+          };
+        }
+        return origCall(method, params);
+      };
+      const snapWithNestedActive = await buildV1PanelSnapshot(fakeLocal.api, {
+        v1DbPath: join(dir, "owlgate.v1.sqlite"),
+        repoRoot: realNested,
+      });
+      expect(snapWithNestedActive.repos.map((r) => r.path)).toEqual([realGit]);
+      expect(snapWithNestedActive.hiddenRepoPaths).toEqual(expect.arrayContaining([realOutside, realNested]));
+
+      const snapWithOutsideActive = await buildV1PanelSnapshot(fakeLocal.api, {
+        v1DbPath: join(dir, "owlgate.v1.sqlite"),
+        repoRoot: realOutside,
+      });
+      expect(snapWithOutsideActive.repos.map((r) => r.path)).toEqual([realGit]);
+      expect(snapWithOutsideActive.hiddenRepoPaths).toEqual(expect.arrayContaining([realOutside, realNested]));
+
+      // Paired F4: visible folder outside Git + folder nested inside Git repo cannot be reinserted on active reconciliation
+      clearOrcaEnvCaches();
+      const pairedFolderApi: HostApiBridge = {
+        has: (m) => m === "project.list" || m === "workspace.list",
+        call: async (method) => {
+          if (method === "project.list") {
+            return {
+              projects: [
+                { id: "folder:tmp", name: "notes", kind: "folder", hostId: "runtime:rt-gcp", path: "/tmp/notes" },
+                { id: "folder:sub", name: "subdir", kind: "folder", hostId: "runtime:rt-gcp", path: "/repos/git-app/subdir" },
+                { id: "github:u/git-app", name: "git-app", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/git-app" },
+              ],
+            };
+          }
+          if (method === "workspace.list") return { workspaces: [] };
+          throw new Error(`unexpected ${method}`);
+        },
+      };
+      const pairedOutsideSnap = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts,
+        repoRoot: "/tmp/notes",
+        ops: {
+          hostApi: pairedFolderApi,
+          resolveRuntimeId: () => "rt-gcp",
+          runRemote: async () => mkStatus(baseOkPol, { repoRoot: null }),
+        },
+      });
+      expect(pairedOutsideSnap.repos.map((r) => r.path)).toEqual(["/repos/git-app"]);
+      expect(pairedOutsideSnap.hiddenRepoPaths).toEqual(expect.arrayContaining(["/tmp/notes", "/repos/git-app/subdir"]));
+
+      const pairedNestedSnap = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts,
+        repoRoot: "/repos/git-app/subdir",
+        ops: {
+          hostApi: pairedFolderApi,
+          resolveRuntimeId: () => "rt-gcp",
+          runRemote: async () => mkStatus(baseOkPol, { repoRoot: "/repos/git-app" }),
+        },
+      });
+      expect(pairedNestedSnap.repos.map((r) => r.path)).toEqual(["/repos/git-app"]);
+      expect(pairedNestedSnap.hiddenRepoPaths).toEqual(expect.arrayContaining(["/tmp/notes", "/repos/git-app/subdir"]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
