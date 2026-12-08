@@ -12,6 +12,8 @@ import { hostKeyLabel, parseHostKey, toHostKey } from "../../src/apps/plugin/hos
 import {
   buildCliInstallCommand,
   buildPairedEnvCommand,
+  clearOrcaEnvCaches,
+  clearSyncTerminals,
   ensureLocalCliAutoInstalled,
   extractMarkedCliJson,
   installCliOnPairedEnv,
@@ -20,7 +22,10 @@ import {
   parseOrcaHostListJson,
   parseOrcaModelList,
   PLUGIN_VERSION,
+  runCliOnPairedEnv,
+  type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
+import { runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
@@ -1084,6 +1089,134 @@ if (args[0] === "worktree" && args[1] === "list") {
       ]);
       expect(catalog.error).not.toContain("claude: claude:");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses sync terminal, recreates only on confirmed send non-delivery, preserves handle across cache clear, times discovery failures, and runs policyTest async", async () => {
+    clearOrcaEnvCaches();
+    clearSyncTerminals({ close: false });
+    const calls: string[][] = [];
+    const diags: RemoteExecDiag[] = [];
+    let termSeq = 0, cursor = 0, cmdNum = 0, activeCalls = 0, maxConcurrent = 0;
+    let failNextSend: string | null = null;
+    let failNextRead = false;
+
+    const makeOkPayload = (n: number) => {
+      const json = JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { n, reviewers: [], oracles: [] } });
+      return ["@@OG-BEGIN-B64", Buffer.from(json, "utf8").toString("base64"), "@@OG-END 0"];
+    };
+    const fakeRunJson = async (_bin: string, args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/owlgate" }] } };
+      if (args[0] === "terminal" && args[1] === "create") {
+        activeCalls += 1; maxConcurrent = Math.max(maxConcurrent, activeCalls);
+        await new Promise((r) => setTimeout(r, 15));
+        activeCalls -= 1; termSeq += 1; cursor = 0; cmdNum += 1;
+        return { ok: true, result: { terminal: { handle: `term-${termSeq}` } } };
+      }
+      if (args[0] === "terminal" && args[1] === "send") {
+        if (failNextSend) { const out = failNextSend; failNextSend = null; throw Object.assign(new Error("Command failed"), { code: 1, stdout: out }); }
+        cmdNum += 1;
+        return { ok: true };
+      }
+      if (args[0] === "terminal" && args[1] === "read") {
+        if (failNextRead) { failNextRead = false; throw new Error("read timed out"); }
+        cursor += 3;
+        return { ok: true, result: { terminal: { tail: makeOkPayload(cmdNum), nextCursor: String(cursor), latestCursor: String(cursor) } } };
+      }
+      return { ok: true };
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-a1-policy-"));
+    try {
+      const [r1, r2] = await Promise.all([
+        runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) }),
+        runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) }),
+      ]);
+      expect(r1.ok && r2.ok).toBe(true);
+      expect([r1.output?.data?.["n"], r2.output?.data?.["n"]]).toEqual([1, 2]);
+      expect(maxConcurrent).toBe(1);
+      expect(calls.filter((a) => a[1] === "create")).toHaveLength(1);
+      expect(calls.filter((a) => a[1] === "send")).toHaveLength(1);
+      expect(calls.filter((a) => a[1] === "close")).toHaveLength(0);
+      expect(calls.find((a) => a[1] === "read")).toEqual(expect.arrayContaining(["--cursor", "0"]));
+      expect([diags[0]?.mode, diags[1]?.mode, diags[1]?.spawns]).toEqual(["create", "send", 2]);
+
+      // F2: clearOrcaEnvCaches preserves live sync terminal (no orphan tab)
+      clearOrcaEnvCaches();
+      const rKeep = await runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson });
+      expect(rKeep.ok).toBe(true);
+      expect(calls.filter((a) => a[1] === "create")).toHaveLength(1);
+
+      // Confirmed stale handle receipt (Orca terminal_handle_stale) recreates once
+      failNextSend = JSON.stringify({ ok: false, error: { code: "terminal_handle_stale", message: "terminal_handle_stale", data: { effectsApplied: false } } });
+      const r3 = await runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) });
+      expect(r3.ok).toBe(true);
+      expect(calls.filter((a) => a[1] === "create")).toHaveLength(2);
+      expect(diags[2]?.mode).toBe("recreate");
+
+      // F1: ambiguous stale receipts (deliveryOutcome=unknown / retrySafe=false / orchestrationRequestId) and post-send read timeout must NOT replay writes
+      failNextSend = JSON.stringify({ ok: false, error: { code: "terminal_handle_stale", message: "terminal_handle_stale", data: { deliveryOutcome: "unknown", retrySafe: false } } });
+      const rAmbiguous = await runCliOnPairedEnv("GcpReuse", ["config", "set"], { runJson: fakeRunJson });
+      expect(rAmbiguous.ok).toBe(false);
+      expect(calls.filter((a) => a[1] === "create")).toHaveLength(2);
+      expect(calls.some((a) => a[1] === "close" && a.includes("--tab"))).toBe(false);
+
+      await runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson });
+      failNextSend = JSON.stringify({ ok: false, error: { code: "terminal_handle_stale", message: "Re-issue with --retry-request id", data: { orchestrationRequestId: "00000000-0000-4000-8000-000000000001" } } });
+      const rRetryId = await runCliOnPairedEnv("GcpReuse", ["config", "set"], { runJson: fakeRunJson });
+      expect(rRetryId.ok).toBe(false);
+      expect(calls.filter((a) => a[1] === "create")).toHaveLength(3);
+
+      await runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson });
+      failNextRead = true;
+      const rWrite = await runCliOnPairedEnv("GcpReuse", ["config", "set"], { runJson: fakeRunJson });
+      expect(rWrite.ok).toBe(false);
+      expect(calls.filter((a) => a[1] === "create")).toHaveLength(4);
+      expect(calls.some((a) => a[1] === "close" && a.includes("--tab"))).toBe(false);
+
+      // F4/F5: totalMs includes per-env queue wait and discovery failure time
+      const queueDiags: RemoteExecDiag[] = [];
+      let qCursor = 0;
+      const slowQueueRun: typeof fakeRunJson = async (_bin, args) => {
+        if (args[1] === "list") return { ok: true, result: { worktrees: [{ id: "repo::/w", path: "/w" }] } };
+        if (args[1] === "create") { await new Promise((r) => setTimeout(r, 40)); return { ok: true, result: { terminal: { handle: "t-q" } } }; }
+        if (args[1] === "read") { qCursor += 3; return { ok: true, result: { terminal: { tail: makeOkPayload(qCursor), nextCursor: String(qCursor), latestCursor: String(qCursor) } } }; }
+        return { ok: true };
+      };
+      await Promise.all([
+        runCliOnPairedEnv("QueueWaitEnv", ["status"], { runJson: slowQueueRun, onExecDiag: (d) => queueDiags.push(d) }),
+        runCliOnPairedEnv("QueueWaitEnv", ["version"], { runJson: slowQueueRun, onExecDiag: (d) => queueDiags.push(d) }),
+      ]);
+      expect(queueDiags[1]?.totalMs).toBeGreaterThanOrEqual(30);
+      await clearSyncTerminals({ close: true });
+
+      let failDiag: RemoteExecDiag | undefined;
+      await runCliOnPairedEnv("MissingEnv", ["status"], {
+        runJson: async () => { await new Promise((r) => setTimeout(r, 25)); throw new Error("timeout"); },
+        onExecDiag: (d) => { failDiag = d; },
+      });
+      expect(failDiag?.totalMs).toBeGreaterThanOrEqual(15);
+      // F4: PATH setup preserves managed CLI priority and stays idempotent
+      expect(buildPairedEnvCommand(["status"], false)).toContain('case "$PATH" in "$HOME/.local/bin:"*');
+
+      // F6: Async runV1PolicyTest (async git + async models/agents)
+      runGit(dir, ["init", "-b", "main"]);
+      runGit(dir, ["config", "user.name", "OwlGate Test"]);
+      runGit(dir, ["config", "user.email", "test@owlgate.local"]);
+      writeFileSync(join(dir, "app.ts"), "export const x = 1;\n", "utf8");
+      runGit(dir, ["add", "."]);
+      runGit(dir, ["commit", "-m", "init"]);
+      const testRes = await runV1PolicyTest(dir, {
+        availableModels: [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+        listWorktreeAgents: async () => [{ agent: "claude", state: "working" }],
+      });
+      expect(testRes.ok).toBe(true);
+      expect(testRes.agent).toBe("codex");
+    } finally {
+      clearOrcaEnvCaches();
+      clearSyncTerminals({ close: false });
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -8,6 +8,7 @@ import {
   PLUGIN_VERSION,
   runCliOnPairedEnv,
   type RemoteCliResult,
+  type RemoteExecDiag,
   type RepoOptionView,
 } from "./orca-env.js";
 import {
@@ -28,6 +29,11 @@ export interface RemoteHostOps {
   readonly installCli?: (
     envName: string,
   ) => Promise<{ readonly ok: boolean; readonly message: string }>;
+  readonly onExecDiag?: (diag: RemoteExecDiag) => void;
+}
+
+function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: readonly string[]) => Promise<RemoteCliResult> {
+  return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}));
 }
 
 function asStr(v: unknown): string | null {
@@ -140,7 +146,7 @@ export async function buildPairedEnvSnapshot(
     readonly ops?: RemoteHostOps;
   },
 ): Promise<V1PanelSnapshot> {
-  const runRemote = options.ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a));
+  const runRemote = defaultRunRemote(options.ops);
   const listRepos = options.ops?.listRepos ?? ((e) => listPairedEnvReposAsync(e));
 
   const repos = await listRepos(envName).catch(() => [] as readonly RepoOptionView[]);
@@ -170,7 +176,7 @@ export async function buildPairedEnvSnapshot(
       : (statusRes.error ?? `无法连接主机 ${envName}`);
     const updatedHosts = options.hosts.map((h) =>
       h.hostId === options.hostId
-        ? { ...h, reachable: Boolean(cliVersion), stale: !cliVersion, errorMessage: errText }
+        ? { ...h, reachable: Boolean(cliVersion) || cliMissing, stale: !cliVersion && !cliMissing, errorMessage: errText }
         : h,
     );
     return {
@@ -190,6 +196,8 @@ export async function buildPairedEnvSnapshot(
       reviewers: [],
       oracles: [],
       policy: emptyPolicySummary("default", "policy/default.yaml"),
+      dataStale: !cliMissing,
+      lastSuccessAt: null,
       refreshedAt: nowIso,
     };
   }
@@ -263,6 +271,8 @@ export async function buildPairedEnvSnapshot(
     reviewers,
     oracles,
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
+    dataStale: false,
+    lastSuccessAt: nowIso,
     refreshedAt: nowIso,
   };
 }
@@ -273,7 +283,7 @@ export async function saveRemotePolicyPatch(
   patch: PolicySavePatch,
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly error?: string }> {
-  const runRemote = ops.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a));
+  const runRemote = defaultRunRemote(ops);
   const res = await runRemote(envName, [
     "config",
     "set",
@@ -293,7 +303,7 @@ export async function runRemotePolicyTest(
   repoRoot: string,
   ops: RemoteHostOps = {},
 ): Promise<PolicyTestView> {
-  const runRemote = ops.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a));
+  const runRemote = defaultRunRemote(ops);
   const res = await runRemote(envName, ["policy", "test", "--repo-root", repoRoot]);
   if (!res.ok || !res.output?.data) {
     return { ok: false, error: res.error ?? `远端 ${envName} 策略试跑失败` };
@@ -321,7 +331,7 @@ export async function setRemotePresence(
   mode: "online" | "resting",
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly error?: string }> {
-  const runRemote = ops.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a));
+  const runRemote = defaultRunRemote(ops);
   const res = await runRemote(envName, ["presence", mode]);
   return res.ok ? { ok: true } : { ok: false, error: res.error ?? "切换托管状态失败" };
 }
@@ -331,7 +341,7 @@ export async function setRemotePaused(
   paused: boolean,
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly error?: string }> {
-  const runRemote = ops.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a));
+  const runRemote = defaultRunRemote(ops);
   const res = await runRemote(envName, [paused ? "pause" : "resume"]);
   return res.ok ? { ok: true } : { ok: false, error: res.error ?? "切换暂停状态失败" };
 }
