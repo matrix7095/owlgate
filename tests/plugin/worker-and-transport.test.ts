@@ -3189,8 +3189,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       execFileSync("git", ["add", "."], { cwd: primary });
       execFileSync("git", ["commit", "-m", "init"], { cwd: primary, stdio: "ignore" });
       execFileSync("git", ["worktree", "add", "-b", "feat/child", child], { cwd: primary, stdio: "ignore" });
-      const realPrimary = realpathSync(primary);
-      const realChild = realpathSync(child);
+      const realPrimary = realpathSync.native(primary);
+      const realChild = realpathSync.native(child);
       mkdirSync(join(realPrimary, ".owlgate"), { recursive: true });
       mkdirSync(join(realChild, ".owlgate"), { recursive: true });
       writeFileSync(join(realPrimary, ".owlgate", "policy.yaml"), "review:\n  max_rounds: 9\n", "utf8");
@@ -3905,9 +3905,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       writeFileSync(join(gitRepo, "README.md"), "# real\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: gitRepo });
       execFileSync("git", ["commit", "-m", "init"], { cwd: gitRepo, stdio: "ignore" });
-      const realGit = realpathSync(gitRepo);
-      const realOutside = realpathSync(outsideFolder);
-      const realNested = realpathSync(nestedFolder);
+      const realGit = realpathSync.native(gitRepo);
+      const realOutside = realpathSync.native(outsideFolder);
+      const realNested = realpathSync.native(nestedFolder);
 
       const fakeLocal = createFakeOrca({
         workspaces: [

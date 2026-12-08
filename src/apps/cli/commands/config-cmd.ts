@@ -84,8 +84,8 @@ export async function handleConfig(
       let realHint = explicitRepoRoot;
       let realResolved = resolved;
       try {
-        realHint = realpathSync(explicitRepoRoot);
-        realResolved = realpathSync(resolved);
+        realHint = realpathSync.native(explicitRepoRoot);
+        realResolved = realpathSync.native(resolved);
       } catch {
       }
       const same =

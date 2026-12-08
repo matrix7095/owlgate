@@ -159,8 +159,8 @@ function resolveExactGitRepoRoot(dirPath: string): { readonly ok: true; readonly
     let realHint = dirPath;
     let realResolved = resolved;
     try {
-      realHint = realpathSync(dirPath);
-      realResolved = realpathSync(resolved);
+      realHint = realpathSync.native(dirPath);
+      realResolved = realpathSync.native(resolved);
     } catch {
     }
     const same =

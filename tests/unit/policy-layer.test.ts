@@ -1336,9 +1336,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const child = join(dir, "wt-child");
       initGitRepo(primary);
       execFileSync("git", ["worktree", "add", "-b", "feat/child", child], { cwd: primary, stdio: "ignore" });
-      const realPrimary = realpathSync(primary);
-      const realChild = realpathSync(child);
-      expect(realpathSync(resolvePrimaryRepoRoot(realChild)!)).toBe(realPrimary);
+      const realPrimary = realpathSync.native(primary);
+      const realChild = realpathSync.native(child);
+      expect(realpathSync.native(resolvePrimaryRepoRoot(realChild)!)).toBe(realPrimary);
       expect(resolvePrimaryRepoRoot(realPrimary)).toBeNull();
 
       mkdirSync(join(realPrimary, ".owlgate"), { recursive: true });
@@ -1531,9 +1531,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       initGitRepo(primaryFirst);
       execFileSync("git", ["worktree", "add", "-b", "feat/a", childA], { cwd: primaryFirst, stdio: "ignore" });
       execFileSync("git", ["worktree", "add", "-b", "feat/b", childB], { cwd: primaryFirst, stdio: "ignore" });
-      const realPrimaryFirst = realpathSync(primaryFirst);
-      const realChildA = realpathSync(childA);
-      const realChildB = realpathSync(childB);
+      const realPrimaryFirst = realpathSync.native(primaryFirst);
+      const realChildA = realpathSync.native(childA);
+      const realChildB = realpathSync.native(childB);
       const expectedFirstPath = join(realPrimaryFirst, ".owlgate", "policy.yaml");
 
       const pathBefore = await runCli(["config", "path", "--repo-root", realChildA, "--json"], { cwd: realChildA, env: envAbsent });
@@ -1774,8 +1774,8 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: primary, encoding: "utf8" }).trim();
 
       execFileSync("git", ["worktree", "add", "-b", "feat/clean", child], { cwd: primary, stdio: "ignore" });
-      const realPrimary = realpathSync(primary);
-      const realChild = realpathSync(child);
+      const realPrimary = realpathSync.native(primary);
+      const realChild = realpathSync.native(child);
 
       writeFileSync(join(realChild, "app.ts"), "export const x = 2;\n", "utf8");
       execFileSync("git", ["add", "app.ts"], { cwd: realChild });

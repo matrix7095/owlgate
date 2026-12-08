@@ -14533,7 +14533,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 // src/adapters/fs/policy.ts
 var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync5 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync5, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join6, posix, resolve as resolve4, win32 } from "node:path";
 
@@ -14896,8 +14896,15 @@ function resolvePackagedAsset(...segments) {
 var POLICY_REL_PATH = ".owlgate/policy.yaml";
 var EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
 function sameFsPath(a, b) {
-  const ra = resolve4(a);
-  const rb = resolve4(b);
+  const canon = (p) => {
+    try {
+      return realpathSync4.native(p);
+    } catch {
+      return resolve4(p);
+    }
+  };
+  const ra = canon(a);
+  const rb = canon(b);
   return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 function resolveEffectiveRepoPolicyRoot(repoRoot) {
@@ -16701,7 +16708,7 @@ function evaluateToolBeforeHook(event, options) {
 // src/apps/plugin/orca-env.ts
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync12, lstatSync, mkdirSync as mkdirSync4, readFileSync as readFileSync7, realpathSync as realpathSync4, statSync as statSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync12, lstatSync, mkdirSync as mkdirSync4, readFileSync as readFileSync7, realpathSync as realpathSync5, statSync as statSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { dirname as dirname6, join as join9, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -16995,7 +17002,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
   if (process.platform !== "win32" && existsSync12(file)) {
     let resolvedFile = file;
     try {
-      resolvedFile = realpathSync4(file);
+      resolvedFile = realpathSync5(file);
     } catch {
     }
     try {
@@ -19469,7 +19476,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 }
 
 // src/apps/plugin/policy-scope-store.ts
-import { realpathSync as realpathSync6 } from "node:fs";
+import { realpathSync as realpathSync7 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join13 } from "node:path";
 
@@ -20015,7 +20022,7 @@ function promotePolicyKeys(input) {
 // src/apps/plugin/v1-panel-service.ts
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync15, readFileSync as readFileSync10, realpathSync as realpathSync5 } from "node:fs";
+import { existsSync as existsSync15, readFileSync as readFileSync10, realpathSync as realpathSync6 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename as basename3, join as join12 } from "node:path";
 
@@ -20434,18 +20441,19 @@ async function listOrcaSessionsSafe(orca) {
     return [];
   }
 }
+function canonicalLocalPathKey(dirPath) {
+  if (!dirPath.trim()) return "";
+  try {
+    return normRepoPathKey(realpathSync6.native(dirPath));
+  } catch {
+    return normRepoPathKey(dirPath);
+  }
+}
 function isNonExactLocalGitRoot(dirPath) {
   if (!dirPath.trim() || !existsSync15(dirPath)) return false;
   try {
     const resolved = resolveRepoRoot(dirPath);
-    let realTarget = dirPath;
-    let realResolved = resolved;
-    try {
-      realTarget = realpathSync5(dirPath);
-      realResolved = realpathSync5(resolved);
-    } catch {
-    }
-    return normRepoPathKey(realResolved) !== normRepoPathKey(realTarget);
+    return canonicalLocalPathKey(resolved) !== canonicalLocalPathKey(dirPath);
   } catch {
     return true;
   }
@@ -20903,7 +20911,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const rawBaseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
     const primaryOfActive = repoRoot ? resolvePrimaryRepoRoot(repoRoot) : null;
-    const normPrimaryOfActive = primaryOfActive ? normRepoPathKey(primaryOfActive) : "";
+    const normPrimaryOfActive = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
     const effectiveHiddenPaths = new Set(wsScan.hiddenPaths);
     const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
     if (repoRoot && isNonExactLocalGitRoot(repoRoot)) {
@@ -20913,7 +20921,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
         effectiveHiddenRawPaths.push(repoRoot);
       }
     }
-    if (repoRoot && normPrimaryOfActive && effectiveHiddenPaths.has(normPrimaryOfActive)) {
+    if (repoRoot && normPrimaryOfActive && (effectiveHiddenPaths.has(normPrimaryOfActive) || effectiveHiddenRawPaths.some((hp) => canonicalLocalPathKey(hp) === normPrimaryOfActive))) {
       const normActive = normRepoPathKey(repoRoot);
       if (!effectiveHiddenPaths.has(normActive)) {
         effectiveHiddenPaths.add(normActive);
@@ -20921,7 +20929,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       }
     }
     const linkedBaseRepos = repoRoot && normPrimaryOfActive ? rawBaseRepos.map(
-      (r) => normRepoPathKey(r.path) === normPrimaryOfActive ? {
+      (r) => canonicalLocalPathKey(r.path) === normPrimaryOfActive ? {
         ...r,
         aliasPaths: Array.from(/* @__PURE__ */ new Set([...r.aliasPaths ?? [], repoRoot]))
       } : r
@@ -21519,8 +21527,8 @@ function resolveExactGitRepoRoot(dirPath) {
     let realHint = dirPath;
     let realResolved = resolved;
     try {
-      realHint = realpathSync6(dirPath);
-      realResolved = realpathSync6(resolved);
+      realHint = realpathSync7.native(dirPath);
+      realResolved = realpathSync7.native(resolved);
     } catch {
     }
     const same = process.platform === "win32" ? realHint.replace(/\//g, "\\").toLowerCase() === realResolved.replace(/\//g, "\\").toLowerCase() : realHint === realResolved;

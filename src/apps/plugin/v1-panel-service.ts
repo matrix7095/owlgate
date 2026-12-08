@@ -409,18 +409,20 @@ interface LocalWorkspacesScan {
   readonly ambiguousNames: ReadonlySet<string>;
 }
 
+function canonicalLocalPathKey(dirPath: string): string {
+  if (!dirPath.trim()) return "";
+  try {
+    return normRepoPathKey(realpathSync.native(dirPath));
+  } catch {
+    return normRepoPathKey(dirPath);
+  }
+}
+
 function isNonExactLocalGitRoot(dirPath: string): boolean {
   if (!dirPath.trim() || !existsSync(dirPath)) return false;
   try {
     const resolved = resolveRepoRoot(dirPath);
-    let realTarget = dirPath;
-    let realResolved = resolved;
-    try {
-      realTarget = realpathSync(dirPath);
-      realResolved = realpathSync(resolved);
-    } catch {
-    }
-    return normRepoPathKey(realResolved) !== normRepoPathKey(realTarget);
+    return canonicalLocalPathKey(resolved) !== canonicalLocalPathKey(dirPath);
   } catch {
     return true;
   }
@@ -1109,7 +1111,7 @@ export async function buildV1PanelSnapshot(
     const rawBaseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
     const primaryOfActive = repoRoot ? resolvePrimaryRepoRoot(repoRoot) : null;
-    const normPrimaryOfActive = primaryOfActive ? normRepoPathKey(primaryOfActive) : "";
+    const normPrimaryOfActive = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
     const effectiveHiddenPaths = new Set<string>(wsScan.hiddenPaths);
     const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
     if (repoRoot && isNonExactLocalGitRoot(repoRoot)) {
@@ -1119,7 +1121,12 @@ export async function buildV1PanelSnapshot(
         effectiveHiddenRawPaths.push(repoRoot);
       }
     }
-    if (repoRoot && normPrimaryOfActive && effectiveHiddenPaths.has(normPrimaryOfActive)) {
+    if (
+      repoRoot &&
+      normPrimaryOfActive &&
+      (effectiveHiddenPaths.has(normPrimaryOfActive) ||
+        effectiveHiddenRawPaths.some((hp) => canonicalLocalPathKey(hp) === normPrimaryOfActive))
+    ) {
       const normActive = normRepoPathKey(repoRoot);
       if (!effectiveHiddenPaths.has(normActive)) {
         effectiveHiddenPaths.add(normActive);
@@ -1129,7 +1136,7 @@ export async function buildV1PanelSnapshot(
     const linkedBaseRepos =
       repoRoot && normPrimaryOfActive
         ? rawBaseRepos.map((r) =>
-            normRepoPathKey(r.path) === normPrimaryOfActive
+            canonicalLocalPathKey(r.path) === normPrimaryOfActive
               ? {
                   ...r,
                   aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), repoRoot])),
