@@ -23,6 +23,7 @@ import {
   installCliOnPairedEnv,
   invalidatePairedEnvRepos,
   listModelsViaOrca,
+  listPairedEnvReposAsync,
   mergeOrcaEnvironmentsIntoHosts,
   packBundledCliPayload,
   parseOrcaHostListJson,
@@ -1033,10 +1034,34 @@ if (args[0] === "worktree" && args[1] === "list") {
       const localSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local" })) as {
         repos: readonly { path: string; name: string }[];
       };
+      // Collapses multiple worktrees of the same project into 1 project scope option
       expect(localSnap.repos.map((r) => r.name)).toEqual([
-        "owlgate / trevally",
-        "owlgate / angelfish",
+        "owlgate",
         "matrix-script",
+      ]);
+
+      // When Orca Host API exposes project.list, prefer Orca's native durable projects directly (1 entry per project, skipping hidden)
+      const prevCall = fake.api.host.call;
+      fake.api.host.call = async (method, params) => {
+        if (method === "project.list") {
+          return {
+            projects: [
+              { id: "github:matrix7095/owlgate", name: "owlgate", kind: "git", hostId: "local", path: "/home/dev/owlgate" },
+              { id: "github:matrix7095/matrix-script", name: "matrix-script", kind: "git", hostId: "local", path: "/home/dev/matrix-script" },
+              { id: "github:matrix7095/archived", name: "archived", kind: "git", hostId: "local", path: "/home/dev/archived", hidden: true },
+              { id: "github:matrix7095/remote-only", name: "remote-only", kind: "git", hostId: "runtime:rt-gcp", path: "/remote/only" },
+            ],
+            truncated: false,
+          };
+        }
+        return prevCall(method, params);
+      };
+      const projSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local", force: true })) as {
+        repos: readonly { path: string; name: string }[];
+      };
+      expect(projSnap.repos.map((r) => ({ name: r.name, path: r.path }))).toEqual([
+        { name: "owlgate", path: "/home/dev/owlgate" },
+        { name: "matrix-script", path: "/home/dev/matrix-script" },
       ]);
 
       const legacySnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:gcp-dev-box" })) as {
@@ -2922,5 +2947,91 @@ if (args[0] === "worktree" && args[1] === "list") {
       activateSyncTerminals();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("discovers paired host scopes at Orca project granularity via project.list, project setups CLI, and collapsed worktrees", async () => {
+    clearOrcaEnvCaches();
+    // 1. Primary: Host API project.list returns 1 entry per project (ignoring hidden & other hosts)
+    let projectListCalls = 0;
+    const hostApiWithProjects = {
+      has: (m: string) => m === "project.list" || m === "workspace.list",
+      call: async (method: string) => {
+        if (method === "project.list") {
+          projectListCalls += 1;
+          return {
+            projects: [
+              { id: "github:u/matrix-script", name: "matrix-script", kind: "git", hostId: "runtime:rt-gcp", path: "/home/dev/workspace/matrix-script" },
+              { id: "github:u/owlgate", name: "owlgate", kind: "git", hostId: "runtime:rt-gcp", path: "/home/dev/workspace/owlgate" },
+              { id: "github:u/hidden-proj", name: "hidden-proj", kind: "git", hostId: "runtime:rt-gcp", path: "/home/dev/workspace/hidden", hidden: true },
+              { id: "github:u/local-only", name: "local-only", kind: "git", hostId: "local", path: "/local/only" },
+            ],
+            truncated: false,
+          };
+        }
+        throw new Error(`unexpected call: ${method}`);
+      },
+    };
+    const fromHostProjects = await listPairedEnvReposAsync("Gcp", "orca", async () => ({}), {
+      hostApi: hostApiWithProjects,
+      runtimeId: "rt-gcp",
+    });
+    expect(fromHostProjects).toEqual([
+      { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
+      { path: "/home/dev/workspace/owlgate", name: "owlgate" },
+    ]);
+    // TTL cache avoids duplicate project.list calls
+    await listPairedEnvReposAsync("Gcp", "orca", async () => ({}), {
+      hostApi: hostApiWithProjects,
+      runtimeId: "rt-gcp",
+    });
+    expect(projectListCalls).toBe(1);
+
+    // 2. CLI fallback: orca project setups --environment Gcp returns 1 entry per project
+    const fromCliSetups = await listPairedEnvReposAsync(
+      "Gcp",
+      "orca",
+      async (_bin, args) => {
+        if (args[0] === "project" && args[1] === "setups") {
+          return {
+            ok: true,
+            result: {
+              setups: [
+                { id: "s1", projectId: "github:u/matrix-script", hostId: "local", path: "/home/dev/workspace/matrix-script", displayName: "matrix-script", setupState: "ready" },
+                { id: "s2", projectId: "github:u/owlgate", hostId: "local", path: "/home/dev/workspace/owlgate", displayName: "owlgate", setupState: "ready" },
+                { id: "s3", projectId: "github:u/missing", hostId: "local", path: "/home/dev/workspace/missing", displayName: "missing", setupState: "missing" },
+              ],
+            },
+          };
+        }
+        throw new Error(`unexpected cli: ${args.join(" ")}`);
+      },
+    );
+    expect(fromCliSetups).toEqual([
+      { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
+      { path: "/home/dev/workspace/owlgate", name: "owlgate" },
+    ]);
+
+    // 3. Legacy CLI fallback: collapses 3 worktrees of matrix-script into 1 project preferring isMainWorktree
+    clearOrcaEnvCaches();
+    const fromCollapsedWts = await listPairedEnvReposAsync(
+      "Gcp",
+      "orca",
+      async (_bin, args) => {
+        if (args[0] === "project") throw new Error("Unknown command: project");
+        return {
+          ok: true,
+          result: {
+            worktrees: [
+              { id: "wt-1", path: "/home/dev/orca/workspaces/matrix-script/fix-ci", displayName: "Fix ci", project: "matrix-script", projectId: "github:u/matrix-script" },
+              { id: "wt-2", path: "/home/dev/workspace/matrix-script", displayName: "master", project: "matrix-script", projectId: "github:u/matrix-script", isMainWorktree: true },
+              { id: "wt-3", path: "/home/dev/orca/workspaces/matrix-script/hamlet", displayName: "hamlet", project: "matrix-script", projectId: "github:u/matrix-script" },
+            ],
+          },
+        };
+      },
+    );
+    expect(fromCollapsedWts).toEqual([
+      { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
+    ]);
   });
 });

@@ -44,9 +44,9 @@ public static class W {
 $rawActs = @{
   'reviewer' = $null
   'oracle' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"oracle"}]'
-  'settings_models' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}}]'
-  'settings_policy' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"select":{"type":"Tabs","label":"\u8bbe\u7f6e\u9879"},"value":"policy"}]'
-  'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"select":{"type":"Tabs","label":"\u8bbe\u7f6e\u9879"},"value":"system"}]'
+  'settings_models' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"settings"}]'
+  'settings_policy' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"settings"}]'
+  'settings_system' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"settings"},{"press":{"type":"Button","text":"\u7cfb\u7edf"}}]'
 }
 $acts = @{}
 foreach ($k in $rawActs.Keys) {

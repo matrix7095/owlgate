@@ -61,6 +61,11 @@ function findNodes(node: unknown, predicate: (n: RenderedNode) => boolean): Rend
   return out;
 }
 
+function selectMainTab(tree: unknown, value: "reviewer" | "oracle" | "settings"): void {
+  const tabs = findNodes(tree, (n) => n.type === "Tabs" && n.props["label"] === "OwlGate 视图")[0]!;
+  (tabs.props["onChange"] as (v: string) => void)(value);
+}
+
 function loadV1PanelHarness(
   requests: Record<string, (payload?: unknown) => unknown>,
   opts: { readonly colorScheme?: "dark" | "light"; readonly saveAsAvailable?: boolean } = {},
@@ -644,7 +649,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     ).toEqual({
       title: "涉及关键路径",
       subtitle: "src/kernel/** · schemas/**",
-      actionLabel: "深度审查 · 超高",
+      actionLabel: "深度审查 · xhigh",
       actionTone: "accent",
     });
     expect(
@@ -654,7 +659,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     ).toEqual({
       title: "单次改动超过 800 行",
-      actionLabel: "深度审查 · 超高",
+      actionLabel: "深度审查 · xhigh",
       actionTone: "accent",
     });
     expect(formatPolicyRuleZh({ default: true, then: { action: "review" } })).toEqual({
@@ -886,24 +891,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    // 1. Main view has ONLY 2 tabs (Reviewer, Oracle) — NO Policy/Config top-level tab
+    // 1. Main view has 3 top-level tabs: Reviewer, Oracle, Settings (placed right beside Oracle, NOT bottom-right gear)
     setup({ subscriptions: [] });
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     const emptyTree = Panel();
     const mainTabs = findNodes(emptyTree, (n) => n.type === "Tab");
-    expect(mainTabs.map((t) => t.props["value"])).toEqual(["reviewer", "oracle"]);
+    expect(mainTabs.map((t) => t.props["value"])).toEqual(["reviewer", "oracle", "settings"]);
     const emptyText = collectText(emptyTree);
     expect(emptyText).toContain("暂无审查记录");
     expect(emptyText).toContain("暂无 Oracle 记录");
     expect(emptyText).toContain("运行中");
-    // Bottom-right Settings gear button exists in footer
-    const settingsGearBtn = findNodes(
-      emptyTree,
-      (n) => n.type === "IconButton" && n.props["icon"] === "settings" && n.props["label"] === "设置",
-    )[0];
-    expect(settingsGearBtn).toBeDefined();
+    // No bottom-right Settings gear button in footer
+    expect(
+      findNodes(
+        emptyTree,
+        (n) => n.type === "IconButton" && n.props["icon"] === "settings" && n.props["label"] === "设置",
+      ),
+    ).toHaveLength(0);
 
     // 2. Populate Reviewer & Oracle records -> verify plain Chinese badges & PNG brand icons
     currentSnap = {
@@ -989,26 +995,41 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(scrollBodies.length).toBeGreaterThanOrEqual(1);
     const popText = collectText(populatedTree);
     expect(popText).toContain("feat/ui");
-    expect(popText).toContain("R2·仲裁");
+    expect(popText).toContain("R2");
+    expect(popText).toContain("仲裁");
     expect(popText).toContain("5m");
     expect(popText).toContain("18.4k tok");
     expect(popText).toContain("通过");
     expect(popText).toContain("fix/docs-skip");
     expect(popText).toContain("用户跳过");
-    expect(popText).toContain("[方案] v1-oracle-reviewer.md");
+    expect(popText).toContain("方案");
+    expect(popText).toContain("v1-oracle-reviewer.md");
+    expect(popText).not.toContain("[方案]");
     expect(popText).toContain("25.6k tok");
+    // Verify unified StatusPill / KindTag components (zero inconsistent native Badge nodes)
+    expect(findNodes(populatedTree, (n) => n.type === "Badge")).toHaveLength(0);
+    const kindTags = findNodes(
+      populatedTree,
+      (n) => n.type === "Box" && n.props["radius"] === "sm" && n.props["paddingX"] === "xs" && n.props["shrink"] === false,
+    );
+    expect(kindTags.map((k) => collectText(k))).toEqual(expect.arrayContaining(["R2", "仲裁", "方案"]));
+    const statusPills = findNodes(
+      populatedTree,
+      (n) => n.type === "Box" && n.props["radius"] === "full" && n.props["paddingX"] === "sm" && n.props["shrink"] === false,
+    );
+    expect(statusPills.map((p) => collectText(p))).toEqual(expect.arrayContaining(["运行中", "通过", "用户跳过"]));
     // Verify brand PNG icons rendered on Reviewer & Oracle rows, and OwlGate icon on skipped row
     const mainImages = findNodes(populatedTree, (n) => n.type === "Image");
     expect(mainImages.map((img) => img.props["src"])).toEqual(
       expect.arrayContaining(["assets/icons/openai-dark.png", "assets/icons/claude.png", "assets/icon.png"]),
     );
-    // Verify compact xs title font on list items
+    // Verify readable sm title font on list items (matching Orca's native ListItem scale)
     const rowTitleTexts = findNodes(
       populatedTree,
-      (n) => n.type === "Text" && (collectText(n) === "feat/ui" || collectText(n) === "[方案] v1-oracle-reviewer.md"),
+      (n) => n.type === "Text" && (collectText(n) === "feat/ui" || collectText(n) === "v1-oracle-reviewer.md"),
     );
     expect(rowTitleTexts.length).toBeGreaterThanOrEqual(2);
-    for (const t of rowTitleTexts) expect(t.props["size"]).toBe("xs");
+    for (const t of rowTitleTexts) expect(t.props["size"]).toBe("sm");
 
     // 3. Click Reviewer row -> missing session appears in unified top notice bar
     const revItem = findNodes(populatedTree, (n) => n.type === "ListItem" && collectText(n).includes("feat/ui"))[0];
@@ -1020,12 +1041,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(dismissBtn).toBeDefined();
     (dismissBtn!.props["onPress"] as () => void)();
 
-    // 4. Open Settings via bottom-right gear button -> Toolbar with 2 segmented buttons (审查 / 系统)
-    const gearBtn = findNodes(
-      Panel(),
-      (n) => n.type === "IconButton" && n.props["icon"] === "settings",
-    )[0]!;
-    (gearBtn.props["onPress"] as () => void)();
+    // 4. Switch to Settings tab beside Oracle -> Toolbar with 2 segmented buttons (审查 / 系统), no ← 设置 back button
+    selectMainTab(Panel(), "settings");
     await Promise.resolve();
     const settingsTree = Panel();
     const settingsToolbar = findNodes(settingsTree, (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0];
@@ -1036,9 +1053,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(settingsBtns[0]!.props["variant"]).toBe("solid");
     expect(settingsBtns[1]!.props["variant"]).toBe("ghost");
     const settingsText = collectText(settingsTree);
-    expect(settingsText).toContain("← 设置");
+    expect(settingsText).not.toContain("← 设置");
     expect(settingsText).toContain("3 个模型");
     expect(settingsText).toContain("高级：循环控制");
+    // Scope Select uses native stacked label (not labelHidden beside tiny xs text)
+    const scopeSelCheck = findNodes(settingsTree, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect(scopeSelCheck.props["labelHidden"]).toBeUndefined();
+    // Candidate metadata uses original English effort names (high/xhigh), not Chinese
+    expect(settingsText).toContain("Claude · xhigh");
+    expect(settingsText).toContain("Codex · high");
     // No read-only matching rules or dry-run button, no enable-candidate toggle
     expect(settingsText).not.toContain("匹配规则");
     expect(settingsText).not.toContain("试跑当前改动");
@@ -1048,7 +1071,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(settingsText).not.toContain("模型目录读取提示");
     expect(settingsText).not.toContain("claude: claude:");
 
-    // 5. Open Oracle candidate 1 picker in Review view -> verify PNG icons & plain Chinese effort
+    // 5. Open Oracle candidate 1 picker in Review view -> verify PNG icons & English effort buttons (low/medium/high/xhigh)
     const oracleCandItem = findNodes(
       settingsTree,
       (n) => n.type === "ListItem" && collectText(n).includes("Claude Opus 5.5") && collectText(n).includes("切换"),
@@ -1058,12 +1081,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const pickerTree = Panel();
     const pickerImages = findNodes(pickerTree, (n) => n.type === "Image");
     expect(pickerImages.length).toBeGreaterThan(2);
-    const effortSel = findNodes(
+    const highEffortBtn = findNodes(
       pickerTree,
-      (n) => n.type === "Select" && String(n.props["label"]).includes("Oracle 候选 1 思考强度"),
+      (n) => n.type === "Button" && collectText(n) === "high",
     )[0];
-    expect(effortSel).toBeDefined();
-    (effortSel!.props["onChange"] as (v: string) => void)("high");
+    expect(highEffortBtn).toBeDefined();
+    (highEffortBtn!.props["onPress"] as () => void)();
 
     const enforceSwitch = findNodes(
       Panel(),
@@ -1072,12 +1095,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(enforceSwitch).toBeDefined();
     (enforceSwitch!.props["onChange"] as (checked: boolean) => void)(false);
 
-    const familySel = findNodes(
+    // Click first "必须跨家族" button (belongs to Reviewer section)
+    const requireCrossBtns = findNodes(
       Panel(),
-      (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族",
-    )[0];
-    expect(familySel).toBeDefined();
-    (familySel!.props["onChange"] as (v: string) => void)("require_cross");
+      (n) => n.type === "Button" && collectText(n) === "必须跨家族",
+    );
+    expect(requireCrossBtns.length).toBeGreaterThanOrEqual(2);
+    (requireCrossBtns[0]!.props["onPress"] as () => void)();
 
     const saveBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0];
     expect(saveBtn).toBeDefined();
@@ -1306,9 +1330,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(neverText).toContain("未更新 · 尚未连接成功");
     expect(neverText).not.toContain("最后成功");
 
-    // Opening Settings -> Models tab triggers deferred loadModels
-    const gearBtn = findNodes(errTree, (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!;
-    (gearBtn.props["onPress"] as () => void)();
+    // Opening Settings tab triggers deferred loadModels
+    selectMainTab(errTree, "settings");
     await Promise.resolve();
     expect(modelListCalls).toBe(1);
   });
@@ -1348,7 +1371,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       h.setup({ subscriptions: [] });
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-      (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+      selectMainTab(h.Panel(), "settings");
       await Promise.resolve();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
       await Promise.resolve(); await Promise.resolve();
@@ -1463,7 +1486,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     h.setup({ subscriptions: [] });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(h.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
 
     // Grouped scope options: 全局默认 first, overridden repos next with （有覆盖）, then other repos
@@ -1480,8 +1503,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(findNodes(tree1, (n) => n.type === "IconButton" && n.props["icon"] === "collapse").length).toBeGreaterThanOrEqual(2);
 
     // Dirty scope switch prompts 放弃修改？
-    const oracleFamSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族")[0]!;
-    (oracleFamSel.props["onChange"] as (v: string) => void)("require_cross");
+    const oracleRequireCrossBtn = findNodes(tree1, (n) => n.type === "Button" && collectText(n) === "必须跨家族")[1]!;
+    (oracleRequireCrossBtn.props["onPress"] as () => void)();
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
     expect(collectText(h.Panel())).toContain("放弃修改？");
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
@@ -1531,7 +1554,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     hRace.setup({ subscriptions: [] });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    (findNodes(hRace.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(hRace.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
     const saveP = (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
@@ -1560,20 +1583,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     hGuard.setup({ subscriptions: [] });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    const toggleSettings = () => (findNodes(hGuard.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
-    toggleSettings();
+    selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(collectText(hGuard.Panel())).toContain("模型目录暂不可用");
-    // F3: edit enforce switch, close & reopen Settings -> dirty draft preserved
+    // F3: edit enforce switch, switch away & return to Settings tab -> dirty draft preserved
     (findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
-    toggleSettings();
-    toggleSettings();
+    selectMainTab(hGuard.Panel(), "reviewer");
+    selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["checked"]).toBe(false);
     // F1: switch to /repo-ov while v1.config.show never resolves -> editors locked
     (findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
     (findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
-    expect(findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族")[0]!.props["disabled"]).toBe(true);
+    expect(findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "必须跨家族")[1]!.props["disabled"]).toBe(true);
     // F2: on loaded repo scope with override, editing makes 设为全局默认 disabled
     const hF2 = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
@@ -1583,7 +1605,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     hF2.setup({ subscriptions: [] });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    (findNodes(hF2.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(hF2.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     (findNodes(hF2.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
     await Promise.resolve(); await Promise.resolve();
@@ -1659,7 +1681,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
 
     // Open Settings -> uses localSnap.globalPolicy directly with 0 v1.config.show calls
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(h.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(configShowCalls).toBe(0);
 
@@ -1697,7 +1719,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     hOff.setup({ subscriptions: [] });
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
-    (findNodes(hOff.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(hOff.Panel(), "settings");
     await Promise.resolve();
     const hostSelOff = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
     (hostSelOff.props["onChange"] as (v: string) => void)("env:Gcp");
@@ -1916,7 +1938,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       h.setup({ subscriptions: [] });
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-      (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+      selectMainTab(h.Panel(), "settings");
       await Promise.resolve(); await Promise.resolve();
       (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
       await Promise.resolve(); await Promise.resolve();
@@ -2087,7 +2109,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
         // Open Settings (global scope with H1, max_rounds=6)
-        (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+        selectMainTab(h.Panel(), "settings");
         for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
         // Edit ONLY enforce (true -> false)
@@ -2151,7 +2173,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     hDiscard.setup({ subscriptions: [] });
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
-    (findNodes(hDiscard.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(hDiscard.Panel(), "settings");
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     (findNodes(hDiscard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
     hDiscard.emit("v1.snapshot.updated", makeSnap("local", polH2));
@@ -2488,7 +2510,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
 
     // Open Settings -> switch to System tab -> switch to env:Gcp (first visit populates cachedDiagByHost)
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(h.Panel(), "settings");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
     await flush();
@@ -2605,7 +2627,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     h.setup({ subscriptions: [] });
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    selectMainTab(h.Panel(), "settings");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
     await flush();

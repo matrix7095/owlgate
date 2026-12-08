@@ -706,9 +706,18 @@ interface HostApiWorkspaceRow {
   readonly id?: string;
   readonly name?: string;
   readonly project?: string | null;
+  readonly projectId?: string | null;
   readonly path?: string;
   readonly branch?: string | null;
   readonly hostId?: string | null;
+}
+interface HostApiProjectRow {
+  readonly id?: string;
+  readonly name?: string;
+  readonly kind?: "git" | "folder";
+  readonly hostId?: string | null;
+  readonly path?: string;
+  readonly hidden?: boolean;
 }
 let cacheEpoch = 0;
 let hostApiWorkspaceCacheEpoch = 0;
@@ -718,6 +727,10 @@ const envReposStale = new Set<string>();
 const hostApiWorkspaceCache = new WeakMap<
   HostApiBridge,
   { readonly epoch: number; readonly atMs: number; readonly workspaces: readonly HostApiWorkspaceRow[] }
+>();
+const hostApiProjectCache = new WeakMap<
+  HostApiBridge,
+  { readonly epoch: number; readonly atMs: number; readonly projects: readonly HostApiProjectRow[] }
 >();
 const hostApiSendTextUnsupported = new WeakSet<HostApiBridge>();
 const envSyncTerminals = new Map<string, SyncTerminalHandle>();
@@ -915,32 +928,127 @@ export async function discoverOrcaCliHostsAsync(
   }
 }
 
-function formatPairedWorktreeLabel(w: {
+function pathSegments(p: string): string[] {
+  return p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+}
+
+function normRepoPathKey(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:[\\/]/.test(trimmed) ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+}
+
+function disambiguateRepoNames(items: readonly RepoOptionView[]): RepoOptionView[] {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
+  return items.map((item) => {
+    if ((counts.get(item.name) ?? 0) <= 1) return item;
+    const parts = pathSegments(item.path);
+    const parent = parts.length >= 2 ? parts[parts.length - 2]! : "";
+    const leaf = parts[parts.length - 1] ?? "";
+    const hint = parent && !/^(home|users|root|var|opt|tmp)$/i.test(parent) ? parent : leaf;
+    return hint && hint.toLowerCase() !== item.name.toLowerCase()
+      ? { ...item, name: `${item.name} (${hint})` }
+      : item;
+  });
+}
+
+export function normalizeProjectListToRepos(
+  projects: ReadonlyArray<{
+    readonly id?: string;
+    readonly name?: string;
+    readonly path?: string;
+    readonly hidden?: boolean;
+  }>,
+): RepoOptionView[] {
+  const seenPaths = new Set<string>();
+  const seenIds = new Set<string>();
+  const raw: RepoOptionView[] = [];
+  for (const p of projects) {
+    if (p.hidden === true || !p.path?.trim()) continue;
+    const pathKey = normRepoPathKey(p.path);
+    const idKey = p.id?.trim() ?? "";
+    if (seenPaths.has(pathKey) || (idKey && seenIds.has(idKey))) continue;
+    seenPaths.add(pathKey);
+    if (idKey) seenIds.add(idKey);
+    const parts = pathSegments(p.path);
+    const name = p.name?.trim() || parts[parts.length - 1] || p.path;
+    raw.push({ path: p.path, name });
+  }
+  return disambiguateRepoNames(raw);
+}
+
+function inferWorktreeProjectName(w: {
   readonly path: string;
   readonly displayName?: string;
+  readonly name?: string;
   readonly project?: string | null;
   readonly repoName?: string | null;
-  readonly branch?: string | null;
 }): string {
-  const parts = w.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+  const explicit = (w.project ?? w.repoName ?? "").trim();
+  if (explicit) return explicit;
+  const parts = pathSegments(w.path);
   const leaf = parts[parts.length - 1] || w.path;
   const parent = parts.length >= 2 ? parts[parts.length - 2]! : "";
   const grandParent = parts.length >= 3 ? parts[parts.length - 3]!.toLowerCase() : "";
-  const explicitProject = (w.project ?? w.repoName ?? "").trim();
-  const inferredProject =
-    explicitProject ||
-    (parent && (grandParent === "workspaces" || grandParent === "worktrees" || grandParent === "projects")
-      ? parent
-      : "");
-  const wtName = (w.displayName ?? "").trim() || leaf;
-  if (inferredProject && wtName.toLowerCase() !== inferredProject.toLowerCase()) {
-    return `${inferredProject} / ${wtName}`;
+  if (parent && (grandParent === "workspaces" || grandParent === "worktrees" || grandParent === "projects")) {
+    return parent;
   }
-  if (inferredProject) return inferredProject;
-  if (parent && leaf && parent.toLowerCase() !== leaf.toLowerCase() && !/^(home|users|root|var|opt|tmp)$/i.test(parent)) {
-    return `${parent} / ${leaf}`;
+  return (w.displayName ?? w.name ?? "").trim() || leaf;
+}
+
+function isNestedWorktreePath(p: string): boolean {
+  const parts = pathSegments(p);
+  const grandParent = parts.length >= 3 ? parts[parts.length - 3]!.toLowerCase() : "";
+  return grandParent === "workspaces" || grandParent === "worktrees";
+}
+
+function worktreeRankForProject(
+  w: { readonly path: string; readonly isMainWorktree?: boolean },
+  projectName: string,
+): number {
+  let score = 0;
+  if (w.isMainWorktree === true) score -= 1000;
+  if (!isNestedWorktreePath(w.path)) score -= 200;
+  const leaf = pathSegments(w.path).pop() ?? "";
+  if (leaf.toLowerCase() === projectName.toLowerCase()) score -= 50;
+  return score + Math.min(w.path.length, 400) / 1000;
+}
+
+export function collapseWorktreesToProjects(
+  worktrees: ReadonlyArray<{
+    readonly path: string;
+    readonly displayName?: string;
+    readonly name?: string;
+    readonly project?: string | null;
+    readonly projectId?: string | null;
+    readonly repoId?: string | null;
+    readonly repoName?: string | null;
+    readonly isMainWorktree?: boolean;
+  }>,
+): RepoOptionView[] {
+  const groups = new Map<string, { readonly name: string; best: { readonly path: string; readonly rank: number } }>();
+  const order: string[] = [];
+  for (const w of worktrees) {
+    if (!w.path?.trim()) continue;
+    const projectName = inferWorktreeProjectName(w);
+    const key =
+      (w.projectId ?? w.repoId ?? "").trim() ||
+      (projectName ? `name:${projectName.toLowerCase()}` : `path:${normRepoPathKey(w.path)}`);
+    const rank = worktreeRankForProject(w, projectName);
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, { name: projectName, best: { path: w.path, rank } });
+      order.push(key);
+    } else if (rank < existing.best.rank) {
+      existing.best = { path: w.path, rank };
+    }
   }
-  return wtName;
+  return disambiguateRepoNames(
+    order.map((k) => {
+      const g = groups.get(k)!;
+      return { path: g.best.path, name: g.name };
+    }),
+  );
 }
 
 function parsePairedEnvWorktrees(
@@ -950,8 +1058,11 @@ function parsePairedEnvWorktrees(
         readonly id?: string;
         readonly path?: string;
         readonly isArchived?: boolean;
+        readonly isMainWorktree?: boolean;
         readonly displayName?: string;
         readonly project?: string | null;
+        readonly projectId?: string | null;
+        readonly repoId?: string | null;
         readonly repoName?: string | null;
         readonly branch?: string | null;
       }>;
@@ -964,30 +1075,29 @@ function parsePairedEnvWorktrees(
   const target = active[0] ?? wts.find((w) => w.id);
   if (!target?.id) return null;
   const seen = new Set<string>();
-  const rawRepos: Array<{ readonly path: string; readonly baseName: string; readonly branch: string }> = [];
+  const deduped: Array<{
+    readonly path: string;
+    readonly displayName?: string;
+    readonly project?: string | null;
+    readonly projectId?: string | null;
+    readonly repoId?: string | null;
+    readonly repoName?: string | null;
+    readonly isMainWorktree?: boolean;
+  }> = [];
   for (const w of active) {
     if (!w.path || seen.has(w.path)) continue;
     seen.add(w.path);
-    rawRepos.push({
+    deduped.push({
       path: w.path,
-      baseName: formatPairedWorktreeLabel({
-        path: w.path,
-        ...(w.displayName ? { displayName: w.displayName } : {}),
-        ...(w.project !== undefined ? { project: w.project } : {}),
-        ...(w.repoName !== undefined ? { repoName: w.repoName } : {}),
-        ...(w.branch !== undefined ? { branch: w.branch } : {}),
-      }),
-      branch: (w.branch ?? "").trim(),
+      ...(w.displayName ? { displayName: w.displayName } : {}),
+      ...(w.project !== undefined ? { project: w.project } : {}),
+      ...(w.projectId !== undefined ? { projectId: w.projectId } : {}),
+      ...(w.repoId !== undefined ? { repoId: w.repoId } : {}),
+      ...(w.repoName !== undefined ? { repoName: w.repoName } : {}),
+      ...(w.isMainWorktree !== undefined ? { isMainWorktree: w.isMainWorktree } : {}),
     });
   }
-  const counts = new Map<string, number>();
-  for (const r of rawRepos) counts.set(r.baseName, (counts.get(r.baseName) ?? 0) + 1);
-  const repos: RepoOptionView[] = rawRepos.map((r) => {
-    if ((counts.get(r.baseName) ?? 0) <= 1) return { path: r.path, name: r.baseName };
-    const leaf = r.path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() ?? r.path;
-    const suffix = r.branch || leaf;
-    return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
-  });
+  const repos = collapseWorktreesToProjects(deduped);
   return {
     selector: `id:${target.id}`,
     isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)),
@@ -1138,6 +1248,7 @@ export async function resolvePairedEnvViaHostApi(
             path: w.path!,
             ...(w.name ? { displayName: w.name } : {}),
             project: w.project ?? null,
+            ...(w.projectId !== undefined ? { projectId: w.projectId } : {}),
             branch: w.branch ?? null,
           })),
         },
@@ -1151,6 +1262,58 @@ export async function resolvePairedEnvViaHostApi(
   }
 }
 
+export async function listPairedEnvProjectsViaHostApi(
+  hostApi: HostApiBridge,
+  envName: string,
+  envId?: string | null,
+  timeoutMs = 10_000,
+  opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
+): Promise<{ readonly ok: true; readonly repos: readonly RepoOptionView[] } | { readonly ok: false; readonly reason: string }> {
+  if (hostApi.has && !hostApi.has("project.list")) {
+    return { ok: false, reason: "project.list not supported by host" };
+  }
+  const runtimeId = opts.runtimeId ?? null;
+  const hasExplicitId = Boolean((envId ?? "").trim() || (runtimeId ?? "").trim());
+  const matchProjects = (allProjects: readonly HostApiProjectRow[]) => {
+    const exactMatches = hasExplicitId
+      ? allProjects.filter((p) => matchesPairedHostIdByExactId(p.hostId, envId, runtimeId))
+      : [];
+    return exactMatches.length > 0
+      ? exactMatches
+      : allProjects.filter((p) => matchesPairedHostIdByName(p.hostId, envName, !hasExplicitId));
+  };
+  const fetchFreshProjects = async (): Promise<readonly HostApiProjectRow[]> => {
+    const epochBefore = hostApiWorkspaceCacheEpoch;
+    const listed = (await withCallTimeout(hostApi.call("project.list", {}), timeoutMs, "project.list")) as {
+      readonly projects?: readonly HostApiProjectRow[];
+    } | null;
+    const allProjects = (listed?.projects ?? []).filter((p) => Boolean(p?.path));
+    if (hostApiWorkspaceCacheEpoch === epochBefore) {
+      hostApiProjectCache.set(hostApi, { epoch: epochBefore, atMs: Date.now(), projects: allProjects });
+    }
+    return allProjects;
+  };
+  try {
+    const cached = !opts.force ? hostApiProjectCache.get(hostApi) : undefined;
+    const cacheValid = Boolean(
+      cached &&
+        cached.epoch === hostApiWorkspaceCacheEpoch &&
+        Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS,
+    );
+    let allProjects = cacheValid ? cached!.projects : await fetchFreshProjects();
+    let matched = matchProjects(allProjects);
+    if (matched.length === 0 && cacheValid) {
+      allProjects = await fetchFreshProjects();
+      matched = matchProjects(allProjects);
+    }
+    const repos = normalizeProjectListToRepos(matched);
+    if (repos.length === 0) return { ok: false, reason: `project.list returned no projects for ${envName}` };
+    return { ok: true, repos };
+  } catch (err) {
+    return { ok: false, reason: `project.list failed: ${extractExecErrorDetail(err)}` };
+  }
+}
+
 export async function listPairedEnvReposAsync(
   envName: string,
   orcaBin = resolveOrcaCliBin(),
@@ -1158,12 +1321,43 @@ export async function listPairedEnvReposAsync(
   hostCtx: HostApiRemoteContext = {},
 ): Promise<readonly RepoOptionView[]> {
   if (hostCtx.hostApi) {
+    const viaProjects = await listPairedEnvProjectsViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 10_000, {
+      runtimeId: hostCtx.runtimeId ?? null,
+    });
+    if (viaProjects.ok && viaProjects.repos.length > 0) return viaProjects.repos;
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 10_000, {
       runtimeId: hostCtx.runtimeId ?? null,
     });
     if (viaHost.ok) return viaHost.wt.repos;
   }
   const refresh = envReposStale.delete(envName);
+  try {
+    const setupRaw = (await runJson(orcaBin, ["project", "setups", "--environment", envName], 10_000)) as {
+      readonly ok?: boolean;
+      readonly result?: {
+        readonly setups?: ReadonlyArray<{
+          readonly id?: string;
+          readonly projectId?: string;
+          readonly hostId?: string | null;
+          readonly path?: string;
+          readonly displayName?: string;
+          readonly setupState?: string;
+        }>;
+      };
+    };
+    const setups = (setupRaw?.result?.setups ?? []).filter(
+      (s) => Boolean(s?.path) && (!s.hostId || s.hostId === "local") && s.setupState !== "missing",
+    );
+    const setupRepos = normalizeProjectListToRepos(
+      setups.map((s) => ({
+        ...(s.projectId || s.id ? { id: s.projectId ?? s.id! } : {}),
+        ...(s.displayName ? { name: s.displayName } : {}),
+        ...(s.path ? { path: s.path } : {}),
+      })),
+    );
+    if (setupRepos.length > 0) return setupRepos;
+  } catch {
+  }
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh))?.repos ?? [];
 }
 

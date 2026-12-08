@@ -17,13 +17,6 @@ const EVENT_LABELS: Record<string, string> = {
   arbitrate: "争议仲裁",
 };
 
-const EFFORT_ZH: Record<string, string> = {
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "超高",
-};
-
 function formatLinesChangedZh(raw: string): string {
   const m = /^(>=|<=|>|<|==|=)?\s*(\d+)$/.exec(raw.trim());
   if (!m) return `改动行数 ${raw.trim()}`;
@@ -70,19 +63,19 @@ function formatRuleActionZh(thenObj: {
   let actionLabel = "标准审查";
   let actionTone: RuleActionTone = "success";
   if (effort === "xhigh") {
-    actionLabel = "深度审查 · 超高";
+    actionLabel = "深度审查 · xhigh";
     actionTone = "accent";
   } else if (effort === "high") {
-    actionLabel = "深度审查 · 高";
+    actionLabel = "深度审查 · high";
     actionTone = "accent";
   } else if (effort === "low") {
-    actionLabel = "快速审查 · 低";
+    actionLabel = "快速审查 · low";
     actionTone = "success";
   } else if (effort === "medium") {
-    actionLabel = "标准审查 · 中";
+    actionLabel = "标准审查 · medium";
     actionTone = "success";
-  } else if (effort && EFFORT_ZH[effort]) {
-    actionLabel = `标准审查 · ${EFFORT_ZH[effort]}`;
+  } else if (effort) {
+    actionLabel = `标准审查 · ${effort}`;
   }
   return { actionLabel, actionTone, ...(modelHint ? { modelHint } : {}) };
 }

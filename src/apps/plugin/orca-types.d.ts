@@ -111,7 +111,7 @@ declare module "orca" {
   export type OrcaTone = "neutral" | "accent" | "success" | "warning" | "danger";
   export type OrcaAlign = "start" | "center" | "end" | "stretch" | "baseline";
   export type OrcaJustify = "start" | "center" | "end" | "between" | "around";
-  export type OrcaRadius = "none" | "xs" | "sm" | "md" | "lg";
+  export type OrcaRadius = "none" | "sm" | "md" | "lg" | "full";
   export type OrcaPress = () => void | Promise<void>;
 
   export interface OrcaCommonProps {
@@ -136,8 +136,12 @@ declare module "orca" {
     readonly direction?: "row" | "column";
     readonly gap?: OrcaGap;
     readonly padding?: OrcaGap;
+    readonly paddingX?: OrcaGap;
+    readonly paddingY?: OrcaGap;
+    readonly margin?: OrcaGap;
     readonly align?: OrcaAlign;
     readonly justify?: OrcaJustify;
+    readonly wrap?: boolean;
     readonly grow?: boolean;
     readonly shrink?: boolean;
     readonly width?: number | string;
@@ -146,10 +150,11 @@ declare module "orca" {
     readonly maxWidth?: number | string;
     readonly maxHeight?: number | string;
     readonly minHeight?: number | string;
+    readonly columns?: 1 | 2 | 3 | 4 | 5 | 6;
     readonly scroll?: "x" | "y" | "both";
     readonly border?: boolean | OrcaTone;
     readonly radius?: OrcaRadius;
-    readonly background?: "card" | "muted" | "transparent";
+    readonly background?: "none" | "card" | "muted" | OrcaTone;
   }
 
   export interface HeadingProps extends OrcaCommonProps {
@@ -157,8 +162,8 @@ declare module "orca" {
   }
 
   export interface TextProps extends OrcaCommonProps {
-    readonly size?: "xs" | "sm" | "md" | "lg";
-    readonly weight?: "regular" | "medium" | "semibold" | "bold";
+    readonly size?: "xs" | "sm" | "md";
+    readonly weight?: "regular" | "medium" | "semibold";
     readonly tone?: OrcaTone;
     readonly muted?: boolean;
     readonly truncate?: boolean;

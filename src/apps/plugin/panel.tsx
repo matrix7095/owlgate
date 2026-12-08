@@ -1,6 +1,5 @@
 import {
   atom,
-  Badge,
   Box,
   Button,
   Callout,
@@ -56,7 +55,7 @@ import type {
   V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 
-type PanelTab = "reviewer" | "oracle";
+type PanelTab = "reviewer" | "oracle" | "settings";
 type SettingsTab = "review" | "system";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 type Effort = "low" | "medium" | "high" | "xhigh";
@@ -91,19 +90,7 @@ const AGENT_LABELS: Record<string, string> = {
 
 const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode"] as const;
 
-const EFFORT_LABELS: Record<Effort, string> = {
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "超高",
-};
-
-const EFFORT_OPTIONS: readonly { readonly value: Effort; readonly label: string }[] = [
-  { value: "low", label: "低（快速）" },
-  { value: "medium", label: "中（均衡）" },
-  { value: "high", label: "高（深入）" },
-  { value: "xhigh", label: "超高（最深）" },
-];
+const EFFORT_VALUES: readonly Effort[] = ["low", "medium", "high", "xhigh"];
 
 const FAMILY_MODE_OPTIONS: readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] = [
   { value: "prefer_cross", label: "优先跨家族" },
@@ -113,7 +100,7 @@ const FAMILY_MODE_OPTIONS: readonly { readonly value: ReviewerFamilyMode; readon
 
 const PRESENCE_OPTIONS: readonly { readonly value: "online" | "resting"; readonly label: string }[] = [
   { value: "online", label: "在线（人工拍板）" },
-  { value: "resting", label: "休息托管（L1 交 Oracle 代理）" },
+  { value: "resting", label: "休息托管（Oracle 代理 L1）" },
 ];
 
 const PICKER_BOX = {
@@ -148,7 +135,6 @@ const INSTALL_REQUEST_TIMEOUT_MS = 120_000;
 
 const GLOBAL_SCOPE = "__global__";
 const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
-const settingsOpenAtom = atom<boolean>("settingsOpen", false, { persist: "storage" });
 const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
 const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
 const pendingScopeAtom = atom<string | null>(null);
@@ -255,7 +241,10 @@ function needsModelRefresh(hostId: string): boolean {
   return Date.now() - ms.fetchedAt >= PANEL_MODEL_TTL_MS;
 }
 
-const normalizeTab = (raw: string): PanelTab => (raw === "oracle" ? "oracle" : "reviewer");
+const normalizeTab = (raw: string): PanelTab =>
+  raw === "oracle" || raw === "settings" ? raw : "reviewer";
+
+const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
 
 const normalizeSettingsTab = (raw: string): SettingsTab =>
   raw === "system" ? "system" : "review";
@@ -421,7 +410,7 @@ function resolveRowDurationMs(row: {
 function formatReviewerBadge(row: ReviewerRowView): string {
   if (row.running) return "审查中";
   const st = row.status.toLowerCase();
-  if (st === "pass") return row.sameFamily ? "通过 · 同家族" : "通过";
+  if (st === "pass") return "通过";
   if (st === "block") return "驳回";
   if (st === "skipped") return row.userSkipped ? "用户跳过" : "已跳过";
   if (st === "human") return "待人工";
@@ -438,8 +427,7 @@ function formatOracleBadge(row: OracleRowView): string {
   if (up === "REVISE" || up === "REJECTED" || up === "DENY") return "需修改";
   if (up === "RULED") return "已裁决";
   if (up === "ESCALATE_HUMAN" || up === "ESCALATED" || up === "HUMAN") return "待人工";
-  if (up.startsWith("DECIDE ")) return `已决策 · ${c.slice(7).trim()}`;
-  if (up === "DECIDE" || up === "DECIDED") return "已决策";
+  if (up.startsWith("DECIDE ") || up === "DECIDE" || up === "DECIDED") return "已决策";
   if (up === "ERROR" || up === "FAILED") return "异常";
   const st = row.status.toLowerCase();
   if (st === "approve") return "通过";
@@ -450,11 +438,25 @@ function formatOracleBadge(row: OracleRowView): string {
   return c || "完成";
 }
 
-function reviewerSubtitle(row: ReviewerRowView, catalog: readonly ModelOptionView[]): string {
+function oracleKindTone(kind: OracleRowView["kind"]): Tone {
+  if (kind === "plan") return "accent";
+  if (kind === "arbitrate") return "warning";
+  return "neutral";
+}
+
+function formatOracleTitle(row: OracleRowView): string {
+  const raw = row.title.trim();
+  if (row.kind === "arbitrate") {
+    return raw.replace(/^仲裁\s+/, "") || raw;
+  }
+  return raw;
+}
+
+function reviewerMetaText(row: ReviewerRowView, catalog: readonly ModelOptionView[]): string {
   const parsed = parseAgentAndModel(row.agent, row.modelLabel);
   const found = catalog.find((m) => m.agent === parsed.agent && m.model === parsed.model);
   const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
-  const parts = [row.arbitrated ? `R${row.round}·仲裁` : `R${row.round}`];
+  const parts: string[] = [];
   if (mName && mName !== "—") parts.push(mName);
   const dur = formatDurationMs(resolveRowDurationMs(row));
   if (dur) parts.push(dur);
@@ -468,6 +470,11 @@ function oracleSubtitle(row: OracleRowView, catalog: readonly ModelOptionView[])
   const found = catalog.find((m) => m.agent === parsed.agent && m.model === parsed.model);
   const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
   const parts: string[] = [];
+  const c = row.conclusion.trim();
+  if (c.toUpperCase().startsWith("DECIDE ")) {
+    const optId = c.slice(7).trim();
+    if (optId) parts.push(optId);
+  }
   if (mName && mName !== "—") parts.push(mName);
   const dur = formatDurationMs(resolveRowDurationMs(row));
   if (dur) parts.push(dur);
@@ -620,7 +627,7 @@ function applySnapshot(
   if (
     (contextChanged || !read(draftDirtyAtom)) &&
     !scopedMatchesActive &&
-    !(read(settingsOpenAtom) && curScope === GLOBAL_SCOPE && read(scopedLoadingAtom))
+    !(isSettingsTabActive() && curScope === GLOBAL_SCOPE && read(scopedLoadingAtom))
   ) {
     syncDraftFromPolicy(next.policy, curScope, nextHost);
   }
@@ -790,7 +797,7 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
     );
     if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return null;
     if (snap) applySnapshot(snap, false);
-    if (force && read(settingsOpenAtom)) {
+    if (force && isSettingsTabActive()) {
       const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
       if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) {
         await loadScopedPolicy(curScope, { preserveDirty: true });
@@ -867,7 +874,7 @@ async function switchHost(
   set(liveSnapshotAtom, false);
   set(refreshingAtom, true);
 
-  const inSettings = read(settingsOpenAtom);
+  const inSettings = isSettingsTabActive();
   const sTab = normalizeSettingsTab(read(settingsTabAtom));
   const wantCachedModels = inSettings && sTab === "review" && !panelCachedModels;
 
@@ -920,7 +927,7 @@ async function switchHost(
   }
   const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false);
   if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
-  if (read(settingsOpenAtom)) {
+  if (isSettingsTabActive()) {
     const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
     const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
     if (curScope === GLOBAL_SCOPE) {
@@ -1121,7 +1128,7 @@ async function initPanel(): Promise<void> {
   }
   const liveRepoOverride = (read(selectedHostAtom) || "local") === initHost ? (initRepoRoot ?? undefined) : undefined;
   const liveSnap = await refreshSnapshot(liveRepoOverride, false);
-  if (read(settingsOpenAtom)) {
+  if (isSettingsTabActive()) {
     const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
     const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
     if (liveReady && !(curScope === GLOBAL_SCOPE && liveSnap?.globalPolicy)) {
@@ -1142,6 +1149,49 @@ function BrandIcon(props: { readonly src: string | null; readonly size?: number 
   return (
     <Box width={px} height={px} shrink={false} align="center" justify="center">
       <Image src={props.src} alt="" size="full" fit="contain" />
+    </Box>
+  );
+}
+
+/** Unified status pill rendered with Box surface + border tokens so every status tone shares one visual weight. */
+function StatusPill(props: { readonly tone: Tone; readonly label: string }) {
+  const isNeutral = props.tone === "neutral";
+  return (
+    <Box
+      direction="row"
+      align="center"
+      shrink={false}
+      paddingX="sm"
+      paddingY="none"
+      radius="full"
+      border={isNeutral ? true : props.tone}
+      background={isNeutral ? "muted" : props.tone}
+    >
+      <Text size="xs" weight="medium" tone={props.tone}>
+        {props.label}
+      </Text>
+    </Box>
+  );
+}
+
+/** Compact square-rounded metadata chip for record types (方案/决策/仲裁) and round tags (R1/同家族). */
+function KindTag(props: { readonly label: string; readonly tone?: Tone }) {
+  const tone = props.tone ?? "neutral";
+  const isNeutral = tone === "neutral";
+  return (
+    <Box
+      direction="row"
+      align="center"
+      shrink={false}
+      paddingX="xs"
+      paddingY="none"
+      radius="sm"
+      border={isNeutral ? true : tone}
+      background={isNeutral ? "muted" : tone}
+    >
+      <Text size="xs" weight="medium" tone={tone} muted={isNeutral}>
+        {props.label}
+      </Text>
     </Box>
   );
 }
@@ -1171,7 +1221,6 @@ export default function Panel() {
   const isLoading = read(loadingAtom) && !snap;
   const isRefreshing = read(refreshingAtom);
   const tab = normalizeTab(read(activeTab));
-  const inSettings = read(settingsOpenAtom);
   const sTab = normalizeSettingsTab(read(settingsTabAtom));
   const notice = read(noticeAtom);
   const pending = read(pendingActionAtom);
@@ -1421,7 +1470,7 @@ export default function Panel() {
       opts?.reinstall ? "CLI 已重装" : "CLI 已更新",
       INSTALL_REQUEST_TIMEOUT_MS,
     ).then(() => {
-      if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
+      if (isSettingsTabActive() && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
         void loadDiagnostics();
       }
     });
@@ -1666,23 +1715,32 @@ export default function Panel() {
       <Stack key={role} gap="xs">
         <Row justify="between" align="center" gap="xs">
           <Row gap="xs" align="center">
-            <Text size="xs" weight="semibold">{title}</Text>
+            <Text size="sm" weight="semibold">{title}</Text>
             <Text size="xs" muted>{list.length > 0 ? `${list.length} 个候选` : "自动选择"}</Text>
-            {roleSourceTag ? <Text size="xs" muted>{roleSourceTag}</Text> : null}
+            {roleSourceTag ? <KindTag label={roleSourceTag} /> : null}
           </Row>
-          <Box maxWidth={112} shrink={false}>
-            <Select
-              label={`${title} 跨家族`}
-              labelHidden
-              value={familyMode}
-              options={FAMILY_MODE_OPTIONS}
-              disabled={locked}
-              onChange={(v: string) => {
-                set(role === "oracle" ? draftOracleFamilyAtom : draftReviewerFamilyAtom, normalizeFamilyMode(v));
-                markDraftDirty();
-              }}
-            />
+        </Row>
+        <Row justify="between" align="center" gap="xs">
+          <Box shrink={false}>
+            <Text size="xs" muted>跨家族</Text>
           </Box>
+          <Row gap="xs" align="center" wrap>
+            {FAMILY_MODE_OPTIONS.map((opt) => (
+              <Button
+                key={opt.value}
+                size="xs"
+                variant={familyMode === opt.value ? "solid" : "ghost"}
+                tone={familyMode === opt.value ? "accent" : "neutral"}
+                disabled={locked}
+                onPress={() => {
+                  set(role === "oracle" ? draftOracleFamilyAtom : draftReviewerFamilyAtom, opt.value);
+                  markDraftDirty();
+                }}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </Row>
         </Row>
         {renderFieldActions([`roles.${role}`], locked, "模型列表已覆盖")}
         {renderFieldActions([`cross_family.${role}`], locked, "跨家族已覆盖")}
@@ -1707,15 +1765,15 @@ export default function Panel() {
                 ? "模型目录暂不可用"
                 : "当前主机未安装"
               : null;
-          const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, EFFORT_LABELS[cand.effort], availWarn]
+          const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, cand.effort, availWarn]
             .filter(Boolean)
             .join(" · ");
-          const allowedEfforts =
+          const allowedEfforts: readonly Effort[] =
             modelMeta?.efforts && modelMeta.efforts.length > 0
-              ? EFFORT_OPTIONS.filter(
-                  (opt) => modelMeta.efforts!.includes(opt.value) || opt.value === cand.effort,
+              ? EFFORT_VALUES.filter(
+                  (eff) => modelMeta.efforts!.includes(eff) || eff === cand.effort,
                 )
-              : EFFORT_OPTIONS;
+              : EFFORT_VALUES;
           const hasCurrentInList = filtered.some(
             (m) => m.agent === cand.agent && m.model === cand.model,
           );
@@ -1741,13 +1799,15 @@ export default function Panel() {
                             <BrandIcon src={candIcon} size={16} />
                             <Box grow minWidth={0}>
                               <Stack gap="none">
-                                <Text size="xs" weight="medium" truncate>{candName}</Text>
+                                <Text size="sm" weight="medium" truncate>{candName}</Text>
                                 <Text size="xs" muted truncate>{candMeta}</Text>
                               </Stack>
                             </Box>
                           </Row>
                         </Box>
-                        <Text size="xs" muted>{isOpen ? "收起" : "切换"}</Text>
+                        <Box shrink={false}>
+                          <Text size="xs" muted>{isOpen ? "收起" : "切换"}</Text>
+                        </Box>
                       </Row>
                     </ListItem>
                   </List>
@@ -1914,7 +1974,7 @@ export default function Panel() {
                                       </Box>
                                     </Row>
                                   </Box>
-                                  {isSelected ? <Badge tone="accent">当前</Badge> : null}
+                                  {isSelected ? <StatusPill tone="accent" label="当前" /> : null}
                                 </Row>
                               </ListItem>
                             );
@@ -1925,21 +1985,29 @@ export default function Panel() {
                   )}
 
                   <Separator />
-                  <Select
-                    label={`${title} 候选 ${idx + 1} 思考强度`}
-                    value={cand.effort}
-                    options={allowedEfforts}
-                    disabled={locked}
-                    onChange={(v: string) =>
-                      updateCandidates(role, (prev) =>
-                        prev.map((item, j) =>
-                          j === idx
-                            ? { ...item, effort: normalizeEffort(v, defaultEffort) }
-                            : item,
-                        ),
-                      )
-                    }
-                  />
+                  <Row justify="between" align="center" gap="xs">
+                    <Box shrink={false}>
+                      <Text size="xs" muted>思考强度</Text>
+                    </Box>
+                    <Row gap="xs" align="center" wrap>
+                      {allowedEfforts.map((eff) => (
+                        <Button
+                          key={eff}
+                          size="xs"
+                          variant={cand.effort === eff ? "solid" : "ghost"}
+                          tone={cand.effort === eff ? "accent" : "neutral"}
+                          disabled={locked}
+                          onPress={() =>
+                            updateCandidates(role, (prev) =>
+                              prev.map((item, j) => (j === idx ? { ...item, effort: eff } : item)),
+                            )
+                          }
+                        >
+                          {eff}
+                        </Button>
+                      ))}
+                    </Row>
+                  </Row>
                 </Box>
               ) : null}
             </Stack>
@@ -1972,27 +2040,40 @@ export default function Panel() {
             row.status === "skipped"
               ? OWLGATE_ICON_PATH
               : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
+          const metaText = reviewerMetaText(row, models);
           return (
             <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
-              <Row justify="between" align="center" gap="xs">
+              <Row justify="between" align="start" gap="sm">
                 <Box grow minWidth={0}>
-                  <Row gap="xs" align="center">
-                    <BrandIcon src={rowIcon} size={15} />
+                  <Row gap="sm" align="start">
+                    <Box paddingY="xs" shrink={false}>
+                      <BrandIcon src={rowIcon} size={16} />
+                    </Box>
                     <Box grow minWidth={0}>
-                      <Stack gap="none">
-                        <Text size="xs" weight="medium" truncate>
+                      <Stack gap="xs">
+                        <Text size="sm" weight="medium" truncate>
                           {row.branch}
                         </Text>
-                        <Text size="xs" muted truncate>
-                          {reviewerSubtitle(row, models)}
-                        </Text>
+                        <Row gap="xs" align="center">
+                          <KindTag label={`R${row.round}`} />
+                          {row.arbitrated ? <KindTag label="仲裁" tone="warning" /> : null}
+                          {row.sameFamily ? <KindTag label="同家族" tone="warning" /> : null}
+                          {metaText ? (
+                            <Box grow minWidth={0}>
+                              <Text size="xs" muted truncate>
+                                {metaText}
+                              </Text>
+                            </Box>
+                          ) : null}
+                        </Row>
                       </Stack>
                     </Box>
                   </Row>
                 </Box>
-                <Badge tone={row.running ? "accent" : statusTone(row.status)}>
-                  {formatReviewerBadge(row)}
-                </Badge>
+                <StatusPill
+                  tone={row.running ? "accent" : statusTone(row.status)}
+                  label={formatReviewerBadge(row)}
+                />
               </Row>
             </ListItem>
           );
@@ -2019,15 +2100,22 @@ export default function Panel() {
           const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
           return (
             <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
-              <Row justify="between" align="center" gap="xs">
+              <Row justify="between" align="start" gap="sm">
                 <Box grow minWidth={0}>
-                  <Row gap="xs" align="center">
-                    <BrandIcon src={rowIcon} size={15} />
+                  <Row gap="sm" align="start">
+                    <Box paddingY="xs" shrink={false}>
+                      <BrandIcon src={rowIcon} size={16} />
+                    </Box>
                     <Box grow minWidth={0}>
-                      <Stack gap="none">
-                        <Text size="xs" weight="medium" truncate>
-                          {`[${row.kindLabel}] ${row.title}`}
-                        </Text>
+                      <Stack gap="xs">
+                        <Row gap="xs" align="center">
+                          <KindTag label={row.kindLabel} tone={oracleKindTone(row.kind)} />
+                          <Box grow minWidth={0}>
+                            <Text size="sm" weight="medium" truncate>
+                              {formatOracleTitle(row)}
+                            </Text>
+                          </Box>
+                        </Row>
                         <Text size="xs" muted truncate>
                           {oracleSubtitle(row, models)}
                         </Text>
@@ -2035,9 +2123,10 @@ export default function Panel() {
                     </Box>
                   </Row>
                 </Box>
-                <Badge tone={row.running ? "accent" : statusTone(row.status)}>
-                  {formatOracleBadge(row)}
-                </Badge>
+                <StatusPill
+                  tone={row.running ? "accent" : statusTone(row.status)}
+                  label={formatOracleBadge(row)}
+                />
               </Row>
             </ListItem>
           );
@@ -2046,20 +2135,34 @@ export default function Panel() {
     );
   };
 
-  const renderMain = () => (
-    <Tabs
-      value={tab}
-      label="OwlGate 视图"
-      onChange={(next: string) => set(activeTab, normalizeTab(next))}
-    >
-      <Tab value="reviewer" icon="check" label="Reviewer">
-        {renderReviewerTab()}
-      </Tab>
-      <Tab value="oracle" icon="bot" label="Oracle">
-        {renderOracleTab()}
-      </Tab>
-    </Tabs>
-  );
+  const handleTabChange = (nextRaw: string) => {
+    const next = normalizeTab(nextRaw);
+    set(activeTab, next);
+    if (next !== "settings") {
+      set(openPickerAtom, null);
+      set(pickerQueryAtom, "");
+      set(pendingScopeAtom, null);
+      return;
+    }
+    const nextSubTab = normalizeSettingsTab(read(settingsTabAtom));
+    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+    const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
+    if (!keepDirtyDraft) {
+      if (curScope === GLOBAL_SCOPE && snap?.globalPolicy) {
+        set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
+        set(scopedLoadingAtom, false);
+        syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE, hostId);
+      } else {
+        void loadScopedPolicy(curScope, { preserveDirty: true });
+      }
+    }
+    if (nextSubTab === "review" && needsModelRefresh(hostId)) {
+      void loadModels(false);
+    } else if (nextSubTab === "system") {
+      void loadDiagnostics();
+      void loadGuidanceStatus();
+    }
+  };
 
   const renderSettings = () => {
     const locked = isBusy || !hostReady || scopeLoading;
@@ -2089,51 +2192,30 @@ export default function Panel() {
     return (
       <Stack gap="sm">
         <Row justify="between" align="center" gap="xs">
-          <Button
-            size="xs"
-            variant="ghost"
-            onPress={() => {
-              set(settingsOpenAtom, false);
-              set(openPickerAtom, null);
-              set(pickerQueryAtom, "");
-              set(pendingScopeAtom, null);
-            }}
-          >
-            ← 设置
-          </Button>
-          {isDirty ? <Badge tone="accent">未保存</Badge> : null}
+          <Toolbar label="设置项" gap="xs">
+            <Button size="xs" variant={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
+              {isDirty ? "审查 •" : "审查"}
+            </Button>
+            <Button size="xs" variant={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>
+              系统
+            </Button>
+          </Toolbar>
+          {isDirty ? <StatusPill tone="accent" label="未保存" /> : null}
         </Row>
-
-        <Toolbar label="设置项" gap="xs">
-          <Button size="xs" variant={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
-            {isDirty ? "审查 •" : "审查"}
-          </Button>
-          <Button size="xs" variant={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>
-            系统
-          </Button>
-        </Toolbar>
 
         {sTab === "review" ? (
           <Stack gap="sm">
-            <Row justify="between" align="center" gap="xs">
-              <Box shrink={false}>
-                <Text size="xs" muted>作用范围</Text>
-              </Box>
-              <Box grow minWidth={0}>
-                <Select
-                  label="作用范围"
-                  labelHidden
-                  value={scopeKey}
-                  options={scopeOptions}
-                  disabled={isBusy}
-                  onChange={(nextScope: string) => {
-                    if (nextScope === scopeKey) return;
-                    if (isDirty) set(pendingScopeAtom, nextScope);
-                    else applyScopeSwitch(nextScope);
-                  }}
-                />
-              </Box>
-            </Row>
+            <Select
+              label="作用范围"
+              value={scopeKey}
+              options={scopeOptions}
+              disabled={isBusy}
+              onChange={(nextScope: string) => {
+                if (nextScope === scopeKey) return;
+                if (isDirty) set(pendingScopeAtom, nextScope);
+                else applyScopeSwitch(nextScope);
+              }}
+            />
 
             {pendingScope ? (
               <Box {...RESULT_BOX}>
@@ -2210,8 +2292,8 @@ export default function Panel() {
                     </Field>
                   </Box>
                   <Box grow minWidth={0}>
-                    <Field {...fieldProps("轮换阈值（Token）", "review.rotate_after_tokens")}>
-                      <Input label="轮换阈值（Token）" labelHidden value={read(draftRotateTokensAtom)} placeholder="400000" disabled={locked} onChange={(v: string) => { set(draftRotateTokensAtom, v); markDraftDirty(); }} />
+                    <Field {...fieldProps("轮换 Token", "review.rotate_after_tokens")}>
+                      <Input label="轮换 Token" labelHidden value={read(draftRotateTokensAtom)} placeholder="400000" disabled={locked} onChange={(v: string) => { set(draftRotateTokensAtom, v); markDraftDirty(); }} />
                     </Field>
                   </Box>
                 </Row>
@@ -2282,8 +2364,8 @@ export default function Panel() {
               <Stack gap="sm">
                 <Box {...SYSTEM_CARD}>
                   <Row justify="between" align="center" gap="xs">
-                    <Text size="xs" weight="semibold">主机连接</Text>
-                    <Badge tone={connBadge.tone}>{connBadge.label}</Badge>
+                    <Text size="sm" weight="semibold">主机连接</Text>
+                    <StatusPill tone={connBadge.tone} label={connBadge.label} />
                   </Row>
                   {connFailed ? (
                     <Stack gap="none">
@@ -2306,8 +2388,8 @@ export default function Panel() {
 
                 <Box {...SYSTEM_CARD}>
                   <Row justify="between" align="center" gap="xs">
-                    <Text size="xs" weight="semibold">运行模式</Text>
-                    <Badge tone={modeBadge.tone}>{modeBadge.label}</Badge>
+                    <Text size="sm" weight="semibold">运行模式</Text>
+                    <StatusPill tone={modeBadge.tone} label={modeBadge.label} />
                   </Row>
                   <Select
                     label="休息托管"
@@ -2405,9 +2487,9 @@ export default function Panel() {
                   return (
                     <Box {...SYSTEM_CARD}>
                       <Row justify="between" align="center" gap="xs">
-                        <Text size="xs" weight="semibold">Agent 自动提醒</Text>
+                        <Text size="sm" weight="semibold">Agent 自动提醒</Text>
                         <Row gap="xs" align="center">
-                          <Badge tone={gBadge.tone}>{gBadge.label}</Badge>
+                          <StatusPill tone={gBadge.tone} label={gBadge.label} />
                           <IconButton
                             icon="refresh"
                             label="刷新 Agent 提醒状态"
@@ -2467,11 +2549,11 @@ export default function Panel() {
                                   <Stack key={ag.id} gap="none">
                                     <Row justify="between" align="center" gap="xs">
                                       <Row gap="xs" align="center">
-                                        {iconSrc ? <Image src={iconSrc} alt={ag.name} size="xs" fit="contain" /> : null}
-                                        <Text size="xs" weight="medium">{ag.name}</Text>
+                                        <BrandIcon src={iconSrc} size={16} />
+                                        <Text size="sm" weight="medium">{ag.name}</Text>
                                       </Row>
                                       <Row gap="xs" align="center">
-                                        <Badge tone={badge.tone}>{badge.label}</Badge>
+                                        <StatusPill tone={badge.tone} label={badge.label} />
                                         {ag.supported && (ag.state === "not_installed" || ag.state === "partial") ? (
                                           <Button
                                             size="xs"
@@ -2509,8 +2591,8 @@ export default function Panel() {
 
                 <Box {...SYSTEM_CARD}>
                   <Row justify="between" align="center" gap="xs">
-                    <Text size="xs" weight="semibold">版本与维护</Text>
-                    {snap && !snap.cliMissing && snap.cliUpdateAvailable ? <Badge tone="warning">版本过旧</Badge> : null}
+                    <Text size="sm" weight="semibold">版本与维护</Text>
+                    {snap && !snap.cliMissing && snap.cliUpdateAvailable ? <StatusPill tone="warning" label="版本过旧" /> : null}
                   </Row>
                   {renderSysRow("插件", <Text size="xs">{`v${snap?.pluginVersion ?? "—"}`}</Text>)}
                   {renderSysRow("CLI", <Text size="xs">{cliVersionText}</Text>)}
@@ -2612,6 +2694,24 @@ export default function Panel() {
       </Stack>
     );
   };
+
+  const renderMain = () => (
+    <Tabs
+      value={tab}
+      label="OwlGate 视图"
+      onChange={handleTabChange}
+    >
+      <Tab value="reviewer" icon="check" label="Reviewer">
+        {renderReviewerTab()}
+      </Tab>
+      <Tab value="oracle" icon="bot" label="Oracle">
+        {renderOracleTab()}
+      </Tab>
+      <Tab value="settings" icon="settings" label={isDirty ? "设置 •" : "设置"}>
+        {renderSettings()}
+      </Tab>
+    </Tabs>
+  );
 
   // ONE single unified notice bar at the top of the panel (no scattered Callouts inside tabs/pickers).
   const hasPriorSuccess = Boolean(snap && snap.lastSuccessAt !== null);
@@ -2716,11 +2816,11 @@ export default function Panel() {
       <Box direction="column" gap="xs" shrink={false}>
         <Row justify="between" align="center" gap="xs">
           <Row gap="xs" align="center">
-            <Heading level={3}>OwlGate</Heading>
-            <Badge tone={headerStatus.tone}>{headerStatus.text}</Badge>
+            <Heading level={2}>OwlGate</Heading>
+            <StatusPill tone={headerStatus.tone} label={headerStatus.text} />
           </Row>
-          <Row gap="none" align="center">
-            <Box maxWidth={140}>
+          <Row gap="xs" align="center">
+            <Box maxWidth={168} shrink={false}>
               <Select
                 label="服务器主机"
                 labelHidden
@@ -2733,7 +2833,7 @@ export default function Panel() {
               icon="refresh"
               label="刷新"
               tooltip="刷新当前主机状态"
-              size="xs"
+              size="sm"
               variant="ghost"
               disabled={isRefreshing}
               onPress={() => void refreshSnapshot(undefined, true)}
@@ -2780,7 +2880,7 @@ export default function Panel() {
       </Box>
 
       <Box direction="column" gap="sm" grow minHeight={0} scroll="y">
-        {inSettings ? renderSettings() : renderMain()}
+        {renderMain()}
       </Box>
 
       <Box direction="column" gap="xs" shrink={false}>
@@ -2793,7 +2893,7 @@ export default function Panel() {
                   <Text size="xs" muted truncate>
                     {`v${snap.pluginVersion}`}
                   </Text>
-                  <Badge tone="danger">CLI 未装</Badge>
+                  <StatusPill tone="danger" label="CLI 未装" />
                   <Button
                     size="xs"
                     variant="solid"
@@ -2831,71 +2931,34 @@ export default function Panel() {
               )}
             </Row>
           </Box>
-          <Box shrink={false}>
-            <Row gap="none" align="center">
-              {hostReady ? (
-                <Row gap="none" align="center">
-                  <Button
-                    size="xs"
-                    variant={snap?.presence === "resting" ? "solid" : "outline"}
-                    tone={snap?.presence === "resting" ? "accent" : "neutral"}
-                    tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
-                    disabled={isBusy}
-                    onPress={() =>
-                      handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
-                    }
-                  >
-                    {snap?.presence === "resting" ? "托管中" : "托管"}
-                  </Button>
-                  <IconButton
-                    icon={snap?.paused ? "play" : "pause"}
-                    label={snap?.paused ? "恢复派发" : "暂停派发"}
-                    tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
-                    size="xs"
-                    variant={snap?.paused ? "solid" : "ghost"}
-                    tone={snap?.paused ? "warning" : "neutral"}
-                    disabled={isBusy}
-                    onPress={() => handleSetPaused(!snap?.paused)}
-                  />
-                </Row>
-              ) : null}
-              <IconButton
-                icon="settings"
-                label="设置"
-                tooltip={inSettings ? "返回主界面" : "设置"}
-                variant={inSettings ? "solid" : "ghost"}
-                tone={isDirty ? "accent" : "neutral"}
-                size="xs"
-                onPress={() => {
-                  const nextOpen = !inSettings;
-                  set(settingsOpenAtom, nextOpen);
-                  if (!nextOpen) {
-                    set(openPickerAtom, null);
-                    set(pickerQueryAtom, "");
+          {hostReady ? (
+            <Box shrink={false}>
+              <Row gap="xs" align="center">
+                <Button
+                  size="xs"
+                  variant={snap?.presence === "resting" ? "solid" : "outline"}
+                  tone={snap?.presence === "resting" ? "accent" : "neutral"}
+                  tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
+                  disabled={isBusy}
+                  onPress={() =>
+                    handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
                   }
-                  if (nextOpen) {
-                    const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-                    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-                    const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
-                    if (!keepDirtyDraft) {
-                      if (curScope === GLOBAL_SCOPE && snap?.globalPolicy) {
-                        set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
-                        set(scopedLoadingAtom, false);
-                        syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE, hostId);
-                      } else {
-                        void loadScopedPolicy(curScope, { preserveDirty: true });
-                      }
-                    }
-                    if (nextTab === "review" && needsModelRefresh(hostId)) {
-                      void loadModels(false);
-                    } else if (nextTab === "system") {
-                      void loadDiagnostics();
-                    }
-                  }
-                }}
-              />
-            </Row>
-          </Box>
+                >
+                  {snap?.presence === "resting" ? "托管中" : "托管"}
+                </Button>
+                <IconButton
+                  icon={snap?.paused ? "play" : "pause"}
+                  label={snap?.paused ? "恢复派发" : "暂停派发"}
+                  tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
+                  size="xs"
+                  variant={snap?.paused ? "solid" : "ghost"}
+                  tone={snap?.paused ? "warning" : "neutral"}
+                  disabled={isBusy}
+                  onPress={() => handleSetPaused(!snap?.paused)}
+                />
+              </Row>
+            </Box>
+          ) : null}
         </Row>
       </Box>
     </Box>

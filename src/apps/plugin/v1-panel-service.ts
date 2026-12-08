@@ -34,8 +34,10 @@ import { assessRisk, type PolicyRelaxationInput } from "../../kernel/risk.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import {
+  collapseWorktreesToProjects,
   listModelsViaOrca,
   listWorktreeAgentsAsync,
+  normalizeProjectListToRepos,
   PLUGIN_VERSION,
   resolveLocalCliPath,
   type ModelOptionView,
@@ -395,11 +397,21 @@ async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaS
 interface LocalWorkspacesScan {
   readonly pathsById: ReadonlyMap<string, string>;
   readonly repos: readonly RepoOptionView[];
+  readonly coveredPaths: ReadonlySet<string>;
 }
 
-async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorkspacesScan> {
+async function listLocalWorkspacesSafe(
+  orca: OrcaWorkerApi,
+  opts: { readonly includeProjects?: boolean } = {},
+): Promise<LocalWorkspacesScan> {
   const pathsById = new Map<string, string>();
-  const rawRepos: Array<{ readonly path: string; readonly baseName: string; readonly branch: string }> = [];
+  const coveredPaths = new Set<string>();
+  const localWorkspaces: Array<{
+    readonly path: string;
+    readonly name?: string;
+    readonly project?: string | null;
+    readonly projectId?: string | null;
+  }> = [];
   const seenPaths = new Set<string>();
   try {
     const listed = (await orca.host.call("workspace.list", {})) as {
@@ -408,6 +420,7 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorksp
         readonly path?: string;
         readonly name?: string;
         readonly project?: string | null;
+        readonly projectId?: string | null;
         readonly branch?: string | null;
         readonly hostId?: string | null;
       }[];
@@ -419,32 +432,51 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorksp
       const isLocal = !w.hostId || w.hostId === "local";
       if (!isLocal || seenPaths.has(w.path)) continue;
       seenPaths.add(w.path);
-      const fallbackName = basename(w.path.replace(/[\\/]+$/, "")) || w.path;
-      const project = w.project?.trim() ?? "";
-      const wtName = w.name?.trim() || fallbackName;
-      const baseName =
-        project && wtName && project.toLowerCase() !== wtName.toLowerCase()
-          ? `${project} / ${wtName}`
-          : project || wtName;
-      rawRepos.push({ path: w.path, baseName, branch: w.branch?.trim() ?? "" });
+      if (norm) coveredPaths.add(norm);
+      localWorkspaces.push({
+        path: w.path,
+        ...(w.name ? { name: w.name } : {}),
+        ...(w.project !== undefined ? { project: w.project } : {}),
+        ...(w.projectId !== undefined ? { projectId: w.projectId } : {}),
+      });
     }
   } catch {
   }
-  const counts = new Map<string, number>();
-  for (const r of rawRepos) counts.set(r.baseName, (counts.get(r.baseName) ?? 0) + 1);
-  const repos: RepoOptionView[] = rawRepos.map((r) => {
-    if ((counts.get(r.baseName) ?? 0) <= 1) return { path: r.path, name: r.baseName };
-    const leaf = basename(r.path.replace(/[\\/]+$/, "")) || r.path;
-    const suffix = r.branch || leaf;
-    return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
-  });
-  return { pathsById, repos };
+
+  let repos: RepoOptionView[] = [];
+  if (opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"))) {
+    try {
+      const listedProjects = (await orca.host.call("project.list", {})) as {
+        readonly projects?: readonly {
+          readonly id?: string;
+          readonly name?: string;
+          readonly kind?: "git" | "folder";
+          readonly hostId?: string | null;
+          readonly path?: string;
+          readonly hidden?: boolean;
+        }[];
+      } | null;
+      const localProjects = (listedProjects?.projects ?? []).filter(
+        (p) => Boolean(p?.path) && !p.hidden && (!p.hostId || p.hostId === "local"),
+      );
+      repos = normalizeProjectListToRepos(localProjects);
+      for (const r of repos) {
+        const norm = normalizeWorktreePath(r.path);
+        if (norm) coveredPaths.add(norm);
+      }
+    } catch {
+    }
+  }
+  if (repos.length === 0) {
+    repos = collapseWorktreesToProjects(localWorkspaces);
+  }
+  return { pathsById, repos, coveredPaths };
 }
 
 async function listWorkspacePathsByIdSafe(
   orca: OrcaWorkerApi,
 ): Promise<ReadonlyMap<string, string>> {
-  return (await listLocalWorkspacesSafe(orca)).pathsById;
+  return (await listLocalWorkspacesSafe(orca, { includeProjects: false })).pathsById;
 }
 
 function matchOrcaSession(
@@ -814,7 +846,7 @@ export async function buildV1PanelSnapshot(
       });
     const wsScan = needsWorkspaceMap
       ? await listLocalWorkspacesSafe(orca)
-      : { pathsById: new Map<string, string>(), repos: [] };
+      : { pathsById: new Map<string, string>(), repos: [], coveredPaths: new Set<string>() };
     const workspacePathsById = wsScan.pathsById;
 
     const reviewers: ReviewerRowView[] = [];
@@ -901,8 +933,14 @@ export async function buildV1PanelSnapshot(
 
     const baseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const normRepoRoot = repoRoot ? normalizeWorktreePath(repoRoot) : "";
+    const repoAlreadyCovered = Boolean(
+      repoRoot &&
+        (baseRepos.some((r) => r.path === repoRoot || (normRepoRoot && normalizeWorktreePath(r.path) === normRepoRoot)) ||
+          (normRepoRoot && baseRepos.length > 0 && wsScan.coveredPaths.has(normRepoRoot))),
+    );
     const repos: RepoOptionView[] = (
-      repoRoot && !baseRepos.some((r) => r.path === repoRoot)
+      repoRoot && !repoAlreadyCovered
         ? [{ path: repoRoot, name: basename(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos]
         : [...baseRepos]
     ).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync(join(r.path, POLICY_REL_PATH)) }));
