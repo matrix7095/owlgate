@@ -85,7 +85,8 @@ function main(): void {
       file.startsWith("src/contracts/") ||
       file.includes("__snapshots__") ||
       file === "package-lock.json" ||
-      file === "bin/owlgate.bundle.mjs"
+      file === "bin/owlgate.bundle.mjs" ||
+      file === "bin/owlgate-worker.bundle.mjs"
     ) {
       continue;
     }

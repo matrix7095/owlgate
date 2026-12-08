@@ -6,6 +6,7 @@ import { analyzeArchitecture } from "../../tools/arch-check.js";
 import { checkDependenciesPolicy } from "../../tools/check-deps.js";
 import { checkInlineExceptions } from "../../tools/check-exceptions.js";
 import { checkInvariantSync } from "../../tools/check-invariants.js";
+import { checkPluginZeroNodeModulesDeps } from "../../tools/check-plugin-deps.js";
 import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
@@ -133,6 +134,20 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     };
     const breaking = diffSchemas("sample.schema.json", prev, next);
     expect(breaking.length).toBe(3);
+
+    // Array union types (e.g. ["string", "null"]) must compare by value, not JS array reference
+    const unionSame = diffSchemas(
+      "union.schema.json",
+      { type: "object", properties: { x: { type: ["string", "null"] } } },
+      { type: "object", properties: { x: { type: ["string", "null"] } } },
+    );
+    expect(unionSame).toEqual([]);
+    const unionNarrowed = diffSchemas(
+      "union.schema.json",
+      { type: "object", properties: { x: { type: ["string", "null"] } } },
+      { type: "object", properties: { x: { type: "string" } } },
+    );
+    expect(unionNarrowed).toHaveLength(1);
   });
 
   it("isBreakingSchemaChangeCovered permits major changeset or consumed major bump, and rejects same-major changes", () => {
@@ -266,6 +281,31 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.errors.some((e) => e.includes("tools/missing-tool.ts"))).toBe(true);
       expect(res.errors.some((e) => e.includes("tests/integration/m3-goals.test.ts"))).toBe(true);
       expect(res.errors.some((e) => e.includes("untrusted GitHub event expression"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checkPluginZeroNodeModulesDeps fails when a plugin entrypoint transitively imports an npm package", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-plugin-deps-"));
+    try {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(
+        join(dir, "orca-plugin.json"),
+        JSON.stringify({
+          main: "src/worker.ts",
+          contributes: { panels: [{ id: "p", entry: "src/panel.tsx" }] },
+        }),
+        "utf8",
+      );
+      writeFileSync(join(dir, "src", "worker.ts"), 'import { match } from "./helper.js";\nexport default () => match;\n', "utf8");
+      writeFileSync(join(dir, "src", "helper.ts"), 'import picomatch from "picomatch";\nexport const match = picomatch;\n', "utf8");
+      writeFileSync(join(dir, "src", "panel.tsx"), 'import { Text } from "orca";\nimport { parse } from "yaml";\nexport default () => ({ Text, parse });\n', "utf8");
+
+      const res = checkPluginZeroNodeModulesDeps(dir);
+      expect(res.ok).toBe(false);
+      expect(res.violations.some((v) => v.specifier === "picomatch" && v.entry === "src/worker.ts")).toBe(true);
+      expect(res.violations.some((v) => v.specifier === "yaml" && v.entry === "src/panel.tsx")).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

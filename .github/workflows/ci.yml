@@ -48,8 +48,8 @@ jobs:
           OWLGATE_SCHEMA_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: npm run verify
 
-      - name: Ensure generated contracts and bundle are clean
-        run: git diff --exit-code src/contracts/ bin/owlgate.bundle.mjs
+      - name: Ensure generated contracts and bundles are clean
+        run: git diff --exit-code src/contracts/ bin/owlgate.bundle.mjs bin/owlgate-worker.bundle.mjs
 
   pr-governance:
     name: PR Governance (ADR & Changeset)

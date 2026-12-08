@@ -125,6 +125,9 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
       throw new Error(`Built bundle reported version "${String(parsed.data?.version)}" instead of "${version}".`);
     }
     updatedFiles.push("bin/owlgate.bundle.mjs");
+    if (existsSync(join(root, "bin/owlgate-worker.bundle.mjs"))) {
+      updatedFiles.push("bin/owlgate-worker.bundle.mjs");
+    }
   }
 
   return { version, tag, updatedFiles };
