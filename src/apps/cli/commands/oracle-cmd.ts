@@ -309,8 +309,29 @@ export async function runOracleArbitration(input: {
   }
 
   const allFindings = input.store.listFindings(reviewCase.caseId);
-  const openFindings = allFindings.filter((f) => f.status === "open" || f.status === "upheld");
+  const openFindings = allFindings.filter(
+    (f) => (f.status === "open" || f.status === "upheld") && f.severity === "blocker",
+  );
   if (openFindings.length === 0) {
+    if (reviewCase.status === "block") {
+      const endIso = new Date().toISOString();
+      input.store.upsertCase({ ...reviewCase, status: "pass", updatedAt: endIso });
+      const rounds = input.store.listRounds(reviewCase.caseId);
+      const lastRevTerminal = rounds[rounds.length - 1]?.terminalHandle ?? null;
+      if (lastRevTerminal) {
+        await input.orca.closeTerminal(lastRevTerminal, { tab: true }).catch(() => {});
+      }
+      if (reviewCase.lastReviewedSha) {
+        await input.forge
+          .setCommitStatus({
+            sha: reviewCase.lastReviewedSha,
+            context: OWLGATE_REVIEW_CONTEXT,
+            state: "success",
+            description: formatReviewStatusDescription("无剩余阻断项，审查通过", reviewCase.caseId),
+          })
+          .catch(() => {});
+      }
+    }
     return {
       exitCode: 0,
       oracleCaseId: "",
@@ -318,7 +339,7 @@ export async function runOracleArbitration(input: {
       outcome: "pass_by_arbitration",
       rulings: [],
       arbitrationsCount: 0,
-      message: "No open findings remaining.",
+      message: "No open blocking findings remaining.",
     };
   }
 

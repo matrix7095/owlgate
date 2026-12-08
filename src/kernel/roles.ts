@@ -3,6 +3,7 @@ import {
   type ReviewerConclusion,
   type ReviewerFinding,
 } from "../contracts/index.js";
+import { isGeneratedArtifactPath } from "./policy.js";
 
 export interface ReviewerConclusionValidation {
   readonly ok: true;
@@ -63,6 +64,17 @@ export interface PriorFindingContext {
   readonly file: string | null;
   readonly line: number | null;
   readonly claim: string;
+  readonly status?: "open" | "upheld";
+  readonly rulingReason?: string | null;
+}
+
+export interface OverruledFindingContext {
+  readonly id: string;
+  readonly severity: "blocker" | "major" | "minor";
+  readonly file: string | null;
+  readonly line: number | null;
+  readonly claim: string;
+  readonly rulingReason?: string | null;
 }
 
 export interface ReviewerSpecInput {
@@ -75,8 +87,105 @@ export interface ReviewerSpecInput {
   readonly conclusionPath: string;
   readonly approvedPlanPath?: string | null;
   readonly priorFindings?: readonly PriorFindingContext[];
+  readonly overruledFindings?: readonly OverruledFindingContext[];
   readonly incrementalDiff?: string | null;
   readonly retryErrors?: readonly string[];
+}
+
+export interface FilterOverruledResult {
+  readonly conclusion: ReviewerConclusion;
+  readonly ignoredOverruledIds: readonly string[];
+}
+
+/**
+ * Enforce binding Oracle `overruled` rulings within a review case:
+ * if a Reviewer re-raises an already-overruled finding ID (directly or via `prior_id`),
+ * strip it and flip verdict to PASS only when no remaining `blocker` exists and no
+ * Oracle-upheld blocker from prior rounds remains unresolved.
+ */
+export function filterAlreadyOverruledFindings(
+  conclusion: ReviewerConclusion,
+  overruledIds: ReadonlySet<string>,
+  upheldBlockerIds: ReadonlySet<string> = new Set(),
+): FilterOverruledResult {
+  if (overruledIds.size === 0 || conclusion.findings.length === 0) {
+    return { conclusion, ignoredOverruledIds: [] };
+  }
+  const kept: ReviewerFinding[] = [];
+  const ignoredIds: string[] = [];
+  for (const f of conclusion.findings) {
+    const matchedId = overruledIds.has(f.id)
+      ? f.id
+      : f.prior_id && overruledIds.has(f.prior_id)
+        ? f.prior_id
+        : null;
+    if (matchedId) {
+      ignoredIds.push(matchedId);
+    } else {
+      kept.push(f);
+    }
+  }
+  if (ignoredIds.length === 0) {
+    return { conclusion, ignoredOverruledIds: [] };
+  }
+  const resolvedSet = new Set(conclusion.resolved_prior_ids);
+  const hasUnresolvedUpheldBlocker = Array.from(upheldBlockerIds).some(
+    (id) => !resolvedSet.has(id),
+  );
+  const hasRemainingBlocker =
+    kept.some((f) => f.severity === "blocker") || hasUnresolvedUpheldBlocker;
+  return {
+    conclusion: {
+      ...conclusion,
+      verdict: hasRemainingBlocker ? "BLOCK" : "PASS",
+      findings: kept,
+      summary: `${conclusion.summary} [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]`,
+    },
+    ignoredOverruledIds: ignoredIds,
+  };
+}
+
+function extractDiffSectionPath(section: string): string | null {
+  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
+  let minusPath: string | null = null;
+  for (const line of lines) {
+    if (line.startsWith("+++ b/")) return line.slice(6).trim();
+    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
+    if (line.startsWith("rename to ")) return line.slice(10).trim();
+    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
+    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
+  }
+  if (minusPath) return minusPath;
+  const header = lines[0] ?? "";
+  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(header);
+  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
+}
+
+/**
+ * Omit generated artifact hunks (bundles, lockfiles, codegen) from unified diffs
+ * whenever non-generated source hunks are present, so source changes are not truncated out.
+ */
+export function filterGeneratedUnifiedDiff(rawDiff: string): string {
+  const trimmed = rawDiff.trim();
+  if (!trimmed) return "";
+  if (!trimmed.startsWith("diff --git ")) return rawDiff;
+
+  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
+  const kept: string[] = [];
+  const omitted: string[] = [];
+  for (const section of sections) {
+    const path = extractDiffSectionPath(section);
+    if (path && isGeneratedArtifactPath(path)) {
+      omitted.push(path);
+    } else {
+      kept.push(section);
+    }
+  }
+  if (omitted.length === 0 || kept.length === 0) {
+    return rawDiff;
+  }
+  const body = kept.join("").trimEnd();
+  return `${body}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
 }
 
 export function buildReviewerSpec(input: ReviewerSpecInput): string {
@@ -110,15 +219,31 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     lines.push("", "## Prior Round Open Findings (Re-Review)");
     for (const f of input.priorFindings) {
       const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
-      lines.push(`- [${f.id}] (${f.severity}) \`${loc}\`: ${f.claim}`);
+      const statusTag = f.status === "upheld" ? ", upheld by Oracle" : "";
+      const rulingNote = f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : "";
+      lines.push(`- [${f.id}] (${f.severity}${statusTag}) \`${loc}\`: ${f.claim}${rulingNote}`);
+    }
+  }
+
+  if (input.overruledFindings && input.overruledFindings.length > 0) {
+    lines.push(
+      "",
+      "## Oracle Overruled Findings (Do Not Re-Raise)",
+      "The following findings were already arbitrated and ruled non-blocking (`overruled`) by Oracle on this branch. Do NOT re-raise them unless the new incremental diff introduces a materially new regression:",
+    );
+    for (const f of input.overruledFindings) {
+      const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
+      const rulingNote = f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : "";
+      lines.push(`- [${f.id}] (${f.severity}) \`${loc}\`: ${f.claim}${rulingNote}`);
     }
   }
 
   if (input.incrementalDiff && input.incrementalDiff.trim().length > 0) {
+    const filtered = filterGeneratedUnifiedDiff(input.incrementalDiff);
     const trimmed =
-      input.incrementalDiff.length > 16_000
-        ? `${input.incrementalDiff.slice(0, 16_000)}\n... (truncated; run git diff for full changes)`
-        : input.incrementalDiff;
+      filtered.length > 16_000
+        ? `${filtered.slice(0, 16_000)}\n... (truncated; run git diff for full changes)`
+        : filtered;
     lines.push(
       "",
       "## Incremental Diff Since Last Reviewed Commit",

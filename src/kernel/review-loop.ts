@@ -163,7 +163,7 @@ function mergeFindings(
   for (const item of existing) {
     if (resolved.has(item.id)) {
       byId.set(item.id, { ...item, status: "resolved" });
-    } else if (item.status === "open") {
+    } else if (item.status === "open" || item.status === "upheld") {
       byId.set(item.id, item);
     }
   }
@@ -180,7 +180,7 @@ function mergeFindings(
     });
   }
 
-  return Array.from(byId.values()).filter((f) => f.status === "open");
+  return Array.from(byId.values()).filter((f) => f.status === "open" || f.status === "upheld");
 }
 
 export function stepReviewLoop(
@@ -292,16 +292,25 @@ export function stepReviewLoop(
         };
       }
 
-      if (state.round >= cfg.arbitrateAfter) {
-        return {
-          nextState: updated,
-          action: {
-            kind: "trigger_arbitration",
-            exitCode: 1,
-            closeTerminal: false,
-            reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds`,
-          },
-        };
+      if (state.arbitrations < 2) {
+        const nextArbitrateRound =
+          state.arbitrations === 0
+            ? cfg.arbitrateAfter
+            : Math.min(
+                (state.arbitrations + 1) * cfg.arbitrateAfter,
+                Math.max(cfg.arbitrateAfter + 1, cfg.maxRounds - 1),
+              );
+        if (state.round >= nextArbitrateRound) {
+          return {
+            nextState: updated,
+            action: {
+              kind: "trigger_arbitration",
+              exitCode: 1,
+              closeTerminal: false,
+              reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds`,
+            },
+          };
+        }
       }
 
       return {
@@ -313,6 +322,7 @@ export function stepReviewLoop(
     case "arbitration_ruled": {
       const rulingMap = new Map(event.rulings.map((r) => [r.findingId, r]));
       const remaining = state.openFindings.filter((f) => {
+        if (f.severity !== "blocker") return false;
         const ruled = rulingMap.get(f.id);
         return ruled?.ruling !== "overruled";
       });

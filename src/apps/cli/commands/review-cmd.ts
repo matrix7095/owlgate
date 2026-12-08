@@ -31,8 +31,10 @@ import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kern
 import { assessRisk } from "../../../kernel/risk.js";
 import {
   buildReviewerSpec,
+  filterAlreadyOverruledFindings,
   formatFindingsForDisplay,
   validateReviewerConclusionSemantics,
+  type OverruledFindingContext,
 } from "../../../kernel/roles.js";
 import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
@@ -103,6 +105,83 @@ function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): {
   return { orca: new OrcaCliPort({ defaultCwd: repoRoot }), isFake: false };
 }
 
+const OVERRULED_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+const MAX_BRANCH_CASES_FOR_OVERRULED = 5;
+const MAX_OVERRULED_CONTEXT_ITEMS = 30;
+
+function normalizeFindingPath(p: string | null): string | null {
+  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/") : null;
+}
+
+function collectBranchOverruledContext(
+  store: SqliteV1Store,
+  repo: string,
+  branch: string,
+  reusableCaseId: string | null,
+  changedFiles: readonly { readonly path: string }[],
+): {
+  readonly overruledContext: readonly OverruledFindingContext[];
+  readonly caseOverruledIds: ReadonlySet<string>;
+} {
+  const changedPathSet = new Set(
+    changedFiles.map((f) => normalizeFindingPath(f.path)).filter((p): p is string => Boolean(p)),
+  );
+  const caseOverruledIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const out: OverruledFindingContext[] = [];
+  const cutoffMs = Date.now() - OVERRULED_LOOKBACK_MS;
+
+  const pushFinding = (f: {
+    readonly findingId: string;
+    readonly severity: "blocker" | "major" | "minor";
+    readonly file: string | null;
+    readonly line: number | null;
+    readonly claim: string;
+    readonly rulingReason: string | null;
+  }): void => {
+    if (out.length >= MAX_OVERRULED_CONTEXT_ITEMS) return;
+    const normFile = normalizeFindingPath(f.file) ?? "";
+    const dedupeKey = `${normFile}::${f.claim.trim().toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    out.push({
+      id: f.findingId,
+      severity: f.severity,
+      file: f.file,
+      line: f.line,
+      claim: f.claim,
+      rulingReason: f.rulingReason,
+    });
+  };
+
+  if (reusableCaseId) {
+    for (const f of store.listFindings(reusableCaseId, "overruled")) {
+      caseOverruledIds.add(f.findingId);
+      pushFinding(f);
+    }
+  }
+
+  const branchCases = store.listCases({
+    role: "reviewer",
+    kind: "review",
+    repo,
+    branch,
+    limit: MAX_BRANCH_CASES_FOR_OVERRULED,
+  });
+  for (const prevCase of branchCases) {
+    if (prevCase.caseId === reusableCaseId) continue;
+    const updatedMs = Date.parse(prevCase.updatedAt);
+    if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) continue;
+    for (const f of store.listFindings(prevCase.caseId, "overruled")) {
+      const normFile = normalizeFindingPath(f.file);
+      if (normFile !== null && !changedPathSet.has(normFile)) continue;
+      pushFinding(f);
+    }
+  }
+
+  return { overruledContext: out, caseOverruledIds };
+}
+
 function persistFindingsFromConclusion(
   store: SqliteV1Store,
   caseId: string,
@@ -111,12 +190,13 @@ function persistFindingsFromConclusion(
 ): void {
   for (const resolvedId of conclusion.resolved_prior_ids) {
     const prev = store.getFinding(caseId, resolvedId);
-    if (prev) {
+    if (prev && prev.status !== "overruled") {
       store.upsertFinding({ ...prev, lastRound: round, status: "resolved" });
     }
   }
   for (const f of conclusion.findings) {
     const prev = store.getFinding(caseId, f.id);
+    if (prev?.status === "overruled") continue;
     store.upsertFinding({
       caseId,
       findingId: f.id,
@@ -433,7 +513,27 @@ export async function handleReview(
     }
 
     // Step 4 & 5: Prepare review-loop state, spec, and dispatch
-    const openFindings = reusableCase ? store.listFindings(reusableCase.caseId, "open") : [];
+    const allReusableFindings = reusableCase ? store.listFindings(reusableCase.caseId) : [];
+    const activePriorFindings = allReusableFindings.filter(
+      (f) => f.status === "open" || f.status === "upheld",
+    );
+    const { overruledContext, caseOverruledIds } = collectBranchOverruledContext(
+      store,
+      repo,
+      branch,
+      reusableCase?.caseId ?? null,
+      changedFiles,
+    );
+    const priorArbs = reusableCase
+      ? store
+          .listCases({ role: "oracle", kind: "arbitrate", repo })
+          .filter(
+            (c) =>
+              c.planPath === reusableCase.caseId &&
+              c.status !== "running" &&
+              c.status !== "error",
+          ).length
+      : 0;
     const approvedPlan = store.findLatestCase({
       role: "oracle",
       kind: "plan",
@@ -450,7 +550,7 @@ export async function handleReview(
       round: reusableCase?.round ?? 0,
       lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
       lastVerdict: reusableCase ? "BLOCK" : null,
-      openFindings: openFindings.map((f) => ({
+      openFindings: activePriorFindings.map((f) => ({
         id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim, status: f.status,
       })),
       reviewer: prevTerminalHandle
@@ -463,7 +563,7 @@ export async function handleReview(
             dispatchId: lastRound?.orcaDispatchId ?? null,
           }
         : null,
-      arbitrations: 0,
+      arbitrations: priorArbs,
     };
     const loopCfg = {
       arbitrateAfter: reviewCfg.arbitrate_after,
@@ -534,9 +634,16 @@ export async function handleReview(
         changedFiles: changedFiles.map((f) => f.path),
         conclusionPath,
         approvedPlanPath: caseBaseRecord.planPath,
-        priorFindings: openFindings.map((f) => ({
-          id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
+        priorFindings: activePriorFindings.map((f) => ({
+          id: f.findingId,
+          severity: f.severity,
+          file: f.file,
+          line: f.line,
+          claim: f.claim,
+          status: f.status === "upheld" ? "upheld" : "open",
+          rulingReason: f.rulingReason,
         })),
+        overruledFindings: overruledContext,
         incrementalDiff,
         ...(retryErrors ? { retryErrors } : {}),
       });
@@ -689,8 +796,18 @@ export async function handleReview(
         );
       }
 
-      // Step 9, 10, 11: Apply valid conclusion & persist
-      const conclusion = validated.conclusion;
+      // Step 9, 10, 11: Apply valid conclusion & persist (preserving binding Oracle overruled rulings)
+      const upheldBlockerIds = new Set(
+        activePriorFindings
+          .filter((f) => f.status === "upheld" && f.severity === "blocker")
+          .map((f) => f.findingId),
+      );
+      const filteredConclusion = filterAlreadyOverruledFindings(
+        validated.conclusion,
+        caseOverruledIds,
+        upheldBlockerIds,
+      );
+      const conclusion = filteredConclusion.conclusion;
       const endIso = new Date().toISOString();
       const verdictStep = stepReviewLoop(
         loopState,

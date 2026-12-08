@@ -11821,8 +11821,45 @@ function evaluateLinesChanged(expr, totalLines) {
   if (m[1] === "<=") return totalLines <= threshold;
   return m[1] === "==" ? totalLines === threshold : false;
 }
+var GENERATED_BASENAMES = /* @__PURE__ */ new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "go.sum",
+  "gemfile.lock",
+  "poetry.lock",
+  "composer.lock"
+]);
+var GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.ts",
+  ".generated.js",
+  ".generated.mjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map"
+];
+function isGeneratedArtifactPath(filePath) {
+  const normalized = normalizePath(filePath).toLowerCase();
+  const slashIdx = normalized.lastIndexOf("/");
+  const base = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  if (GENERATED_BASENAMES.has(base)) return true;
+  return GENERATED_SUFFIXES.some((suffix) => base.endsWith(suffix));
+}
 function totalLinesChanged(files) {
   return files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+}
+function sourceLinesChanged(files) {
+  const nonGenerated = files.filter((f) => !isGeneratedArtifactPath(f.path));
+  const counted = nonGenerated.length > 0 ? nonGenerated : files;
+  return totalLinesChanged(counted);
 }
 function normalizePath(p) {
   return p.replace(/^\/+/, "").replace(/\\/g, "/");
@@ -11901,7 +11938,8 @@ function shouldReuseSession(policy, reviewState) {
   return true;
 }
 function decide(policy, input, glob) {
-  const lines = totalLinesChanged(input.changedFiles);
+  const rawLines = totalLinesChanged(input.changedFiles);
+  const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
   let matchedRule = null;
   let ruleIndex = -1;
   for (let i = 0; i < policy.rules.length; i++) {
@@ -11911,7 +11949,8 @@ function decide(policy, input, glob) {
       ruleIndex = i;
       break;
     }
-    if (matchesCondition(rule.when, input, lines, glob)) {
+    const linesForRule = rule.then.action === "skip" ? rawLines : nonGeneratedLines;
+    if (matchesCondition(rule.when, input, linesForRule, glob)) {
       matchedRule = rule;
       ruleIndex = i;
       break;

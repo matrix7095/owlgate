@@ -19,6 +19,8 @@ import {
 } from "../../src/kernel/review-loop.js";
 import {
   buildReviewerSpec,
+  filterAlreadyOverruledFindings,
+  filterGeneratedUnifiedDiff,
   validateReviewerConclusionSemantics,
 } from "../../src/kernel/roles.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
@@ -212,6 +214,56 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       expect.objectContaining({ kind: "escalate_human", exitCode: 3, closeTerminal: true }),
     );
   });
+
+  it("paces second auto-arbitration after round 4 and only gates arbitration pass on blocker findings", () => {
+    const reviewerRef = {
+      agent: "codex",
+      model: "gpt-6.2-astra",
+      family: "openai",
+      terminalHandle: "term_rev_2",
+      sessionId: "sess_2",
+      dispatchId: "ctx_2",
+    };
+
+    // After 1st arbitration upheld a finding (arbitrations=1), round 4 BLOCK allows a normal fix round
+    const afterArb1Round4 = stepReviewLoop(
+      baseState({ round: 4, arbitrations: 1 }),
+      { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
+      LOOP_CFG,
+    );
+    expect(afterArb1Round4.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: false });
+
+    // Round 5 BLOCK (with arbitrateAfter=3, maxRounds=6, arbitrations=1) triggers 2nd auto-arbitration
+    const afterArb1Round5 = stepReviewLoop(
+      baseState({ round: 5, arbitrations: 1 }),
+      { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
+      LOOP_CFG,
+    );
+    expect(afterArb1Round5.action.kind).toBe("trigger_arbitration");
+
+    // Arbitration overruling all blockers passes even when major/minor findings remain open/upheld
+    const withMajorAndBlocker = baseState({
+      round: 3,
+      openFindings: [
+        { id: "F1", severity: "blocker", file: "src/a.ts", line: 1, claim: "blocker", status: "open" },
+        { id: "F2", severity: "major", file: "src/a.ts", line: 2, claim: "non-blocking major", status: "open" },
+        { id: "F3", severity: "minor", file: "src/a.ts", line: 3, claim: "minor nit", status: "open" },
+      ],
+    });
+    const arbOnlyBlockerOverruled = stepReviewLoop(
+      withMajorAndBlocker,
+      {
+        type: "arbitration_ruled",
+        rulings: [{ findingId: "F1", ruling: "overruled", reason: "Speculative edge case" }],
+      },
+      LOOP_CFG,
+    );
+    expect(arbOnlyBlockerOverruled.action).toEqual({
+      kind: "pass_by_arbitration",
+      exitCode: 0,
+      closeTerminal: true,
+    });
+  });
 });
 
 describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => {
@@ -254,11 +306,106 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       headSha: SHA2,
       changedFiles: ["src/a.ts"],
       conclusionPath: "/tmp/c.json",
-      priorFindings: [{ id: "F1", severity: "blocker", file: "src/a.ts", line: 5, claim: "bug" }],
-      incrementalDiff: "+fixed\n",
+      priorFindings: [
+        {
+          id: "F1",
+          severity: "blocker",
+          file: "src/a.ts",
+          line: 5,
+          claim: "bug",
+          status: "upheld",
+          rulingReason: "Reproduced crash",
+        },
+      ],
+      overruledFindings: [
+        {
+          id: "F2",
+          severity: "blocker",
+          file: "src/a.ts",
+          line: 12,
+          claim: "speculative ENOSPC",
+          rulingReason: "Synthetic fault injection",
+        },
+      ],
+      incrementalDiff: [
+        "diff --git a/bin/owlgate-worker.bundle.mjs b/bin/owlgate-worker.bundle.mjs",
+        "--- a/bin/owlgate-worker.bundle.mjs",
+        "+++ b/bin/owlgate-worker.bundle.mjs",
+        "@@ -1 +1 @@",
+        `+${"x".repeat(20_000)}`,
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -1 +1 @@",
+        "+fixedSourceLine",
+      ].join("\n"),
     });
     expect(spec).toContain("Prior Round Open Findings");
+    expect(spec).toContain("upheld by Oracle");
+    expect(spec).toContain("Reproduced crash");
+    expect(spec).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
+    expect(spec).toContain("Synthetic fault injection");
+    expect(spec).toContain("+fixedSourceLine");
+    expect(spec).toContain("Omitted generated artifact diff(s): bin/owlgate-worker.bundle.mjs");
     expect(spec).toContain("/tmp/c.json");
+
+    // Generated-only diff is preserved rather than emptied
+    const bundleOnlyDiff = [
+      "diff --git a/bin/owlgate.bundle.mjs b/bin/owlgate.bundle.mjs",
+      "--- a/bin/owlgate.bundle.mjs",
+      "+++ b/bin/owlgate.bundle.mjs",
+      "@@ -1 +1 @@",
+      "+bundleChange",
+    ].join("\n");
+    expect(filterGeneratedUnifiedDiff(bundleOnlyDiff)).toContain("+bundleChange");
+
+    // Re-raising an already-overruled finding is stripped and flips BLOCK -> PASS if no upheld/new blockers remain
+    const filteredPass = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 12,
+            claim: "re-raised",
+            evidence: "same",
+            repro: null,
+            prior_id: "F2",
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      new Set(["F2"]),
+      new Set(["F1"]),
+    );
+    expect(filteredPass.ignoredOverruledIds).toEqual(["F2"]);
+    expect(filteredPass.conclusion.verdict).toBe("PASS");
+    expect(filteredPass.conclusion.findings).toEqual([]);
+
+    // Does NOT flip to PASS if an Oracle-upheld blocker is still unresolved
+    const stillBlockedByUpheld = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 12,
+            claim: "re-raised",
+            evidence: "same",
+            repro: null,
+            prior_id: "F2",
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      new Set(["F2"]),
+      new Set(["F1"]),
+    );
+    expect(stillBlockedByUpheld.conclusion.verdict).toBe("BLOCK");
   });
 });
 
@@ -605,6 +752,193 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         verifyStore.close();
       }
       expect(sha1).not.toBe(sha2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("carries upheld & overruled Oracle rulings into the next round and branch cases, arbitrates blockers only, and ignores re-raised overruled findings", async () => {
+    const { dir } = initRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-arb-ctx-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    const reviewSpecs: string[] = [];
+    const arbSpecs: string[] = [];
+    let reviewCall = 0;
+
+    try {
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude" },
+        ],
+        listModels: async (agent) =>
+          agent === "codex"
+            ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }]
+            : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+        listAgents: async () => [{ agent: "claude", state: "working", paneKey: "t:l" }],
+        showTerminal: async (handle) => ({ handle, status: "running" }),
+        closeTerminal: async (handle) => ({ ok: true, handle }),
+        workerStart: async (req) => {
+          const specText = readFileSync(req.specPath, "utf8");
+          const conclusionPath = extractConclusionPath(req.specPath);
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+          if (specText.includes("Review Task Metadata")) {
+            reviewSpecs.push(specText);
+            reviewCall += 1;
+            if (reviewCall === 1) {
+              writeFileSync(
+                conclusionPath,
+                JSON.stringify({
+                  verdict: "BLOCK",
+                  head_sha: curHead,
+                  summary: "Found 2 blockers and 1 major",
+                  findings: [
+                    {
+                      id: "F1",
+                      severity: "blocker",
+                      file: "app.ts",
+                      line: 1,
+                      claim: "Real null crash",
+                      evidence: "Line 1 dereferences null",
+                      repro: null,
+                      prior_id: null,
+                    },
+                    {
+                      id: "F2",
+                      severity: "major",
+                      file: "app.ts",
+                      line: 1,
+                      claim: "Style polish",
+                      evidence: "Non-blocking major",
+                      repro: null,
+                      prior_id: null,
+                    },
+                    {
+                      id: "F3",
+                      severity: "blocker",
+                      file: "app.ts",
+                      line: 1,
+                      claim: "Speculative disk full nit",
+                      evidence: "Hypothetical ENOSPC",
+                      repro: null,
+                      prior_id: null,
+                    },
+                  ],
+                  resolved_prior_ids: [],
+                }),
+                "utf8",
+              );
+            } else if (reviewCall === 2) {
+              // Reviewer confirms F1 fixed, but stubbornly re-raises already-overruled F3
+              writeFileSync(
+                conclusionPath,
+                JSON.stringify({
+                  verdict: "BLOCK",
+                  head_sha: curHead,
+                  summary: "F1 fixed, F3 still raised",
+                  findings: [
+                    {
+                      id: "F3",
+                      severity: "blocker",
+                      file: "app.ts",
+                      line: 1,
+                      claim: "Speculative disk full nit",
+                      evidence: "Still hypothetical",
+                      repro: null,
+                      prior_id: "F3",
+                    },
+                  ],
+                  resolved_prior_ids: ["F1"],
+                }),
+                "utf8",
+              );
+            } else {
+              writeFileSync(conclusionPath, JSON.stringify(makeConclusion("PASS", curHead)), "utf8");
+            }
+          } else {
+            arbSpecs.push(specText);
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                kind: "arbitrate",
+                result: "RULED",
+                rulings: [
+                  { finding_id: "F1", ruling: "upheld", reason: "Real crash on primary path" },
+                  { finding_id: "F3", ruling: "overruled", reason: "Speculative fault injection" },
+                ],
+              }),
+              "utf8",
+            );
+          }
+
+          return {
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: req.runId ?? `run_${reviewSpecs.length + arbSpecs.length}`,
+            taskId: `task_${reviewSpecs.length + arbSpecs.length}`,
+            dispatchId: `ctx_${reviewSpecs.length + arbSpecs.length}`,
+            terminal: req.terminal ?? `term_${reviewSpecs.length + arbSpecs.length}`,
+            state: "ready",
+            keptOpen: true,
+            notes: ["ready"],
+          };
+        },
+        workerRead: async (req) => ({
+          ok: true,
+          dispatchId: req.dispatchId,
+          workerState: "succeeded",
+          dispatchState: "completed",
+          activity: "done",
+          outcome: "succeeded",
+          attention: [],
+        }),
+      };
+
+      const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca };
+
+      // 1. Round 1 BLOCK (F1 blocker, F2 major, F3 blocker)
+      const r1 = await runCli(["review", "--json"], ctx);
+      expect(r1.exitCode).toBe(1);
+      const caseId = String(r1.output.data?.["caseId"]);
+
+      // 2. Oracle arbitration only receives blockers (F1, F3) — NOT major F2
+      const arbRes = await runCli(["oracle", "arbitrate", caseId, "--json"], ctx);
+      expect(arbRes.exitCode).toBe(1);
+      expect(arbSpecs[0]).toContain("[F1]");
+      expect(arbSpecs[0]).toContain("[F3]");
+      expect(arbSpecs[0]).not.toContain("[F2]");
+
+      // 3. Author fixes F1 and runs Round 2: spec carries F1 (upheld) and F3 (overruled);
+      //    re-raised overruled F3 is ignored and Round 2 passes directly!
+      writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
+      const r2 = await runCli(["review", "--json"], ctx);
+      expect(r2.exitCode).toBe(0);
+      expect(r2.output.data?.["verdict"]).toBe("PASS");
+      expect(reviewSpecs[1]).toContain("[F1] (blocker, upheld by Oracle)");
+      expect(reviewSpecs[1]).toContain("Real crash on primary path");
+      expect(reviewSpecs[1]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
+      expect(reviewSpecs[1]).toContain("[F3]");
+
+      const checkStore = new SqliteV1Store(dbPath);
+      try {
+        expect(checkStore.getFinding(caseId, "F1")?.status).toBe("resolved");
+        expect(checkStore.getFinding(caseId, "F3")?.status).toBe("overruled");
+      } finally {
+        checkStore.close();
+      }
+
+      // 4. Subsequent follow-up commit starts a new case on the same branch and inherits F3 overruled context
+      writeFileSync(join(dir, "app.ts"), "export const x = 'fixed-again';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "follow-up"], { cwd: dir, stdio: "ignore" });
+      const r3 = await runCli(["review", "--json"], ctx);
+      expect(r3.exitCode).toBe(0);
+      expect(reviewSpecs[2]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
+      expect(reviewSpecs[2]).toContain("Speculative disk full nit");
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

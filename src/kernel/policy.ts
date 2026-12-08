@@ -125,8 +125,56 @@ export function evaluateLinesChanged(expr: string, totalLines: number): boolean 
   return m[1] === "==" ? totalLines === threshold : false;
 }
 
+const GENERATED_BASENAMES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "go.sum",
+  "gemfile.lock",
+  "poetry.lock",
+  "composer.lock",
+]);
+
+const GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.ts",
+  ".generated.js",
+  ".generated.mjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map",
+] as const;
+
+/** Identify generated bundles, lockfiles, and codegen artifacts whose churn should not inflate diff-size thresholds or crowd out source diffs. */
+export function isGeneratedArtifactPath(filePath: string): boolean {
+  const normalized = normalizePath(filePath).toLowerCase();
+  const slashIdx = normalized.lastIndexOf("/");
+  const base = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  if (GENERATED_BASENAMES.has(base)) return true;
+  return GENERATED_SUFFIXES.some((suffix) => base.endsWith(suffix));
+}
+
 export function totalLinesChanged(files: readonly ChangedFileStat[]): number {
   return files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+}
+
+/**
+ * Count changed lines excluding generated artifacts (bundles, lockfiles, codegen)
+ * when non-generated source files are present. Used for non-skip escalation rules
+ * (e.g. `lines_changed: ">800"` -> `effort: xhigh`), while `skip` rules always use
+ * raw `totalLinesChanged` to remain fail-closed.
+ */
+export function sourceLinesChanged(files: readonly ChangedFileStat[]): number {
+  const nonGenerated = files.filter((f) => !isGeneratedArtifactPath(f.path));
+  const counted = nonGenerated.length > 0 ? nonGenerated : files;
+  return totalLinesChanged(counted);
 }
 
 function normalizePath(p: string): string {
@@ -241,7 +289,8 @@ export function decide(
   input: PolicyInput,
   glob: GlobMatcher,
 ): PolicyDecision {
-  const lines = totalLinesChanged(input.changedFiles);
+  const rawLines = totalLinesChanged(input.changedFiles);
+  const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
   let matchedRule: PolicyRule | null = null;
   let ruleIndex = -1;
 
@@ -252,7 +301,8 @@ export function decide(
       ruleIndex = i;
       break;
     }
-    if (matchesCondition(rule.when, input, lines, glob)) {
+    const linesForRule = rule.then.action === "skip" ? rawLines : nonGeneratedLines;
+    if (matchesCondition(rule.when, input, linesForRule, glob)) {
       matchedRule = rule;
       ruleIndex = i;
       break;
