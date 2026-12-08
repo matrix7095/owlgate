@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
@@ -185,17 +185,38 @@ export async function resolveSessionIdForTerminal(
   }
 }
 
-async function lookupPaneForHandle(
+async function lookupTerminalInfo(
   ctx: Pick<CliRuntimeContext, "orca"> & { readonly cwd?: string },
   handle: string,
-): Promise<string | undefined> {
+): Promise<{ readonly paneKey?: string; readonly worktreeId?: string } | undefined> {
   try {
     const info = ctx.orca?.showTerminal
       ? await ctx.orca.showTerminal(handle)
       : await new OrcaCliPort(ctx.cwd ? { defaultCwd: ctx.cwd } : {}).showTerminal(handle);
-    return info?.paneKey?.trim() || undefined;
+    if (!info) return undefined;
+    const paneKey = info.paneKey?.trim() || undefined;
+    const worktreeId = info.worktreeId?.trim() || undefined;
+    return { ...(paneKey ? { paneKey } : {}), ...(worktreeId ? { worktreeId } : {}) };
   } catch {
     return undefined;
+  }
+}
+
+async function listAgentsInWorktree(
+  ctx: Pick<CliRuntimeContext, "orca">,
+  worktreeId: string,
+): Promise<readonly OrcaWorktreeAgent[]> {
+  if (ctx.orca?.listAgents) {
+    try {
+      return await ctx.orca.listAgents(worktreeId);
+    } catch {
+      return [];
+    }
+  }
+  try {
+    return listOrcaWorktreeAgents(worktreeId);
+  } catch {
+    return [];
   }
 }
 
@@ -203,34 +224,26 @@ export async function resolveAuthor(
   ctx: Pick<CliRuntimeContext, "orca" | "env"> & { readonly cwd?: string },
   explicitFromTerminal?: string,
 ): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
-  let agents: readonly OrcaWorktreeAgent[] = [];
-  if (ctx.orca?.listAgents) {
-    try {
-      agents = await ctx.orca.listAgents("current");
-    } catch {
-      agents = [];
-    }
-  } else {
-    try {
-      agents = listOrcaWorktreeAgents("current");
-    } catch {
-      agents = [];
-    }
-  }
-  if (agents.length === 0) return { authorAgent: null, authorFamily: null };
   const env = ctx.env ?? process.env;
   const explicit = explicitFromTerminal?.trim();
   if (explicit) {
-    const callerPane = await lookupPaneForHandle(ctx, explicit);
-    const matched = callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined;
+    const termInfo = await lookupTerminalInfo(ctx, explicit);
+    if (!termInfo?.paneKey) return { authorAgent: null, authorFamily: null };
+    const agents = await listAgentsInWorktree(ctx, termInfo.worktreeId ?? "current");
+    const matched = agents.find((a) => a.paneKey === termInfo.paneKey);
     const authorAgent = matched?.agent ?? null;
     return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
   }
   let callerPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
+  let targetWorktree = "current";
   const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || undefined;
   if (!callerPane && envHandle) {
-    callerPane = await lookupPaneForHandle(ctx, envHandle);
+    const termInfo = await lookupTerminalInfo(ctx, envHandle);
+    callerPane = termInfo?.paneKey;
+    if (termInfo?.worktreeId) targetWorktree = termInfo.worktreeId;
   }
+  const agents = await listAgentsInWorktree(ctx, targetWorktree);
+  if (agents.length === 0) return { authorAgent: null, authorFamily: null };
   const hasCallerHint = Boolean(env["ORCA_PANE_KEY"]?.trim() || envHandle);
   const matched = hasCallerHint
     ? (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined)
@@ -239,18 +252,84 @@ export async function resolveAuthor(
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
 }
 
-function readPolicyRawAtRef(repoRoot: string, ref: string | null): string | null {
+type GitTreeBlobResult =
+  | { readonly status: "found"; readonly blobSha: string }
+  | { readonly status: "absent" }
+  | { readonly status: "broken"; readonly reason: string };
+
+function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): GitTreeBlobResult {
+  let current = relPath.replace(/^\/+/, "");
+  let followedSymlink = false;
+  for (let depth = 0; depth < 8; depth += 1) {
+    let line = "";
+    try {
+      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", current]).trim();
+    } catch {
+      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+    }
+    if (!line) {
+      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+    }
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m || m[2] !== "blob") {
+      return { status: "broken", reason: `Expected blob at ${current}` };
+    }
+    const mode = m[1]!;
+    const blobSha = m[3]!;
+    if (mode !== "120000") return { status: "found", blobSha };
+    followedSymlink = true;
+    let linkTarget = "";
+    try {
+      linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", blobSha]).trim();
+    } catch {
+      return { status: "broken", reason: `Unreadable symlink at ${current}` };
+    }
+    if (!linkTarget || linkTarget.startsWith("/")) {
+      return { status: "broken", reason: `Absolute or empty symlink at ${current}` };
+    }
+    const dir = posix.dirname(current);
+    const joined = posix.normalize(dir === "." ? linkTarget : posix.join(dir, linkTarget));
+    if (joined === ".." || joined.startsWith("../") || joined.startsWith("/")) {
+      return { status: "broken", reason: `Symlink escapes repository at ${current}` };
+    }
+    current = joined;
+  }
+  return { status: "broken", reason: `Symlink loop at ${relPath}` };
+}
+
+export function readGitFileAtRef(
+  repoRoot: string,
+  ref: string,
+  relPath: string,
+): { readonly status: "found"; readonly raw: string; readonly blobSha: string } | { readonly status: "absent" } | { readonly status: "broken"; readonly reason: string } {
+  const res = resolveGitTreeBlob(repoRoot, ref, relPath);
+  if (res.status !== "found") return res;
+  try {
+    return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", res.blobSha]), blobSha: res.blobSha };
+  } catch {
+    return { status: "broken", reason: `Unable to read blob ${res.blobSha}` };
+  }
+}
+
+function resolveEffectivePolicyBlobAtRef(repoRoot: string, ref: string | null): { readonly status: "found"; readonly raw: string; readonly key: string } | { readonly status: "broken"; readonly reason: string } | null {
   if (ref) {
     for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      try {
-        return runGitRaw(repoRoot, ["show", `${ref}:${rel}`]);
-      } catch {
-        // File absent in this revision; try next fallback.
+      const res = resolveGitTreeBlob(repoRoot, ref, rel);
+      if (res.status === "broken") return res;
+      if (res.status === "found") {
+        try {
+          return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", res.blobSha]), key: res.blobSha };
+        } catch {
+          return { status: "broken", reason: `Unable to read blob ${res.blobSha}` };
+        }
       }
     }
   }
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : null;
+  if (packaged && existsSync(packaged)) {
+    return { status: "found", raw: readFileSync(packaged, "utf8"), key: `packaged:${packaged}` };
+  }
+  return null;
 }
 
 function parsePolicyRaw(raw: string): OwlGatePolicy | null {
@@ -266,12 +345,15 @@ export function resolvePolicyForRef(
   repoRoot: string,
   ref: string,
 ): { readonly ok: true; readonly policy: OwlGatePolicy } | { readonly ok: false; readonly error: string } {
-  const raw = readPolicyRawAtRef(repoRoot, ref);
-  if (!raw) {
+  const res = resolveEffectivePolicyBlobAtRef(repoRoot, ref);
+  if (!res) {
     return { ok: false, error: `Unable to load policy for commit ${ref.slice(0, 7)}` };
   }
+  if (res.status === "broken") {
+    return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${res.reason}` };
+  }
   try {
-    const checked = validateOwlGatePolicy(parseYaml(raw));
+    const checked = validateOwlGatePolicy(parseYaml(res.raw));
     if (checked.ok) return { ok: true, policy: checked.value };
     return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
   } catch (err) {
@@ -281,14 +363,46 @@ export function resolvePolicyForRef(
 
 function readL2RulesRawAtRef(repoRoot: string, ref: string | null): string | null {
   if (ref) {
-    try {
-      return runGitRaw(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]);
-    } catch {
-      // File absent in this revision; fall back to packaged default.
-    }
+    const res = readGitFileAtRef(repoRoot, ref, "policy/l2-rules.yaml");
+    if (res.status === "found") return res.raw;
+    if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : null;
+}
+
+function resolveRefPolicyAndL2Keys(
+  repoRoot: string,
+  ref: string,
+): { readonly policyKey: string; readonly l2Key: string } | null {
+  let out = "";
+  try {
+    out = runGitRaw(repoRoot, [
+      "ls-tree",
+      ref,
+      "--",
+      POLICY_REL_PATH,
+      "policy/default.yaml",
+      "policy/l2-rules.yaml",
+    ]).trim();
+  } catch {
+    return null;
+  }
+  const entries = new Map<string, { readonly mode: string; readonly sha: string }>();
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^(\d{6})\s+blob\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+    if (m) entries.set(m[3]!, { mode: m[1]!, sha: m[2]! });
+  }
+  const keyFor = (rel: string): string | null => {
+    const e = entries.get(rel);
+    if (!e) return null;
+    if (e.mode !== "120000") return e.sha;
+    const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
+    return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
+  };
+  const policyKey = keyFor(POLICY_REL_PATH) ?? keyFor("policy/default.yaml") ?? "packaged:policy";
+  const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
+  return { policyKey, l2Key };
 }
 
 export function resolvePolicyDiffForRange(
@@ -298,39 +412,35 @@ export function resolvePolicyDiffForRange(
   workingCopyPolicy?: OwlGatePolicy,
 ): PolicyRelaxationInput | undefined {
   if (baseSha && targetRef !== null) {
-    try {
-      const touched = runGitRaw(repoRoot, [
-        "diff",
-        "--name-only",
-        "--no-renames",
-        baseSha,
-        targetRef,
-        "--",
-        POLICY_REL_PATH,
-        "policy/default.yaml",
-        "policy/l2-rules.yaml",
-      ]).trim();
-      if (touched.length === 0) return undefined;
-    } catch {
-      // Fall through to explicit blob comparison.
+    const prevKeys = resolveRefPolicyAndL2Keys(repoRoot, baseSha);
+    const nextKeys = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
+    if (
+      prevKeys &&
+      nextKeys &&
+      prevKeys.policyKey === nextKeys.policyKey &&
+      prevKeys.l2Key === nextKeys.l2Key
+    ) {
+      return undefined;
     }
   }
-  const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
-  if (!prevRaw) return undefined;
+  const prevRes = resolveEffectivePolicyBlobAtRef(repoRoot, baseSha);
+  if (!prevRes || prevRes.status !== "found") return undefined;
   if (targetRef !== null) {
-    const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
+    const nextRes = resolveEffectivePolicyBlobAtRef(repoRoot, targetRef);
     const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
     const nextL2 = readL2RulesRawAtRef(repoRoot, targetRef);
     const l2Changed = prevL2 !== nextL2;
-    if (!nextRaw || (prevRaw === nextRaw && !l2Changed)) return undefined;
-    const previous = parsePolicyRaw(prevRaw);
-    const next = parsePolicyRaw(nextRaw);
+    if (!nextRes || nextRes.status !== "found" || (prevRes.raw === nextRes.raw && !l2Changed)) {
+      return undefined;
+    }
+    const previous = parsePolicyRaw(prevRes.raw);
+    const next = parsePolicyRaw(nextRes.raw);
     return previous && next
       ? { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) }
       : undefined;
   }
   if (!workingCopyPolicy) return undefined;
-  const previous = parsePolicyRaw(prevRaw);
+  const previous = parsePolicyRaw(prevRes.raw);
   if (!previous) return undefined;
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   const workingL2Path = join(repoRoot, "policy", "l2-rules.yaml");

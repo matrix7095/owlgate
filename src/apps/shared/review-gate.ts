@@ -12,7 +12,6 @@ import {
   resolvePrimaryRepoName,
   resolveRepoRoot,
   runGit,
-  runGitRaw,
 } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
@@ -20,6 +19,7 @@ import { decide, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk, type L2RuleSet } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles,
+  readGitFileAtRef,
   resolvePolicyDiffForRange,
   resolvePolicyForRef,
   resolveReviewBaseSha,
@@ -202,19 +202,17 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       };
       let l2Rules: L2RuleSet;
       if (input.targetHeadSha) {
-        let rawL2: string | null = null;
-        try {
-          rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
-        } catch {
-          rawL2 = null;
-        }
-        if (rawL2 !== null) {
+        const l2Entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
+        if (l2Entry.status === "found") {
           try {
-            l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+            l2Rules = parseL2RulesYaml(l2Entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
           } catch {
             gateRelaxed = true;
             l2Rules = loadPackagedOrEmptyL2();
           }
+        } else if (l2Entry.status === "broken") {
+          gateRelaxed = true;
+          l2Rules = loadPackagedOrEmptyL2();
         } else {
           l2Rules = loadPackagedOrEmptyL2();
         }

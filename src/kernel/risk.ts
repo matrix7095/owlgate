@@ -151,20 +151,6 @@ function isGlobPatternCovered(
   return false;
 }
 
-function canonicalRuleSignature(rule: PolicyRule): string {
-  const thenSig = { action: rule.then.action };
-  if ("default" in rule) return JSON.stringify({ kind: "default", then: thenSig });
-  return JSON.stringify({
-    kind: "when",
-    event: rule.when.event ?? null,
-    risk: rule.when.risk ?? null,
-    lines_changed: rule.when.lines_changed ?? null,
-    only: Boolean(rule.when.only),
-    paths: rule.when.paths ? [...rule.when.paths].sort() : null,
-    then: thenSig,
-  });
-}
-
 function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule, glob?: GlobMatcher): boolean {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev) return true;
@@ -183,6 +169,29 @@ function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule, glob?: GlobMatche
   return true;
 }
 
+function isNonSkipGuardPreserved(
+  prevGuard: PolicyRule,
+  nextGuard: PolicyRule,
+  glob?: GlobMatcher,
+): boolean {
+  if (prevGuard.then.action === "skip" || nextGuard.then.action === "skip") return false;
+  if (prevGuard.then.action === "human" && nextGuard.then.action !== "human") return false;
+  if ("default" in nextGuard) return true;
+  if (!("when" in prevGuard) || !("when" in nextGuard)) return false;
+  if (nextGuard.when.event !== undefined && nextGuard.when.event !== prevGuard.when.event) return false;
+  if (nextGuard.when.risk !== undefined && nextGuard.when.risk !== prevGuard.when.risk) return false;
+  if (!isLinesConditionSubset(nextGuard.when.lines_changed, prevGuard.when.lines_changed)) return false;
+  if (nextGuard.when.only && !prevGuard.when.only) return false;
+  if (
+    nextGuard.when.paths !== undefined &&
+    (prevGuard.when.paths === undefined ||
+      !prevGuard.when.paths.every((pp) => nextGuard.when.paths!.some((np) => isGlobPatternCovered(np, pp, glob))))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function hasAddedOrBroadenedSkipRule(
   previous: OwlGatePolicy,
   next: OwlGatePolicy,
@@ -191,16 +200,14 @@ function hasAddedOrBroadenedSkipRule(
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni]!;
     if (nr.then.action !== "skip") continue;
-    const nextBeforeNonSkip = new Set(
-      next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map(canonicalRuleSignature),
-    );
+    const nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
     const covered = previous.rules.some(
       (pr, pi) =>
         isSkipRuleCovered(pr, nr, glob) &&
         previous.rules
           .slice(0, pi)
           .filter((r) => r.then.action !== "skip")
-          .every((r) => nextBeforeNonSkip.has(canonicalRuleSignature(r))),
+          .every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob))),
     );
     if (!covered) return true;
   }

@@ -679,7 +679,11 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
 
       // F9: ordinary L0 unmatched rule labels as 默认规则, not 内核L2强制
       writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml.replace("rules: [{ when: { risk: L2 }, then: { action: human } }, { default: null, then: { action: review } }]", "rules: [{ when: { risk: L2 }, then: { action: human } }]"), "utf8");
-      const preview = await runCli(["why", "--repo-root", repo], { cwd: repo });
+      const preview = await runCli(["why", "--repo-root", repo], {
+        cwd: repo,
+        env: {},
+        orca: { listInstalledAgents: async () => [], listModels: async () => [], listAgents: async () => [] },
+      });
       const summary = String((preview.output.data as Record<string, unknown> | undefined)?.["summary"] ?? "");
       expect(summary).toContain("默认规则");
       expect(summary).not.toContain("内核L2强制");

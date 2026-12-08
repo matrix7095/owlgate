@@ -1163,9 +1163,9 @@ var require_parse = __commonJS({
                 const idx = prev.value.lastIndexOf("[");
                 const pre = prev.value.slice(0, idx);
                 const rest2 = prev.value.slice(idx + 2);
-                const posix = POSIX_REGEX_SOURCE[rest2];
-                if (posix) {
-                  prev.value = pre + posix;
+                const posix2 = POSIX_REGEX_SOURCE[rest2];
+                if (posix2) {
+                  prev.value = pre + posix2;
                   state.backtrack = true;
                   advance();
                   if (!bos.output && tokens.indexOf(prev) === 1) {
@@ -1682,7 +1682,7 @@ var require_picomatch = __commonJS({
         throw new TypeError("Expected pattern to be a non-empty string");
       }
       const opts = options || {};
-      const posix = opts.windows;
+      const posix2 = opts.windows;
       const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
       const state = regex.state;
       delete regex.state;
@@ -1692,8 +1692,8 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
       }
       const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix });
-        const result = { glob, state, regex, posix, input, output, match, isMatch };
+        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
+        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
         if (typeof opts.onResult === "function") {
           opts.onResult(result);
         }
@@ -1718,7 +1718,7 @@ var require_picomatch = __commonJS({
       }
       return matcher;
     };
-    picomatch2.test = (input, regex, options, { glob, posix } = {}) => {
+    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
       if (typeof input !== "string") {
         throw new TypeError("Expected input to be a string");
       }
@@ -1726,7 +1726,7 @@ var require_picomatch = __commonJS({
         return { isMatch: false, output: "" };
       }
       const opts = options || {};
-      const format = opts.format || (posix ? utils.toPosixSlashes : null);
+      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
       let match = input === glob;
       let output = match && format ? format(input) : input;
       if (match === false) {
@@ -1735,16 +1735,16 @@ var require_picomatch = __commonJS({
       }
       if (match === false || opts.capture === true) {
         if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch2.matchBase(input, regex, options, posix);
+          match = picomatch2.matchBase(input, regex, options, posix2);
         } else {
           match = regex.exec(output);
         }
       }
       return { isMatch: Boolean(match), match, output };
     };
-    picomatch2.matchBase = (input, glob, options, posix = options && options.windows) => {
+    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
       const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix }));
+      return regex.test(utils.basename(input, { windows: posix2 }));
     };
     picomatch2.isMatch = (str, patterns, options) => picomatch2(patterns, options)(str);
     picomatch2.parse = (pattern, options) => {
@@ -12236,19 +12236,6 @@ function isGlobPatternCovered(prevPattern, nextPattern, glob) {
   }
   return false;
 }
-function canonicalRuleSignature(rule) {
-  const thenSig = { action: rule.then.action };
-  if ("default" in rule) return JSON.stringify({ kind: "default", then: thenSig });
-  return JSON.stringify({
-    kind: "when",
-    event: rule.when.event ?? null,
-    risk: rule.when.risk ?? null,
-    lines_changed: rule.when.lines_changed ?? null,
-    only: Boolean(rule.when.only),
-    paths: rule.when.paths ? [...rule.when.paths].sort() : null,
-    then: thenSig
-  });
-}
 function isSkipRuleCovered(prev, next, glob) {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev) return true;
@@ -12262,15 +12249,27 @@ function isSkipRuleCovered(prev, next, glob) {
   }
   return true;
 }
+function isNonSkipGuardPreserved(prevGuard, nextGuard, glob) {
+  if (prevGuard.then.action === "skip" || nextGuard.then.action === "skip") return false;
+  if (prevGuard.then.action === "human" && nextGuard.then.action !== "human") return false;
+  if ("default" in nextGuard) return true;
+  if (!("when" in prevGuard) || !("when" in nextGuard)) return false;
+  if (nextGuard.when.event !== void 0 && nextGuard.when.event !== prevGuard.when.event) return false;
+  if (nextGuard.when.risk !== void 0 && nextGuard.when.risk !== prevGuard.when.risk) return false;
+  if (!isLinesConditionSubset(nextGuard.when.lines_changed, prevGuard.when.lines_changed)) return false;
+  if (nextGuard.when.only && !prevGuard.when.only) return false;
+  if (nextGuard.when.paths !== void 0 && (prevGuard.when.paths === void 0 || !prevGuard.when.paths.every((pp) => nextGuard.when.paths.some((np) => isGlobPatternCovered(np, pp, glob))))) {
+    return false;
+  }
+  return true;
+}
 function hasAddedOrBroadenedSkipRule(previous, next, glob) {
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni];
     if (nr.then.action !== "skip") continue;
-    const nextBeforeNonSkip = new Set(
-      next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map(canonicalRuleSignature)
-    );
+    const nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
     const covered = previous.rules.some(
-      (pr, pi) => isSkipRuleCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((r) => nextBeforeNonSkip.has(canonicalRuleSignature(r)))
+      (pr, pi) => isSkipRuleCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob)))
     );
     if (!covered) return true;
   }
@@ -12374,7 +12373,7 @@ function assessRisk(input, rules, glob) {
 // src/apps/cli/commands/review-helpers.ts
 var import_yaml3 = __toESM(require_dist(), 1);
 import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join6 } from "node:path";
+import { join as join6, posix } from "node:path";
 
 // src/adapters/orca-cli/index.ts
 import { spawnSync } from "node:child_process";
@@ -12505,17 +12504,73 @@ function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   }
   return out;
 }
-function readPolicyRawAtRef(repoRoot, ref) {
+function resolveGitTreeBlob(repoRoot, ref, relPath) {
+  let current = relPath.replace(/^\/+/, "");
+  let followedSymlink = false;
+  for (let depth = 0; depth < 8; depth += 1) {
+    let line = "";
+    try {
+      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", current]).trim();
+    } catch {
+      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+    }
+    if (!line) {
+      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+    }
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m || m[2] !== "blob") {
+      return { status: "broken", reason: `Expected blob at ${current}` };
+    }
+    const mode = m[1];
+    const blobSha = m[3];
+    if (mode !== "120000") return { status: "found", blobSha };
+    followedSymlink = true;
+    let linkTarget = "";
+    try {
+      linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", blobSha]).trim();
+    } catch {
+      return { status: "broken", reason: `Unreadable symlink at ${current}` };
+    }
+    if (!linkTarget || linkTarget.startsWith("/")) {
+      return { status: "broken", reason: `Absolute or empty symlink at ${current}` };
+    }
+    const dir = posix.dirname(current);
+    const joined = posix.normalize(dir === "." ? linkTarget : posix.join(dir, linkTarget));
+    if (joined === ".." || joined.startsWith("../") || joined.startsWith("/")) {
+      return { status: "broken", reason: `Symlink escapes repository at ${current}` };
+    }
+    current = joined;
+  }
+  return { status: "broken", reason: `Symlink loop at ${relPath}` };
+}
+function readGitFileAtRef(repoRoot, ref, relPath) {
+  const res = resolveGitTreeBlob(repoRoot, ref, relPath);
+  if (res.status !== "found") return res;
+  try {
+    return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", res.blobSha]), blobSha: res.blobSha };
+  } catch {
+    return { status: "broken", reason: `Unable to read blob ${res.blobSha}` };
+  }
+}
+function resolveEffectivePolicyBlobAtRef(repoRoot, ref) {
   if (ref) {
     for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      try {
-        return runGitRaw(repoRoot, ["show", `${ref}:${rel}`]);
-      } catch {
+      const res = resolveGitTreeBlob(repoRoot, ref, rel);
+      if (res.status === "broken") return res;
+      if (res.status === "found") {
+        try {
+          return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", res.blobSha]), key: res.blobSha };
+        } catch {
+          return { status: "broken", reason: `Unable to read blob ${res.blobSha}` };
+        }
       }
     }
   }
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
+  if (packaged && existsSync5(packaged)) {
+    return { status: "found", raw: readFileSync4(packaged, "utf8"), key: `packaged:${packaged}` };
+  }
+  return null;
 }
 function parsePolicyRaw(raw) {
   try {
@@ -12526,12 +12581,15 @@ function parsePolicyRaw(raw) {
   }
 }
 function resolvePolicyForRef(repoRoot, ref) {
-  const raw = readPolicyRawAtRef(repoRoot, ref);
-  if (!raw) {
+  const res = resolveEffectivePolicyBlobAtRef(repoRoot, ref);
+  if (!res) {
     return { ok: false, error: `Unable to load policy for commit ${ref.slice(0, 7)}` };
   }
+  if (res.status === "broken") {
+    return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${res.reason}` };
+  }
   try {
-    const checked = validateOwlGatePolicy2((0, import_yaml3.parse)(raw));
+    const checked = validateOwlGatePolicy2((0, import_yaml3.parse)(res.raw));
     if (checked.ok) return { ok: true, policy: checked.value };
     return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
   } catch (err) {
@@ -12540,46 +12598,67 @@ function resolvePolicyForRef(repoRoot, ref) {
 }
 function readL2RulesRawAtRef(repoRoot, ref) {
   if (ref) {
-    try {
-      return runGitRaw(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]);
-    } catch {
-    }
+    const res = readGitFileAtRef(repoRoot, ref, "policy/l2-rules.yaml");
+    if (res.status === "found") return res.raw;
+    if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
 }
+function resolveRefPolicyAndL2Keys(repoRoot, ref) {
+  let out = "";
+  try {
+    out = runGitRaw(repoRoot, [
+      "ls-tree",
+      ref,
+      "--",
+      POLICY_REL_PATH,
+      "policy/default.yaml",
+      "policy/l2-rules.yaml"
+    ]).trim();
+  } catch {
+    return null;
+  }
+  const entries = /* @__PURE__ */ new Map();
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^(\d{6})\s+blob\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+    if (m) entries.set(m[3], { mode: m[1], sha: m[2] });
+  }
+  const keyFor = (rel) => {
+    const e = entries.get(rel);
+    if (!e) return null;
+    if (e.mode !== "120000") return e.sha;
+    const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
+    return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
+  };
+  const policyKey = keyFor(POLICY_REL_PATH) ?? keyFor("policy/default.yaml") ?? "packaged:policy";
+  const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
+  return { policyKey, l2Key };
+}
 function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPolicy) {
   if (baseSha && targetRef !== null) {
-    try {
-      const touched = runGitRaw(repoRoot, [
-        "diff",
-        "--name-only",
-        "--no-renames",
-        baseSha,
-        targetRef,
-        "--",
-        POLICY_REL_PATH,
-        "policy/default.yaml",
-        "policy/l2-rules.yaml"
-      ]).trim();
-      if (touched.length === 0) return void 0;
-    } catch {
+    const prevKeys = resolveRefPolicyAndL2Keys(repoRoot, baseSha);
+    const nextKeys = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
+    if (prevKeys && nextKeys && prevKeys.policyKey === nextKeys.policyKey && prevKeys.l2Key === nextKeys.l2Key) {
+      return void 0;
     }
   }
-  const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
-  if (!prevRaw) return void 0;
+  const prevRes = resolveEffectivePolicyBlobAtRef(repoRoot, baseSha);
+  if (!prevRes || prevRes.status !== "found") return void 0;
   if (targetRef !== null) {
-    const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
+    const nextRes = resolveEffectivePolicyBlobAtRef(repoRoot, targetRef);
     const prevL22 = readL2RulesRawAtRef(repoRoot, baseSha);
     const nextL22 = readL2RulesRawAtRef(repoRoot, targetRef);
     const l2Changed2 = prevL22 !== nextL22;
-    if (!nextRaw || prevRaw === nextRaw && !l2Changed2) return void 0;
-    const previous2 = parsePolicyRaw(prevRaw);
-    const next = parsePolicyRaw(nextRaw);
+    if (!nextRes || nextRes.status !== "found" || prevRes.raw === nextRes.raw && !l2Changed2) {
+      return void 0;
+    }
+    const previous2 = parsePolicyRaw(prevRes.raw);
+    const next = parsePolicyRaw(nextRes.raw);
     return previous2 && next ? { previous: previous2, next, ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {} } : void 0;
   }
   if (!workingCopyPolicy) return void 0;
-  const previous = parsePolicyRaw(prevRaw);
+  const previous = parsePolicyRaw(prevRes.raw);
   if (!previous) return void 0;
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   const workingL2Path = join6(repoRoot, "policy", "l2-rules.yaml");
@@ -12722,19 +12801,17 @@ function evaluateLocalReviewGate(input) {
       };
       let l2Rules;
       if (input.targetHeadSha) {
-        let rawL2 = null;
-        try {
-          rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
-        } catch {
-          rawL2 = null;
-        }
-        if (rawL2 !== null) {
+        const l2Entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
+        if (l2Entry.status === "found") {
           try {
-            l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+            l2Rules = parseL2RulesYaml(l2Entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
           } catch {
             gateRelaxed = true;
             l2Rules = loadPackagedOrEmptyL2();
           }
+        } else if (l2Entry.status === "broken") {
+          gateRelaxed = true;
+          l2Rules = loadPackagedOrEmptyL2();
         } else {
           l2Rules = loadPackagedOrEmptyL2();
         }

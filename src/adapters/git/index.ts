@@ -310,7 +310,7 @@ export function installPrePushHook(repoRoot: string): {
   if (existsSync(lefthookPath)) {
     const raw = readFileSync(lefthookPath, "utf8");
     if (!raw.includes("owlgate check-push")) {
-      const addition = `\npre-push:\n  commands:\n    owlgate:\n      run: owlgate check-push --stdin\n`;
+      const addition = `\npre-push:\n  commands:\n    owlgate:\n      use_stdin: true\n      run: owlgate check-push --stdin {1} {2}\n`;
       writeFileSync(lefthookPath, `${raw.trimEnd()}${addition}`, "utf8");
     }
     return { mode: "lefthook", path: lefthookPath };
