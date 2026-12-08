@@ -1361,7 +1361,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       // CLI config path / config show / status --include-policy all align on primaryPolicy
       const cfgPath = await runCli(["config", "path", "--repo-root", realChild, "--json"], { cwd: realChild, env: envBase });
       expect(cfgPath.exitCode).toBe(0);
-      expect(cfgPath.output.data).toEqual({ scope: "repo", path: primaryPolicy, exists: true });
+      expect(cfgPath.output.data).toEqual({ scope: "repo", path: primaryPolicy, exists: true, repoRoot: realChild });
 
       const cfgShow = await runCli(["config", "show", "--repo-root", realChild, "--json"], { cwd: realChild, env: envBase });
       expect(cfgShow.exitCode).toBe(0);
@@ -1538,7 +1538,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       const pathBefore = await runCli(["config", "path", "--repo-root", realChildA, "--json"], { cwd: realChildA, env: envAbsent });
       expect(pathBefore.exitCode).toBe(0);
-      expect(pathBefore.output.data).toEqual({ scope: "repo", path: expectedFirstPath, exists: false });
+      expect(pathBefore.output.data).toEqual({ scope: "repo", path: expectedFirstPath, exists: false, repoRoot: realChildA });
 
       const firstSet = await runCli(
         ["config", "set", "--scope", "repo", "--repo-root", realChildA, "review.max_rounds", "9", "--json"],

@@ -21760,6 +21760,8 @@ function parseGlobalPolicyPayload(raw) {
   });
 }
 var isPolicyConflict = (res) => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
+var REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1e3;
+var remoteRootProbeCache = /* @__PURE__ */ new Map();
 async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
   const listReposMeta = options.ops?.listRepos ? async (e) => ({
@@ -21930,11 +21932,23 @@ async function buildPairedEnvSnapshot(envName, options) {
   }
   if (repoDiscovery.fromWorkspaceFallback && !isLegacyV0Cli && repos.length > 0) {
     const normTarget = targetRepo ? normRepoPathKey(targetRepo) : "";
+    const nowMs = Date.now();
     for (const r of repos) {
       const normR = normRepoPathKey(r.path);
       if (effectiveHiddenPaths.has(normR)) continue;
       if (normTarget && normR === normTarget) {
-        if (activeIsNonGitOrNestedSubdir) markHiddenPath(r.path);
+        if (activeIsNonGitOrNestedSubdir) {
+          markHiddenPath(r.path);
+          remoteRootProbeCache.set(`${options.hostId}\0${normR}`, { valid: false, atMs: nowMs });
+        } else if ("repoRoot" in data) {
+          remoteRootProbeCache.set(`${options.hostId}\0${normR}`, { valid: true, atMs: nowMs });
+        }
+        continue;
+      }
+      const cacheKey = `${options.hostId}\0${normR}`;
+      const cached = remoteRootProbeCache.get(cacheKey);
+      if (cached && nowMs - cached.atMs < REMOTE_ROOT_PROBE_TTL_MS) {
+        if (!cached.valid) markHiddenPath(r.path);
         continue;
       }
       const probe = await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(
@@ -21943,14 +21957,15 @@ async function buildPairedEnvSnapshot(envName, options) {
       if (!probe || probe.output === null) continue;
       if (!probe.ok || probe.output.ok === false) {
         markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
         continue;
       }
-      const reportedPath = asStr(probe.output.data?.["path"]);
-      if (reportedPath) {
-        const policyRoot = reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "");
-        if (policyRoot && isStrictSubdirOf(r.path, policyRoot)) {
-          markHiddenPath(r.path);
-        }
+      const reportedRepoRoot = asStr(probe.output.data?.["repoRoot"]);
+      if (reportedRepoRoot && isStrictSubdirOf(r.path, reportedRepoRoot)) {
+        markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
+      } else {
+        remoteRootProbeCache.set(cacheKey, { valid: true, atMs: nowMs });
       }
     }
   }
@@ -23336,10 +23351,15 @@ function createPluginWorker(deps = {}) {
       invalidatePairedEnvRepos();
       await refreshWorkspaceIndex();
       const wsHost = await resolveActiveWorkspaceHost();
+      if (wsHost.repoRoot) {
+        selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot);
+      }
       if (wsHost.workspaceId) {
         orca.panels.post("v1.workspaceHost.changed", wsHost);
       }
-      await pushSnapshotUpdate();
+      if (wsHost.hostId === "local" && activeHostId === "local") {
+        await pushSnapshotUpdate();
+      }
     });
   };
 }

@@ -249,6 +249,13 @@ function parseGlobalPolicyPayload(raw: unknown): PolicySummaryView | null {
 
 const isPolicyConflict = (res: RemoteCliResult): boolean => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
 
+const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
+const remoteRootProbeCache = new Map<string, { readonly valid: boolean; readonly atMs: number }>();
+
+export function clearRemoteRootProbeCache(): void {
+  remoteRootProbeCache.clear();
+}
+
 export async function buildPairedEnvSnapshot(
   envName: string,
   options: {
@@ -478,14 +485,27 @@ export async function buildPairedEnvSnapshot(
     markHiddenPath(effectiveRepo);
   }
   // When project.list was unavailable and discovery fell back to workspace.list, confirm non-active
-  // candidates are exact Git repository roots so non-Git or nested folders cannot be offered for writes.
+  // candidates are exact Git repository roots (cached per host+path) so non-Git or nested folders
+  // cannot be offered for writes while avoiding repeated per-snapshot round trips.
   if (repoDiscovery.fromWorkspaceFallback && !isLegacyV0Cli && repos.length > 0) {
     const normTarget = targetRepo ? normRepoPathKey(targetRepo) : "";
+    const nowMs = Date.now();
     for (const r of repos) {
       const normR = normRepoPathKey(r.path);
       if (effectiveHiddenPaths.has(normR)) continue;
       if (normTarget && normR === normTarget) {
-        if (activeIsNonGitOrNestedSubdir) markHiddenPath(r.path);
+        if (activeIsNonGitOrNestedSubdir) {
+          markHiddenPath(r.path);
+          remoteRootProbeCache.set(`${options.hostId}\0${normR}`, { valid: false, atMs: nowMs });
+        } else if ("repoRoot" in data) {
+          remoteRootProbeCache.set(`${options.hostId}\0${normR}`, { valid: true, atMs: nowMs });
+        }
+        continue;
+      }
+      const cacheKey = `${options.hostId}\0${normR}`;
+      const cached = remoteRootProbeCache.get(cacheKey);
+      if (cached && nowMs - cached.atMs < REMOTE_ROOT_PROBE_TTL_MS) {
+        if (!cached.valid) markHiddenPath(r.path);
         continue;
       }
       const probe = await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(
@@ -494,14 +514,15 @@ export async function buildPairedEnvSnapshot(
       if (!probe || probe.output === null) continue;
       if (!probe.ok || probe.output.ok === false) {
         markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
         continue;
       }
-      const reportedPath = asStr(probe.output.data?.["path"]);
-      if (reportedPath) {
-        const policyRoot = reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "");
-        if (policyRoot && isStrictSubdirOf(r.path, policyRoot)) {
-          markHiddenPath(r.path);
-        }
+      const reportedRepoRoot = asStr(probe.output.data?.["repoRoot"]);
+      if (reportedRepoRoot && isStrictSubdirOf(r.path, reportedRepoRoot)) {
+        markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
+      } else {
+        remoteRootProbeCache.set(cacheKey, { valid: true, atMs: nowMs });
       }
     }
   }

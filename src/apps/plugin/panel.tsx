@@ -636,19 +636,20 @@ function applySnapshot(
   set(loadingAtom, false);
   const rawScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
   const curScope = canonicalizeScopeKey(rawScope, next.repos ?? [], next.hiddenRepoPaths);
-  if (curScope !== rawScope) set(settingsScopeAtom, curScope);
+  const scopeRebound = curScope !== rawScope;
+  if (scopeRebound) set(settingsScopeAtom, curScope);
   const prevScoped = read(scopedPolicyAtom);
   const preserveScoped = Boolean(
     prevScoped && prevScoped.hostId === nextHost && prevScoped.scopeKey === curScope,
   );
-  if (contextChanged) {
+  if (contextChanged || scopeRebound) {
     if (!preserveScoped) set(scopedPolicyAtom, null);
     set(pendingScopeAtom, null);
   }
   if (curScope === GLOBAL_SCOPE && next.globalPolicy) {
     set(scopedPolicyAtom, { hostId: nextHost, scopeKey: GLOBAL_SCOPE, policy: next.globalPolicy });
     set(scopedLoadingAtom, false);
-    if (hostChanged || !(read(draftDirtyAtom) && read(draftScopeAtom) === GLOBAL_SCOPE)) {
+    if (hostChanged || scopeRebound || !(read(draftDirtyAtom) && read(draftScopeAtom) === GLOBAL_SCOPE)) {
       syncDraftFromPolicy(next.globalPolicy, GLOBAL_SCOPE, nextHost);
     }
     return;
@@ -658,7 +659,7 @@ function applySnapshot(
     curScoped && curScoped.hostId === nextHost && curScoped.scopeKey === curScope,
   );
   if (
-    (contextChanged || !read(draftDirtyAtom)) &&
+    (contextChanged || scopeRebound || !read(draftDirtyAtom)) &&
     !scopedMatchesActive &&
     !(isSettingsTabActive() && curScope === GLOBAL_SCOPE && read(scopedLoadingAtom))
   ) {
@@ -1238,8 +1239,15 @@ export function setup(ctx: PanelContext): void {
   const hostSub = plugin.on("v1.workspaceHost.changed", (payload) => {
     if (manualHostSelected || !payload || typeof payload !== "object") return;
     const ev = payload as V1WorkspaceHostResponse;
-    if (ev.hostId && ev.hostId !== (read(selectedHostAtom) || "local")) {
+    const curHost = read(selectedHostAtom) || "local";
+    if (ev.hostId && ev.hostId !== curHost) {
       void switchHost(ev.hostId, { manual: false, repoRoot: ev.repoRoot });
+      return;
+    }
+    const curRepo = read(selectedRepoAtom) || read(snapshotAtom)?.repoRoot || "";
+    if (ev.hostId === curHost && ev.repoRoot && ev.repoRoot !== curRepo) {
+      set(selectedRepoAtom, ev.repoRoot);
+      void refreshSnapshot(ev.repoRoot, false);
     }
   });
   ctx.subscriptions.push(snapSub, hostSub, { dispose: clearStaleDeadlineTimer });

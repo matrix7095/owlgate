@@ -128,7 +128,12 @@ export async function handleConfig(
     }
     const targetPath =
       scope === "global" ? globalPolicyPath! : resolveEffectiveRepoPolicyPath(repoRootForPath!);
-    const res = okOutput("config", { scope, path: targetPath, exists: existsSync(targetPath) });
+    const res = okOutput("config", {
+      scope,
+      path: targetPath,
+      exists: existsSync(targetPath),
+      ...(repoRootForPath ? { repoRoot: repoRootForPath } : {}),
+    });
     return { ...res, plainText: `${targetPath}\n` };
   }
 

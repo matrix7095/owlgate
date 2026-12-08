@@ -42,7 +42,7 @@ import {
   type HostApiBridge,
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
-import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
+import { buildPairedEnvSnapshot, clearRemoteRootProbeCache } from "../../src/apps/plugin/remote-host-service.js";
 import {
   mergeScopedPolicyOverlays,
   promoteLocalPolicyKeys,
@@ -4116,6 +4116,52 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(promoteLocalPolicyKeys({ repoRoot: badDir, keys: ["review.max_rounds"], env: cliEnv }).ok).toBe(false);
       }
       expect(readFileSync(ancestorPolicyPath, "utf8")).toBe(beforeAncestorRaw);
+
+      // F5 & F6 (rev-a8962f39): linked worktree located inside primary checkout (<primary>/.worktrees/feature) with no local override stays visible, and remote root probe is cached across uncached snapshots
+      const nestedWtPath = join(realGit, ".worktrees", "feature");
+      mkdirSync(join(realGit, ".worktrees"), { recursive: true });
+      execFileSync("git", ["worktree", "add", "-b", "feat/nested-wt", nestedWtPath], { cwd: realGit, stdio: "ignore" });
+      const realNestedWt = realpathSync.native(nestedWtPath);
+      const unrelatedGit = join(dir, "other-repo");
+      mkdirSync(unrelatedGit, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: unrelatedGit, stdio: "ignore" });
+      const realUnrelated = realpathSync.native(unrelatedGit);
+
+      clearOrcaEnvCaches();
+      clearRemoteRootProbeCache();
+      let configPathProbes = 0;
+      const nestedWtWsApi: HostApiBridge = {
+        has: (m) => m === "workspace.list",
+        call: async () => ({
+          workspaces: [
+            { id: "w-unrel", hostId: "runtime:rt-gcp", path: realUnrelated, name: "other-repo" },
+            { id: "w-nested-wt", hostId: "runtime:rt-gcp", path: realNestedWt, name: "feature" },
+          ],
+        }),
+      };
+      const countedRemote = async (_env: string, args: readonly string[]) => {
+        if (args[0] === "config" && args[1] === "path") configPathProbes += 1;
+        return runRealRemote(_env, args);
+      };
+      const nestedWtSnap1 = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts,
+        repoRoot: realUnrelated,
+        ops: { hostApi: nestedWtWsApi, resolveRuntimeId: () => "rt-gcp", runRemote: countedRemote },
+      });
+      expect(nestedWtSnap1.repos.map((r) => r.path)).toEqual(expect.arrayContaining([realUnrelated, realNestedWt]));
+      expect(configPathProbes).toBe(1);
+
+      // Second uncached snapshot reuses cached root probe (0 additional config path round trips)
+      clearOrcaEnvCaches();
+      const nestedWtSnap2 = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts,
+        repoRoot: realUnrelated,
+        ops: { hostApi: nestedWtWsApi, resolveRuntimeId: () => "rt-gcp", runRemote: countedRemote },
+      });
+      expect(nestedWtSnap2.repos.map((r) => r.path)).toEqual(expect.arrayContaining([realUnrelated, realNestedWt]));
+      expect(configPathProbes).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

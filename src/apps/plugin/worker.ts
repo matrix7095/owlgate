@@ -1548,10 +1548,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       invalidatePairedEnvRepos();
       await refreshWorkspaceIndex();
       const wsHost = await resolveActiveWorkspaceHost();
+      if (wsHost.repoRoot) {
+        selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot);
+      }
       if (wsHost.workspaceId) {
         orca.panels.post("v1.workspaceHost.changed", wsHost);
       }
-      await pushSnapshotUpdate();
+      if (wsHost.hostId === "local" && activeHostId === "local") {
+        await pushSnapshotUpdate();
+      }
     });
   };
 }

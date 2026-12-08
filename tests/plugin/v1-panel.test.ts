@@ -2866,4 +2866,247 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect((scopeSel7c.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__", "/repos/api"]);
     expect(scopeSel7c.props["value"]).toBe("__global__");
   });
+
+  it("F1 & F2 (rev-a8962f39): clears stale dirty draft on bidirectional scope rebind (push/refresh/action) and follows same-host sibling worktree changes on local and paired hosts", async () => {
+    const mkPol = (repoLayer: string, enforce: boolean, hash: string, tokens = 400_000) => ({
+      source: "repo" as const,
+      path: repoLayer,
+      enforce,
+      reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+      hashes: { global: "h-g", repo: hash },
+      review: {
+        reviewer_family: "prefer_cross" as const,
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: tokens,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+    ];
+    const mkSnap = (
+      hostId: string,
+      repoRoot: string,
+      boundPath: string,
+      aliasPaths: readonly string[],
+      pol: ReturnType<typeof mkPol>,
+    ): V1PanelSnapshot => ({
+      hostId,
+      hosts,
+      repos: [{ path: boundPath, name: "app", aliasPaths, hasOverride: true }],
+      repoRoot,
+      pluginVersion: "1.8.0",
+      cliVersion: "1.8.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: pol,
+      globalPolicy: mkPol("/home/dev/.config/owlgate/policy.yaml", true, "h-g"),
+      refreshedAt: "2026-12-08T10:00:00Z",
+    });
+
+    const saveCalls: Array<{ hostId?: string; scope?: string; repoRoot?: string | null; expectHash?: string; patch?: Record<string, unknown> }> = [];
+    const snapRequests: Array<{ hostId?: string; repoRoot?: string | null }> = [];
+    let currentSnap = mkSnap(
+      "local",
+      "/worktrees/app/fix",
+      "/repos/app",
+      ["/worktrees/app/fix", "/worktrees/app/second"],
+      mkPol("/repos/app/.owlgate/policy.yaml", true, "h-primary"),
+    );
+    let pauseReturnSnap: V1PanelSnapshot | null = null;
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-fix", repoRoot: "/worktrees/app/fix" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null };
+        snapRequests.push(req);
+        if (req.hostId === "env:Gcp" && req.repoRoot === "/worktrees/app/second") {
+          return mkSnap(
+            "env:Gcp",
+            "/worktrees/app/second",
+            "/worktrees/app/second",
+            ["/repos/app", "/worktrees/app/fix"],
+            mkPol("/worktrees/app/second/.owlgate/policy.yaml", true, "h-gcp-second"),
+          );
+        }
+        if (req.hostId === "local" && req.repoRoot === "/worktrees/app/second") {
+          return mkSnap(
+            "local",
+            "/worktrees/app/second",
+            "/worktrees/app/second",
+            ["/repos/app", "/worktrees/app/fix"],
+            mkPol("/worktrees/app/second/.owlgate/policy.yaml", false, "h-local-second"),
+          );
+        }
+        return currentSnap;
+      },
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+      "diagnostics.list": () => ({ entries: [], reportText: "" }),
+      "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
+      "v1.config.show": (p) => {
+        const req = (p ?? {}) as { scope?: string; repoRoot?: string | null };
+        return { ok: true, scope: req.scope ?? "repo", policy: currentSnap.policy };
+      },
+      "v1.config.save": (p) => {
+        const req = (p ?? {}) as { hostId?: string; scope?: string; repoRoot?: string | null; expectHash?: string; patch?: Record<string, unknown> };
+        saveCalls.push(req);
+        return { ok: true, policy: currentSnap.policy, snapshot: currentSnap };
+      },
+      "v1.pause.set": () => ({ ok: true, snapshot: pauseReturnSnap ?? currentSnap }),
+    });
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+
+    h.setup({ subscriptions: [] });
+    await flush();
+    selectMainTab(h.Panel(), "settings");
+    await flush();
+
+    // Select /repos/app (primary, enforce=true, hash=h-primary) and make dirty edit on enforce -> false
+    const selInit = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selInit.props["onChange"] as (v: string) => void)("/repos/app");
+    await flush();
+    const enforceSw1 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
+    (enforceSw1.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+
+    // F1a (primary -> child via pushed snapshot): child has enforce=false, hash=h-child, tokens=400_000
+    // Edit ONLY rotate_after_tokens -> Save must submit ONLY rotate_after_tokens with h-child (NO leaked enforce!)
+    const snapChildOwned = mkSnap(
+      "local",
+      "/worktrees/app/fix",
+      "/worktrees/app/fix",
+      ["/repos/app", "/worktrees/app/second"],
+      mkPol("/worktrees/app/fix/.owlgate/policy.yaml", false, "h-child", 400_000),
+    );
+    currentSnap = snapChildOwned;
+    h.emit("v1.snapshot.updated", snapChildOwned);
+    await flush();
+
+    const expandAdv1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
+    if (expandAdv1) {
+      (expandAdv1.props["onPress"] as () => void)();
+      await flush();
+    }
+    const tokenInput1 = findNodes(
+      h.Panel(),
+      (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
+    )[0]!;
+    (tokenInput1.props["onChange"] as (v: string) => void)("500000");
+    await flush();
+    const saveBtn1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    await (saveBtn1.props["onPress"] as () => void)();
+    await flush();
+    expect(saveCalls[0]).toEqual(
+      expect.objectContaining({
+        scope: "repo",
+        repoRoot: "/worktrees/app/fix",
+        expectHash: "h-child",
+        patch: { review: { rotate_after_tokens: 500000 } },
+      }),
+    );
+
+    // F1b (child -> primary via action-returned snapshot): make enforce dirty on child (false -> true), then action returns primary (enforce=true, hash=h-primary-2, tokens=400_000)
+    const enforceSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
+    (enforceSw2.props["onChange"] as (v: boolean) => void)(true);
+    await flush();
+    const snapBackToPrimary = mkSnap(
+      "local",
+      "/worktrees/app/fix",
+      "/repos/app",
+      ["/worktrees/app/fix", "/worktrees/app/second"],
+      mkPol("/repos/app/.owlgate/policy.yaml", false, "h-primary-2", 400_000),
+    );
+    currentSnap = snapBackToPrimary;
+    pauseReturnSnap = snapBackToPrimary;
+    const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停"))[0]!;
+    await (pauseBtn.props["onPress"] as () => void)();
+    await flush();
+
+    // Edit ONLY rotate_after_tokens -> Save must submit ONLY rotate_after_tokens with h-primary-2 to /repos/app (NO leaked enforce:true!)
+    const tokenInput2 = findNodes(
+      h.Panel(),
+      (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
+    )[0]!;
+    (tokenInput2.props["onChange"] as (v: string) => void)("600000");
+    await flush();
+    const saveBtn2 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    await (saveBtn2.props["onPress"] as () => void)();
+    await flush();
+    expect(saveCalls[1]).toEqual(
+      expect.objectContaining({
+        scope: "repo",
+        repoRoot: "/repos/app",
+        expectHash: "h-primary-2",
+        patch: { review: { rotate_after_tokens: 600000 } },
+      }),
+    );
+
+    // F2 (local same-host sibling switch): workspaceHost.changed from /worktrees/app/fix -> /worktrees/app/second requests new snapshot, displays second/.owlgate/policy.yaml, and Save targets ONLY second
+    snapRequests.length = 0;
+    h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws-second", repoRoot: "/worktrees/app/second" });
+    await flush();
+    expect(snapRequests.some((r) => r.hostId === "local" && r.repoRoot === "/worktrees/app/second")).toBe(true);
+    const selLocalSecond = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((selLocalSecond.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
+      "__global__",
+      "/worktrees/app/second",
+    ]);
+    expect(collectText(h.Panel())).toContain("second/.owlgate/policy.yaml");
+
+    const tokenInput3 = findNodes(
+      h.Panel(),
+      (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
+    )[0]!;
+    (tokenInput3.props["onChange"] as (v: string) => void)("450000");
+    await flush();
+    const saveBtn3 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    await (saveBtn3.props["onPress"] as () => void)();
+    await flush();
+    expect(saveCalls[2]).toEqual(
+      expect.objectContaining({
+        hostId: "local",
+        scope: "repo",
+        repoRoot: "/worktrees/app/second",
+        expectHash: "h-local-second",
+      }),
+    );
+
+    // F2 (paired same-host sibling switch): auto-follow to env:Gcp /worktrees/app/fix, select project scope, then switch to /worktrees/app/second on env:Gcp
+    currentSnap = mkSnap(
+      "env:Gcp",
+      "/worktrees/app/fix",
+      "/worktrees/app/fix",
+      ["/repos/app", "/worktrees/app/second"],
+      mkPol("/worktrees/app/fix/.owlgate/policy.yaml", true, "h-gcp-fix"),
+    );
+    h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-gcp-1", repoRoot: "/worktrees/app/fix" });
+    await flush();
+    const selGcpFix = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selGcpFix.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
+    await flush();
+    snapRequests.length = 0;
+    h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-gcp-2", repoRoot: "/worktrees/app/second" });
+    await flush();
+    expect(snapRequests.some((r) => r.hostId === "env:Gcp" && r.repoRoot === "/worktrees/app/second")).toBe(true);
+    const selGcpSecond = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((selGcpSecond.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
+      "__global__",
+      "/worktrees/app/second",
+    ]);
+    expect(selGcpSecond.props["value"]).toBe("/worktrees/app/second");
+    expect(collectText(h.Panel())).toContain("second/.owlgate/policy.yaml");
+  });
 });
