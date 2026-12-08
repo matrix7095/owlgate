@@ -119,14 +119,22 @@ export async function handleConfig(
     if (!loaded.ok) {
       return errorOutput("config", "POLICY_CONFIG_ERROR", loaded.error, 2, `检查 ${loaded.path}`);
     }
-    const res = okOutput("config", {
-      source: loaded.source,
-      path: loaded.path,
-      policy: loaded.policy,
-    });
+    const res = okOutput(
+      "config",
+      {
+        source: loaded.source,
+        path: loaded.path,
+        layers: loaded.layers,
+        fieldSources: loaded.fieldSources,
+        hashes: loaded.hashes,
+        policy: loaded.policy,
+      },
+      loaded.warnings,
+    );
+    const warningLines = loaded.warnings.map((w) => `# warning: ${w}\n`).join("");
     return {
       ...res,
-      plainText: `# source: ${loaded.source} (${loaded.path})\n${stringifyYaml(loaded.policy)}`,
+      plainText: `# source: ${loaded.source} (${loaded.path})\n${warningLines}${stringifyYaml(loaded.policy)}`,
     };
   }
 

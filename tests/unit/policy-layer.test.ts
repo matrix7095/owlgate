@@ -1251,6 +1251,59 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
         else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;
       }
+
+      // F2 (rev-e2ad4ee9): global rules with event-restricted L2 human rule must be rejected
+      writeFileSync(
+        globalPath,
+        "rules:\n  - when: { risk: L2, event: manual }\n    then: { action: human }\n  - default:\n    then: { action: review }\n",
+        "utf8",
+      );
+      const restrictedL2 = loadPolicy(panelRepo, { globalPolicyPath: globalPath });
+      expect(restrictedL2.ok).toBe(false);
+      if (!restrictedL2.ok) expect(restrictedL2.source).toBe("global");
+
+      // F3 (rev-e2ad4ee9): config show surfaces dual reviewer-family alias warning in JSON & plainText
+      writeFileSync(
+        globalPath,
+        "cross_family:\n  reviewer: require_cross\nreview:\n  reviewer_family: any\n",
+        "utf8",
+      );
+      const showJson = await runCli(["config", "show", "--repo-root", panelRepo, "--json"], {
+        cwd: panelRepo,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(showJson.exitCode).toBe(0);
+      expect(showJson.output.warnings?.some((w) => w.includes("review.reviewer_family"))).toBe(true);
+      const showPlain = await runCli(["config", "show", "--repo-root", panelRepo], {
+        cwd: panelRepo,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(showPlain.exitCode).toBe(0);
+      expect(showPlain.plainText ?? "").toContain("review.reviewer_family");
+
+      // F1 (rev-e2ad4ee9): standalone bundle copied with zero sibling policy/ directory still loads embedded default + repo overlay
+      const standaloneBin = join(dir, "standalone-bin", "owlgate.mjs");
+      mkdirSync(join(dir, "standalone-bin"), { recursive: true });
+      writeFileSync(
+        standaloneBin,
+        readFileSync(join(process.cwd(), "bin", "owlgate.bundle.mjs")),
+      );
+      const standaloneOut = execFileSync(
+        process.execPath,
+        [standaloneBin, "config", "show", "--repo-root", panelRepo, "--json"],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "no-global.yaml") },
+        },
+      );
+      const standaloneParsed = JSON.parse(standaloneOut) as {
+        ok: boolean;
+        data?: { source?: string; policy?: { review?: { rotate_after_rounds?: number } } };
+      };
+      expect(standaloneParsed.ok).toBe(true);
+      expect(standaloneParsed.data?.source).toBe("repo");
+      expect(standaloneParsed.data?.policy?.review?.rotate_after_rounds).toBe(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

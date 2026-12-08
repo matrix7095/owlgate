@@ -15,7 +15,16 @@ import { detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "./l2-rules.js";
 import { resolvePackagedAsset } from "./package-asset.js";
 
+declare const __OWLGATE_EMBEDDED_DEFAULT_POLICY__: string | undefined;
+
 export const POLICY_REL_PATH = ".owlgate/policy.yaml";
+export const EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
+
+export function getEmbeddedDefaultPolicyRaw(): string | null {
+  return typeof __OWLGATE_EMBEDDED_DEFAULT_POLICY__ === "string"
+    ? __OWLGATE_EMBEDDED_DEFAULT_POLICY__
+    : null;
+}
 export type PolicyLayerSource = "default" | "global" | "repo";
 export interface PolicyLayers { readonly global?: string; readonly repo?: string }
 export interface PolicyLayerRawOverride {
@@ -278,11 +287,17 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
   } else {
     const resolvedDefault = resolveDefaultPolicyPath(repoRoot);
-    if (!resolvedDefault) {
-      return failLoad("default", join(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      defYaml = readYaml(defaultPath, "default");
+    } else {
+      const embedded = getEmbeddedDefaultPolicyRaw();
+      if (embedded === null) {
+        return failLoad("default", join(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+      }
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
+      defYaml = parseYamlRaw(embedded, defaultPath, "default");
     }
-    defaultPath = resolvedDefault;
-    defYaml = readYaml(defaultPath, "default");
   }
   if (!defYaml.ok) return defYaml.err;
   const defChecked = validateOwlGatePolicy(defYaml.parsed);

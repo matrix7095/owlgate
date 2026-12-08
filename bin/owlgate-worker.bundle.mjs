@@ -12962,7 +12962,7 @@ var FAMILY_STRICTNESS = {
 };
 function hasL2HumanGuardRule(policy) {
   return policy.rules.some(
-    (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human"
+    (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human" && rule.when.event === void 0 && rule.when.paths === void 0 && rule.when.lines_changed === void 0 && rule.when.only === void 0
   );
 }
 function parseLinesInterval(expr) {
@@ -13181,6 +13181,10 @@ function assessRisk(input, rules, glob) {
 
 // src/adapters/fs/policy.ts
 var POLICY_REL_PATH = ".owlgate/policy.yaml";
+var EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
+function getEmbeddedDefaultPolicyRaw() {
+  return true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\nreview:\n  reviewer_family: prefer_cross\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
+}
 var REVIEW_SCALAR_KEYS = [
   "arbitrate_after",
   "max_rounds",
@@ -13331,11 +13335,17 @@ function loadPolicy(repoRoot, options) {
     defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
   } else {
     const resolvedDefault = resolveDefaultPolicyPath(repoRoot);
-    if (!resolvedDefault) {
-      return failLoad("default", join3(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      defYaml = readYaml(defaultPath, "default");
+    } else {
+      const embedded = getEmbeddedDefaultPolicyRaw();
+      if (embedded === null) {
+        return failLoad("default", join3(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+      }
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
+      defYaml = parseYamlRaw(embedded, defaultPath, "default");
     }
-    defaultPath = resolvedDefault;
-    defYaml = readYaml(defaultPath, "default");
   }
   if (!defYaml.ok) return defYaml.err;
   const defChecked = validateOwlGatePolicy2(defYaml.parsed);
@@ -13981,8 +13991,11 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (!packaged || !existsSync5(packaged)) return null;
-  return { raw: readFileSync4(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync5(packaged)) {
+    return { raw: readFileSync4(packaged, "utf8"), path: packaged };
+  }
+  const embedded = getEmbeddedDefaultPolicyRaw();
+  return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
 function isOwlgateDevCheckoutAtRef(repoRoot, ref) {
   const pkgEntry = readGitFileAtRef(repoRoot, ref, "package.json");
@@ -17091,9 +17104,12 @@ async function resolvePolicyAtRefAsync(repoRoot, ref) {
   let defaultPolicyOverride;
   const readPackaged = async () => {
     const packaged = resolvePackagedAsset("policy", "default.yaml");
-    if (!packaged) return null;
-    const raw = await readFile(packaged, "utf8").catch(() => null);
-    return raw !== null ? { raw, path: packaged } : null;
+    if (packaged) {
+      const raw = await readFile(packaged, "utf8").catch(() => null);
+      if (raw !== null) return { raw, path: packaged };
+    }
+    const embedded = getEmbeddedDefaultPolicyRaw();
+    return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
   };
   if (ref) {
     const [repoRaw, defRaw] = await Promise.all([

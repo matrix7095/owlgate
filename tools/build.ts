@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import * as esbuild from "esbuild";
 
@@ -19,6 +19,10 @@ const WORKER_BANNER = [
 async function main(): Promise<void> {
   const outDir = join(ROOT, "dist");
   mkdirSync(outDir, { recursive: true });
+  const embeddedDefaultPolicy = readFileSync(join(ROOT, "policy", "default.yaml"), "utf8");
+  const define = {
+    __OWLGATE_EMBEDDED_DEFAULT_POLICY__: JSON.stringify(embeddedDefaultPolicy),
+  };
 
   const common: esbuild.BuildOptions = {
     entryPoints: [join(ROOT, "src", "apps", "cli", "index.ts")],
@@ -29,6 +33,7 @@ async function main(): Promise<void> {
     external: ["node:*"],
     mainFields: ["module", "main"],
     sourcemap: false,
+    define,
     banner: { js: BANNER },
   };
 
@@ -57,6 +62,7 @@ async function main(): Promise<void> {
     mainFields: ["module", "main"],
     sourcemap: false,
     minify: false,
+    define,
     banner: { js: WORKER_BANNER },
     outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs"),
   });

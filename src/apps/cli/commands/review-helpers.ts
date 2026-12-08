@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import {
+  EMBEDDED_DEFAULT_POLICY_PATH,
+  getEmbeddedDefaultPolicyRaw,
   POLICY_REL_PATH,
   resolvePolicyForHook,
   type HookPolicyResolution,
@@ -373,8 +375,11 @@ export function readGitFileAtRef(
 
 function readPackagedDefaultOverride(): PolicyLayerRawOverride | null {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (!packaged || !existsSync(packaged)) return null;
-  return { raw: readFileSync(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync(packaged)) {
+    return { raw: readFileSync(packaged, "utf8"), path: packaged };
+  }
+  const embedded = getEmbeddedDefaultPolicyRaw();
+  return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
 
 function isOwlgateDevCheckoutAtRef(repoRoot: string, ref: string): boolean {

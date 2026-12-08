@@ -8,6 +8,8 @@ import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
 import {
+  EMBEDDED_DEFAULT_POLICY_PATH,
+  getEmbeddedDefaultPolicyRaw,
   loadBundledL2Rules,
   loadPolicy,
   POLICY_REL_PATH,
@@ -1242,9 +1244,12 @@ async function resolvePolicyAtRefAsync(
   let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
   const readPackaged = async (): Promise<PolicyLayerRawOverride | null> => {
     const packaged = resolvePackagedAsset("policy", "default.yaml");
-    if (!packaged) return null;
-    const raw = await readFile(packaged, "utf8").catch(() => null);
-    return raw !== null ? { raw, path: packaged } : null;
+    if (packaged) {
+      const raw = await readFile(packaged, "utf8").catch(() => null);
+      if (raw !== null) return { raw, path: packaged };
+    }
+    const embedded = getEmbeddedDefaultPolicyRaw();
+    return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
   };
   if (ref) {
     const [repoRaw, defRaw] = await Promise.all([

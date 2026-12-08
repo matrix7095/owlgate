@@ -76,7 +76,14 @@ const FAMILY_STRICTNESS: Readonly<Record<"any" | "prefer_cross" | "require_cross
 
 export function hasL2HumanGuardRule(policy: OwlGatePolicy): boolean {
   return policy.rules.some(
-    (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human",
+    (rule) =>
+      "when" in rule &&
+      rule.when.risk === "L2" &&
+      rule.then.action === "human" &&
+      rule.when.event === undefined &&
+      rule.when.paths === undefined &&
+      rule.when.lines_changed === undefined &&
+      rule.when.only === undefined,
   );
 }
 
