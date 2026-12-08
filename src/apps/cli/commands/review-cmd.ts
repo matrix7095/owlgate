@@ -23,7 +23,6 @@ import { deriveRetryRequestUUID, OrcaCliPort } from "../../../adapters/orca-cli/
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
-  inferAuthorFamily,
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
@@ -45,6 +44,7 @@ import {
   isWorktreeTampered,
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
+  resolveAuthor,
   resolveReviewBaseSha,
   resolveSessionIdForTerminal,
   SKIP_ESCAPE_COMMAND,
@@ -332,14 +332,9 @@ export async function handleReview(
         available.push({ agent: m.agent, model: m.model, family: m.family });
       }
     }
-    const wtAgents = await orca.listAgents("current");
-    const callerPane = process.env["ORCA_PANE_KEY"]?.trim();
-    const activeAuthor =
-      (callerPane ? wtAgents.find((a) => a.paneKey === callerPane) : undefined) ??
-      wtAgents.find((a) => a.state === "working") ??
-      wtAgents[0];
-    const authorAgent = activeAuthor?.agent ?? null;
-    const authorFamily = inferAuthorFamily(authorAgent, activeAuthor?.model ?? null);
+    const fromTerminal =
+      stringFlag(args.flags, "from") ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
+    const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, fromTerminal);
 
     const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
     const reusableCase = latestBranchCase?.status === "block" ? latestBranchCase : null;
@@ -429,7 +424,6 @@ export async function handleReview(
       });
     }
 
-    const fromTerminal = stringFlag(args.flags, "from") ?? process.env["ORCA_TERMINAL_HANDLE"]?.trim();
     if (!isFake && !fromTerminal) {
       return failReview(
         "NO_ORCA_TERMINAL",

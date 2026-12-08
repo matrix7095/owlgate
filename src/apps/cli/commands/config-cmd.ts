@@ -194,7 +194,12 @@ export async function handleConfig(
 
     const parsedVal = parseScalar(rawVal);
     const nextObj = structuredClone(baseObj);
-    setNestedKey(nextObj, key, parsedVal);
+    if (key === "review.reviewer_family") {
+      setNestedKey(nextObj, "cross_family.reviewer", parsedVal);
+      if (isPlainObject(nextObj["review"])) delete nextObj["review"]["reviewer_family"];
+    } else {
+      setNestedKey(nextObj, key, parsedVal);
+    }
 
     const validated = validateOwlGatePolicy(nextObj);
     if (!validated.ok) {
