@@ -225,6 +225,16 @@ const draftRotateRoundsAtom = atom<string>("3");
 const draftRotateTokensAtom = atom<string>("400000");
 const draftOracleAtom = atom<readonly CandidateDraft[]>([]);
 const draftReviewerAtom = atom<readonly CandidateDraft[]>([]);
+const draftBaselineAtom = atom<{
+  readonly enforce: boolean;
+  readonly reviewer_family: ReviewerFamilyMode;
+  readonly arbitrate_after: number;
+  readonly max_rounds: number;
+  readonly rotate_after_rounds: number;
+  readonly rotate_after_tokens: number;
+  readonly oracle: readonly CandidateDraft[];
+  readonly reviewer: readonly CandidateDraft[];
+} | null>(null);
 const openPickerAtom = atom<{ readonly role: RoleKey; readonly index: number } | null>(null);
 const pickerAgentAtom = atom<string>("");
 const pickerQueryAtom = atom<string>("");
@@ -500,30 +510,42 @@ function formatPolicyTestActionZh(res: PolicyTestView): { readonly label: string
 }
 
 function syncDraftFromPolicy(pol: PolicySummaryView): void {
-  set(draftEnforceAtom, pol.enforce);
-  set(draftReviewerFamilyAtom, normalizeFamilyMode(pol.review?.reviewer_family ?? pol.reviewerFamily));
-  set(draftArbitrateAfterAtom, String(pol.review?.arbitrate_after ?? 3));
-  set(draftMaxRoundsAtom, String(pol.review?.max_rounds ?? 6));
-  set(draftRotateRoundsAtom, String(pol.review?.rotate_after_rounds ?? 3));
-  set(draftRotateTokensAtom, String(pol.review?.rotate_after_tokens ?? 400_000));
-  set(
-    draftOracleAtom,
-    pol.oracleCandidates.map((c) => ({
-      agent: c.agent,
-      model: c.model,
-      effort: normalizeEffort(c.effort, "xhigh"),
-      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-    })),
-  );
-  set(
-    draftReviewerAtom,
-    pol.reviewerCandidates.map((c) => ({
-      agent: c.agent,
-      model: c.model,
-      effort: normalizeEffort(c.effort, "high"),
-      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-    })),
-  );
+  const nextEnforce = pol.enforce;
+  const nextFamily = normalizeFamilyMode(pol.review?.reviewer_family ?? pol.reviewerFamily);
+  const nextArbitrate = pol.review?.arbitrate_after ?? 3;
+  const nextMaxRounds = pol.review?.max_rounds ?? 6;
+  const nextRotateRounds = pol.review?.rotate_after_rounds ?? 3;
+  const nextRotateTokens = pol.review?.rotate_after_tokens ?? 400_000;
+  const nextOracle: readonly CandidateDraft[] = pol.oracleCandidates.map((c) => ({
+    agent: c.agent,
+    model: c.model,
+    effort: normalizeEffort(c.effort, "xhigh"),
+    ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
+  }));
+  const nextReviewer: readonly CandidateDraft[] = pol.reviewerCandidates.map((c) => ({
+    agent: c.agent,
+    model: c.model,
+    effort: normalizeEffort(c.effort, "high"),
+    ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
+  }));
+  set(draftEnforceAtom, nextEnforce);
+  set(draftReviewerFamilyAtom, nextFamily);
+  set(draftArbitrateAfterAtom, String(nextArbitrate));
+  set(draftMaxRoundsAtom, String(nextMaxRounds));
+  set(draftRotateRoundsAtom, String(nextRotateRounds));
+  set(draftRotateTokensAtom, String(nextRotateTokens));
+  set(draftOracleAtom, nextOracle);
+  set(draftReviewerAtom, nextReviewer);
+  set(draftBaselineAtom, {
+    enforce: nextEnforce,
+    reviewer_family: nextFamily,
+    arbitrate_after: nextArbitrate,
+    max_rounds: nextMaxRounds,
+    rotate_after_rounds: nextRotateRounds,
+    rotate_after_tokens: nextRotateTokens,
+    oracle: nextOracle,
+    reviewer: nextReviewer,
+  });
   set(draftDirtyAtom, false);
 }
 
@@ -903,31 +925,72 @@ function validateConfigDraft():
   if (maxRounds < arbitrateAfter) {
     return { ok: false, reason: "轮数上限不能小于自动仲裁轮数" };
   }
+  const cleanOracle = oracle.map((c) => ({
+    agent: c.agent.trim(),
+    model: c.model.trim(),
+    effort: c.effort,
+    ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
+  }));
+  const cleanReviewer = reviewer.map((c) => ({
+    agent: c.agent.trim(),
+    model: c.model.trim(),
+    effort: c.effort,
+    ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
+  }));
+  const enforce = read(draftEnforceAtom);
+  const reviewerFamily = read(draftReviewerFamilyAtom);
+  const baseline = read(draftBaselineAtom);
+  if (!baseline) {
+    return {
+      ok: true,
+      patch: {
+        enforce,
+        roles: { oracle: cleanOracle, reviewer: cleanReviewer },
+        review: {
+          reviewer_family: reviewerFamily,
+          arbitrate_after: arbitrateAfter,
+          max_rounds: maxRounds,
+          rotate_after_rounds: rotateRounds,
+          rotate_after_tokens: rotateTokens,
+        },
+      },
+    };
+  }
+  const sameList = (
+    a: readonly CandidateDraft[],
+    b: readonly CandidateDraft[],
+  ): boolean =>
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i]!;
+      return (
+        x.agent === y.agent &&
+        x.model === y.model &&
+        x.effort === y.effort &&
+        (x.enabled !== false) === (y.enabled !== false)
+      );
+    });
+  const rolesPatch: { oracle?: typeof cleanOracle; reviewer?: typeof cleanReviewer } = {};
+  if (!sameList(cleanOracle, baseline.oracle)) rolesPatch.oracle = cleanOracle;
+  if (!sameList(cleanReviewer, baseline.reviewer)) rolesPatch.reviewer = cleanReviewer;
+  const reviewPatch: {
+    reviewer_family?: ReviewerFamilyMode;
+    arbitrate_after?: number;
+    max_rounds?: number;
+    rotate_after_rounds?: number;
+    rotate_after_tokens?: number;
+  } = {};
+  if (reviewerFamily !== baseline.reviewer_family) reviewPatch.reviewer_family = reviewerFamily;
+  if (arbitrateAfter !== baseline.arbitrate_after) reviewPatch.arbitrate_after = arbitrateAfter;
+  if (maxRounds !== baseline.max_rounds) reviewPatch.max_rounds = maxRounds;
+  if (rotateRounds !== baseline.rotate_after_rounds) reviewPatch.rotate_after_rounds = rotateRounds;
+  if (rotateTokens !== baseline.rotate_after_tokens) reviewPatch.rotate_after_tokens = rotateTokens;
   return {
     ok: true,
     patch: {
-      enforce: read(draftEnforceAtom),
-      roles: {
-        oracle: oracle.map((c) => ({
-          agent: c.agent.trim(),
-          model: c.model.trim(),
-          effort: c.effort,
-          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-        })),
-        reviewer: reviewer.map((c) => ({
-          agent: c.agent.trim(),
-          model: c.model.trim(),
-          effort: c.effort,
-          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-        })),
-      },
-      review: {
-        reviewer_family: read(draftReviewerFamilyAtom),
-        arbitrate_after: arbitrateAfter,
-        max_rounds: maxRounds,
-        rotate_after_rounds: rotateRounds,
-        rotate_after_tokens: rotateTokens,
-      },
+      ...(enforce !== baseline.enforce ? { enforce } : {}),
+      ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
+      ...(Object.keys(reviewPatch).length > 0 ? { review: reviewPatch } : {}),
     },
   };
 }
@@ -1096,7 +1159,9 @@ export default function Panel() {
       "配置已保存",
     );
     if (ok) {
-      set(draftDirtyAtom, false);
+      const latestSnap = read(snapshotAtom);
+      if (latestSnap) syncDraftFromPolicy(latestSnap.policy);
+      else set(draftDirtyAtom, false);
       set(openPickerAtom, null);
     }
   };
