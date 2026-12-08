@@ -9144,7 +9144,7 @@ var require_picomatch2 = __commonJS({
 });
 
 // src/apps/plugin/worker.ts
-import { mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync16, mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { join as join14 } from "node:path";
 
@@ -16591,6 +16591,36 @@ import { homedir as homedir5 } from "node:os";
 import { dirname as dirname6, join as join9, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gzipSync } from "node:zlib";
+
+// src/apps/plugin/worktree-path.ts
+function normalizeWorktreePath2(p) {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/+$/.test(s)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0].toLowerCase()}:/`;
+  s = s.replace(/\/+$/, "");
+  if (/^[A-Za-z]:(\/|$)/.test(s)) {
+    s = s.toLowerCase();
+  }
+  return s;
+}
+function extractRepoIdFromWorktreeId(wsId) {
+  if (typeof wsId !== "string") return null;
+  const idx = wsId.indexOf("::");
+  if (idx <= 0) return null;
+  const repoId = wsId.slice(0, idx).trim();
+  return repoId || null;
+}
+function extractPathFromWorktreeId(wsId) {
+  if (typeof wsId !== "string") return null;
+  const idx = wsId.indexOf("::");
+  if (idx === -1) return null;
+  const rawPath = wsId.slice(idx + 2).trim();
+  return rawPath || null;
+}
+
+// src/apps/plugin/orca-env.ts
 var DEFAULT_RELEASE_TAG = "v1.9.0";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
@@ -17003,10 +17033,21 @@ function orcaEnvironmentsFile(platform = process.platform, env = process.env, ho
   }
   return join9(env["XDG_CONFIG_HOME"] ?? join9(home, ".config"), "orca", "orca-environments.json");
 }
-function environmentsFileStamp() {
+function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
-    const st = statSync4(orcaEnvironmentsFile());
-    return `${st.mtimeMs}:${st.size}`;
+    if (!existsSync12(filePath)) return null;
+    const parsed = JSON.parse(readFileSync7(filePath, "utf8"));
+    if (!Array.isArray(parsed?.environments)) return null;
+    const normalized = parsed.environments.filter((row) => Boolean(row && typeof row === "object")).map((row) => ({
+      id: typeof row.id === "string" ? row.id.trim() : "",
+      name: typeof row.name === "string" ? row.name.trim() : "",
+      runtimeId: typeof row.runtimeId === "string" ? row.runtimeId.trim() : "",
+      preferredEndpointId: typeof row.preferredEndpointId === "string" ? row.preferredEndpointId.trim() : "",
+      endpoints: Array.isArray(row.endpoints) ? row.endpoints.map(
+        (e) => e && typeof e === "object" && typeof e.endpoint === "string" ? e.endpoint.trim() : ""
+      ).filter(Boolean).sort() : []
+    })).sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
+    return createHash4("sha256").update(JSON.stringify(normalized)).digest("hex");
   } catch {
     return null;
   }
@@ -17065,6 +17106,7 @@ var cliHostsCache = null;
 var envWorktreeCache = /* @__PURE__ */ new Map();
 var envReposStale = /* @__PURE__ */ new Set();
 var hostApiWorkspaceCache = /* @__PURE__ */ new WeakMap();
+var hostApiNoPairedWorkspaces = /* @__PURE__ */ new WeakMap();
 var hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet();
 var envSyncTerminals = /* @__PURE__ */ new Map();
 var hostApiSyncTerminals = /* @__PURE__ */ new Map();
@@ -17196,7 +17238,7 @@ function mergeOrcaEnvironmentsIntoHosts(baseHosts, environments) {
 }
 async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts = {}) {
   if (opts.force) cacheEpoch += 1;
-  const stamp = environmentsFileStamp();
+  const stamp = environmentsConfigFingerprint();
   const epoch = cacheEpoch;
   const stampMatches = cliHostsCache !== null && cliHostsCache.epoch === epoch && (stamp === null ? cliHostsCache.stamp === null : cliHostsCache.stamp === stamp);
   if (!opts.force && cliHostsCache && stampMatches && Date.now() - cliHostsCache.atMs < CLI_HOSTS_CACHE_TTL_MS) {
@@ -17221,7 +17263,7 @@ async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts = {
       }
     }
     const result = { hosts };
-    if (cacheEpoch === epoch && environmentsFileStamp() === stamp) {
+    if (cacheEpoch === epoch && environmentsConfigFingerprint() === stamp) {
       cliHostsCache = { atMs: Date.now(), stamp, epoch, result };
     }
     return result;
@@ -17276,17 +17318,34 @@ function parsePairedEnvWorktrees(parsed, stamp) {
     const suffix = r.branch || leaf;
     return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
   });
+  const worktrees = [];
+  const seenWtIds = /* @__PURE__ */ new Set();
+  for (const w of wts) {
+    if (!w.id || !w.path || seenWtIds.has(w.id)) continue;
+    seenWtIds.add(w.id);
+    worktrees.push({
+      id: w.id,
+      repoId: extractRepoIdFromWorktreeId(w.id),
+      path: w.path,
+      ...w.displayName ? { displayName: w.displayName } : {},
+      ...w.branch !== void 0 ? { branch: w.branch } : {}
+    });
+  }
   return {
     selector: `id:${target.id}`,
     isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)),
     repos,
+    worktrees,
     stamp
   };
 }
-async function resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson = runOrcaJsonAsync, refreshRepos = false) {
-  const stamp = environmentsFileStamp();
+async function resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson = runOrcaJsonAsync, refreshRepos = false, onWorktrees) {
+  const stamp = environmentsConfigFingerprint();
   const cached = envWorktreeCache.get(envName);
-  if (!refreshRepos && cached && cached.selector && (stamp === null || cached.stamp === stamp)) return cached;
+  if (!refreshRepos && cached && cached.selector && (stamp === null || cached.stamp === stamp)) {
+    if (cached.worktrees.length > 0) onWorktrees?.(envName, cached.worktrees);
+    return cached;
+  }
   try {
     const raw = await runJson(
       orcaBin,
@@ -17299,6 +17358,7 @@ async function resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson = runOrca
       const keepSelector = Boolean(cached && refreshRepos && worktrees.some((w) => w?.id && `id:${w.id}` === cached.selector));
       const next = keepSelector ? { ...info, selector: cached.selector, isWindows: cached.isWindows } : info;
       envWorktreeCache.set(envName, next);
+      if (next.worktrees.length > 0) onWorktrees?.(envName, next.worktrees);
       return next;
     }
     if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) {
@@ -17354,9 +17414,34 @@ function isReadOnlyRemoteArgs(args) {
   if (cmd === "config" && (sub === "show" || sub === "path")) return true;
   return false;
 }
+function isPairedHostApiWorkspaceHost(rawHostId) {
+  const h = (rawHostId ?? "").trim().toLowerCase();
+  if (!h || h === "local") return false;
+  if (h.startsWith("ssh:")) return false;
+  return true;
+}
+function summarizeWorkspaceHostIds(workspaces) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const w of workspaces) {
+    const key = (w.hostId ?? "").trim() || "local";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([k, n]) => `${k}:${n}`).join(", ");
+}
 async function resolvePairedEnvViaHostApi(hostApi, envName, envId, timeoutMs = 1e4, opts = {}) {
   if (hostApi.has && !hostApi.has("workspace.list")) {
     return { ok: false, reason: "workspace.list not supported by host" };
+  }
+  const existingShortCircuit = !opts.force ? hostApiNoPairedWorkspaces.get(hostApi) : void 0;
+  if (existingShortCircuit && existingShortCircuit.epoch === hostApiWorkspaceCacheEpoch) {
+    const first = !existingShortCircuit.logged;
+    existingShortCircuit.logged = true;
+    return {
+      ok: false,
+      reason: `workspace.list has no paired host workspaces (hostIds: ${existingShortCircuit.hostIdsSummary})`,
+      shortCircuited: true,
+      firstShortCircuit: first
+    };
   }
   const runtimeId = opts.runtimeId ?? null;
   const hasExplicitId = Boolean((envId ?? "").trim() || (runtimeId ?? "").trim());
@@ -17370,6 +17455,15 @@ async function resolvePairedEnvViaHostApi(hostApi, envName, envId, timeoutMs = 1
     const allWorkspaces = (listed?.workspaces ?? []).filter((w) => Boolean(w?.id && w.path));
     if (hostApiWorkspaceCacheEpoch === epochBefore) {
       hostApiWorkspaceCache.set(hostApi, { epoch: epochBefore, atMs: Date.now(), workspaces: allWorkspaces });
+      if (allWorkspaces.length > 0 && !allWorkspaces.some((w) => isPairedHostApiWorkspaceHost(w.hostId))) {
+        hostApiNoPairedWorkspaces.set(hostApi, {
+          epoch: epochBefore,
+          hostIdsSummary: summarizeWorkspaceHostIds(allWorkspaces),
+          logged: false
+        });
+      } else {
+        hostApiNoPairedWorkspaces.delete(hostApi);
+      }
     }
     return allWorkspaces;
   };
@@ -17379,9 +17473,31 @@ async function resolvePairedEnvViaHostApi(hostApi, envName, envId, timeoutMs = 1
       cached && cached.epoch === hostApiWorkspaceCacheEpoch && Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS
     );
     let allWorkspaces = cacheValid ? cached.workspaces : await fetchFreshWorkspaces();
+    const freshShortCircuit = hostApiNoPairedWorkspaces.get(hostApi);
+    if (freshShortCircuit && freshShortCircuit.epoch === hostApiWorkspaceCacheEpoch) {
+      const first = !freshShortCircuit.logged;
+      freshShortCircuit.logged = true;
+      return {
+        ok: false,
+        reason: `workspace.list has no paired host workspaces (hostIds: ${freshShortCircuit.hostIdsSummary})`,
+        shortCircuited: true,
+        firstShortCircuit: first
+      };
+    }
     let matched = matchWorkspaces(allWorkspaces);
     if (matched.length === 0 && cacheValid) {
       allWorkspaces = await fetchFreshWorkspaces();
+      const postRefreshShortCircuit = hostApiNoPairedWorkspaces.get(hostApi);
+      if (postRefreshShortCircuit && postRefreshShortCircuit.epoch === hostApiWorkspaceCacheEpoch) {
+        const first = !postRefreshShortCircuit.logged;
+        postRefreshShortCircuit.logged = true;
+        return {
+          ok: false,
+          reason: `workspace.list has no paired host workspaces (hostIds: ${postRefreshShortCircuit.hostIdsSummary})`,
+          shortCircuited: true,
+          firstShortCircuit: first
+        };
+      }
       matched = matchWorkspaces(allWorkspaces);
     }
     if (matched.length === 0) return { ok: false, reason: `workspace.list returned no workspaces for ${envName}` };
@@ -17405,15 +17521,32 @@ async function resolvePairedEnvViaHostApi(hostApi, envName, envId, timeoutMs = 1
     return { ok: false, reason: `workspace.list failed: ${extractExecErrorDetail(err)}` };
   }
 }
+async function listPairedEnvWorktreesAsync(envName, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}, opts = {}) {
+  if (hostCtx.hostApi) {
+    const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 1e4, {
+      runtimeId: hostCtx.runtimeId ?? null,
+      ...opts.force ? { force: true } : {}
+    });
+    if (viaHost.ok) {
+      if (viaHost.wt.worktrees.length > 0) hostCtx.onWorktrees?.(envName, viaHost.wt.worktrees);
+      return viaHost.wt.worktrees;
+    }
+  }
+  const refresh = Boolean(opts.force) || envReposStale.delete(envName);
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
+}
 async function listPairedEnvReposAsync(envName, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}) {
   if (hostCtx.hostApi) {
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 1e4, {
       runtimeId: hostCtx.runtimeId ?? null
     });
-    if (viaHost.ok) return viaHost.wt.repos;
+    if (viaHost.ok) {
+      if (viaHost.wt.worktrees.length > 0) hostCtx.onWorktrees?.(envName, viaHost.wt.worktrees);
+      return viaHost.wt.repos;
+    }
   }
   const refresh = envReposStale.delete(envName);
-  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh))?.repos ?? [];
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.repos ?? [];
 }
 async function listWorktreeAgentsAsync(worktree = "current", orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync) {
   try {
@@ -17790,7 +17923,8 @@ async function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts)
       sendAttempted = true;
       let sent;
       try {
-        sent = await runJson(orcaBin, ["terminal", "send", "--environment", envName, "--terminal", cached.handle, "--text", command, "--enter"], 12e3);
+        const sendText = `${command}\r`;
+        sent = await runJson(orcaBin, ["terminal", "send", "--environment", envName, "--terminal", cached.handle, "--text", sendText], 12e3);
       } finally {
         stageMs = Date.now() - tSend;
       }
@@ -18245,6 +18379,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
         runtimeId: opts.runtimeId ?? null
       });
       if (viaHost.ok) {
+        if (viaHost.wt.worktrees.length > 0) opts.onWorktrees?.(envName, viaHost.wt.worktrees);
         const executeHostApiAttempt = async (reuse) => {
           const nonce = randomBytes2(4).toString("hex");
           const rawCmd = buildPairedEnvCommand(args, viaHost.wt.isWindows, { nonce });
@@ -18310,14 +18445,20 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
         } else {
           opts.onDiag?.("info", `Host API Windows command too long for ${envName} (${cmdLabel}); falling back to CLI`);
         }
+      } else if (viaHost.shortCircuited) {
+        if (viaHost.firstShortCircuit) {
+          opts.onDiag?.("info", `Host API paired workspace probe skipped (${viaHost.reason}); using CLI transport`);
+        }
       } else {
         opts.onDiag?.("warn", `Host API workspace lookup fallback for ${envName} (${cmdLabel}): ${viaHost.reason}`);
       }
     }
     const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
     const runJson = opts.runJson ?? runOrcaJsonAsync;
-    const hadWtCache = envWorktreeCache.has(envName);
-    const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson);
+    const cachedWt = envWorktreeCache.get(envName);
+    const curStamp = environmentsConfigFingerprint();
+    const hadWtCache = Boolean(cachedWt && cachedWt.selector && (curStamp === null || cachedWt.stamp === curStamp));
+    const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
     const wtSpawns = hadWtCache ? 0 : 1;
     if (!wt) {
       const error = `\u4E3B\u673A ${envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u6216\u672A\u8FDE\u901A\u3002`;
@@ -20702,7 +20843,7 @@ function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
 }
 var CONFLICT_MESSAGE = "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6";
 function mapWriteResult(res) {
-  if (res.ok) return { ok: true, path: res.path };
+  if (res.ok) return { ok: true, path: res.path, hash: res.hash, policy: res.policy };
   return res.code === "POLICY_CONFLICT" ? { ok: false, conflict: true, error: CONFLICT_MESSAGE } : { ok: false, error: res.error };
 }
 function saveLocalScopedPolicyPatch(opts) {
@@ -20740,7 +20881,16 @@ function promoteLocalPolicyKeys(opts) {
     ...opts.env ? { env: opts.env } : {},
     ...opts.platform ? { platform: opts.platform } : {}
   });
-  if (res.ok) return { ok: true, globalPath: res.globalPath, repoPath: res.repoPath };
+  if (res.ok) {
+    return {
+      ok: true,
+      globalPath: res.globalPath,
+      repoPath: res.repoPath,
+      globalHash: res.globalHash,
+      repoHash: res.repoHash,
+      policy: res.policy
+    };
+  }
   return res.code === "POLICY_CONFLICT" ? { ok: false, conflict: true, error: CONFLICT_MESSAGE } : { ok: false, error: res.error };
 }
 
@@ -20752,7 +20902,8 @@ function defaultRunRemote(ops) {
     ...ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {},
     ...ops?.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(e) } : {},
     ...ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {},
-    ...ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag(level, "remote.transport", `env:${e}`, detail) } : {}
+    ...ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag(level, "remote.transport", `env:${e}`, detail) } : {},
+    ...ops?.onWorktrees ? { onWorktrees: ops.onWorktrees } : {}
   }));
 }
 function asStr(v) {
@@ -20910,7 +21061,8 @@ async function buildPairedEnvSnapshot(envName, options) {
   const listRepos = options.ops?.listRepos ?? ((e) => listPairedEnvReposAsync(e, void 0, void 0, {
     ...options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {},
     ...options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {},
-    ...options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {}
+    ...options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {},
+    ...options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}
   }));
   const repos = await listRepos(envName).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -21099,7 +21251,20 @@ async function loadRemoteScopedPolicy(envName, scope, repoRoot, ops = {}) {
 }
 async function runRemoteConfigMutation(envName, args, failMsg, ops) {
   const res = await defaultRunRemote(ops)(envName, args);
-  return res.ok ? { ok: true } : isPolicyConflict(res) ? { ok: false, conflict: true, error: "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6" } : { ok: false, error: res.error ?? failMsg };
+  if (!res.ok) {
+    return isPolicyConflict(res) ? { ok: false, conflict: true, error: "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6" } : { ok: false, error: res.error ?? failMsg };
+  }
+  const d = res.output?.data;
+  return {
+    ok: true,
+    ...typeof d?.["hash"] === "string" ? { hash: d["hash"] } : {},
+    ...typeof d?.["globalHash"] === "string" ? { globalHash: d["globalHash"] } : {},
+    ...typeof d?.["repoHash"] === "string" || d?.["repoHash"] === null ? { repoHash: d["repoHash"] } : {},
+    ...typeof d?.["path"] === "string" ? { path: d["path"] } : {},
+    ...typeof d?.["globalPath"] === "string" ? { globalPath: d["globalPath"] } : {},
+    ...typeof d?.["repoPath"] === "string" ? { repoPath: d["repoPath"] } : {},
+    ...d?.["policy"] && typeof d["policy"] === "object" ? { policy: d["policy"] } : {}
+  };
 }
 function saveRemotePolicyPatch(envName, repoRoot, patch, ops = {}, scopeOpts = {}) {
   const scope = scopeOpts.scope ?? "repo";
@@ -21224,12 +21389,42 @@ var ACTIVE_HOST_STORAGE_KEY = "activeHost";
 var DIAG_LOGS_STORAGE_KEY = "diagnosticLogs";
 var SNAPSHOT_CACHE_STORAGE_KEY = "snapshotCache:v1";
 var MODEL_CACHE_STORAGE_KEY = "modelCache:v1";
+var WORKTREE_HOST_INDEX_STORAGE_KEY = "worktreeHostIndex:v1";
 var PERSISTED_CACHE_MAX_HOSTS = 12;
 var PERSISTED_SNAPSHOT_MAX_ITEMS = 50;
 var DIAG_COPY_MAX_CHARS = 256e3;
 var MODEL_CACHE_TTL_MS = 10 * 6e4;
 var FAILURE_COOLDOWN_MS = 6e4;
 var MAX_FAILURE_BACKOFF_MS = 5 * 6e4;
+function mergePolicySavePatch(base, next) {
+  const merged = { ...base };
+  if (next.enforce !== void 0) merged["enforce"] = next.enforce;
+  if (next.review) {
+    merged["review"] = { ...base.review ?? {}, ...next.review };
+  }
+  if (next.cross_family) {
+    merged["cross_family"] = { ...base.cross_family ?? {}, ...next.cross_family };
+  }
+  if (next.roles) {
+    merged["roles"] = { ...base.roles ?? {}, ...next.roles };
+  }
+  return merged;
+}
+function patchedPolicyKeys(patch) {
+  const keys = [];
+  if (patch.enforce !== void 0) keys.push("enforce");
+  if (patch.cross_family?.reviewer !== void 0) keys.push("cross_family.reviewer");
+  if (patch.cross_family?.oracle !== void 0) keys.push("cross_family.oracle");
+  if (patch.roles?.reviewer !== void 0) keys.push("roles.reviewer");
+  if (patch.roles?.oracle !== void 0) keys.push("roles.oracle");
+  if (patch.review) {
+    for (const k of Object.keys(patch.review)) {
+      if (k === "reviewer_family") keys.push("cross_family.reviewer");
+      else keys.push(`review.${k}`);
+    }
+  }
+  return keys;
+}
 function buildHostOptions(entries, activeHostId) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
@@ -21274,11 +21469,27 @@ function createPluginWorker(deps = {}) {
     activateSyncTerminals();
     const workspacePathById = /* @__PURE__ */ new Map();
     const workspaceHostById = /* @__PURE__ */ new Map();
+    let workspaceIndexLoaded = false;
+    const localRepoIdSet = /* @__PURE__ */ new Set();
+    const indexByWorktreeId = /* @__PURE__ */ new Map();
+    const indexPathByWorktreeId = /* @__PURE__ */ new Map();
+    const indexByRepoId = /* @__PURE__ */ new Map();
+    const indexByPath = /* @__PURE__ */ new Map();
+    const pathOwnersByNorm = /* @__PURE__ */ new Map();
+    const hostPathsTracked = /* @__PURE__ */ new Map();
+    const indexedPairedHosts = /* @__PURE__ */ new Set();
+    const warmingPairedHosts = /* @__PURE__ */ new Set();
+    const unresolvedRefreshInFlight = /* @__PURE__ */ new Map();
     const envIdByName = /* @__PURE__ */ new Map();
     const runtimeIdByName = /* @__PURE__ */ new Map();
     const discoveredEnvNames = /* @__PURE__ */ new Set();
     const repoOverrideByHost = /* @__PURE__ */ new Map();
     const selectedRepoByHost = /* @__PURE__ */ new Map();
+    const lastLiveSuccessAtMsByHost = /* @__PURE__ */ new Map();
+    const lastLiveSuccessAtMsByHostRepo = /* @__PURE__ */ new Map();
+    const configWriteLanes = /* @__PURE__ */ new Map();
+    const presenceWriteLanes = /* @__PURE__ */ new Map();
+    const pauseWriteLanes = /* @__PURE__ */ new Map();
     const modelCacheByHost = /* @__PURE__ */ new Map();
     const lastSnapshotByHost = /* @__PURE__ */ new Map();
     const lastGoodSnapshotByHost = /* @__PURE__ */ new Map();
@@ -21292,12 +21503,15 @@ function createPluginWorker(deps = {}) {
     const hostPlatformById = /* @__PURE__ */ new Map();
     const execDiagSeqByHost = /* @__PURE__ */ new Map();
     let diagHydrated = false;
+    let cacheHydrated = false;
     let cacheHydratePromise = null;
     let snapshotPersistChain = Promise.resolve();
     let modelPersistChain = Promise.resolve();
+    let worktreeIndexPersistChain = Promise.resolve();
     let latestRemoteVersion = null;
     let activeHostId = "local";
     const nowFn = deps.now ?? Date.now;
+    const existsSyncFn = deps.existsSync ?? existsSync16;
     const discoverHostsFn = deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts));
     const listModelsFn = deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
       hostApi: orca.host,
@@ -21339,14 +21553,132 @@ function createPluginWorker(deps = {}) {
       }).catch(() => {
       });
     };
+    const rebuildUniquePathIndex = () => {
+      indexByPath.clear();
+      for (const [norm, owners] of pathOwnersByNorm.entries()) {
+        if (owners.size === 1) {
+          const [onlyOwner] = owners;
+          if (onlyOwner) indexByPath.set(norm, onlyOwner);
+        }
+      }
+    };
+    const replaceHostPaths = (hostId, normPaths) => {
+      const prev = hostPathsTracked.get(hostId);
+      const nextSet = /* @__PURE__ */ new Set();
+      for (const norm of normPaths) {
+        if (norm) nextSet.add(norm);
+      }
+      const samePaths = prev !== void 0 && prev.size === nextSet.size && Array.from(nextSet).every((p) => prev.has(p));
+      if (samePaths) return false;
+      if (prev) {
+        for (const p of prev) {
+          const owners = pathOwnersByNorm.get(p);
+          if (owners) {
+            owners.delete(hostId);
+            if (owners.size === 0) pathOwnersByNorm.delete(p);
+          }
+        }
+      }
+      for (const norm of nextSet) {
+        let owners = pathOwnersByNorm.get(norm);
+        if (!owners) {
+          owners = /* @__PURE__ */ new Set();
+          pathOwnersByNorm.set(norm, owners);
+        }
+        owners.add(hostId);
+      }
+      hostPathsTracked.set(hostId, nextSet);
+      rebuildUniquePathIndex();
+      return true;
+    };
+    const persistWorktreeHostIndex = () => {
+      worktreeIndexPersistChain = worktreeIndexPersistChain.then(() => ensureCacheHydrated()).then(async () => {
+        const byWorktreeId = {};
+        const byRepoId = {};
+        const byPath = {};
+        for (const [k, v] of indexByWorktreeId.entries()) byWorktreeId[k] = v;
+        for (const [k, v] of indexByRepoId.entries()) byRepoId[k] = v;
+        for (const [k, v] of indexByPath.entries()) {
+          if (v !== "local") byPath[k] = v;
+        }
+        const payload = { byWorktreeId, byRepoId, byPath };
+        await orca.storage.set(WORKTREE_HOST_INDEX_STORAGE_KEY, payload);
+      }).catch(() => {
+      });
+    };
+    const recordPairedWorktrees = (hostId, worktrees) => {
+      if (!hostId || hostId === "local" || worktrees.length === 0) return;
+      indexedPairedHosts.add(hostId);
+      let changed = false;
+      const normPaths = [];
+      for (const wt of worktrees) {
+        if (wt.id) {
+          if (indexByWorktreeId.get(wt.id) !== hostId) {
+            indexByWorktreeId.set(wt.id, hostId);
+            changed = true;
+          }
+          if (wt.path) indexPathByWorktreeId.set(wt.id, wt.path);
+        }
+        const repoId = wt.repoId ?? extractRepoIdFromWorktreeId(wt.id);
+        if (repoId && indexByRepoId.get(repoId) !== hostId) {
+          indexByRepoId.set(repoId, hostId);
+          changed = true;
+        }
+        const norm = normalizeWorktreePath2(wt.path);
+        if (norm) normPaths.push(norm);
+      }
+      if (replaceHostPaths(hostId, normPaths)) changed = true;
+      if (changed) persistWorktreeHostIndex();
+    };
     const ensureCacheHydrated = () => {
       if (cacheHydratePromise) return cacheHydratePromise;
       cacheHydratePromise = (async () => {
         try {
-          const [storedSnaps, storedModels] = await Promise.all([
+          const [storedSnaps, storedModels, storedWtIndex] = await Promise.all([
             orca.storage.get(SNAPSHOT_CACHE_STORAGE_KEY).catch(() => null),
-            orca.storage.get(MODEL_CACHE_STORAGE_KEY).catch(() => null)
+            orca.storage.get(MODEL_CACHE_STORAGE_KEY).catch(() => null),
+            orca.storage.get(WORKTREE_HOST_INDEX_STORAGE_KEY).catch(() => null)
           ]);
+          if (storedWtIndex && typeof storedWtIndex === "object" && !Array.isArray(storedWtIndex)) {
+            const idx = storedWtIndex;
+            if (idx.byWorktreeId && typeof idx.byWorktreeId === "object") {
+              for (const [k, v] of Object.entries(idx.byWorktreeId)) {
+                if (typeof v === "string" && v.trim() && !indexByWorktreeId.has(k)) {
+                  const hostKey = toHostKey(v);
+                  indexByWorktreeId.set(k, hostKey);
+                  if (hostKey !== "local") indexedPairedHosts.add(hostKey);
+                }
+              }
+            }
+            if (idx.byRepoId && typeof idx.byRepoId === "object") {
+              for (const [k, v] of Object.entries(idx.byRepoId)) {
+                if (typeof v === "string" && v.trim() && !indexByRepoId.has(k)) {
+                  const hostKey = toHostKey(v);
+                  indexByRepoId.set(k, hostKey);
+                  if (hostKey !== "local") indexedPairedHosts.add(hostKey);
+                }
+              }
+            }
+            if (idx.byPath && typeof idx.byPath === "object") {
+              const pathsByHost = /* @__PURE__ */ new Map();
+              for (const [rawP, v] of Object.entries(idx.byPath)) {
+                if (typeof v !== "string" || !v.trim()) continue;
+                const hostKey = toHostKey(v);
+                if (hostKey === "local") continue;
+                const norm = normalizeWorktreePath2(rawP);
+                if (!norm) continue;
+                indexedPairedHosts.add(hostKey);
+                const list = pathsByHost.get(hostKey) ?? [];
+                list.push(norm);
+                pathsByHost.set(hostKey, list);
+              }
+              for (const [hostKey, paths] of pathsByHost.entries()) {
+                if (!hostPathsTracked.has(hostKey)) {
+                  replaceHostPaths(hostKey, paths);
+                }
+              }
+            }
+          }
           if (storedSnaps && typeof storedSnaps === "object" && !Array.isArray(storedSnaps)) {
             for (const [hostId, raw] of Object.entries(storedSnaps)) {
               if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
@@ -21380,6 +21712,8 @@ function createPluginWorker(deps = {}) {
             }
           }
         } catch {
+        } finally {
+          cacheHydrated = true;
         }
       })();
       return cacheHydratePromise;
@@ -21472,9 +21806,13 @@ function createPluginWorker(deps = {}) {
         lastSnapshotByHost.set(decorated.hostId, decorated);
         const hostEntry = decorated.hosts.find((h) => h.hostId === decorated.hostId);
         if (!decorated.dataStale && !hostEntry?.stale && !decorated.cliMissing) {
+          const okAt = nowFn();
+          lastLiveSuccessAtMsByHost.set(decorated.hostId, okAt);
           lastGoodSnapshotByHost.set(decorated.hostId, decorated);
           if (decorated.repoRoot) {
-            lastGoodByHostRepo.set(`${decorated.hostId}\0${decorated.repoRoot}`, decorated);
+            const rk = `${decorated.hostId}\0${decorated.repoRoot}`;
+            lastGoodByHostRepo.set(rk, decorated);
+            lastLiveSuccessAtMsByHostRepo.set(rk, okAt);
           }
           persistSnapshotCache();
         }
@@ -21489,6 +21827,10 @@ function createPluginWorker(deps = {}) {
       onDiag: (level, event, hostId, detail) => {
         deps.remoteOps?.onDiag?.(level, event, hostId, detail);
         logDiag({ level, event, hostId, detail });
+      },
+      onWorktrees: (envName, worktrees) => {
+        deps.remoteOps?.onWorktrees?.(envName, worktrees);
+        recordPairedWorktrees(toHostKey(`env:${envName}`), worktrees);
       },
       onExecDiag: (diag) => {
         deps.remoteOps?.onExecDiag?.(diag);
@@ -21507,14 +21849,30 @@ function createPluginWorker(deps = {}) {
     const refreshWorkspaceIndex = async () => {
       try {
         const listed = await orca.host.call("workspace.list", {});
-        for (const ws of listed?.workspaces ?? []) {
+        if (!Array.isArray(listed?.workspaces)) return;
+        workspaceIndexLoaded = true;
+        workspacePathById.clear();
+        workspaceHostById.clear();
+        localRepoIdSet.clear();
+        const localNormPaths = [];
+        for (const ws of listed.workspaces) {
+          const host = ws?.hostId?.trim() || "local";
           if (ws?.id && ws.path) {
             workspacePathById.set(ws.id, ws.path);
           }
           if (ws?.id) {
-            workspaceHostById.set(ws.id, ws.hostId?.trim() || "local");
+            workspaceHostById.set(ws.id, host);
+          }
+          if (host === "local") {
+            const norm = normalizeWorktreePath2(ws?.path);
+            if (norm) localNormPaths.push(norm);
+            const projId = typeof ws?.projectId === "string" && ws.projectId.trim() ? ws.projectId.trim() : null;
+            if (projId) localRepoIdSet.add(projId);
+            const idRepo = extractRepoIdFromWorktreeId(ws?.id);
+            if (idRepo) localRepoIdSet.add(idRepo);
           }
         }
+        replaceHostPaths("local", localNormPaths);
       } catch (err) {
         logDiag({ level: "warn", event: "workspace.list", hostId: "local", detail: err instanceof Error ? err.message : String(err) });
       }
@@ -21559,40 +21917,222 @@ function createPluginWorker(deps = {}) {
         await loadHosts(false);
       }
     };
-    const resolveActiveWorkspaceHost = async () => {
+    const listWorktreesForEnv = async (envName, force = false) => {
+      if (deps.remoteOps?.listWorktrees) {
+        const list2 = await deps.remoteOps.listWorktrees(envName, { force });
+        if (list2.length > 0) recordPairedWorktrees(toHostKey(`env:${envName}`), list2);
+        return list2;
+      }
+      if (deps.remoteOps?.listRepos || deps.remoteOps?.runRemote) {
+        return [];
+      }
+      const list = await listPairedEnvWorktreesAsync(
+        envName,
+        void 0,
+        void 0,
+        {
+          hostApi: orca.host,
+          envId: envIdByName.get(envName.toLowerCase()) ?? null,
+          runtimeId: runtimeIdByName.get(envName.toLowerCase()) ?? null,
+          ...effectiveRemoteOps.onWorktrees ? { onWorktrees: effectiveRemoteOps.onWorktrees } : {}
+        },
+        { force }
+      );
+      if (list.length > 0) recordPairedWorktrees(toHostKey(`env:${envName}`), list);
+      return list;
+    };
+    const warmUnindexedPairedHosts = async (entries) => {
+      await ensureCacheHydrated();
+      for (const h of entries) {
+        if (h.kind !== "environment" || !h.envName) continue;
+        if (indexedPairedHosts.has(h.hostId) || warmingPairedHosts.has(h.hostId)) continue;
+        warmingPairedHosts.add(h.hostId);
+        void listWorktreesForEnv(h.envName, false).catch(() => {
+        }).finally(() => {
+          warmingPairedHosts.delete(h.hostId);
+        });
+      }
+    };
+    const scheduleUnresolvedIndexRefresh = (unresolvedWsId, displayName) => {
+      if (unresolvedRefreshInFlight.has(unresolvedWsId)) return;
+      const task = (async () => {
+        try {
+          const discovered = await discoverHostsFn({ force: false }).catch(() => ({
+            hosts: []
+          }));
+          indexDiscoveredHostIds(discovered.hosts);
+          const pairedEnvs = discovered.hosts.filter((h) => h.kind === "environment" && Boolean(h.envName));
+          await Promise.all(
+            pairedEnvs.map((h) => listWorktreesForEnv(h.envName, true).catch(() => []))
+          );
+          const currentCtx = await orca.host.call("workspace.readContext", {}).catch(() => null);
+          if (currentCtx?.workspaceId?.trim() !== unresolvedWsId) return;
+          const resolved = await resolveActiveWorkspaceHost({ skipUnresolvedRefresh: true });
+          if (resolved.hostId && !resolved.unresolved && resolved.workspaceId === unresolvedWsId) {
+            orca.panels.post("v1.workspaceHost.changed", {
+              ...resolved,
+              ...displayName && !resolved.displayName ? { displayName } : {}
+            });
+          }
+        } catch {
+        } finally {
+          unresolvedRefreshInFlight.delete(unresolvedWsId);
+        }
+      })();
+      unresolvedRefreshInFlight.set(unresolvedWsId, task);
+    };
+    const resolveActiveWorkspaceHost = async (opts = {}) => {
       try {
+        if (!cacheHydrated) await ensureCacheHydrated();
         const ctx = await orca.host.call("workspace.readContext", {});
         const wsId = ctx?.workspaceId?.trim() || null;
+        const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? ctx.displayName.trim() : null;
         if (!wsId) {
           return { hostId: activeHostId, workspaceId: null, repoRoot: null };
         }
-        if (!workspaceHostById.has(wsId) || !workspacePathById.has(wsId)) {
+        const parsedRepoId = extractRepoIdFromWorktreeId(wsId);
+        const parsedRawPath = extractPathFromWorktreeId(wsId);
+        const normRawPath = normalizeWorktreePath2(parsedRawPath);
+        const knownInPairedIndex = indexByWorktreeId.has(wsId) || Boolean(parsedRepoId && indexByRepoId.has(parsedRepoId));
+        if (!opts.skipWorkspaceListRefresh && (!workspaceIndexLoaded || !workspaceHostById.has(wsId) && !knownInPairedIndex)) {
           await refreshWorkspaceIndex();
         }
-        const discovered = await discoverHostsFn({ force: false }).catch(() => ({
-          hosts: []
-        }));
-        indexDiscoveredHostIds(discovered.hosts);
-        const rawHost = workspaceHostById.get(wsId) ?? (wsId.includes("|") ? wsId.slice(0, wsId.indexOf("|")) : null) ?? (wsId.includes("::") ? wsId.slice(0, wsId.indexOf("::")) : null);
-        const resolvedHost = canonicalizeWorkspaceHost(rawHost, discovered.hosts);
-        const repoRoot = workspacePathById.get(wsId) ?? null;
-        return { hostId: resolvedHost, workspaceId: wsId, repoRoot };
+        if (workspaceHostById.has(wsId)) {
+          const rawHost = workspaceHostById.get(wsId);
+          const wsPath = workspacePathById.get(wsId) ?? parsedRawPath;
+          if (rawHost === "local") {
+            return {
+              hostId: "local",
+              workspaceId: wsId,
+              repoRoot: wsPath,
+              ...wsPath ? { worktreePath: wsPath } : {},
+              ...displayName ? { displayName } : {}
+            };
+          }
+          const discovered = await discoverHostsFn({ force: false }).catch(() => ({
+            hosts: []
+          }));
+          indexDiscoveredHostIds(discovered.hosts);
+          const resolvedHost = canonicalizeWorkspaceHost(rawHost, discovered.hosts);
+          return {
+            hostId: resolvedHost,
+            workspaceId: wsId,
+            repoRoot: wsPath,
+            ...wsPath ? { worktreePath: wsPath } : {},
+            ...displayName ? { displayName } : {}
+          };
+        }
+        if (parsedRepoId && localRepoIdSet.has(parsedRepoId)) {
+          return {
+            hostId: "local",
+            workspaceId: wsId,
+            repoRoot: parsedRawPath,
+            ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
+            ...displayName ? { displayName } : {}
+          };
+        }
+        const indexedById = indexByWorktreeId.get(wsId);
+        if (indexedById) {
+          const wtPath = parsedRawPath ?? indexPathByWorktreeId.get(wsId) ?? null;
+          return {
+            hostId: indexedById,
+            workspaceId: wsId,
+            repoRoot: wtPath,
+            ...wtPath ? { worktreePath: wtPath } : {},
+            ...displayName ? { displayName } : {}
+          };
+        }
+        if (parsedRepoId) {
+          const indexedByRepo = indexByRepoId.get(parsedRepoId);
+          if (indexedByRepo) {
+            return {
+              hostId: indexedByRepo,
+              workspaceId: wsId,
+              repoRoot: parsedRawPath,
+              ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
+              ...displayName ? { displayName } : {}
+            };
+          }
+        }
+        if (normRawPath) {
+          const uniqueOwner = indexByPath.get(normRawPath);
+          if (uniqueOwner) {
+            return {
+              hostId: uniqueOwner,
+              workspaceId: wsId,
+              repoRoot: parsedRawPath,
+              ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
+              ...displayName ? { displayName } : {}
+            };
+          }
+        }
+        if (wsId.includes("|")) {
+          const discovered = await discoverHostsFn({ force: false }).catch(() => ({
+            hosts: []
+          }));
+          indexDiscoveredHostIds(discovered.hosts);
+          const prefix = wsId.slice(0, wsId.indexOf("|"));
+          const resolvedHost = canonicalizeWorkspaceHost(prefix, discovered.hosts);
+          if (resolvedHost !== "local") {
+            return {
+              hostId: resolvedHost,
+              workspaceId: wsId,
+              repoRoot: parsedRawPath,
+              ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
+              ...displayName ? { displayName } : {}
+            };
+          }
+        }
+        if (parsedRawPath && existsSyncFn(parsedRawPath)) {
+          const pathOwners = normRawPath ? pathOwnersByNorm.get(normRawPath) : void 0;
+          const ownedOnlyByPaired = Boolean(pathOwners && pathOwners.size > 0 && !pathOwners.has("local"));
+          if (!ownedOnlyByPaired) {
+            return {
+              hostId: "local",
+              workspaceId: wsId,
+              repoRoot: parsedRawPath,
+              worktreePath: parsedRawPath,
+              ...displayName ? { displayName } : {}
+            };
+          }
+        }
+        if (!opts.skipUnresolvedRefresh) {
+          scheduleUnresolvedIndexRefresh(wsId, displayName);
+        }
+        return {
+          hostId: null,
+          workspaceId: wsId,
+          repoRoot: parsedRawPath,
+          ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
+          ...displayName ? { displayName } : {},
+          unresolved: true
+        };
       } catch {
         return { hostId: activeHostId, workspaceId: null, repoRoot: null };
       }
     };
     const resolveCurrentRepoRoot = async () => {
       try {
+        if (!cacheHydrated) await ensureCacheHydrated();
         const ctx = await orca.host.call("workspace.readContext", {});
-        const wsId = ctx?.workspaceId;
+        const wsId = ctx?.workspaceId?.trim();
         if (wsId) {
-          const cached = workspacePathById.get(wsId);
-          if (cached) return cached;
-          const sep = wsId.indexOf("::");
-          if (sep !== -1 && wsId.slice(sep + 2)) return wsId.slice(sep + 2);
-          await refreshWorkspaceIndex();
-          const refreshed = workspacePathById.get(wsId);
-          if (refreshed) return refreshed;
+          if (!workspacePathById.has(wsId)) {
+            await refreshWorkspaceIndex();
+          }
+          const cachedHost = workspaceHostById.get(wsId);
+          const cachedPath = workspacePathById.get(wsId);
+          if (cachedPath && (!cachedHost || cachedHost === "local")) return cachedPath;
+          if (cachedHost && cachedHost !== "local") return null;
+          if (indexByWorktreeId.has(wsId)) return null;
+          const repoId = extractRepoIdFromWorktreeId(wsId);
+          if (repoId && indexByRepoId.has(repoId)) return null;
+          const rawPath = extractPathFromWorktreeId(wsId);
+          if (rawPath && existsSyncFn(rawPath)) {
+            const norm = normalizeWorktreePath2(rawPath);
+            const owners = norm ? pathOwnersByNorm.get(norm) : void 0;
+            if (!owners || owners.has("local")) return rawPath;
+          }
         }
       } catch {
       }
@@ -21702,10 +22242,17 @@ function createPluginWorker(deps = {}) {
       if (req.repoRoot) {
         selectedRepoByHost.set(targetHost, req.repoRoot);
       }
-      await ensureCacheHydrated();
+      if (!cacheHydrated) await ensureCacheHydrated();
       const parsed = parseHostKey(targetHost);
       const effectiveRepo = req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
       const dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
+      if (!req.force && typeof req.maxAgeMs === "number" && req.maxAgeMs > 0) {
+        const cached = effectiveRepo ? lastGoodByHostRepo.get(dedupeKey) ?? (lastGoodSnapshotByHost.get(targetHost)?.repoRoot === effectiveRepo ? lastGoodSnapshotByHost.get(targetHost) : void 0) : lastGoodSnapshotByHost.get(targetHost);
+        const lastOkAt = effectiveRepo ? lastLiveSuccessAtMsByHostRepo.get(dedupeKey) ?? (lastGoodSnapshotByHost.get(targetHost)?.repoRoot === effectiveRepo ? lastLiveSuccessAtMsByHost.get(targetHost) : void 0) : lastLiveSuccessAtMsByHost.get(targetHost);
+        if (cached && !cached.dataStale && !cached.cliMissing && !cached.hostError && lastOkAt !== void 0 && nowFn() - lastOkAt >= 0 && nowFn() - lastOkAt < req.maxAgeMs) {
+          return cached;
+        }
+      }
       if (parsed.kind === "paired" && !req.force) {
         const bo = hostBackoff.get(targetHost);
         if (bo && nowFn() < bo.nextRetryAtMs) {
@@ -21755,7 +22302,13 @@ function createPluginWorker(deps = {}) {
       }
     };
     void refreshWorkspaceIndex();
-    void ensureCacheHydrated();
+    void ensureCacheHydrated().then(async () => {
+      const discovered = await discoverHostsFn({ force: false }).catch(() => ({
+        hosts: []
+      }));
+      indexDiscoveredHostIds(discovered.hosts);
+      await warmUnindexedPairedHosts(discovered.hosts);
+    });
     void orca.storage.get(ACTIVE_HOST_STORAGE_KEY).then((saved) => {
       if (typeof saved === "string" && saved.trim()) {
         activeHostId = toHostKey(saved);
@@ -21918,8 +22471,156 @@ function createPluginWorker(deps = {}) {
       const repoRoot = scope === "global" ? null : req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
       return { targetHost, parsed, scope, repoRoot };
     };
-    const finishConfigMutation = async (ctx, res, okMsg, failMsg) => {
+    const configLaneKey = (targetHost, scope, repoRoot) => `${targetHost}\0${scope}\0${scope === "repo" ? repoRoot ?? "" : ""}`;
+    const getConfigWriteLane = (key) => {
+      let lane = configWriteLanes.get(key);
+      if (!lane) {
+        lane = { inFlight: false, latestKnownHash: null };
+        configWriteLanes.set(key, lane);
+      }
+      return lane;
+    };
+    const waitConfigLaneIdle = async (key) => {
+      while (true) {
+        const lane = configWriteLanes.get(key);
+        if (!lane?.inFlight || !lane.idlePromise) return;
+        await lane.idlePromise;
+      }
+    };
+    const invalidateHostRepoPolicyCaches = (hostId, exceptRepoRoot) => {
+      const prefix = `${hostId}\0`;
+      for (const k of Array.from(lastGoodByHostRepo.keys())) {
+        if (!k.startsWith(prefix)) continue;
+        if (exceptRepoRoot && k === `${prefix}${exceptRepoRoot}`) continue;
+        lastGoodByHostRepo.delete(k);
+        lastLiveSuccessAtMsByHostRepo.delete(k);
+      }
+    };
+    const buildInPlaceUpdatedPolicy = (ctx, res, mutation, baseSnap) => {
+      if (!res.policy) return null;
+      const nowIso = new Date(nowFn()).toISOString();
+      if (ctx.scope === "global") {
+        const prevGlobal = baseSnap.globalPolicy ?? baseSnap.policy;
+        const nextHash = res.hash ?? prevGlobal?.hashes?.global ?? null;
+        const nextPath = res.path ?? prevGlobal?.layers?.global ?? prevGlobal?.path ?? "~/.config/owlgate/policy.yaml";
+        const fieldSources2 = { ...prevGlobal?.fieldSources ?? {} };
+        if (mutation.kind === "save") {
+          for (const k of patchedPolicyKeys(mutation.patch)) fieldSources2[k] = "global";
+        } else if (mutation.kind === "unset") {
+          for (const k of mutation.keys) fieldSources2[k] = "default";
+        }
+        const parsedGlobal = parsePolicyObjectCompat(res.policy, nextHash ? "global" : "default", nextPath, {
+          layers: { global: nextHash ? nextPath : null, repo: null },
+          ...Object.keys(fieldSources2).length > 0 ? { fieldSources: fieldSources2 } : {},
+          hashes: { global: nextHash, repo: null }
+        });
+        if (!parsedGlobal) return null;
+        const nextRepoPolicy = baseSnap.policy.source === "repo" ? {
+          ...baseSnap.policy,
+          ...baseSnap.policy.hashes ? { hashes: { global: nextHash, repo: baseSnap.policy.hashes.repo } } : {}
+        } : parsedGlobal;
+        invalidateHostRepoPolicyCaches(ctx.targetHost);
+        const nextSnap2 = decorateSnapshot(
+          {
+            ...baseSnap,
+            policy: nextRepoPolicy,
+            globalPolicy: parsedGlobal,
+            refreshedAt: nowIso,
+            lastSuccessAt: nowIso,
+            dataStale: false,
+            hostError: null
+          },
+          true
+        );
+        return { policy: parsedGlobal, snapshot: nextSnap2 };
+      }
+      const prevRepoSnap = ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? baseSnap : ctx.repoRoot ? lastGoodByHostRepo.get(`${ctx.targetHost}\0${ctx.repoRoot}`) : void 0;
+      const prevPol = prevRepoSnap?.policy ?? baseSnap.policy;
+      const nextGlobalHash = res.globalHash ?? prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global ?? null;
+      const nextRepoHash = res.repoHash !== void 0 ? res.repoHash : res.hash ?? prevPol?.hashes?.repo ?? null;
+      const nextGlobalPath = res.globalPath ?? prevPol?.layers?.global ?? baseSnap.globalPolicy?.layers?.global ?? null;
+      const nextRepoPath = res.repoPath ?? res.path ?? prevPol?.layers?.repo ?? (ctx.repoRoot ? `${ctx.repoRoot}/.owlgate/policy.yaml` : prevPol?.path ?? ".owlgate/policy.yaml");
+      const fieldSources = { ...prevPol?.fieldSources ?? {} };
+      if (mutation.kind === "save") {
+        for (const k of patchedPolicyKeys(mutation.patch)) fieldSources[k] = "repo";
+      } else if (mutation.kind === "unset") {
+        for (const k of mutation.keys) {
+          fieldSources[k] = baseSnap.globalPolicy?.fieldSources?.[k] ?? (nextGlobalPath ? "global" : "default");
+        }
+      } else if (mutation.kind === "promote") {
+        for (const k of mutation.keys) fieldSources[k] = "global";
+      }
+      const source = nextRepoHash ? "repo" : nextGlobalPath ? "global" : "default";
+      const parsedRepo = parsePolicyObjectCompat(res.policy, source, source === "repo" ? nextRepoPath : nextGlobalPath ?? nextRepoPath, {
+        layers: { global: nextGlobalPath, repo: nextRepoHash ? nextRepoPath : null },
+        ...Object.keys(fieldSources).length > 0 ? { fieldSources } : {},
+        hashes: { global: nextGlobalHash, repo: nextRepoHash }
+      });
+      if (!parsedRepo) return null;
+      recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, parsedRepo);
+      if (mutation.kind === "promote") {
+        invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+      }
+      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+      const nextSnap = decorateSnapshot(
+        {
+          ...baseWithoutGlobal,
+          ...ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? { policy: parsedRepo } : {},
+          // On promote, omit cached globalPolicy so switching to 全局默认 loads the exact promoted global values instead of stale fields with a new hash.
+          ...mutation.kind !== "promote" && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
+          refreshedAt: nowIso,
+          lastSuccessAt: nowIso,
+          dataStale: false,
+          hostError: null
+        },
+        true
+      );
+      if (ctx.repoRoot && baseSnap.repoRoot !== ctx.repoRoot) {
+        lastGoodByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, {
+          ...nextSnap,
+          repoRoot: ctx.repoRoot,
+          policy: parsedRepo
+        });
+        lastLiveSuccessAtMsByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, nowFn());
+      }
+      return { policy: parsedRepo, snapshot: nextSnap };
+    };
+    const finishConfigMutation = async (ctx, res, okMsg, failMsg, mutation) => {
       if (!res.ok && !res.conflict) return { ok: false, error: res.error ?? failMsg };
+      if (ctx.parsed.kind === "paired" && res.ok && mutation) {
+        const baseSnap = lastSnapshotByHost.get(ctx.targetHost) ?? lastGoodSnapshotByHost.get(ctx.targetHost);
+        if (baseSnap && !baseSnap.cliMissing) {
+          const inPlace = buildInPlaceUpdatedPolicy(ctx, res, mutation, baseSnap);
+          if (inPlace) {
+            orca.panels.post("v1.snapshot.updated", inPlace.snapshot);
+            return {
+              ok: true,
+              message: okMsg,
+              policy: inPlace.policy,
+              snapshot: inPlace.snapshot
+            };
+          }
+        }
+      }
+      if (ctx.parsed.kind === "paired" && res.conflict) {
+        const baseSnap = lastSnapshotByHost.get(ctx.targetHost) ?? lastGoodSnapshotByHost.get(ctx.targetHost);
+        if (baseSnap && !baseSnap.cliMissing) {
+          const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+          if (reloaded.ok && reloaded.policy.source !== "error") {
+            const nextSnap = decorateSnapshot(
+              ctx.scope === "global" ? { ...baseSnap, globalPolicy: reloaded.policy } : ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? { ...baseSnap, policy: reloaded.policy } : baseSnap,
+              true
+            );
+            return {
+              ok: false,
+              conflict: true,
+              error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6",
+              policy: reloaded.policy,
+              snapshot: nextSnap
+            };
+          }
+        }
+      }
       const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}, force: true });
       const snapshotFresh = !snapshot.dataStale && !snapshot.cliMissing;
       let resolvedPolicy;
@@ -21970,35 +22671,106 @@ function createPluginWorker(deps = {}) {
         snapshot: effectiveSnapshot
       };
     };
+    const executeConfigSaveOnce = async (ctx, reqScope, patch, expectHash) => {
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) {
+        if (ctx.scope === "global") {
+          return { result: { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) }, writtenHash: null };
+        }
+        let patchToSend = patch;
+        if (compareSemver(legacyVer, ROLE_CROSS_FAMILY_MIN_CLI_VERSION) < 0) {
+          const converted = toLegacyPolicyPatch(patch, ctx.parsed.envName, legacyVer);
+          if (!converted.ok) return { result: { ok: false, error: converted.error }, writtenHash: null };
+          patchToSend = converted.patch;
+        }
+        const startedAt2 = nowFn();
+        const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patchToSend, effectiveRemoteOps);
+        logDiag({ level: saved2.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt2, detail: saved2.ok ? "saved legacy repo policy" : saved2.error ?? "failed" });
+        const result2 = await finishConfigMutation(ctx, saved2, `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch: patchToSend });
+        return { result: result2, writtenHash: saved2.ok ? saved2.hash ?? null : null, ...saved2.conflict ? { conflict: true } : {} };
+      }
+      const startedAt = nowFn();
+      const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectHash !== void 0 ? { expectHash } : {} }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, { ...reqScope ? { scope: ctx.scope } : {}, ...expectHash !== void 0 ? { expectHash } : {} });
+      logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed" });
+      const okMsg = ctx.scope === "global" ? "\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58" : ctx.parsed.kind === "local" ? "\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml" : `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`;
+      const result = await finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch });
+      const resolvedHash = saved.ok ? saved.hash ?? (ctx.scope === "global" ? result.policy?.hashes?.global : result.policy?.hashes?.repo) ?? null : (ctx.scope === "global" ? result.policy?.hashes?.global : result.policy?.hashes?.repo) ?? null;
+      return { result, writtenHash: resolvedHash, ...saved.conflict ? { conflict: true } : {} };
+    };
     orca.panels.handle("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
       const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
       if (ctx.scope === "repo") recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, res.policy);
+      const h = ctx.scope === "global" ? res.policy.hashes?.global : res.policy.hashes?.repo;
+      if (res.ok && h) getConfigWriteLane(configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot)).latestKnownHash = h;
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...res.policy.error ? { error: res.policy.error } : {} };
     });
     orca.panels.handle("v1.config.save", async (req) => {
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u518D\u4FDD\u5B58\u914D\u7F6E\u3002" };
       if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "\u914D\u7F6E\u66F4\u65B0\u5185\u5BB9\u4E3A\u7A7A\u3002" };
-      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
-      if (ctx.parsed.kind === "paired" && legacyVer) {
-        if (ctx.scope === "global") return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
-        let patchToSend = req.patch;
-        if (compareSemver(legacyVer, ROLE_CROSS_FAMILY_MIN_CLI_VERSION) < 0) {
-          const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
-          if (!converted.ok) return { ok: false, error: converted.error };
-          patchToSend = converted.patch;
-        }
-        const startedAt2 = nowFn();
-        const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patchToSend, effectiveRemoteOps);
-        logDiag({ level: saved2.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt2, detail: saved2.ok ? "saved legacy repo policy" : saved2.error ?? "failed" });
-        return finishConfigMutation(ctx, saved2, `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25");
+      const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
+      const lane = getConfigWriteLane(laneKey);
+      if (lane.inFlight) {
+        return new Promise((resolve6) => {
+          if (lane.pendingSave) {
+            lane.pendingSave.patch = mergePolicySavePatch(lane.pendingSave.patch, req.patch);
+            if (req.expectHash !== void 0 && lane.pendingSave.expectHash === void 0) {
+              lane.pendingSave.expectHash = req.expectHash;
+            }
+            lane.pendingSave.resolveList.push(resolve6);
+          } else {
+            lane.pendingSave = {
+              patch: req.patch,
+              ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {},
+              resolveList: [resolve6]
+            };
+          }
+        });
       }
-      const startedAt = nowFn();
-      const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch: req.patch, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {} }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, req.patch, effectiveRemoteOps, { ...req.scope ? { scope: ctx.scope } : {}, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {} });
-      logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed" });
-      const okMsg = ctx.scope === "global" ? "\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58" : ctx.parsed.kind === "local" ? "\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml" : `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`;
-      return finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25");
+      lane.inFlight = true;
+      lane.inFlightBaseHash = req.expectHash;
+      lane.idlePromise = new Promise((resolve6) => {
+        lane.resolveIdle = resolve6;
+      });
+      let firstResult;
+      try {
+        const burstHashes = /* @__PURE__ */ new Set();
+        if (req.expectHash) burstHashes.add(req.expectHash);
+        const first = await executeConfigSaveOnce(ctx, req.scope, req.patch, req.expectHash);
+        firstResult = first.result;
+        if (first.writtenHash) {
+          lane.latestKnownHash = first.writtenHash;
+          burstHashes.add(first.writtenHash);
+        }
+        let lastConflictResult = first.conflict ? firstResult : null;
+        while (lane.pendingSave) {
+          const pending = lane.pendingSave;
+          lane.pendingSave = void 0;
+          if (lastConflictResult) {
+            for (const r of pending.resolveList) r(lastConflictResult);
+            continue;
+          }
+          const chainedExpectHash = lane.latestKnownHash && (pending.expectHash === void 0 || burstHashes.has(pending.expectHash) || pending.expectHash === lane.latestKnownHash) ? lane.latestKnownHash : pending.expectHash;
+          if (chainedExpectHash) burstHashes.add(chainedExpectHash);
+          lane.inFlightBaseHash = chainedExpectHash;
+          const next = await executeConfigSaveOnce(ctx, req.scope, pending.patch, chainedExpectHash);
+          if (next.writtenHash) {
+            lane.latestKnownHash = next.writtenHash;
+            burstHashes.add(next.writtenHash);
+          }
+          if (next.conflict) lastConflictResult = next.result;
+          for (const r of pending.resolveList) r(next.result);
+        }
+      } finally {
+        const done = lane.resolveIdle;
+        lane.inFlight = false;
+        lane.inFlightBaseHash = void 0;
+        lane.idlePromise = void 0;
+        lane.resolveIdle = void 0;
+        done?.();
+      }
+      return firstResult;
     });
     orca.panels.handle("v1.config.unset", async (req) => {
       const ctx = await resolveConfigContext(req);
@@ -22006,8 +22778,13 @@ function createPluginWorker(deps = {}) {
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "\u672A\u6307\u5B9A\u8981\u6062\u590D\u7EE7\u627F\u7684\u5B57\u6BB5\u3002" };
       const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
       if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
+      const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
+      await waitConfigLaneIdle(laneKey);
       const res = ctx.parsed.kind === "local" ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys: req.keys, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {} }) : await unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, req.keys, req.expectHash, effectiveRemoteOps);
-      return finishConfigMutation(ctx, res, "\u5DF2\u6062\u590D\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E", "\u6062\u590D\u7EE7\u627F\u5931\u8D25");
+      if (res.ok) {
+        getConfigWriteLane(laneKey).latestKnownHash = res.hash ? res.hash : null;
+      }
+      return finishConfigMutation(ctx, res, "\u5DF2\u6062\u590D\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E", "\u6062\u590D\u7EE7\u627F\u5931\u8D25", { kind: "unset", keys: req.keys });
     });
     orca.panels.handle("v1.config.promote", async (req) => {
       const ctx = await resolveConfigContext({ ...req, scope: "repo" });
@@ -22015,9 +22792,35 @@ function createPluginWorker(deps = {}) {
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "\u672A\u6307\u5B9A\u8981\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u7684\u5B57\u6BB5\u3002" };
       const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
       if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
+      const repoLaneKey = configLaneKey(ctx.targetHost, "repo", ctx.repoRoot);
+      const globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
+      await Promise.all([waitConfigLaneIdle(repoLaneKey), waitConfigLaneIdle(globalLaneKey)]);
       const res = ctx.parsed.kind === "local" ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot, keys: req.keys, ...req.expectRepoHash !== void 0 ? { expectRepoHash: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { expectGlobalHash: req.expectGlobalHash } : {} }) : await promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot, req.keys, { ...req.expectRepoHash !== void 0 ? { repo: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { global: req.expectGlobalHash } : {} }, effectiveRemoteOps);
-      return finishConfigMutation(ctx, res, "\u5DF2\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5E76\u6E05\u7406\u4ED3\u5E93\u8986\u76D6", "\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5931\u8D25");
+      if (res.ok) {
+        if (res.repoHash !== void 0) getConfigWriteLane(repoLaneKey).latestKnownHash = res.repoHash || null;
+        if (res.globalHash !== void 0) getConfigWriteLane(globalLaneKey).latestKnownHash = res.globalHash || null;
+      }
+      return finishConfigMutation(ctx, res, "\u5DF2\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5E76\u6E05\u7406\u4ED3\u5E93\u8986\u76D6", "\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5931\u8D25", { kind: "promote", keys: req.keys });
     });
+    const applyInPlaceSwitchSnapshot = (targetHost, patch) => {
+      const baseSnap = lastSnapshotByHost.get(targetHost) ?? lastGoodSnapshotByHost.get(targetHost);
+      if (!baseSnap || baseSnap.cliMissing) return null;
+      const nowIso = new Date(nowFn()).toISOString();
+      const updated = decorateSnapshot(
+        {
+          ...baseSnap,
+          ...patch.presence !== void 0 ? { presence: patch.presence } : {},
+          ...patch.paused !== void 0 ? { paused: patch.paused } : {},
+          refreshedAt: nowIso,
+          lastSuccessAt: nowIso,
+          dataStale: false,
+          hostError: null
+        },
+        true
+      );
+      orca.panels.post("v1.snapshot.updated", updated);
+      return updated;
+    };
     orca.panels.handle("v1.presence.set", async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
       const mode = req?.mode === "resting" ? "resting" : "online";
@@ -22029,22 +22832,72 @@ function createPluginWorker(deps = {}) {
         } finally {
           store.close();
         }
-      } else {
-        await ensurePairedHostIdentity(parsed);
-        const res = await setRemotePresence(parsed.envName, mode, effectiveRemoteOps);
-        if (!res.ok) return { ok: false, error: res.error ?? "\u5207\u6362\u6258\u7BA1\u72B6\u6001\u5931\u8D25" };
+        const snapshot = await buildSnapshotForHost({
+          hostId: targetHost,
+          ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
+          force: true
+        });
+        orca.panels.post("v1.snapshot.updated", snapshot);
+        return {
+          ok: true,
+          message: mode === "resting" ? "\u5DF2\u5207\u4E3A\u4F11\u606F\u6258\u7BA1" : "\u5DF2\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F",
+          snapshot
+        };
       }
-      const snapshot = await buildSnapshotForHost({
-        hostId: targetHost,
-        ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
-        force: true
-      });
-      orca.panels.post("v1.snapshot.updated", snapshot);
-      return {
-        ok: true,
-        message: mode === "resting" ? "\u5DF2\u5207\u4E3A\u4F11\u606F\u6258\u7BA1" : "\u5DF2\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F",
-        snapshot
+      let lane = presenceWriteLanes.get(targetHost);
+      if (!lane) {
+        lane = { inFlight: false };
+        presenceWriteLanes.set(targetHost, lane);
+      }
+      if (lane.inFlight) {
+        return new Promise((resolve6) => {
+          if (lane.pending) {
+            lane.pending.mode = mode;
+            if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
+            lane.pending.resolves.push(resolve6);
+          } else {
+            lane.pending = {
+              mode,
+              ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
+              resolves: [resolve6]
+            };
+          }
+        });
+      }
+      const executePresence = async (targetMode) => {
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(parsed);
+        const res = await setRemotePresence(parsed.envName, targetMode, effectiveRemoteOps);
+        if (!res.ok) return { ok: false, error: res.error ?? "\u5207\u6362\u6258\u7BA1\u72B6\u6001\u5931\u8D25" };
+        const updatedSnap = applyInPlaceSwitchSnapshot(targetHost, { presence: targetMode });
+        return {
+          ok: true,
+          message: targetMode === "resting" ? "\u5DF2\u5207\u4E3A\u4F11\u606F\u6258\u7BA1" : "\u5DF2\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F",
+          ...updatedSnap ? { snapshot: updatedSnap } : {}
+        };
       };
+      lane.inFlight = true;
+      let firstResult;
+      try {
+        firstResult = await executePresence(mode);
+        let lastAppliedMode = firstResult.ok ? mode : null;
+        let lastResult = firstResult;
+        while (lane.pending) {
+          const pending = lane.pending;
+          lane.pending = void 0;
+          if (lastAppliedMode === pending.mode) {
+            for (const r of pending.resolves) r(lastResult);
+            continue;
+          }
+          const nextRes = await executePresence(pending.mode);
+          if (nextRes.ok) lastAppliedMode = pending.mode;
+          lastResult = nextRes;
+          for (const r of pending.resolves) r(nextRes);
+        }
+      } finally {
+        lane.inFlight = false;
+      }
+      return firstResult;
     });
     orca.panels.handle("v1.pause.set", async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
@@ -22057,22 +22910,72 @@ function createPluginWorker(deps = {}) {
         } finally {
           store.close();
         }
-      } else {
-        await ensurePairedHostIdentity(parsed);
-        const res = await setRemotePaused(parsed.envName, paused, effectiveRemoteOps);
-        if (!res.ok) return { ok: false, error: res.error ?? "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25" };
+        const snapshot = await buildSnapshotForHost({
+          hostId: targetHost,
+          ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
+          force: true
+        });
+        orca.panels.post("v1.snapshot.updated", snapshot);
+        return {
+          ok: true,
+          message: paused ? "\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1" : "\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1",
+          snapshot
+        };
       }
-      const snapshot = await buildSnapshotForHost({
-        hostId: targetHost,
-        ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
-        force: true
-      });
-      orca.panels.post("v1.snapshot.updated", snapshot);
-      return {
-        ok: true,
-        message: paused ? "\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1" : "\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1",
-        snapshot
+      let lane = pauseWriteLanes.get(targetHost);
+      if (!lane) {
+        lane = { inFlight: false };
+        pauseWriteLanes.set(targetHost, lane);
+      }
+      if (lane.inFlight) {
+        return new Promise((resolve6) => {
+          if (lane.pending) {
+            lane.pending.paused = paused;
+            if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
+            lane.pending.resolves.push(resolve6);
+          } else {
+            lane.pending = {
+              paused,
+              ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
+              resolves: [resolve6]
+            };
+          }
+        });
+      }
+      const executePause = async (targetPaused) => {
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(parsed);
+        const res = await setRemotePaused(parsed.envName, targetPaused, effectiveRemoteOps);
+        if (!res.ok) return { ok: false, error: res.error ?? "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25" };
+        const updatedSnap = applyInPlaceSwitchSnapshot(targetHost, { paused: targetPaused });
+        return {
+          ok: true,
+          message: targetPaused ? "\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1" : "\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1",
+          ...updatedSnap ? { snapshot: updatedSnap } : {}
+        };
       };
+      lane.inFlight = true;
+      let firstResult;
+      try {
+        firstResult = await executePause(paused);
+        let lastAppliedPaused = firstResult.ok ? paused : null;
+        let lastResult = firstResult;
+        while (lane.pending) {
+          const pending = lane.pending;
+          lane.pending = void 0;
+          if (lastAppliedPaused === pending.paused) {
+            for (const r of pending.resolves) r(lastResult);
+            continue;
+          }
+          const nextRes = await executePause(pending.paused);
+          if (nextRes.ok) lastAppliedPaused = pending.paused;
+          lastResult = nextRes;
+          for (const r of pending.resolves) r(nextRes);
+        }
+      } finally {
+        lane.inFlight = false;
+      }
+      return firstResult;
     });
     orca.panels.handle(
       "v1.guidance.status",
@@ -22404,9 +23307,8 @@ function createPluginWorker(deps = {}) {
     );
     orca.events?.on("agent.status.changed", pushSnapshotUpdate);
     orca.events?.on("workspace.changed", async () => {
-      invalidatePairedEnvRepos();
       await refreshWorkspaceIndex();
-      const wsHost = await resolveActiveWorkspaceHost();
+      const wsHost = await resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: true });
       if (wsHost.workspaceId) {
         orca.panels.post("v1.workspaceHost.changed", wsHost);
       }

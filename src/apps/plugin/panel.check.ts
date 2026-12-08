@@ -463,4 +463,17 @@ export default defineCheck({
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
     },
   },
+  follow_workspace: {
+    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local", followWorkspace: true },
+    requests: {
+      ...baseRequests(POPULATED_SNAPSHOT),
+      "v1.workspaceHost": {
+        hostId: "local",
+        workspaceId: "repo-1::/repo",
+        repoRoot: "/repo",
+        worktreePath: "/repo",
+        displayName: "owlgate / main",
+      },
+    },
+  },
 });

@@ -118,9 +118,12 @@ export interface V1ModelsListResponse {
 }
 
 export interface V1WorkspaceHostResponse {
-  readonly hostId: string;
+  readonly hostId: string | null;
   readonly workspaceId: string | null;
   readonly repoRoot: string | null;
+  readonly worktreePath?: string | null;
+  readonly displayName?: string | null;
+  readonly unresolved?: boolean;
 }
 
 export interface V1DiagnosticsListResponse {

@@ -32,6 +32,7 @@ import {
   Text,
   Toolbar,
   type PanelContext,
+  type ReadonlyAtom,
 } from "orca";
 import type {
   GuidanceAgentState,
@@ -145,12 +146,40 @@ const SYSTEM_CARD = {
 
 const REQUEST_TIMEOUT_MS = 60_000;
 const INSTALL_REQUEST_TIMEOUT_MS = 120_000;
+const SNAPSHOT_FRESHNESS_TTL_MS = 45_000;
+const AUTO_FOLLOW_DEBOUNCE_MS = 600;
+const VISIBLE_KEEPALIVE_MS = 60_000;
+
+export function normalizeWorktreePath(p: string | null | undefined): string {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/+$/.test(s)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0]!.toLowerCase()}:/`;
+  s = s.replace(/\/+$/, "");
+  if (/^[A-Za-z]:(\/|$)/.test(s)) {
+    s = s.toLowerCase();
+  }
+  return s;
+}
 
 const GLOBAL_SCOPE = "__global__";
 const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
 const settingsOpenAtom = atom<boolean>("settingsOpen", false, { persist: "storage" });
 const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
 const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
+const followWorkspaceAtom = atom<boolean>("followWorkspace", false, { persist: "storage" });
+const activeWorktreeAtom = atom<{
+  readonly hostId: string;
+  readonly path: string;
+  readonly displayName: string;
+} | null>(null);
+const showAllWorktreesAtom = atom<boolean>(false);
+const conflictRetryAtom = atom<{
+  readonly hostId: string;
+  readonly scopeKey: string;
+  readonly patch: PolicySavePatch;
+} | null>(null);
 const pendingScopeAtom = atom<string | null>(null);
 const scopedLoadingAtom = atom<boolean>(false);
 const scopedPolicyAtom = atom<{ readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView } | null>(null);
@@ -233,7 +262,78 @@ let modelsSeq = 0;
 let diagSeq = 0;
 let guidanceSeq = 0;
 let scopedSeq = 0;
-let manualHostSelected = false;
+let presenceReqSeq = 0;
+let pauseReqSeq = 0;
+const presenceRollbackBaselineByHost = new Map<string, "online" | "resting">();
+const pauseRollbackBaselineByHost = new Map<string, boolean>();
+let autoFollowRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
+
+const panelSnapshotCacheByHost = new Map<
+  string,
+  {
+    readonly snapshot: V1PanelSnapshot;
+    readonly liveAtMs: number | null;
+  }
+>();
+
+function clearAutoFollowRefreshTimer(): void {
+  if (autoFollowRefreshTimer !== null) {
+    clearTimeout(autoFollowRefreshTimer);
+    autoFollowRefreshTimer = null;
+  }
+}
+
+function clearKeepAliveTimer(): void {
+  if (keepAliveTimer !== null) {
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
+  }
+}
+
+function syncKeepAliveTimer(visible: boolean): void {
+  if (!visible) {
+    clearKeepAliveTimer();
+    return;
+  }
+  if (keepAliveTimer !== null) return;
+  keepAliveTimer = setInterval(() => {
+    if (!panelVisibleAtom) return;
+    let isVis = false;
+    try {
+      isVis = Boolean(read(panelVisibleAtom));
+    } catch {
+      isVis = false;
+    }
+    if (!isVis) {
+      clearKeepAliveTimer();
+      return;
+    }
+    const curHost = read(selectedHostAtom) || "local";
+    if (curHost === "local" || read(refreshingAtom)) return;
+    void refreshSnapshot(undefined, false, { silent: true });
+  }, VISIBLE_KEEPALIVE_MS);
+  if (typeof keepAliveTimer === "object" && keepAliveTimer !== null && "unref" in keepAliveTimer) {
+    (keepAliveTimer as { unref?: () => void }).unref?.();
+  }
+}
+
+function resolveWorktreeDisplayName(
+  path: string,
+  explicitDisplayName?: string | null,
+  snap?: V1PanelSnapshot | null,
+): string {
+  const trimmed = explicitDisplayName?.trim();
+  if (trimmed) return trimmed;
+  const norm = normalizeWorktreePath(path);
+  if (norm && snap?.repos) {
+    const matched = snap.repos.find((r) => normalizeWorktreePath(r.path) === norm);
+    if (matched?.name) return matched.name;
+  }
+  const parts = norm.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
 
 const cachedModelsByHost = new Map<
   string,
@@ -576,7 +676,7 @@ function abbreviateHomePath(p: string): string {
 function applySnapshot(
   next: V1PanelSnapshot,
   fromPush = false,
-  opts: { readonly stale?: boolean } = {},
+  opts: { readonly stale?: boolean; readonly fromCache?: boolean } = {},
 ): void {
   const curHost = read(selectedHostAtom) || "local";
   const nextHost = next.hostId || "local";
@@ -586,6 +686,12 @@ function applySnapshot(
   const contextChanged = hostChanged || prevSnap.repoRoot !== next.repoRoot;
   const hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
   const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
+  const prevCache = panelSnapshotCacheByHost.get(nextHost);
+  if (!opts.fromCache && !isStale && !next.cliMissing && !next.dataStale && !next.hostError) {
+    panelSnapshotCacheByHost.set(nextHost, { snapshot: next, liveAtMs: Date.now() });
+  } else if (!prevCache || prevCache.liveAtMs === null) {
+    panelSnapshotCacheByHost.set(nextHost, { snapshot: next, liveAtMs: prevCache?.liveAtMs ?? null });
+  }
   set(snapshotAtom, next);
   set(staleSnapshotAtom, isStale);
   set(liveSnapshotAtom, opts.stale !== true);
@@ -769,12 +875,16 @@ async function loadModels(force = false): Promise<void> {
   }
 }
 
-async function refreshSnapshot(repoOverride?: string | null, force = false): Promise<V1PanelSnapshot | null> {
+async function refreshSnapshot(
+  repoOverride?: string | null,
+  force = false,
+  opts: { readonly silent?: boolean; readonly maxAgeMs?: number } = {},
+): Promise<V1PanelSnapshot | null> {
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++snapshotSeq;
   set(refreshingAtom, true);
   const existingSnap = read(snapshotAtom);
-  if (!existingSnap || (existingSnap.hostId && existingSnap.hostId !== hostId)) {
+  if (!opts.silent && (!existingSnap || (existingSnap.hostId && existingSnap.hostId !== hostId))) {
     set(loadingAtom, true);
   }
   try {
@@ -785,6 +895,7 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
         hostId,
         ...(repoRoot ? { repoRoot } : {}),
         ...(force ? { force: true } : {}),
+        ...(!force && typeof opts.maxAgeMs === "number" && opts.maxAgeMs > 0 ? { maxAgeMs: opts.maxAgeMs } : {}),
       },
       { timeoutMs: REQUEST_TIMEOUT_MS },
     );
@@ -802,11 +913,13 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
     const msg = err instanceof Error ? err.message : "加载 OwlGate 状态失败";
     const cur = read(snapshotAtom);
     if (cur && (!cur.hostId || cur.hostId === hostId)) {
-      set(staleSnapshotAtom, true);
-      set(liveSnapshotAtom, false);
-      set(lastFetchErrorAtom, msg);
-      scheduleStaleDeadline(cur, true);
-    } else {
+      if (!opts.silent) {
+        set(staleSnapshotAtom, true);
+        set(liveSnapshotAtom, false);
+        set(lastFetchErrorAtom, msg);
+        scheduleStaleDeadline(cur, true);
+      }
+    } else if (!opts.silent) {
       set(noticeAtom, { tone: "danger", text: msg });
     }
     return null;
@@ -820,27 +933,87 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
 
 async function switchHost(
   nextHost: string,
-  opts: { readonly manual?: boolean; readonly repoRoot?: string | null } = {},
+  opts: {
+    readonly manual?: boolean;
+    readonly auto?: boolean;
+    readonly repoRoot?: string | null;
+    readonly worktreePath?: string | null;
+    readonly displayName?: string | null;
+  } = {},
 ): Promise<void> {
-  if (opts.manual) manualHostSelected = true;
+  clearAutoFollowRefreshTimer();
   const target = nextHost.trim() || "local";
-  if (target === (read(selectedHostAtom) || "local") && read(snapshotAtom)?.hostId === target) {
+  const wtPath = opts.worktreePath ?? opts.repoRoot ?? null;
+  const curHost = read(selectedHostAtom) || "local";
+  const curSnap = read(snapshotAtom);
+
+  // Cross-host auto-follow while Settings has unsaved edits: preserve dirty draft AND activeWorktreeAtom without mutating anything!
+  if (opts.auto && target !== curHost && read(settingsOpenAtom) && read(draftDirtyAtom)) {
+    set(noticeAtom, {
+      tone: "warning",
+      text: "当前设置页有未保存修改，已暂停自动切换主机；请先保存或撤销",
+    });
     return;
   }
+
+  if (opts.manual) {
+    set(activeWorktreeAtom, null);
+    set(showAllWorktreesAtom, false);
+  } else if (opts.auto) {
+    set(showAllWorktreesAtom, false);
+    if (wtPath) {
+      const hintSnap = curSnap?.hostId === target ? curSnap : panelSnapshotCacheByHost.get(target)?.snapshot ?? null;
+      set(activeWorktreeAtom, {
+        hostId: target,
+        path: wtPath,
+        displayName: resolveWorktreeDisplayName(wtPath, opts.displayName, hintSnap),
+      });
+    } else {
+      set(activeWorktreeAtom, null);
+    }
+  }
+
+  // Same-host switch: 0 status requests, update worktree filter and (if safe) Settings repo scope locally.
+  if (target === curHost && curSnap?.hostId === target) {
+    if (opts.auto && opts.repoRoot) {
+      set(selectedRepoAtom, opts.repoRoot);
+      const inSettingsNow = read(settingsOpenAtom);
+      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      if (inSettingsNow && curScope !== GLOBAL_SCOPE && !read(draftDirtyAtom) && curScope !== opts.repoRoot) {
+        set(pendingScopeAtom, null);
+        set(settingsScopeAtom, opts.repoRoot);
+        set(scopedPolicyAtom, null);
+        set(scopedLoadingAtom, true);
+        void loadScopedPolicy(opts.repoRoot);
+      }
+    }
+    return;
+  }
+
   const switchSeq = ++hostSwitchSeq;
   const seq = ++snapshotSeq;
+  const inSettings = read(settingsOpenAtom);
+  const sTab = normalizeSettingsTab(read(settingsTabAtom));
+  const prevScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const syncAutoRepoScope = Boolean(
+    opts.auto && inSettings && prevScope !== GLOBAL_SCOPE && !read(draftDirtyAtom) && opts.repoRoot,
+  );
+  const nextScope = syncAutoRepoScope && opts.repoRoot ? opts.repoRoot : GLOBAL_SCOPE;
+
   set(selectedHostAtom, target);
   set(selectedRepoAtom, opts.repoRoot ?? "");
-  set(settingsScopeAtom, GLOBAL_SCOPE);
+  set(settingsScopeAtom, nextScope);
   set(pendingScopeAtom, null);
-  set(scopedLoadingAtom, false);
+  set(scopedLoadingAtom, syncAutoRepoScope);
   set(scopedPolicyAtom, null);
   set(noticeAtom, null);
+  set(conflictRetryAtom, null);
   set(lastFetchErrorAtom, null);
   set(draftDirtyAtom, false);
   set(draftBaselineAtom, null);
   set(openPickerAtom, null);
   set(pickerQueryAtom, "");
+
   const panelCachedModels = cachedModelsByHost.get(target);
   if (panelCachedModels) {
     set(modelsAtom, panelCachedModels.models);
@@ -863,19 +1036,67 @@ async function switchHost(
       : { hostId: target, loading: false, count: 0, reportText: "" },
   );
   set(guidanceStateAtom, { hostId: target, loading: false, status: null, error: null });
-  set(staleSnapshotAtom, true);
-  set(liveSnapshotAtom, false);
-  set(refreshingAtom, true);
 
-  const inSettings = read(settingsOpenAtom);
-  const sTab = normalizeSettingsTab(read(settingsTabAtom));
+  // Fast path: panel already holds a fresh live snapshot within Freshness TTL -> 0 remote requests!
+  // On main view or global Settings scope, `status --all` already holds all worktrees & globalPolicy for the host.
+  const panelCachedEntry = panelSnapshotCacheByHost.get(target);
+  const repoPolicyMustMatch = Boolean(inSettings && nextScope !== GLOBAL_SCOPE && opts.repoRoot);
+  const panelCacheFresh = Boolean(
+    panelCachedEntry &&
+      panelCachedEntry.liveAtMs !== null &&
+      Date.now() - panelCachedEntry.liveAtMs >= 0 &&
+      Date.now() - panelCachedEntry.liveAtMs < SNAPSHOT_FRESHNESS_TTL_MS &&
+      !panelCachedEntry.snapshot.dataStale &&
+      !panelCachedEntry.snapshot.cliMissing &&
+      !panelCachedEntry.snapshot.hostError &&
+      (!repoPolicyMustMatch || panelCachedEntry.snapshot.repoRoot === opts.repoRoot),
+  );
+  if (panelCacheFresh && panelCachedEntry) {
+    applySnapshot(panelCachedEntry.snapshot, false, { stale: false, fromCache: true });
+    if (opts.repoRoot) set(selectedRepoAtom, opts.repoRoot);
+    set(loadingAtom, false);
+    set(refreshingAtom, false);
+    if (inSettings) {
+      if (nextScope !== GLOBAL_SCOPE) {
+        void loadScopedPolicy(nextScope);
+      } else if (!panelCachedEntry.snapshot.globalPolicy) {
+        void loadScopedPolicy(GLOBAL_SCOPE);
+      }
+      if (sTab === "review" && needsModelRefresh(target)) void loadModels(false);
+      else if (sTab === "system") {
+        void loadDiagnostics();
+        void loadGuidanceStatus();
+      }
+    }
+    return;
+  }
+
+  const warmNonStalePanelSnap =
+    panelCachedEntry &&
+    panelCachedEntry.liveAtMs !== null &&
+    !panelCachedEntry.snapshot.dataStale &&
+    !panelCachedEntry.snapshot.cliMissing &&
+    !panelCachedEntry.snapshot.hostError &&
+    (!opts.repoRoot || panelCachedEntry.snapshot.repoRoot === opts.repoRoot)
+      ? panelCachedEntry.snapshot
+      : null;
+
+  if (warmNonStalePanelSnap) {
+    applySnapshot(warmNonStalePanelSnap, false, { stale: false, fromCache: true });
+    set(loadingAtom, false);
+    set(refreshingAtom, true);
+  } else {
+    set(staleSnapshotAtom, true);
+    set(liveSnapshotAtom, false);
+    set(refreshingAtom, true);
+  }
+
   const wantCachedModels = inSettings && sTab === "review" && !panelCachedModels;
-
-  let cached: V1PanelSnapshot | null = null;
+  let cached: V1PanelSnapshot | null = warmNonStalePanelSnap;
   let cachedModelsRes: V1ModelsListResponse | null = null;
   const cachedReq = { hostId: target, ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}), cachedOnly: true };
   try {
-    if (wantCachedModels) {
+    if (!warmNonStalePanelSnap && wantCachedModels) {
       [cached, cachedModelsRes] = await Promise.all([
         plugin
           .request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 })
@@ -888,15 +1109,23 @@ async function switchHost(
           )
           .catch(() => null),
       ]);
-    } else {
+    } else if (!warmNonStalePanelSnap) {
       cached = await plugin.request<V1PanelSnapshot | null>(
         "v1.snapshot",
         cachedReq,
         { timeoutMs: 3_000 },
       );
+    } else if (wantCachedModels) {
+      cachedModelsRes = await plugin
+        .request<V1ModelsListResponse | null>(
+          "v1.models.list",
+          { hostId: target, cachedOnly: true },
+          { timeoutMs: 3_000 },
+        )
+        .catch(() => null);
     }
   } catch {
-    cached = null;
+    if (!warmNonStalePanelSnap) cached = null;
   }
   if (switchSeq !== hostSwitchSeq || seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== target) return;
   if (cachedModelsRes && cachedModelsRes.cached && Array.isArray(cachedModelsRes.models)) {
@@ -907,34 +1136,52 @@ async function switchHost(
     set(modelsAtom, cachedModelsRes.models);
     set(modelsStateAtom, { hostId: target, loading: false, fetchedAt: null, warnings, error });
   }
-  if (cached && (!opts.repoRoot || cached.repoRoot === opts.repoRoot)) {
-    applySnapshot(cached, false, { stale: true });
-    set(loadingAtom, false);
-  } else {
-    set(snapshotAtom, null);
-    set(loadingAtom, true);
+  if (!warmNonStalePanelSnap) {
+    if (cached && (!opts.repoRoot || cached.repoRoot === opts.repoRoot)) {
+      applySnapshot(cached, false, { stale: true, fromCache: true });
+      set(loadingAtom, false);
+    } else {
+      set(snapshotAtom, null);
+      set(loadingAtom, true);
+    }
   }
   if (inSettings && sTab === "system") {
     if (!panelCachedDiag) void loadDiagnostics();
     void loadGuidanceStatus();
   }
-  const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false);
-  if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
-  if (read(settingsOpenAtom)) {
-    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-    const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
-    if (curScope === GLOBAL_SCOPE) {
-      if (liveReady && !liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
-    } else if (liveReady) {
-      void loadScopedPolicy(curScope);
+
+  const runLiveSync = async (): Promise<void> => {
+    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+    const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false, {
+      maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS,
+      ...(warmNonStalePanelSnap ? { silent: true } : {}),
+    });
+    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+    if (read(settingsOpenAtom)) {
+      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
+      if (curScope === GLOBAL_SCOPE) {
+        if (liveReady && !liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
+      } else if (liveReady) {
+        void loadScopedPolicy(curScope);
+      }
+      const nextTab = normalizeSettingsTab(read(settingsTabAtom));
+      if (nextTab === "review") void loadModels(false);
+      else if (nextTab === "system") {
+        void loadDiagnostics();
+        void loadGuidanceStatus();
+      }
     }
-    const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-    if (nextTab === "review") void loadModels(false);
-    else if (nextTab === "system") {
-      void loadDiagnostics();
-      void loadGuidanceStatus();
-    }
+  };
+
+  if (opts.auto) {
+    autoFollowRefreshTimer = setTimeout(() => {
+      autoFollowRefreshTimer = null;
+      void runLiveSync();
+    }, AUTO_FOLLOW_DEBOUNCE_MS);
+    return;
   }
+  await runLiveSync();
 }
 
 async function handleJump(target: {
@@ -1082,24 +1329,67 @@ function filterModels(
   );
 }
 
-async function initPanel(): Promise<void> {
-  let initRepoRoot: string | null = null;
+async function syncFollowWorkspaceNow(): Promise<void> {
+  if (!read(followWorkspaceAtom)) return;
   try {
     const wsHost = await plugin.request<V1WorkspaceHostResponse | null>(
       "v1.workspaceHost",
       {},
       { timeoutMs: 5_000 },
     );
-    if (!manualHostSelected && wsHost?.hostId && wsHost.workspaceId) {
-      if (wsHost.hostId !== (read(selectedHostAtom) || "local")) {
-        set(selectedHostAtom, wsHost.hostId);
-      }
-      if (wsHost.repoRoot) {
-        initRepoRoot = wsHost.repoRoot;
-        set(selectedRepoAtom, wsHost.repoRoot);
-      }
+    if (!read(followWorkspaceAtom)) return;
+    if (wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
+      await switchHost(wsHost.hostId, {
+        manual: false,
+        auto: true,
+        repoRoot: wsHost.repoRoot,
+        worktreePath: wsHost.worktreePath ?? wsHost.repoRoot ?? null,
+        displayName: wsHost.displayName ?? null,
+      });
     }
   } catch {
+  }
+}
+
+async function initPanel(): Promise<void> {
+  let initRepoRoot: string | null = null;
+  if (read(followWorkspaceAtom)) {
+    try {
+      const wsHost = await plugin.request<V1WorkspaceHostResponse | null>(
+        "v1.workspaceHost",
+        {},
+        { timeoutMs: 5_000 },
+      );
+      if (read(followWorkspaceAtom) && wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
+        const prevHost = read(selectedHostAtom) || "local";
+        const hostChanged = wsHost.hostId !== prevHost;
+        if (hostChanged) {
+          set(selectedHostAtom, wsHost.hostId);
+        }
+        if (wsHost.repoRoot) {
+          initRepoRoot = wsHost.repoRoot;
+          set(selectedRepoAtom, wsHost.repoRoot);
+        }
+        const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+        if (curScope !== GLOBAL_SCOPE) {
+          if (wsHost.repoRoot) {
+            set(settingsScopeAtom, wsHost.repoRoot);
+          } else if (hostChanged) {
+            set(settingsScopeAtom, GLOBAL_SCOPE);
+          }
+        }
+        const wtPath = wsHost.worktreePath ?? wsHost.repoRoot ?? null;
+        if (wtPath) {
+          set(activeWorktreeAtom, {
+            hostId: wsHost.hostId,
+            path: wtPath,
+            displayName: resolveWorktreeDisplayName(wtPath, wsHost.displayName, null),
+          });
+          set(showAllWorktreesAtom, false);
+        }
+      }
+    } catch {
+    }
   }
   const initHost = read(selectedHostAtom) || "local";
   if (initHost !== "local") {
@@ -1114,7 +1404,7 @@ async function initPanel(): Promise<void> {
         (read(selectedHostAtom) || "local") === initHost &&
         (!initRepoRoot || cached.repoRoot === initRepoRoot)
       ) {
-        applySnapshot(cached, false, { stale: true });
+        applySnapshot(cached, false, { stale: true, fromCache: true });
       }
     } catch {
     }
@@ -1147,24 +1437,40 @@ function BrandIcon(props: { readonly src: string | null; readonly size?: number 
 }
 
 export function setup(ctx: PanelContext): void {
+  panelVisibleAtom = ctx?.visible ?? null;
   const snapSub = plugin.on("v1.snapshot.updated", (payload) => {
     if (payload && typeof payload === "object") {
       applySnapshot(payload as V1PanelSnapshot, true);
     }
   });
   const hostSub = plugin.on("v1.workspaceHost.changed", (payload) => {
-    if (manualHostSelected || !payload || typeof payload !== "object") return;
+    if (!read(followWorkspaceAtom) || !payload || typeof payload !== "object") return;
     const ev = payload as V1WorkspaceHostResponse;
-    if (ev.hostId && ev.hostId !== (read(selectedHostAtom) || "local")) {
-      void switchHost(ev.hostId, { manual: false, repoRoot: ev.repoRoot });
-    }
+    if (!ev.hostId || ev.unresolved) return;
+    void switchHost(ev.hostId, {
+      manual: false,
+      auto: true,
+      repoRoot: ev.repoRoot,
+      worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
+      displayName: ev.displayName ?? null,
+    });
   });
-  ctx.subscriptions.push(snapSub, hostSub, { dispose: clearStaleDeadlineTimer });
+  ctx.subscriptions.push(snapSub, hostSub, {
+    dispose: () => {
+      clearStaleDeadlineTimer();
+      clearAutoFollowRefreshTimer();
+      clearKeepAliveTimer();
+      panelVisibleAtom = null;
+    },
+  });
   void initPanel();
 }
 
 export default function Panel() {
   void read(staleClockTickAtom);
+  if (panelVisibleAtom) {
+    syncKeepAliveTimer(Boolean(read(panelVisibleAtom)));
+  }
   const rawSnap = read(snapshotAtom);
   const hostId = read(selectedHostAtom) || "local";
   const snap = rawSnap && (!rawSnap.hostId || rawSnap.hostId === hostId) ? rawSnap : null;
@@ -1282,6 +1588,7 @@ export default function Panel() {
 
   const applyScopeSwitch = (nextScope: string) => {
     set(pendingScopeAtom, null);
+    set(conflictRetryAtom, null);
     set(settingsScopeAtom, nextScope);
     if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
     set(draftDirtyAtom, false);
@@ -1332,6 +1639,15 @@ export default function Panel() {
           : undefined);
       if (res?.conflict) {
         if (sameScope) {
+          if (method === "v1.config.save" && payload["patch"] && typeof payload["patch"] === "object") {
+            set(conflictRetryAtom, {
+              hostId: actionHost,
+              scopeKey: actionScope,
+              patch: payload["patch"] as PolicySavePatch,
+            });
+          } else {
+            set(conflictRetryAtom, null);
+          }
           if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
           else void loadScopedPolicy(actionScope);
         }
@@ -1339,6 +1655,7 @@ export default function Panel() {
         return false;
       }
       if (res?.ok) {
+        set(conflictRetryAtom, null);
         if (sameScope) {
           if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
           else { set(draftDirtyAtom, false); set(draftBaselineAtom, null); }
@@ -1529,21 +1846,121 @@ export default function Panel() {
       .catch(() => {});
   };
 
-  const handleSetPresence = (mode: "online" | "resting") =>
-    void runHostAction(
-      "presence",
-      "v1.presence.set",
-      { mode, ...(repoPath ? { repoRoot: repoPath } : {}) },
-      mode === "resting" ? "已切为休息托管" : "已切回在线模式",
-    );
+  const handleSetPresence = (mode: "online" | "resting") => {
+    const actionHost = read(selectedHostAtom) || "local";
+    const reqId = ++presenceReqSeq;
+    const prevSnap = read(snapshotAtom);
+    if (!presenceRollbackBaselineByHost.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
+      presenceRollbackBaselineByHost.set(actionHost, prevSnap.presence);
+    }
+    if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
+      const optimistic: V1PanelSnapshot = { ...prevSnap, presence: mode };
+      set(snapshotAtom, optimistic);
+      const prevCache = panelSnapshotCacheByHost.get(actionHost);
+      if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: optimistic });
+    }
+    set(noticeAtom, null);
+    void plugin
+      .request<V1ActionResult>(
+        "v1.presence.set",
+        { hostId: actionHost, mode, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { timeoutMs: REQUEST_TIMEOUT_MS },
+      )
+      .then((res) => {
+        if (reqId !== presenceReqSeq) return;
+        const rollbackVal = presenceRollbackBaselineByHost.get(actionHost) ?? null;
+        presenceRollbackBaselineByHost.delete(actionHost);
+        if ((read(selectedHostAtom) || "local") !== actionHost) return;
+        if (res?.ok) {
+          if (res.snapshot) applySnapshot(res.snapshot, false);
+          set(noticeAtom, {
+            tone: "success",
+            text: res.message ?? (mode === "resting" ? "已切为休息托管" : "已切回在线模式"),
+          });
+          return;
+        }
+        const cur = read(snapshotAtom);
+        if (rollbackVal && cur && (!cur.hostId || cur.hostId === actionHost)) {
+          const rolledBack: V1PanelSnapshot = { ...cur, presence: rollbackVal };
+          set(snapshotAtom, rolledBack);
+          const prevCache = panelSnapshotCacheByHost.get(actionHost);
+          if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: rolledBack });
+        }
+        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "切换托管状态失败" });
+      })
+      .catch((err) => {
+        if (reqId !== presenceReqSeq) return;
+        const rollbackVal = presenceRollbackBaselineByHost.get(actionHost) ?? null;
+        presenceRollbackBaselineByHost.delete(actionHost);
+        if ((read(selectedHostAtom) || "local") !== actionHost) return;
+        const cur = read(snapshotAtom);
+        if (rollbackVal && cur && (!cur.hostId || cur.hostId === actionHost)) {
+          const rolledBack: V1PanelSnapshot = { ...cur, presence: rollbackVal };
+          set(snapshotAtom, rolledBack);
+          const prevCache = panelSnapshotCacheByHost.get(actionHost);
+          if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: rolledBack });
+        }
+        set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "切换托管状态失败" });
+      });
+  };
 
-  const handleSetPaused = (paused: boolean) =>
-    void runHostAction(
-      "pause",
-      "v1.pause.set",
-      { paused, ...(repoPath ? { repoRoot: repoPath } : {}) },
-      paused ? "已暂停派发" : "已恢复派发",
-    );
+  const handleSetPaused = (paused: boolean) => {
+    const actionHost = read(selectedHostAtom) || "local";
+    const reqId = ++pauseReqSeq;
+    const prevSnap = read(snapshotAtom);
+    if (!pauseRollbackBaselineByHost.has(actionHost) && prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
+      pauseRollbackBaselineByHost.set(actionHost, prevSnap.paused);
+    }
+    if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
+      const optimistic: V1PanelSnapshot = { ...prevSnap, paused };
+      set(snapshotAtom, optimistic);
+      const prevCache = panelSnapshotCacheByHost.get(actionHost);
+      if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: optimistic });
+    }
+    set(noticeAtom, null);
+    void plugin
+      .request<V1ActionResult>(
+        "v1.pause.set",
+        { hostId: actionHost, paused, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { timeoutMs: REQUEST_TIMEOUT_MS },
+      )
+      .then((res) => {
+        if (reqId !== pauseReqSeq) return;
+        const rollbackVal = pauseRollbackBaselineByHost.get(actionHost) ?? null;
+        pauseRollbackBaselineByHost.delete(actionHost);
+        if ((read(selectedHostAtom) || "local") !== actionHost) return;
+        if (res?.ok) {
+          if (res.snapshot) applySnapshot(res.snapshot, false);
+          set(noticeAtom, {
+            tone: "success",
+            text: res.message ?? (paused ? "已暂停派发" : "已恢复派发"),
+          });
+          return;
+        }
+        const cur = read(snapshotAtom);
+        if (rollbackVal !== null && cur && (!cur.hostId || cur.hostId === actionHost)) {
+          const rolledBack: V1PanelSnapshot = { ...cur, paused: rollbackVal };
+          set(snapshotAtom, rolledBack);
+          const prevCache = panelSnapshotCacheByHost.get(actionHost);
+          if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: rolledBack });
+        }
+        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "切换暂停状态失败" });
+      })
+      .catch((err) => {
+        if (reqId !== pauseReqSeq) return;
+        const rollbackVal = pauseRollbackBaselineByHost.get(actionHost) ?? null;
+        pauseRollbackBaselineByHost.delete(actionHost);
+        if ((read(selectedHostAtom) || "local") !== actionHost) return;
+        const cur = read(snapshotAtom);
+        if (rollbackVal !== null && cur && (!cur.hostId || cur.hostId === actionHost)) {
+          const rolledBack: V1PanelSnapshot = { ...cur, paused: rollbackVal };
+          set(snapshotAtom, rolledBack);
+          const prevCache = panelSnapshotCacheByHost.get(actionHost);
+          if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: rolledBack });
+        }
+        set(noticeAtom, { tone: "danger", text: err instanceof Error ? err.message : "切换暂停状态失败" });
+      });
+  };
 
   const renderSaveBar = () => {
     const locked = isBusy || !hostReady || scopeLoading;
@@ -1953,96 +2370,184 @@ export default function Panel() {
     );
   };
 
+  const followWorkspace = read(followWorkspaceAtom);
+  const activeWt = read(activeWorktreeAtom);
+  const showAllWorktrees = read(showAllWorktreesAtom);
+  const worktreeFilterActive = Boolean(
+    followWorkspace && activeWt && activeWt.hostId === hostId && activeWt.path,
+  );
+  const activeWorktreeNorm = worktreeFilterActive ? normalizeWorktreePath(activeWt!.path) : "";
+
+  const renderWorktreeContextBar = (totalCount: number) => {
+    if (!worktreeFilterActive || !activeWt) return null;
+    return (
+      <Row justify="between" align="center" gap="xs">
+        <Box grow minWidth={0}>
+          <Text size="xs" muted truncate>
+            {`当前：${activeWt.displayName}`}
+          </Text>
+        </Box>
+        <Box shrink={false}>
+          <Button
+            size="xs"
+            variant="ghost"
+            onPress={() => set(showAllWorktreesAtom, !showAllWorktrees)}
+          >
+            {showAllWorktrees ? "仅看当前" : `查看全部（${totalCount}）`}
+          </Button>
+        </Box>
+      </Row>
+    );
+  };
+
   const renderReviewerTab = () => {
-    const rows = snap?.reviewers ?? [];
+    const allRows = snap?.reviewers ?? [];
+    const rows =
+      worktreeFilterActive && !showAllWorktrees
+        ? allRows.filter(
+            (row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm,
+          )
+        : allRows;
     if (rows.length === 0) {
+      if (worktreeFilterActive && !showAllWorktrees && allRows.length > 0) {
+        return (
+          <Stack gap="xs">
+            {renderWorktreeContextBar(allRows.length)}
+            <EmptyState
+              icon="check"
+              title={`当前工作区暂无审查记录（该主机共有 ${allRows.length} 条其他记录）`}
+              description="点击下方按钮可临时查看该主机的全部审查记录。"
+            />
+            <Row justify="center">
+              <Button size="xs" variant="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
+                {`查看该主机全部（${allRows.length}）`}
+              </Button>
+            </Row>
+          </Stack>
+        );
+      }
       return (
-        <EmptyState
-          icon="check"
-          title="暂无审查记录"
-          description="在 Orca 终端运行 owlgate review 启动代码审查。"
-        />
+        <Stack gap="xs">
+          {renderWorktreeContextBar(allRows.length)}
+          <EmptyState
+            icon="check"
+            title="暂无审查记录"
+            description="在 Orca 终端运行 owlgate review 启动代码审查。"
+          />
+        </Stack>
       );
     }
     return (
-      <List label="Reviewer 记录">
-        {rows.map((row) => {
-          const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-          const rowIcon =
-            row.status === "skipped"
-              ? OWLGATE_ICON_PATH
-              : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
-          return (
-            <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
-              <Row justify="between" align="center" gap="xs">
-                <Box grow minWidth={0}>
-                  <Row gap="xs" align="center">
-                    <BrandIcon src={rowIcon} size={15} />
-                    <Box grow minWidth={0}>
-                      <Stack gap="none">
-                        <Text size="xs" weight="medium" truncate>
-                          {row.branch}
-                        </Text>
-                        <Text size="xs" muted truncate>
-                          {reviewerSubtitle(row, models)}
-                        </Text>
-                      </Stack>
-                    </Box>
-                  </Row>
-                </Box>
-                <Badge tone={row.running ? "accent" : statusTone(row.status)}>
-                  {formatReviewerBadge(row)}
-                </Badge>
-              </Row>
-            </ListItem>
-          );
-        })}
-      </List>
+      <Stack gap="xs">
+        {renderWorktreeContextBar(allRows.length)}
+        <List label="Reviewer 记录">
+          {rows.map((row) => {
+            const parsed = parseAgentAndModel(row.agent, row.modelLabel);
+            const rowIcon =
+              row.status === "skipped"
+                ? OWLGATE_ICON_PATH
+                : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
+            return (
+              <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
+                <Row justify="between" align="center" gap="xs">
+                  <Box grow minWidth={0}>
+                    <Row gap="xs" align="center">
+                      <BrandIcon src={rowIcon} size={15} />
+                      <Box grow minWidth={0}>
+                        <Stack gap="none">
+                          <Text size="xs" weight="medium" truncate>
+                            {row.branch}
+                          </Text>
+                          <Text size="xs" muted truncate>
+                            {reviewerSubtitle(row, models)}
+                          </Text>
+                        </Stack>
+                      </Box>
+                    </Row>
+                  </Box>
+                  <Badge tone={row.running ? "accent" : statusTone(row.status)}>
+                    {formatReviewerBadge(row)}
+                  </Badge>
+                </Row>
+              </ListItem>
+            );
+          })}
+        </List>
+      </Stack>
     );
   };
 
   const renderOracleTab = () => {
-    const rows = snap?.oracles ?? [];
+    const allRows = snap?.oracles ?? [];
+    const rows =
+      worktreeFilterActive && !showAllWorktrees
+        ? allRows.filter(
+            (row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm,
+          )
+        : allRows;
     if (rows.length === 0) {
+      if (worktreeFilterActive && !showAllWorktrees && allRows.length > 0) {
+        return (
+          <Stack gap="xs">
+            {renderWorktreeContextBar(allRows.length)}
+            <EmptyState
+              icon="bot"
+              title={`当前工作区暂无 Oracle 记录（该主机共有 ${allRows.length} 条其他记录）`}
+              description="点击下方按钮可临时查看该主机的全部 Oracle 记录。"
+            />
+            <Row justify="center">
+              <Button size="xs" variant="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
+                {`查看该主机全部（${allRows.length}）`}
+              </Button>
+            </Row>
+          </Stack>
+        );
+      }
       return (
-        <EmptyState
-          icon="bot"
-          title="暂无 Oracle 记录"
-          description="运行 owlgate oracle plan|decide|arbitrate 发起方案评审、决策或仲裁。"
-        />
+        <Stack gap="xs">
+          {renderWorktreeContextBar(allRows.length)}
+          <EmptyState
+            icon="bot"
+            title="暂无 Oracle 记录"
+            description="运行 owlgate oracle plan|decide|arbitrate 发起方案评审、决策或仲裁。"
+          />
+        </Stack>
       );
     }
     return (
-      <List label="Oracle 记录">
-        {rows.map((row) => {
-          const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-          const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
-          return (
-            <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
-              <Row justify="between" align="center" gap="xs">
-                <Box grow minWidth={0}>
-                  <Row gap="xs" align="center">
-                    <BrandIcon src={rowIcon} size={15} />
-                    <Box grow minWidth={0}>
-                      <Stack gap="none">
-                        <Text size="xs" weight="medium" truncate>
-                          {`[${row.kindLabel}] ${row.title}`}
-                        </Text>
-                        <Text size="xs" muted truncate>
-                          {oracleSubtitle(row, models)}
-                        </Text>
-                      </Stack>
-                    </Box>
-                  </Row>
-                </Box>
-                <Badge tone={row.running ? "accent" : statusTone(row.status)}>
-                  {formatOracleBadge(row)}
-                </Badge>
-              </Row>
-            </ListItem>
-          );
-        })}
-      </List>
+      <Stack gap="xs">
+        {renderWorktreeContextBar(allRows.length)}
+        <List label="Oracle 记录">
+          {rows.map((row) => {
+            const parsed = parseAgentAndModel(row.agent, row.modelLabel);
+            const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
+            return (
+              <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
+                <Row justify="between" align="center" gap="xs">
+                  <Box grow minWidth={0}>
+                    <Row gap="xs" align="center">
+                      <BrandIcon src={rowIcon} size={15} />
+                      <Box grow minWidth={0}>
+                        <Stack gap="none">
+                          <Text size="xs" weight="medium" truncate>
+                            {`[${row.kindLabel}] ${row.title}`}
+                          </Text>
+                          <Text size="xs" muted truncate>
+                            {oracleSubtitle(row, models)}
+                          </Text>
+                        </Stack>
+                      </Box>
+                    </Row>
+                  </Box>
+                  <Badge tone={row.running ? "accent" : statusTone(row.status)}>
+                    {formatOracleBadge(row)}
+                  </Badge>
+                </Row>
+              </ListItem>
+            );
+          })}
+        </List>
+      </Stack>
     );
   };
 
@@ -2322,6 +2827,25 @@ export default function Panel() {
                     disabled={locked}
                     onChange={(checked: boolean) => handleSetPaused(checked)}
                   />
+                  <Separator />
+                  <Stack gap="none">
+                    <Switch
+                      label="跟随左侧工作区"
+                      checked={followWorkspace}
+                      onChange={(checked: boolean) => {
+                        set(followWorkspaceAtom, checked);
+                        if (checked) {
+                          void syncFollowWorkspaceNow();
+                        } else {
+                          set(activeWorktreeAtom, null);
+                          set(showAllWorktreesAtom, false);
+                        }
+                      }}
+                    />
+                    <Text size="xs" muted>
+                      关闭时保持手动切换；开启后点击左侧工作区自动切主机，列表仅展示当前 worktree 记录
+                    </Text>
+                  </Stack>
                 </Box>
 
                 {(() => {
@@ -2651,6 +3175,17 @@ export default function Panel() {
       ? { tone: "warning" as const, title: staleTitle, text: staleErr, ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}) }
       : null;
 
+  const conflictRetry = read(conflictRetryAtom);
+  const conflictRetryReady = Boolean(
+    conflictRetry &&
+      conflictRetry.hostId === hostId &&
+      conflictRetry.scopeKey === scopeKey &&
+      hostReady &&
+      !isBusy &&
+      !scopeLoading &&
+      activePol,
+  );
+
   const unifiedNotice:
     | {
         readonly tone: Tone;
@@ -2670,6 +3205,28 @@ export default function Panel() {
         ...(notice.title ? { title: notice.title } : {}),
         text: notice.text,
         dismissible: true,
+        ...(conflictRetryReady && conflictRetry
+          ? {
+              action: {
+                label: "用我的修改覆盖",
+                tone: "warning" as const,
+                onPress: () => {
+                  const expectHash = resolveExpectHash(isGlobalScope ? "global" : "repo");
+                  void runConfigMutation(
+                    "save-config",
+                    "v1.config.save",
+                    {
+                      scope: isGlobalScope ? "global" : "repo",
+                      ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}),
+                      ...(expectHash !== undefined ? { expectHash } : {}),
+                      patch: conflictRetry.patch,
+                    },
+                    "配置已覆盖保存",
+                  );
+                },
+              },
+            }
+          : {}),
       }
     : staleNotice
       ? staleNotice
@@ -2765,7 +3322,14 @@ export default function Panel() {
                 </Button>
               ) : null}
               {unifiedNotice.dismissible ? (
-                <Button size="xs" variant="ghost" onPress={() => set(noticeAtom, null)}>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onPress={() => {
+                    set(noticeAtom, null);
+                    set(conflictRetryAtom, null);
+                  }}
+                >
                   关闭
                 </Button>
               ) : null}

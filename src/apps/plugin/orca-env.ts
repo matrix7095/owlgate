@@ -10,6 +10,7 @@ import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
+import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
 
 export const DEFAULT_RELEASE_TAG = "v1.9.0";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
@@ -39,6 +40,14 @@ export interface RepoOptionView {
   readonly hasOverride?: boolean;
 }
 
+export interface PairedEnvWorktreeEntry {
+  readonly id: string;
+  readonly repoId: string | null;
+  readonly path: string;
+  readonly displayName?: string;
+  readonly branch?: string | null;
+}
+
 export interface ModelOptionView {
   readonly id: string;
   readonly agent: string;
@@ -66,6 +75,7 @@ export interface HostApiRemoteContext {
   readonly hostApi?: HostApiBridge;
   readonly envId?: string | null;
   readonly runtimeId?: string | null;
+  readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
 }
 
 export const DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
@@ -106,6 +116,7 @@ interface PersistedEnvWorktree {
   readonly selector: string;
   readonly isWindows: boolean;
   readonly repos: readonly RepoOptionView[];
+  readonly worktrees: readonly PairedEnvWorktreeEntry[];
   readonly stamp: string | null;
 }
 
@@ -603,10 +614,37 @@ function orcaEnvironmentsFile(
   return join(env["XDG_CONFIG_HOME"] ?? join(home, ".config"), "orca", "orca-environments.json");
 }
 
-function environmentsFileStamp(): string | null {
+export function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()): string | null {
   try {
-    const st = statSync(orcaEnvironmentsFile());
-    return `${st.mtimeMs}:${st.size}`;
+    if (!existsSync(filePath)) return null;
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as {
+      readonly environments?: ReadonlyArray<{
+        readonly id?: unknown;
+        readonly name?: unknown;
+        readonly runtimeId?: unknown;
+        readonly preferredEndpointId?: unknown;
+        readonly endpoints?: ReadonlyArray<{ readonly endpoint?: unknown } | null>;
+      } | null>;
+    };
+    if (!Array.isArray(parsed?.environments)) return null;
+    const normalized = parsed.environments
+      .filter((row): row is NonNullable<typeof row> => Boolean(row && typeof row === "object"))
+      .map((row) => ({
+        id: typeof row.id === "string" ? row.id.trim() : "",
+        name: typeof row.name === "string" ? row.name.trim() : "",
+        runtimeId: typeof row.runtimeId === "string" ? row.runtimeId.trim() : "",
+        preferredEndpointId: typeof row.preferredEndpointId === "string" ? row.preferredEndpointId.trim() : "",
+        endpoints: Array.isArray(row.endpoints)
+          ? row.endpoints
+              .map((e: { readonly endpoint?: unknown } | null) =>
+                e && typeof e === "object" && typeof e.endpoint === "string" ? e.endpoint.trim() : "",
+              )
+              .filter(Boolean)
+              .sort()
+          : [],
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
+    return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
   } catch {
     return null;
   }
@@ -718,6 +756,10 @@ const envReposStale = new Set<string>();
 const hostApiWorkspaceCache = new WeakMap<
   HostApiBridge,
   { readonly epoch: number; readonly atMs: number; readonly workspaces: readonly HostApiWorkspaceRow[] }
+>();
+const hostApiNoPairedWorkspaces = new WeakMap<
+  HostApiBridge,
+  { readonly epoch: number; readonly hostIdsSummary: string; logged: boolean }
 >();
 const hostApiSendTextUnsupported = new WeakSet<HostApiBridge>();
 const envSyncTerminals = new Map<string, SyncTerminalHandle>();
@@ -867,7 +909,7 @@ export async function discoverOrcaCliHostsAsync(
   opts: { readonly force?: boolean } = {},
 ): Promise<CliHostsRes> {
   if (opts.force) cacheEpoch += 1;
-  const stamp = environmentsFileStamp();
+  const stamp = environmentsConfigFingerprint();
   const epoch = cacheEpoch;
   const stampMatches =
     cliHostsCache !== null &&
@@ -906,7 +948,7 @@ export async function discoverOrcaCliHostsAsync(
       }
     }
     const result: CliHostsRes = { hosts };
-    if (cacheEpoch === epoch && environmentsFileStamp() === stamp) {
+    if (cacheEpoch === epoch && environmentsConfigFingerprint() === stamp) {
       cliHostsCache = { atMs: Date.now(), stamp, epoch, result };
     }
     return result;
@@ -988,10 +1030,24 @@ function parsePairedEnvWorktrees(
     const suffix = r.branch || leaf;
     return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
   });
+  const worktrees: PairedEnvWorktreeEntry[] = [];
+  const seenWtIds = new Set<string>();
+  for (const w of wts) {
+    if (!w.id || !w.path || seenWtIds.has(w.id)) continue;
+    seenWtIds.add(w.id);
+    worktrees.push({
+      id: w.id,
+      repoId: extractRepoIdFromWorktreeId(w.id),
+      path: w.path,
+      ...(w.displayName ? { displayName: w.displayName } : {}),
+      ...(w.branch !== undefined ? { branch: w.branch } : {}),
+    });
+  }
   return {
     selector: `id:${target.id}`,
     isWindows: Boolean(target.path && /^[A-Za-z]:[\\/]/.test(target.path)),
     repos,
+    worktrees,
     stamp,
   };
 }
@@ -1001,10 +1057,14 @@ async function resolvePairedEnvWorktreeAsync(
   envName: string,
   runJson: RunOrcaJsonFn = runOrcaJsonAsync,
   refreshRepos = false,
+  onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void,
 ): Promise<PersistedEnvWorktree | null> {
-  const stamp = environmentsFileStamp();
+  const stamp = environmentsConfigFingerprint();
   const cached = envWorktreeCache.get(envName);
-  if (!refreshRepos && cached && cached.selector && (stamp === null || cached.stamp === stamp)) return cached;
+  if (!refreshRepos && cached && cached.selector && (stamp === null || cached.stamp === stamp)) {
+    if (cached.worktrees.length > 0) onWorktrees?.(envName, cached.worktrees);
+    return cached;
+  }
   try {
     const raw = (await runJson(
       orcaBin,
@@ -1017,6 +1077,7 @@ async function resolvePairedEnvWorktreeAsync(
       const keepSelector = Boolean(cached && refreshRepos && worktrees.some((w) => w?.id && `id:${w.id}` === cached.selector));
       const next = keepSelector ? { ...info, selector: cached!.selector, isWindows: cached!.isWindows } : info;
       envWorktreeCache.set(envName, next);
+      if (next.worktrees.length > 0) onWorktrees?.(envName, next.worktrees);
       return next;
     }
     if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) {
@@ -1085,15 +1146,48 @@ export function isReadOnlyRemoteArgs(args: readonly string[]): boolean {
   return false;
 }
 
+function isPairedHostApiWorkspaceHost(rawHostId: string | null | undefined): boolean {
+  const h = (rawHostId ?? "").trim().toLowerCase();
+  if (!h || h === "local") return false;
+  if (h.startsWith("ssh:")) return false;
+  return true;
+}
+
+function summarizeWorkspaceHostIds(workspaces: readonly HostApiWorkspaceRow[]): string {
+  const counts = new Map<string, number>();
+  for (const w of workspaces) {
+    const key = (w.hostId ?? "").trim() || "local";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([k, n]) => `${k}:${n}`)
+    .join(", ");
+}
+
 export async function resolvePairedEnvViaHostApi(
   hostApi: HostApiBridge,
   envName: string,
   envId?: string | null,
   timeoutMs = 10_000,
   opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
-): Promise<{ readonly ok: true; readonly wt: HostApiPairedWorktree } | { readonly ok: false; readonly reason: string }> {
+): Promise<
+  | { readonly ok: true; readonly wt: HostApiPairedWorktree }
+  | { readonly ok: false; readonly reason: string; readonly shortCircuited?: boolean; readonly firstShortCircuit?: boolean }
+> {
   if (hostApi.has && !hostApi.has("workspace.list")) {
     return { ok: false, reason: "workspace.list not supported by host" };
+  }
+  const existingShortCircuit = !opts.force ? hostApiNoPairedWorkspaces.get(hostApi) : undefined;
+  if (existingShortCircuit && existingShortCircuit.epoch === hostApiWorkspaceCacheEpoch) {
+    const first = !existingShortCircuit.logged;
+    existingShortCircuit.logged = true;
+    return {
+      ok: false,
+      reason: `workspace.list has no paired host workspaces (hostIds: ${existingShortCircuit.hostIdsSummary})`,
+      shortCircuited: true,
+      firstShortCircuit: first,
+    };
   }
   const runtimeId = opts.runtimeId ?? null;
   const hasExplicitId = Boolean((envId ?? "").trim() || (runtimeId ?? "").trim());
@@ -1113,6 +1207,15 @@ export async function resolvePairedEnvViaHostApi(
     const allWorkspaces = (listed?.workspaces ?? []).filter((w) => Boolean(w?.id && w.path));
     if (hostApiWorkspaceCacheEpoch === epochBefore) {
       hostApiWorkspaceCache.set(hostApi, { epoch: epochBefore, atMs: Date.now(), workspaces: allWorkspaces });
+      if (allWorkspaces.length > 0 && !allWorkspaces.some((w) => isPairedHostApiWorkspaceHost(w.hostId))) {
+        hostApiNoPairedWorkspaces.set(hostApi, {
+          epoch: epochBefore,
+          hostIdsSummary: summarizeWorkspaceHostIds(allWorkspaces),
+          logged: false,
+        });
+      } else {
+        hostApiNoPairedWorkspaces.delete(hostApi);
+      }
     }
     return allWorkspaces;
   };
@@ -1124,9 +1227,31 @@ export async function resolvePairedEnvViaHostApi(
         Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS,
     );
     let allWorkspaces = cacheValid ? cached!.workspaces : await fetchFreshWorkspaces();
+    const freshShortCircuit = hostApiNoPairedWorkspaces.get(hostApi);
+    if (freshShortCircuit && freshShortCircuit.epoch === hostApiWorkspaceCacheEpoch) {
+      const first = !freshShortCircuit.logged;
+      freshShortCircuit.logged = true;
+      return {
+        ok: false,
+        reason: `workspace.list has no paired host workspaces (hostIds: ${freshShortCircuit.hostIdsSummary})`,
+        shortCircuited: true,
+        firstShortCircuit: first,
+      };
+    }
     let matched = matchWorkspaces(allWorkspaces);
     if (matched.length === 0 && cacheValid) {
       allWorkspaces = await fetchFreshWorkspaces();
+      const postRefreshShortCircuit = hostApiNoPairedWorkspaces.get(hostApi);
+      if (postRefreshShortCircuit && postRefreshShortCircuit.epoch === hostApiWorkspaceCacheEpoch) {
+        const first = !postRefreshShortCircuit.logged;
+        postRefreshShortCircuit.logged = true;
+        return {
+          ok: false,
+          reason: `workspace.list has no paired host workspaces (hostIds: ${postRefreshShortCircuit.hostIdsSummary})`,
+          shortCircuited: true,
+          firstShortCircuit: first,
+        };
+      }
       matched = matchWorkspaces(allWorkspaces);
     }
     if (matched.length === 0) return { ok: false, reason: `workspace.list returned no workspaces for ${envName}` };
@@ -1151,6 +1276,27 @@ export async function resolvePairedEnvViaHostApi(
   }
 }
 
+export async function listPairedEnvWorktreesAsync(
+  envName: string,
+  orcaBin = resolveOrcaCliBin(),
+  runJson: RunOrcaJsonFn = runOrcaJsonAsync,
+  hostCtx: HostApiRemoteContext = {},
+  opts: { readonly force?: boolean } = {},
+): Promise<readonly PairedEnvWorktreeEntry[]> {
+  if (hostCtx.hostApi) {
+    const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 10_000, {
+      runtimeId: hostCtx.runtimeId ?? null,
+      ...(opts.force ? { force: true } : {}),
+    });
+    if (viaHost.ok) {
+      if (viaHost.wt.worktrees.length > 0) hostCtx.onWorktrees?.(envName, viaHost.wt.worktrees);
+      return viaHost.wt.worktrees;
+    }
+  }
+  const refresh = Boolean(opts.force) || envReposStale.delete(envName);
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
+}
+
 export async function listPairedEnvReposAsync(
   envName: string,
   orcaBin = resolveOrcaCliBin(),
@@ -1161,10 +1307,13 @@ export async function listPairedEnvReposAsync(
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 10_000, {
       runtimeId: hostCtx.runtimeId ?? null,
     });
-    if (viaHost.ok) return viaHost.wt.repos;
+    if (viaHost.ok) {
+      if (viaHost.wt.worktrees.length > 0) hostCtx.onWorktrees?.(envName, viaHost.wt.worktrees);
+      return viaHost.wt.repos;
+    }
   }
   const refresh = envReposStale.delete(envName);
-  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh))?.repos ?? [];
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.repos ?? [];
 }
 
 export async function listWorktreeAgentsAsync(
@@ -1663,7 +1812,9 @@ async function runPairedTerminalOnce(
       sendAttempted = true;
       let sent: Record<string, unknown>;
       try {
-        sent = await runJson(orcaBin, ["terminal", "send", "--environment", envName, "--terminal", cached.handle, "--text", command, "--enter"], 12_000);
+        // Send raw trailing CR instead of --enter to bypass Orca's Agent prompt-submission pipeline (~2.86s saved/call).
+        const sendText = `${command}\r`;
+        sent = await runJson(orcaBin, ["terminal", "send", "--environment", envName, "--terminal", cached.handle, "--text", sendText], 12_000);
       } finally {
         stageMs = Date.now() - tSend;
       }
@@ -2211,6 +2362,7 @@ export async function runCliOnPairedEnv(
     readonly runtimeId?: string | null;
     readonly onExecDiag?: (diag: RemoteExecDiag) => void;
     readonly onDiag?: (level: "info" | "warn" | "error", detail: string) => void;
+    readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
   } = {},
 ): Promise<RemoteCliResult> {
   const tTotal = Date.now();
@@ -2230,6 +2382,7 @@ export async function runCliOnPairedEnv(
         runtimeId: opts.runtimeId ?? null,
       });
       if (viaHost.ok) {
+        if (viaHost.wt.worktrees.length > 0) opts.onWorktrees?.(envName, viaHost.wt.worktrees);
         const executeHostApiAttempt = async (reuse: boolean) => {
           const nonce = randomBytes(4).toString("hex");
           const rawCmd = buildPairedEnvCommand(args, viaHost.wt.isWindows, { nonce });
@@ -2297,6 +2450,10 @@ export async function runCliOnPairedEnv(
         } else {
           opts.onDiag?.("info", `Host API Windows command too long for ${envName} (${cmdLabel}); falling back to CLI`);
         }
+      } else if (viaHost.shortCircuited) {
+        if (viaHost.firstShortCircuit) {
+          opts.onDiag?.("info", `Host API paired workspace probe skipped (${viaHost.reason}); using CLI transport`);
+        }
       } else {
         opts.onDiag?.("warn", `Host API workspace lookup fallback for ${envName} (${cmdLabel}): ${viaHost.reason}`);
       }
@@ -2304,8 +2461,10 @@ export async function runCliOnPairedEnv(
 
     const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
     const runJson = opts.runJson ?? runOrcaJsonAsync;
-    const hadWtCache = envWorktreeCache.has(envName);
-    const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson);
+    const cachedWt = envWorktreeCache.get(envName);
+    const curStamp = environmentsConfigFingerprint();
+    const hadWtCache = Boolean(cachedWt && cachedWt.selector && (curStamp === null || cachedWt.stamp === curStamp));
+    const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
     const wtSpawns = hadWtCache ? 0 : 1;
     if (!wt) {
       const error = `主机 ${envName} 上未找到可用工作区或未连通。`;

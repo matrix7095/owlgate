@@ -18,11 +18,13 @@ import {
   clearSyncTerminals,
   DNS_RESULT_ORDER_FLAG,
   ensureLocalCliAutoInstalled,
+  environmentsConfigFingerprint,
   extractMarkedCliJson,
   HAPPY_EYEBALLS_TIMEOUT_FLAG,
   installCliOnPairedEnv,
   invalidatePairedEnvRepos,
   listModelsViaOrca,
+  listPairedEnvReposAsync,
   mergeOrcaEnvironmentsIntoHosts,
   packBundledCliPayload,
   parseOrcaHostListJson,
@@ -1106,6 +1108,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         hostId: "env:Gcp",
         workspaceId: "ws-gcp-1",
         repoRoot: "/remote/owlgate",
+        worktreePath: "/remote/owlgate",
       });
 
       // 2. v1.checkUpdate detects newer tag and logs into diagnostics
@@ -2918,6 +2921,605 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(staleSaveDegraded.snapshot?.globalPolicy).toBeUndefined();
       expect(stalePosts).toHaveLength(0);
     } finally {
+      await clearSyncTerminals({ close: false });
+      activateSyncTerminals();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("covers remote smoothness & worktreeHostIndex: stable fingerprint, raw CR send, Host API short-circuit, repoId disambiguation, write coalescing + hash chaining, and in-place switch updates", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-smoothness-"));
+    const prevUserData = process.env["ORCA_USER_DATA_PATH"];
+    try {
+      // 1. environmentsConfigFingerprint ignores lastUsedAt/updatedAt and preserves envWorktreeCache across mtime bumps
+      process.env["ORCA_USER_DATA_PATH"] = tmpDir;
+      const envFile = join(tmpDir, "orca-environments.json");
+      const writeEnvs = (lastUsedAt: string, endpoint = "https://gcp.example.com") => {
+        writeFileSync(
+          envFile,
+          JSON.stringify({
+            version: 1,
+            environments: [
+              {
+                id: "env-gcp-1",
+                name: "Gcp",
+                runtimeId: "rt-gcp-1",
+                preferredEndpointId: "ep-1",
+                lastUsedAt,
+                updatedAt: lastUsedAt,
+                endpoints: [{ id: "ep-1", endpoint }],
+              },
+            ],
+          }),
+          "utf8",
+        );
+      };
+      writeEnvs("2026-12-08T10:00:00.000Z");
+      const fp1 = environmentsConfigFingerprint(envFile);
+      expect(fp1).toBeTruthy();
+
+      let wtListCalls = 0;
+      const fakeListJson = async (_bin: string, args: readonly string[]) => {
+        if (args[0] === "worktree" && args[1] === "list") {
+          wtListCalls += 1;
+          return {
+            ok: true,
+            result: {
+              worktrees: [
+                { id: "gcp-repo-uuid::/home/Administrator/orca/workspaces/owlgate/sandperch", path: "/home/Administrator/orca/workspaces/owlgate/sandperch", displayName: "sandperch" },
+              ],
+            },
+          };
+        }
+        return { ok: true };
+      };
+      const repos1 = await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
+      expect(repos1).toHaveLength(1);
+      expect(wtListCalls).toBe(1);
+
+      // Simulate Orca CLI mutating lastUsedAt/updatedAt on disk -> fingerprint MUST stay identical & cache MUST NOT miss!
+      writeEnvs("2026-12-08T10:05:30.999Z");
+      const fp2 = environmentsConfigFingerprint(envFile);
+      expect(fp2).toBe(fp1);
+      const repos2 = await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
+      expect(repos2).toHaveLength(1);
+      expect(wtListCalls).toBe(1);
+
+      // Real endpoint change -> fingerprint changes and invalidates cache
+      writeEnvs("2026-12-08T10:05:30.999Z", "https://gcp-v2.example.com");
+      const fp3 = environmentsConfigFingerprint(envFile);
+      expect(fp3).not.toBe(fp1);
+      await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
+      expect(wtListCalls).toBe(2);
+
+      // 2. Raw \r send (omits --enter) on both POSIX and Windows reused terminals
+      for (const isWin of [false, true]) {
+        clearOrcaEnvCaches();
+        await clearSyncTerminals({ close: false });
+        activateSyncTerminals();
+        const sendCalls: string[][] = [];
+        let cursor = 0;
+        const envName = isWin ? "WinRawCr" : "PosixRawCr";
+        const wtPath = isWin ? "C:\\Users\\admin\\owlgate" : "/home/admin/owlgate";
+        const okJson = JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.9.0" } });
+        const payload = ["@@OG-BEGIN-B64", Buffer.from(okJson, "utf8").toString("base64"), "@@OG-END 0"];
+        const runJson = async (_bin: string, args: readonly string[]) => {
+          if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: `r::${wtPath}`, path: wtPath }] } };
+          if (args[0] === "terminal" && args[1] === "create") { cursor = 0; return { ok: true, result: { terminal: { handle: "t-cr-1" } } }; }
+          if (args[0] === "terminal" && args[1] === "send") { sendCalls.push([...args]); return { ok: true }; }
+          if (args[0] === "terminal" && args[1] === "read") { cursor += 3; return { ok: true, result: { terminal: { tail: payload, nextCursor: String(cursor), latestCursor: String(cursor) } } }; }
+          return { ok: true };
+        };
+        const rFirst = await runCliOnPairedEnv(envName, ["version"], { runJson });
+        const rReuse = await runCliOnPairedEnv(envName, ["version"], { runJson });
+        expect(rFirst.ok && rReuse.ok).toBe(true);
+        expect(sendCalls).toHaveLength(1);
+        expect(sendCalls[0]).not.toContain("--enter");
+        const textIdx = sendCalls[0]!.indexOf("--text");
+        expect(textIdx).toBeGreaterThan(-1);
+        expect(sendCalls[0]![textIdx + 1]?.endsWith("\r")).toBe(true);
+      }
+
+      // 3. Host API silent short-circuit when workspace.list has zero paired host workspaces
+      clearOrcaEnvCaches();
+      await clearSyncTerminals({ close: false });
+      activateSyncTerminals();
+      let localOnlyWsListCalls = 0;
+      const localOnlyHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") {
+            localOnlyWsListCalls += 1;
+            return {
+              workspaces: [
+                { id: "loc-1", path: "/Users/lin/repo1", hostId: "local" },
+                { id: "loc-2", path: "/Users/lin/repo2", hostId: "local" },
+                { id: "ssh-1", path: "/srv/repo3", hostId: "ssh:box" },
+              ],
+            };
+          }
+          return null;
+        },
+      };
+      const shortCircuitLogs: Array<{ level: string; detail: string }> = [];
+      let scCursor = 0;
+      const scOkJson = JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.9.0" } });
+      const scRunJson = async (_bin: string, args: readonly string[]) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "g::/home/g/r", path: "/home/g/r" }] } };
+        if (args[0] === "terminal" && args[1] === "create") { scCursor = 0; return { ok: true, result: { terminal: { handle: "t-sc" } } }; }
+        if (args[0] === "terminal" && args[1] === "read") { scCursor += 3; return { ok: true, result: { terminal: { tail: ["@@OG-BEGIN-B64", Buffer.from(scOkJson, "utf8").toString("base64"), "@@OG-END 0"], nextCursor: String(scCursor), latestCursor: String(scCursor) } } }; }
+        return { ok: true };
+      };
+      await runCliOnPairedEnv("GcpSc", ["version"], { hostApi: localOnlyHostApi, runJson: scRunJson, onDiag: (level, detail) => shortCircuitLogs.push({ level, detail }) });
+      await runCliOnPairedEnv("GcpSc", ["version"], { hostApi: localOnlyHostApi, runJson: scRunJson, onDiag: (level, detail) => shortCircuitLogs.push({ level, detail }) });
+      expect(localOnlyWsListCalls).toBe(1);
+      expect(shortCircuitLogs.filter((l) => l.level === "warn")).toHaveLength(0);
+      expect(shortCircuitLogs.filter((l) => l.level === "info")).toHaveLength(1);
+      expect(shortCircuitLogs[0]?.detail).toContain("local:2");
+      // Explicit force re-probes once
+      await resolvePairedEnvViaHostApi(localOnlyHostApi, "GcpSc", null, 5_000, { force: true });
+      expect(localOnlyWsListCalls).toBe(2);
+
+      // 4. worktreeHostIndex:v1 distinguishes colliding local & Mini paths by repoId UUID, recognizes brand-new worktrees in <1ms, guards unresolved remote paths, and never leaks remote path into local snapshot
+      const storage = new Map<string, unknown>();
+      const localRealDir = join(tmpDir, "local-repo");
+      mkdirSync(localRealDir, { recursive: true });
+      let focusedWs = { workspaceId: `local-uuid::/Users/lin/orca/workspaces/owlgate/main`, displayName: "Local Main" };
+      const posted: Array<{ event: string; payload: unknown }> = [];
+      const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const events = new Map<string, (payload?: unknown) => Promise<void>>();
+      let gcpWorktrees = [
+        { id: "gcp-uuid::/home/Administrator/orca/workspaces/owlgate/sandperch", repoId: "gcp-uuid", path: "/home/Administrator/orca/workspaces/owlgate/sandperch", displayName: "sandperch" },
+      ];
+      let miniWorktrees = [
+        { id: "mini-uuid::/Users/lin/orca/workspaces/owlgate/main", repoId: "mini-uuid", path: "/Users/lin/orca/workspaces/owlgate/main", displayName: "Mini Main" },
+      ];
+      let gcpListWtCalls = 0;
+
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "idx.sqlite"),
+        existsSync: (p) => p === localRealDir,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local", platform: "darwin" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", platform: "linux" },
+            { hostId: "env:Mini", label: "Mini", kind: "environment", envName: "Mini", platform: "darwin" },
+          ],
+        }),
+        remoteOps: {
+          listWorktrees: async (envName) => {
+            if (envName === "Gcp") {
+              gcpListWtCalls += 1;
+              return gcpWorktrees;
+            }
+            if (envName === "Mini") return miniWorktrees;
+            return [];
+          },
+          listRepos: async (envName) =>
+            (envName === "Gcp" ? gcpWorktrees : miniWorktrees).map((w) => ({ path: w.path, name: w.displayName ?? w.path })),
+          runRemote: async () => ({
+            ok: true,
+            output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.9.0", reviewers: [], oracles: [] } },
+          }),
+        },
+      })({
+        log: () => {},
+        host: {
+          call: async (method) => {
+            if (method === "workspace.readContext") return focusedWs;
+            if (method === "workspace.list") {
+              return {
+                workspaces: [
+                  { id: "local-uuid::/Users/lin/orca/workspaces/owlgate/main", projectId: "local-uuid", path: "/Users/lin/orca/workspaces/owlgate/main", hostId: "local" },
+                ],
+              };
+            }
+            return null;
+          },
+        },
+        panels: {
+          handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: (event, payload) => { posted.push({ event, payload }); },
+        },
+        hooks: { on: () => {} },
+        events: { on: (e, fn) => { events.set(e, fn as (payload?: unknown) => Promise<void>); } },
+        storage: {
+          get: async (k) => storage.get(k) ?? null,
+          set: async (k, v) => { storage.set(k, v); },
+        },
+      });
+      // Wait for startup warmup
+      await new Promise((r) => setTimeout(r, 30));
+
+      const persistedIdx = storage.get("worktreeHostIndex:v1") as {
+        byWorktreeId: Record<string, string>;
+        byRepoId: Record<string, string>;
+        byPath: Record<string, string>;
+      };
+      expect(persistedIdx.byRepoId["gcp-uuid"]).toBe("env:Gcp");
+      expect(persistedIdx.byRepoId["mini-uuid"]).toBe("env:Mini");
+      // Colliding /Users/lin/orca/workspaces/owlgate/main MUST NOT be in byPath!
+      expect(persistedIdx.byPath["/Users/lin/orca/workspaces/owlgate/main"]).toBeUndefined();
+
+      // Focusing Mini workspace with SAME path as local resolves to env:Mini via repoId/worktreeId
+      focusedWs = { workspaceId: "mini-uuid::/Users/lin/orca/workspaces/owlgate/main", displayName: "Mini Main" };
+      const miniRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; worktreePath?: string | null; displayName?: string | null };
+      expect(miniRes.hostId).toBe("env:Mini");
+      expect(miniRes.worktreePath).toBe("/Users/lin/orca/workspaces/owlgate/main");
+      expect(miniRes.displayName).toBe("Mini Main");
+
+      // Brand-new worktree in known Gcp repo resolves in <1ms via byRepoId WITHOUT refreshing worktree list
+      const beforeNewWtCalls = gcpListWtCalls;
+      focusedWs = { workspaceId: "gcp-uuid::/home/Administrator/orca/workspaces/owlgate/horseshoe", displayName: "horseshoe" };
+      const newWtRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; worktreePath?: string | null };
+      expect(newWtRes.hostId).toBe("env:Gcp");
+      expect(newWtRes.worktreePath).toBe("/home/Administrator/orca/workspaces/owlgate/horseshoe");
+      expect(gcpListWtCalls).toBe(beforeNewWtCalls);
+
+      // Remote path NEVER leaks into local snapshot repoRoot when focused on Gcp
+      const localSnap = (await handlers.get("v1.snapshot")!({ hostId: "local" })) as { repoRoot: string | null };
+      expect(localSnap.repoRoot).not.toBe("/home/Administrator/orca/workspaces/owlgate/horseshoe");
+
+      // Unknown brand-new remote repo (non-existent locally) returns unresolved: true (NEVER "local"), then background refresh pushes v1.workspaceHost.changed!
+      posted.length = 0;
+      gcpWorktrees = [
+        ...gcpWorktrees,
+        { id: "new-gcp-repo::/home/Administrator/orca/workspaces/newproj/alpha", repoId: "new-gcp-repo", path: "/home/Administrator/orca/workspaces/newproj/alpha", displayName: "alpha" },
+      ];
+      focusedWs = { workspaceId: "new-gcp-repo::/home/Administrator/orca/workspaces/newproj/alpha", displayName: "alpha" };
+      const unresolvedRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; unresolved?: boolean };
+      expect(unresolvedRes.hostId).toBeNull();
+      expect(unresolvedRes.unresolved).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      const resolvedPush = posted.find((p) => p.event === "v1.workspaceHost.changed" && (p.payload as { hostId?: string }).hostId === "env:Gcp");
+      expect(resolvedPush).toBeDefined();
+
+      // 5. Config write coalescing + written.hash chaining (0 self-conflicts) + in-place snapshot update (0 extra status --all) + real external conflict + presence/pause coalescing
+      let nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+      const writeHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const remoteCmdLog: string[][] = [];
+      let statusCount = 0;
+      let serverHash = "H1";
+      let serverPolicy = {
+        version: 1,
+        enforce: true,
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        roles: { oracle: [], reviewer: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      };
+      let releaseFirstSave: (() => void) | null = null;
+      let releaseFirstPresence: (() => void) | null = null;
+      let releaseFirstPause: (() => void) | null = null;
+      let saveCallSeq = 0;
+      let presenceCallSeq = 0;
+      let pauseCallSeq = 0;
+
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "writes.sqlite"),
+        now: () => nowMs,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/owlgate", name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            remoteCmdLog.push([...args]);
+            if (args[0] === "status") {
+              statusCount += 1;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.9.0",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { enforce: serverPolicy.enforce, review: serverPolicy.review } },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              saveCallSeq += 1;
+              if (saveCallSeq === 1) {
+                await new Promise<void>((r) => { releaseFirstSave = r; });
+              }
+              const ehIdx = args.indexOf("--expect-hash");
+              const expectHash = ehIdx >= 0 ? args[ehIdx + 1] : undefined;
+              if (expectHash && expectHash !== serverHash) {
+                return {
+                  ok: false,
+                  output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } },
+                  error: "POLICY_CONFLICT",
+                };
+              }
+              const patchIdx = args.indexOf("--patch");
+              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { enforce?: boolean; review?: Record<string, number> }) : {};
+              serverPolicy = {
+                ...serverPolicy,
+                ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+                ...(patch.review ? { review: { ...serverPolicy.review, ...patch.review } } : {}),
+              };
+              serverHash = `H${saveCallSeq + 1}`;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", hash: serverHash, policy: serverPolicy },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { enforce: serverPolicy.enforce, review: serverPolicy.review } },
+                },
+              };
+            }
+            if (args[0] === "presence") {
+              presenceCallSeq += 1;
+              if (presenceCallSeq === 1) await new Promise<void>((r) => { releaseFirstPresence = r; });
+              return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: args[1] } } };
+            }
+            if (args[0] === "pause" || args[0] === "resume") {
+              pauseCallSeq += 1;
+              if (pauseCallSeq === 1) await new Promise<void>((r) => { releaseFirstPause = r; });
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0], protocol_version: 1, data: { paused: args[0] === "pause" } } };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { writeHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // Prime env:Gcp snapshot + verify Freshness TTL (maxAgeMs=45_000 -> 0 remote calls within 45s)
+      await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp" });
+      expect(statusCount).toBe(1);
+      nowMs += 20_000;
+      await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 45_000 });
+      expect(statusCount).toBe(1);
+      nowMs += 30_000; // total 50s > 45s
+      await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 45_000 });
+      expect(statusCount).toBe(2);
+
+      // Fire 3 concurrent saves all starting with H1 -> coalesces #2 & #3, chains H2, 0 self-conflicts, 0 extra status calls!
+      const pSave1 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const pSave2 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { review: { max_rounds: 7 } } });
+      const pSave3 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { review: { arbitrate_after: 2 } } });
+      releaseFirstSave!();
+      const [res1, res2, res3] = (await Promise.all([pSave1, pSave2, pSave3])) as Array<{ ok: boolean; conflict?: boolean; policy?: { hashes?: { global: string | null }; review: { max_rounds: number; arbitrate_after: number } } }>;
+      expect([res1?.ok, res2?.ok, res3?.ok]).toEqual([true, true, true]);
+      expect(saveCallSeq).toBe(2); // Coalesced 3 saves into 2 remote writes!
+      expect(statusCount).toBe(2); // 0 extra status --all calls!
+      expect(res3?.policy?.hashes?.global).toBe("H3");
+      expect(res3?.policy?.review.max_rounds).toBe(7);
+      expect(res3?.policy?.review.arbitrate_after).toBe(2);
+      const setCmds = remoteCmdLog.filter((c) => c[0] === "config" && c[1] === "set");
+      expect(setCmds[0]).toContain("H1");
+      expect(setCmds[1]).toContain("H2"); // Chained written.hash!
+
+      // External conflict is STILL intercepted!
+      serverHash = "H-EXTERNAL";
+      const extConflict = (await writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H3", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean };
+      expect([extConflict.ok, extConflict.conflict]).toEqual([false, true]);
+      expect(statusCount).toBe(2); // Conflict reloaded via lightweight config show, not full status!
+
+      // Presence coalescing (resting -> online -> resting -> online => 2 remote calls, 0 extra status calls)
+      const pPres1 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" });
+      await new Promise((r) => setImmediate(r));
+      const pPres2 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" });
+      const pPres3 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" });
+      const pPres4 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" });
+      releaseFirstPresence!();
+      const presResults = (await Promise.all([pPres1, pPres2, pPres3, pPres4])) as Array<{ ok: boolean; snapshot?: { presence: string } }>;
+      expect(presResults.every((r) => r.ok)).toBe(true);
+      expect(presenceCallSeq).toBe(2);
+      expect(statusCount).toBe(2); // 0 extra status --all!
+      expect(presResults[3]?.snapshot?.presence).toBe("online");
+
+      // Pause coalescing (true -> false -> true => final matches #1, ONLY 1 remote call, 0 extra status calls!)
+      const pPause1 = writeHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", paused: true });
+      await new Promise((r) => setImmediate(r));
+      const pPause2 = writeHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", paused: false });
+      const pPause3 = writeHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", paused: true });
+      releaseFirstPause!();
+      const pauseResults = (await Promise.all([pPause1, pPause2, pPause3])) as Array<{ ok: boolean; snapshot?: { paused: boolean } }>;
+      expect(pauseResults.every((r) => r.ok)).toBe(true);
+      expect(pauseCallSeq).toBe(1);
+      expect(statusCount).toBe(2); // 0 extra status --all!
+      expect(pauseResults[2]?.snapshot?.paused).toBe(true);
+
+      // 6. Regression: 3-stage burst hash chaining (Save #3 arriving during Save #2 with original H1),
+      //    mid-burst conflict propagation (Save #3 receives conflict, NOT Save #1's ok:true),
+      //    unset serializing behind in-flight save, and promote dropping stale globalPolicy!
+      const regHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const regEventLog: string[] = [];
+      let regHash = "RH1";
+      let regStatusCount = 0;
+      let regSaveIdx = 0;
+      const saveGates: Array<() => void> = [];
+      let injectConflictBeforeSave2 = false;
+      const regPolicy = {
+        version: 1,
+        enforce: true,
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        roles: { oracle: [], reviewer: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      };
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "reg-writes.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/owlgate", name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              regStatusCount += 1;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.9.0",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: { ok: true, source: "repo", path: "/home/dev/owlgate/.owlgate/policy.yaml", layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/home/dev/owlgate/.owlgate/policy.yaml" }, fieldSources: { "review.max_rounds": "repo" }, hashes: { global: "GH1", repo: regHash }, policy: regPolicy },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "GH1", hashes: { global: "GH1", repo: null }, layer: { review: { max_rounds: 6 } } },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              regSaveIdx += 1;
+              const curIdx = regSaveIdx;
+              regEventLog.push(`save-start-${curIdx}`);
+              await new Promise<void>((r) => { saveGates.push(r); });
+              const ehIdx = args.indexOf("--expect-hash");
+              const eh = ehIdx >= 0 ? args[ehIdx + 1] : undefined;
+              if (injectConflictBeforeSave2 && curIdx === 2) {
+                regEventLog.push(`save-conflict-${curIdx}`);
+                return {
+                  ok: false,
+                  output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "external change" } },
+                  error: "POLICY_CONFLICT",
+                };
+              }
+              if (eh && eh !== regHash) {
+                regEventLog.push(`save-self-conflict-${curIdx}:${eh}!=${regHash}`);
+                return {
+                  ok: false,
+                  output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } },
+                  error: "POLICY_CONFLICT",
+                };
+              }
+              regHash = `RH${curIdx + 1}`;
+              regEventLog.push(`save-end-${curIdx}:${regHash}`);
+              return {
+                ok: true,
+                output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true, scope: "repo", path: "/home/dev/owlgate/.owlgate/policy.yaml", hash: regHash, policy: regPolicy } },
+              };
+            }
+            if (args[0] === "config" && args[1] === "unset") {
+              regEventLog.push("unset");
+              regHash = "RH-UNSET";
+              return {
+                ok: true,
+                output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true, scope: "repo", path: "/home/dev/owlgate/.owlgate/policy.yaml", hash: regHash, policy: regPolicy } },
+              };
+            }
+            if (args[0] === "config" && args[1] === "promote") {
+              regEventLog.push("promote");
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { promoted: true, promotedKeys: ["review.max_rounds"], globalPath: "/home/dev/.config/owlgate/policy.yaml", repoPath: "/home/dev/owlgate/.owlgate/policy.yaml", globalHash: "GH2", repoHash: "RH-AFTER-PROMOTE", policy: { ...regPolicy, review: { ...regPolicy.review, max_rounds: 12 } } },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              return {
+                ok: true,
+                output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "effective", source: "repo", path: "/home/dev/owlgate/.owlgate/policy.yaml", hashes: { global: "GH1", repo: "RH-EXT" }, policy: regPolicy } },
+              };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { regHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      await regHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
+      expect(regStatusCount).toBe(1);
+
+      // 3-stage burst: Save #1 (RH1), Save #2 queued (RH1), release #1 -> Save #2 starts (RH2); while #2 in flight, Save #3 arrives STILL with RH1 + concurrent unset waits for lane idle!
+      const b1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const b2 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { review: { max_rounds: 7 } } });
+      const bUnset = regHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", keys: ["enforce"], expectHash: "RH4" });
+      saveGates.shift()!(); // Finish Save #1 -> Save #2 starts
+      await new Promise((r) => setTimeout(r, 10));
+      const b3 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { review: { arbitrate_after: 2 } } });
+      saveGates.shift()!(); // Finish Save #2 -> Save #3 starts (must chain RH3, NOT self-conflict on RH1!)
+      await new Promise((r) => setTimeout(r, 10));
+      saveGates.shift()!(); // Finish Save #3 -> unset runs AFTER Save #3
+      const [br1, br2, br3, brUnset] = (await Promise.all([b1, b2, b3, bUnset])) as Array<{ ok: boolean; conflict?: boolean }>;
+      expect([br1?.ok, br2?.ok, br3?.ok, brUnset?.ok]).toEqual([true, true, true, true]);
+      expect(regEventLog.indexOf("unset")).toBeGreaterThan(regEventLog.indexOf("save-end-3:RH4"));
+
+      // Promote on paired host omits stale globalPolicy (prevents stale fields with new global hash!) with 0 extra status calls
+      const promRes = (await regHandlers.get("v1.config.promote")!({
+        hostId: "env:Gcp",
+        repoRoot: "/home/dev/owlgate",
+        keys: ["review.max_rounds"],
+        expectRepoHash: "RH-UNSET",
+        expectGlobalHash: "GH1",
+      })) as { ok: boolean; snapshot?: { globalPolicy?: unknown } };
+      expect(promRes.ok).toBe(true);
+      expect(promRes.snapshot?.globalPolicy).toBeUndefined();
+      expect(regStatusCount).toBe(1);
+
+      // Mid-burst conflict: Save #1 succeeds, Save #2 hits conflict while Save #3 is queued -> Save #3 MUST get conflict (NOT Save #1's ok:true!)
+      regSaveIdx = 0;
+      regHash = "RH-BASE";
+      injectConflictBeforeSave2 = true;
+      const c1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const c2 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { review: { max_rounds: 9 } } });
+      saveGates.shift()!(); // Finish #1 (ok: true) -> #2 starts
+      await new Promise((r) => setTimeout(r, 10));
+      const c3 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { review: { max_rounds: 10 } } });
+      saveGates.shift()!(); // Finish #2 (conflict: true) -> #3 must also receive conflict: true!
+      const [cr1, cr2, cr3] = (await Promise.all([c1, c2, c3])) as Array<{ ok: boolean; conflict?: boolean }>;
+      expect(cr1?.ok).toBe(true);
+      expect([cr2?.ok, cr2?.conflict]).toEqual([false, true]);
+      expect([cr3?.ok, cr3?.conflict]).toEqual([false, true]);
+    } finally {
+      if (prevUserData === undefined) delete process.env["ORCA_USER_DATA_PATH"];
+      else process.env["ORCA_USER_DATA_PATH"] = prevUserData;
       await clearSyncTerminals({ close: false });
       activateSyncTerminals();
       rmSync(tmpDir, { recursive: true, force: true });

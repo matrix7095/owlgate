@@ -140,13 +140,13 @@ export function loadLocalScopedPolicy(
 }
 
 type LocalMutationResult =
-  | { readonly ok: true; readonly path: string }
+  | { readonly ok: true; readonly path: string; readonly hash?: string; readonly policy?: unknown }
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
 
 const CONFLICT_MESSAGE = "文件已被其他地方修改，已重新读取";
 
 function mapWriteResult(res: ReturnType<typeof applyPolicyPatch>): LocalMutationResult {
-  if (res.ok) return { ok: true, path: res.path };
+  if (res.ok) return { ok: true, path: res.path, hash: res.hash, policy: res.policy };
   return res.code === "POLICY_CONFLICT"
     ? { ok: false, conflict: true, error: CONFLICT_MESSAGE }
     : { ok: false, error: res.error };
@@ -202,7 +202,7 @@ export function promoteLocalPolicyKeys(opts: {
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }):
-  | { readonly ok: true; readonly globalPath: string; readonly repoPath: string }
+  | { readonly ok: true; readonly globalPath: string; readonly repoPath: string; readonly globalHash?: string; readonly repoHash?: string | null; readonly policy?: unknown }
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string } {
   const res = promotePolicyKeys({
     repoRoot: resolveRepoRoot(opts.repoRoot),
@@ -212,7 +212,16 @@ export function promoteLocalPolicyKeys(opts: {
     ...(opts.env ? { env: opts.env } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
   });
-  if (res.ok) return { ok: true, globalPath: res.globalPath, repoPath: res.repoPath };
+  if (res.ok) {
+    return {
+      ok: true,
+      globalPath: res.globalPath,
+      repoPath: res.repoPath,
+      globalHash: res.globalHash,
+      repoHash: res.repoHash,
+      policy: res.policy,
+    };
+  }
   return res.code === "POLICY_CONFLICT"
     ? { ok: false, conflict: true, error: CONFLICT_MESSAGE }
     : { ok: false, error: res.error };
