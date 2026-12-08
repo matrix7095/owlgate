@@ -49,11 +49,13 @@ export interface PolicySavePatch {
       readonly agent: string;
       readonly model: string;
       readonly effort?: "low" | "medium" | "high" | "xhigh";
+      readonly enabled?: boolean;
     }[];
     readonly reviewer?: readonly {
       readonly agent: string;
       readonly model: string;
       readonly effort?: "low" | "medium" | "high" | "xhigh";
+      readonly enabled?: boolean;
     }[];
   };
   readonly review?: {
@@ -184,8 +186,8 @@ export interface PolicySummaryView {
   readonly enforce: boolean;
   readonly reviewerFamily: "prefer_cross" | "require_cross" | "any";
   readonly review: PolicyReviewConfigView;
-  readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
-  readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
+  readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string; readonly enabled?: boolean }[];
+  readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string; readonly enabled?: boolean }[];
   readonly rules: readonly PolicyRuleSummaryView[];
 }
 
@@ -435,11 +437,13 @@ export function policyObjectToSummaryView(
       agent: c.agent,
       model: c.model,
       effort: c.effort ?? "xhigh",
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
     reviewerCandidates: policy.roles.reviewer.map((c) => ({
       agent: c.agent,
       model: c.model,
       effort: c.effort ?? "high",
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
@@ -564,6 +568,7 @@ export function saveLocalPolicyPatch(
           agent: c.agent,
           model: c.model,
           ...(c.effort ? { effort: c.effort } : {}),
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
       if (patch.roles.reviewer) {
@@ -571,6 +576,7 @@ export function saveLocalPolicyPatch(
           agent: c.agent,
           model: c.model,
           ...(c.effort ? { effort: c.effort } : {}),
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
       nextObj["roles"] = prevRoles;

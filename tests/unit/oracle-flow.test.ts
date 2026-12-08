@@ -248,7 +248,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
     };
 
     try {
-      // 1. `oracle plan` picks first oracle candidate (claude even if author is claude), stores plan_hash
+      // 1. `oracle plan` prefers cross-family model (codex for claude author), stores plan_hash
       const planFile = join(stateDir, "plan.md");
       writeFileSync(planFile, "# Plan\nShip safely.\n", "utf8");
       const planRes = await runCli(["oracle", "plan", planFile, "--json"], ctx);
@@ -256,8 +256,9 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       expect(planRes.output.data).toEqual(
         expect.objectContaining({
           result: "APPROVE",
-          agent: "claude",
-          model: "claude-opus-5-5",
+          agent: "codex",
+          model: "gpt-6.2-astra",
+          crossFamily: true,
           planPath: planFile,
         }),
       );
@@ -300,6 +301,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
           result: "DECIDE",
           option_id: "opt_a",
           rollback_plan: "Revert commit and restore config",
+          crossFamily: true,
         }),
       );
 

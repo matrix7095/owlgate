@@ -32,6 +32,7 @@ import {
 } from "../../../kernel/oracle-roles.js";
 import {
   pickOracleModel,
+  resolveCrossFamilyConfig,
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
@@ -44,6 +45,7 @@ import type { CliRuntimeContext } from "../context.js";
 import {
   isWorktreeTampered,
   pollWorkerUntilDone,
+  resolveAuthor,
   resolveSessionIdForTerminal,
 } from "./review-helpers.js";
 
@@ -278,7 +280,12 @@ export interface ArbitrationRunResult {
   readonly outcome: "pass_by_arbitration" | "block" | "escalate_human" | "error";
   readonly rulings: readonly { readonly finding_id: string; readonly ruling: "upheld" | "overruled"; readonly reason: string }[];
   readonly arbitrationsCount: number;
-  readonly model?: { readonly agent: string; readonly model: string; readonly family: string };
+  readonly model?: {
+    readonly agent: string;
+    readonly model: string;
+    readonly family: string;
+    readonly crossFamily: boolean | null;
+  };
   readonly message: string;
 }
 
@@ -292,6 +299,7 @@ export async function runOracleArbitration(input: {
   readonly isFakeOrca: boolean;
   readonly fromTerminal: string | undefined;
   readonly stateDir: string;
+  readonly authorFamily?: string | null;
   readonly timeoutMinutes?: number;
   readonly pollIntervalMs?: number;
 }): Promise<ArbitrationRunResult> {
@@ -336,7 +344,13 @@ export async function runOracleArbitration(input: {
   }
 
   const available = await listAvailableModels(input.orca);
-  const pick = pickOracleModel(loadedPolicy.policy, available);
+  const reviewRounds = input.store.listRounds(reviewCase.caseId);
+  const blockingReviewerFamily = reviewRounds[reviewRounds.length - 1]?.family ?? null;
+  const pick = pickOracleModel(loadedPolicy.policy, available, {
+    authorFamily: input.authorFamily ?? null,
+    avoidFamily: blockingReviewerFamily,
+  });
+  const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
   if (!pick) {
     return {
       exitCode: 4,
@@ -402,7 +416,10 @@ export async function runOracleArbitration(input: {
     stateDir: input.stateDir,
     caseRecord: oracleCase,
     trigger: input.trigger,
-    reason: `Oracle arbitration for ${reviewCase.caseId}`,
+    reason:
+      oracleMode === "prefer_cross" && pick.crossFamily === false
+        ? `Oracle arbitration for ${reviewCase.caseId}（无可用跨家族模型，已用同家族 ${pick.model}）`
+        : `Oracle arbitration for ${reviewCase.caseId}`,
     pick,
     headSha: reviewCase.lastReviewedSha,
     checkTamper: false,
@@ -517,7 +534,7 @@ export async function runOracleArbitration(input: {
       outcome: "pass_by_arbitration",
       rulings,
       arbitrationsCount: step.nextState.arbitrations,
-      model: { agent: pick.agent, model: pick.model, family: pick.family },
+      model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily },
       message: `经 Oracle 仲裁通过 (${oracleCaseId})`,
     };
   }
@@ -544,7 +561,7 @@ export async function runOracleArbitration(input: {
       outcome: "escalate_human",
       rulings,
       arbitrationsCount: step.nextState.arbitrations,
-      model: { agent: pick.agent, model: pick.model, family: pick.family },
+      model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily },
       message: step.action.reason,
     };
   }
@@ -567,7 +584,7 @@ export async function runOracleArbitration(input: {
     outcome: "block",
     rulings,
     arbitrationsCount: step.nextState.arbitrations,
-    model: { agent: pick.agent, model: pick.model, family: pick.family },
+    model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily },
     message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).`,
   };
 }
@@ -639,7 +656,9 @@ export async function handleOracle(
         return errorOutput("oracle plan", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
       const available = await listAvailableModels(orca);
-      const pick = pickOracleModel(loadedPolicy.policy, available);
+      const { authorFamily } = await resolveAuthor(ctx);
+      const pick = pickOracleModel(loadedPolicy.policy, available, { authorFamily });
+      const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
       if (!pick) {
         return errorOutput("oracle plan", "NO_AVAILABLE_MODEL", "No available model matches `roles.oracle`.", 4);
       }
@@ -683,7 +702,10 @@ export async function handleOracle(
         stateDir,
         caseRecord: caseRec,
         trigger: "manual",
-        reason: `Oracle plan review (${target})`,
+        reason:
+          oracleMode === "prefer_cross" && pick.crossFamily === false
+            ? `Oracle plan review (${target})（无可用跨家族模型，已用同家族 ${pick.model}）`
+            : `Oracle plan review (${target})`,
         pick,
         headSha,
         checkTamper: false,
@@ -724,6 +746,7 @@ export async function handleOracle(
         model: pick.model,
         effort: pick.effort,
         family: pick.family,
+        crossFamily: pick.crossFamily,
       });
       return {
         exitCode: approved ? 0 : 1,
@@ -768,7 +791,9 @@ export async function handleOracle(
         return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
       const available = await listAvailableModels(orca);
-      const pick = pickOracleModel(loadedPolicy.policy, available);
+      const { authorFamily } = await resolveAuthor(ctx);
+      const pick = pickOracleModel(loadedPolicy.policy, available, { authorFamily });
+      const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
       if (!pick) {
         return errorOutput("oracle decide", "NO_AVAILABLE_MODEL", "No available model matches `roles.oracle`.", 4);
       }
@@ -803,7 +828,10 @@ export async function handleOracle(
         stateDir,
         caseRecord: caseRec,
         trigger: "manual",
-        reason: `Oracle L1 decide (${parsedOpts.question})`,
+        reason:
+          oracleMode === "prefer_cross" && pick.crossFamily === false
+            ? `Oracle L1 decide (${parsedOpts.question})（无可用跨家族模型，已用同家族 ${pick.model}）`
+            : `Oracle L1 decide (${parsedOpts.question})`,
         pick,
         headSha: null,
         checkTamper: false,
@@ -843,6 +871,7 @@ export async function handleOracle(
         model: pick.model,
         effort: pick.effort,
         family: pick.family,
+        crossFamily: pick.crossFamily,
       });
       return {
         exitCode: decided ? 0 : 3,
@@ -858,6 +887,7 @@ export async function handleOracle(
         return errorOutput("oracle arbitrate", "MISSING_CASE_ID", "Usage: owlgate oracle arbitrate <case_id>", 2);
       }
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
+      const { authorFamily } = await resolveAuthor(ctx);
       const arb = await runOracleArbitration({
         reviewCaseId: target,
         repoRoot,
@@ -868,6 +898,7 @@ export async function handleOracle(
         isFakeOrca: isFake,
         fromTerminal,
         stateDir,
+        authorFamily,
         ...(timeoutOverride !== undefined ? { timeoutMinutes: timeoutOverride } : {}),
         ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
       });
@@ -943,6 +974,7 @@ export async function handleV1Dispute(
     const shouldArbitrate = boolFlag(args.flags, "arbitrate") || reviewCase.round >= threshold;
     if (shouldArbitrate) {
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
+      const { authorFamily } = await resolveAuthor(ctx);
       const arb = await runOracleArbitration({
         reviewCaseId: caseId,
         repoRoot,
@@ -953,6 +985,7 @@ export async function handleV1Dispute(
         isFakeOrca: isFake,
         fromTerminal,
         stateDir: ctx.stateDir ?? defaultV1StateDir(),
+        authorFamily,
         ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
       });
       return {

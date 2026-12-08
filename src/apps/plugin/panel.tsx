@@ -60,6 +60,7 @@ interface CandidateDraft {
   readonly agent: string;
   readonly model: string;
   readonly effort: Effort;
+  readonly enabled?: boolean;
 }
 
 interface NoticeView {
@@ -503,6 +504,7 @@ function syncDraftFromPolicy(pol: PolicySummaryView): void {
       agent: c.agent,
       model: c.model,
       effort: normalizeEffort(c.effort, "xhigh"),
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
   );
   set(
@@ -511,6 +513,7 @@ function syncDraftFromPolicy(pol: PolicySummaryView): void {
       agent: c.agent,
       model: c.model,
       effort: normalizeEffort(c.effort, "high"),
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
   );
   set(draftDirtyAtom, false);
@@ -824,11 +827,13 @@ function validateConfigDraft():
           agent: c.agent.trim(),
           model: c.model.trim(),
           effort: c.effort,
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         })),
         reviewer: reviewer.map((c) => ({
           agent: c.agent.trim(),
           model: c.model.trim(),
           effort: c.effort,
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         })),
       },
       review: {

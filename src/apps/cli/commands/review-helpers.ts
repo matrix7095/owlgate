@@ -9,8 +9,10 @@ import {
   runGit,
   runGitRaw,
 } from "../../../adapters/git/index.js";
-import type { ChangedFileStat } from "../../../kernel/policy.js";
-import type { OrcaPort, OrcaWorkerReadResult } from "../../../ports/orca.js";
+import { listOrcaWorktreeAgents } from "../../../adapters/orca-cli/index.js";
+import { inferAuthorFamily, type ChangedFileStat } from "../../../kernel/policy.js";
+import type { OrcaPort, OrcaWorkerReadResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
+import type { CliRuntimeContext } from "../context.js";
 
 export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<原因>"';
 
@@ -177,4 +179,31 @@ export async function resolveSessionIdForTerminal(
   } catch {
     return null;
   }
+}
+
+export async function resolveAuthor(
+  ctx: CliRuntimeContext,
+): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
+  let agents: readonly OrcaWorktreeAgent[] = [];
+  if (ctx.orca?.listAgents) {
+    try {
+      agents = await ctx.orca.listAgents("current");
+    } catch {
+      agents = [];
+    }
+  } else {
+    try {
+      agents = listOrcaWorktreeAgents("current");
+    } catch {
+      agents = [];
+    }
+  }
+  if (agents.length === 0) return { authorAgent: null, authorFamily: null };
+  const callerPane = (ctx.env ?? process.env)["ORCA_PANE_KEY"]?.trim();
+  const matched =
+    (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
+    agents.find((a) => a.state === "working") ??
+    agents[0];
+  const authorAgent = matched?.agent ?? null;
+  return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
 }

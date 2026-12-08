@@ -37,63 +37,6 @@ export interface OracleRuling {
   reason: string;
 }
 
-// Source: contracts/schemas/policy-overlay.schema.json
-export type OverlayPolicyRule = OverlayConditionalPolicyRule | OverlayDefaultPolicyRule;
-
-export interface OwlGatePolicyOverlay {
-  version?: 1;
-  enforce?: boolean;
-  cross_family?: {
-    reviewer?: "prefer_cross" | "require_cross" | "any";
-    oracle?: "prefer_cross" | "require_cross" | "any";
-  };
-  roles?: {
-    oracle?: OverlayRoleCandidate[];
-    reviewer?: OverlayRoleCandidate[];
-  };
-  review?: {
-    reviewer_family?: "prefer_cross" | "require_cross" | "any";
-    arbitrate_after?: number;
-    max_rounds?: number;
-    rotate_after_rounds?: number;
-    rotate_after_tokens?: number;
-    timeout_minutes?: number;
-  };
-  /**
-   * @minItems 1
-   */
-  rules?: [OverlayPolicyRule, ...OverlayPolicyRule[]];
-}
-export interface OverlayRoleCandidate {
-  agent: string;
-  model: string;
-  effort?: "low" | "medium" | "high" | "xhigh";
-  enabled?: boolean;
-}
-export interface OverlayConditionalPolicyRule {
-  when: OverlayRuleCondition;
-  then: OverlayRuleAction;
-}
-export interface OverlayRuleCondition {
-  /**
-   * @minItems 1
-   */
-  paths?: [string, ...string[]];
-  only?: boolean;
-  lines_changed?: string;
-  risk?: "L0" | "L1" | "L2";
-  event?: "push" | "pr_create" | "pr_merge" | "manual";
-}
-export interface OverlayRuleAction {
-  action: "review" | "skip" | "human";
-  effort?: "low" | "medium" | "high" | "xhigh";
-  model?: string;
-}
-export interface OverlayDefaultPolicyRule {
-  default: null | true;
-  then: OverlayRuleAction;
-}
-
 // Source: contracts/schemas/policy.schema.json
 export type PolicyRule = ConditionalPolicyRule | DefaultPolicyRule;
 

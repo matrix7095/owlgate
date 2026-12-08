@@ -46,6 +46,8 @@ export interface ReviewSessionState {
   readonly round: number;
   readonly reviewerAlive: boolean;
   readonly totalTokens: number | null;
+  readonly agent?: string | null;
+  readonly model?: string | null;
 }
 
 export interface PolicyInput {
@@ -300,8 +302,16 @@ export function pickOracleModel(
 export function shouldReuseSession(
   policy: OwlGatePolicy,
   reviewState: ReviewSessionState | null,
+  selected?: { readonly agent: string; readonly model: string },
 ): boolean {
   if (!reviewState || !reviewState.reviewerAlive || reviewState.round <= 0) {
+    return false;
+  }
+  if (
+    selected &&
+    ((reviewState.agent && reviewState.agent !== selected.agent) ||
+      (reviewState.model && reviewState.model !== selected.model))
+  ) {
     return false;
   }
   const cfg = resolveReviewConfig(policy);
@@ -319,10 +329,15 @@ export function decide(
   input: PolicyInput,
   glob: GlobMatcher,
 ): PolicyDecision {
+  const lines = totalLinesChanged(input.changedFiles);
   // Kernel INV-02 guarantee: L2 changes always escalate to human before any rule is evaluated.
   if (input.risk === "L2") {
     const l2Idx = policy.rules.findIndex(
-      (r) => "when" in r && r.when.risk === "L2" && r.then.action === "human",
+      (r) =>
+        "when" in r &&
+        r.when.risk === "L2" &&
+        r.then.action === "human" &&
+        matchesCondition(r.when, input, lines, glob),
     );
     return {
       action: "human",
@@ -333,8 +348,6 @@ export function decide(
           : "确定性风险为 L2，内核强制转人工处理（不受规则顺序影响）",
     };
   }
-
-  const lines = totalLinesChanged(input.changedFiles);
   let matchedRule: PolicyRule | null = null;
   let ruleIndex = -1;
 
@@ -381,13 +394,13 @@ export function decide(
         };
       }
       const authorFamily = normalizeFamily(input.authorFamily);
-      const reuseSession = shouldReuseSession(policy, input.reviewState);
 
       if (authorFamily === null) {
         const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
         if (!pick) {
           return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}；作者家族未知，且候选表中无可用 Reviewer 模型` };
         }
+        const reuseSession = shouldReuseSession(policy, input.reviewState, pick);
         return {
           action: "review", role: "reviewer", pick: { ...pick, crossFamily: null }, reuseSession, ruleIndex,
           reason: `${baseReason}；作者家族未知，按候选顺序选用 ${pick.agent}/${pick.model}`,
@@ -399,6 +412,7 @@ export function decide(
         if (!pick) {
           return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}；候选表中无可用 Reviewer 模型` };
         }
+        const reuseSession = shouldReuseSession(policy, input.reviewState, pick);
         return {
           action: "review", role: "reviewer", pick: { ...pick, crossFamily: isProvenCrossFamily(authorFamily, pick.family) }, reuseSession, ruleIndex,
           reason: `${baseReason}；reviewer_family=any，选用 ${pick.agent}/${pick.model}`,
@@ -410,6 +424,7 @@ export function decide(
         if (!pick) {
           return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}；reviewer_family=require_cross，无可用跨家族模型（作者家族：${authorFamily}）` };
         }
+        const reuseSession = shouldReuseSession(policy, input.reviewState, pick);
         return {
           action: "review", role: "reviewer", pick: { ...pick, crossFamily: true }, reuseSession, ruleIndex,
           reason: `${baseReason}；跨家族选用 ${pick.agent}/${pick.model}`,
@@ -418,6 +433,7 @@ export function decide(
 
       const crossPick = pickModel(candidates, input.available, authorFamily, "high", thenAction.effort);
       if (crossPick) {
+        const reuseSession = shouldReuseSession(policy, input.reviewState, crossPick);
         return {
           action: "review", role: "reviewer", pick: { ...crossPick, crossFamily: true }, reuseSession, ruleIndex,
           reason: `${baseReason}；优先跨家族选用 ${crossPick.agent}/${crossPick.model}`,
@@ -428,6 +444,7 @@ export function decide(
       if (!samePick) {
         return { action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}；候选表中无可用 Reviewer 模型` };
       }
+      const reuseSession = shouldReuseSession(policy, input.reviewState, samePick);
       return {
         action: "review", role: "reviewer", pick: { ...samePick, crossFamily: false }, reuseSession, ruleIndex,
         reason: `${baseReason}；无可用跨家族模型，已用同家族 ${samePick.model}`,
@@ -457,8 +474,11 @@ export function decideArbitration(
           : `${reason}；候选表中无可用 Oracle 模型`,
     };
   }
+  const mode = resolveCrossFamilyConfig(policy).oracle;
   const fullReason =
-    pick.crossFamily === false ? `${reason}；无可用跨家族模型，已用同家族 ${pick.model}` : reason;
+    mode === "prefer_cross" && pick.crossFamily === false
+      ? `${reason}；无可用跨家族模型，已用同家族 ${pick.model}`
+      : reason;
   return {
     action: "arbitrate",
     role: "oracle",

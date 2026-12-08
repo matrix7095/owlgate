@@ -360,7 +360,13 @@ export async function handleReview(
         authorFamily,
         available,
         reviewState: reusableCase
-          ? { round: reusableCase.round, reviewerAlive, totalTokens: null }
+          ? {
+              round: reusableCase.round,
+              reviewerAlive,
+              totalTokens: null,
+              agent: lastRound?.agent ?? null,
+              model: lastRound?.model ?? null,
+            }
           : null,
       },
       glob,
@@ -474,7 +480,14 @@ export async function handleReview(
 
     const startStep = stepReviewLoop(
       loopState,
-      { type: "start_round", headSha, reviewerAlive, totalTokens: null },
+      {
+        type: "start_round",
+        headSha,
+        reviewerAlive,
+        totalTokens: null,
+        selectedAgent: decision.pick.agent,
+        selectedModel: decision.pick.model,
+      },
       loopCfg,
     );
     loopState = startStep.nextState;
@@ -797,6 +810,7 @@ export async function handleReview(
           isFakeOrca: isFake,
           fromTerminal,
           stateDir,
+          authorFamily,
           timeoutMinutes,
           ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
         });

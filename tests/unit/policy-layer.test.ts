@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -19,6 +19,8 @@ import {
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk } from "../../src/kernel/risk.js";
+import { policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
+import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
 const glob = new PicomatchGlobMatcher();
 
@@ -552,137 +554,62 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
   });
 });
 
-describe("B1: Role-level cross_family, RoleCandidate.enabled, and overlay schema parity", () => {
+describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes", () => {
   it("applies cross_family.oracle (prefer_cross, avoidFamily, require_cross, any) and reviewer alias precedence", () => {
-    const threeFamilies: readonly AvailableModel[] = [
-      ...BOTH_AVAILABLE,
-      { agent: "gemini", model: "gemini-3-pro", family: "gemini" },
-    ];
+    const threeFamilies: readonly AvailableModel[] = [...BOTH_AVAILABLE, { agent: "gemini", model: "gemini-3-pro", family: "gemini" }];
     const policy3: OwlGatePolicy = {
       ...BASE_POLICY,
-      roles: {
-        ...BASE_POLICY.roles,
-        oracle: [
-          ...BASE_POLICY.roles.oracle,
-          { agent: "gemini", model: "gemini-3-pro", effort: "xhigh" },
-        ],
-      },
+      roles: { ...BASE_POLICY.roles, oracle: [...BASE_POLICY.roles.oracle, { agent: "gemini", model: "gemini-3-pro", effort: "xhigh" }] },
       cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
       review: { ...BASE_POLICY.review, reviewer_family: "any" },
     };
-    // New cross_family.reviewer overrides legacy review.reviewer_family
     expect(resolveCrossFamilyConfig(policy3).reviewer).toBe("require_cross");
+    expect(pickOracleModel(policy3, threeFamilies, { authorFamily: "claude", avoidFamily: "openai" })).toEqual(expect.objectContaining({ agent: "gemini", crossFamily: true }));
+    expect(pickOracleModel(policy3, BOTH_AVAILABLE, { authorFamily: "claude", avoidFamily: "openai" })).toEqual(expect.objectContaining({ agent: "codex", crossFamily: true }));
 
-    // prefer_cross avoids author (claude) and blocking reviewer (openai) -> picks gemini
-    const avoidBoth = pickOracleModel(policy3, threeFamilies, {
-      authorFamily: "claude",
-      avoidFamily: "openai",
-    });
-    expect(avoidBoth).toEqual(expect.objectContaining({ agent: "gemini", crossFamily: true }));
-
-    // When only claude+openai available, avoids author (claude) -> picks openai
-    const crossHit = pickOracleModel(policy3, BOTH_AVAILABLE, {
-      authorFamily: "claude",
-      avoidFamily: "openai",
-    });
-    expect(crossHit).toEqual(expect.objectContaining({ agent: "codex", crossFamily: true }));
-
-    // Fallback to same-family when only author family available
     const onlyClaude = BOTH_AVAILABLE.filter((m) => m.family === "claude");
-    const sameFallback = pickOracleModel(policy3, onlyClaude, { authorFamily: "claude" });
-    expect(sameFallback).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
+    expect(pickOracleModel(policy3, onlyClaude, { authorFamily: "claude" })).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
 
-    // require_cross returns null / no_model when only author family available
-    const strictOracle: OwlGatePolicy = {
-      ...policy3,
-      cross_family: { reviewer: "prefer_cross", oracle: "require_cross" },
-    };
+    const strictOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "require_cross" } };
     expect(pickOracleModel(strictOracle, onlyClaude, { authorFamily: "claude" })).toBeNull();
-    expect(
-      decideArbitration(strictOracle, onlyClaude, "arb", { authorFamily: "claude" }),
-    ).toEqual(expect.objectContaining({ action: "no_model", role: "oracle" }));
+    expect(decideArbitration(strictOracle, onlyClaude, "arb", { authorFamily: "claude" })).toEqual(expect.objectContaining({ action: "no_model", role: "oracle" }));
 
-    // any picks first available regardless of family
-    const anyOracle: OwlGatePolicy = {
-      ...policy3,
-      cross_family: { reviewer: "prefer_cross", oracle: "any" },
-    };
-    expect(pickOracleModel(anyOracle, BOTH_AVAILABLE, { authorFamily: "claude" })).toEqual(
-      expect.objectContaining({ agent: "claude", crossFamily: false }),
-    );
+    const anyOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "any" } };
+    expect(pickOracleModel(anyOracle, BOTH_AVAILABLE, { authorFamily: "claude" })).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
+    expect(decideArbitration(anyOracle, BOTH_AVAILABLE, "arb", { authorFamily: "claude" }).reason).not.toContain("无可用跨家族模型");
   });
 
-  it("skips RoleCandidate with enabled: false and rejects disabled rule then.model pins", () => {
+  it("skips disabled candidates (including then.model pins), rotates session on model change, preserves enabled in panel summary, and attributes L2 accurately", () => {
     const disabledFirst: OwlGatePolicy = {
       ...BASE_POLICY,
       roles: {
-        oracle: [
-          { agent: "claude", model: "claude-opus-5-5", effort: "xhigh", enabled: false },
-          { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh", enabled: true },
-        ],
-        reviewer: [
-          { agent: "codex", model: "gpt-6.2-astra", effort: "high", enabled: false },
-          { agent: "claude", model: "claude-opus-5-5", effort: "high" },
-        ],
+        oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh", enabled: false }, { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh", enabled: true }],
+        reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high", enabled: false }, { agent: "claude", model: "claude-opus-5-5", effort: "high" }],
       },
-      rules: [
-        { when: { paths: ["pinned/**"] }, then: { action: "review", model: "gpt-6.2-astra" } },
-        { default: null, then: { action: "review" } },
-      ],
+      rules: [{ when: { paths: ["pinned/**"] }, then: { action: "review", model: "gpt-6.2-astra" } }, { default: null, then: { action: "review" } }],
     };
     expect(pickOracleModel(disabledFirst, BOTH_AVAILABLE)?.agent).toBe("codex");
-    const pinnedRes = decide(
-      disabledFirst,
-      {
-        event: "push",
-        changedFiles: [{ path: "pinned/a.ts", added: 1, deleted: 0 }],
-        risk: "L0",
-        authorAgent: "claude",
-        authorFamily: "claude",
-        available: BOTH_AVAILABLE,
-        reviewState: null,
-      },
+    expect(pickOracleModel({ ...disabledFirst, roles: { ...disabledFirst.roles, oracle: disabledFirst.roles.oracle.map((c) => ({ ...c, enabled: false })) } }, BOTH_AVAILABLE)).toBeNull();
+    expect(
+      decide(disabledFirst, { event: "push", changedFiles: [{ path: "pinned/a.ts", added: 1, deleted: 0 }], risk: "L0", authorAgent: "claude", authorFamily: "claude", available: BOTH_AVAILABLE, reviewState: null }, glob),
+    ).toEqual(expect.objectContaining({ action: "no_model", role: "reviewer", reason: expect.stringContaining("gpt-6.2-astra") }));
+
+    const loopRes = stepReviewLoop(
+      { caseId: "rev-1", repo: "r", branch: "b", worktreePath: "/w", round: 1, lastReviewedSha: "a", lastVerdict: "BLOCK", openFindings: [], arbitrations: 0, reviewer: { agent: "codex", model: "gpt-old", family: "openai", terminalHandle: "term_old", sessionId: null, dispatchId: null } },
+      { type: "start_round", headSha: "b", reviewerAlive: true, totalTokens: null, selectedAgent: "codex", selectedModel: "gpt-new" },
+      { arbitrateAfter: 3, maxRounds: 6, rotateAfterRounds: 3, rotateAfterTokens: 400_000 },
+    );
+    expect(loopRes.action).toEqual(expect.objectContaining({ kind: "dispatch_new", closePreviousTerminal: "term_old" }));
+
+    const summary = policyObjectToSummaryView(disabledFirst, "repo", "policy.yaml");
+    expect(summary.reviewerCandidates[0]?.enabled).toBe(false);
+    expect(summary.oracleCandidates[0]?.enabled).toBe(false);
+
+    const l2Dec = decide(
+      { ...BASE_POLICY, rules: [{ when: { risk: "L2", event: "pr_merge" }, then: { action: "human" } }] },
+      { event: "push", risk: "L2", changedFiles: [], authorAgent: null, authorFamily: null, available: [], reviewState: null },
       glob,
     );
-    expect(pinnedRes).toEqual(
-      expect.objectContaining({
-        action: "no_model",
-        role: "reviewer",
-        reason: expect.stringContaining("gpt-6.2-astra"),
-      }),
-    );
-
-    const allDisabled: OwlGatePolicy = {
-      ...disabledFirst,
-      roles: {
-        ...disabledFirst.roles,
-        oracle: disabledFirst.roles.oracle.map((c) => ({ ...c, enabled: false })),
-      },
-    };
-    expect(pickOracleModel(allDisabled, BOTH_AVAILABLE)).toBeNull();
-  });
-
-  it("keeps policy-overlay.schema.json structurally identical to policy.schema.json minus required", () => {
-    const base = JSON.parse(
-      readFileSync(join(process.cwd(), "contracts", "schemas", "policy.schema.json"), "utf8"),
-    ) as Record<string, unknown>;
-    const overlay = JSON.parse(
-      readFileSync(join(process.cwd(), "contracts", "schemas", "policy-overlay.schema.json"), "utf8"),
-    ) as Record<string, unknown>;
-    const stripMeta = (obj: unknown): unknown =>
-      JSON.parse(
-        JSON.stringify(obj, (k, v) =>
-          k === "$id" || k === "title" ? undefined : v,
-        ).replaceAll("#/definitions/Overlay", "#/definitions/"),
-      );
-    const normBase = stripMeta(base) as Record<string, unknown>;
-    delete normBase["required"];
-    delete (normBase["properties"] as Record<string, Record<string, unknown>>)["roles"]!["required"];
-    const normOverlay = stripMeta(overlay) as Record<string, unknown>;
-    const defs = normOverlay["definitions"] as Record<string, unknown>;
-    normOverlay["definitions"] = Object.fromEntries(
-      Object.entries(defs).map(([k, v]) => [k.replace(/^Overlay/, ""), v]),
-    );
-    expect(normOverlay).toEqual(normBase);
+    expect(l2Dec).toEqual(expect.objectContaining({ action: "human", ruleIndex: -1 }));
   });
 });
