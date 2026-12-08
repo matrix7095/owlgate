@@ -9,10 +9,62 @@ import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
 function parseScalar(raw: string): unknown {
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  if (/^-?\d+(?:\.\d+)?$/.test(raw)) return Number(raw);
+  const trimmed = raw.trim();
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  if (
+    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+    (trimmed.startsWith("{") && trimmed.endsWith("}"))
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return raw;
+    }
+  }
   return raw;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function mergePolicyPatch(
+  baseObj: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const next = structuredClone(baseObj);
+  if (typeof patch["enforce"] === "boolean") {
+    next["enforce"] = patch["enforce"];
+  }
+  if (isPlainObject(patch["roles"])) {
+    const existingRoles = isPlainObject(next["roles"]) ? { ...next["roles"] } : {};
+    if (Array.isArray(patch["roles"]["oracle"])) {
+      existingRoles["oracle"] = structuredClone(patch["roles"]["oracle"]);
+    }
+    if (Array.isArray(patch["roles"]["reviewer"])) {
+      existingRoles["reviewer"] = structuredClone(patch["roles"]["reviewer"]);
+    }
+    next["roles"] = existingRoles;
+  }
+  if (isPlainObject(patch["review"])) {
+    const existingReview = isPlainObject(next["review"]) ? { ...next["review"] } : {};
+    for (const key of [
+      "reviewer_family",
+      "arbitrate_after",
+      "max_rounds",
+      "rotate_after_rounds",
+      "rotate_after_tokens",
+      "timeout_minutes",
+    ]) {
+      if (patch["review"][key] !== undefined) {
+        existingReview[key] = patch["review"][key];
+      }
+    }
+    next["review"] = existingReview;
+  }
+  return next;
 }
 
 function setNestedKey(obj: Record<string, unknown>, dottedKey: string, value: unknown): void {
@@ -60,13 +112,60 @@ export async function handleConfig(
   }
 
   if (sub === "set") {
+    const patchRaw = stringFlag(args.flags, "patch");
+    if (patchRaw !== undefined) {
+      let patchObj: unknown;
+      try {
+        patchObj = JSON.parse(patchRaw);
+      } catch (err) {
+        return errorOutput(
+          "config",
+          "INVALID_PATCH_JSON",
+          `Invalid --patch JSON: ${err instanceof Error ? err.message : String(err)}`,
+          2,
+        );
+      }
+      if (!isPlainObject(patchObj)) {
+        return errorOutput("config", "INVALID_PATCH_JSON", "--patch must be a JSON object.", 2);
+      }
+
+      const loaded = loadPolicy(repoRoot);
+      if (!loaded.ok) {
+        return errorOutput("config", "POLICY_CONFIG_ERROR", loaded.error, 2);
+      }
+      const baseObj = existsSync(policyPath)
+        ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
+        : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+
+      const nextObj = mergePolicyPatch(baseObj, patchObj);
+      const validated = validateOwlGatePolicy(nextObj);
+      if (!validated.ok) {
+        const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+        return errorOutput(
+          "config",
+          "INVALID_POLICY_VALUE",
+          `Applying --patch produces invalid policy.yaml: ${detail}`,
+          2,
+        );
+      }
+
+      mkdirSync(dirname(policyPath), { recursive: true });
+      writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
+      const res = okOutput("config", {
+        updated: true,
+        path: policyPath,
+        policy: validated.value,
+      });
+      return { ...res, plainText: `Updated ${policyPath}\n` };
+    }
+
     const key = args.positionals[2]?.trim();
     const rawVal = args.positionals[3];
     if (!key || rawVal === undefined) {
       return errorOutput(
         "config",
         "INVALID_USAGE",
-        "Usage: owlgate config set <key> <value>  (e.g. `owlgate config set enforce false` or `owlgate config set review.reviewer_family require_cross`)",
+        "Usage: owlgate config set <key> <value> | owlgate config set --patch '<json>'",
         2,
       );
     }
@@ -79,8 +178,9 @@ export async function handleConfig(
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
       : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
 
+    const parsedVal = parseScalar(rawVal);
     const nextObj = structuredClone(baseObj);
-    setNestedKey(nextObj, key, parseScalar(rawVal));
+    setNestedKey(nextObj, key, parsedVal);
 
     const validated = validateOwlGatePolicy(nextObj);
     if (!validated.ok) {
@@ -99,7 +199,8 @@ export async function handleConfig(
       updated: true,
       path: policyPath,
       key,
-      value: parseScalar(rawVal),
+      value: parsedVal,
+      policy: validated.value,
     });
     return { ...res, plainText: `Updated ${key} in ${policyPath}\n` };
   }
