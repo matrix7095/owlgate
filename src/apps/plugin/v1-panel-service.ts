@@ -7,10 +7,21 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
-import { loadBundledL2Rules, loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
+import {
+  EMBEDDED_DEFAULT_POLICY_PATH,
+  getEmbeddedDefaultPolicyRaw,
+  loadBundledL2Rules,
+  loadPolicy,
+  POLICY_REL_PATH,
+  resolvePolicyForHook,
+  type PolicyLayerRawOverride,
+} from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
-import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
+import {
+  validateOwlGatePolicyOverlay,
+  type OwlGatePolicy,
+} from "../../contracts/index.js";
 import {
   DEFAULT_REVIEW_CONFIG,
   decide,
@@ -190,7 +201,7 @@ export interface PolicyRuleSummaryView {
 }
 
 export interface PolicySummaryView {
-  readonly source: "repo" | "default" | "error";
+  readonly source: "repo" | "global" | "default" | "error";
   readonly path: string;
   readonly error?: string;
   readonly enforce: boolean;
@@ -428,7 +439,7 @@ function formatRuleThen(rule: Record<string, unknown>): string {
 
 export function policyObjectToSummaryView(
   policy: OwlGatePolicy,
-  source: "repo" | "default",
+  source: "repo" | "global" | "default",
   path: string,
 ): PolicySummaryView {
   const cfg = resolveReviewConfig(policy);
@@ -564,10 +575,27 @@ export function saveLocalPolicyPatch(
 
     const baseObj = existsSync(policyPath)
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+      : { version: 1 };
     const nextObj = structuredClone(baseObj);
+    const currentReview = resolveReviewConfig(loaded.policy);
+    const currentEnforce = loaded.policy.enforce ?? true;
+    const sameCandidates = (
+      a: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
+      b: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
+      defaultEffort: string,
+    ): boolean =>
+      a.length === b.length &&
+      a.every((x, i) => {
+        const y = b[i]!;
+        return (
+          x.agent === y.agent &&
+          x.model === y.model &&
+          (x.effort ?? defaultEffort) === (y.effort ?? defaultEffort) &&
+          (x.enabled !== false) === (y.enabled !== false)
+        );
+      });
 
-    if (typeof patch.enforce === "boolean") {
+    if (typeof patch.enforce === "boolean" && (baseObj["enforce"] !== undefined || patch.enforce !== currentEnforce)) {
       nextObj["enforce"] = patch.enforce;
     }
     if (patch.roles) {
@@ -575,7 +603,11 @@ export function saveLocalPolicyPatch(
         nextObj["roles"] && typeof nextObj["roles"] === "object" && !Array.isArray(nextObj["roles"])
           ? { ...(nextObj["roles"] as Record<string, unknown>) }
           : {};
-      if (patch.roles.oracle) {
+      if (
+        patch.roles.oracle &&
+        (prevRoles["oracle"] !== undefined ||
+          !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))
+      ) {
         prevRoles["oracle"] = patch.roles.oracle.map((c) => ({
           agent: c.agent,
           model: c.model,
@@ -583,7 +615,11 @@ export function saveLocalPolicyPatch(
           ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      if (patch.roles.reviewer) {
+      if (
+        patch.roles.reviewer &&
+        (prevRoles["reviewer"] !== undefined ||
+          !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))
+      ) {
         prevRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
           agent: c.agent,
           model: c.model,
@@ -591,35 +627,60 @@ export function saveLocalPolicyPatch(
           ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      nextObj["roles"] = prevRoles;
+      if (Object.keys(prevRoles).length > 0) {
+        nextObj["roles"] = prevRoles;
+      } else {
+        delete nextObj["roles"];
+      }
     }
     if (patch.review) {
       const prevReview =
         nextObj["review"] && typeof nextObj["review"] === "object" && !Array.isArray(nextObj["review"])
           ? { ...(nextObj["review"] as Record<string, unknown>) }
           : {};
-      for (const [k, v] of Object.entries(patch.review)) {
-        if (v !== undefined) prevReview[k] = v;
-      }
       const existingCf =
         nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
           ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
           : null;
-      if (existingCf && patch.review.reviewer_family !== undefined) {
-        existingCf["reviewer"] = patch.review.reviewer_family;
-        nextObj["cross_family"] = existingCf;
+      for (const [k, v] of Object.entries(patch.review)) {
+        if (v === undefined || k === "reviewer_family") continue;
+        const currentVal = (currentReview as unknown as Record<string, unknown>)[k];
+        if (prevReview[k] !== undefined || v !== currentVal) {
+          prevReview[k] = v;
+        }
+      }
+      if (
+        patch.review.reviewer_family !== undefined &&
+        ((existingCf && existingCf["reviewer"] !== undefined) ||
+          prevReview["reviewer_family"] !== undefined ||
+          patch.review.reviewer_family !== currentReview.reviewer_family)
+      ) {
+        const nextCf = existingCf ?? {};
+        nextCf["reviewer"] = patch.review.reviewer_family;
+        nextObj["cross_family"] = nextCf;
         delete prevReview["reviewer_family"];
       }
-      nextObj["review"] = prevReview;
+      if (Object.keys(prevReview).length > 0) {
+        nextObj["review"] = prevReview;
+      } else {
+        delete nextObj["review"];
+      }
     }
 
-    const validated = validateOwlGatePolicy(nextObj);
+    const validated = validateOwlGatePolicyOverlay(nextObj);
     if (!validated.ok) {
       const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
       return { ok: false, error: `策略配置无效：${detail}` };
     }
+    const nextYaml = stringifyYaml(nextObj);
+    const mergedCheck = loadPolicy(repoRoot, {
+      repoPolicyOverride: { raw: nextYaml, path: policyPath },
+    });
+    if (!mergedCheck.ok) {
+      return { ok: false, error: `策略配置无效：${mergedCheck.error}` };
+    }
     mkdirSync(dirname(policyPath), { recursive: true });
-    writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
+    writeFileSync(policyPath, nextYaml, "utf8");
     return { ok: true, path: policyPath };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1165,15 +1226,55 @@ async function readGitFileAtRefAsync(repoRoot: string, ref: string, relPath: str
   return null;
 }
 
-async function readPolicyRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
-  if (ref) {
-    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      const raw = await readGitFileAtRefAsync(repoRoot, ref, rel);
-      if (raw !== null) return raw;
-    }
+async function isOwlgateDevCheckoutAtRefAsync(repoRoot: string, ref: string): Promise<boolean> {
+  const raw = await readGitFileAtRefAsync(repoRoot, ref, "package.json");
+  if (raw === null) return false;
+  try {
+    return (JSON.parse(raw) as { name?: unknown }).name === "owlgate";
+  } catch {
+    return false;
   }
-  const packaged = resolvePackagedAsset("policy", "default.yaml");
-  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
+
+async function resolvePolicyAtRefAsync(
+  repoRoot: string,
+  ref: string | null,
+): Promise<OwlGatePolicy | null> {
+  let repoPolicyOverride: PolicyLayerRawOverride | null = null;
+  let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
+  const readPackaged = async (): Promise<PolicyLayerRawOverride | null> => {
+    const packaged = resolvePackagedAsset("policy", "default.yaml");
+    if (packaged) {
+      const raw = await readFile(packaged, "utf8").catch(() => null);
+      if (raw !== null) return { raw, path: packaged };
+    }
+    const embedded = getEmbeddedDefaultPolicyRaw();
+    return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
+  };
+  if (ref) {
+    const [repoRaw, defRaw] = await Promise.all([
+      readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH),
+      readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml"),
+    ]);
+    if (repoRaw !== null) {
+      repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
+    }
+    if (defRaw !== null && (await isOwlgateDevCheckoutAtRefAsync(repoRoot, ref))) {
+      defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
+    } else {
+      const packaged = await readPackaged();
+      if (!packaged) return null;
+      defaultPolicyOverride = packaged;
+    }
+  } else {
+    const packaged = await readPackaged();
+    if (packaged) defaultPolicyOverride = packaged;
+  }
+  const hookRes = resolvePolicyForHook(repoRoot, {
+    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
+    repoPolicyOverride,
+  });
+  return hookRes.passThrough ? null : hookRes.policy;
 }
 
 async function readL2RulesRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
@@ -1192,34 +1293,20 @@ async function resolvePolicyDiffAsync(
   workingCopyPolicy: OwlGatePolicy,
 ): Promise<PolicyRelaxationInput | undefined> {
   if (targetRef === null) return undefined;
-  const [prevRaw, prevL2] = await Promise.all([
-    readPolicyRawAtRefAsync(repoRoot, baseRef),
+  const [previous, prevL2] = await Promise.all([
+    resolvePolicyAtRefAsync(repoRoot, baseRef),
     readL2RulesRawAtRefAsync(repoRoot, baseRef),
   ]);
-  if (!prevRaw) return undefined;
-  const parse = (raw: string): OwlGatePolicy | null => {
-    try {
-      const checked = validateOwlGatePolicy(parseYaml(raw));
-      return checked.ok ? checked.value : null;
-    } catch {
-      return null;
-    }
-  };
+  if (!previous) return undefined;
   if (targetRef === "HEAD") {
-    const [nextRaw, nextL2] = await Promise.all([
-      readPolicyRawAtRefAsync(repoRoot, "HEAD"),
+    const [next, nextL2] = await Promise.all([
+      resolvePolicyAtRefAsync(repoRoot, "HEAD"),
       readL2RulesRawAtRefAsync(repoRoot, "HEAD"),
     ]);
     const l2Changed = prevL2 !== nextL2;
-    if (!nextRaw || (prevRaw === nextRaw && !l2Changed)) return undefined;
-    const previous = parse(prevRaw);
-    const next = parse(nextRaw);
-    return previous && next
-      ? { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) }
-      : undefined;
+    if (!next) return undefined;
+    return { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
   }
-  const previous = parse(prevRaw);
-  if (!previous) return undefined;
   const nextL2 =
     (await readFile(join(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null)) ??
     (await readL2RulesRawAtRefAsync(repoRoot, null));

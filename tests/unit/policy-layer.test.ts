@@ -1,10 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
-import { loadBundledL2Rules, loadPolicy, resolvePolicyForHook } from "../../src/adapters/fs/policy.js";
+import {
+  loadBundledL2Rules,
+  loadPolicy,
+  resolveGlobalPolicyPath,
+  resolvePolicyForHook,
+} from "../../src/adapters/fs/policy.js";
+import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { resolvePolicyDiffForRange, resolvePolicyForRef } from "../../src/apps/cli/commands/review-helpers.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
@@ -21,8 +28,8 @@ import {
   totalLinesChanged,
   type AvailableModel,
 } from "../../src/kernel/policy.js";
-import { assessRisk } from "../../src/kernel/risk.js";
-import { policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
+import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
+import { policyObjectToSummaryView, saveLocalPolicyPatch } from "../../src/apps/plugin/v1-panel-service.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
 const glob = new PicomatchGlobMatcher();
@@ -698,6 +705,12 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
           effort: "high",
           family: "openai",
           crossFamily: true,
+          oracle: expect.objectContaining({
+            agent: "codex",
+            model: "gpt-6.2-astra",
+            family: "openai",
+            crossFamily: true,
+          }),
         }),
       );
 
@@ -867,6 +880,432 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
       expect(summary).not.toContain("内核L2强制");
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default isolation", () => {
+  it("merges default < global < repo with fieldSources, whole-list role replacement, and alias warnings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-layers-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".owlgate"), { recursive: true });
+    try {
+      expect(resolveGlobalPolicyPath({ XDG_CONFIG_HOME: "/xdg" }, "linux")).toBe("/xdg/owlgate/policy.yaml");
+      expect(resolveGlobalPolicyPath({ APPDATA: "C:\\AppData" }, "win32")).toContain("owlgate");
+
+      // Global only + legacy alias
+      writeFileSync(
+        globalPath,
+        "review:\n  reviewer_family: require_cross\n  max_rounds: 9\ncross_family:\n  oracle: any\n",
+        "utf8",
+      );
+      const globalOnly = loadPolicy(repo, { globalPolicyPath: globalPath });
+      expect(globalOnly.ok).toBe(true);
+      if (globalOnly.ok) {
+        expect(globalOnly.source).toBe("global");
+        expect(globalOnly.layers).toEqual({ global: globalPath });
+        expect(globalOnly.policy.cross_family).toEqual({ reviewer: "require_cross", oracle: "any" });
+        expect(globalOnly.policy.review?.max_rounds).toBe(9);
+        expect(globalOnly.fieldSources["cross_family.reviewer"]).toBe("global");
+        expect(globalOnly.fieldSources["review.max_rounds"]).toBe("global");
+        expect(globalOnly.fieldSources["review.arbitrate_after"]).toBe("default");
+      }
+
+      // Repo overlay: partial scalar override + whole-list roles.oracle replace + both alias & new field warning
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        [
+          "cross_family: { reviewer: prefer_cross }",
+          "review: { reviewer_family: any, max_rounds: 4 }",
+          "roles:",
+          "  oracle: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
+        ].join("\n"),
+        "utf8",
+      );
+      const merged = loadPolicy(repo, { globalPolicyPath: globalPath });
+      expect(merged.ok).toBe(true);
+      if (merged.ok) {
+        expect(merged.source).toBe("repo");
+        expect(merged.layers.global).toBe(globalPath);
+        expect(merged.layers.repo).toBe(join(repo, ".owlgate", "policy.yaml"));
+        expect(merged.policy.cross_family).toEqual({ reviewer: "prefer_cross", oracle: "any" });
+        expect(merged.policy.review?.reviewer_family).toBeUndefined();
+        expect(merged.policy.review?.max_rounds).toBe(4);
+        expect(merged.policy.roles.oracle).toEqual([{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }]);
+        expect(merged.fieldSources["cross_family.reviewer"]).toBe("repo");
+        expect(merged.fieldSources["cross_family.oracle"]).toBe("global");
+        expect(merged.fieldSources["roles.oracle"]).toBe("repo");
+        expect(merged.fieldSources["roles.reviewer"]).toBe("default");
+        expect(merged.warnings.some((w) => w.includes("review.reviewer_family"))).toBe(true);
+      }
+
+      // Unrelated policy/default.yaml in a user repo must NOT hijack base layer
+      mkdirSync(join(repo, "policy"), { recursive: true });
+      writeFileSync(join(repo, "policy", "default.yaml"), "unrelated: [broken\n", "utf8");
+      expect(loadPolicy(repo, { globalPolicyPath: globalPath }).ok).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails loud on malformed global file in loadPolicy, but never fail-opens hooks and surfaces global relaxations", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-hook-global-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    mkdirSync(repo, { recursive: true });
+    const prevEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["checkout", "-b", "feat/x"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(join(repo, "a.ts"), "export const a = 2;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "edit"], { cwd: repo, stdio: "ignore" });
+
+      writeFileSync(globalPath, "enforce: not_a_bool\n", "utf8");
+      const badGlobal = loadPolicy(repo, { globalPolicyPath: globalPath });
+      expect(badGlobal.ok).toBe(false);
+      if (!badGlobal.ok) expect(badGlobal.source).toBe("global");
+
+      const hookRes = resolvePolicyForHook(repo, { globalPolicyPath: globalPath });
+      expect(hookRes.passThrough).toBe(false);
+      if (!hookRes.passThrough) {
+        expect(hookRes.globalWarning?.path).toBe(globalPath);
+      }
+
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPath;
+      const deniedGate = evaluateLocalReviewGate({ repoRoot: repo, event: "push", v1DbPath: ":memory:" });
+      expect(deniedGate.decision).toBe("deny");
+      expect(deniedGate.notifyBody).toContain(globalPath);
+
+      writeFileSync(globalPath, "enforce: false\n", "utf8");
+      const relaxedGate = evaluateLocalReviewGate({ repoRoot: repo, event: "push", v1DbPath: ":memory:" });
+      expect(relaxedGate.decision).toBe("allow");
+      expect(relaxedGate.reason).toBe("enforce_disabled");
+      expect(relaxedGate.notifyBody).toContain(globalPath);
+    } finally {
+      if (prevEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevEnv;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps policy-overlay.schema.json structurally identical to policy.schema.json minus required", () => {
+    const base = JSON.parse(
+      readFileSync(join(process.cwd(), "contracts", "schemas", "policy.schema.json"), "utf8"),
+    ) as Record<string, unknown>;
+    const overlay = JSON.parse(
+      readFileSync(join(process.cwd(), "contracts", "schemas", "policy-overlay.schema.json"), "utf8"),
+    ) as Record<string, unknown>;
+    const stripMeta = (obj: unknown): unknown =>
+      JSON.parse(
+        JSON.stringify(obj, (k, v) =>
+          k === "$id" || k === "title" ? undefined : v,
+        ).replaceAll("#/definitions/Overlay", "#/definitions/"),
+      );
+    const normBase = stripMeta(base) as Record<string, unknown>;
+    delete normBase["required"];
+    delete (normBase["properties"] as Record<string, Record<string, unknown>>)["roles"]!["required"];
+    const normOverlay = stripMeta(overlay) as Record<string, unknown>;
+    const defs = normOverlay["definitions"] as Record<string, unknown>;
+    normOverlay["definitions"] = Object.fromEntries(
+      Object.entries(defs).map(([k, v]) => [k.replace(/^Overlay/, ""), v]),
+    );
+    expect(normOverlay).toEqual(normBase);
+  });
+
+  it("merges partial repo overlays at git commits and detects L2 relaxations across partial overlays", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-commit-overlay-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".owlgate"), { recursive: true });
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "-b", "feat/relax"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: false\ncross_family:\n  oracle: any\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "partial relax"], { cwd: repo, stdio: "ignore" });
+      const relaxSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const resolved = resolvePolicyForRef(repo, relaxSha, { globalPolicyPath: globalPath });
+      expect(resolved.ok).toBe(true);
+      if (resolved.ok) {
+        expect(resolved.policy.enforce).toBe(false);
+        expect(resolved.policy.cross_family?.oracle).toBe("any");
+        expect(resolved.policy.roles.reviewer.length).toBeGreaterThan(0);
+      }
+
+      const diff = resolvePolicyDiffForRange(repo, baseSha, relaxSha, undefined, {
+        globalPolicyPath: globalPath,
+      });
+      expect(diff).toBeDefined();
+      const reasons = detectPolicyRelaxation(diff!, glob);
+      expect(reasons.some((r) => r.includes("enforce disabled"))).toBe(true);
+      expect(reasons.some((r) => r.includes("cross_family.oracle weakened"))).toBe(true);
+
+      // Push gate must block enforce: true -> false even when .owlgate/policy.yaml is a partial overlay
+      const gate = evaluateLocalReviewGate({
+        repoRoot: repo,
+        event: "push",
+        v1DbPath: ":memory:",
+        targetHeadSha: relaxSha,
+        targetBaseSha: baseSha,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(gate.decision).toBe("deny");
+      expect(gate.reason).toBe("unreviewed_head");
+
+      // Removing a stricter partial repo overlay (require_cross -> default prefer_cross) is also L2 relaxation
+      execFileSync("git", ["checkout", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["checkout", "-b", "feat/strict"], { cwd: repo, stdio: "ignore" });
+      mkdirSync(join(repo, ".owlgate"), { recursive: true });
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\ncross_family:\n  reviewer: require_cross\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "strict"], { cwd: repo, stdio: "ignore" });
+      const strictSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      rmSync(join(repo, ".owlgate", "policy.yaml"));
+      execFileSync("git", ["add", "-A"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "remove strict"], { cwd: repo, stdio: "ignore" });
+      const removedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const removeDiff = resolvePolicyDiffForRange(repo, strictSha, removedSha, undefined, {
+        globalPolicyPath: globalPath,
+      });
+      expect(removeDiff).toBeDefined();
+      expect(
+        detectPolicyRelaxation(removeDiff!, glob).some((r) =>
+          r.includes("cross_family.reviewer weakened"),
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves project L2 rules, avoids leaking global settings on first repo edit, resolves ref manifest, surfaces check-push global warnings, and returns null for empty env", async () => {
+    // F6: empty env without home/config base skips global layer instead of returning relative path
+    expect(resolveGlobalPolicyPath({}, "linux")).toBeNull();
+    expect(resolveGlobalPolicyPath({}, "win32")).toBeNull();
+    expect(resolveGlobalPolicyPath({ HOME: "relative/home" }, "linux")).toBeNull();
+
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-b2-regressions-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, "policy"), { recursive: true });
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+
+      // F1: ordinary repo (package.json name != "owlgate") keeps its own policy/l2-rules.yaml
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "example-app" }), "utf8");
+      writeFileSync(
+        join(repo, "policy", "l2-rules.yaml"),
+        "version: 1\npath_globs:\n  - id: L2-CUSTOM\n    pattern: \"secret/**\"\n    reason: \"custom\"\ncommand_patterns: []\nchange_types: []\n",
+        "utf8",
+      );
+      const l2 = loadBundledL2Rules(repo);
+      expect(l2.path_globs.some((r) => r.id === "L2-CUSTOM")).toBe(true);
+
+      // F2: first repo config set writes a minimal overlay without copying unrelated global settings
+      writeFileSync(globalPath, "review:\n  max_rounds: 9\n", "utf8");
+      const setRes = await runCli(
+        ["config", "set", "review.timeout_minutes", "25", "--repo-root", repo, "--json"],
+        { cwd: repo, env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath } },
+      );
+      expect(setRes.exitCode).toBe(0);
+      const writtenRepo = readFileSync(join(repo, ".owlgate", "policy.yaml"), "utf8");
+      expect(writtenRepo).toContain("timeout_minutes: 25");
+      expect(writtenRepo).not.toContain("max_rounds: 9");
+      writeFileSync(globalPath, "review:\n  max_rounds: 12\n", "utf8");
+      const afterGlobalChange = loadPolicy(repo, { globalPolicyPath: globalPath });
+      expect(afterGlobalChange.ok).toBe(true);
+      if (afterGlobalChange.ok) {
+        expect(afterGlobalChange.policy.review?.max_rounds).toBe(12);
+        expect(afterGlobalChange.fieldSources["review.max_rounds"]).toBe("global");
+        expect(afterGlobalChange.policy.review?.timeout_minutes).toBe(25);
+        expect(afterGlobalChange.fieldSources["review.timeout_minutes"]).toBe("repo");
+        // F5: hashes are computed from parsed bytes directly on loadPolicy
+        expect(afterGlobalChange.hashes.global).toMatch(/^[0-9a-f]{64}$/);
+        expect(afterGlobalChange.hashes.repo).toMatch(/^[0-9a-f]{64}$/);
+      }
+
+      // F3: historical commit resolution checks package.json at that ref (not working directory)
+      rmSync(join(repo, ".owlgate"), { recursive: true, force: true });
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "owlgate" }), "utf8");
+      writeFileSync(
+        join(repo, "policy", "default.yaml"),
+        [
+          "version: 1",
+          "enforce: true",
+          "cross_family: { reviewer: require_cross, oracle: require_cross }",
+          "roles:",
+          "  oracle: [{ agent: claude, model: claude-opus-5-5, effort: xhigh }]",
+          "  reviewer: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
+          "rules:",
+          "  - when: { risk: L2 }",
+          "    then: { action: human }",
+          "  - default:",
+          "    then: { action: review }",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "owlgate dev default"], { cwd: repo, stdio: "ignore" });
+      const owlgateSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "renamed-pkg" }), "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "rename pkg"], { cwd: repo, stdio: "ignore" });
+      const renamedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const atOld = resolvePolicyForRef(repo, owlgateSha, { globalPolicyPath: join(dir, "missing.yaml") });
+      expect(atOld.ok).toBe(true);
+      if (atOld.ok) expect(atOld.policy.cross_family?.reviewer).toBe("require_cross");
+      const pkgDiff = resolvePolicyDiffForRange(repo, owlgateSha, renamedSha, undefined, {
+        globalPolicyPath: join(dir, "missing.yaml"),
+      });
+      expect(pkgDiff).toBeDefined();
+      expect(
+        detectPolicyRelaxation(pkgDiff!, glob).some((r) =>
+          r.includes("cross_family.reviewer weakened"),
+        ),
+      ).toBe(true);
+
+      // F4: rejected check-push surfaces malformed global policy warning in JSON details & plainText
+      execFileSync("git", ["checkout", "-b", "feat/check-push-warn"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(join(repo, "x.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "change"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(globalPath, "enforce: not_a_bool\n", "utf8");
+      const pushRes = await runCli(["check-push", "--repo-root", repo, "--json"], {
+        cwd: repo,
+        v1DbPath: ":memory:",
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(pushRes.exitCode).toBe(1);
+      const detailsWarnings = (pushRes.output.error?.details as { warnings?: string[] } | undefined)?.warnings ?? [];
+      expect(detailsWarnings.some((w) => w.includes(globalPath))).toBe(true);
+      const pushPlain = await runCli(["check-push", "--repo-root", repo], {
+        cwd: repo,
+        v1DbPath: ":memory:",
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(pushPlain.exitCode).toBe(1);
+      expect(pushPlain.plainText ?? "").toContain(globalPath);
+
+      // F2 (panel): saving a full-form panel patch only writes changed fields, preserving global inheritance
+      const panelRepo = join(dir, "panel-repo");
+      mkdirSync(panelRepo, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: panelRepo, stdio: "ignore" });
+      writeFileSync(globalPath, "review:\n  max_rounds: 9\n", "utf8");
+      const prevGlobalEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPath;
+      try {
+        const initLoaded = loadPolicy(panelRepo);
+        expect(initLoaded.ok).toBe(true);
+        if (initLoaded.ok) {
+          const summary = policyObjectToSummaryView(initLoaded.policy, initLoaded.source, initLoaded.path);
+          const saveRes = saveLocalPolicyPatch(panelRepo, {
+            enforce: summary.enforce,
+            roles: {
+              oracle: initLoaded.policy.roles.oracle,
+              reviewer: initLoaded.policy.roles.reviewer,
+            },
+            review: { ...summary.review, rotate_after_rounds: 4 },
+          });
+          expect(saveRes.ok).toBe(true);
+          const panelWritten = readFileSync(join(panelRepo, ".owlgate", "policy.yaml"), "utf8");
+          expect(panelWritten).toContain("rotate_after_rounds: 4");
+          expect(panelWritten).not.toContain("max_rounds: 9");
+          expect(panelWritten).not.toContain("roles:");
+          writeFileSync(globalPath, "review:\n  max_rounds: 12\n", "utf8");
+          const afterPanelGlobal = loadPolicy(panelRepo);
+          expect(afterPanelGlobal.ok).toBe(true);
+          if (afterPanelGlobal.ok) {
+            expect(afterPanelGlobal.policy.review?.max_rounds).toBe(12);
+            expect(afterPanelGlobal.fieldSources["review.max_rounds"]).toBe("global");
+            expect(afterPanelGlobal.policy.review?.rotate_after_rounds).toBe(4);
+            expect(afterPanelGlobal.fieldSources["review.rotate_after_rounds"]).toBe("repo");
+          }
+        }
+      } finally {
+        if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+        else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;
+      }
+
+      // F2 (rev-e2ad4ee9): global rules with event-restricted L2 human rule must be rejected
+      writeFileSync(
+        globalPath,
+        "rules:\n  - when: { risk: L2, event: manual }\n    then: { action: human }\n  - default:\n    then: { action: review }\n",
+        "utf8",
+      );
+      const restrictedL2 = loadPolicy(panelRepo, { globalPolicyPath: globalPath });
+      expect(restrictedL2.ok).toBe(false);
+      if (!restrictedL2.ok) expect(restrictedL2.source).toBe("global");
+
+      // F3 (rev-e2ad4ee9): config show surfaces dual reviewer-family alias warning in JSON & plainText
+      writeFileSync(
+        globalPath,
+        "cross_family:\n  reviewer: require_cross\nreview:\n  reviewer_family: any\n",
+        "utf8",
+      );
+      const showJson = await runCli(["config", "show", "--repo-root", panelRepo, "--json"], {
+        cwd: panelRepo,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(showJson.exitCode).toBe(0);
+      expect(showJson.output.warnings?.some((w) => w.includes("review.reviewer_family"))).toBe(true);
+      const showPlain = await runCli(["config", "show", "--repo-root", panelRepo], {
+        cwd: panelRepo,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(showPlain.exitCode).toBe(0);
+      expect(showPlain.plainText ?? "").toContain("review.reviewer_family");
+
+      // F1 (rev-e2ad4ee9): standalone bundle copied with zero sibling policy/ directory still loads embedded default + repo overlay
+      const standaloneBin = join(dir, "standalone-bin", "owlgate.mjs");
+      mkdirSync(join(dir, "standalone-bin"), { recursive: true });
+      writeFileSync(
+        standaloneBin,
+        readFileSync(join(process.cwd(), "bin", "owlgate.bundle.mjs")),
+      );
+      const standaloneOut = execFileSync(
+        process.execPath,
+        [standaloneBin, "config", "show", "--repo-root", panelRepo, "--json"],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "no-global.yaml") },
+        },
+      );
+      const standaloneParsed = JSON.parse(standaloneOut) as {
+        ok: boolean;
+        data?: { source?: string; policy?: { review?: { rotate_after_rounds?: number } } };
+      };
+      expect(standaloneParsed.ok).toBe(true);
+      expect(standaloneParsed.data?.source).toBe("repo");
+      expect(standaloneParsed.data?.policy?.review?.rotate_after_rounds).toBe(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -38,6 +38,7 @@ export interface ReviewGateInput {
   readonly targetBranch?: string;
   readonly targetRemote?: string;
   readonly isNewRemoteRef?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export interface ReviewGateResult {
@@ -64,6 +65,25 @@ function formatReviewDenyMessage(headSha: string): string {
   return `owlgate: HEAD ${sha7} 还没有通过 Reviewer。运行 \`owlgate review\` 审查；如需跳过，运行 \`owlgate review --skip --reason "<原因>"\`。`;
 }
 
+function buildGlobalNotice(
+  policyRes: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>,
+): { readonly notifyTitle: string; readonly notifyBody: string } | null {
+  if (policyRes.globalWarning) {
+    return {
+      notifyTitle: policyRes.globalWarning.notifyTitle,
+      notifyBody: policyRes.globalWarning.notifyBody,
+    };
+  }
+  if (policyRes.globalRelaxations.length > 0) {
+    const globalPath = policyRes.layers.global ?? "全局 policy.yaml";
+    return {
+      notifyTitle: "owlgate: 全局策略已放宽默认门禁",
+      notifyBody: `全局策略 ${globalPath} 包含放宽项：${policyRes.globalRelaxations.join("；")}`,
+    };
+  }
+  return null;
+}
+
 /**
  * Local-only (<500ms, zero network calls, zero Orca CLI spawns) review gate check.
  * Shared by plugin `agent.tool.before` hook and `owlgate check-push --stdin`.
@@ -83,8 +103,11 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
 
     let effectivePolicy: OwlGatePolicy;
+    let globalNotice: { readonly notifyTitle: string; readonly notifyBody: string } | null = null;
+    let enforceFromGlobalPath: string | null = null;
+    const policyOpts = input.env ? { env: input.env } : undefined;
     if (useTargetCommitPolicy) {
-      const refPol = resolvePolicyForRef(repoRoot, headSha);
+      const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
       if (!refPol.ok) {
         return {
           decision: "allow",
@@ -95,8 +118,12 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         };
       }
       effectivePolicy = refPol.policy;
+      globalNotice = buildGlobalNotice(refPol.hook);
+      if (refPol.hook.fieldSources["enforce"] === "global" && refPol.hook.layers.global) {
+        enforceFromGlobalPath = refPol.hook.layers.global;
+      }
     } else {
-      const policyRes = resolvePolicyForHook(repoRoot);
+      const policyRes = resolvePolicyForHook(repoRoot, policyOpts);
       if (policyRes.passThrough) {
         return {
           decision: "allow",
@@ -107,6 +134,10 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         };
       }
       effectivePolicy = policyRes.policy;
+      globalNotice = buildGlobalNotice(policyRes);
+      if (policyRes.fieldSources["enforce"] === "global" && policyRes.layers.global) {
+        enforceFromGlobalPath = policyRes.layers.global;
+      }
     }
 
     if (dbPath === ":memory:" || existsSync(dbPath)) {
@@ -139,6 +170,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
               decision: "allow",
               reason: "head_reviewed",
               headSha,
+              ...(globalNotice ? globalNotice : {}),
               elapsedMs: elapsed(),
             };
           }
@@ -177,7 +209,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         for (const candidate of [`refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${defaultBranch}`]) {
           try {
             const mb = getMergeBase(repoRoot, candidate, headSha);
-            if (mb && mb !== headSha) {
+            if (mb) {
               publishedBase = mb;
               break;
             }
@@ -200,7 +232,13 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const ensurePolicyDiffChecked = (): void => {
       if (policyDiffChecked || !diffBaseTree) return;
       policyDiffChecked = true;
-      const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
+      const policyDiff = resolvePolicyDiffForRange(
+        repoRoot,
+        baseSha,
+        headSha,
+        undefined,
+        policyOpts,
+      );
       if (policyDiff && detectPolicyRelaxation(policyDiff, lazyGlob ?? new PicomatchGlobMatcher()).length > 0) {
         gateRelaxed = true;
       }
@@ -267,6 +305,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             decision: "allow",
             reason: "policy_skip",
             headSha,
+            ...(globalNotice ? globalNotice : {}),
             elapsedMs: elapsed(),
           };
         }
@@ -280,7 +319,13 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           let carryRiskTier = effectiveTier;
           if (carryRiskTier !== "L2" && carryBaseDetails.baseSha !== baseSha) {
             const branchChanged = collectRangeChangedFiles(repoRoot, carryBaseDetails.baseSha, headSha);
-            const branchPolicyDiff = resolvePolicyDiffForRange(repoRoot, carryBaseDetails.baseSha, headSha);
+            const branchPolicyDiff = resolvePolicyDiffForRange(
+              repoRoot,
+              carryBaseDetails.baseSha,
+              headSha,
+              undefined,
+              policyOpts,
+            );
             const branchRisk = assessRisk(
               {
                 changedPaths: branchChanged.map((f) => f.path),
@@ -306,6 +351,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             });
             if (carry && carry.passedCase.lastReviewedSha) {
               const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+              const baseBody = `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${fromSha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`;
               return {
                 decision: "allow",
                 reason: "clean_sync_carry_forward",
@@ -313,7 +359,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
                 carriedForwardFrom: carry.passedCase.caseId,
                 carriedForwardFromSha: carry.passedCase.lastReviewedSha,
                 notifyTitle: `owlgate: 沿用 ${fromSha7} 的审查通过记录`,
-                notifyBody: `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${fromSha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`,
+                notifyBody: globalNotice ? `${baseBody}\n${globalNotice.notifyBody}` : baseBody,
                 elapsedMs: elapsed(),
               };
             }
@@ -327,12 +373,22 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     if (effectivePolicy.enforce === false && !baseUnverified) {
       ensurePolicyDiffChecked();
       if (!gateRelaxed) {
+        const baseBody = enforceFromGlobalPath
+          ? `${formatReviewDenyMessage(headSha)}（来源：全局策略 ${enforceFromGlobalPath}）`
+          : formatReviewDenyMessage(headSha);
+        const includeGlobalNotice =
+          globalNotice && (!enforceFromGlobalPath || !globalNotice.notifyBody.includes(enforceFromGlobalPath));
         return {
           decision: "allow",
           reason: "enforce_disabled",
           headSha,
-          notifyTitle: "owlgate: 提醒（enforce=false 未拦截）",
-          notifyBody: formatReviewDenyMessage(headSha),
+          notifyTitle: enforceFromGlobalPath
+            ? "owlgate: 提醒（全局 enforce=false 未拦截）"
+            : "owlgate: 提醒（enforce=false 未拦截）",
+          notifyBody:
+            globalNotice && includeGlobalNotice
+              ? `${baseBody}\n${globalNotice.notifyBody}`
+              : baseBody,
           elapsedMs: elapsed(),
         };
       }
@@ -343,6 +399,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       reason: "unreviewed_head",
       headSha,
       denyMessage: formatReviewDenyMessage(headSha),
+      ...(globalNotice ? globalNotice : {}),
       elapsedMs: elapsed(),
     };
   } catch {

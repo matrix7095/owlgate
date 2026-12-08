@@ -1,9 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse as parseYaml } from "yaml";
-import { validateOwlGatePolicy, type OwlGatePolicy } from "../../../contracts/index.js";
+import type { OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
-import { POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import {
+  EMBEDDED_DEFAULT_POLICY_PATH,
+  getEmbeddedDefaultPolicyRaw,
+  POLICY_REL_PATH,
+  resolvePolicyForHook,
+  type HookPolicyResolution,
+  type LoadPolicyOptions,
+  type PolicyLayerRawOverride,
+} from "../../../adapters/fs/policy.js";
 import {
   getMergeBase,
   resolveCurrentBranch,
@@ -366,54 +373,81 @@ export function readGitFileAtRef(
   }
 }
 
-function resolveEffectivePolicyBlobAtRef(repoRoot: string, ref: string | null): { readonly status: "found"; readonly raw: string; readonly key: string } | { readonly status: "broken"; readonly reason: string } | null {
-  if (ref) {
-    for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      const res = resolveGitTreeBlob(repoRoot, ref, rel);
-      if (res.status === "broken") return res;
-      if (res.status === "found") {
-        try {
-          return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", res.blobSha]), key: res.blobSha };
-        } catch {
-          return { status: "broken", reason: `Unable to read blob ${res.blobSha}` };
-        }
-      }
-    }
-  }
+function readPackagedDefaultOverride(): PolicyLayerRawOverride | null {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
   if (packaged && existsSync(packaged)) {
-    return { status: "found", raw: readFileSync(packaged, "utf8"), key: `packaged:${packaged}` };
+    return { raw: readFileSync(packaged, "utf8"), path: packaged };
   }
-  return null;
+  const embedded = getEmbeddedDefaultPolicyRaw();
+  return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
 
-function parsePolicyRaw(raw: string): OwlGatePolicy | null {
+function isOwlgateDevCheckoutAtRef(repoRoot: string, ref: string): boolean {
+  const pkgEntry = readGitFileAtRef(repoRoot, ref, "package.json");
+  if (pkgEntry.status !== "found") return false;
   try {
-    const checked = validateOwlGatePolicy(parseYaml(raw));
-    return checked.ok ? checked.value : null;
+    return (JSON.parse(pkgEntry.raw) as { name?: unknown }).name === "owlgate";
   } catch {
-    return null;
+    return false;
   }
 }
 
 export function resolvePolicyForRef(
   repoRoot: string,
-  ref: string,
-): { readonly ok: true; readonly policy: OwlGatePolicy } | { readonly ok: false; readonly error: string } {
-  const res = resolveEffectivePolicyBlobAtRef(repoRoot, ref);
-  if (!res) {
-    return { ok: false, error: `Unable to load policy for commit ${ref.slice(0, 7)}` };
+  ref: string | null,
+  options?: LoadPolicyOptions,
+):
+  | {
+      readonly ok: true;
+      readonly policy: OwlGatePolicy;
+      readonly hook: Extract<HookPolicyResolution, { passThrough: false }>;
+    }
+  | { readonly ok: false; readonly error: string } {
+  let repoPolicyOverride: PolicyLayerRawOverride | null = null;
+  let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
+
+  if (ref) {
+    const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
+    if (repoEntry.status === "broken") {
+      return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}` };
+    }
+    if (repoEntry.status === "found") {
+      repoPolicyOverride = {
+        raw: repoEntry.raw,
+        path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`,
+      };
+    }
+
+    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
+    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
+      if (defEntry.status === "broken") {
+        return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}` };
+      }
+      defaultPolicyOverride = {
+        raw: defEntry.raw,
+        path: `${ref.slice(0, 7)}:policy/default.yaml`,
+      };
+    } else {
+      const packaged = readPackagedDefaultOverride();
+      if (!packaged) {
+        return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
+      }
+      defaultPolicyOverride = packaged;
+    }
+  } else {
+    const packaged = readPackagedDefaultOverride();
+    if (packaged) defaultPolicyOverride = packaged;
   }
-  if (res.status === "broken") {
-    return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${res.reason}` };
+
+  const hookRes = resolvePolicyForHook(repoRoot, {
+    ...options,
+    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
+    repoPolicyOverride,
+  });
+  if (hookRes.passThrough) {
+    return { ok: false, error: hookRes.notifyBody };
   }
-  try {
-    const checked = validateOwlGatePolicy(parseYaml(res.raw));
-    if (checked.ok) return { ok: true, policy: checked.value };
-    return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}` };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+  return { ok: true, policy: hookRes.policy, hook: hookRes };
 }
 
 function readL2RulesRawAtRef(repoRoot: string, ref: string | null): string | null {
@@ -467,7 +501,13 @@ function resolveRefPolicyAndL2Keys(
     const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
     return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
   };
-  const policyKey = keyFor(POLICY_REL_PATH) ?? keyFor("policy/default.yaml") ?? "packaged:policy";
+  const repoKey = keyFor(POLICY_REL_PATH) ?? "none";
+  const rawDefaultKey = keyFor("policy/default.yaml");
+  const defaultKey =
+    rawDefaultKey !== null && isOwlgateDevCheckoutAtRef(repoRoot, ref)
+      ? rawDefaultKey
+      : "packaged:policy";
+  const policyKey = `${repoKey}|${defaultKey}`;
   const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
   return { policyKey, l2Key };
 }
@@ -477,6 +517,7 @@ export function resolvePolicyDiffForRange(
   baseSha: string | null,
   targetRef: string | null,
   workingCopyPolicy?: OwlGatePolicy,
+  options?: LoadPolicyOptions,
 ): PolicyRelaxationInput | undefined {
   if (baseSha && targetRef !== null) {
     const prevKeys = resolveRefPolicyAndL2Keys(repoRoot, baseSha);
@@ -490,38 +531,38 @@ export function resolvePolicyDiffForRange(
       return undefined;
     }
   }
-  const prevRes = resolveEffectivePolicyBlobAtRef(repoRoot, baseSha);
-  if (!prevRes || prevRes.status !== "found") return undefined;
+  const prevRes = resolvePolicyForRef(repoRoot, baseSha, options);
+  if (!prevRes.ok) return undefined;
+  const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   if (targetRef !== null) {
-    const nextRes = resolveEffectivePolicyBlobAtRef(repoRoot, targetRef);
-    const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
+    const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);
     const nextL2 = readL2RulesRawAtRef(repoRoot, targetRef);
     const l2Changed = prevL2 !== nextL2;
-    if (!nextRes || nextRes.status !== "found" || (prevRes.raw === nextRes.raw && !l2Changed)) {
-      return undefined;
-    }
-    const previous = parsePolicyRaw(prevRes.raw);
-    const next = parsePolicyRaw(nextRes.raw);
-    return previous && next
-      ? { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) }
-      : undefined;
+    if (!nextRes.ok) return undefined;
+    return {
+      previous: prevRes.policy,
+      next: nextRes.policy,
+      ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}),
+    };
   }
   if (!workingCopyPolicy) return undefined;
-  const previous = parsePolicyRaw(prevRes.raw);
-  if (!previous) return undefined;
-  const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   const workingL2Path = join(repoRoot, "policy", "l2-rules.yaml");
   const nextL2 = existsSync(workingL2Path)
     ? readFileSync(workingL2Path, "utf8")
     : readL2RulesRawAtRef(repoRoot, null);
   const normEol = (s: string | null): string | null => (s === null ? null : s.replace(/\r\n/g, "\n"));
   const l2Changed = normEol(prevL2) !== normEol(nextL2);
-  return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
+  return {
+    previous: prevRes.policy,
+    next: workingCopyPolicy,
+    ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}),
+  };
 }
 
 export function resolvePreviewPolicyDiff(
   repoRoot: string,
   workingCopyPolicy: OwlGatePolicy,
+  options?: LoadPolicyOptions,
 ): PolicyRelaxationInput | undefined {
   try {
     const dirty = runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0;
@@ -532,12 +573,12 @@ export function resolvePreviewPolicyDiff(
       } catch {
         headRef = null;
       }
-      return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy);
+      return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy, options);
     }
     const defaultBranch = resolveDefaultBranch(repoRoot);
     const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
     const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
-    return resolvePolicyDiffForRange(repoRoot, baseSha, "HEAD");
+    return resolvePolicyDiffForRange(repoRoot, baseSha, "HEAD", undefined, options);
   } catch {
     return undefined;
   }

@@ -1045,6 +1045,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         }),
       }),
     );
+    // Unedited inherited review scalars & roles.reviewer must NOT be included in the save patch
+    const sentPatch = (savedPayloads[0] as { patch: Record<string, unknown> }).patch;
+    expect((sentPatch["review"] as Record<string, unknown>)?.["max_rounds"]).toBeUndefined();
+    expect((sentPatch["roles"] as Record<string, unknown>)?.["reviewer"]).toBeUndefined();
 
     // Presence (in Policy) & Pause (in footer) work cleanly
     const presenceSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "休息托管")[0];

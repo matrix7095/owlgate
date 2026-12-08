@@ -405,7 +405,7 @@ export async function handleReview(
       );
     }
 
-    const loadedPolicy = loadPolicy(repoRoot);
+    const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
     if (!loadedPolicy.ok) {
       return failReview("POLICY_CONFIG_ERROR", loadedPolicy.error, 2, {
         path: loadedPolicy.path,
@@ -453,7 +453,13 @@ export async function handleReview(
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
     const changedPaths = changedFiles.map((f) => f.path);
-    const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
+    const policyDiff = resolvePolicyDiffForRange(
+      repoRoot,
+      baseSha,
+      headSha,
+      undefined,
+      ctx.env ? { env: ctx.env } : undefined,
+    );
     const riskAssessment = assessRisk(
       { changedPaths, ...(policyDiff ? { policyDiff } : {}) },
       l2Rules,
@@ -1119,6 +1125,7 @@ export async function handleReview(
           fromTerminal,
           stateDir,
           authorFamily,
+          ...(ctx.env ? { env: ctx.env } : {}),
           timeoutMinutes,
           ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
         });

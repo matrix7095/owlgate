@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { CliOutput } from "../../../contracts/index.js";
-import { validateOwlGatePolicy } from "../../../contracts/index.js";
+import { validateOwlGatePolicyOverlay } from "../../../contracts/index.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../../adapters/git/index.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -69,13 +69,17 @@ function mergePolicyPatch(
     }
     if (
       patch["review"]["reviewer_family"] !== undefined &&
-      isPlainObject(next["cross_family"]) &&
       !(isPlainObject(patch["cross_family"]) && patch["cross_family"]["reviewer"] !== undefined)
     ) {
-      next["cross_family"] = { ...next["cross_family"], reviewer: patch["review"]["reviewer_family"] };
+      const existingCf = isPlainObject(next["cross_family"]) ? next["cross_family"] : {};
+      next["cross_family"] = { ...existingCf, reviewer: patch["review"]["reviewer_family"] };
       delete existingReview["reviewer_family"];
     }
-    next["review"] = existingReview;
+    if (Object.keys(existingReview).length > 0) {
+      next["review"] = existingReview;
+    } else {
+      delete next["review"];
+    }
   }
   return next;
 }
@@ -108,19 +112,29 @@ export async function handleConfig(
     return { ...res, plainText: `${policyPath}\n` };
   }
 
+  const policyOpts = ctx.env ? { env: ctx.env } : undefined;
+
   if (sub === "show") {
-    const loaded = loadPolicy(repoRoot);
+    const loaded = loadPolicy(repoRoot, policyOpts);
     if (!loaded.ok) {
       return errorOutput("config", "POLICY_CONFIG_ERROR", loaded.error, 2, `检查 ${loaded.path}`);
     }
-    const res = okOutput("config", {
-      source: loaded.source,
-      path: loaded.path,
-      policy: loaded.policy,
-    });
+    const res = okOutput(
+      "config",
+      {
+        source: loaded.source,
+        path: loaded.path,
+        layers: loaded.layers,
+        fieldSources: loaded.fieldSources,
+        hashes: loaded.hashes,
+        policy: loaded.policy,
+      },
+      loaded.warnings,
+    );
+    const warningLines = loaded.warnings.map((w) => `# warning: ${w}\n`).join("");
     return {
       ...res,
-      plainText: `# source: ${loaded.source} (${loaded.path})\n${stringifyYaml(loaded.policy)}`,
+      plainText: `# source: ${loaded.source} (${loaded.path})\n${warningLines}${stringifyYaml(loaded.policy)}`,
     };
   }
 
@@ -142,16 +156,16 @@ export async function handleConfig(
         return errorOutput("config", "INVALID_PATCH_JSON", "--patch must be a JSON object.", 2);
       }
 
-      const loaded = loadPolicy(repoRoot);
+      const loaded = loadPolicy(repoRoot, policyOpts);
       if (!loaded.ok) {
         return errorOutput("config", "POLICY_CONFIG_ERROR", loaded.error, 2);
       }
       const baseObj = existsSync(policyPath)
         ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-        : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+        : { version: 1 };
 
       const nextObj = mergePolicyPatch(baseObj, patchObj);
-      const validated = validateOwlGatePolicy(nextObj);
+      const validated = validateOwlGatePolicyOverlay(nextObj);
       if (!validated.ok) {
         const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
         return errorOutput(
@@ -161,13 +175,26 @@ export async function handleConfig(
           2,
         );
       }
+      const nextYaml = stringifyYaml(nextObj);
+      const mergedCheck = loadPolicy(repoRoot, {
+        ...policyOpts,
+        repoPolicyOverride: { raw: nextYaml, path: policyPath },
+      });
+      if (!mergedCheck.ok) {
+        return errorOutput(
+          "config",
+          "INVALID_POLICY_VALUE",
+          `Applying --patch produces invalid policy.yaml: ${mergedCheck.error}`,
+          2,
+        );
+      }
 
       mkdirSync(dirname(policyPath), { recursive: true });
-      writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
+      writeFileSync(policyPath, nextYaml, "utf8");
       const res = okOutput("config", {
         updated: true,
         path: policyPath,
-        policy: validated.value,
+        policy: mergedCheck.policy,
       });
       return { ...res, plainText: `Updated ${policyPath}\n` };
     }
@@ -183,13 +210,13 @@ export async function handleConfig(
       );
     }
 
-    const loaded = loadPolicy(repoRoot);
+    const loaded = loadPolicy(repoRoot, policyOpts);
     if (!loaded.ok) {
       return errorOutput("config", "POLICY_CONFIG_ERROR", loaded.error, 2);
     }
     const baseObj = existsSync(policyPath)
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+      : { version: 1 };
 
     const parsedVal = parseScalar(rawVal);
     const nextObj = structuredClone(baseObj);
@@ -200,7 +227,7 @@ export async function handleConfig(
       setNestedKey(nextObj, key, parsedVal);
     }
 
-    const validated = validateOwlGatePolicy(nextObj);
+    const validated = validateOwlGatePolicyOverlay(nextObj);
     if (!validated.ok) {
       const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
       return errorOutput(
@@ -210,15 +237,28 @@ export async function handleConfig(
         2,
       );
     }
+    const nextYaml = stringifyYaml(nextObj);
+    const mergedCheck = loadPolicy(repoRoot, {
+      ...policyOpts,
+      repoPolicyOverride: { raw: nextYaml, path: policyPath },
+    });
+    if (!mergedCheck.ok) {
+      return errorOutput(
+        "config",
+        "INVALID_POLICY_VALUE",
+        `Updating "${key}" produces invalid policy.yaml: ${mergedCheck.error}`,
+        2,
+      );
+    }
 
     mkdirSync(dirname(policyPath), { recursive: true });
-    writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
+    writeFileSync(policyPath, nextYaml, "utf8");
     const res = okOutput("config", {
       updated: true,
       path: policyPath,
       key,
       value: parsedVal,
-      policy: validated.value,
+      policy: mergedCheck.policy,
     });
     return { ...res, plainText: `Updated ${key} in ${policyPath}\n` };
   }
