@@ -8,6 +8,8 @@ export interface ParsedArgs {
   readonly json: boolean;
 }
 
+const BOOLEAN_FLAGS = new Set(["stdin"]);
+
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags = new Map<string, string | boolean>();
@@ -31,7 +33,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       } else {
         const key = token.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith("--")) {
+        if (!BOOLEAN_FLAGS.has(key) && next !== undefined && !next.startsWith("--")) {
           flags.set(key, next);
           i += 1;
         } else {

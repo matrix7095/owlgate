@@ -1137,6 +1137,15 @@ async function readPolicyRawAtRefAsync(repoRoot: string, ref: string | null): Pr
   return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
 }
 
+async function readL2RulesRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
+  if (ref) {
+    const raw = await execGitAsync(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]).catch(() => null);
+    if (raw !== null) return raw;
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
+
 async function resolvePolicyDiffAsync(
   repoRoot: string,
   baseRef: string | null,
@@ -1144,7 +1153,10 @@ async function resolvePolicyDiffAsync(
   workingCopyPolicy: OwlGatePolicy,
 ): Promise<PolicyRelaxationInput | undefined> {
   if (targetRef === null) return undefined;
-  const prevRaw = await readPolicyRawAtRefAsync(repoRoot, baseRef);
+  const [prevRaw, prevL2] = await Promise.all([
+    readPolicyRawAtRefAsync(repoRoot, baseRef),
+    readL2RulesRawAtRefAsync(repoRoot, baseRef),
+  ]);
   if (!prevRaw) return undefined;
   const parse = (raw: string): OwlGatePolicy | null => {
     try {
@@ -1155,14 +1167,25 @@ async function resolvePolicyDiffAsync(
     }
   };
   if (targetRef === "HEAD") {
-    const nextRaw = await readPolicyRawAtRefAsync(repoRoot, "HEAD");
-    if (!nextRaw || prevRaw === nextRaw) return undefined;
+    const [nextRaw, nextL2] = await Promise.all([
+      readPolicyRawAtRefAsync(repoRoot, "HEAD"),
+      readL2RulesRawAtRefAsync(repoRoot, "HEAD"),
+    ]);
+    const l2Changed = prevL2 !== nextL2;
+    if (!nextRaw || (prevRaw === nextRaw && !l2Changed)) return undefined;
     const previous = parse(prevRaw);
     const next = parse(nextRaw);
-    return previous && next ? { previous, next } : undefined;
+    return previous && next
+      ? { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) }
+      : undefined;
   }
   const previous = parse(prevRaw);
-  return previous ? { previous, next: workingCopyPolicy } : undefined;
+  if (!previous) return undefined;
+  const nextL2 =
+    (await readFile(join(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null)) ??
+    (await readL2RulesRawAtRefAsync(repoRoot, null));
+  const l2Changed = prevL2 !== nextL2;
+  return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
 }
 
 export async function runV1PolicyTest(

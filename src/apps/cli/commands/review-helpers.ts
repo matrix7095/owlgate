@@ -313,7 +313,14 @@ export function resolvePolicyDiffForRange(
   }
   if (!workingCopyPolicy) return undefined;
   const previous = parsePolicyRaw(prevRaw);
-  return previous ? { previous, next: workingCopyPolicy } : undefined;
+  if (!previous) return undefined;
+  const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
+  const workingL2Path = join(repoRoot, "policy", "l2-rules.yaml");
+  const nextL2 = existsSync(workingL2Path)
+    ? readFileSync(workingL2Path, "utf8")
+    : readL2RulesRawAtRef(repoRoot, null);
+  const l2Changed = prevL2 !== nextL2;
+  return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
 }
 
 export function resolvePreviewPolicyDiff(

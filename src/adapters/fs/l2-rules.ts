@@ -27,6 +27,47 @@ export function parseL2RulesYaml(raw: string, sourceLabel: string): L2RuleSet {
   ) {
     throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
   }
+  for (const entry of rules.path_globs) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      typeof entry.id !== "string" ||
+      entry.id.trim().length === 0 ||
+      typeof entry.pattern !== "string" ||
+      entry.pattern.trim().length === 0 ||
+      typeof entry.reason !== "string"
+    ) {
+      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
+    }
+    picomatch(entry.pattern, { dot: true, posixSlashes: true });
+  }
+  for (const entry of rules.command_patterns) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      typeof entry.id !== "string" ||
+      entry.id.trim().length === 0 ||
+      typeof entry.regex !== "string" ||
+      entry.regex.trim().length === 0 ||
+      typeof entry.reason !== "string"
+    ) {
+      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
+    }
+    new RegExp(entry.regex, "i");
+  }
+  for (const entry of rules.change_types) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      typeof entry.id !== "string" ||
+      entry.id.trim().length === 0 ||
+      typeof entry.type !== "string" ||
+      entry.type.trim().length === 0 ||
+      typeof entry.reason !== "string"
+    ) {
+      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
+    }
+  }
   return rules;
 }
 

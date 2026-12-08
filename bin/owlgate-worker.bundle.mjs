@@ -9864,6 +9864,23 @@ function parseL2RulesYaml(raw, sourceLabel) {
   if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
     throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
   }
+  for (const entry of rules.path_globs) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.pattern !== "string" || entry.pattern.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
+    }
+    (0, import_picomatch.default)(entry.pattern, { dot: true, posixSlashes: true });
+  }
+  for (const entry of rules.command_patterns) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.regex !== "string" || entry.regex.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
+    }
+    new RegExp(entry.regex, "i");
+  }
+  for (const entry of rules.change_types) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || entry.type.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
+    }
+  }
   return rules;
 }
 function loadL2RulesFromYaml(filePath) {
@@ -12528,17 +12545,22 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   if (!prevRaw) return void 0;
   if (targetRef !== null) {
     const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
-    const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
-    const nextL2 = readL2RulesRawAtRef(repoRoot, targetRef);
-    const l2Changed = prevL2 !== nextL2;
-    if (!nextRaw || prevRaw === nextRaw && !l2Changed) return void 0;
+    const prevL22 = readL2RulesRawAtRef(repoRoot, baseSha);
+    const nextL22 = readL2RulesRawAtRef(repoRoot, targetRef);
+    const l2Changed2 = prevL22 !== nextL22;
+    if (!nextRaw || prevRaw === nextRaw && !l2Changed2) return void 0;
     const previous2 = parsePolicyRaw(prevRaw);
     const next = parsePolicyRaw(nextRaw);
-    return previous2 && next ? { previous: previous2, next, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} } : void 0;
+    return previous2 && next ? { previous: previous2, next, ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {} } : void 0;
   }
   if (!workingCopyPolicy) return void 0;
   const previous = parsePolicyRaw(prevRaw);
-  return previous ? { previous, next: workingCopyPolicy } : void 0;
+  if (!previous) return void 0;
+  const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
+  const workingL2Path = join6(repoRoot, "policy", "l2-rules.yaml");
+  const nextL2 = existsSync5(workingL2Path) ? readFileSync4(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const l2Changed = prevL2 !== nextL2;
+  return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
 }
 
 // src/apps/shared/review-gate.ts
@@ -12631,7 +12653,15 @@ function evaluateLocalReviewGate(input) {
     } else if (input.isNewRemoteRef) {
       const remote = input.targetRemote?.trim();
       let publishedBase = null;
-      if (remote && !remote.includes("/") && !remote.includes(":")) {
+      let isConfiguredRemote = false;
+      if (remote) {
+        try {
+          isConfiguredRemote = runGit(repoRoot, ["config", "--get", `remote.${remote}.url`]).length > 0;
+        } catch {
+          isConfiguredRemote = false;
+        }
+      }
+      if (remote && isConfiguredRemote) {
         const defaultBranch = resolveDefaultBranch(repoRoot, branch);
         for (const candidate of [`refs/remotes/${remote}/${defaultBranch}`, `refs/remotes/${remote}/HEAD`]) {
           try {
@@ -15081,9 +15111,20 @@ async function readPolicyRawAtRefAsync(repoRoot, ref) {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
   return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
 }
+async function readL2RulesRawAtRefAsync(repoRoot, ref) {
+  if (ref) {
+    const raw = await execGitAsync(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]).catch(() => null);
+    if (raw !== null) return raw;
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged ? readFile(packaged, "utf8").catch(() => null) : null;
+}
 async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyPolicy) {
   if (targetRef === null) return void 0;
-  const prevRaw = await readPolicyRawAtRefAsync(repoRoot, baseRef);
+  const [prevRaw, prevL2] = await Promise.all([
+    readPolicyRawAtRefAsync(repoRoot, baseRef),
+    readL2RulesRawAtRefAsync(repoRoot, baseRef)
+  ]);
   if (!prevRaw) return void 0;
   const parse = (raw) => {
     try {
@@ -15094,14 +15135,21 @@ async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyP
     }
   };
   if (targetRef === "HEAD") {
-    const nextRaw = await readPolicyRawAtRefAsync(repoRoot, "HEAD");
-    if (!nextRaw || prevRaw === nextRaw) return void 0;
+    const [nextRaw, nextL22] = await Promise.all([
+      readPolicyRawAtRefAsync(repoRoot, "HEAD"),
+      readL2RulesRawAtRefAsync(repoRoot, "HEAD")
+    ]);
+    const l2Changed2 = prevL2 !== nextL22;
+    if (!nextRaw || prevRaw === nextRaw && !l2Changed2) return void 0;
     const previous2 = parse(prevRaw);
     const next = parse(nextRaw);
-    return previous2 && next ? { previous: previous2, next } : void 0;
+    return previous2 && next ? { previous: previous2, next, ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {} } : void 0;
   }
   const previous = parse(prevRaw);
-  return previous ? { previous, next: workingCopyPolicy } : void 0;
+  if (!previous) return void 0;
+  const nextL2 = await readFile(join8(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
+  const l2Changed = prevL2 !== nextL2;
+  return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
 }
 async function runV1PolicyTest(repoPath, deps = {}) {
   try {

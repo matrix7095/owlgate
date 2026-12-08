@@ -156,7 +156,15 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     } else if (input.isNewRemoteRef) {
       const remote = input.targetRemote?.trim();
       let publishedBase: string | null = null;
-      if (remote && !remote.includes("/") && !remote.includes(":")) {
+      let isConfiguredRemote = false;
+      if (remote) {
+        try {
+          isConfiguredRemote = runGit(repoRoot, ["config", "--get", `remote.${remote}.url`]).length > 0;
+        } catch {
+          isConfiguredRemote = false;
+        }
+      }
+      if (remote && isConfiguredRemote) {
         const defaultBranch = resolveDefaultBranch(repoRoot, branch);
         for (const candidate of [`refs/remotes/${remote}/${defaultBranch}`, `refs/remotes/${remote}/HEAD`]) {
           try {
