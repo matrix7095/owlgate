@@ -1,6 +1,13 @@
-import { basename } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
-import { loadPolicy } from "../../../adapters/fs/policy.js";
+import {
+  computePolicyFileHash,
+  loadPolicy,
+  parsePolicyOverlayFile,
+  POLICY_REL_PATH,
+  resolveGlobalPolicyPath,
+} from "../../../adapters/fs/policy.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
@@ -125,6 +132,7 @@ export function handleV1Status(
     const paused = store.getSetting("paused") === "1";
 
     let policyPayload: Record<string, unknown> | undefined;
+    let globalPolicyPayload: Record<string, unknown> | undefined;
     if (includePolicy) {
       const targetRoot = resolvedRepoRoot ?? allCases[0]?.worktreePath ?? null;
       if (targetRoot) {
@@ -141,6 +149,42 @@ export function handleV1Status(
               policy: loaded.policy,
             }
           : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
+      }
+      const globalPolicyPath = resolveGlobalPolicyPath(ctx.env);
+      if (globalPolicyPath) {
+        const repoPolicyPath = targetRoot ? join(targetRoot, POLICY_REL_PATH) : null;
+        const repoHash = computePolicyFileHash(repoPolicyPath);
+        const exists = existsSync(globalPolicyPath);
+        if (!exists) {
+          globalPolicyPayload = {
+            ok: true,
+            scope: "global",
+            path: globalPolicyPath,
+            exists: false,
+            hash: null,
+            hashes: { global: null, repo: repoHash },
+            layer: {},
+          };
+        } else {
+          const parsedGlobal = parsePolicyOverlayFile(globalPolicyPath, "global");
+          globalPolicyPayload = parsedGlobal.ok
+            ? {
+                ok: true,
+                scope: "global",
+                path: globalPolicyPath,
+                exists: true,
+                hash: parsedGlobal.sha256,
+                hashes: { global: parsedGlobal.sha256, repo: repoHash },
+                layer: parsedGlobal.overlay,
+              }
+            : {
+                ok: false,
+                scope: "global",
+                path: globalPolicyPath,
+                exists: true,
+                error: parsedGlobal.err.error,
+              };
+        }
       }
     }
 
@@ -172,6 +216,7 @@ export function handleV1Status(
       reviewers,
       oracles,
       ...(policyPayload ? { policy: policyPayload } : {}),
+      ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
     });
     return { ...res, plainText: `${lines.join("\n")}\n` };
   } finally {

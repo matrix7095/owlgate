@@ -246,10 +246,22 @@ const pickerAgentAtom = atom<string>("");
 const pickerQueryAtom = atom<string>("");
 
 let snapshotSeq = 0;
+let hostSwitchSeq = 0;
 let modelsSeq = 0;
 let diagSeq = 0;
 let scopedSeq = 0;
 let manualHostSelected = false;
+
+const cachedModelsByHost = new Map<
+  string,
+  {
+    readonly models: readonly ModelOptionView[];
+    readonly fetchedAt: number | null;
+    readonly warnings: readonly string[];
+    readonly error: string | null;
+  }
+>();
+const cachedDiagByHost = new Map<string, { readonly count: number; readonly reportText: string }>();
 
 const normalizeTab = (raw: string): PanelTab => (raw === "oracle" ? "oracle" : "reviewer");
 
@@ -609,8 +621,8 @@ function applySnapshot(
   const nextHost = next.hostId || "local";
   if (fromPush && nextHost !== curHost) return;
   const prevSnap = read(snapshotAtom);
-  const contextChanged =
-    !prevSnap || prevSnap.hostId !== nextHost || prevSnap.repoRoot !== next.repoRoot;
+  const hostChanged = !prevSnap || prevSnap.hostId !== nextHost;
+  const contextChanged = hostChanged || prevSnap.repoRoot !== next.repoRoot;
   const hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
   const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
   set(snapshotAtom, next);
@@ -632,6 +644,14 @@ function applySnapshot(
     set(policyTestAtom, null);
     if (!preserveScoped) set(scopedPolicyAtom, null);
     set(pendingScopeAtom, null);
+  }
+  if (curScope === GLOBAL_SCOPE && next.globalPolicy) {
+    set(scopedPolicyAtom, { hostId: nextHost, scopeKey: GLOBAL_SCOPE, policy: next.globalPolicy });
+    set(scopedLoadingAtom, false);
+    if (hostChanged || !(read(draftDirtyAtom) && read(draftScopeAtom) === GLOBAL_SCOPE)) {
+      syncDraftFromPolicy(next.globalPolicy, GLOBAL_SCOPE);
+    }
+    return;
   }
   const curScoped = read(scopedPolicyAtom);
   const scopedMatchesActive = Boolean(
@@ -664,10 +684,12 @@ async function loadDiagnostics(): Promise<void> {
     );
     if (seq !== diagSeq || (read(selectedHostAtom) || "local") !== hostId) return;
     if (res && typeof res.reportText === "string") {
+      const count = Array.isArray(res.entries) ? res.entries.length : 0;
+      cachedDiagByHost.set(hostId, { count, reportText: res.reportText });
       set(diagStateAtom, {
         hostId,
         loading: false,
-        count: Array.isArray(res.entries) ? res.entries.length : 0,
+        count,
         reportText: res.reportText,
       });
       return;
@@ -725,13 +747,16 @@ async function loadModels(force = false): Promise<void> {
     if (seq !== modelsSeq || (read(selectedHostAtom) || "local") !== hostId) return;
     const list = Array.isArray(res?.models) ? res.models : [];
     const warnings = parseCatalogWarnings(res);
+    const fetchedAt = Date.now();
+    const error = warnings.length > 0 ? warnings.join("; ") : null;
+    cachedModelsByHost.set(hostId, { models: list, fetchedAt, warnings, error });
     set(modelsAtom, list);
     set(modelsStateAtom, {
       hostId,
       loading: false,
-      fetchedAt: Date.now(),
+      fetchedAt,
       warnings,
-      error: warnings.length > 0 ? warnings.join("; ") : null,
+      error,
     });
   } catch (err) {
     if (seq !== modelsSeq || (read(selectedHostAtom) || "local") !== hostId) return;
@@ -746,7 +771,7 @@ async function loadModels(force = false): Promise<void> {
   }
 }
 
-async function refreshSnapshot(repoOverride?: string | null, force = false): Promise<void> {
+async function refreshSnapshot(repoOverride?: string | null, force = false): Promise<V1PanelSnapshot | null> {
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++snapshotSeq;
   set(refreshingAtom, true);
@@ -765,14 +790,17 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
       },
       { timeoutMs: REQUEST_TIMEOUT_MS },
     );
-    if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return;
+    if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return null;
     if (snap) applySnapshot(snap, false);
     if (force && read(settingsOpenAtom)) {
       const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-      await loadScopedPolicy(curScope, { preserveDirty: true });
+      if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) {
+        await loadScopedPolicy(curScope, { preserveDirty: true });
+      }
     }
+    return snap ?? null;
   } catch (err) {
-    if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return;
+    if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return null;
     const msg = err instanceof Error ? err.message : "加载 OwlGate 状态失败";
     const cur = read(snapshotAtom);
     if (cur && (!cur.hostId || cur.hostId === hostId)) {
@@ -783,6 +811,7 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
     } else {
       set(noticeAtom, { tone: "danger", text: msg });
     }
+    return null;
   } finally {
     if (seq === snapshotSeq) {
       set(loadingAtom, false);
@@ -800,6 +829,7 @@ async function switchHost(
   if (target === (read(selectedHostAtom) || "local") && read(snapshotAtom)?.hostId === target) {
     return;
   }
+  const switchSeq = ++hostSwitchSeq;
   const seq = ++snapshotSeq;
   set(selectedHostAtom, target);
   set(selectedRepoAtom, opts.repoRoot ?? "");
@@ -813,24 +843,70 @@ async function switchHost(
   set(draftDirtyAtom, false);
   set(openPickerAtom, null);
   set(pickerQueryAtom, "");
-  set(modelsAtom, []);
-  set(modelsStateAtom, { hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
-  set(diagStateAtom, { hostId: target, loading: false, count: 0, reportText: "" });
+  const panelCachedModels = cachedModelsByHost.get(target);
+  if (panelCachedModels) {
+    set(modelsAtom, panelCachedModels.models);
+    set(modelsStateAtom, {
+      hostId: target,
+      loading: false,
+      fetchedAt: panelCachedModels.fetchedAt,
+      warnings: panelCachedModels.warnings,
+      error: panelCachedModels.error,
+    });
+  } else {
+    set(modelsAtom, []);
+    set(modelsStateAtom, { hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
+  }
+  const panelCachedDiag = cachedDiagByHost.get(target);
+  set(
+    diagStateAtom,
+    panelCachedDiag
+      ? { hostId: target, loading: false, count: panelCachedDiag.count, reportText: panelCachedDiag.reportText }
+      : { hostId: target, loading: false, count: 0, reportText: "" },
+  );
   set(staleSnapshotAtom, true);
   set(liveSnapshotAtom, false);
   set(refreshingAtom, true);
 
+  const inSettings = read(settingsOpenAtom);
+  const sTab = normalizeSettingsTab(read(settingsTabAtom));
+  const wantCachedModels = inSettings && sTab === "review" && !panelCachedModels;
+
   let cached: V1PanelSnapshot | null = null;
+  let cachedModelsRes: V1ModelsListResponse | null = null;
   try {
-    cached = await plugin.request<V1PanelSnapshot | null>(
-      "v1.snapshot",
-      { hostId: target, cachedOnly: true },
-      { timeoutMs: 3_000 },
-    );
+    if (wantCachedModels) {
+      [cached, cachedModelsRes] = await Promise.all([
+        plugin
+          .request<V1PanelSnapshot | null>("v1.snapshot", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 })
+          .catch(() => null),
+        plugin
+          .request<V1ModelsListResponse | null>(
+            "v1.models.list",
+            { hostId: target, cachedOnly: true },
+            { timeoutMs: 3_000 },
+          )
+          .catch(() => null),
+      ]);
+    } else {
+      cached = await plugin.request<V1PanelSnapshot | null>(
+        "v1.snapshot",
+        { hostId: target, cachedOnly: true },
+        { timeoutMs: 3_000 },
+      );
+    }
   } catch {
     cached = null;
   }
-  if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== target) return;
+  if (switchSeq !== hostSwitchSeq || seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== target) return;
+  if (cachedModelsRes && cachedModelsRes.cached && Array.isArray(cachedModelsRes.models)) {
+    const warnings = parseCatalogWarnings(cachedModelsRes);
+    const error = warnings.length > 0 ? warnings.join("; ") : null;
+    const entry = { models: cachedModelsRes.models, fetchedAt: null, warnings, error };
+    cachedModelsByHost.set(target, entry);
+    set(modelsAtom, cachedModelsRes.models);
+    set(modelsStateAtom, { hostId: target, loading: false, fetchedAt: null, warnings, error });
+  }
   if (cached) {
     applySnapshot(opts.repoRoot ? { ...cached, repoRoot: opts.repoRoot } : cached, false, { stale: true });
     set(loadingAtom, false);
@@ -838,13 +914,23 @@ async function switchHost(
     set(snapshotAtom, null);
     set(loadingAtom, true);
   }
-  if (read(settingsOpenAtom)) {
-    const sTab = normalizeSettingsTab(read(settingsTabAtom));
-    if (sTab === "review") void loadModels(false);
-    else if (sTab === "system") void loadDiagnostics();
-    void loadScopedPolicy(GLOBAL_SCOPE);
+  if (inSettings && sTab === "system") {
+    void loadDiagnostics();
   }
-  await refreshSnapshot(opts.repoRoot ?? null, false);
+  const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false);
+  if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+  if (read(settingsOpenAtom)) {
+    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+    const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
+    if (curScope === GLOBAL_SCOPE) {
+      if (liveReady && !liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
+    } else if (liveReady) {
+      void loadScopedPolicy(curScope);
+    }
+    const nextTab = normalizeSettingsTab(read(settingsTabAtom));
+    if (nextTab === "review") void loadModels(false);
+    else if (nextTab === "system") void loadDiagnostics();
+  }
 }
 
 async function handleJump(target: {
@@ -1043,13 +1129,30 @@ async function initPanel(): Promise<void> {
     }
   } catch {
   }
-  if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "review") {
-    void loadModels(false);
+  const initHost = read(selectedHostAtom) || "local";
+  if (initHost !== "local") {
+    try {
+      const cached = await plugin.request<V1PanelSnapshot | null>(
+        "v1.snapshot",
+        { hostId: initHost, cachedOnly: true },
+        { timeoutMs: 3_000 },
+      );
+      if (cached && (read(selectedHostAtom) || "local") === initHost) {
+        applySnapshot(cached, false, { stale: true });
+      }
+    } catch {
+    }
   }
-  await refreshSnapshot(undefined, false);
+  const liveSnap = await refreshSnapshot(undefined, false);
   if (read(settingsOpenAtom)) {
-    void loadScopedPolicy(read(settingsScopeAtom) || GLOBAL_SCOPE);
-    if (normalizeSettingsTab(read(settingsTabAtom)) === "system") void loadDiagnostics();
+    const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+    const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
+    if (liveReady && !(curScope === GLOBAL_SCOPE && liveSnap?.globalPolicy)) {
+      void loadScopedPolicy(curScope);
+    }
+    const sTab = normalizeSettingsTab(read(settingsTabAtom));
+    if (sTab === "review") void loadModels(false);
+    else if (sTab === "system") void loadDiagnostics();
   }
 }
 
@@ -1195,14 +1298,20 @@ export default function Panel() {
 
   const applyScopeSwitch = (nextScope: string) => {
     set(pendingScopeAtom, null);
-    set(scopedPolicyAtom, null);
-    set(scopedLoadingAtom, true);
     set(settingsScopeAtom, nextScope);
     if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
     set(policyTestAtom, null);
     set(draftDirtyAtom, false);
     set(openPickerAtom, null);
     set(pickerQueryAtom, "");
+    if (nextScope === GLOBAL_SCOPE && snap?.globalPolicy && !isStaleSnapshot) {
+      set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
+      set(scopedLoadingAtom, false);
+      syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE);
+      return;
+    }
+    set(scopedPolicyAtom, null);
+    set(scopedLoadingAtom, true);
     void loadScopedPolicy(nextScope);
   };
 
@@ -2654,7 +2763,13 @@ export default function Panel() {
                   const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
                   const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
                   if (!keepDirtyDraft) {
-                    void loadScopedPolicy(curScope, { preserveDirty: true });
+                    if (curScope === GLOBAL_SCOPE && snap?.globalPolicy) {
+                      set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
+                      set(scopedLoadingAtom, false);
+                      syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE);
+                    } else {
+                      void loadScopedPolicy(curScope, { preserveDirty: true });
+                    }
                   }
                   if (nextTab === "review" && read(modelsStateAtom).hostId !== hostId) {
                     void loadModels(false);

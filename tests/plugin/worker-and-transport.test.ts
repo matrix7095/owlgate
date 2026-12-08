@@ -16,16 +16,21 @@ import {
   buildPairedEnvCommand,
   clearOrcaEnvCaches,
   clearSyncTerminals,
+  DNS_RESULT_ORDER_FLAG,
   ensureLocalCliAutoInstalled,
   extractMarkedCliJson,
   HAPPY_EYEBALLS_TIMEOUT_FLAG,
   installCliOnPairedEnv,
+  invalidatePairedEnvRepos,
   listModelsViaOrca,
+  mergeOrcaEnvironmentsIntoHosts,
   packBundledCliPayload,
   parseOrcaHostListJson,
   parseOrcaModelList,
   PLUGIN_VERSION,
+  readOrcaEnvironmentsFile,
   resolveOrcaExecSpec,
+  resolvePairedEnvViaHostApi,
   runCliOnPairedEnv,
   withHappyEyeballsEnv,
   wrapWindowsHostApiCommand,
@@ -33,6 +38,8 @@ import {
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
 import { mergeScopedPolicyOverlays } from "../../src/apps/plugin/policy-scope-store.js";
+import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
@@ -1595,12 +1602,51 @@ if (args[0] === "worktree" && args[1] === "list") {
     activateSyncTerminals();
 
     const closedHostTerminals: string[] = [];
-    const createdHostCommands: string[] = [];
+    const createdHostTerminals: string[] = [];
+    const sentHostCommands: string[] = [];
     let termSeq = 0;
     const termLines = new Map<string, string[]>();
     const makeB64Lines = (nonce: string, obj: unknown) => {
       const b64 = Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
       return [`@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`];
+    };
+    const appendCommandOutput = (tid: string, cmd: string) => {
+      const m = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd);
+      const nonce = m?.[1] ?? "";
+      const existing = termLines.get(tid) ?? [];
+      const nextLines =
+        cmd.includes("agent") && cmd.includes("models")
+          ? makeB64Lines(nonce, {
+              ok: true,
+              agents: ["codex"],
+              modelsByAgent: { codex: { ok: true, result: { models: [{ id: "gpt-6.2-astra", label: "GPT-6.2" }] } } },
+            })
+          : makeB64Lines(nonce, {
+              schema_version: 1,
+              ok: true,
+              command: "status",
+              protocol_version: 1,
+              data: {
+                cliVersion: "1.2.0",
+                presence: "online",
+                paused: false,
+                reviewers: [],
+                oracles: [],
+                policy: {
+                  ok: true,
+                  source: "default",
+                  path: "policy/default.yaml",
+                  policy: {
+                    version: 1,
+                    enforce: true,
+                    review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
+                    roles: { oracle: [], reviewer: [] },
+                    rules: [{ default: null, then: { action: "review" } }],
+                  },
+                },
+              },
+            });
+      termLines.set(tid, [...existing, ...nextLines]);
     };
 
     const hostApi: HostApiBridge = {
@@ -1609,57 +1655,25 @@ if (args[0] === "worktree" && args[1] === "list") {
         if (method === "workspace.list") {
           return {
             workspaces: [
-              { id: "ws-gcp-1", name: "owlgate", project: "owlgate", path: "/home/dev/owlgate", branch: "main", hostId: "runtime:env-gcp-id" },
+              { id: "ws-gcp-1", name: "owlgate", project: "owlgate", path: "/home/dev/owlgate", branch: "main", hostId: "runtime:rt-gcp-uuid" },
             ],
             truncated: false,
           };
         }
         if (method === "terminal.create") {
-          const cmd = String(params?.["command"] ?? "");
-          createdHostCommands.push(cmd);
-          const m = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd);
-          const nonce = m?.[1] ?? "";
           const tid = `hterm-${++termSeq}`;
-          if (cmd.includes("agent") && cmd.includes("models")) {
-            termLines.set(
-              tid,
-              makeB64Lines(nonce, {
-                ok: true,
-                agents: ["codex"],
-                modelsByAgent: { codex: { ok: true, result: { models: [{ id: "gpt-6.2-astra", label: "GPT-6.2" }] } } },
-              }),
-            );
-          } else {
-            termLines.set(
-              tid,
-              makeB64Lines(nonce, {
-                schema_version: 1,
-                ok: true,
-                command: "status",
-                protocol_version: 1,
-                data: {
-                  cliVersion: "1.2.0",
-                  presence: "online",
-                  paused: false,
-                  reviewers: [],
-                  oracles: [],
-                  policy: {
-                    ok: true,
-                    source: "default",
-                    path: "policy/default.yaml",
-                    policy: {
-                      version: 1,
-                      enforce: true,
-                      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
-                      roles: { oracle: [], reviewer: [] },
-                      rules: [{ default: null, then: { action: "review" } }],
-                    },
-                  },
-                },
-              }),
-            );
-          }
+          createdHostTerminals.push(tid);
+          termLines.set(tid, []);
+          const cmd = String(params?.["command"] ?? "");
+          if (cmd) appendCommandOutput(tid, cmd);
           return { terminalId: tid };
+        }
+        if (method === "terminal.sendText") {
+          const tid = String(params?.["terminalId"] ?? "");
+          const cmd = String(params?.["text"] ?? "");
+          sentHostCommands.push(cmd);
+          appendCommandOutput(tid, cmd);
+          return { accepted: true };
         }
         if (method === "terminal.read") {
           const tid = String(params?.["terminalId"] ?? "");
@@ -1690,7 +1704,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local", platform: "darwin" },
-            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-gcp-id", platform: "linux" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-gcp-id", runtimeId: "rt-gcp-uuid", platform: "linux" },
           ],
         }),
         remoteOps: { onExecDiag: (d) => execDiags.push(d) },
@@ -1705,17 +1719,25 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(snap.repos[0]?.path).toBe("/home/dev/owlgate");
       expect(snap.connectionStats?.transport).toBe("host_api");
       expect(snap.connectionStats?.spawnsPerCall).toBe(0);
-      // Non-redundant version check: status already returned cliVersion -> only 1 terminal created!
-      expect(createdHostCommands).toHaveLength(1);
-      expect(closedHostTerminals).toEqual(["hterm-1"]);
+      // Persistent Host API terminal: created ONCE, kept open for reuse across snapshot + models!
+      expect(createdHostTerminals).toEqual(["hterm-1"]);
+      expect(sentHostCommands).toHaveLength(1);
+      expect(closedHostTerminals).toEqual([]);
       expect(execDiags[0]?.transport).toBe("host_api");
+      expect(execDiags[0]?.mode).toBe("create");
       expect(execDiags[0]?.spawns).toBe(0);
 
-      // Remote model discovery via Host API terminal (0 CLI subprocess spawns)
+      // Remote model discovery reuses the exact same Host API terminal (0 new terminals, 0 spawns)
       const modelsRes = (await handlers.get("v1.models.list")!({ hostId: "env:Gcp" })) as { ok: boolean; models: readonly { id: string }[] };
       expect(modelsRes.ok).toBe(true);
       expect(modelsRes.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
-      expect(closedHostTerminals).toEqual(["hterm-1", "hterm-2"]);
+      expect(createdHostTerminals).toEqual(["hterm-1"]);
+      expect(sentHostCommands).toHaveLength(2);
+      expect(closedHostTerminals).toEqual([]);
+
+      await clearSyncTerminals({ close: true });
+      expect(closedHostTerminals).toEqual(["hterm-1"]);
+      activateSyncTerminals();
 
       // 4. Unsupported/rejected Host API falls back cleanly to CLI subprocess path with transport="orca_subprocess"
       const fallbackDiags: RemoteExecDiag[] = [];
@@ -1799,12 +1821,23 @@ if (args[0] === "worktree" && args[1] === "list") {
           }
           if (method === "terminal.create") {
             const cmd = String(params?.["command"] ?? "");
+            if (cmd) {
+              winHostCommands.push(cmd);
+              const enc = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(cmd)?.[1] ?? "";
+              const decodedPs = Buffer.from(enc, "base64").toString("utf16le");
+              const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
+              termLines.set("hterm-win", makeB64Lines(nonce, { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }));
+            }
+            return { terminalId: "hterm-win" };
+          }
+          if (method === "terminal.sendText") {
+            const cmd = String(params?.["text"] ?? "");
             winHostCommands.push(cmd);
             const enc = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(cmd)?.[1] ?? "";
             const decodedPs = Buffer.from(enc, "base64").toString("utf16le");
             const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
             termLines.set("hterm-win", makeB64Lines(nonce, { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }));
-            return { terminalId: "hterm-win" };
+            return { accepted: true };
           }
           if (method === "terminal.read") return { lines: termLines.get("hterm-win") ?? [], truncated: false };
           if (method === "terminal.close") return { closed: true };
@@ -1878,6 +1911,740 @@ if (args[0] === "worktree" && args[1] === "list") {
       await clearSyncTerminals({ close: false });
       activateSyncTerminals();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("covers RC-1..RC-5 remote perf fixes: runtimeId matching, workspace.list TTL cache, Host API terminal reuse/recreate/write-safety/truncation/rate-limit/shutdown-budget, macOS .app unwrap, globalPolicy merge, and storage cache hydration", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-perf-remote-"));
+    try {
+      // 1. RC-1: mergeOrcaEnvironmentsIntoHosts backfills runtimeId onto existing host list entries + readOrcaEnvironmentsFile
+      const envFile = join(tmpDir, "orca-environments.json");
+      writeFileSync(
+        envFile,
+        JSON.stringify({
+          version: 1,
+          environments: [
+            { id: "8926d0c1-8936-4c6c-a633-f0a1b1585b21", name: "Gcp", runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33" },
+            { id: "7db55700-4496-412e-8458-795a4c7076ab", name: "Mini", runtimeId: "6236f1ad-6e8f-46c5-9df4-1909f164f083" },
+          ],
+        }),
+        "utf8",
+      );
+      const fileEnvs = readOrcaEnvironmentsFile(envFile);
+      expect(fileEnvs).toHaveLength(2);
+      const baseHosts = parseOrcaHostListJson(
+        JSON.stringify({
+          result: {
+            hosts: [
+              { kind: "local", name: "this machine", id: "local", platform: "darwin" },
+              { kind: "environment", name: "Gcp", id: "8926d0c1-8936-4c6c-a633-f0a1b1585b21", platform: "linux" },
+            ],
+          },
+        }),
+      );
+      const merged = mergeOrcaEnvironmentsIntoHosts(baseHosts, fileEnvs);
+      expect(merged.find((h) => h.hostId === "env:Gcp")?.runtimeId).toBe("f25099b0-c582-48f6-aacc-e1913eadfb33");
+      expect(merged.find((h) => h.hostId === "env:Gcp")?.platform).toBe("linux");
+      expect(merged.find((h) => h.hostId === "env:Mini")?.runtimeId).toBe("6236f1ad-6e8f-46c5-9df4-1909f164f083");
+      expect(readOrcaEnvironmentsFile(join(tmpDir, "missing.json"))).toEqual([]);
+
+      // 2. RC-1 + workspace.list TTL cache: matches runtime:<runtimeId> when envId !== runtimeId, caches workspace.list, invalidates on invalidatePairedEnvRepos
+      let wsListCalls = 0;
+      const wsHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") {
+            wsListCalls += 1;
+            return {
+              workspaces: [
+                { id: "ws-gcp", name: "selkie", path: "/home/Administrator/orca/workspaces/owlgate/selkie", hostId: "runtime:f25099b0-c582-48f6-aacc-e1913eadfb33" },
+              ],
+            };
+          }
+          return null;
+        },
+      };
+      const r1 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
+        runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
+      });
+      expect(r1.ok).toBe(true);
+      if (r1.ok) expect(r1.wt.workspaceId).toBe("ws-gcp");
+      const r2 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
+        runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
+      });
+      expect(r2.ok).toBe(true);
+      expect(wsListCalls).toBe(1);
+      invalidatePairedEnvRepos("Gcp");
+      await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
+        runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
+      });
+      expect(wsListCalls).toBe(2);
+
+      // 3. RC-1 canonicalizeWorkspaceHost: maps runtime:<runtimeId> to env:Gcp (not "local")
+      const canonicalHandlers = new Map<string, (req?: unknown) => unknown>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "canon.sqlite"),
+        discoverHosts: async () => ({ hosts: merged }),
+      })({
+        log: () => {},
+        host: {
+          call: async (method) => {
+            if (method === "workspace.readContext") return { workspaceId: "ws-gcp", branch: "main", displayName: "selkie", terminals: [] };
+            if (method === "workspace.list") {
+              return {
+                workspaces: [
+                  { id: "ws-gcp", path: "/home/Administrator/orca/workspaces/owlgate/selkie", hostId: "runtime:f25099b0-c582-48f6-aacc-e1913eadfb33" },
+                ],
+              };
+            }
+            return null;
+          },
+        },
+        panels: { handle: (m, fn) => { canonicalHandlers.set(m, fn as (req?: unknown) => unknown); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      const wsHostRes = (await canonicalHandlers.get("v1.workspaceHost")!({})) as { hostId: string; repoRoot: string | null };
+      expect(wsHostRes.hostId).toBe("env:Gcp");
+      expect(wsHostRes.repoRoot).toBe("/home/Administrator/orca/workspaces/owlgate/selkie");
+
+      // 4. RC-2: Host API persistent reuse (create -> send -> handle-gone recreate -> write timeout no-replay -> rate_limited retry -> truncation retry -> deactivate timeout bound)
+      const makeOkB64 = (nonce: string, version: string) => {
+        const b64 = Buffer.from(
+          JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version } }),
+          "utf8",
+        ).toString("base64");
+        return [`@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`];
+      };
+      let createCount = 0;
+      let sendCount = 0;
+      let readCalls = 0;
+      let failNextSendAsGone = false;
+      let hangNextSend = false;
+      let rateLimitNextRead = false;
+      let truncateNextRead = false;
+      const closedIds: string[] = [];
+      const linesByTid = new Map<string, string[]>();
+      const reuseHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") {
+            return { workspaces: [{ id: "ws-reuse", path: "/home/dev/repo", hostId: "runtime:rt-reuse" }] };
+          }
+          if (method === "terminal.create") {
+            const tid = `reuse-t-${++createCount}`;
+            linesByTid.set(tid, []);
+            return { terminalId: tid };
+          }
+          if (method === "terminal.sendText") {
+            sendCount += 1;
+            const tid = String(params?.["terminalId"] ?? "");
+            if (failNextSendAsGone) {
+              failNextSendAsGone = false;
+              throw Object.assign(new Error("terminal_not_found: terminal is closed"), { code: "terminal_not_found" });
+            }
+            if (hangNextSend) {
+              hangNextSend = false;
+              return new Promise(() => {});
+            }
+            const cmd = String(params?.["text"] ?? "");
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+            const prev = linesByTid.get(tid) ?? [];
+            linesByTid.set(tid, [...prev, ...makeOkB64(nonce, `1.7.${sendCount}`)]);
+            return { accepted: true };
+          }
+          if (method === "terminal.read") {
+            readCalls += 1;
+            if (rateLimitNextRead) {
+              rateLimitNextRead = false;
+              throw Object.assign(new Error("rate_limited"), { code: "rate_limited", retryAfterMs: 50 });
+            }
+            const tid = String(params?.["terminalId"] ?? "");
+            const all = linesByTid.get(tid) ?? [];
+            if (truncateNextRead) {
+              truncateNextRead = false;
+              // Drop begin marker to simulate 2000-line scrollback truncation
+              return { lines: all.slice(-1), truncated: true };
+            }
+            return { lines: all, truncated: false };
+          }
+          if (method === "terminal.close") {
+            closedIds.push(String(params?.["terminalId"] ?? ""));
+            return { closed: true };
+          }
+          return null;
+        },
+      };
+      const diags: RemoteExecDiag[] = [];
+      const firstRun = await runCliOnPairedEnv("ReuseHost", ["version"], {
+        hostApi: reuseHostApi,
+        runtimeId: "rt-reuse",
+        pollIntervalMs: 1,
+        onExecDiag: (d) => diags.push(d),
+      });
+      expect(firstRun.ok).toBe(true);
+      expect(createCount).toBe(1);
+      expect(diags[0]?.mode).toBe("create");
+
+      // Second call reuses existing terminal (mode === "send", 0 new terminal.create)
+      rateLimitNextRead = true;
+      const secondRun = await runCliOnPairedEnv("ReuseHost", ["version"], {
+        hostApi: reuseHostApi,
+        runtimeId: "rt-reuse",
+        pollIntervalMs: 1,
+        onExecDiag: (d) => diags.push(d),
+      });
+      expect(secondRun.ok).toBe(true);
+      expect(createCount).toBe(1);
+      expect(diags[1]?.mode).toBe("send");
+      expect(readCalls).toBeGreaterThanOrEqual(3); // retried after rate_limited
+
+      // Scrollback truncation on read-only send -> evicts terminal and retries once cleanly
+      truncateNextRead = true;
+      const truncRun = await runCliOnPairedEnv("ReuseHost", ["version"], {
+        hostApi: reuseHostApi,
+        runtimeId: "rt-reuse",
+        pollIntervalMs: 1,
+        onExecDiag: (d) => diags.push(d),
+      });
+      expect(truncRun.ok).toBe(true);
+      expect(createCount).toBe(2);
+      expect(closedIds).toContain("reuse-t-1");
+
+      // Confirmed terminal_not_found on reused handle -> recreates cleanly (even for mutating command)
+      failNextSendAsGone = true;
+      const recreateRun = await runCliOnPairedEnv("ReuseHost", ["presence", "resting"], {
+        hostApi: reuseHostApi,
+        runtimeId: "rt-reuse",
+        pollIntervalMs: 1,
+        onExecDiag: (d) => diags.push(d),
+      });
+      expect(recreateRun.ok).toBe(true);
+      expect(createCount).toBe(3);
+      expect(diags[3]?.mode).toBe("recreate");
+
+      // Mutating command on terminal.sendText timeout -> MUST NOT recreate or fallback to CLI!
+      let mutCliSpawns = 0;
+      hangNextSend = true;
+      const mutTimeout = await runCliOnPairedEnv("ReuseHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+        hostApi: reuseHostApi,
+        runtimeId: "rt-reuse",
+        createTimeoutMs: 60,
+        pollIntervalMs: 1,
+        runJson: async () => { mutCliSpawns += 1; return { ok: true }; },
+      });
+      expect(mutTimeout.ok).toBe(false);
+      expect(mutTimeout.error).toContain("timed out");
+      expect(createCount).toBe(3); // did NOT recreate!
+      expect(mutCliSpawns).toBe(0); // did NOT replay onto CLI!
+
+      // One-shot fallback when hostApi.has("terminal.sendText") === false
+      const oneShotClosed: string[] = [];
+      const oneShotHostApi: HostApiBridge = {
+        has: (m) => m !== "terminal.sendText",
+        call: async (method, params) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-os", path: "/r", hostId: "runtime:rt-os" }] };
+          if (method === "terminal.create") {
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["command"] ?? ""))?.[1] ?? "";
+            linesByTid.set("os-1", makeOkB64(nonce, "1.7.0"));
+            return { terminalId: "os-1" };
+          }
+          if (method === "terminal.read") return { lines: linesByTid.get("os-1") ?? [], truncated: false };
+          if (method === "terminal.close") { oneShotClosed.push(String(params?.["terminalId"] ?? "")); return { closed: true }; }
+          return null;
+        },
+      };
+      const osRes = await runCliOnPairedEnv("OneShotHost", ["version"], { hostApi: oneShotHostApi, runtimeId: "rt-os", pollIntervalMs: 1 });
+      expect(osRes.ok).toBe(true);
+      expect(oneShotClosed).toEqual(["os-1"]);
+
+      // Deactivate timeout bound: hanging terminal.close resolves well under 2000ms
+      const hangCloseApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-hc", path: "/r", hostId: "runtime:rt-hc" }] };
+          if (method === "terminal.create") return { terminalId: "hc-1" };
+          if (method === "terminal.sendText") {
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
+            linesByTid.set("hc-1", makeOkB64(nonce, "1.7.0"));
+            return { accepted: true };
+          }
+          if (method === "terminal.read") return { lines: linesByTid.get("hc-1") ?? [], truncated: false };
+          if (method === "terminal.close") return new Promise(() => {}); // hangs forever
+          return null;
+        },
+      };
+      await runCliOnPairedEnv("HangCloseHost", ["version"], { hostApi: hangCloseApi, runtimeId: "rt-hc", pollIntervalMs: 1 });
+      const tDeact = Date.now();
+      await clearSyncTerminals({ deactivate: true, timeoutMs: 150 });
+      expect(Date.now() - tDeact).toBeLessThan(1_000);
+      activateSyncTerminals();
+
+      // 5. RC-3: POSIX buildPairedEnvCommand caches _OG_N across commands in the same shell; Windows caches $script:_ogN and fits wrapWindowsHostApiCommand
+      const posixCached = buildPairedEnvCommand(["version"], false, { nonce: "a1b2c3d4" });
+      expect(posixCached).toContain('[ -z "${_OG_N:-}" ] || [ ! -x "$_OG_N" ]');
+      if (process.platform !== "win32") {
+        const fakeHome = join(tmpDir, "fake-home");
+        const fakeBinDir = join(fakeHome, ".local", "share", "owlgate", "bin");
+        mkdirSync(fakeBinDir, { recursive: true });
+        writeFileSync(
+          join(fakeBinDir, "owlgate.bundle.mjs"),
+          'process.stdout.write(JSON.stringify({schema_version:1,ok:true,command:"version",protocol_version:1,data:{version:"1.7.0"}})+"\\n");\n',
+          "utf8",
+        );
+        // Run two commands in ONE persistent `sh` session; track `find` invocations via a counter wrapper
+        const shimBin = join(tmpDir, "shim-bin");
+        mkdirSync(shimBin, { recursive: true });
+        const findLog = join(tmpDir, "find.log");
+        writeFileSync(join(shimBin, "find"), `#!/bin/sh\necho hit >> '${findLog}'\nexec /usr/bin/find "$@"\n`, { encoding: "utf8", mode: 0o755 });
+        const cmd1 = buildPairedEnvCommand(["version"], false, { nonce: "1111aaaa" });
+        const cmd2 = buildPairedEnvCommand(["version"], false, { nonce: "2222bbbb" });
+        const shRun = spawnSync("sh", ["-c", `${cmd1}\n${cmd2}`], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: fakeHome, PATH: `${shimBin}:${process.env["PATH"] ?? ""}` },
+        });
+        expect(shRun.status).toBe(0);
+        const lines = shRun.stdout.split(/\r?\n/);
+        const ext1 = extractMarkedCliJson(lines, { nonce: "1111aaaa" });
+        const ext2 = extractMarkedCliJson(lines, { nonce: "2222bbbb" });
+        expect(ext1.ok).toBe(true);
+        expect(ext2.ok).toBe(true);
+        // `find` ran at most ONCE (cold command 1), NEVER on warm command 2!
+        const findHits = existsSync(findLog) ? readFileSync(findLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+        expect(findHits).toBeLessThanOrEqual(1);
+      }
+      const winCached = buildPairedEnvCommand(["version"], true, { nonce: "a1b2c3d4" });
+      expect(winCached).toContain("$script:_ogN");
+      expect(wrapWindowsHostApiCommand(winCached)).not.toBeNull();
+
+      // 6. RC-4: CLI status --all --include-policy emits globalPolicy, worker finishConfigMutation skips second config show, and persistent storage hydrates across worker restarts
+      const globalPolFile = join(tmpDir, "global-policy.yaml");
+      writeFileSync(globalPolFile, "enforce: false\n", "utf8");
+      const statusOut = handleV1Status(
+        parseCliArgs(["status", "--all", "--include-policy", "--json"]),
+        { cwd: process.cwd(), v1DbPath: join(tmpDir, "status.sqlite"), env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolFile } },
+        "1.7.0",
+      );
+      expect(statusOut.exitCode).toBe(0);
+      const gpData = statusOut.output.data?.["globalPolicy"] as { ok?: boolean; scope?: string; exists?: boolean; layer?: { enforce?: boolean } } | undefined;
+      expect(gpData?.ok).toBe(true);
+      expect(gpData?.scope).toBe("global");
+      expect(gpData?.exists).toBe(true);
+      expect(gpData?.layer?.enforce).toBe(false);
+
+      // Worker global save reuses snapshot.globalPolicy (no extra config show RPC!) + persists snapshot & model caches across restart
+      const sharedStorage = new Map<string, unknown>();
+      const remoteCmdsSeen: string[][] = [];
+      const makeWorkerWithStorage = () => {
+        const handlers = new Map<string, (req?: unknown) => unknown>();
+        createPluginWorker({
+          v1DbPath: join(tmpDir, "persist.sqlite"),
+          discoverHosts: async () => ({ hosts: merged }),
+          listModels: async () => ({
+            models: [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+          }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/home/dev/repo", name: "repo" }],
+            runRemote: async (_e, args) => {
+              remoteCmdsSeen.push([...args]);
+              if (args[0] === "config" && args[1] === "set") {
+                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true } } };
+              }
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.7.0",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", policy: { version: 1, enforce: false, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } },
+                  },
+                },
+              };
+            },
+          },
+        })({
+          log: () => {},
+          host: { call: async () => null },
+          panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => unknown); }, post: () => {} },
+          hooks: { on: () => {} },
+          storage: {
+            get: async (k) => sharedStorage.get(k) ?? null,
+            set: async (k, v) => { sharedStorage.set(k, v); },
+          },
+        });
+        return handlers;
+      };
+
+      const w1 = makeWorkerWithStorage();
+      const gcpSnap1 = (await w1.get("v1.snapshot")!({ hostId: "env:Gcp" })) as { globalPolicy?: { enforce: boolean; hashes?: { global: string | null } } };
+      expect(gcpSnap1.globalPolicy?.enforce).toBe(false);
+      expect(gcpSnap1.globalPolicy?.hashes?.global).toBe("h-g2");
+      await w1.get("v1.models.list")!({ hostId: "env:Gcp" });
+      remoteCmdsSeen.length = 0;
+      const saveRes = (await w1.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", patch: { enforce: false } })) as { ok: boolean; policy?: { enforce: boolean } };
+      expect(saveRes.ok).toBe(true);
+      expect(saveRes.policy?.enforce).toBe(false);
+      // Only config set + status --all --include-policy ran (NO redundant config show --scope global!)
+      expect(remoteCmdsSeen.map((a) => `${a[0]} ${a[1]}`)).toEqual(["config set", "status --all"]);
+
+      // Restart worker -> cachedOnly immediately serves persisted snapshot and models!
+      const w2 = makeWorkerWithStorage();
+      const hydratedSnap = (await w2.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { hostId: string; globalPolicy?: { enforce: boolean } } | null;
+      expect(hydratedSnap?.hostId).toBe("env:Gcp");
+      expect(hydratedSnap?.globalPolicy?.enforce).toBe(false);
+      const hydratedModels = (await w2.get("v1.models.list")!({ hostId: "env:Gcp", cachedOnly: true })) as { cached?: boolean; models: readonly { id: string }[] };
+      expect(hydratedModels.cached).toBe(true);
+      expect(hydratedModels.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+
+      // 7. RC-5: macOS Orca.app launcher unwrapping via symlink (both Orca Agents helper and MacOS/Orca fallback)
+      if (process.platform !== "win32") {
+        const appContents = join(tmpDir, "Orca.app", "Contents");
+        const binScript = join(appContents, "Resources", "bin", "orca");
+        const cliJs = join(appContents, "Resources", "app.asar.unpacked", "out", "cli", "index.js");
+        const helperBin = join(appContents, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents");
+        const fallbackBin = join(appContents, "MacOS", "Orca");
+        mkdirSync(join(appContents, "Resources", "bin"), { recursive: true });
+        mkdirSync(join(appContents, "Resources", "app.asar.unpacked", "out", "cli"), { recursive: true });
+        mkdirSync(join(appContents, "Helpers", "Orca Agents.app", "Contents", "MacOS"), { recursive: true });
+        mkdirSync(join(appContents, "MacOS"), { recursive: true });
+        writeFileSync(binScript, "#!/usr/bin/env bash\nunset NODE_OPTIONS\nexec \"$NODE\" \"$CLI\" \"$@\"\n", "utf8");
+        writeFileSync(cliJs, "", "utf8");
+        writeFileSync(helperBin, "", "utf8");
+        writeFileSync(fallbackBin, "", "utf8");
+        const symlinkPath = join(tmpDir, "orca-link");
+        symlinkSync(binScript, symlinkPath);
+
+        const macSpec = resolveOrcaExecSpec(symlinkPath, ["host", "list", "--json"], {
+          NODE_OPTIONS: "--inspect",
+          NODE_REPL_EXTERNAL_MODULE: "foo",
+        });
+        expect(macSpec.file).toBe(helperBin);
+        expect(macSpec.args).toEqual([DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, "host", "list", "--json"]);
+        expect(macSpec.env["NODE_OPTIONS"]).toBeUndefined();
+        expect(macSpec.env["NODE_REPL_EXTERNAL_MODULE"]).toBeUndefined();
+        expect(macSpec.env["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
+
+        rmSync(helperBin, { force: true });
+        const macFallback = resolveOrcaExecSpec(symlinkPath, ["host", "list", "--json"], { NODE_OPTIONS: "--inspect" });
+        expect(macFallback.file).toBe(fallbackBin);
+        expect(macFallback.env["ELECTRON_RUN_AS_NODE"]).toBe("1");
+        expect(macFallback.args).toEqual([DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, "host", "list", "--json"]);
+      }
+
+      // 8. Regression checks: cold sendText=null mutating no-replay, sendText rate_limited retry, missing-begin eviction with truncated=false, envId secondary merge, cold runtimeId on v1.presence.set, and storage hydration race
+      const envIdMerged = mergeOrcaEnvironmentsIntoHosts(
+        [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-id-only" }],
+        [{ id: "env-id-only", name: "Gcp-Renamed", runtimeId: "rt-by-env-id" }],
+      );
+      expect(envIdMerged).toHaveLength(1);
+      expect(envIdMerged[0]?.runtimeId).toBe("rt-by-env-id");
+
+      let coldNullCreates = 0;
+      let coldNullCliSpawns = 0;
+      const coldNullApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-cn", path: "/r", hostId: "runtime:rt-cn" }] };
+          if (method === "terminal.create") { coldNullCreates += 1; return { terminalId: `cn-${coldNullCreates}` }; }
+          if (method === "terminal.sendText") return null;
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      const coldNullMut = await runCliOnPairedEnv("ColdNullHost", ["presence", "resting"], {
+        hostApi: coldNullApi,
+        runtimeId: "rt-cn",
+        pollIntervalMs: 1,
+        runJson: async () => { coldNullCliSpawns += 1; return { ok: true }; },
+      });
+      expect(coldNullMut.ok).toBe(false);
+      expect(coldNullCreates).toBe(1); // MUST NOT replay onto one-shot terminal.create({ command })!
+      expect(coldNullCliSpawns).toBe(0);
+
+      let rlSendCreates = 0;
+      let rlSendHits = 0;
+      let rateLimitNextSend = false;
+      let dropBeginWithoutTruncFlag = false;
+      const rlClosed: string[] = [];
+      const rlLines = new Map<string, string[]>();
+      const rlSendApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-rls", path: "/r", hostId: "runtime:rt-rls" }] };
+          if (method === "terminal.create") {
+            const tid = `rls-${++rlSendCreates}`;
+            rlLines.set(tid, []);
+            return { terminalId: tid };
+          }
+          if (method === "terminal.sendText") {
+            rlSendHits += 1;
+            if (rateLimitNextSend) {
+              rateLimitNextSend = false;
+              throw Object.assign(new Error("rate_limited"), { code: "rate_limited", retryAfterMs: 50 });
+            }
+            const tid = String(params?.["terminalId"] ?? "");
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
+            rlLines.set(tid, [...(rlLines.get(tid) ?? []), ...makeOkB64(nonce, "1.7.0")]);
+            return { accepted: true };
+          }
+          if (method === "terminal.read") {
+            const tid = String(params?.["terminalId"] ?? "");
+            const all = rlLines.get(tid) ?? [];
+            if (dropBeginWithoutTruncFlag) {
+              dropBeginWithoutTruncFlag = false;
+              return { lines: all.slice(-1), truncated: false };
+            }
+            return { lines: all, truncated: false };
+          }
+          if (method === "terminal.close") {
+            rlClosed.push(String(params?.["terminalId"] ?? ""));
+            return { closed: true };
+          }
+          return null;
+        },
+      };
+      const rls1 = await runCliOnPairedEnv("RateLimitSendHost", ["version"], { hostApi: rlSendApi, runtimeId: "rt-rls", pollIntervalMs: 1 });
+      expect(rls1.ok).toBe(true);
+      expect(rlSendCreates).toBe(1);
+      rateLimitNextSend = true;
+      const rls2 = await runCliOnPairedEnv("RateLimitSendHost", ["presence", "online"], { hostApi: rlSendApi, runtimeId: "rt-rls", pollIntervalMs: 1 });
+      expect(rls2.ok).toBe(true);
+      expect(rlSendCreates).toBe(1); // stayed on warm terminal despite sendText rate_limited!
+      expect(rlSendHits).toBe(3);
+      dropBeginWithoutTruncFlag = true;
+      const rls3 = await runCliOnPairedEnv("RateLimitSendHost", ["version"], { hostApi: rlSendApi, runtimeId: "rt-rls", pollIntervalMs: 1 });
+      expect(rls3.ok).toBe(true);
+      expect(rlSendCreates).toBe(2); // evicted broken warm terminal and retried cleanly even when truncated=false!
+      expect(rlClosed).toContain("rls-1");
+
+      // Cold worker v1.presence.set warms runtimeIdByName before remote call via default Host API path
+      let sawRuntimeIdOnPresence: string | null = null;
+      const coldHostApiHandlers = new Map<string, (req?: unknown) => unknown>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "cold-pres-hostapi.sqlite"),
+        discoverHosts: async () => ({ hosts: merged }),
+      })({
+        log: () => {},
+        host: {
+          has: () => true,
+          call: async (method, params) => {
+            if (method === "workspace.list") {
+              return { workspaces: [{ id: "ws-gcp-cold", path: "/home/dev/r", hostId: "runtime:f25099b0-c582-48f6-aacc-e1913eadfb33" }] };
+            }
+            if (method === "terminal.create") {
+              sawRuntimeIdOnPresence = String(params?.["workspaceId"] ?? "");
+              return { terminalId: "cold-p-1" };
+            }
+            if (method === "terminal.sendText") {
+              const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
+              const isStatus = String(params?.["text"] ?? "").includes("'status'");
+              const payload = isStatus
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } };
+              const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+              rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
+              return { accepted: true };
+            }
+            if (method === "terminal.read") return { lines: rlLines.get("cold-p-1") ?? [], truncated: false };
+            if (method === "terminal.close") return { closed: true };
+            return null;
+          },
+        },
+        panels: { handle: (m, fn) => { coldHostApiHandlers.set(m, fn as (req?: unknown) => unknown); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      const coldPresRes = (await coldHostApiHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" })) as { ok: boolean };
+      expect(coldPresRes.ok).toBe(true);
+      expect(sawRuntimeIdOnPresence).toBe("ws-gcp-cold");
+
+      // Storage persistence race: local snapshot finishing BEFORE async storage.get resolves MUST NOT wipe persisted env:Gcp cache!
+      const delayedStorage = new Map<string, unknown>(sharedStorage);
+      const raceHandlers = new Map<string, (req?: unknown) => unknown>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "race.sqlite"),
+        discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local", platform: "linux" }] }),
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { raceHandlers.set(m, fn as (req?: unknown) => unknown); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: {
+          get: async (k) => {
+            await new Promise((r) => setTimeout(r, 25));
+            return delayedStorage.get(k) ?? null;
+          },
+          set: async (k, v) => {
+            delayedStorage.set(k, v);
+          },
+        },
+      });
+      await raceHandlers.get("v1.snapshot")!({ hostId: "local" });
+      await new Promise((r) => setTimeout(r, 60));
+      const persistedAfterRace = delayedStorage.get("snapshotCache:v1") as Record<string, unknown> | undefined;
+      expect(persistedAfterRace?.["local"]).toBeDefined();
+      expect(persistedAfterRace?.["env:Gcp"]).toBeDefined();
+
+      // 9. Cache invalidation on terminal.sendText failure/rejected (cached-reuse & cold-create) + buildSnapshotForHost hydration before first-boot failure
+      // 9a. Cached-reuse sendText rejected / threw must invalidate workspace.list cache immediately
+      let invWsLookups = 0;
+      let invCreateCount = 0;
+      let invSendMode: "ok" | "reject" | "throw" = "ok";
+      const invLines = new Map<string, string[]>();
+      const invApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") {
+            invWsLookups += 1;
+            return { workspaces: [{ id: `ws-inv-${invWsLookups}`, path: "/r", hostId: "runtime:rt-inv" }] };
+          }
+          if (method === "terminal.create") {
+            const tid = `inv-${++invCreateCount}`;
+            invLines.set(tid, []);
+            const cmd = String(params?.["command"] ?? "");
+            if (cmd) {
+              const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+              invLines.set(tid, makeOkB64(nonce, "1.7.0"));
+            }
+            return { terminalId: tid };
+          }
+          if (method === "terminal.sendText") {
+            if (invSendMode === "reject") {
+              invSendMode = "ok";
+              return { accepted: false };
+            }
+            if (invSendMode === "throw") {
+              invSendMode = "ok";
+              throw Object.assign(new Error("unknown_terminal"), { code: "not_found" });
+            }
+            const tid = String(params?.["terminalId"] ?? "");
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
+            invLines.set(tid, [...(invLines.get(tid) ?? []), ...makeOkB64(nonce, "1.7.0")]);
+            return { accepted: true };
+          }
+          if (method === "terminal.read") {
+            const tid = String(params?.["terminalId"] ?? "");
+            return { lines: invLines.get(tid) ?? [], truncated: false };
+          }
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      // Warm cached terminal (1st workspace.list)
+      expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(invWsLookups).toBe(1);
+      // Warm hit reuses workspace.list cache
+      expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(invWsLookups).toBe(1);
+      // Cached-reuse sendText returns accepted=false -> recreates terminal AND invalidates workspace.list cache for next call
+      invSendMode = "reject";
+      expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(invWsLookups).toBe(2);
+      // Cached-reuse sendText throws -> recreates terminal AND invalidates workspace.list cache for next call
+      invSendMode = "throw";
+      expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(invWsLookups).toBe(3);
+
+      // 9b. Cold-create sendText rejected & threw must also invalidate workspace.list cache immediately
+      let coldInvWsLookups = 0;
+      let coldInvCreates = 0;
+      let coldInvMode: "reject" | "throw" | "ok" = "reject";
+      const coldInvLines = new Map<string, string[]>();
+      const coldInvApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") {
+            coldInvWsLookups += 1;
+            return { workspaces: [{ id: `ws-cinv-${coldInvWsLookups}`, path: "/r", hostId: "runtime:rt-cinv" }] };
+          }
+          if (method === "terminal.create") {
+            const tid = `cinv-${++coldInvCreates}`;
+            const cmd = String(params?.["command"] ?? "");
+            if (cmd) {
+              const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+              coldInvLines.set(tid, makeOkB64(nonce, "1.7.0"));
+            } else {
+              coldInvLines.set(tid, []);
+            }
+            return { terminalId: tid };
+          }
+          if (method === "terminal.sendText") {
+            if (coldInvMode === "reject") return { accepted: false };
+            if (coldInvMode === "throw") throw Object.assign(new Error("unknown_terminal"), { code: "not_found" });
+            const tid = String(params?.["terminalId"] ?? "");
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
+            coldInvLines.set(tid, makeOkB64(nonce, "1.7.0"));
+            return { accepted: true };
+          }
+          if (method === "terminal.read") return { lines: coldInvLines.get(String(params?.["terminalId"] ?? "")) ?? [], truncated: false };
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      // Cold-create sendText returns accepted=false -> falls back to one-shot AND invalidates workspace.list cache
+      expect((await runCliOnPairedEnv("ColdInvHost", ["version"], { hostApi: coldInvApi, runtimeId: "rt-cinv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(coldInvWsLookups).toBe(1);
+      // Cold-create sendText throws -> must re-query workspace.list (2) AND invalidate again
+      coldInvMode = "throw";
+      expect((await runCliOnPairedEnv("ColdInvHost", ["version"], { hostApi: coldInvApi, runtimeId: "rt-cinv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(coldInvWsLookups).toBe(2);
+      // Next call must re-query workspace.list (3) because previous cold-create throw invalidated the cache
+      coldInvMode = "ok";
+      expect((await runCliOnPairedEnv("ColdInvHost", ["version"], { hostApi: coldInvApi, runtimeId: "rt-cinv", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(coldInvWsLookups).toBe(3);
+
+      // 9c. Cold worker buildSnapshotForHost awaits ensureCacheHydrated() before reading lastGoodSnapshotByHost / knownCliVersion
+      const firstBootHandlers = new Map<string, (req?: unknown) => unknown>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "first-boot-hydrate.sqlite"),
+        discoverHosts: async () => ({ hosts: merged }),
+        remoteOps: {
+          listRepos: async () => [],
+          runRemote: async () => ({ ok: false, output: null, error: "network offline" }),
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { firstBootHandlers.set(m, fn as (req?: unknown) => unknown); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: {
+          get: async (k) => {
+            await new Promise((r) => setTimeout(r, 30));
+            return sharedStorage.get(k) ?? null;
+          },
+          set: async () => {},
+        },
+      });
+      const firstBootFail = (await firstBootHandlers.get("v1.snapshot")!({ hostId: "env:Gcp" })) as {
+        dataStale?: boolean;
+        hostError?: string;
+        cliVersion?: string | null;
+        policy: { source: string; enforce: boolean };
+      };
+      expect(firstBootFail.dataStale).toBe(true);
+      expect(firstBootFail.hostError).toContain("network offline");
+      // Retained hydrated lastGoodSnapshot from storage instead of losing cliVersion/policy on first-boot failure
+      expect(firstBootFail.cliVersion).toBe("1.7.0");
+      expect(firstBootFail.policy.source).toBe("global");
+      expect(firstBootFail.policy.enforce).toBe(false);
+    } finally {
+      await clearSyncTerminals({ close: false });
+      activateSyncTerminals();
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

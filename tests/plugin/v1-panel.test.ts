@@ -1553,4 +1553,137 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!.props["disabled"]).toBe(true);
     expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!.props["disabled"]).toBe(true);
   });
+
+  it("consumes snapshot.globalPolicy on switchHost with zero redundant v1.config.show RPCs, runs snapshot before loadModels, and restores cached models without flashing empty", async () => {
+    const callOrder: string[] = [];
+    let configShowCalls = 0;
+    const globalPolLocal = {
+      source: "global" as const, path: "/Users/me/.config/owlgate/policy.yaml", enforce: true, reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      hashes: { global: "h-loc", repo: null },
+      review: { reviewer_family: "prefer_cross" as const, arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    };
+    const globalPolGcp = {
+      ...globalPolLocal,
+      path: "/home/Administrator/.config/owlgate/policy.yaml",
+      enforce: false,
+      hashes: { global: "h-gcp", repo: null },
+    };
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false, platform: "darwin" },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false, platform: "linux" },
+    ];
+    const localSnap: V1PanelSnapshot = {
+      hostId: "local", hosts, repos: [{ path: "/repo", name: "repo" }], repoRoot: "/repo",
+      pluginVersion: "1.7.0", cliVersion: "1.7.0", cliMissing: false, cliUpdateAvailable: false,
+      presence: "online", paused: false, reviewers: [], oracles: [],
+      policy: globalPolLocal, globalPolicy: globalPolLocal, refreshedAt: "2026-12-08T10:00:00Z",
+    };
+    const gcpSnap: V1PanelSnapshot = {
+      hostId: "env:Gcp", hosts, repos: [{ path: "/home/Administrator/owlgate", name: "owlgate" }], repoRoot: "/home/Administrator/owlgate",
+      pluginVersion: "1.7.0", cliVersion: "1.7.0", cliMissing: false, cliUpdateAvailable: false,
+      presence: "online", paused: false, reviewers: [], oracles: [],
+      policy: globalPolGcp, globalPolicy: globalPolGcp,
+      connectionStats: { lastRoundTripMs: 420, medianRoundTripMs: 510, lastOkAt: Date.parse("2026-12-08T10:00:00Z"), lastError: null, spawnsPerCall: 0, platform: "linux", transport: "host_api" },
+      refreshedAt: "2026-12-08T10:00:00Z",
+    };
+    const gcpModels = [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high" as const] }];
+
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        if (req.cachedOnly) {
+          callOrder.push(`snapshot:cached:${req.hostId}`);
+          return req.hostId === "env:Gcp" ? gcpSnap : localSnap;
+        }
+        callOrder.push(`snapshot:live:${req.hostId}`);
+        return req.hostId === "env:Gcp" ? gcpSnap : localSnap;
+      },
+      "v1.models.list": (p) => {
+        const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        if (req.cachedOnly) {
+          callOrder.push(`models:cached:${req.hostId}`);
+          return { ok: true, hostId: req.hostId ?? "local", models: req.hostId === "env:Gcp" ? gcpModels : [], cached: req.hostId === "env:Gcp" };
+        }
+        callOrder.push(`models:live:${req.hostId}`);
+        return { ok: true, hostId: req.hostId ?? "local", models: req.hostId === "env:Gcp" ? gcpModels : [] };
+      },
+      "v1.config.show": () => {
+        configShowCalls += 1;
+        return { ok: true, scope: "global", policy: globalPolGcp };
+      },
+    });
+    h.setup({ subscriptions: [] });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+
+    // Open Settings -> uses localSnap.globalPolicy directly with 0 v1.config.show calls
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+    expect(configShowCalls).toBe(0);
+
+    // Switch host to env:Gcp while in Settings -> 0 v1.config.show calls, live snapshot runs BEFORE live models, cached models restored immediately!
+    callOrder.length = 0;
+    const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    expect(configShowCalls).toBe(0);
+    expect(callOrder.indexOf("snapshot:live:env:Gcp")).toBeGreaterThanOrEqual(0);
+    expect(callOrder.indexOf("models:live:env:Gcp")).toBeGreaterThan(callOrder.indexOf("snapshot:live:env:Gcp"));
+    const switchEl = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    expect(switchEl.props["checked"]).toBe(false);
+
+    // System tab shows in-process channel with 0 spawns/call
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+    expect(collectText(h.Panel())).toContain("进程内调用（0 进程/次）");
+
+    // Regression: switching to offline remote host (live snapshot fails/throws) MUST NOT fire doomed v1.config.show or clobber cached globalPolicy
+    let offlineConfigShowCalls = 0;
+    const hOff = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        if (req.hostId === "env:Gcp" && req.cachedOnly) return gcpSnap;
+        if (req.hostId === "env:Gcp") throw new Error("network unreachable");
+        return localSnap;
+      },
+      "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: gcpModels, cached: true }),
+      "v1.config.show": () => {
+        offlineConfigShowCalls += 1;
+        return { ok: false, scope: "global", policy: globalPolGcp, error: "unreachable" };
+      },
+    });
+    hOff.setup({ subscriptions: [] });
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    (findNodes(hOff.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve();
+    const hostSelOff = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    (hostSelOff.props["onChange"] as (v: string) => void)("env:Gcp");
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    expect(offlineConfigShowCalls).toBe(0);
+    const offSwitch = findNodes(hOff.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    expect(offSwitch.props["checked"]).toBe(false); // cached globalPolicy preserved!
+
+    // Regression: cold panel startup focused on remote env:Gcp hydrates cached snapshot before live refresh finishes
+    let resolveInitLive: ((s: V1PanelSnapshot) => void) | null = null;
+    const hInit = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/home/Administrator/owlgate" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        if (req.cachedOnly) return gcpSnap;
+        return new Promise<V1PanelSnapshot>((r) => { resolveInitLive = r; });
+      },
+    });
+    hInit.setup({ subscriptions: [] });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    expect(findNodes(hInit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
+    expect(collectText(hInit.Panel())).toContain("连接中…");
+    resolveInitLive!(gcpSnap);
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    expect(collectText(hInit.Panel())).toContain("运行中");
+  });
 });

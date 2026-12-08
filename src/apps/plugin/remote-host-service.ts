@@ -32,6 +32,7 @@ export interface RemoteHostOps {
   ) => Promise<{ readonly ok: boolean; readonly message: string }>;
   readonly hostApi?: HostApiBridge;
   readonly resolveEnvId?: (envName: string) => string | null;
+  readonly resolveRuntimeId?: (envName: string) => string | null;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
   readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
 }
@@ -43,6 +44,7 @@ function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: readonly
       runCliOnPairedEnv(e, a, {
         ...(ops?.hostApi ? { hostApi: ops.hostApi } : {}),
         ...(ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {}),
+        ...(ops?.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(e) } : {}),
         ...(ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
         ...(ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.transport", `env:${e}`, detail) } : {}),
       }))
@@ -171,6 +173,31 @@ function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   return parsePolicyObjectCompat(obj["policy"], source, path, { ...(layers ? { layers } : {}), ...(fieldSources ? { fieldSources } : {}), ...(hashes ? { hashes } : {}) });
 }
 
+function parseGlobalPolicyPayload(raw: unknown): PolicySummaryView | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj["scope"] !== "global") return null;
+  const globalPath = asStr(obj["path"]) ?? "~/.config/owlgate/policy.yaml";
+  const hashes = parseLayerHashes(obj["hashes"]) ?? { global: asStr(obj["hash"]), repo: null };
+  if (obj["ok"] === false) {
+    return {
+      ...emptyPolicySummary("error", globalPath, asStr(obj["error"]) ?? "全局策略配置错误"),
+      hashes,
+    };
+  }
+  const layerObj =
+    obj["layer"] && typeof obj["layer"] === "object" && !Array.isArray(obj["layer"])
+      ? (obj["layer"] as Record<string, unknown>)
+      : {};
+  return mergeScopedPolicyOverlays(layerObj, {}, {
+    globalPath,
+    repoPath: null,
+    globalExists: obj["exists"] === true,
+    repoExists: false,
+    hashes,
+  });
+}
+
 const isPolicyConflict = (res: RemoteCliResult): boolean => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
 
 export async function buildPairedEnvSnapshot(
@@ -190,6 +217,7 @@ export async function buildPairedEnvSnapshot(
       listPairedEnvReposAsync(e, undefined, undefined, {
         ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
         ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
+        ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {}),
       }));
 
   const repos = await listRepos(envName).catch((err) => {
@@ -268,6 +296,7 @@ export async function buildPairedEnvSnapshot(
   const paused = data["paused"] === true;
   let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
   let policy = parsePolicyPayload(data["policy"]);
+  const globalPolicy = parseGlobalPolicyPayload(data["globalPolicy"]);
 
   // Backwards-compatible fallback when remote host still runs v1.0.x CLI (without cliVersion/policy in status)
   if (!cliVersion) {
@@ -335,6 +364,7 @@ export async function buildPairedEnvSnapshot(
     reviewers,
     oracles,
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
+    ...(globalPolicy ? { globalPolicy } : {}),
     dataStale: false,
     lastSuccessAt: nowIso,
     refreshedAt: nowIso,
@@ -378,13 +408,12 @@ export async function loadRemoteScopedPolicy(envName: string, scope: PolicyScope
   if (!res.ok || !res.output?.data) { const err = res.error ?? `远端 ${envName} 读取策略失败`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
   const d = res.output.data;
   if (scope === "global") {
-    if (d["scope"] !== "global") {
+    const parsedGlobal = parseGlobalPolicyPayload(d);
+    if (!parsedGlobal) {
       const err = `远端 ${envName} CLI 版本过旧，不支持全局默认策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。`;
       return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
     }
-    const globalPath = asStr(d["path"]) ?? "~/.config/owlgate/policy.yaml";
-    const layerObj = d["layer"] && typeof d["layer"] === "object" && !Array.isArray(d["layer"]) ? (d["layer"] as Record<string, unknown>) : {};
-    return { ok: true, policy: mergeScopedPolicyOverlays(layerObj, {}, { globalPath, repoPath: null, globalExists: d["exists"] === true, repoExists: false, hashes: parseLayerHashes(d["hashes"]) ?? { global: asStr(d["hash"]), repo: null } }) };
+    return { ok: parsedGlobal.source !== "error", policy: parsedGlobal, ...(parsedGlobal.error ? { error: parsedGlobal.error } : {}) };
   }
   const parsed = parsePolicyPayload({ ok: true, ...d });
   return parsed ? { ok: true, policy: parsed } : { ok: false, policy: emptyPolicySummary("error", "", `远端 ${envName} 返回的策略格式无法解析`), error: `远端 ${envName} 返回的策略格式无法解析` };

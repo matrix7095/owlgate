@@ -112,6 +112,7 @@ export interface V1ModelsListResponse {
   readonly models: readonly ModelOptionView[];
   readonly warnings?: readonly string[];
   readonly error?: string;
+  readonly cached?: boolean;
 }
 
 export interface V1WorkspaceHostResponse {
@@ -288,6 +289,7 @@ export interface V1PanelSnapshot {
   readonly reviewers: readonly ReviewerRowView[];
   readonly oracles: readonly OracleRowView[];
   readonly policy: PolicySummaryView;
+  readonly globalPolicy?: PolicySummaryView;
   readonly prompts?: readonly PromptTemplateView[];
   readonly connectionStats?: HostTimingSnapshot;
   readonly modelCatalog?: ModelCatalogSummaryView;
