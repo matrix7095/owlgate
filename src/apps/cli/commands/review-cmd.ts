@@ -43,6 +43,7 @@ import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
+import { findCleanSyncPassedCase } from "../../shared/clean-sync.js";
 import {
   collectRangeChangedFiles,
   isWorktreeTampered,
@@ -547,6 +548,142 @@ export async function handleReview(
       return failReview("NO_AVAILABLE_MODEL", decision.reason, 4, {
         role: decision.role,
       });
+    }
+
+    const forceReview = boolFlag(args.flags, "force");
+
+    // Fast path A: HEAD already passed on this exact base; re-sync forge status without re-running Reviewer.
+    if (
+      !forceReview &&
+      !hasExplicitBase &&
+      latestBranchCase?.status === "pass" &&
+      latestBranchCase.lastReviewedSha === headSha &&
+      latestBranchCase.baseSha === baseSha
+    ) {
+      const forgeStatus = await writeCommitStatusSafe(
+        forge,
+        headSha,
+        "success",
+        formatReviewStatusDescription("已通过审查（同步状态）", latestBranchCase.caseId),
+      );
+      const ok = okOutput("review", {
+        caseId: latestBranchCase.caseId,
+        round: latestBranchCase.round,
+        verdict: "PASS",
+        headSha,
+        alreadyPassed: true,
+        summary: `Commit ${headSha.slice(0, 7)} already passed review (${latestBranchCase.caseId}); synced forge status.`,
+        findings: [],
+        resolvedPriorIds: [],
+        forgeStatus,
+      });
+      return {
+        ...ok,
+        plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${headSha.slice(0, 7)}, synced status)\n`,
+      };
+    }
+
+    // Fast path B (INV-16): clean merge/rebase/amend with identical whitespace-sensitive source diff.
+    if (!forceReview && !reusableCase) {
+      const carry = findCleanSyncPassedCase({
+        repoRoot,
+        store,
+        repo,
+        branch,
+        baseSha,
+        headSha,
+        riskTier: riskAssessment.tier,
+        usedRollingParentFallback,
+        hasExplicitBase,
+      });
+      if (carry && carry.passedCase.lastReviewedSha) {
+        const fromCaseId = carry.passedCase.caseId;
+        const fromSha = carry.passedCase.lastReviewedSha;
+        const fromSha7 = fromSha.slice(0, 7);
+        const carryReason = `同步主干后当前分支源码补丁未变化，沿用已通过审查 ${fromCaseId} (${fromSha7})`;
+        const carrySummary = `Carried forward PASS from ${fromCaseId} (${fromSha7}); ${carry.sourceFileCount} non-generated file(s) identical.`;
+        store.upsertCase({
+          caseId,
+          role: "reviewer",
+          kind: "review",
+          repo,
+          branch,
+          worktreePath,
+          status: "pass",
+          round: 1,
+          baseSha,
+          lastReviewedSha: headSha,
+          planPath: carry.passedCase.planPath,
+          planHash: carry.passedCase.planHash,
+          createdAt: now,
+          updatedAt: now,
+        });
+        store.upsertRound({
+          caseId,
+          round: 1,
+          headSha,
+          trigger: "manual",
+          ruleIndex: decision.ruleIndex,
+          reason: carryReason,
+          agent: null,
+          model: null,
+          effort: null,
+          family: null,
+          orcaRunId: null,
+          orcaTaskId: null,
+          orcaDispatchId: null,
+          terminalHandle: null,
+          sessionId: null,
+          result: JSON.stringify({
+            verdict: "PASS",
+            head_sha: headSha,
+            summary: carrySummary,
+            findings: [],
+            resolved_prior_ids: [],
+            carried_forward_from: fromCaseId,
+            carried_forward_from_sha: fromSha,
+          }),
+          startedAt: now,
+          endedAt: now,
+        });
+        const changedPathSet = new Set(
+          changedFiles.map((f) => normalizeFindingPath(f.path)).filter((p): p is string => Boolean(p)),
+        );
+        for (const f of store.listFindings(fromCaseId, "overruled")) {
+          const normFile = normalizeFindingPath(f.file);
+          if (normFile !== null && !changedPathSet.has(normFile)) continue;
+          store.upsertFinding({
+            ...f,
+            caseId,
+            firstRound: 1,
+            lastRound: 1,
+          });
+        }
+        const forgeStatus = await writeCommitStatusSafe(
+          forge,
+          headSha,
+          "success",
+          formatReviewStatusDescription(`carried forward from ${fromSha7}`, caseId),
+        );
+        const ok = okOutput("review", {
+          caseId,
+          round: 1,
+          verdict: "PASS",
+          headSha,
+          carriedForward: true,
+          carriedForwardFrom: fromCaseId,
+          carriedForwardFromSha: fromSha,
+          sourceFileCount: carry.sourceFileCount,
+          summary: carrySummary,
+          findings: [],
+          resolvedPriorIds: [],
+          forgeStatus,
+        });
+        return {
+          ...ok,
+          plainText: `owlgate review: PASS (${caseId}, carried forward from ${fromCaseId} ${fromSha7})\n`,
+        };
+      }
     }
 
     const fromTerminal = stringFlag(args.flags, "from") ?? process.env["ORCA_TERMINAL_HANDLE"]?.trim();

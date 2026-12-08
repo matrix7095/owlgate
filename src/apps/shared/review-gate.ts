@@ -15,8 +15,9 @@ import { decide, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles,
-  resolveReviewBaseSha,
+  resolveReviewBaseDetails,
 } from "../cli/commands/review-helpers.js";
+import { findCleanSyncPassedCase } from "./clean-sync.js";
 
 export interface ReviewGateInput {
   readonly repoRoot: string;
@@ -29,12 +30,15 @@ export interface ReviewGateResult {
   readonly decision: "allow" | "deny";
   readonly reason:
     | "head_reviewed"
+    | "clean_sync_carry_forward"
     | "policy_skip"
     | "enforce_disabled"
     | "policy_config_error"
     | "error_pass_through"
     | "unreviewed_head";
   readonly headSha?: string;
+  readonly carriedForwardFrom?: string;
+  readonly carriedForwardFromSha?: string;
   readonly denyMessage?: string;
   readonly notifyTitle?: string;
   readonly notifyBody?: string;
@@ -100,8 +104,13 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
+    // Pure local policy check: allow if policy returns `skip` or clean-sync carry-forward matches.
+    const { baseSha, usedRollingParentFallback } = resolveReviewBaseDetails(
+      repoRoot,
+      headSha,
+      undefined,
+      branch,
+    );
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();
@@ -127,6 +136,38 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           headSha,
           elapsedMs: elapsed(),
         };
+      }
+
+      if (dbPath === ":memory:" || existsSync(dbPath)) {
+        const store = new SqliteV1Store(dbPath);
+        try {
+          const carry = findCleanSyncPassedCase({
+            repoRoot,
+            store,
+            repo,
+            branch,
+            baseSha,
+            headSha,
+            riskTier: risk.tier,
+            usedRollingParentFallback,
+            hasExplicitBase: false,
+          });
+          if (carry && carry.passedCase.lastReviewedSha) {
+            const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+            return {
+              decision: "allow",
+              reason: "clean_sync_carry_forward",
+              headSha,
+              carriedForwardFrom: carry.passedCase.caseId,
+              carriedForwardFromSha: carry.passedCase.lastReviewedSha,
+              notifyTitle: `owlgate: 沿用 ${fromSha7} 的审查通过记录`,
+              notifyBody: `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${fromSha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`,
+              elapsedMs: elapsed(),
+            };
+          }
+        } finally {
+          store.close();
+        }
       }
     }
 

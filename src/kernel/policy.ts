@@ -311,7 +311,8 @@ export function decide(
   // non-generated source lines to avoid false review effort/model escalation (e.g. >800 -> xhigh).
   const rawMatch = matchFirstRule(rawLines);
   let effectiveMatch = rawMatch;
-  if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
+  const rawAction = rawMatch?.rule.then.action ?? "review";
+  if (rawAction === "review" && nonGeneratedLines !== rawLines) {
     const sourceMatch = matchFirstRule(nonGeneratedLines);
     if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
       effectiveMatch = sourceMatch;
@@ -341,6 +342,10 @@ export function decide(
           ? input.authorFamily.trim().toLowerCase()
           : null;
       const reuseSession = shouldReuseSession(policy, input.reviewState);
+      const effortSuffix = (effort: OrcaEffort): string =>
+        thenAction.effort !== undefined
+          ? `（规则 #${ruleIndex} 覆盖档位为 ${effort}）`
+          : `（沿用候选模型档位 ${effort}）`;
 
       if (authorFamily === null) {
         const pick = pickModel(candidates, input.available, null, "high", thenAction.effort);
@@ -349,7 +354,7 @@ export function decide(
         }
         return {
           action: "review", role: "reviewer", pick: { ...pick, crossFamily: null }, reuseSession, ruleIndex,
-          reason: `${baseReason}；作者家族未知，按候选顺序选用 ${pick.agent}/${pick.model}`,
+          reason: `${baseReason}；作者家族未知，按候选顺序选用 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`,
         };
       }
 
@@ -360,7 +365,7 @@ export function decide(
         }
         return {
           action: "review", role: "reviewer", pick: { ...pick, crossFamily: isProvenCrossFamily(authorFamily, pick.family) }, reuseSession, ruleIndex,
-          reason: `${baseReason}；reviewer_family=any，选用 ${pick.agent}/${pick.model}`,
+          reason: `${baseReason}；reviewer_family=any，选用 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`,
         };
       }
 
@@ -371,7 +376,7 @@ export function decide(
         }
         return {
           action: "review", role: "reviewer", pick: { ...pick, crossFamily: true }, reuseSession, ruleIndex,
-          reason: `${baseReason}；跨家族选用 ${pick.agent}/${pick.model}`,
+          reason: `${baseReason}；跨家族选用 ${pick.agent}/${pick.model}${effortSuffix(pick.effort)}`,
         };
       }
 
@@ -379,7 +384,7 @@ export function decide(
       if (crossPick) {
         return {
           action: "review", role: "reviewer", pick: { ...crossPick, crossFamily: true }, reuseSession, ruleIndex,
-          reason: `${baseReason}；优先跨家族选用 ${crossPick.agent}/${crossPick.model}`,
+          reason: `${baseReason}；优先跨家族选用 ${crossPick.agent}/${crossPick.model}${effortSuffix(crossPick.effort)}`,
         };
       }
 
@@ -389,7 +394,7 @@ export function decide(
       }
       return {
         action: "review", role: "reviewer", pick: { ...samePick, crossFamily: false }, reuseSession, ruleIndex,
-        reason: `${baseReason}；无可用跨家族模型，已用同家族 ${samePick.model}`,
+        reason: `${baseReason}；无可用跨家族模型，已用同家族 ${samePick.model}${effortSuffix(samePick.effort)}`,
       };
     }
     default:

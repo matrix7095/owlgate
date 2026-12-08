@@ -102,6 +102,186 @@ function normalizeComparePath(p: string | null): string {
   return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
 }
 
+function isSameFindingSubject(
+  finding: ReviewerFinding,
+  overruled: OverruledFindingContext,
+): boolean {
+  const fFile = normalizeComparePath(finding.file);
+  const oFile = normalizeComparePath(overruled.file);
+  if (fFile && oFile && fFile === oFile) return true;
+  return finding.claim.trim().toLowerCase() === overruled.claim.trim().toLowerCase();
+}
+
+export interface RawDiffEntry {
+  readonly path: string;
+  readonly oldMode: string;
+  readonly newMode: string;
+  readonly oldBlob: string;
+  readonly newBlob: string;
+  readonly status: string;
+}
+
+export interface CleanSyncCheckInput {
+  readonly prevRaw: readonly RawDiffEntry[];
+  readonly currRaw: readonly RawDiffEntry[];
+  readonly upstreamRaw: readonly RawDiffEntry[];
+  readonly prevUnifiedDiff: string;
+  readonly currUnifiedDiff: string;
+  readonly binaryPaths: ReadonlySet<string>;
+}
+
+export interface CleanSyncCheckResult {
+  readonly ok: boolean;
+  readonly reason: string;
+  readonly sourceFileCount: number;
+}
+
+function isBinaryDiffSection(section: string): boolean {
+  return /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
+}
+
+/**
+ * Normalize a unified diff into per-file sections keyed by normalized path, stripping ONLY
+ * git `index ...` metadata lines and `@@ ... @@` hunk line-number headers while preserving
+ * EVERY added, removed, and context line byte-for-byte (including all whitespace & indentation).
+ * Generated artifact sections are skipped so callers compare only non-generated source patches.
+ */
+export function normalizeSourceDiffSections(rawDiff: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
+
+  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
+  for (const section of sections) {
+    const path = extractDiffSectionPath(section);
+    if (!path) continue;
+    const normPath = normalizeComparePath(path);
+    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
+
+    const lines = section.split("\n");
+    const keptLines: string[] = [];
+    for (const line of lines) {
+      const noCr = line.replace(/\r$/, "");
+      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
+      if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr)) {
+        keptLines.push("@@");
+        continue;
+      }
+      keptLines.push(line);
+    }
+    out.set(normPath, keptLines.join("\n"));
+  }
+  return out;
+}
+
+function rawBlobKey(e: RawDiffEntry): string {
+  return `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
+}
+
+function rawMetaKey(e: RawDiffEntry): string {
+  return `${e.oldMode}|${e.newMode}|${e.status}`;
+}
+
+/**
+ * Pure fail-closed check (INV-16) for carrying forward a prior `PASS` across a clean
+ * merge/rebase/amend:
+ * - Non-generated source file sets, modes, and statuses must match 1:1.
+ * - Binary non-generated files must have identical old/new blob hashes.
+ * - Text non-generated files must have byte-identical whitespace-sensitive normalized diffs.
+ * - Generated artifacts may change only if upstream (`prevBase..newBase`) also changed that
+ *   same artifact (legitimate rebuild); generated-only PRs require exact raw equality.
+ */
+export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncCheckResult {
+  if (input.currRaw.length === 0) {
+    return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  }
+
+  const prevMap = new Map<string, RawDiffEntry>();
+  for (const e of input.prevRaw) prevMap.set(normalizeComparePath(e.path), e);
+  const currMap = new Map<string, RawDiffEntry>();
+  for (const e of input.currRaw) currMap.set(normalizeComparePath(e.path), e);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const binaryNorm = new Set(Array.from(input.binaryPaths, (p) => normalizeComparePath(p)));
+
+  const prevSource = new Map<string, RawDiffEntry>();
+  const currSource = new Map<string, RawDiffEntry>();
+  const prevGen = new Map<string, RawDiffEntry>();
+  const currGen = new Map<string, RawDiffEntry>();
+
+  for (const [p, e] of prevMap) {
+    if (isGeneratedArtifactPath(p)) prevGen.set(p, e);
+    else prevSource.set(p, e);
+  }
+  for (const [p, e] of currMap) {
+    if (isGeneratedArtifactPath(p)) currGen.set(p, e);
+    else currSource.set(p, e);
+  }
+
+  if (prevSource.size !== currSource.size) {
+    return { ok: false, reason: "source_file_set_changed", sourceFileCount: currSource.size };
+  }
+
+  if (currSource.size === 0) {
+    if (prevGen.size !== currGen.size) {
+      return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    }
+    for (const [p, currEntry] of currGen) {
+      const prevEntry = prevGen.get(p);
+      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+      }
+    }
+    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+
+  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
+  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
+
+  for (const [p, currEntry] of currSource) {
+    const prevEntry = prevSource.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
+      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: currSource.size };
+    }
+    const prevSec = prevSections.get(p);
+    const currSec = currSections.get(p);
+    const isBinary =
+      binaryNorm.has(p) ||
+      (prevSec !== undefined && isBinaryDiffSection(prevSec)) ||
+      (currSec !== undefined && isBinaryDiffSection(currSec));
+    if (isBinary) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec === undefined || currSec === undefined) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec !== currSec) {
+      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+
+  for (const [p, currEntry] of currGen) {
+    const prevEntry = prevGen.get(p);
+    if (prevEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, prevEntry] of prevGen) {
+    const currEntry = currGen.get(p);
+    if (currEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_removal:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+
+  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: currSource.size };
+}
+
 function isUnchangedOverruledDuplicate(
   finding: ReviewerFinding,
   overruled: OverruledFindingContext,
@@ -160,8 +340,13 @@ export function filterAlreadyOverruledFindings(
 
   for (const f of conclusion.findings) {
     if (overruledIds.has(f.id)) {
-      ignoredIds.push(f.id);
-      continue;
+      const priorOverruled = overruledById?.get(f.id);
+      const isConfirmedMatch =
+        !priorOverruled || f.prior_id === f.id || isSameFindingSubject(f, priorOverruled);
+      if (isConfirmedMatch) {
+        ignoredIds.push(f.id);
+        continue;
+      }
     }
     if (sameReviewedSha && f.prior_id && overruledIds.has(f.prior_id)) {
       const priorOverruled = overruledById?.get(f.prior_id);

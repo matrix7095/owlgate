@@ -320,6 +320,39 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
     if (implicitEffort.action === "review") {
       expect(implicitEffort.pick.effort).toBe("high");
     }
+
+    // Implicit default review with `<20 -> low` matches explicit default review effort (F3)
+    const smallLowPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [{ when: { lines_changed: "<20" }, then: { action: "review", effort: "low" } }],
+    };
+    const smallLowExplicitPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [
+        { when: { lines_changed: "<20" }, then: { action: "review", effort: "low" } },
+        { default: null, then: { action: "review" } },
+      ],
+    };
+    const smallWithLockfileInput = {
+      event: "manual" as const,
+      changedFiles: [
+        { path: "src/a.ts", added: 5, deleted: 0 },
+        { path: "package-lock.json", added: 900, deleted: 0 },
+      ],
+      risk: "L0" as const,
+      authorAgent: "claude",
+      authorFamily: "claude",
+      available: BOTH_AVAILABLE,
+      reviewState: null,
+    };
+    const impSmall = decide(smallLowPolicy, smallWithLockfileInput, glob);
+    const expSmall = decide(smallLowExplicitPolicy, smallWithLockfileInput, glob);
+    expect(impSmall.action).toBe("review");
+    expect(expSmall.action).toBe("review");
+    if (impSmall.action === "review" && expSmall.action === "review") {
+      expect(impSmall.pick.effort).toBe("low");
+      expect(expSmall.pick.effort).toBe("low");
+    }
   });
 
   it("supports event condition and then.model override", () => {
@@ -648,7 +681,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
         }),
       );
 
-      // 2. Kernel code edit -> review with cross-family codex model
+      // 2. Kernel code edit -> review with cross-family codex model using candidate default effort (high)
       mkdirSync(join(repo, "src", "kernel"), { recursive: true });
       writeFileSync(join(repo, "src", "kernel", "foo.ts"), "export const a = 1;\n", "utf8");
       const codeRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
@@ -659,7 +692,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
           ruleIndex: 2,
           agent: "codex",
           model: "gpt-6.2-astra",
-          effort: "xhigh",
+          effort: "high",
           family: "openai",
           crossFamily: true,
         }),
