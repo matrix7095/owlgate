@@ -163,7 +163,7 @@ function mergeFindings(
   for (const item of existing) {
     if (resolved.has(item.id)) {
       byId.set(item.id, { ...item, status: "resolved" });
-    } else if (item.status === "open") {
+    } else if (item.status === "open" || item.status === "upheld") {
       byId.set(item.id, item);
     }
   }
@@ -180,7 +180,23 @@ function mergeFindings(
     });
   }
 
-  return Array.from(byId.values()).filter((f) => f.status === "open");
+  return Array.from(byId.values()).filter((f) => f.status === "open" || f.status === "upheld");
+}
+
+export function shouldAutoArbitrateRound(
+  round: number,
+  arbitrations: number,
+  cfg: Pick<ReviewLoopConfig, "arbitrateAfter" | "maxRounds">,
+): boolean {
+  if (arbitrations >= 2) return false;
+  const nextArbitrateRound =
+    arbitrations === 0
+      ? cfg.arbitrateAfter
+      : Math.min(
+          (arbitrations + 1) * cfg.arbitrateAfter,
+          Math.max(cfg.arbitrateAfter + 1, cfg.maxRounds - 1),
+        );
+  return round >= nextArbitrateRound;
 }
 
 export function stepReviewLoop(
@@ -292,7 +308,7 @@ export function stepReviewLoop(
         };
       }
 
-      if (state.round >= cfg.arbitrateAfter) {
+      if (shouldAutoArbitrateRound(state.round, state.arbitrations, cfg)) {
         return {
           nextState: updated,
           action: {
@@ -313,6 +329,7 @@ export function stepReviewLoop(
     case "arbitration_ruled": {
       const rulingMap = new Map(event.rulings.map((r) => [r.findingId, r]));
       const remaining = state.openFindings.filter((f) => {
+        if (f.severity !== "blocker") return false;
         const ruled = rulingMap.get(f.id);
         return ruled?.ruling !== "overruled";
       });

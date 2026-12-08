@@ -11,6 +11,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import {
+  isCommitAncestor,
   parseRepoSlugFromUrl,
   resolveCurrentBranch,
   resolveOriginUrl,
@@ -31,8 +32,10 @@ import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kern
 import { assessRisk } from "../../../kernel/risk.js";
 import {
   buildReviewerSpec,
+  filterAlreadyOverruledFindings,
   formatFindingsForDisplay,
   validateReviewerConclusionSemantics,
+  type OverruledFindingContext,
 } from "../../../kernel/roles.js";
 import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
@@ -45,7 +48,7 @@ import {
   isWorktreeTampered,
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
-  resolveReviewBaseSha,
+  resolveReviewBaseDetails,
   resolveSessionIdForTerminal,
   SKIP_ESCAPE_COMMAND,
   withSkipFooter,
@@ -103,6 +106,97 @@ function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): {
   return { orca: new OrcaCliPort({ defaultCwd: repoRoot }), isFake: false };
 }
 
+const OVERRULED_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+const MAX_BRANCH_CASES_FOR_OVERRULED = 5;
+const MAX_OVERRULED_CONTEXT_ITEMS = 30;
+
+function normalizeFindingPath(p: string | null): string | null {
+  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/") : null;
+}
+
+function collectBranchOverruledContext(
+  store: SqliteV1Store,
+  repo: string,
+  branch: string,
+  baseSha: string,
+  reusableCaseId: string | null,
+  changedFiles: readonly { readonly path: string }[],
+): {
+  readonly overruledContext: readonly OverruledFindingContext[];
+  readonly caseOverruledIds: ReadonlySet<string>;
+  readonly caseOverruledById: ReadonlyMap<string, OverruledFindingContext>;
+} {
+  const changedPathSet = new Set(
+    changedFiles.map((f) => normalizeFindingPath(f.path)).filter((p): p is string => Boolean(p)),
+  );
+  const caseOverruledIds = new Set<string>();
+  const caseOverruledById = new Map<string, OverruledFindingContext>();
+  const seenKeys = new Set<string>();
+  const out: OverruledFindingContext[] = [];
+  const cutoffMs = Date.now() - OVERRULED_LOOKBACK_MS;
+
+  const pushFinding = (f: {
+    readonly findingId: string;
+    readonly severity: "blocker" | "major" | "minor";
+    readonly file: string | null;
+    readonly line: number | null;
+    readonly claim: string;
+    readonly rulingReason: string | null;
+  }): void => {
+    if (out.length >= MAX_OVERRULED_CONTEXT_ITEMS) return;
+    const normFile = normalizeFindingPath(f.file) ?? "";
+    const dedupeKey = `${normFile}::${f.claim.trim().toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    out.push({
+      id: f.findingId,
+      severity: f.severity,
+      file: f.file,
+      line: f.line,
+      claim: f.claim,
+      rulingReason: f.rulingReason,
+    });
+  };
+
+  if (reusableCaseId) {
+    for (const f of store.listFindings(reusableCaseId, "overruled")) {
+      caseOverruledIds.add(f.findingId);
+      caseOverruledById.set(f.findingId, {
+        id: f.findingId,
+        severity: f.severity,
+        file: f.file,
+        line: f.line,
+        claim: f.claim,
+        rulingReason: f.rulingReason,
+      });
+      pushFinding(f);
+    }
+  }
+
+  const branchCases = store.listCases({
+    role: "reviewer",
+    kind: "review",
+    repo,
+    branch,
+    limit: MAX_BRANCH_CASES_FOR_OVERRULED,
+  });
+  for (const prevCase of branchCases) {
+    if (prevCase.caseId === reusableCaseId) continue;
+    // Scope cross-case Oracle rulings to the exact base commit they were ruled against,
+    // so retargeting a PR to an older base cannot suppress newly included defects.
+    if (prevCase.baseSha !== baseSha) continue;
+    const updatedMs = Date.parse(prevCase.updatedAt);
+    if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) continue;
+    for (const f of store.listFindings(prevCase.caseId, "overruled")) {
+      const normFile = normalizeFindingPath(f.file);
+      if (normFile !== null && !changedPathSet.has(normFile)) continue;
+      pushFinding(f);
+    }
+  }
+
+  return { overruledContext: out, caseOverruledIds, caseOverruledById };
+}
+
 function persistFindingsFromConclusion(
   store: SqliteV1Store,
   caseId: string,
@@ -111,22 +205,23 @@ function persistFindingsFromConclusion(
 ): void {
   for (const resolvedId of conclusion.resolved_prior_ids) {
     const prev = store.getFinding(caseId, resolvedId);
-    if (prev) {
+    if (prev && prev.status !== "overruled") {
       store.upsertFinding({ ...prev, lastRound: round, status: "resolved" });
     }
   }
   for (const f of conclusion.findings) {
     const prev = store.getFinding(caseId, f.id);
+    if (prev?.status === "overruled") continue;
     store.upsertFinding({
       caseId,
       findingId: f.id,
       firstRound: prev?.firstRound ?? round,
       lastRound: round,
-      severity: f.severity,
+      severity: prev?.status === "upheld" && prev.severity === "blocker" ? "blocker" : f.severity,
       file: f.file,
       line: f.line,
       claim: f.claim,
-      status: "open",
+      status: prev?.status === "upheld" ? "upheld" : "open",
       dispute: prev?.dispute ?? null,
       rulingReason: prev?.rulingReason ?? null,
     });
@@ -294,8 +389,13 @@ export async function handleReview(
       const prInfo = await forge.getPullRequest(prRef).catch(() => null);
       if (prInfo?.baseBranch) explicitBase = prInfo.baseBranch;
     }
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, explicitBase);
-    if (!baseSha) {
+    const { baseSha: resolvedBaseSha, usedRollingParentFallback } = resolveReviewBaseDetails(
+      repoRoot,
+      headSha,
+      explicitBase,
+      branch,
+    );
+    if (!resolvedBaseSha) {
       return failReview(
         "BASE_UNRESOLVABLE",
         "Cannot determine base commit for diff. Push or pass `--base <ref>`.",
@@ -316,6 +416,34 @@ export async function handleReview(
     const timeoutMinutes = timeoutRaw ? Number.parseFloat(timeoutRaw) : reviewCfg.timeout_minutes;
     if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
       return failReview("INVALID_TIMEOUT", `Invalid --timeout "${timeoutRaw ?? ""}".`, 2);
+    }
+
+    const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+    const hasExplicitBase = Boolean(explicitBase);
+    let reusableCase: CaseRecord | null = null;
+    let baseSha = resolvedBaseSha;
+    if (latestBranchCase?.status === "block" && latestBranchCase.baseSha) {
+      if (latestBranchCase.baseSha === resolvedBaseSha) {
+        reusableCase = latestBranchCase;
+      } else if (
+        !hasExplicitBase &&
+        usedRollingParentFallback &&
+        latestBranchCase.lastReviewedSha &&
+        isCommitAncestor(repoRoot, latestBranchCase.baseSha, resolvedBaseSha) &&
+        isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)
+      ) {
+        // Only when base resolution actually used the rolling HEAD~1 fallback (local default branch):
+        // ordinary follow-up commits advance HEAD~1 along linear history, so preserve the original base.
+        reusableCase = latestBranchCase;
+        baseSha = latestBranchCase.baseSha;
+      }
+    }
+    if (latestBranchCase?.status === "block" && !reusableCase) {
+      const staleRounds = store.listRounds(latestBranchCase.caseId);
+      const staleHandle = staleRounds[staleRounds.length - 1]?.terminalHandle ?? null;
+      if (staleHandle) {
+        await orca.closeTerminal(staleHandle, { tab: true }).catch(() => {});
+      }
     }
 
     // Step 2 & 3: Policy decision
@@ -341,8 +469,6 @@ export async function handleReview(
     const authorAgent = activeAuthor?.agent ?? null;
     const authorFamily = inferAuthorFamily(authorAgent, activeAuthor?.model ?? null);
 
-    const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
-    const reusableCase = latestBranchCase?.status === "block" ? latestBranchCase : null;
     const prevRounds = reusableCase ? store.listRounds(reusableCase.caseId) : [];
     const lastRound = prevRounds[prevRounds.length - 1] ?? null;
     const prevTerminalHandle = lastRound?.terminalHandle ?? null;
@@ -433,7 +559,23 @@ export async function handleReview(
     }
 
     // Step 4 & 5: Prepare review-loop state, spec, and dispatch
-    const openFindings = reusableCase ? store.listFindings(reusableCase.caseId, "open") : [];
+    const allReusableFindings = reusableCase ? store.listFindings(reusableCase.caseId) : [];
+    const activePriorFindings = allReusableFindings.filter(
+      (f) => f.status === "open" || f.status === "upheld",
+    );
+    const { overruledContext, caseOverruledIds, caseOverruledById } = collectBranchOverruledContext(
+      store,
+      repo,
+      branch,
+      baseSha,
+      reusableCase?.caseId ?? null,
+      changedFiles,
+    );
+    const priorArbs = reusableCase
+      ? store
+          .listCases({ role: "oracle", kind: "arbitrate", repo })
+          .filter((c) => c.planPath === reusableCase.caseId && c.status === "decided").length
+      : 0;
     const approvedPlan = store.findLatestCase({
       role: "oracle",
       kind: "plan",
@@ -450,7 +592,7 @@ export async function handleReview(
       round: reusableCase?.round ?? 0,
       lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
       lastVerdict: reusableCase ? "BLOCK" : null,
-      openFindings: openFindings.map((f) => ({
+      openFindings: activePriorFindings.map((f) => ({
         id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim, status: f.status,
       })),
       reviewer: prevTerminalHandle
@@ -463,7 +605,7 @@ export async function handleReview(
             dispatchId: lastRound?.orcaDispatchId ?? null,
           }
         : null,
-      arbitrations: 0,
+      arbitrations: priorArbs,
     };
     const loopCfg = {
       arbitrateAfter: reviewCfg.arbitrate_after,
@@ -531,12 +673,20 @@ export async function handleReview(
         round,
         baseSha,
         headSha,
+        lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
         changedFiles: changedFiles.map((f) => f.path),
         conclusionPath,
         approvedPlanPath: caseBaseRecord.planPath,
-        priorFindings: openFindings.map((f) => ({
-          id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
+        priorFindings: activePriorFindings.map((f) => ({
+          id: f.findingId,
+          severity: f.severity,
+          file: f.file,
+          line: f.line,
+          claim: f.claim,
+          status: f.status === "upheld" ? "upheld" : "open",
+          rulingReason: f.rulingReason,
         })),
+        overruledFindings: overruledContext,
         incrementalDiff,
         ...(retryErrors ? { retryErrors } : {}),
       });
@@ -689,8 +839,28 @@ export async function handleReview(
         );
       }
 
-      // Step 9, 10, 11: Apply valid conclusion & persist
-      const conclusion = validated.conclusion;
+      // Step 9, 10, 11: Apply valid conclusion & persist (preserving binding Oracle overruled rulings)
+      const priorOpenBlockers = activePriorFindings
+        .filter((f) => f.severity === "blocker")
+        .map((f) => ({
+          id: f.findingId,
+          severity: f.severity,
+          file: f.file,
+          line: f.line,
+          claim: f.claim,
+          status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld",
+          rulingReason: f.rulingReason,
+        }));
+      const filteredConclusion = filterAlreadyOverruledFindings(
+        validated.conclusion,
+        caseOverruledIds,
+        priorOpenBlockers,
+        {
+          sameReviewedSha: reusableCase?.lastReviewedSha === headSha,
+          overruledById: caseOverruledById,
+        },
+      );
+      const conclusion = filteredConclusion.conclusion;
       const endIso = new Date().toISOString();
       const verdictStep = stepReviewLoop(
         loopState,

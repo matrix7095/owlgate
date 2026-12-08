@@ -11821,8 +11821,45 @@ function evaluateLinesChanged(expr, totalLines) {
   if (m[1] === "<=") return totalLines <= threshold;
   return m[1] === "==" ? totalLines === threshold : false;
 }
+var GENERATED_BASENAMES = /* @__PURE__ */ new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "go.sum",
+  "gemfile.lock",
+  "poetry.lock",
+  "composer.lock"
+]);
+var GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.ts",
+  ".generated.js",
+  ".generated.mjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map"
+];
+function isGeneratedArtifactPath(filePath) {
+  const normalized = normalizePath(filePath).toLowerCase();
+  const slashIdx = normalized.lastIndexOf("/");
+  const base = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  if (GENERATED_BASENAMES.has(base)) return true;
+  return GENERATED_SUFFIXES.some((suffix) => base.endsWith(suffix));
+}
 function totalLinesChanged(files) {
   return files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+}
+function sourceLinesChanged(files) {
+  const nonGenerated = files.filter((f) => !isGeneratedArtifactPath(f.path));
+  const counted = nonGenerated.length > 0 ? nonGenerated : files;
+  return totalLinesChanged(counted);
 }
 function normalizePath(p) {
   return p.replace(/^\/+/, "").replace(/\\/g, "/");
@@ -11901,22 +11938,30 @@ function shouldReuseSession(policy, reviewState) {
   return true;
 }
 function decide(policy, input, glob) {
-  const lines = totalLinesChanged(input.changedFiles);
-  let matchedRule = null;
-  let ruleIndex = -1;
-  for (let i = 0; i < policy.rules.length; i++) {
-    const rule = policy.rules[i];
-    if ("default" in rule) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+  const rawLines = totalLinesChanged(input.changedFiles);
+  const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
+  const matchFirstRule = (lines) => {
+    for (let i = 0; i < policy.rules.length; i++) {
+      const rule = policy.rules[i];
+      if ("default" in rule) {
+        return { rule, index: i };
+      }
+      if (matchesCondition(rule.when, input, lines, glob)) {
+        return { rule, index: i };
+      }
     }
-    if (matchesCondition(rule.when, input, lines, glob)) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+    return null;
+  };
+  const rawMatch = matchFirstRule(rawLines);
+  let effectiveMatch = rawMatch;
+  if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
+    const sourceMatch = matchFirstRule(nonGeneratedLines);
+    if (sourceMatch === null || sourceMatch.rule.then.action === "review") {
+      effectiveMatch = sourceMatch;
     }
   }
+  const matchedRule = effectiveMatch?.rule ?? null;
+  const ruleIndex = effectiveMatch?.index ?? -1;
   const thenAction = matchedRule?.then ?? { action: "review" };
   const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "\u672A\u547D\u4E2D\u663E\u5F0F\u89C4\u5219\uFF0C\u9ED8\u8BA4\u6267\u884C\u5BA1\u67E5";
   switch (thenAction.action) {
@@ -12102,12 +12147,12 @@ function assessRisk(input, rules, glob) {
 // src/apps/cli/commands/review-helpers.ts
 import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
 import { join as join5 } from "node:path";
-function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
+function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   if (explicitBase) {
     try {
-      return getMergeBase(repoRoot, explicitBase, "HEAD");
+      return { baseSha: getMergeBase(repoRoot, explicitBase, "HEAD"), usedRollingParentFallback: false };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
@@ -12116,22 +12161,30 @@ function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
   if (targetRef !== currentBranch) {
     try {
       const mb = getMergeBase(repoRoot, targetRef, "HEAD");
-      if (mb && mb !== headSha) return mb;
+      if (mb && mb !== headSha) {
+        return { baseSha: mb, usedRollingParentFallback: false };
+      }
     } catch {
     }
   }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]);
+      return {
+        baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]),
+        usedRollingParentFallback: true
+      };
     } catch {
-      return null;
+      return { baseSha: null, usedRollingParentFallback: false };
     }
   }
   try {
-    return getMergeBase(repoRoot, targetRef, "HEAD");
+    return { baseSha: getMergeBase(repoRoot, targetRef, "HEAD"), usedRollingParentFallback: false };
   } catch {
-    return null;
+    return { baseSha: null, usedRollingParentFallback: false };
   }
+}
+function resolveReviewBaseSha(repoRoot, headSha, explicitBase, knownBranch) {
+  return resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch).baseSha;
 }
 function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   const raw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]);

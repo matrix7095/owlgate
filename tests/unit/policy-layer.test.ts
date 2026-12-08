@@ -12,9 +12,12 @@ import {
   decideArbitration,
   evaluateLinesChanged,
   inferAuthorFamily,
+  isGeneratedArtifactPath,
   pickModel,
   pickOracleModel,
   shouldReuseSession,
+  sourceLinesChanged,
+  totalLinesChanged,
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk } from "../../src/kernel/risk.js";
@@ -174,6 +177,148 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
     if (largeDiffHit.action === "review") {
       expect(largeDiffHit.ruleIndex).toBe(3);
       expect(largeDiffHit.pick.effort).toBe("xhigh");
+    }
+  });
+
+  it("ignores generated bundles/lockfiles for review effort escalation while staying fail-closed for skip rules", () => {
+    expect(isGeneratedArtifactPath("bin/owlgate-worker.bundle.mjs")).toBe(true);
+    expect(isGeneratedArtifactPath("package-lock.json")).toBe(true);
+    expect(isGeneratedArtifactPath("src/contracts/validators.generated.mjs")).toBe(true);
+    expect(isGeneratedArtifactPath("src/apps/plugin/worker.ts")).toBe(false);
+
+    const mixedWithBundle = [
+      { path: "src/apps/plugin/worker.ts", added: 100, deleted: 20 },
+      { path: "bin/owlgate-worker.bundle.mjs", added: 900, deleted: 300 },
+    ];
+    expect(totalLinesChanged(mixedWithBundle)).toBe(1320);
+    expect(sourceLinesChanged(mixedWithBundle)).toBe(120);
+
+    // Does NOT falsely escalate >800 lines_changed to xhigh due to bundle churn
+    const normalReview = decide(
+      BASE_POLICY,
+      {
+        event: "push",
+        changedFiles: mixedWithBundle,
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(normalReview.action).toBe("review");
+    if (normalReview.action === "review") {
+      expect(normalReview.ruleIndex).toBe(4);
+      expect(normalReview.pick.effort).toBe("high");
+    }
+
+    // Generated-only change still counts raw lines (never drops to 0)
+    const bundleOnly = [{ path: "bin/owlgate.bundle.mjs", added: 900, deleted: 50 }];
+    expect(sourceLinesChanged(bundleOnly)).toBe(950);
+
+    // Skip rules with lines_changed stay fail-closed using raw totalLinesChanged
+    const skipByLinesPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [
+        { when: { lines_changed: "<50" }, then: { action: "skip" } },
+        { default: null, then: { action: "review" } },
+      ],
+    };
+    const failClosed = decide(
+      skipByLinesPolicy,
+      {
+        event: "push",
+        changedFiles: [
+          { path: "README.md", added: 2, deleted: 0 },
+          { path: "bin/owlgate.bundle.mjs", added: 900, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(failClosed.action).toBe("review");
+
+    // Human-review rules with lines_changed also use raw totalLinesChanged (F1 regression guard)
+    const humanByLinesPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [
+        { when: { lines_changed: ">800" }, then: { action: "human" } },
+        { default: null, then: { action: "review" } },
+      ],
+    };
+    const humanPreserved = decide(
+      humanByLinesPolicy,
+      {
+        event: "manual",
+        changedFiles: [
+          { path: "package.json", added: 3, deleted: 0 },
+          { path: "package-lock.json", added: 950, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(humanPreserved.action).toBe("human");
+
+    // Equivalent first-match policy `<20 -> review, default -> human` also preserves human action (F1)
+    const smallReviewElseHumanPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [
+        { when: { lines_changed: "<20" }, then: { action: "review" } },
+        { default: null, then: { action: "human" } },
+      ],
+    };
+    const defaultHumanPreserved = decide(
+      smallReviewElseHumanPolicy,
+      {
+        event: "manual",
+        changedFiles: [
+          { path: "package.json", added: 3, deleted: 0 },
+          { path: "package-lock.json", added: 950, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(defaultHumanPreserved.action).toBe("human");
+
+    // Implicit default review (no explicit default rule) matches explicit default effort (F13)
+    const implicitDefaultPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [{ when: { lines_changed: ">800" }, then: { action: "review", effort: "xhigh" } }],
+    };
+    const implicitEffort = decide(
+      implicitDefaultPolicy,
+      {
+        event: "manual",
+        changedFiles: [
+          { path: "package.json", added: 3, deleted: 0 },
+          { path: "package-lock.json", added: 950, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(implicitEffort.action).toBe("review");
+    if (implicitEffort.action === "review") {
+      expect(implicitEffort.pick.effort).toBe("high");
     }
   });
 
