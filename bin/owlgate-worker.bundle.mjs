@@ -22710,6 +22710,7 @@ function createPluginWorker(deps = {}) {
     let worktreeIndexPersistChain = Promise.resolve();
     let latestRemoteVersion = null;
     let activeHostId = "local";
+    let activeHostExplicitlySet = false;
     const nowFn = deps.now ?? Date.now;
     const existsSyncFn = deps.existsSync ?? existsSync16;
     const discoverHostsFn = deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts));
@@ -23436,6 +23437,7 @@ function createPluginWorker(deps = {}) {
     };
     const buildSnapshotForHost = async (req) => {
       const targetHost = toHostKey(req.hostId ?? activeHostId);
+      if (req.hostId !== void 0) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
         activeHostId = targetHost;
         void orca.storage.set(ACTIVE_HOST_STORAGE_KEY, targetHost).catch(() => {
@@ -23499,6 +23501,7 @@ function createPluginWorker(deps = {}) {
       if (activeHostId !== "local") return;
       try {
         const snap = await buildSnapshotForHost({ hostId: "local" });
+        if (activeHostId !== "local") return;
         orca.panels.post("v1.snapshot.updated", snap);
       } catch {
       }
@@ -23512,7 +23515,7 @@ function createPluginWorker(deps = {}) {
       await warmUnindexedPairedHosts(discovered.hosts);
     });
     void orca.storage.get(ACTIVE_HOST_STORAGE_KEY).then((saved) => {
-      if (typeof saved === "string" && saved.trim()) {
+      if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) {
         activeHostId = toHostKey(saved);
       }
     }).catch(() => {
@@ -23542,6 +23545,7 @@ function createPluginWorker(deps = {}) {
     );
     orca.panels.handle("v1.activeHost.set", async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      if (req?.hostId !== void 0) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
         activeHostId = targetHost;
         void orca.storage.set(ACTIVE_HOST_STORAGE_KEY, targetHost).catch(() => {
@@ -23952,7 +23956,7 @@ function createPluginWorker(deps = {}) {
       if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "\u914D\u7F6E\u66F4\u65B0\u5185\u5BB9\u4E3A\u7A7A\u3002" };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const lane = getConfigWriteLane(laneKey);
-      const reqExpectPath = ctx.scope === "repo" ? req.expectPath : void 0;
+      const reqExpectPath = ctx.scope === "repo" && typeof req.expectPath === "string" && req.expectPath.trim() ? req.expectPath.trim() : void 0;
       const sameExpectPath = (a, b) => {
         if (ctx.scope !== "repo") return true;
         if (a === b) return true;
@@ -24052,10 +24056,14 @@ function createPluginWorker(deps = {}) {
                 addChainPath(pending.expectPath);
                 addChainPath(next.writtenPath);
               }
-              brokenChainResult = null;
-              brokenChainHashes.clear();
-              brokenChainPath = void 0;
+            } else {
+              activeChainHash = null;
+              chainBaseHashes.clear();
+              chainPaths.clear();
             }
+            brokenChainResult = null;
+            brokenChainHashes.clear();
+            brokenChainPath = void 0;
           } else if (next.conflict && canChain) {
             brokenChainResult = next.result;
             brokenChainHashes.clear();

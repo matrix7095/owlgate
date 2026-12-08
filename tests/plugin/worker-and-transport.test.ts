@@ -5497,6 +5497,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const remoteSetLog: Array<{ scope: string; expectHash?: string; expectPath?: string; patch: Record<string, unknown> }> = [];
       let releaseFirstRemoteSave: (() => void) | null = null;
       let holdNextRemoteSave = false;
+      let omitHashOnUnguardedSave = false;
 
       let gHash = "GH1";
       let gPolicy = {
@@ -5590,6 +5591,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                 };
                 gSeq += 1;
                 gHash = `GH${gSeq}`;
+                const dropHash = !expectHash && omitHashOnUnguardedSave;
                 return {
                   ok: true,
                   output: {
@@ -5597,12 +5599,15 @@ if (args[0] === "worktree" && args[1] === "list") {
                     ok: true,
                     command: "config",
                     protocol_version: 1,
-                    data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", hash: gHash, policy: gPolicy },
+                    data: dropHash
+                      ? { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml" }
+                      : { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", hash: gHash, policy: gPolicy },
                   },
                 };
               }
 
-              if (expectPath && expectPath !== rActualPath) {
+              const normTestPath = (p: string) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+              if (expectPath && normTestPath(expectPath) !== normTestPath(rActualPath)) {
                 return {
                   ok: false,
                   output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: `Policy target changed (expected ${expectPath}, actual ${rActualPath}).` } },
@@ -5720,6 +5725,128 @@ if (args[0] === "worktree" && args[1] === "list") {
         { expectHash: "RH4", expectPath: rActualPath },
         { expectHash: curRepoHash, expectPath: stalePath },
       ]);
+
+      // 1d. Interleaved H1 / H0 / H1: H0 conflicts without breaking the H1 chain, so trailing H1 still chains on H2!
+      const h1Base = gHash; // GH3
+      remoteSetLog.length = 0;
+      holdNextRemoteSave = true;
+      const ig1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: h1Base, patch: { enforce: true } });
+      await new Promise((r) => setImmediate(r));
+      const ig2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: false, review: { max_rounds: 88 } } });
+      const ig3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: h1Base, patch: { review: { max_rounds: 5 } } });
+      releaseFirstRemoteSave!();
+      const [igRes1, igRes2, igRes3] = (await Promise.all([ig1, ig2, ig3])) as V1ActionResult[];
+      expect([igRes1?.ok, igRes2?.ok, igRes2?.conflict, igRes3?.ok]).toEqual([true, false, true, true]);
+      expect(gPolicy.enforce).toBe(true);
+      expect(gPolicy.review.max_rounds).toBe(5);
+      expect(remoteSetLog.map((e) => e.expectHash)).toEqual([h1Base, "GH0", "GH4"]);
+
+      // 1e. Stale H0 arriving FIRST ahead of queued H1 / H1 -> H0 conflicts, coalesced H1 / H1 still succeeds!
+      const curGHash = gHash; // GH5
+      remoteSetLog.length = 0;
+      holdNextRemoteSave = true;
+      const fh1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: false, review: { max_rounds: 77 } } });
+      await new Promise((r) => setImmediate(r));
+      const fh2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: curGHash, patch: { enforce: false } });
+      const fh3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: curGHash, patch: { review: { max_rounds: 4 } } });
+      releaseFirstRemoteSave!();
+      const [fhRes1, fhRes2, fhRes3] = (await Promise.all([fh1, fh2, fh3])) as V1ActionResult[];
+      expect([fhRes1?.ok, fhRes1?.conflict, fhRes2?.ok, fhRes3?.ok]).toEqual([false, true, true, true]);
+      expect(gPolicy.enforce).toBe(false);
+      expect(gPolicy.review.max_rounds).toBe(4);
+      expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["GH0", curGHash]);
+
+      // 1f. Unguarded save (expectHash: undefined) returning ok=true WITHOUT writtenHash invalidates active chain
+      //     so trailing H1 does NOT chain with stale H2 and instead runs unchained with H1 -> POLICY_CONFLICT!
+      const preUgHash = gHash; // GH6
+      remoteSetLog.length = 0;
+      omitHashOnUnguardedSave = true;
+      holdNextRemoteSave = true;
+      const ug1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: preUgHash, patch: { enforce: true } });
+      await new Promise((r) => setImmediate(r));
+      const ug2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", patch: { review: { max_rounds: 11 } } });
+      const ug3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: preUgHash, patch: { enforce: false, review: { max_rounds: 2 } } });
+      releaseFirstRemoteSave!();
+      const [ugRes1, ugRes2, ugRes3] = (await Promise.all([ug1, ug2, ug3])) as V1ActionResult[];
+      omitHashOnUnguardedSave = false;
+      expect([ugRes1?.ok, ugRes2?.ok, ugRes3?.ok, ugRes3?.conflict]).toEqual([true, true, false, true]);
+      expect(gPolicy.enforce).toBe(true);
+      expect(gPolicy.review.max_rounds).toBe(11);
+      expect(remoteSetLog.map((e) => e.expectHash)).toEqual([preUgHash, undefined, preUgHash]);
+
+      // 1g. Windows backslash/case-equivalent expectPath coalesces and chains cleanly on repo lane
+      const winRepoRoot = "C:\\Users\\Dev\\owlgate";
+      const winExpectedA = "C:\\Users\\Dev\\owlgate\\.owlgate\\policy.yaml";
+      const winExpectedB = "c:/users/dev/owlgate/.owlgate/policy.yaml";
+      const prevRActual = rActualPath;
+      void prevRActual;
+      const winHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const winLog: Array<{ expectHash?: string; expectPath?: string; patch: Record<string, unknown> }> = [];
+      let winHash = "WH1";
+      let winSeq = 1;
+      let holdWin = false;
+      let releaseWin: (() => void) | null = null;
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "win-f4.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:WinNas", label: "WinNas", kind: "environment", envName: "WinNas" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: winRepoRoot, name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "config" && args[1] === "set") {
+              if (holdWin) {
+                holdWin = false;
+                await new Promise<void>((r) => {
+                  releaseWin = r;
+                });
+              }
+              const ehIdx = args.indexOf("--expect-hash");
+              const eh = ehIdx >= 0 ? args[ehIdx + 1] : undefined;
+              const epIdx = args.indexOf("--expect-path");
+              const ep = epIdx >= 0 ? args[epIdx + 1] : undefined;
+              const pIdx = args.indexOf("--patch");
+              const patch = pIdx >= 0 ? (JSON.parse(args[pIdx + 1]!) as Record<string, unknown>) : {};
+              winLog.push({ ...(eh ? { expectHash: eh } : {}), ...(ep ? { expectPath: ep } : {}), patch });
+              if (eh && eh !== winHash) {
+                return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } }, error: "POLICY_CONFLICT" };
+              }
+              winSeq += 1;
+              winHash = `WH${winSeq}`;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { updated: true, scope: "repo", path: winExpectedA, hash: winHash, policy: rPolicy },
+                },
+              };
+            }
+            return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { path: winExpectedA } } };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { winHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      holdWin = true;
+      const w1 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const w2 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedB, patch: { review: { max_rounds: 7 } } });
+      const w3 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { review: { arbitrate_after: 2 } } });
+      releaseWin!();
+      const [wRes1, wRes2, wRes3] = (await Promise.all([w1, w2, w3])) as V1ActionResult[];
+      expect([wRes1?.ok, wRes2?.ok, wRes3?.ok]).toEqual([true, true, true]);
+      expect(winLog).toHaveLength(2);
+      expect(winLog.map((e) => e.expectHash)).toEqual(["WH1", "WH2"]);
 
       // --- Part 2: Local lane (real files on disk: global scope H1/H1/H0 + repo scope H1/H1/H0 + repo scope differing expectPath P1/P1/P2) ---
       const localRepoDir = join(tmpDir, "local-repo");

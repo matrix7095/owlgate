@@ -316,6 +316,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     let worktreeIndexPersistChain: Promise<void> = Promise.resolve();
     let latestRemoteVersion: string | null = null;
     let activeHostId = "local";
+    let activeHostExplicitlySet = false;
 
     const nowFn = deps.now ?? Date.now;
     const existsSyncFn = deps.existsSync ?? existsSync;
@@ -1201,6 +1202,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       readonly maxAgeMs?: number;
     }): Promise<V1PanelSnapshot> => {
       const targetHost = toHostKey(req.hostId ?? activeHostId);
+      if (req.hostId !== undefined) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
         activeHostId = targetHost;
         void orca.storage.set(ACTIVE_HOST_STORAGE_KEY, targetHost).catch(() => {});
@@ -1292,6 +1294,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (activeHostId !== "local") return;
       try {
         const snap = await buildSnapshotForHost({ hostId: "local" });
+        if (activeHostId !== "local") return;
         orca.panels.post("v1.snapshot.updated", snap);
       } catch {
       }
@@ -1308,7 +1311,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     void orca.storage
       .get(ACTIVE_HOST_STORAGE_KEY)
       .then((saved) => {
-        if (typeof saved === "string" && saved.trim()) {
+        if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) {
           activeHostId = toHostKey(saved);
         }
       })
@@ -1343,6 +1346,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       { readonly ok: boolean; readonly hostId: string }
     >("v1.activeHost.set", async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      if (req?.hostId !== undefined) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
         activeHostId = targetHost;
         void orca.storage.set(ACTIVE_HOST_STORAGE_KEY, targetHost).catch(() => {});
@@ -1846,7 +1850,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "配置更新内容为空。" };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const lane = getConfigWriteLane(laneKey);
-      const reqExpectPath = ctx.scope === "repo" ? req.expectPath : undefined;
+      const reqExpectPath =
+        ctx.scope === "repo" && typeof req.expectPath === "string" && req.expectPath.trim()
+          ? req.expectPath.trim()
+          : undefined;
 
       const sameExpectPath = (a: string | undefined, b: string | undefined): boolean => {
         if (ctx.scope !== "repo") return true;
@@ -1966,10 +1973,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
                 addChainPath(pending.expectPath);
                 addChainPath(next.writtenPath);
               }
-              brokenChainResult = null;
-              brokenChainHashes.clear();
-              brokenChainPath = undefined;
+            } else {
+              activeChainHash = null;
+              chainBaseHashes.clear();
+              chainPaths.clear();
             }
+            brokenChainResult = null;
+            brokenChainHashes.clear();
+            brokenChainPath = undefined;
           } else if (next.conflict && canChain) {
             brokenChainResult = next.result;
             brokenChainHashes.clear();

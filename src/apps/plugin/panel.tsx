@@ -258,8 +258,9 @@ let autoFollowRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingAutoFollowRefresh: {
   readonly hostId: string;
   readonly switchSeq: number;
-  readonly repoRoot: string | null;
+  repoRoot: string | null;
   readonly silent: boolean;
+  awaitingCache: boolean;
 } | null = null;
 let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
@@ -1056,6 +1057,8 @@ function runPostHostSwitchSync(
         void loadDiagnostics();
         void loadGuidanceStatus();
       }
+    } else if (read(scopedLoadingAtom)) {
+      set(scopedLoadingAtom, false);
     }
   })();
 }
@@ -1067,7 +1070,7 @@ function scheduleAutoFollowRefresh(
   silent: boolean,
 ): void {
   clearAutoFollowRefreshTimer();
-  pendingAutoFollowRefresh = { hostId: target, switchSeq, repoRoot, silent };
+  pendingAutoFollowRefresh = { hostId: target, switchSeq, repoRoot, silent, awaitingCache: false };
   autoFollowRefreshTimer = setTimeout(() => {
     autoFollowRefreshTimer = null;
     const pending = pendingAutoFollowRefresh;
@@ -1130,6 +1133,32 @@ async function switchHost(
     );
     const nextPendingRepoRoot = opts.repoRoot ?? prevPendingRefresh?.repoRoot ?? null;
     let handledPendingRefresh = false;
+    const preservePendingRefresh = (repoRootForSync: string | null): void => {
+      if (!prevPendingRefresh) return;
+      if (opts.manual) {
+        void runPostHostSwitchSync(
+          target,
+          prevPendingRefresh.switchSeq,
+          repoRootForSync,
+          prevPendingRefresh.silent,
+        );
+      } else if (prevPendingRefresh.awaitingCache) {
+        pendingAutoFollowRefresh = {
+          hostId: target,
+          switchSeq: prevPendingRefresh.switchSeq,
+          repoRoot: repoRootForSync,
+          silent: prevPendingRefresh.silent,
+          awaitingCache: true,
+        };
+      } else {
+        scheduleAutoFollowRefresh(
+          target,
+          prevPendingRefresh.switchSeq,
+          repoRootForSync,
+          prevPendingRefresh.silent,
+        );
+      }
+    };
 
     if (opts.auto && opts.repoRoot) {
       set(selectedRepoAtom, opts.repoRoot);
@@ -1169,22 +1198,26 @@ async function switchHost(
             Boolean(
               aliasedRepo.aliasPaths?.some((a) => a === curScope || normalizeScopePath(a) === normCurScope),
             );
+          const curScoped = read(scopedPolicyAtom);
+          const scopedLoadedForProject = Boolean(
+            sameProject &&
+              !read(scopedLoadingAtom) &&
+              curScoped &&
+              curScoped.hostId === target &&
+              (curScoped.scopeKey === aliasedRepo.path ||
+                normalizeScopePath(curScoped.scopeKey) === normalizeScopePath(aliasedRepo.path)),
+          );
           if (hasPendingRefresh && prevPendingRefresh) {
-            if (!sameProject) {
+            if (!scopedLoadedForProject) {
               set(pendingScopeAtom, null);
               set(settingsScopeAtom, opts.repoRoot);
               set(scopedPolicyAtom, null);
               set(scopedLoadingAtom, true);
               ++scopedSeq;
             }
-            scheduleAutoFollowRefresh(
-              target,
-              prevPendingRefresh.switchSeq,
-              opts.repoRoot,
-              prevPendingRefresh.silent,
-            );
+            preservePendingRefresh(opts.repoRoot);
             handledPendingRefresh = true;
-          } else if (!sameProject) {
+          } else if (!scopedLoadedForProject) {
             set(pendingScopeAtom, null);
             set(settingsScopeAtom, opts.repoRoot);
             set(scopedPolicyAtom, null);
@@ -1218,12 +1251,7 @@ async function switchHost(
           set(scopedLoadingAtom, true);
           if (hasPendingRefresh && prevPendingRefresh) {
             ++scopedSeq;
-            scheduleAutoFollowRefresh(
-              target,
-              prevPendingRefresh.switchSeq,
-              opts.repoRoot,
-              prevPendingRefresh.silent,
-            );
+            preservePendingRefresh(opts.repoRoot);
             handledPendingRefresh = true;
           } else {
             void loadScopedPolicy(opts.repoRoot);
@@ -1233,21 +1261,7 @@ async function switchHost(
     }
 
     if (hasPendingRefresh && prevPendingRefresh && !handledPendingRefresh) {
-      if (opts.manual) {
-        void runPostHostSwitchSync(
-          target,
-          prevPendingRefresh.switchSeq,
-          nextPendingRepoRoot,
-          prevPendingRefresh.silent,
-        );
-      } else {
-        scheduleAutoFollowRefresh(
-          target,
-          prevPendingRefresh.switchSeq,
-          nextPendingRepoRoot,
-          prevPendingRefresh.silent,
-        );
-      }
+      preservePendingRefresh(nextPendingRepoRoot);
     }
     return;
   }
@@ -1356,6 +1370,16 @@ async function switchHost(
     set(liveSnapshotAtom, false);
     set(refreshingAtom, true);
   }
+  const silentLiveSync = Boolean(warmNonStalePanelSnap);
+  if (opts.auto) {
+    pendingAutoFollowRefresh = {
+      hostId: target,
+      switchSeq,
+      repoRoot: opts.repoRoot ?? null,
+      silent: silentLiveSync,
+      awaitingCache: true,
+    };
+  }
   const wantCachedModels = inSettings && sTab === "review" && !panelCachedModels;
   let cached: V1PanelSnapshot | null = warmNonStalePanelSnap;
   let cachedModelsRes: V1ModelsListResponse | null = null;
@@ -1414,9 +1438,15 @@ async function switchHost(
     if (!panelCachedDiag) void loadDiagnostics();
     void loadGuidanceStatus();
   }
-  const silentLiveSync = Boolean(warmNonStalePanelSnap);
   if (opts.auto) {
-    scheduleAutoFollowRefresh(target, switchSeq, opts.repoRoot ?? null, silentLiveSync);
+    const effectivePending =
+      pendingAutoFollowRefresh &&
+      pendingAutoFollowRefresh.hostId === target &&
+      pendingAutoFollowRefresh.switchSeq === switchSeq
+        ? pendingAutoFollowRefresh
+        : null;
+    const finalRepoRoot = effectivePending ? effectivePending.repoRoot : (opts.repoRoot ?? null);
+    scheduleAutoFollowRefresh(target, switchSeq, finalRepoRoot, silentLiveSync);
     return;
   }
   await runPostHostSwitchSync(target, switchSeq, opts.repoRoot ?? null, silentLiveSync);
