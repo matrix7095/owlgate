@@ -8,7 +8,7 @@ import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 
-export const DEFAULT_RELEASE_TAG = "v1.0.1";
+export const DEFAULT_RELEASE_TAG = "v1.1.0";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
