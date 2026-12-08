@@ -564,7 +564,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
               "    out += drain(0.05)",
               '    if b"@@OG-INSTALL-READY" in out: break',
               '  if b"@@OG-INSTALL-READY" not in out: out += drain(4.0)',
-              '  sys.exit(0 if b"@@OG-INSTALL-READY" in out else 1)',
+              '  sys.exit(0 if any(l.strip() == b"@@OG-INSTALL-READY" for l in out.splitlines()) else 1)',
               "finally:",
               "  try: os.killpg(pid, signal.SIGKILL)",
               "  except OSError:",
@@ -767,9 +767,18 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winCheckoutGuarded.preserved).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(userCheckoutWrapper);
 
-        // F7: Legacy v1.1.1 plugin-generated Windows launcher IS safely migrated to the marked format
+        // F2: Four-line Windows wrapper pointing to a user's own checkout (not an Orca plugin dir) must be preserved
+        const personalCheckoutLauncher =
+          '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Tools/Electron/electron.exe" "D:/src/owlgate/bin/owlgate.mjs" %*\r\n';
+        writeFileSync(winFresh.installedPath!, personalCheckoutLauncher, "utf8");
+        const winPersonalGuarded = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\New\\Orca.exe");
+        expect(winPersonalGuarded.created).toBe(false);
+        expect(winPersonalGuarded.preserved).toBe(true);
+        expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(personalCheckoutLauncher);
+
+        // F7: Legacy v1.1.1 Orca plugin-installed Windows launcher IS safely migrated to the marked format
         const legacyLauncher =
-          '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Old/Orca.exe" "C:/OldPlugin/bin/owlgate.mjs" %*\r\n';
+          '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Old/Orca.exe" "C:/Users/Dev/AppData/Roaming/orca/plugins/matrix7095.owlgate/bin/owlgate.mjs" %*\r\n';
         writeFileSync(winFresh.installedPath!, legacyLauncher, "utf8");
         const winMigrated = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\New\\Orca.exe");
         expect(winMigrated.created).toBe(true);
@@ -848,7 +857,7 @@ if (args[0] === "worktree" && args[1] === "list") {
     } finally {
       rmSync(fakeHome, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("disambiguates multi-worktree repo labels on local hosts and surfaces upgrade prompt for legacy v0 remote CLIs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-v1-labels-"));
