@@ -2,14 +2,14 @@
 # Run in an interactive desktop session so Orca's window can be minimized before --act / --theme captures.
 #
 #   powershell -File tools\panel-shots.ps1 -Plugin local.owlgate -Out $env:TEMP\og-shots
-#   powershell -File tools\panel-shots.ps1 -Mode scenario -Views 'reviewer_empty,reviewer_data,oracle_empty,oracle_data,policy_data,config_data,remote_host,cli_missing,jump_missing'
+#   powershell -File tools\panel-shots.ps1 -Mode scenario -Views 'reviewer_empty,reviewer_data,oracle_empty,oracle_data,settings_models,settings_policy,settings_system,remote_host,cli_missing'
 #
 # Captures all core views across dark/light themes and 360/480px widths, then restores Orca's window.
 param(
   [string]$Plugin = 'local.owlgate',
   [ValidateSet('live', 'scenario')][string]$Mode = 'live',
   [string]$Out = "$env:TEMP\og-shots\$(Get-Date -Format yyyyMMdd-HHmmss)",
-  [string]$Views = 'reviewer,oracle,policy,config',
+  [string]$Views = 'reviewer,oracle,settings_models,settings_policy,settings_system',
   [string]$Themes = 'dark,light',
   [string]$Widths = '360,480'
 )
@@ -44,8 +44,9 @@ public static class W {
 $rawActs = @{
   'reviewer' = $null
   'oracle' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"oracle"}]'
-  'policy' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"policy"}]'
-  'config' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"config"}]'
+  'settings_models' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}}]'
+  'settings_policy' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"select":{"type":"Tabs","label":"\u8bbe\u7f6e\u9879"},"value":"policy"}]'
+  'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"select":{"type":"Tabs","label":"\u8bbe\u7f6e\u9879"},"value":"system"}]'
 }
 $acts = @{}
 foreach ($k in $rawActs.Keys) {

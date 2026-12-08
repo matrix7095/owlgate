@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -125,6 +125,125 @@ function resolveBundledCliEntry(pluginRoot = resolvePluginRoot()): string | null
     return entry;
   }
   return null;
+}
+
+export function resolveLocalCliPath(
+  pluginRoot = resolvePluginRoot(),
+  homeDir = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const shimPath =
+    platform === "win32"
+      ? join(process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local"), "owlgate", "owlgate.cmd")
+      : join(homeDir, ".local", "bin", "owlgate");
+  if (existsSync(shimPath)) return shimPath;
+  return resolveBundledCliEntry(pluginRoot);
+}
+
+function parseNextLinkHeader(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  for (const part of linkHeader.split(",")) {
+    const m = /<([^>]+)>\s*;\s*rel=["']?next["']?/i.exec(part);
+    if (m?.[1]?.startsWith("https://api.github.com/")) return m[1];
+  }
+  return null;
+}
+
+function extractGitHubTagName(row: unknown): string {
+  if (!row || typeof row !== "object") return "";
+  const { name, ref } = row as { name?: unknown; ref?: unknown };
+  if (typeof name === "string") return name.trim();
+  return typeof ref === "string" ? ref.replace(/^refs\/tags\//, "").trim() : "";
+}
+
+export async function fetchLatestReleaseTag(
+  fetcher: typeof fetch = fetch,
+): Promise<{ readonly ok: boolean; readonly tag?: string; readonly error?: string }> {
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "owlgate" };
+  try {
+    const validTags: string[] = [];
+    let nextUrl: string | null =
+      "https://api.github.com/repos/matrix7095/owlgate/git/matching-refs/tags/v";
+    let fellBackToTags = false;
+    const deadline = Date.now() + 8_000;
+    for (let page = 0; page < 10 && nextUrl; page += 1) {
+      const res = await fetcher(nextUrl, {
+        headers,
+        signal: AbortSignal.timeout(Math.min(5_000, Math.max(1_000, deadline - Date.now()))),
+      });
+      if (res.status === 404 && !fellBackToTags) {
+        fellBackToTags = true;
+        nextUrl = "https://api.github.com/repos/matrix7095/owlgate/tags?per_page=100";
+        continue;
+      }
+      if (!res.ok) return { ok: false, error: `GitHub HTTP ${res.status}` };
+      const rows = (await res.json()) as unknown;
+      if (!Array.isArray(rows)) return { ok: false, error: "GitHub 返回格式无效" };
+      for (const row of rows) {
+        const name = extractGitHubTagName(row);
+        if (isValidReleaseTag(name)) validTags.push(name);
+      }
+      nextUrl = parseNextLinkHeader(res.headers?.get?.("link") ?? null);
+      if (Date.now() >= deadline) break;
+    }
+    if (nextUrl) return { ok: false, error: "版本标签分页未读完，请稍后重试" };
+    if (validTags.length === 0) return { ok: false, error: "未找到可用版本标签" };
+    validTags.sort((x, y) => compareSemver(y, x));
+    return { ok: true, tag: validTags[0]! };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function clipboardCommands(
+  platform: NodeJS.Platform = process.platform,
+): ReadonlyArray<readonly [string, readonly string[]]> {
+  if (platform === "win32") {
+    return [
+      [
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+        ],
+      ],
+    ];
+  }
+  if (platform === "darwin") return [["pbcopy", []]];
+  return [
+    ["wl-copy", []],
+    ["xclip", ["-selection", "clipboard"]],
+    ["xsel", ["--clipboard", "--input"]],
+  ];
+}
+
+export async function copyToSystemClipboard(
+  text: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  for (const [cmd, args] of clipboardCommands(platform)) {
+    const ok = await new Promise<boolean>((resolvePromise) => {
+      const child = spawn(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      const timer = setTimeout(() => {
+        child.kill();
+        resolvePromise(false);
+      }, 5_000);
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolvePromise(false);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolvePromise(code === 0);
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(text, "utf8");
+    });
+    if (ok) return true;
+  }
+  return false;
 }
 
 export function ensureLocalCliAutoInstalled(
@@ -489,11 +608,28 @@ export function parseOrcaModelList(agent: string, res: OrcaModelListRaw): ModelO
   return out;
 }
 
+export function formatModelCatalogWarning(agent: string, rawMessage: string): string {
+  const prefix = agent.trim();
+  let cleaned = rawMessage.trim();
+  if (prefix) {
+    const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const dupPrefixRe = new RegExp(`^${escaped}\\s*[:：]\\s*`, "i");
+    while (dupPrefixRe.test(cleaned)) {
+      cleaned = cleaned.replace(dupPrefixRe, "").trim();
+    }
+  }
+  return prefix ? `${prefix}: ${cleaned || "model_catalog_unavailable"}` : cleaned;
+}
+
 export async function listModelsViaOrca(
   environment: string | null,
   orcaBin = resolveOrcaCliBin(),
   runJson: (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>> = runOrcaJsonAsync,
-): Promise<{ readonly models: readonly ModelOptionView[]; readonly error?: string }> {
+): Promise<{
+  readonly models: readonly ModelOptionView[];
+  readonly warnings?: readonly string[];
+  readonly error?: string;
+}> {
   const envArgs = environment ? ["--environment", environment] : [];
   let targetAgents: readonly string[] = FALLBACK_GATE_AGENTS;
   try {
@@ -514,7 +650,7 @@ export async function listModelsViaOrca(
   }
   if (targetAgents.length === 0) return { models: [] };
 
-  const errors: string[] = [];
+  const warnings: string[] = [];
   const perAgent = await Promise.all(
     targetAgents.map(async (agent) => {
       try {
@@ -530,18 +666,20 @@ export async function listModelsViaOrca(
               : res.error && typeof res.error === "object" && typeof (res.error as { message?: unknown }).message === "string"
                 ? (res.error as { message: string }).message
                 : "orca agent models failed";
-          errors.push(`${agent}: ${msg}`);
+          warnings.push(formatModelCatalogWarning(agent, msg));
           return [];
         }
         return parseOrcaModelList(agent, res);
       } catch (err) {
-        errors.push(`${agent}: ${extractExecErrorDetail(err)}`);
+        warnings.push(formatModelCatalogWarning(agent, extractExecErrorDetail(err)));
         return [];
       }
     }),
   );
   const models = perAgent.flat();
-  return errors.length === 0 ? { models } : { models, error: errors.join("; ") };
+  return warnings.length === 0
+    ? { models }
+    : { models, warnings, error: warnings.join("; ") };
 }
 
 export function buildPairedEnvCommand(args: readonly string[], isWindows: boolean): string {

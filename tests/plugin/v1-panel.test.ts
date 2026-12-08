@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { transformSync } from "esbuild";
 import type { OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { formatModelCatalogWarning } from "../../src/apps/plugin/orca-env.js";
+import { formatPolicyRuleZh } from "../../src/apps/plugin/policy-format.js";
 import {
   buildV1PanelSnapshot,
   jumpToV1Session,
@@ -54,7 +57,10 @@ function findNodes(node: unknown, predicate: (n: RenderedNode) => boolean): Rend
   return out;
 }
 
-function loadV1PanelHarness(requests: Record<string, (payload?: unknown) => unknown>) {
+function loadV1PanelHarness(
+  requests: Record<string, (payload?: unknown) => unknown>,
+  opts: { readonly colorScheme?: "dark" | "light"; readonly saveAsAvailable?: boolean } = {},
+) {
   const src = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
   const { code } = transformSync(src, {
     loader: "tsx",
@@ -74,7 +80,10 @@ function loadV1PanelHarness(requests: Record<string, (payload?: unknown) => unkn
     set: <T,>(a: { value: T }, v: T) => {
       a.value = v;
     },
-    env: { locale: "zh-CN", theme: { colorScheme: "dark" }, client: "desktop" },
+    env: { locale: "zh-CN", theme: { colorScheme: opts.colorScheme ?? "dark" }, client: "desktop" },
+    files: opts.saveAsAvailable
+      ? { saveAs: async () => ({ status: "saved" }) }
+      : undefined,
     plugin: {
       request: async (method: string, payload?: unknown) => {
         const fn = requests[method];
@@ -86,10 +95,14 @@ function loadV1PanelHarness(requests: Record<string, (payload?: unknown) => unkn
     Box: "Box",
     Button: "Button",
     Callout: "Callout",
+    CodeView: "CodeView",
+    Collapsible: "Collapsible",
     EmptyState: "EmptyState",
     Heading: "Heading",
     IconButton: "IconButton",
+    Image: "Image",
     Input: "Input",
+    KeyValue: "KeyValue",
     List: "List",
     ListItem: "ListItem",
     Row: "Row",
@@ -112,11 +125,19 @@ function loadV1PanelHarness(requests: Record<string, (payload?: unknown) => unkn
     },
     mod,
     mod.exports,
-    (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
-      type,
-      props: props ?? {},
-      children: children.flat(),
-    }),
+    (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
+      if (typeof type === "function") {
+        return (type as (p: Record<string, unknown>) => unknown)({
+          ...(props ?? {}),
+          children: children.flat(),
+        });
+      }
+      return {
+        type,
+        props: props ?? {},
+        children: children.flat(),
+      };
+    },
     Symbol.for("Fragment"),
   );
   const Panel = mod.exports["default"] as () => RenderedNode;
@@ -574,8 +595,61 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
   });
 });
 
-describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, config editing, policy test, jump error)", () => {
-  it("renders empty states, populated tabs, host switching, model picker, config save, policy test, and missing-session jump notice", async () => {
+describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / System) panel rendering", () => {
+  it("formats policy rules in plain Chinese and deduplicates model catalog warnings", () => {
+    expect(formatPolicyRuleZh({ when: { risk: "L2" }, then: { action: "human" } })).toEqual({
+      title: "高风险改动（L2 红线）",
+      actionLabel: "人工确认",
+      actionTone: "warning",
+    });
+    expect(
+      formatPolicyRuleZh({
+        when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true },
+        then: { action: "skip" },
+      }),
+    ).toEqual({
+      title: "仅改动文档或变更记录",
+      subtitle: "docs/** · **/*.md · .changeset/**",
+      actionLabel: "跳过审查",
+      actionTone: "neutral",
+    });
+    expect(
+      formatPolicyRuleZh({
+        when: { paths: ["src/kernel/**", "schemas/**"] },
+        then: { action: "review", effort: "xhigh" },
+      }),
+    ).toEqual({
+      title: "涉及关键路径",
+      subtitle: "src/kernel/** · schemas/**",
+      actionLabel: "深度审查 · 超高",
+      actionTone: "accent",
+    });
+    expect(
+      formatPolicyRuleZh({
+        when: { lines_changed: ">800" },
+        then: { action: "review", effort: "xhigh" },
+      }),
+    ).toEqual({
+      title: "单次改动超过 800 行",
+      actionLabel: "深度审查 · 超高",
+      actionTone: "accent",
+    });
+    expect(formatPolicyRuleZh({ default: true, then: { action: "review" } })).toEqual({
+      title: "其余代码改动（兜底）",
+      actionLabel: "标准审查",
+      actionTone: "success",
+    });
+
+    expect(
+      formatModelCatalogWarning(
+        "claude",
+        "claude: The provider did not return a model listing. (model_catalog_unavailable)",
+      ),
+    ).toBe("claude: The provider did not return a model listing. (model_catalog_unavailable)");
+    expect(formatModelCatalogWarning("claude", "Claude: claude: failed")).toBe("claude: failed");
+  });
+
+  it("renders 2-tab main view with PNG brand icons, bottom-right Settings (Models/Policy/System), dry-run, diagnostics copy/export, and host switching", async () => {
     const basePolicy = {
       source: "default" as const,
       path: "/repo/policy/default.yaml",
@@ -591,7 +665,33 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
-      rules: [{ index: 0, when: "default", then: "review" }],
+      rules: [
+        {
+          index: 0,
+          when: "risk=L2",
+          then: "human",
+          title: "高风险改动（L2 红线）",
+          actionLabel: "人工确认",
+          actionTone: "warning" as const,
+        },
+        {
+          index: 1,
+          when: 'paths=["docs/**","**/*.md"] (only)',
+          then: "skip",
+          title: "仅改动文档或变更记录",
+          subtitle: "docs/** · **/*.md",
+          actionLabel: "跳过审查",
+          actionTone: "neutral" as const,
+        },
+        {
+          index: 2,
+          when: "default",
+          then: "review",
+          title: "其余代码改动（兜底）",
+          actionLabel: "标准审查",
+          actionTone: "success" as const,
+        },
+      ],
     };
 
     const hosts = [
@@ -602,27 +702,34 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
     let currentSnap: V1PanelSnapshot = {
       hostId: "local",
       hosts,
-      repos: [{ path: "/repo", name: "owlgate" }],
+      repos: [{ path: "/repo", name: "owlgate / main" }],
       repoRoot: "/repo",
-      pluginVersion: "1.0.1",
-      cliVersion: "1.0.1",
+      pluginVersion: "1.1.0",
+      cliVersion: "1.1.0",
       cliMissing: false,
       cliUpdateAvailable: false,
+      localCliPath: "/home/dev/.local/bin/owlgate",
+      connection: "本机 CLI",
       presence: "online",
       paused: false,
       reviewers: [],
       oracles: [],
       policy: basePolicy,
-      refreshedAt: "2026-12-07T09:50:30Z",
+      refreshedAt: "2026-12-08T02:30:00Z",
     };
 
     const savedPayloads: unknown[] = [];
     const presenceCalls: unknown[] = [];
     const pauseCalls: unknown[] = [];
     const installCalls: unknown[] = [];
+    const checkUpdateCalls: unknown[] = [];
+    const diagCopyCalls: unknown[] = [];
+    const diagExportCalls: unknown[] = [];
+    const diagClearCalls: unknown[] = [];
     const snapshotRequests: unknown[] = [];
 
-    const { Panel, setup } = loadV1PanelHarness({
+    const { Panel, setup, exports: panelExports } = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: "/repo" }),
       "v1.snapshot": (payload) => {
         snapshotRequests.push(payload);
         const req = (payload ?? {}) as { hostId?: string };
@@ -631,9 +738,12 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
             ...currentSnap,
             hostId: "env:Gcp",
             repoRoot: "/remote/owlgate",
-            repos: [{ path: "/remote/owlgate", name: "owlgate" }],
-            cliVersion: "1.0.0",
+            repos: [{ path: "/remote/owlgate", name: "owlgate / main" }],
+            cliVersion: "1.0.1",
+            latestCliVersion: "1.2.0",
             cliUpdateAvailable: true,
+            localCliPath: null,
+            connection: "配对环境 Gcp",
             presence: "resting",
           };
         }
@@ -642,6 +752,8 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       "v1.models.list": (payload) => ({
         ok: true,
         hostId: ((payload as { hostId?: string })?.hostId) ?? "local",
+        warnings: ["claude: claude: The provider did not return a model listing. (model_catalog_unavailable)"],
+        error: "claude: claude: The provider did not return a model listing. (model_catalog_unavailable)",
         models: [
           {
             id: "claude/claude-opus-5-5",
@@ -671,7 +783,7 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       }),
       "v1.config.save": (payload) => {
         savedPayloads.push(payload);
-        return { ok: true, message: "策略配置已保存", snapshot: currentSnap };
+        return { ok: true, message: "配置已保存", snapshot: currentSnap };
       },
       "v1.presence.set": (payload) => {
         presenceCalls.push(payload);
@@ -687,14 +799,44 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       },
       "v1.installCli": (payload) => {
         installCalls.push(payload);
-        return { ok: true, message: "CLI 已更新" };
+        return { ok: true, message: "CLI 已更新", snapshot: currentSnap };
+      },
+      "v1.checkUpdate": (payload) => {
+        checkUpdateCalls.push(payload);
+        return { ok: true, message: "当前已是最新版本（v1.1.0）", snapshot: currentSnap };
+      },
+      "diagnostics.list": () => ({
+        entries: [
+          {
+            at: "2026-12-08T02:29:00Z",
+            level: "warn",
+            source: "worker",
+            event: "v1.models.list",
+            hostId: "local",
+            detail: "claude: The provider did not return a model listing. (model_catalog_unavailable)",
+          },
+        ],
+        reportText:
+          "=== OwlGate Diagnostics ===\nclaude: The provider did not return a model listing. (model_catalog_unavailable)\n",
+      }),
+      "diagnostics.copy": (payload) => {
+        diagCopyCalls.push(payload);
+        return { ok: true };
+      },
+      "diagnostics.export": (payload) => {
+        diagExportCalls.push(payload);
+        return { ok: true, path: "/home/dev/.local/state/owlgate/logs/owlgate-diag.log" };
+      },
+      "diagnostics.clear": (payload) => {
+        diagClearCalls.push(payload);
+        return { ok: true };
       },
       "v1.jump": () => ({ ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE }),
       "v1.policyTest": () => ({
         ok: true,
         action: "review",
-        ruleIndex: 0,
-        reason: "命中默认规则 #0",
+        ruleIndex: 2,
+        reason: "命中兜底审查规则",
         agent: "codex",
         model: "gpt-6.2-astra",
         effort: "high",
@@ -703,19 +845,44 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       }),
     });
 
-    // Render empty states across all 4 tabs
+    // Verify theme-aware PNG brand icons all exist on disk
+    const modelIconPath = panelExports["modelIconPath"] as (a: string, m: string, dark: boolean) => string | null;
+    for (const [agent, model] of [
+      ["claude", "claude-opus-5-5"],
+      ["codex", "gpt-6.2-astra"],
+      ["antigravity", "gemini-3.5-pro"],
+      ["opencode", "deepseek-r1"],
+      ["opencode", "qwen-3"],
+      ["opencode", "grok-3"],
+      ["opencode", "custom-model"],
+    ] as const) {
+      for (const isDark of [true, false]) {
+        const iconPath = modelIconPath(agent, model, isDark);
+        expect(iconPath, `${agent}/${model} dark=${String(isDark)}`).toBeTruthy();
+        expect(existsSync(join(process.cwd(), iconPath!)), iconPath!).toBe(true);
+      }
+    }
+
+    // 1. Main view has ONLY 2 tabs (Reviewer, Oracle) — NO Policy/Config top-level tab
     setup({ subscriptions: [] });
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
     const emptyTree = Panel();
+    const mainTabs = findNodes(emptyTree, (n) => n.type === "Tab");
+    expect(mainTabs.map((t) => t.props["value"])).toEqual(["reviewer", "oracle"]);
     const emptyText = collectText(emptyTree);
-    expect(emptyText).toContain("暂无 Reviewer 记录");
+    expect(emptyText).toContain("暂无审查记录");
     expect(emptyText).toContain("暂无 Oracle 记录");
-    expect(emptyText).toContain("用当前改动试跑");
-    expect(emptyText).toContain("工作区与运行状态");
-    expect(emptyText).toContain("模型候选表");
+    expect(emptyText).toContain("运行中");
+    // Bottom-right Settings gear button exists in footer
+    const settingsGearBtn = findNodes(
+      emptyTree,
+      (n) => n.type === "IconButton" && n.props["icon"] === "settings" && n.props["label"] === "设置",
+    )[0];
+    expect(settingsGearBtn).toBeDefined();
 
-    // Populate Reviewer & Oracle data and press refresh IconButton
+    // 2. Populate Reviewer & Oracle records -> verify plain Chinese badges & PNG brand icons
     currentSnap = {
       ...currentSnap,
       reviewers: [
@@ -765,85 +932,102 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       emptyTree,
       (n) => n.type === "IconButton" && n.props["label"] === "刷新",
     )[0];
-    expect(refreshBtn).toBeDefined();
     await (refreshBtn!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     const populatedTree = Panel();
     const popText = collectText(populatedTree);
-    expect(popText).toContain("feat/ui · PASS");
+    expect(popText).toContain("feat/ui");
     expect(popText).toContain("已仲裁");
-    expect(popText).toContain("18.4k tokens");
+    expect(popText).toContain("18.4k tok");
+    expect(popText).toContain("通过");
     expect(popText).toContain("[方案] v1-oracle-reviewer.md");
-    expect(popText).toContain("25.6k tokens");
+    expect(popText).toContain("25.6k tok");
+    // Verify brand PNG icons rendered on Reviewer & Oracle rows
+    const mainImages = findNodes(populatedTree, (n) => n.type === "Image");
+    expect(mainImages.map((img) => img.props["src"])).toEqual(
+      expect.arrayContaining(["assets/icons/openai-dark.png", "assets/icons/claude.png"]),
+    );
 
-    // Assert strict Orca 1.4.294 component props across rendered tree
-    const allListItems = findNodes(populatedTree, (n) => n.type === "ListItem");
-    expect(allListItems.length).toBeGreaterThan(0);
-    for (const item of allListItems) {
-      expect(item.props["label"]).toBeUndefined();
-      expect(item.props["trailing"]).toBeUndefined();
-    }
-    for (const stack of findNodes(populatedTree, (n) => n.type === "Stack")) {
-      expect(stack.props["padding"]).toBeUndefined();
-    }
-    for (const btn of findNodes(populatedTree, (n) => n.type === "Button")) {
-      expect(["solid", "outline", "ghost", undefined]).toContain(btn.props["variant"]);
-    }
-    for (const heading of findNodes(populatedTree, (n) => n.type === "Heading")) {
-      expect([1, 2, 3, undefined]).toContain(heading.props["level"]);
-    }
-
-    // Click Reviewer row -> jump returns workspace_fallback -> Callout shows "会话已不在 Orca 历史中"
+    // 3. Click Reviewer row -> missing session appears in unified top notice bar
     const revItem = findNodes(populatedTree, (n) => n.type === "ListItem" && collectText(n).includes("feat/ui"))[0];
-    expect(revItem).toBeDefined();
     await (revItem!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     expect(collectText(Panel())).toContain(SESSION_MISSING_MESSAGE);
+    // Dismiss unified notice
+    const dismissBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("关闭"))[0];
+    expect(dismissBtn).toBeDefined();
+    (dismissBtn!.props["onPress"] as () => void)();
 
-    // Click "用当前改动试跑" button -> Callout renders policy test result
-    const testBtn = findNodes(populatedTree, (n) => n.type === "Button" && collectText(n).includes("用当前改动试跑"))[0];
-    expect(testBtn).toBeDefined();
-    await (testBtn!.props["onPress"] as () => Promise<void>)();
-    await Promise.resolve();
-    const afterPolicyText = collectText(Panel());
-    expect(afterPolicyText).toContain("codex/gpt-6.2-astra");
-    expect(afterPolicyText).toContain("跨家族");
-
-    // Interactive model picker & config edits: open Oracle candidate 1, switch model & effort, toggle enforce, save
-    const oracleCandItem = findNodes(
+    // 4. Open Settings via bottom-right gear button -> 3 sub-tabs (models / policy / system)
+    const gearBtn = findNodes(
       Panel(),
-      (n) => n.type === "ListItem" && collectText(n).includes("claude/claude-opus-5-5") && collectText(n).includes("切换"),
+      (n) => n.type === "IconButton" && n.props["icon"] === "settings",
+    )[0]!;
+    (gearBtn.props["onPress"] as () => void)();
+    await Promise.resolve();
+    const settingsTree = Panel();
+    const settingsTabs = findNodes(settingsTree, (n) => n.type === "Tab");
+    expect(settingsTabs.map((t) => t.props["value"])).toEqual(["models", "policy", "system"]);
+    const settingsText = collectText(settingsTree);
+    expect(settingsText).toContain("← 设置");
+    expect(settingsText).toContain("3 个模型");
+    // ZERO yellow Callouts inside Models tab even when partial model catalog warning existed!
+    expect(findNodes(settingsTree, (n) => n.type === "Callout")).toHaveLength(0);
+    expect(settingsText).not.toContain("模型目录读取提示");
+    expect(settingsText).not.toContain("claude: claude:");
+
+    // 5. Open Oracle candidate 1 picker in Models tab -> verify PNG icons & plain Chinese effort
+    const oracleCandItem = findNodes(
+      settingsTree,
+      (n) => n.type === "ListItem" && collectText(n).includes("Claude Opus 5.5") && collectText(n).includes("切换"),
     )[0];
     expect(oracleCandItem).toBeDefined();
     (oracleCandItem!.props["onPress"] as () => void)();
     const pickerTree = Panel();
-    expect(collectText(pickerTree)).toContain("Claude Opus 5.5");
-
+    const pickerImages = findNodes(pickerTree, (n) => n.type === "Image");
+    expect(pickerImages.length).toBeGreaterThan(2);
     const effortSel = findNodes(
       pickerTree,
-      (n) => n.type === "Select" && String(n.props["label"]).includes("Oracle 候选模型 候选 1 思考强度"),
+      (n) => n.type === "Select" && String(n.props["label"]).includes("Oracle 候选 1 思考强度"),
     )[0];
     expect(effortSel).toBeDefined();
     (effortSel!.props["onChange"] as (v: string) => void)("high");
 
+    // 6. Policy tab inside Settings: plain-Chinese rules, dry-run with brand icon, enforce/family/presence/save
+    const policyText = collectText(Panel());
+    expect(policyText).toContain("高风险改动（L2 红线）");
+    expect(policyText).toContain("人工确认");
+    expect(policyText).toContain("仅改动文档或变更记录");
+    expect(policyText).toContain("跳过审查");
+    expect(policyText).toContain("其余代码改动（兜底）");
+    expect(policyText).toContain("标准审查");
+
+    const testBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("试跑当前改动"))[0];
+    expect(testBtn).toBeDefined();
+    await (testBtn!.props["onPress"] as () => Promise<void>)();
+    await Promise.resolve();
+    const afterPolicyTree = Panel();
+    const afterPolicyText = collectText(afterPolicyTree);
+    expect(afterPolicyText).toContain("试跑结果");
+    expect(afterPolicyText).toContain("其余代码改动（兜底）");
+    expect(afterPolicyText).toContain("GPT-6.2 Astra");
+    expect(afterPolicyText).toContain("跨家族");
+
     const enforceSwitch = findNodes(
       Panel(),
-      (n) => n.type === "Switch" && String(n.props["label"]).includes("enforce"),
+      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
     )[0];
     expect(enforceSwitch).toBeDefined();
     (enforceSwitch!.props["onChange"] as (checked: boolean) => void)(false);
 
     const familySel = findNodes(
       Panel(),
-      (n) => n.type === "Select" && n.props["label"] === "Reviewer 家族策略",
+      (n) => n.type === "Select" && n.props["label"] === "跨家族审查策略",
     )[0];
     expect(familySel).toBeDefined();
     (familySel!.props["onChange"] as (v: string) => void)("require_cross");
 
-    const saveBtn = findNodes(
-      Panel(),
-      (n) => n.type === "Button" && collectText(n).includes("保存配置"),
-    )[0];
+    const saveBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0];
     expect(saveBtn).toBeDefined();
     await (saveBtn!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
@@ -859,27 +1043,97 @@ describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, conf
       }),
     );
 
-    // Presence & Pause switches call v1.presence.set and v1.pause.set
-    const presenceSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "托管模式")[0];
+    // Presence (in Policy) & Pause (in footer) work cleanly
+    const presenceSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "休息托管")[0];
     await (presenceSel!.props["onChange"] as (v: string) => Promise<void>)("resting");
     expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", mode: "resting" }));
 
-    const pauseSwitch = findNodes(Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("暂停新派发"))[0];
-    await (pauseSwitch!.props["onChange"] as (checked: boolean) => Promise<void>)(true);
+    const pauseBtn = findNodes(Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0];
+    await (pauseBtn!.props["onPress"] as () => Promise<void>)();
     expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
 
-    // Host switching to paired environment env:Gcp shows CLI update button & triggers v1.installCli
-    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0];
-    expect(hostSel).toBeDefined();
-    await (hostSel!.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
+    // 7. System tab inside Settings: CLI info, Check Update, Reinstall, Diagnostic Logs (export/copy/clear), Prompt Templates
+    const settingsTabCtrl = findNodes(Panel(), (n) => n.type === "Tabs" && n.props["label"] === "设置项")[0]!;
+    (settingsTabCtrl.props["onChange"] as (v: string) => void)("system");
+    await Promise.resolve();
+    await Promise.resolve();
+    const sysTree = Panel();
+    const sysText = collectText(sysTree);
+    expect(sysText).toContain("检查更新");
+    expect(sysText).toContain("重装");
+    expect(sysText).toContain("排查日志");
+    expect(sysText).toContain("提示词模板");
+    expect(sysText).toContain("prompts/reviewer.md");
+    expect(sysText).toContain("prompts/oracle-plan.md");
+    expect(sysText).toContain("prompts/oracle-decide.md");
+    expect(sysText).toContain("prompts/oracle-arbitrate.md");
+
+    const checkBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n).includes("检查更新"))[0]!;
+    await (checkBtn.props["onPress"] as () => Promise<void>)();
+    expect(checkUpdateCalls).toHaveLength(1);
+
+    const copyBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "复制")[0]!;
+    (copyBtn.props["onPress"] as () => void)();
+    await Promise.resolve();
+    expect(diagCopyCalls).toHaveLength(1);
+
+    const exportBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "导出")[0]!;
+    (exportBtn.props["onPress"] as () => void)();
+    await Promise.resolve();
+    expect(diagExportCalls).toHaveLength(1);
+
+    const clearBtn = findNodes(sysTree, (n) => n.type === "IconButton" && n.props["label"] === "清空日志")[0]!;
+    (clearBtn.props["onPress"] as () => void)();
+    await Promise.resolve();
+    expect(diagClearCalls).toHaveLength(1);
+
+    // Assert strict Orca 1.4.294 component props across rendered settings tree
+    for (const tree of [populatedTree, pickerTree, sysTree]) {
+      for (const item of findNodes(tree, (n) => n.type === "ListItem")) {
+        expect(item.props["label"]).toBeUndefined();
+        expect(item.props["trailing"]).toBeUndefined();
+      }
+      for (const stack of findNodes(tree, (n) => n.type === "Stack")) {
+        expect(stack.props["padding"]).toBeUndefined();
+      }
+      for (const btn of findNodes(tree, (n) => n.type === "Button")) {
+        expect(["solid", "outline", "ghost", undefined]).toContain(btn.props["variant"]);
+        // Button must only contain text children (never nested JSX elements like Row/Image)
+        for (const child of btn.children) {
+          expect(typeof child === "string" || typeof child === "number" || child == null).toBe(true);
+        }
+      }
+      for (const img of findNodes(tree, (n) => n.type === "Image")) {
+        expect(img.props["size"]).toBe("full");
+        expect(img.props["fit"]).toBe("contain");
+        expect(img.props["width"]).toBeUndefined();
+        expect(img.props["height"]).toBeUndefined();
+      }
+      const iconBoxes = findNodes(
+        tree,
+        (n) => n.type === "Box" && n.props["width"] === 18 && n.props["height"] === 18 && n.props["shrink"] === false,
+      );
+      expect(iconBoxes.length).toBe(findNodes(tree, (n) => n.type === "Image").length);
+      for (const heading of findNodes(tree, (n) => n.type === "Heading")) {
+        expect([1, 2, 3, undefined]).toContain(heading.props["level"]);
+      }
+    }
+
+    // 8. Host switching to paired environment env:Gcp shows compact upgrade button targeting latestCliVersion (1.2.0) & triggers v1.installCli
+    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    await (hostSel.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
     expect(snapshotRequests.some((r) => (r as { hostId?: string })?.hostId === "env:Gcp")).toBe(true);
     const remoteTree = Panel();
-    expect(collectText(remoteTree)).toContain("升级 v1.0.1");
-    const upgradeBtn = findNodes(remoteTree, (n) => n.type === "Button" && collectText(n).includes("升级 v1.0.1"))[0];
+    expect(collectText(remoteTree)).toContain("升级至 v1.2.0");
+    const upgradeBtn = findNodes(
+      remoteTree,
+      (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI 至 v1.2.0"),
+    )[0]!;
     expect(upgradeBtn).toBeDefined();
-    await (upgradeBtn!.props["onPress"] as () => Promise<void>)();
-    expect(installCalls[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp", versionTag: "v1.0.1" }));
+    expect(collectText(upgradeBtn)).toBe("升级");
+    await (upgradeBtn.props["onPress"] as () => Promise<void>)();
+    expect(installCalls[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp", versionTag: "v1.2.0" }));
   });
 });
