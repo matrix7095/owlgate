@@ -10,6 +10,7 @@ import {
   listPairedEnvReposAsync,
   normalizeVersion,
   PLUGIN_VERSION,
+  reconcileActiveRepoIntoProjects,
   runCliOnPairedEnv,
   type HostApiBridge,
   type RemoteCliResult,
@@ -407,20 +408,16 @@ export async function buildPairedEnvSnapshot(
       ? { ...h, reachable: true, stale: false, errorMessage: null }
       : h,
   );
-  const baseRepos =
-    effectiveRepo && !repos.some((r) => r.path === effectiveRepo)
-      ? [{ path: effectiveRepo, name: basename(effectiveRepo.replace(/[\\/]+$/, "")) || effectiveRepo }, ...repos]
-      : repos;
   const activeRepoOverride =
     policy?.layers !== undefined
       ? Boolean(policy.layers.repo)
       : policy?.source === "repo"
         ? true
         : undefined;
-  const effectiveRepos =
-    effectiveRepo && activeRepoOverride !== undefined
-      ? baseRepos.map((r) => (r.path === effectiveRepo ? { ...r, hasOverride: activeRepoOverride } : r))
-      : baseRepos;
+  const effectiveRepos = reconcileActiveRepoIntoProjects(repos, effectiveRepo, {
+    activePolicyRepoPath: policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null),
+    activeRepoOverride,
+  });
 
   return {
     hostId: options.hostId,

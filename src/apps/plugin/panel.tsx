@@ -580,6 +580,32 @@ function abbreviateHomePath(p: string): string {
     .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");
 }
 
+function normalizeScopePath(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:[\\/]/.test(trimmed) ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+}
+
+function canonicalizeScopeKey(
+  rawScope: string,
+  repos: readonly { readonly path: string; readonly aliasPaths?: readonly string[] }[],
+): string {
+  if (!rawScope || rawScope === GLOBAL_SCOPE) return GLOBAL_SCOPE;
+  const norm = normalizeScopePath(rawScope);
+  const exact = repos.find((r) => r.path === rawScope || normalizeScopePath(r.path) === norm);
+  if (exact) return exact.path;
+  const aliased = repos.find((r) =>
+    r.aliasPaths?.some((a) => a === rawScope || normalizeScopePath(a) === norm),
+  );
+  return aliased ? aliased.path : rawScope;
+}
+
+function formatRepoPolicyFilePath(scopeRoot: string, layerRepoPath: string | null | undefined): string {
+  if (layerRepoPath && layerRepoPath.trim()) return abbreviateHomePath(layerRepoPath);
+  const sep = /^[A-Za-z]:[\\/]/.test(scopeRoot) ? "\\" : "/";
+  const base = scopeRoot.replace(/[\\/]+$/, "");
+  return abbreviateHomePath(`${base}${sep}.owlgate${sep}policy.yaml`);
+}
+
 function applySnapshot(
   next: V1PanelSnapshot,
   fromPush = false,
@@ -603,7 +629,9 @@ function applySnapshot(
   }
   set(selectedRepoAtom, next.repoRoot ?? "");
   set(loadingAtom, false);
-  const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const rawScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const curScope = canonicalizeScopeKey(rawScope, next.repos ?? []);
+  if (curScope !== rawScope) set(settingsScopeAtom, curScope);
   const prevScoped = read(scopedPolicyAtom);
   const preserveScoped = Boolean(
     prevScoped && prevScoped.hostId === nextHost && prevScoped.scopeKey === curScope,
@@ -1250,7 +1278,7 @@ export default function Panel() {
   }));
 
   const rawRepos = snap?.repos ?? [];
-  const scopeKey = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const scopeKey = canonicalizeScopeKey(read(settingsScopeAtom) || GLOBAL_SCOPE, rawRepos);
   const isGlobalScope = scopeKey === GLOBAL_SCOPE;
   const scopeRepoRoot = isGlobalScope ? null : scopeKey;
   const pendingScope = read(pendingScopeAtom);
@@ -2216,6 +2244,11 @@ export default function Panel() {
                 else applyScopeSwitch(nextScope);
               }}
             />
+            {!isGlobalScope ? (
+              <Text size="xs" muted truncate>
+                {`策略文件：${formatRepoPolicyFilePath(scopeKey, activePol?.layers?.repo)}`}
+              </Text>
+            ) : null}
 
             {pendingScope ? (
               <Box {...RESULT_BOX}>

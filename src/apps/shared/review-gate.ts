@@ -81,6 +81,13 @@ function buildGlobalNotice(
       notifyBody: `全局策略 ${globalPath} 包含放宽项：${policyRes.globalRelaxations.join("；")}`,
     };
   }
+  if (policyRes.inheritedRepoRelaxations && policyRes.inheritedRepoRelaxations.length > 0) {
+    const repoPath = policyRes.layers.repo ?? "主仓 .owlgate/policy.yaml";
+    return {
+      notifyTitle: "owlgate: 主仓策略已放宽默认门禁",
+      notifyBody: `继承的主仓策略 ${repoPath} 包含放宽项：${policyRes.inheritedRepoRelaxations.join("；")}`,
+    };
+  }
   return null;
 }
 

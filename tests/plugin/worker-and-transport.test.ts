@@ -16,6 +16,7 @@ import {
   buildPairedEnvCommand,
   clearOrcaEnvCaches,
   clearSyncTerminals,
+  collapseWorktreesToProjects,
   DNS_RESULT_ORDER_FLAG,
   ensureLocalCliAutoInstalled,
   extractMarkedCliJson,
@@ -30,6 +31,7 @@ import {
   parseOrcaModelList,
   PLUGIN_VERSION,
   readOrcaEnvironmentsFile,
+  reconcileActiveRepoIntoProjects,
   resolveInstallChunkSize,
   resolveOrcaExecSpec,
   resolvePairedEnvViaHostApi,
@@ -39,10 +41,11 @@ import {
   type HostApiBridge,
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
+import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
 import { mergeScopedPolicyOverlays } from "../../src/apps/plugin/policy-scope-store.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildV1PanelSnapshot, runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
@@ -3031,7 +3034,265 @@ if (args[0] === "worktree" && args[1] === "list") {
       },
     );
     expect(fromCollapsedWts).toEqual([
-      { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
+      {
+        path: "/home/dev/workspace/matrix-script",
+        name: "matrix-script",
+        aliasPaths: [
+          "/home/dev/orca/workspaces/matrix-script/fix-ci",
+          "/home/dev/orca/workspaces/matrix-script/hamlet",
+        ],
+      },
     ]);
+  });
+
+  it("F2: collapseWorktreesToProjects unifies repoId main + projectId child, separates distinct same-name ID-less repos, and collapses linked local worktrees", () => {
+    // 1. Main row carries only repoId + displayName="main" while child carries repoId + projectId + project="owlgate"
+    const unified = collapseWorktreesToProjects([
+      {
+        id: "repo-1::main",
+        path: "/home/dev/repos/owlgate",
+        displayName: "main",
+        repoId: "repo-1",
+        isMainWorktree: true,
+      },
+      {
+        id: "repo-1::flatworm",
+        path: "/home/dev/orca/workspaces/owlgate/flatworm",
+        displayName: "flatworm",
+        repoId: "repo-1",
+        projectId: "github:matrix7095/owlgate",
+        project: "owlgate",
+      },
+    ]);
+    expect(unified).toEqual([
+      {
+        path: "/home/dev/repos/owlgate",
+        name: "owlgate",
+        aliasPaths: ["/home/dev/orca/workspaces/owlgate/flatworm"],
+      },
+    ]);
+
+    // 2. Two distinct ID-less repos with the same leaf/name stay separate and get disambiguated labels
+    const sameName = collapseWorktreesToProjects([
+      { path: "/owner-a/api", name: "api" },
+      { path: "/owner-b/api", name: "api" },
+    ]);
+    expect(sameName).toEqual([
+      { path: "/owner-a/api", name: "api (owner-a)" },
+      { path: "/owner-b/api", name: "api (owner-b)" },
+    ]);
+
+    // 3. Local resolvePrimaryRoot collapses custom-path linked child into primary checkout
+    const byPrimary = collapseWorktreesToProjects(
+      [
+        { path: "/repos/app", name: "app" },
+        { path: "/tmp/custom-child", name: "custom-child" },
+      ],
+      { resolvePrimaryRoot: (p) => (p === "/tmp/custom-child" ? "/repos/app" : null) },
+    );
+    expect(byPrimary).toEqual([
+      { path: "/repos/app", name: "app", aliasPaths: ["/tmp/custom-child"] },
+    ]);
+  });
+
+  it("F3 & F1 Case B: reconciles active child worktrees without duplicates on paired & local snapshots and binds child overrides cleanly", async () => {
+    const hosts = [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, envName: "Gcp", reachable: true, stale: false }];
+    const baseProject = [{ path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/fix"] }];
+    const mkStatus = (repoLayer: string | null) => ({
+      ok: true as const,
+      output: {
+        schema_version: 1 as const,
+        ok: true,
+        command: "status",
+        protocol_version: 1 as const,
+        data: {
+          cliVersion: PLUGIN_VERSION,
+          presence: "online",
+          paused: false,
+          reviewers: [],
+          oracles: [],
+          policy: {
+            ok: true,
+            source: repoLayer ? "repo" : "global",
+            path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
+            layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+            hashes: { global: "h1", repo: repoLayer ? "h2" : null },
+            policy: {
+              version: 1,
+              enforce: true,
+              roles: {
+                oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+                reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+              },
+              review: { reviewer_family: "prefer_cross" },
+              rules: [{ default: null, then: { action: "review" } }],
+            },
+          },
+        },
+      },
+    });
+
+    // 1. Paired snapshot with active covered child inheriting primary -> 1 option pointing to /repos/app (no duplicate `fix`)
+    const snapInherited = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/worktrees/app/fix",
+      ops: {
+        listRepos: async () => baseProject,
+        runRemote: async () => mkStatus("/repos/app/.owlgate/policy.yaml"),
+      },
+    });
+    expect(snapInherited.repos).toEqual([
+      { path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/fix"], hasOverride: true },
+    ]);
+
+    // 2. Paired snapshot where active child owns its OWN policy -> 1 option bound to child, with primary in aliasPaths
+    const snapChildOwned = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/worktrees/app/fix",
+      ops: {
+        listRepos: async () => baseProject,
+        runRemote: async () => mkStatus("/worktrees/app/fix/.owlgate/policy.yaml"),
+      },
+    });
+    expect(snapChildOwned.repos).toEqual([
+      { path: "/worktrees/app/fix", name: "app", aliasPaths: ["/repos/app"], hasOverride: true },
+    ]);
+
+    // 3. Unrelated active standalone repo is preserved alongside projects
+    const withStandalone = reconcileActiveRepoIntoProjects(baseProject, "/other/standalone", {
+      activeRepoOverride: false,
+    });
+    expect(withStandalone.map((r) => ({ name: r.name, path: r.path }))).toEqual([
+      { name: "standalone", path: "/other/standalone" },
+      { name: "app", path: "/repos/app" },
+    ]);
+
+    // 4. Local buildV1PanelSnapshot with real git primary + linked child both having different .owlgate/policy.yaml files
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-f1-case-b-"));
+    try {
+      const primary = join(dir, "app");
+      const child = join(dir, "app-child");
+      mkdirSync(primary, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: primary, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: primary });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: primary });
+      writeFileSync(join(primary, "README.md"), "# app\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: primary });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: primary, stdio: "ignore" });
+      execFileSync("git", ["worktree", "add", "-b", "feat/child", child], { cwd: primary, stdio: "ignore" });
+      const realPrimary = realpathSync(primary);
+      const realChild = realpathSync(child);
+      mkdirSync(join(realPrimary, ".owlgate"), { recursive: true });
+      mkdirSync(join(realChild, ".owlgate"), { recursive: true });
+      writeFileSync(join(realPrimary, ".owlgate", "policy.yaml"), "review:\n  max_rounds: 9\n", "utf8");
+      writeFileSync(join(realChild, ".owlgate", "policy.yaml"), "review:\n  max_rounds: 4\n", "utf8");
+
+      const fake = createFakeOrca({
+        workspaces: [{ id: "ws-child", path: realChild }],
+        activeWorkspaceId: "ws-child",
+      });
+      const origCall = fake.api.host.call;
+      fake.api.host.call = async (method, params) => {
+        if (method === "project.list") {
+          return {
+            projects: [{ id: "github:u/app", name: "app", kind: "git", hostId: "local", path: realPrimary }],
+            truncated: false,
+          };
+        }
+        return origCall(method, params);
+      };
+      const localSnap = await buildV1PanelSnapshot(fake.api, {
+        v1DbPath: join(dir, "owlgate.v1.sqlite"),
+        repoRoot: realChild,
+      });
+      expect(localSnap.repos).toHaveLength(1);
+      expect(localSnap.repos[0]!.path).toBe(realChild);
+      expect(localSnap.repos[0]!.aliasPaths).toContain(realPrimary);
+      expect(localSnap.repos[0]!.hasOverride).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F4: authoritative project.list returning only hidden projects does not fall back to workspace.list, while Host API <1.7 falls back", async () => {
+    // 1. Paired host: project.list returns only hidden projects -> [] with 0 workspace.list calls
+    clearOrcaEnvCaches();
+    let workspaceListCalls = 0;
+    const allHiddenHostApi: HostApiBridge = {
+      has: (m) => m === "project.list" || m === "workspace.list",
+      call: async (method) => {
+        if (method === "project.list") {
+          return {
+            projects: [
+              { id: "github:u/secret", name: "secret", kind: "git", hostId: "runtime:rt-gcp", path: "/remote/secret", hidden: true },
+            ],
+            truncated: false,
+          };
+        }
+        if (method === "workspace.list") {
+          workspaceListCalls += 1;
+          return { workspaces: [{ id: "w1", hostId: "runtime:rt-gcp", path: "/remote/secret", projectId: "github:u/secret" }] };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const pairedHidden = await listPairedEnvReposAsync("Gcp", "orca", async () => ({}), {
+      hostApi: allHiddenHostApi,
+      runtimeId: "rt-gcp",
+    });
+    expect(pairedHidden).toEqual([]);
+    expect(workspaceListCalls).toBe(0);
+
+    // 2. Local host: project.list returns only hidden projects -> repos stays [] (active hidden workspace not re-added)
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-f4-hidden-"));
+    try {
+      const fake = createFakeOrca({
+        workspaces: [{ id: "ws-secret", path: "/local/secret" }],
+        activeWorkspaceId: "ws-secret",
+      });
+      const origCall = fake.api.host.call;
+      fake.api.host.call = async (method, params) => {
+        if (method === "project.list") {
+          return {
+            projects: [{ id: "github:u/secret", name: "secret", kind: "git", hostId: "local", path: "/local/secret", hidden: true }],
+            truncated: false,
+          };
+        }
+        if (method === "workspace.list") {
+          return { workspaces: [{ id: "ws-secret", path: "/local/secret", projectId: "github:u/secret" }] };
+        }
+        return origCall(method, params);
+      };
+      const hiddenSnap = await buildV1PanelSnapshot(fake.api, {
+        v1DbPath: join(dir, "owlgate.v1.sqlite"),
+        repoRoot: "/local/secret",
+      });
+      expect(hiddenSnap.repos).toEqual([]);
+
+      // 3. Host API < 1.7 (host.has("project.list") === false) still falls back to collapsed workspace.list
+      fake.api.host.has = (m) => m !== "project.list";
+      fake.api.host.call = async (method, params) => {
+        if (method === "workspace.list") {
+          return {
+            workspaces: [
+              { id: "ws-a", path: "/home/dev/orca/workspaces/demo/wt-1", project: "demo", projectId: "github:u/demo" },
+              { id: "ws-b", path: "/home/dev/demo", project: "demo", projectId: "github:u/demo" },
+            ],
+          };
+        }
+        return origCall(method, params);
+      };
+      const legacySnap = await buildV1PanelSnapshot(fake.api, {
+        v1DbPath: join(dir, "owlgate.v1.sqlite"),
+        repoRoot: "/home/dev/orca/workspaces/demo/wt-1",
+      });
+      expect(legacySnap.repos.map((r) => ({ name: r.name, path: r.path }))).toEqual([
+        { name: "demo", path: "/home/dev/demo" },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

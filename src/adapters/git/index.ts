@@ -164,6 +164,25 @@ function readOriginUrlFromConfigFile(
   return { found: false, url: null };
 }
 
+export function resolvePrimaryRepoRoot(repoRoot: string): string | null {
+  try {
+    const linked = readLinkedGitDirs(repoRoot);
+    if (!linked || linked.gitDir === linked.commonDir) return null;
+    if (basename(linked.commonDir) !== ".git") return null;
+    const primary = dirname(linked.commonDir);
+    const norm = (p: string) => {
+      const r = resolve(p);
+      return process.platform === "win32" ? r.toLowerCase() : r;
+    };
+    if (norm(primary) === norm(repoRoot)) return null;
+    const primaryDotGit = join(primary, ".git");
+    if (!existsSync(primaryDotGit) || !statSync(primaryDotGit).isDirectory()) return null;
+    return primary;
+  } catch {
+    return null;
+  }
+}
+
 export function resolvePrimaryRepoName(repoRoot: string): string {
   const dotGit = join(repoRoot, ".git");
   try {

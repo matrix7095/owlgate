@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
   computePolicyFileHash,
   loadPolicy,
   parsePolicyOverlayFile,
-  POLICY_REL_PATH,
+  resolveEffectiveRepoPolicyPath,
   resolveGlobalPolicyPath,
 } from "../../../adapters/fs/policy.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
@@ -168,7 +168,7 @@ export function handleV1Status(
       }
       const globalPolicyPath = resolveGlobalPolicyPath(ctx.env);
       if (globalPolicyPath) {
-        const repoPolicyPath = targetRoot ? join(targetRoot, POLICY_REL_PATH) : null;
+        const repoPolicyPath = targetRoot ? resolveEffectiveRepoPolicyPath(targetRoot) : null;
         const repoHash = computePolicyFileHash(repoPolicyPath);
         const exists = existsSync(globalPolicyPath);
         if (!exists) {

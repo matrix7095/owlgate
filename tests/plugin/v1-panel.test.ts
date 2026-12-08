@@ -2673,4 +2673,87 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(gcpTxt).toContain("远端 Gcp CLI 版本过旧");
     expect(gcpTxt).not.toContain("Cursor");
   });
+
+  it("F3: canonicalizes persisted child or primary settingsScope via aliasPaths without duplicate options and shows explicit 策略文件 path", async () => {
+    const mkPol = (repoLayer: string) => ({
+      source: "repo" as const,
+      path: repoLayer,
+      enforce: true,
+      reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+      hashes: { global: "h-g", repo: "h-r" },
+      review: {
+        reviewer_family: "prefer_cross" as const,
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+    const hosts = [{ hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false }];
+    const snapPrimaryBound: V1PanelSnapshot = {
+      hostId: "local",
+      hosts,
+      repos: [{ path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/fix"], hasOverride: true }],
+      repoRoot: "/worktrees/app/fix",
+      pluginVersion: "1.7.2",
+      cliVersion: "1.7.2",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: mkPol("/repos/app/.owlgate/policy.yaml"),
+      globalPolicy: mkPol("/repos/app/.owlgate/policy.yaml"),
+      refreshedAt: "2026-12-08T10:00:00Z",
+    };
+    const snapChildBound: V1PanelSnapshot = {
+      ...snapPrimaryBound,
+      repos: [{ path: "/worktrees/app/fix", name: "app", aliasPaths: ["/repos/app"], hasOverride: true }],
+      policy: mkPol("/worktrees/app/fix/.owlgate/policy.yaml"),
+    };
+    let currentSnap = snapPrimaryBound;
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-fix", repoRoot: "/worktrees/app/fix" }),
+      "v1.snapshot": () => currentSnap,
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+      "diagnostics.list": () => ({ entries: [], reportText: "" }),
+      "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
+    });
+    const flush = async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    };
+
+    h.setup({ subscriptions: [] });
+    await flush();
+    selectMainTab(h.Panel(), "settings");
+    await flush();
+
+    // 1. Initial child-alias repoRoot canonicalizes to primary /repos/app with 0 duplicate options
+    const scopeSel1 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    const opts1 = scopeSel1.props["options"] as readonly { value: string; label: string }[];
+    expect(opts1.map((o) => o.value)).toEqual(["__global__", "/repos/app"]);
+
+    // Selecting /repos/app shows explicit 策略文件 line pointing to /repos/app/.owlgate/policy.yaml
+    (scopeSel1.props["onChange"] as (v: string) => void)("/repos/app");
+    await flush();
+    expect(collectText(h.Panel())).toContain("策略文件：");
+    expect(collectText(h.Panel())).toContain("app/.owlgate/policy.yaml");
+
+    // 2. Snapshot switches to child-owned override -> persisted /repos/app remaps bidirectionally to /worktrees/app/fix with 0 duplicates
+    currentSnap = snapChildBound;
+    h.emit("v1.snapshot.updated", snapChildBound);
+    await flush();
+    const scopeSel2 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    const opts2 = scopeSel2.props["options"] as readonly { value: string; label: string }[];
+    expect(opts2.map((o) => o.value)).toEqual(["__global__", "/worktrees/app/fix"]);
+    expect(scopeSel2.props["value"]).toBe("/worktrees/app/fix");
+    expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
+  });
 });

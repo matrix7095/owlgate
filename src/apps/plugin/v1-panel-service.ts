@@ -13,12 +13,13 @@ import {
   loadBundledL2Rules,
   loadPolicy,
   POLICY_REL_PATH,
+  resolveEffectiveRepoPolicyPath,
   resolvePolicyForHook,
   type PolicyLayerRawOverride,
 } from "../../adapters/fs/policy.js";
 import { applyPolicyPatch } from "../../adapters/fs/policy-writer.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
-import { resolveRepoRoot } from "../../adapters/git/index.js";
+import { resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
@@ -39,6 +40,7 @@ import {
   listWorktreeAgentsAsync,
   normalizeProjectListToRepos,
   PLUGIN_VERSION,
+  reconcileActiveRepoIntoProjects,
   resolveLocalCliPath,
   type ModelOptionView,
   type RepoOptionView,
@@ -407,6 +409,7 @@ async function listLocalWorkspacesSafe(
   const pathsById = new Map<string, string>();
   const coveredPaths = new Set<string>();
   const localWorkspaces: Array<{
+    readonly id?: string;
     readonly path: string;
     readonly name?: string;
     readonly project?: string | null;
@@ -432,8 +435,8 @@ async function listLocalWorkspacesSafe(
       const isLocal = !w.hostId || w.hostId === "local";
       if (!isLocal || seenPaths.has(w.path)) continue;
       seenPaths.add(w.path);
-      if (norm) coveredPaths.add(norm);
       localWorkspaces.push({
+        ...(w.id ? { id: w.id } : {}),
         path: w.path,
         ...(w.name ? { name: w.name } : {}),
         ...(w.project !== undefined ? { project: w.project } : {}),
@@ -444,6 +447,7 @@ async function listLocalWorkspacesSafe(
   }
 
   let repos: RepoOptionView[] = [];
+  let authoritativeProjects = false;
   if (opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"))) {
     try {
       const listedProjects = (await orca.host.call("project.list", {})) as {
@@ -456,19 +460,114 @@ async function listLocalWorkspacesSafe(
           readonly hidden?: boolean;
         }[];
       } | null;
-      const localProjects = (listedProjects?.projects ?? []).filter(
-        (p) => Boolean(p?.path) && !p.hidden && (!p.hostId || p.hostId === "local"),
+      const allLocalProjects = (listedProjects?.projects ?? []).filter(
+        (p) => Boolean(p?.path) && (!p.hostId || p.hostId === "local"),
       );
-      repos = normalizeProjectListToRepos(localProjects);
-      for (const r of repos) {
-        const norm = normalizeWorktreePath(r.path);
-        if (norm) coveredPaths.add(norm);
+      if (allLocalProjects.length > 0) {
+        authoritativeProjects = true;
+        const projectRawName = (p: { readonly name?: string; readonly path?: string }): string => {
+          const explicit = p.name?.trim();
+          if (explicit) return explicit.toLowerCase();
+          const cleaned = (p.path ?? "").replace(/[\\/]+$/, "");
+          return (cleaned.split(/[\\/]/).pop() ?? "").toLowerCase();
+        };
+        const projectNameCounts = new Map<string, number>();
+        for (const p of allLocalProjects) {
+          const rn = projectRawName(p);
+          if (rn) projectNameCounts.set(rn, (projectNameCounts.get(rn) ?? 0) + 1);
+        }
+        const hiddenIds = new Set<string>();
+        const hiddenNormPaths = new Set<string>();
+        const hiddenUniqueNames = new Set<string>();
+        const visibleIdByNormPath = new Map<string, string>();
+        const visibleUniqueNameByNormPath = new Map<string, string>();
+        for (const p of allLocalProjects) {
+          const normP = p.path ? normalizeWorktreePath(p.path) : "";
+          const rn = projectRawName(p);
+          const isUniqueName = Boolean(rn && projectNameCounts.get(rn) === 1);
+          if (p.hidden === true) {
+            if (p.id) hiddenIds.add(p.id);
+            if (normP) {
+              hiddenNormPaths.add(normP);
+              coveredPaths.add(normP);
+            }
+            if (isUniqueName) hiddenUniqueNames.add(rn);
+          } else if (normP) {
+            if (p.id) visibleIdByNormPath.set(normP, p.id);
+            if (isUniqueName) visibleUniqueNameByNormPath.set(normP, rn);
+            coveredPaths.add(normP);
+          }
+        }
+        const normalized = normalizeProjectListToRepos(allLocalProjects);
+        const wsByProjectId = new Map<string, string[]>();
+        const wsByPrimaryNorm = new Map<string, string[]>();
+        const wsByUniqueName = new Map<string, string[]>();
+        for (const w of localWorkspaces) {
+          const normW = normalizeWorktreePath(w.path);
+          const primary = resolvePrimaryRepoRoot(w.path);
+          const normPrimary = primary ? normalizeWorktreePath(primary) : "";
+          const wProjName = (w.project ?? "").trim().toLowerCase();
+          if (
+            (w.projectId && hiddenIds.has(w.projectId)) ||
+            (normPrimary && hiddenNormPaths.has(normPrimary)) ||
+            (normW && hiddenNormPaths.has(normW)) ||
+            (!w.projectId && !normPrimary && wProjName && hiddenUniqueNames.has(wProjName))
+          ) {
+            if (normW) coveredPaths.add(normW);
+            continue;
+          }
+          if (w.projectId) {
+            const list = wsByProjectId.get(w.projectId) ?? [];
+            list.push(w.path);
+            wsByProjectId.set(w.projectId, list);
+          }
+          if (normPrimary) {
+            const list = wsByPrimaryNorm.get(normPrimary) ?? [];
+            list.push(w.path);
+            wsByPrimaryNorm.set(normPrimary, list);
+          }
+          if (!w.projectId && !normPrimary && wProjName && projectNameCounts.get(wProjName) === 1) {
+            const list = wsByUniqueName.get(wProjName) ?? [];
+            list.push(w.path);
+            wsByUniqueName.set(wProjName, list);
+          }
+        }
+        repos = normalized.map((r) => {
+          const normR = normalizeWorktreePath(r.path);
+          const pid = normR ? visibleIdByNormPath.get(normR) : undefined;
+          const uniqueName = normR ? visibleUniqueNameByNormPath.get(normR) : undefined;
+          const rawAliases = [
+            ...(pid ? (wsByProjectId.get(pid) ?? []) : []),
+            ...(normR ? (wsByPrimaryNorm.get(normR) ?? []) : []),
+            ...(uniqueName ? (wsByUniqueName.get(uniqueName) ?? []) : []),
+          ];
+          const seenAlias = new Set<string>([normR]);
+          const aliases: string[] = [];
+          for (const a of rawAliases) {
+            const na = normalizeWorktreePath(a);
+            if (!na || seenAlias.has(na)) continue;
+            seenAlias.add(na);
+            coveredPaths.add(na);
+            aliases.push(a);
+          }
+          return aliases.length > 0 ? { ...r, aliasPaths: aliases } : r;
+        });
       }
     } catch {
     }
   }
-  if (repos.length === 0) {
-    repos = collapseWorktreesToProjects(localWorkspaces);
+  if (!authoritativeProjects) {
+    repos = collapseWorktreesToProjects(localWorkspaces, {
+      resolvePrimaryRoot: resolvePrimaryRepoRoot,
+    });
+    for (const r of repos) {
+      const nr = normalizeWorktreePath(r.path);
+      if (nr) coveredPaths.add(nr);
+      for (const a of r.aliasPaths ?? []) {
+        const na = normalizeWorktreePath(a);
+        if (na) coveredPaths.add(na);
+      }
+    }
   }
   return { pathsById, repos, coveredPaths };
 }
@@ -676,7 +775,7 @@ export function saveLocalPolicyPatch(
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
   try {
     const repoRoot = resolveRepoRoot(repoPath);
-    const policyPath = join(repoRoot, POLICY_REL_PATH);
+    const policyPath = resolveEffectiveRepoPolicyPath(repoRoot);
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
 
@@ -931,19 +1030,32 @@ export async function buildV1PanelSnapshot(
       }
     }
 
-    const baseRepos = options.repos ?? wsScan.repos;
-    const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
-    const normRepoRoot = repoRoot ? normalizeWorktreePath(repoRoot) : "";
-    const repoAlreadyCovered = Boolean(
-      repoRoot &&
-        (baseRepos.some((r) => r.path === repoRoot || (normRepoRoot && normalizeWorktreePath(r.path) === normRepoRoot)) ||
-          (normRepoRoot && baseRepos.length > 0 && wsScan.coveredPaths.has(normRepoRoot))),
-    );
-    const repos: RepoOptionView[] = (
-      repoRoot && !repoAlreadyCovered
-        ? [{ path: repoRoot, name: basename(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos]
-        : [...baseRepos]
-    ).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync(join(r.path, POLICY_REL_PATH)) }));
+    const rawBaseRepos = options.repos ?? wsScan.repos;
+    const repoRoot = options.repoRoot ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const primaryOfActive = repoRoot ? resolvePrimaryRepoRoot(repoRoot) : null;
+    const normPrimaryOfActive = primaryOfActive ? normalizeWorktreePath(primaryOfActive) : "";
+    const linkedBaseRepos =
+      repoRoot && normPrimaryOfActive
+        ? rawBaseRepos.map((r) =>
+            normalizeWorktreePath(r.path) === normPrimaryOfActive
+              ? {
+                  ...r,
+                  aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), repoRoot])),
+                }
+              : r,
+          )
+        : rawBaseRepos;
+    const activeEffectivePolicyPath = repoRoot ? resolveEffectiveRepoPolicyPath(repoRoot) : null;
+    const activeHasRepoPolicy = Boolean(activeEffectivePolicyPath && existsSync(activeEffectivePolicyPath));
+    const reconciled = reconcileActiveRepoIntoProjects(linkedBaseRepos, repoRoot, {
+      activePolicyRepoPath: activeHasRepoPolicy ? activeEffectivePolicyPath : null,
+      activeRepoOverride: repoRoot ? activeHasRepoPolicy : undefined,
+      coveredPaths: wsScan.coveredPaths,
+    });
+    const repos: RepoOptionView[] = reconciled.map((r) => ({
+      ...r,
+      hasOverride: r.hasOverride ?? existsSync(resolveEffectiveRepoPolicyPath(r.path)),
+    }));
     const hosts: readonly HostOptionView[] =
       options.hosts && options.hosts.length > 0
         ? options.hosts

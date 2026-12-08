@@ -1,12 +1,11 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
   computePolicyFileHash,
   loadPolicy,
   parsePolicyOverlayFile,
-  POLICY_REL_PATH,
+  resolveEffectiveRepoPolicyPath,
   resolveGlobalPolicyPath,
 } from "../../../adapters/fs/policy.js";
 import {
@@ -91,7 +90,7 @@ export async function handleConfig(
       return errorOutput("config", "POLICY_CONFIG_ERROR", "Unable to resolve global policy path (no HOME, XDG_CONFIG_HOME, APPDATA, or OWLGATE_GLOBAL_POLICY_PATH set).", 2);
     }
     const targetPath =
-      scope === "global" ? globalPolicyPath! : join(resolveRequiredRepoRoot(), POLICY_REL_PATH);
+      scope === "global" ? globalPolicyPath! : resolveEffectiveRepoPolicyPath(resolveRequiredRepoRoot());
     const res = okOutput("config", { scope, path: targetPath, exists: existsSync(targetPath) });
     return { ...res, plainText: `${targetPath}\n` };
   }
@@ -104,7 +103,7 @@ export async function handleConfig(
       return errorOutput("config", "INVALID_SCOPE", `Invalid --scope "${scope}". Expected: effective | global | repo.`, 2);
     }
     const resolvedRepoRoot = scope === "repo" ? resolveRequiredRepoRoot() : tryResolveRepoRoot(repoRootHint);
-    const repoPolicyPath = resolvedRepoRoot ? join(resolvedRepoRoot, POLICY_REL_PATH) : null;
+    const repoPolicyPath = resolvedRepoRoot ? resolveEffectiveRepoPolicyPath(resolvedRepoRoot) : null;
 
     if (scope === "global" || scope === "repo") {
       if (scope === "global" && !globalPolicyPath) {
