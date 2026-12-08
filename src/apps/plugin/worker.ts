@@ -44,12 +44,14 @@ import {
 import {
   buildPairedEnvSnapshot,
   installRemoteCli,
+  LAYERED_POLICY_MIN_CLI_VERSION,
   loadRemoteScopedPolicy,
   promoteRemotePolicyKeys,
   runRemotePolicyTest,
   saveRemotePolicyPatch,
   setRemotePaused,
   setRemotePresence,
+  toLegacyPolicyPatch,
   unsetRemotePolicyKeys,
   type RemoteHostOps,
 } from "./remote-host-service.js";
@@ -696,10 +698,24 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         };
     };
 
-    const loadScopedPolicyForHost = async (parsed: ReturnType<typeof parseHostKey>, scope: PolicyScope, repoRoot: string | null) =>
-      parsed.kind === "local"
-        ? { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) }
-        : loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
+    const legacyRemoteCliVersion = (targetHost: string, parsed: ReturnType<typeof parseHostKey>): string | null => {
+      if (parsed.kind !== "paired") return null;
+      const ver = lastSnapshotByHost.get(targetHost)?.cliVersion ?? lastGoodSnapshotByHost.get(targetHost)?.cliVersion ?? null;
+      return ver && compareSemver(ver, LAYERED_POLICY_MIN_CLI_VERSION) < 0 ? ver : null;
+    };
+
+    const legacyLayeredErr = (envName: string, ver: string) =>
+      `远端 ${envName} CLI（v${ver}）不支持分层策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。`;
+
+    const loadScopedPolicyForHost = async (targetHost: string, parsed: ReturnType<typeof parseHostKey>, scope: PolicyScope, repoRoot: string | null) => {
+      if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) };
+      const legacyVer = legacyRemoteCliVersion(targetHost, parsed);
+      if (scope === "global" && legacyVer) {
+        const err = legacyLayeredErr(parsed.envName, legacyVer);
+        return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
+      }
+      return loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
+    };
 
     const resolveConfigContext = async (req?: { readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null }) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
@@ -718,20 +734,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (!res.ok) {
         if (!res.conflict) return { ok: false, error: res.error ?? failMsg };
         const [reloaded, snapshot] = await Promise.all([
-          loadScopedPolicyForHost(ctx.parsed, ctx.scope, ctx.repoRoot),
+          loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot),
           buildSnapshotForHost({ hostId: ctx.targetHost, ...(ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}), force: true }),
         ]);
         return { ok: false, conflict: true, error: res.error ?? "文件已被其他地方修改，已重新读取", policy: reloaded.policy, snapshot };
       }
       const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...(ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}), force: true });
-      const latestPolicy = ctx.scope === "global" ? (await loadScopedPolicyForHost(ctx.parsed, "global", null)).policy : snapshot.policy;
+      const latestPolicy = ctx.scope === "global" ? (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null)).policy : snapshot.policy;
       orca.panels.post("v1.snapshot.updated", snapshot);
       return { ok: true, message: okMsg, policy: latestPolicy, snapshot };
     };
 
     orca.panels.handle<{ readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null }, V1ConfigShowResponse>("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
-      const res = await loadScopedPolicyForHost(ctx.parsed, ctx.scope, ctx.repoRoot);
+      const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...(res.policy.error ? { error: res.policy.error } : {}) };
     });
 
@@ -739,6 +755,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区再保存配置。" };
       if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "配置更新内容为空。" };
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) {
+        if (ctx.scope === "global") return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
+        const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
+        if (!converted.ok) return { ok: false, error: converted.error };
+        const startedAt = nowFn();
+        const saved = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, converted.patch, effectiveRemoteOps);
+        logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? "saved legacy repo policy" : (saved.error ?? "failed") });
+        return finishConfigMutation(ctx, saved, `${ctx.parsed.envName} 策略配置已保存`, "保存策略失败");
+      }
       const startedAt = nowFn();
       const saved = ctx.parsed.kind === "local"
         ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch: req.patch, ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}) })
@@ -752,6 +778,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区。" };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "未指定要恢复继承的字段。" };
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const res = ctx.parsed.kind === "local"
         ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys: req.keys, ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}) })
         : await unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, req.keys, req.expectHash, effectiveRemoteOps);
@@ -762,6 +790,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const ctx = await resolveConfigContext({ ...req, scope: "repo" });
       if (!ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区。" };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "未指定要设为全局默认的字段。" };
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const res = ctx.parsed.kind === "local"
         ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot, keys: req.keys, ...(req.expectRepoHash !== undefined ? { expectRepoHash: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { expectGlobalHash: req.expectGlobalHash } : {}) })
         : await promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot, req.keys, { ...(req.expectRepoHash !== undefined ? { repo: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { global: req.expectGlobalHash } : {}) }, effectiveRemoteOps);

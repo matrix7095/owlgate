@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
@@ -16,9 +17,26 @@ const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 const asFamily = (v: unknown): FamilyMode | undefined => (v === "prefer_cross" || v === "require_cross" || v === "any" ? v : undefined);
 
 export function resolveLocalGlobalPolicyPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const override = env["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
+  if (override) return override;
   return platform === "win32"
     ? join(env["APPDATA"]?.trim() || join(homedir(), "AppData", "Roaming"), "owlgate", "policy.yaml")
     : join(env["XDG_CONFIG_HOME"]?.trim() || join(homedir(), ".config"), "owlgate", "policy.yaml");
+}
+
+function ensureGitExcludeBackup(repoRoot: string): void {
+  try {
+    const rawGitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (!rawGitDir) return;
+    const gitDir = isAbsolute(rawGitDir) ? rawGitDir : resolve(repoRoot, rawGitDir);
+    const excludePath = join(gitDir, "info", "exclude");
+    const entry = `${POLICY_REL_PATH}.bak`;
+    const cur = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
+    if (cur.split(/\r?\n/).some((line) => line.trim() === entry)) return;
+    mkdirSync(dirname(excludePath), { recursive: true });
+    writeFileSync(excludePath, `${cur}${cur.length > 0 && !cur.endsWith("\n") ? "\n" : ""}${entry}\n`, "utf8");
+  } catch {
+  }
 }
 
 export function computeLocalFileHash(filePath: string): string | null {
@@ -152,10 +170,14 @@ export function loadLocalScopedPolicy(scope: PolicyScope, repoPath: string | nul
 
 function mutateKey(obj: Record<string, unknown>, key: string, op: "get" | "del" | "set", val?: unknown): unknown {
   const [head, tail] = key.split(".");
-  if (!head) return undefined;
+  if (!head) return op === "del" ? false : undefined;
   if (!tail) {
     if (op === "get") return obj[head];
-    if (op === "del") { delete obj[head]; return undefined; }
+    if (op === "del") {
+      if (!(head in obj)) return false;
+      delete obj[head];
+      return true;
+    }
     obj[head] = val;
     return undefined;
   }
@@ -168,9 +190,10 @@ function mutateKey(obj: Record<string, unknown>, key: string, op: "get" | "del" 
     return isObj(obj[head]) ? obj[head][tail] : undefined;
   }
   if (op === "del") {
-    if (isObj(obj[head])) { delete obj[head][tail]; if (Object.keys(obj[head]).length === 0) delete obj[head]; }
-    if (key === "cross_family.reviewer" && isObj(obj["review"])) { delete obj["review"]["reviewer_family"]; if (Object.keys(obj["review"]).length === 0) delete obj["review"]; }
-    return undefined;
+    let removed = false;
+    if (isObj(obj[head]) && tail in obj[head]) { delete obj[head][tail]; removed = true; if (Object.keys(obj[head]).length === 0) delete obj[head]; }
+    if (key === "cross_family.reviewer" && isObj(obj["review"]) && "reviewer_family" in obj["review"]) { delete obj["review"]["reviewer_family"]; removed = true; if (Object.keys(obj["review"]).length === 0) delete obj["review"]; }
+    return removed;
   }
   const sub = isObj(obj[head]) ? { ...obj[head] } : {};
   sub[tail] = val;
@@ -182,17 +205,40 @@ const CONFLICT_ERR = { ok: false as const, conflict: true as const, error: "文�
 
 type LocalMutationResult = { readonly ok: true; readonly path: string } | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
 
+function validateCandidateOverlays(
+  globalOverlay: Record<string, unknown>,
+  repoOverlay: Record<string, unknown>,
+  meta: { readonly globalPath: string; readonly repoPath: string | null; readonly globalExists: boolean; readonly repoExists: boolean },
+): string | null {
+  const checked = mergeScopedPolicyOverlays(globalOverlay, repoOverlay, { ...meta, hashes: { global: null, repo: null } });
+  if (checked.source === "error") return checked.error ?? "策略配置校验失败";
+  if (checked.review && checked.review.max_rounds < checked.review.arbitrate_after) return "轮数上限不能小于自动仲裁轮数";
+  return null;
+}
+
 function editLocalOverlay(
-  opts: { readonly scope: PolicyScope; readonly repoRoot: string | null; readonly expectHash?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform },
-  mutate: (next: Record<string, unknown>) => void,
+  opts: { readonly scope: PolicyScope; readonly repoRoot: string | null; readonly expectHash?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly skipIfMissing?: boolean },
+  mutate: (next: Record<string, unknown>) => boolean,
 ): LocalMutationResult {
   try {
-    const targetPath = opts.scope === "global" ? resolveLocalGlobalPolicyPath(opts.env, opts.platform) : join(resolveRepoRoot(opts.repoRoot!), POLICY_REL_PATH);
+    const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
+    const resolvedRepo = opts.scope === "repo" ? resolveRepoRoot(opts.repoRoot!) : null;
+    const targetPath = opts.scope === "global" ? globalPath : join(resolvedRepo!, POLICY_REL_PATH);
     if (!checkHash(targetPath, opts.expectHash)) return CONFLICT_ERR;
+    if (opts.skipIfMissing && !existsSync(targetPath)) return { ok: true, path: targetPath };
     const cur = parseOverlayFile(targetPath);
     if (!cur.ok) return { ok: false, error: cur.error };
     const next = structuredClone(cur.data);
-    mutate(next);
+    if (!mutate(next)) return { ok: true, path: targetPath };
+    const otherParsed = opts.scope === "repo" ? parseOverlayFile(globalPath) : { ok: true as const, data: {} };
+    if (!otherParsed.ok) return { ok: false, error: otherParsed.error };
+    const invalid = validateCandidateOverlays(
+      opts.scope === "global" ? next : otherParsed.data,
+      opts.scope === "repo" ? next : {},
+      { globalPath, repoPath: opts.scope === "repo" ? targetPath : null, globalExists: opts.scope === "global" || existsSync(globalPath), repoExists: opts.scope === "repo" },
+    );
+    if (invalid) return { ok: false, error: invalid };
+    if (resolvedRepo) ensureGitExcludeBackup(resolvedRepo);
     writeAtomicWithBackup(targetPath, stringifyYaml(next));
     return { ok: true, path: targetPath };
   } catch (err) {
@@ -223,16 +269,22 @@ export function saveLocalScopedPolicyPatch(opts: { readonly scope: PolicyScope; 
       if (isObj(next["review"])) { delete next["review"]["reviewer_family"]; if (Object.keys(next["review"]).length === 0) delete next["review"]; }
     }
     if (next["version"] === undefined) next["version"] = 1;
+    return true;
   });
 }
 
 export function unsetLocalPolicyKeys(opts: { readonly scope: PolicyScope; readonly repoRoot: string | null; readonly keys: readonly string[]; readonly expectHash?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform }): LocalMutationResult {
-  return editLocalOverlay(opts, (next) => { for (const k of opts.keys) mutateKey(next, k, "del"); });
+  return editLocalOverlay({ ...opts, skipIfMissing: true }, (next) => {
+    let removed = false;
+    for (const k of opts.keys) if (mutateKey(next, k, "del") === true) removed = true;
+    return removed;
+  });
 }
 
 export function promoteLocalPolicyKeys(opts: { readonly repoRoot: string; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform }): { readonly ok: true; readonly globalPath: string; readonly repoPath: string } | { readonly ok: false; readonly conflict?: boolean; readonly error: string } {
   try {
-    const repoPath = join(resolveRepoRoot(opts.repoRoot), POLICY_REL_PATH);
+    const resolvedRepo = resolveRepoRoot(opts.repoRoot);
+    const repoPath = join(resolvedRepo, POLICY_REL_PATH);
     const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
     if (!checkHash(repoPath, opts.expectRepoHash) || !checkHash(globalPath, opts.expectGlobalHash)) return CONFLICT_ERR;
     const [rParsed, gParsed] = [parseOverlayFile(repoPath), parseOverlayFile(globalPath)];
@@ -247,6 +299,9 @@ export function promoteLocalPolicyKeys(opts: { readonly repoRoot: string; readon
     }
     if (moved === 0) return { ok: false, error: "当前仓库未覆盖所选字段" };
     if (nextGlobal["version"] === undefined) nextGlobal["version"] = 1;
+    const invalid = validateCandidateOverlays(nextGlobal, nextRepo, { globalPath, repoPath, globalExists: true, repoExists: true });
+    if (invalid) return { ok: false, error: invalid };
+    ensureGitExcludeBackup(resolvedRepo);
     writeAtomicWithBackup(globalPath, stringifyYaml(nextGlobal));
     writeAtomicWithBackup(repoPath, stringifyYaml(nextRepo));
     return { ok: true, globalPath, repoPath };

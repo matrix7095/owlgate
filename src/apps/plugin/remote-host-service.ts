@@ -300,12 +300,46 @@ export async function buildPairedEnvSnapshot(
   };
 }
 
+export const LAYERED_POLICY_MIN_CLI_VERSION = "1.2.0";
+
+export function toLegacyPolicyPatch(
+  patch: PolicySavePatch,
+  envName: string,
+  cliVersion: string,
+): { readonly ok: true; readonly patch: PolicySavePatch } | { readonly ok: false; readonly error: string } {
+  if (patch.cross_family?.oracle !== undefined) {
+    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持 Oracle 跨家族策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。` };
+  }
+  const hasDisabled = [...(patch.roles?.oracle ?? []), ...(patch.roles?.reviewer ?? [])].some((c) => c.enabled === false);
+  if (hasDisabled) {
+    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持停用候选模型，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。` };
+  }
+  const nextReview = patch.cross_family?.reviewer
+    ? { ...(patch.review ?? {}), reviewer_family: patch.cross_family.reviewer }
+    : patch.review;
+  const legacyPatch: PolicySavePatch = {
+    ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+    ...(patch.roles ? {
+      roles: {
+        ...(patch.roles.oracle ? { oracle: patch.roles.oracle.map(({ enabled: _e, ...c }) => c) } : {}),
+        ...(patch.roles.reviewer ? { reviewer: patch.roles.reviewer.map(({ enabled: _e, ...c }) => c) } : {}),
+      },
+    } : {}),
+    ...(nextReview ? { review: nextReview } : {}),
+  };
+  return { ok: true, patch: legacyPatch };
+}
+
 export async function loadRemoteScopedPolicy(envName: string, scope: PolicyScope, repoRoot: string | null, ops: RemoteHostOps = {}): Promise<{ readonly ok: boolean; readonly policy: PolicySummaryView; readonly error?: string }> {
   const args = scope === "global" ? ["config", "show", "--scope", "global"] : ["config", "show", "--scope", "effective", ...(repoRoot ? ["--repo-root", repoRoot] : [])];
   const res = await defaultRunRemote(ops)(envName, args);
   if (!res.ok || !res.output?.data) { const err = res.error ?? `远端 ${envName} 读取策略失败`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
   const d = res.output.data;
-  if (scope === "global" && d["scope"] === "global") {
+  if (scope === "global") {
+    if (d["scope"] !== "global") {
+      const err = `远端 ${envName} CLI 版本过旧，不支持全局默认策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。`;
+      return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
+    }
     const globalPath = asStr(d["path"]) ?? "~/.config/owlgate/policy.yaml";
     const layerObj = d["layer"] && typeof d["layer"] === "object" && !Array.isArray(d["layer"]) ? (d["layer"] as Record<string, unknown>) : {};
     return { ok: true, policy: mergeScopedPolicyOverlays(layerObj, {}, { globalPath, repoPath: null, globalExists: d["exists"] === true, repoExists: false, hashes: parseLayerHashes(d["hashes"]) ?? { global: asStr(d["hash"]), repo: null } }) };

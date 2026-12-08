@@ -1448,5 +1448,39 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     expect(saveCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1", patch: { enforce: true } }));
     expect(collectText(h.Panel())).toContain("文件已被其他地方修改，已重新读取");
+
+    // Regression: omit expectHash when policy.hashes is undefined, and guard scope-switch race during in-flight save
+    const noHashCalls: Record<string, unknown>[] = [];
+    let releaseSave!: () => void;
+    const { hashes: _dropHashes, ...polWithoutHashes } = globalPol;
+    const hRace = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
+      "v1.snapshot": () => ({ ...snap, policy: polWithoutHashes }),
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+      "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string }).scope ?? "global", policy: (p as { scope?: string }).scope === "repo" ? { ...repoPol, enforce: false } : polWithoutHashes }),
+      "v1.config.save": (p) => {
+        noHashCalls.push(p as Record<string, unknown>);
+        return new Promise((resolve) => {
+          releaseSave = () => resolve({ ok: true, message: "ok", policy: { ...polWithoutHashes, enforce: false } });
+        });
+      },
+    });
+    hRace.setup({ subscriptions: [] });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    (findNodes(hRace.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+    (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    const saveP = (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
+    await Promise.resolve();
+    expect("expectHash" in noHashCalls[0]!).toBe(false);
+    // Switch scope to /repo-ov while global save is still in flight; then change repo enforce=true before global save resolves
+    (findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+    (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
+    releaseSave();
+    await saveP;
+    const afterRaceSwitch = findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    expect(afterRaceSwitch.props["checked"]).toBe(true);
   });
 });

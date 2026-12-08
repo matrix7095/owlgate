@@ -1175,6 +1175,9 @@ export default function Panel() {
     void loadScopedPolicy(nextScope);
   };
 
+  const resolveExpectHash = (layer: "global" | "repo"): string | undefined =>
+    activePol?.hashes ? ((layer === "global" ? activePol.hashes.global : activePol.hashes.repo) ?? "absent") : undefined;
+
   const runConfigMutation = async (key: string, method: string, payload: Record<string, unknown>, fallbackOk: string): Promise<boolean> => {
     const actionHost = read(selectedHostAtom) || "local";
     const actionScope = scopeKey;
@@ -1184,17 +1187,22 @@ export default function Panel() {
       const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQUEST_TIMEOUT_MS });
       if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
       if (res?.snapshot) applySnapshot(res.snapshot, false);
+      const sameScope = (read(settingsScopeAtom) || GLOBAL_SCOPE) === actionScope;
       const nextPol = res?.policy ?? res?.snapshot?.policy;
       if (res?.conflict) {
-        if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
-        else void loadScopedPolicy(actionScope);
+        if (sameScope) {
+          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
+          else void loadScopedPolicy(actionScope);
+        }
         set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
         return false;
       }
       if (res?.ok) {
-        if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
-        else set(draftDirtyAtom, false);
-        set(openPickerAtom, null);
+        if (sameScope) {
+          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
+          else set(draftDirtyAtom, false);
+          set(openPickerAtom, null);
+        }
         set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
         return true;
       }
@@ -1210,31 +1218,34 @@ export default function Panel() {
 
   const handleSaveConfig = async () => {
     if (!draftCheck.ok || !draftCheck.hasChanges) return;
-    const expectHash = (isGlobalScope ? activePol?.hashes?.global : activePol?.hashes?.repo) ?? "absent";
+    const expectHash = resolveExpectHash(isGlobalScope ? "global" : "repo");
     await runConfigMutation(
       "save-config",
       "v1.config.save",
-      { scope: isGlobalScope ? "global" : "repo", ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}), expectHash, patch: draftCheck.patch },
+      { scope: isGlobalScope ? "global" : "repo", ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}), ...(expectHash !== undefined ? { expectHash } : {}), patch: draftCheck.patch },
       "配置已保存",
     );
   };
 
   const handleUnsetKeys = (keys: readonly string[]) => {
     if (!scopeRepoRoot) return;
+    const expectHash = resolveExpectHash("repo");
     void runConfigMutation(
       "unset-config",
       "v1.config.unset",
-      { scope: "repo", repoRoot: scopeRepoRoot, keys, expectHash: activePol?.hashes?.repo ?? "absent" },
+      { scope: "repo", repoRoot: scopeRepoRoot, keys, ...(expectHash !== undefined ? { expectHash } : {}) },
       "已恢复继承全局设置",
     );
   };
 
   const handlePromoteKeys = (keys: readonly string[]) => {
     if (!scopeRepoRoot) return;
+    const expectRepoHash = resolveExpectHash("repo");
+    const expectGlobalHash = resolveExpectHash("global");
     void runConfigMutation(
       "promote-config",
       "v1.config.promote",
-      { repoRoot: scopeRepoRoot, keys, expectRepoHash: activePol?.hashes?.repo ?? "absent", expectGlobalHash: activePol?.hashes?.global ?? "absent" },
+      { repoRoot: scopeRepoRoot, keys, ...(expectRepoHash !== undefined ? { expectRepoHash } : {}), ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}) },
       "已设为全局默认并清理仓库覆盖",
     );
   };

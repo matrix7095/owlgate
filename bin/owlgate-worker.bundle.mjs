@@ -13898,10 +13898,11 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 
 // src/apps/plugin/policy-scope-store.ts
 var import_yaml4 = __toESM(require_dist(), 1);
+import { execFileSync as execFileSync2 } from "node:child_process";
 import { createHash as createHash3, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync7, renameSync, rmSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir4, tmpdir } from "node:os";
-import { dirname as dirname6, join as join9 } from "node:path";
+import { dirname as dirname6, isAbsolute, join as join9, resolve as resolve4 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
 var import_yaml3 = __toESM(require_dist(), 1);
@@ -14716,7 +14717,24 @@ var REVIEW_SCALARS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "r
 var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var asFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any" ? v : void 0;
 function resolveLocalGlobalPolicyPath(env = process.env, platform = process.platform) {
+  const override = env["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
+  if (override) return override;
   return platform === "win32" ? join9(env["APPDATA"]?.trim() || join9(homedir4(), "AppData", "Roaming"), "owlgate", "policy.yaml") : join9(env["XDG_CONFIG_HOME"]?.trim() || join9(homedir4(), ".config"), "owlgate", "policy.yaml");
+}
+function ensureGitExcludeBackup(repoRoot) {
+  try {
+    const rawGitDir = execFileSync2("git", ["rev-parse", "--git-dir"], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (!rawGitDir) return;
+    const gitDir = isAbsolute(rawGitDir) ? rawGitDir : resolve4(repoRoot, rawGitDir);
+    const excludePath = join9(gitDir, "info", "exclude");
+    const entry = `${POLICY_REL_PATH}.bak`;
+    const cur = existsSync10(excludePath) ? readFileSync7(excludePath, "utf8") : "";
+    if (cur.split(/\r?\n/).some((line) => line.trim() === entry)) return;
+    mkdirSync5(dirname6(excludePath), { recursive: true });
+    writeFileSync4(excludePath, `${cur}${cur.length > 0 && !cur.endsWith("\n") ? "\n" : ""}${entry}
+`, "utf8");
+  } catch {
+  }
 }
 function computeLocalFileHash(filePath) {
   if (!existsSync10(filePath)) return null;
@@ -14870,12 +14888,13 @@ function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
 }
 function mutateKey(obj, key, op, val) {
   const [head, tail] = key.split(".");
-  if (!head) return void 0;
+  if (!head) return op === "del" ? false : void 0;
   if (!tail) {
     if (op === "get") return obj[head];
     if (op === "del") {
+      if (!(head in obj)) return false;
       delete obj[head];
-      return void 0;
+      return true;
     }
     obj[head] = val;
     return void 0;
@@ -14889,15 +14908,18 @@ function mutateKey(obj, key, op, val) {
     return isObj(obj[head]) ? obj[head][tail] : void 0;
   }
   if (op === "del") {
-    if (isObj(obj[head])) {
+    let removed = false;
+    if (isObj(obj[head]) && tail in obj[head]) {
       delete obj[head][tail];
+      removed = true;
       if (Object.keys(obj[head]).length === 0) delete obj[head];
     }
-    if (key === "cross_family.reviewer" && isObj(obj["review"])) {
+    if (key === "cross_family.reviewer" && isObj(obj["review"]) && "reviewer_family" in obj["review"]) {
       delete obj["review"]["reviewer_family"];
+      removed = true;
       if (Object.keys(obj["review"]).length === 0) delete obj["review"];
     }
-    return void 0;
+    return removed;
   }
   const sub = isObj(obj[head]) ? { ...obj[head] } : {};
   sub[tail] = val;
@@ -14905,14 +14927,32 @@ function mutateKey(obj, key, op, val) {
   return void 0;
 }
 var CONFLICT_ERR = { ok: false, conflict: true, error: "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6" };
+function validateCandidateOverlays(globalOverlay, repoOverlay, meta) {
+  const checked = mergeScopedPolicyOverlays(globalOverlay, repoOverlay, { ...meta, hashes: { global: null, repo: null } });
+  if (checked.source === "error") return checked.error ?? "\u7B56\u7565\u914D\u7F6E\u6821\u9A8C\u5931\u8D25";
+  if (checked.review && checked.review.max_rounds < checked.review.arbitrate_after) return "\u8F6E\u6570\u4E0A\u9650\u4E0D\u80FD\u5C0F\u4E8E\u81EA\u52A8\u4EF2\u88C1\u8F6E\u6570";
+  return null;
+}
 function editLocalOverlay(opts, mutate) {
   try {
-    const targetPath = opts.scope === "global" ? resolveLocalGlobalPolicyPath(opts.env, opts.platform) : join9(resolveRepoRoot(opts.repoRoot), POLICY_REL_PATH);
+    const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
+    const resolvedRepo = opts.scope === "repo" ? resolveRepoRoot(opts.repoRoot) : null;
+    const targetPath = opts.scope === "global" ? globalPath : join9(resolvedRepo, POLICY_REL_PATH);
     if (!checkHash(targetPath, opts.expectHash)) return CONFLICT_ERR;
+    if (opts.skipIfMissing && !existsSync10(targetPath)) return { ok: true, path: targetPath };
     const cur = parseOverlayFile(targetPath);
     if (!cur.ok) return { ok: false, error: cur.error };
     const next = structuredClone(cur.data);
-    mutate(next);
+    if (!mutate(next)) return { ok: true, path: targetPath };
+    const otherParsed = opts.scope === "repo" ? parseOverlayFile(globalPath) : { ok: true, data: {} };
+    if (!otherParsed.ok) return { ok: false, error: otherParsed.error };
+    const invalid = validateCandidateOverlays(
+      opts.scope === "global" ? next : otherParsed.data,
+      opts.scope === "repo" ? next : {},
+      { globalPath, repoPath: opts.scope === "repo" ? targetPath : null, globalExists: opts.scope === "global" || existsSync10(globalPath), repoExists: opts.scope === "repo" }
+    );
+    if (invalid) return { ok: false, error: invalid };
+    if (resolvedRepo) ensureGitExcludeBackup(resolvedRepo);
     writeAtomicWithBackup(targetPath, (0, import_yaml4.stringify)(next));
     return { ok: true, path: targetPath };
   } catch (err) {
@@ -14945,16 +14985,20 @@ function saveLocalScopedPolicyPatch(opts) {
       }
     }
     if (next["version"] === void 0) next["version"] = 1;
+    return true;
   });
 }
 function unsetLocalPolicyKeys(opts) {
-  return editLocalOverlay(opts, (next) => {
-    for (const k of opts.keys) mutateKey(next, k, "del");
+  return editLocalOverlay({ ...opts, skipIfMissing: true }, (next) => {
+    let removed = false;
+    for (const k of opts.keys) if (mutateKey(next, k, "del") === true) removed = true;
+    return removed;
   });
 }
 function promoteLocalPolicyKeys(opts) {
   try {
-    const repoPath = join9(resolveRepoRoot(opts.repoRoot), POLICY_REL_PATH);
+    const resolvedRepo = resolveRepoRoot(opts.repoRoot);
+    const repoPath = join9(resolvedRepo, POLICY_REL_PATH);
     const globalPath = resolveLocalGlobalPolicyPath(opts.env, opts.platform);
     if (!checkHash(repoPath, opts.expectRepoHash) || !checkHash(globalPath, opts.expectGlobalHash)) return CONFLICT_ERR;
     const [rParsed, gParsed] = [parseOverlayFile(repoPath), parseOverlayFile(globalPath)];
@@ -14973,6 +15017,9 @@ function promoteLocalPolicyKeys(opts) {
     }
     if (moved === 0) return { ok: false, error: "\u5F53\u524D\u4ED3\u5E93\u672A\u8986\u76D6\u6240\u9009\u5B57\u6BB5" };
     if (nextGlobal["version"] === void 0) nextGlobal["version"] = 1;
+    const invalid = validateCandidateOverlays(nextGlobal, nextRepo, { globalPath, repoPath, globalExists: true, repoExists: true });
+    if (invalid) return { ok: false, error: invalid };
+    ensureGitExcludeBackup(resolvedRepo);
     writeAtomicWithBackup(globalPath, (0, import_yaml4.stringify)(nextGlobal));
     writeAtomicWithBackup(repoPath, (0, import_yaml4.stringify)(nextRepo));
     return { ok: true, globalPath, repoPath };
@@ -15198,6 +15245,28 @@ async function buildPairedEnvSnapshot(envName, options) {
     refreshedAt: nowIso
   };
 }
+var LAYERED_POLICY_MIN_CLI_VERSION = "1.2.0";
+function toLegacyPolicyPatch(patch, envName, cliVersion) {
+  if (patch.cross_family?.oracle !== void 0) {
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301 Oracle \u8DE8\u5BB6\u65CF\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002` };
+  }
+  const hasDisabled = [...patch.roles?.oracle ?? [], ...patch.roles?.reviewer ?? []].some((c) => c.enabled === false);
+  if (hasDisabled) {
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301\u505C\u7528\u5019\u9009\u6A21\u578B\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002` };
+  }
+  const nextReview = patch.cross_family?.reviewer ? { ...patch.review ?? {}, reviewer_family: patch.cross_family.reviewer } : patch.review;
+  const legacyPatch = {
+    ...patch.enforce !== void 0 ? { enforce: patch.enforce } : {},
+    ...patch.roles ? {
+      roles: {
+        ...patch.roles.oracle ? { oracle: patch.roles.oracle.map(({ enabled: _e, ...c }) => c) } : {},
+        ...patch.roles.reviewer ? { reviewer: patch.roles.reviewer.map(({ enabled: _e, ...c }) => c) } : {}
+      }
+    } : {},
+    ...nextReview ? { review: nextReview } : {}
+  };
+  return { ok: true, patch: legacyPatch };
+}
 async function loadRemoteScopedPolicy(envName, scope, repoRoot, ops = {}) {
   const args = scope === "global" ? ["config", "show", "--scope", "global"] : ["config", "show", "--scope", "effective", ...repoRoot ? ["--repo-root", repoRoot] : []];
   const res = await defaultRunRemote(ops)(envName, args);
@@ -15206,7 +15275,11 @@ async function loadRemoteScopedPolicy(envName, scope, repoRoot, ops = {}) {
     return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
   }
   const d = res.output.data;
-  if (scope === "global" && d["scope"] === "global") {
+  if (scope === "global") {
+    if (d["scope"] !== "global") {
+      const err = `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u4E0D\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002`;
+      return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
+    }
     const globalPath = asStr(d["path"]) ?? "~/.config/owlgate/policy.yaml";
     const layerObj = d["layer"] && typeof d["layer"] === "object" && !Array.isArray(d["layer"]) ? d["layer"] : {};
     return { ok: true, policy: mergeScopedPolicyOverlays(layerObj, {}, { globalPath, repoPath: null, globalExists: d["exists"] === true, repoExists: false, hashes: parseLayerHashes(d["hashes"]) ?? { global: asStr(d["hash"]), repo: null } }) };
@@ -15751,7 +15824,21 @@ function createPluginWorker(deps = {}) {
         ...res.error ? { error: res.error } : {}
       };
     };
-    const loadScopedPolicyForHost = async (parsed, scope, repoRoot) => parsed.kind === "local" ? { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) } : loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
+    const legacyRemoteCliVersion = (targetHost, parsed) => {
+      if (parsed.kind !== "paired") return null;
+      const ver = lastSnapshotByHost.get(targetHost)?.cliVersion ?? lastGoodSnapshotByHost.get(targetHost)?.cliVersion ?? null;
+      return ver && compareSemver(ver, LAYERED_POLICY_MIN_CLI_VERSION) < 0 ? ver : null;
+    };
+    const legacyLayeredErr = (envName, ver) => `\u8FDC\u7AEF ${envName} CLI\uFF08v${ver}\uFF09\u4E0D\u652F\u6301\u5206\u5C42\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002`;
+    const loadScopedPolicyForHost = async (targetHost, parsed, scope, repoRoot) => {
+      if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) };
+      const legacyVer = legacyRemoteCliVersion(targetHost, parsed);
+      if (scope === "global" && legacyVer) {
+        const err = legacyLayeredErr(parsed.envName, legacyVer);
+        return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
+      }
+      return loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
+    };
     const resolveConfigContext = async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
       const parsed = parseHostKey(targetHost);
@@ -15763,25 +15850,35 @@ function createPluginWorker(deps = {}) {
       if (!res.ok) {
         if (!res.conflict) return { ok: false, error: res.error ?? failMsg };
         const [reloaded, snapshot2] = await Promise.all([
-          loadScopedPolicyForHost(ctx.parsed, ctx.scope, ctx.repoRoot),
+          loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot),
           buildSnapshotForHost({ hostId: ctx.targetHost, ...ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}, force: true })
         ]);
         return { ok: false, conflict: true, error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6", policy: reloaded.policy, snapshot: snapshot2 };
       }
       const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}, force: true });
-      const latestPolicy = ctx.scope === "global" ? (await loadScopedPolicyForHost(ctx.parsed, "global", null)).policy : snapshot.policy;
+      const latestPolicy = ctx.scope === "global" ? (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null)).policy : snapshot.policy;
       orca.panels.post("v1.snapshot.updated", snapshot);
       return { ok: true, message: okMsg, policy: latestPolicy, snapshot };
     };
     orca.panels.handle("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
-      const res = await loadScopedPolicyForHost(ctx.parsed, ctx.scope, ctx.repoRoot);
+      const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...res.policy.error ? { error: res.policy.error } : {} };
     });
     orca.panels.handle("v1.config.save", async (req) => {
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u518D\u4FDD\u5B58\u914D\u7F6E\u3002" };
       if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "\u914D\u7F6E\u66F4\u65B0\u5185\u5BB9\u4E3A\u7A7A\u3002" };
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) {
+        if (ctx.scope === "global") return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
+        const converted = toLegacyPolicyPatch(req.patch, ctx.parsed.envName, legacyVer);
+        if (!converted.ok) return { ok: false, error: converted.error };
+        const startedAt2 = nowFn();
+        const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, converted.patch, effectiveRemoteOps);
+        logDiag({ level: saved2.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt2, detail: saved2.ok ? "saved legacy repo policy" : saved2.error ?? "failed" });
+        return finishConfigMutation(ctx, saved2, `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25");
+      }
       const startedAt = nowFn();
       const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch: req.patch, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {} }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, req.patch, effectiveRemoteOps, { ...req.scope ? { scope: ctx.scope } : {}, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {} });
       logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed" });
@@ -15792,6 +15889,8 @@ function createPluginWorker(deps = {}) {
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002" };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "\u672A\u6307\u5B9A\u8981\u6062\u590D\u7EE7\u627F\u7684\u5B57\u6BB5\u3002" };
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const res = ctx.parsed.kind === "local" ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys: req.keys, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {} }) : await unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, req.keys, req.expectHash, effectiveRemoteOps);
       return finishConfigMutation(ctx, res, "\u5DF2\u6062\u590D\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E", "\u6062\u590D\u7EE7\u627F\u5931\u8D25");
     });
@@ -15799,6 +15898,8 @@ function createPluginWorker(deps = {}) {
       const ctx = await resolveConfigContext({ ...req, scope: "repo" });
       if (!ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002" };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: "\u672A\u6307\u5B9A\u8981\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u7684\u5B57\u6BB5\u3002" };
+      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
+      if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const res = ctx.parsed.kind === "local" ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot, keys: req.keys, ...req.expectRepoHash !== void 0 ? { expectRepoHash: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { expectGlobalHash: req.expectGlobalHash } : {} }) : await promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot, req.keys, { ...req.expectRepoHash !== void 0 ? { repo: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { global: req.expectGlobalHash } : {} }, effectiveRemoteOps);
       return finishConfigMutation(ctx, res, "\u5DF2\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5E76\u6E05\u7406\u4ED3\u5E93\u8986\u76D6", "\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5931\u8D25");
     });
