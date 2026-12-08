@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { loadPolicy } from "../../../adapters/fs/policy.js";
+import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
@@ -55,6 +56,7 @@ export function handleV1Status(
     }
 
     const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
+    const tokenResolver = new LocalTranscriptTokenResolver();
     const arbitratedReviewIds = new Set(
       allCases
         .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
@@ -69,6 +71,11 @@ export function handleV1Status(
         const reason = last?.reason ?? "";
         const sameFamily = isSameFamilyReason(reason);
         const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
+        const running = c.status === "running";
+        const durationMs =
+          c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running });
+        const totalTokens =
+          c.status === "skipped" ? null : tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
         return {
           caseId: c.caseId,
           repo: c.repo,
@@ -85,6 +92,9 @@ export function handleV1Status(
           sessionId: last?.sessionId ?? null,
           terminalHandle: last?.terminalHandle ?? null,
           startedAt: last?.startedAt ?? c.createdAt,
+          endedAt: last?.endedAt ?? null,
+          durationMs,
+          totalTokens,
           openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
           updatedAt: c.updatedAt,
         };
@@ -95,6 +105,9 @@ export function handleV1Status(
       .map((c) => {
         const rounds = store.listRounds(c.caseId);
         const last = latestRound(rounds);
+        const running = c.status === "running";
+        const durationMs = computeRoundsDurationMs(rounds, { running });
+        const totalTokens = tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
         const title =
           c.kind === "plan" && c.planPath
             ? basename(c.planPath)
@@ -117,6 +130,9 @@ export function handleV1Status(
           sessionId: last?.sessionId ?? null,
           terminalHandle: last?.terminalHandle ?? null,
           startedAt: last?.startedAt ?? c.createdAt,
+          endedAt: last?.endedAt ?? null,
+          durationMs,
+          totalTokens,
           updatedAt: c.updatedAt,
         };
       });

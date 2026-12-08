@@ -87,7 +87,7 @@ describe("Orca plugin visual & UX contracts", () => {
     }
   });
 
-  it("renders 2 main tabs + 3 Settings sub-tabs via `orca plugin test` with zero refusals or warnings", () => {
+  it("renders 2 main tabs + 2 Settings sub-tabs via `orca plugin test` with zero refusals or warnings", () => {
     let hasOrca = false;
     try {
       execFileSync("orca", ["--version"], { stdio: "ignore" });
@@ -155,7 +155,7 @@ const snap = {
   refreshedAt: "2026-12-08T02:30:00.000Z",
 };
 
-test("main 2 tabs and 3 settings tabs pass Orca runtime layout validation", async () => {
+test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", async () => {
   const host = mockHost({
     capabilities: ["storage:own"],
     requests: {
@@ -199,17 +199,9 @@ test("main 2 tabs and 3 settings tabs pass Orca runtime layout validation", asyn
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "settings review errors");
     assert.deepEqual(p.warnings, [], "settings review warnings");
-    const rulesBtn = p.find({ type: "Button", text: /^规则/ });
-    assert.ok(rulesBtn);
-    await p.press(rulesBtn);
-    await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "settings rules errors");
     await p.select({ type: "Select", label: "作用范围" }, "/repo");
     await new Promise((r) => setTimeout(r, 50));
-    const runBtn = p.find({ type: "Button", text: /试跑当前改动/ });
-    assert.ok(runBtn);
-    await p.press(runBtn);
-    assert.deepEqual(p.errors, [], "policy dry-run errors");
+    assert.deepEqual(p.errors, [], "settings repo scope errors");
     const sysBtn = p.find({ type: "Button", text: /^系统$/ });
     assert.ok(sysBtn);
     await p.press(sysBtn);
