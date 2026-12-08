@@ -436,13 +436,43 @@ export function ensureLocalCliAutoInstalled(
   }
 }
 
+export function resolveOrcaExecSpec(
+  file: string,
+  args: readonly string[],
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): { readonly file: string; readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv } {
+  const env = withHappyEyeballsEnv(baseEnv);
+  if (process.platform !== "win32" && existsSync(file)) {
+    try {
+      const st = statSync(file);
+      if (st.isFile() && st.size > 0 && st.size <= 4_096) {
+        const script = readFileSync(file, "utf8");
+        if (script.startsWith("#!") && /\bunset\b[^\n]*\bNODE_OPTIONS\b/.test(script)) {
+          const execMatch = /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script);
+          if (execMatch?.[1] && execMatch[2] && existsSync(execMatch[1]) && existsSync(execMatch[2])) {
+            const userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
+            return {
+              file: execMatch[1],
+              args: [HAPPY_EYEBALLS_TIMEOUT_FLAG, execMatch[2], ...args],
+              env: userDataMatch?.[1] && !env["ORCA_USER_DATA_PATH"] ? { ...env, ORCA_USER_DATA_PATH: userDataMatch[1] } : env,
+            };
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  return { file, args, env };
+}
+
 function execFileAsync(
   file: string,
   args: readonly string[],
   opts: { readonly encoding: "utf8"; readonly timeout: number },
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
+  const spec = resolveOrcaExecSpec(file, args);
   return new Promise((resolvePromise, reject) => {
-    const child = execFile(file, [...args], { maxBuffer: 16 * 1024 * 1024, env: withHappyEyeballsEnv(), ...opts }, (err, stdout, stderr) => {
+    const child = execFile(spec.file, [...spec.args], { maxBuffer: 16 * 1024 * 1024, env: spec.env, ...opts }, (err, stdout, stderr) => {
       if (err) {
         const enriched = err as Error & { stdout?: string; stderr?: string };
         if (enriched.stdout === undefined && stdout) enriched.stdout = String(stdout);

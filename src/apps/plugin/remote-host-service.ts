@@ -301,10 +301,20 @@ export async function buildPairedEnvSnapshot(
       ? { ...h, reachable: true, stale: false, errorMessage: null }
       : h,
   );
-  const effectiveRepos =
+  const baseRepos =
     effectiveRepo && !repos.some((r) => r.path === effectiveRepo)
       ? [{ path: effectiveRepo, name: basename(effectiveRepo.replace(/[\\/]+$/, "")) || effectiveRepo }, ...repos]
       : repos;
+  const activeRepoOverride =
+    policy?.layers !== undefined
+      ? Boolean(policy.layers.repo)
+      : policy?.source === "repo"
+        ? true
+        : undefined;
+  const effectiveRepos =
+    effectiveRepo && activeRepoOverride !== undefined
+      ? baseRepos.map((r) => (r.path === effectiveRepo ? { ...r, hasOverride: activeRepoOverride } : r))
+      : baseRepos;
 
   return {
     hostId: options.hostId,

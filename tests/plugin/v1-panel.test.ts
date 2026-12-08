@@ -1341,7 +1341,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "复制升级命令")[0]!.props["onPress"] as () => void)();
     (findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "复制全局策略路径")[0]!.props["onPress"] as () => void)();
     await Promise.resolve();
-    expect(copied).toEqual(["npm install -g owlgate@1.1.3", "/home/alice/.config/owlgate/policy.yaml"]);
+    expect(copied).toEqual(["rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs && npm install -g owlgate@1.1.3", "/home/alice/.config/owlgate/policy.yaml"]);
 
     const failTxt = collectText((await openSys({ ...remoteSnap, dataStale: true, hostError: "ssh reset", connectionStats: { ...remoteSnap.connectionStats!, lastError: "ssh reset" } })).Panel());
     for (const s of ["失败", "未更新 · 最后成功", "ssh reset", "最近 1.8 s · 中位 2.1 s"]) expect(failTxt).toContain(s);
@@ -1420,7 +1420,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect((scopeSel.props["options"] as { label: string }[]).map((o) => o.label)).toEqual(["全局默认", "overridden（有覆盖）", "plain"]);
     // Candidate cards: #1/#2, availability, disabled badge, last-run footer
     const txt1 = collectText(tree1);
-    for (const s of ["#1", "#2", "已停用", "当前主机未安装此模型", "可用", "上次由 #2 codex/gpt-6.2-astra 审查（#1 不可用）"]) expect(txt1).toContain(s);
+    for (const s of ["#1", "#2", "已停用", "当前主机未安装此模型", "可用", "上次使用：codex/gpt-6.2-astra"]) expect(txt1).toContain(s);
 
     // Dirty scope switch prompts 放弃修改？
     const oracleFamSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族")[0]!;
@@ -1489,5 +1489,49 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await saveP;
     const afterRaceSwitch = findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
     expect(afterRaceSwitch.props["checked"]).toBe(true);
+
+    // Regressions F1/F2/F3/F9:
+    // F1: switching scope while v1.config.show is still loading locks editors/save;
+    // F2: 设为全局默认 / 恢复继承 are disabled while dirty;
+    // F3: closing & reopening Settings preserves dirty draft in same scope;
+    // F9: partial/failed model catalog shows 模型目录暂不可用 instead of 当前主机未安装此模型
+    const hGuard = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
+      "v1.snapshot": () => ({ ...snap, policy: repoPol }),
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [], warnings: ["claude: timeout"], error: "claude: timeout" }),
+      "v1.config.show": (p) => (p as { scope?: string }).scope === "repo" ? new Promise(() => {}) : { ok: true, scope: "global", policy: globalPol },
+    });
+    hGuard.setup({ subscriptions: [] });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    const toggleSettings = () => (findNodes(hGuard.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    toggleSettings();
+    await Promise.resolve(); await Promise.resolve();
+    expect(collectText(hGuard.Panel())).toContain("模型目录暂不可用");
+    // F3: edit enforce switch, close & reopen Settings -> dirty draft preserved
+    (findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    toggleSettings();
+    toggleSettings();
+    await Promise.resolve(); await Promise.resolve();
+    expect(findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["checked"]).toBe(false);
+    // F1: switch to /repo-ov while v1.config.show never resolves -> editors locked
+    (findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    (findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
+    expect(findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族")[0]!.props["disabled"]).toBe(true);
+    // F2: on loaded repo scope with override, editing makes 设为全局默认 disabled
+    const hF2 = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
+      "v1.snapshot": () => ({ ...snap, policy: repoPol }),
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+      "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string }).scope ?? "global", policy: (p as { scope?: string }).scope === "repo" ? repoPol : globalPol }),
+    });
+    hF2.setup({ subscriptions: [] });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    (findNodes(hF2.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+    (findNodes(hF2.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    await Promise.resolve(); await Promise.resolve();
+    (findNodes(hF2.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
+    expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!.props["disabled"]).toBe(true);
+    expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!.props["disabled"]).toBe(true);
   });
 });

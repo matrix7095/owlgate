@@ -25,12 +25,14 @@ import {
   parseOrcaHostListJson,
   parseOrcaModelList,
   PLUGIN_VERSION,
+  resolveOrcaExecSpec,
   runCliOnPairedEnv,
   withHappyEyeballsEnv,
   wrapWindowsHostApiCommand,
   type HostApiBridge,
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
+import { mergeScopedPolicyOverlays } from "../../src/apps/plugin/policy-scope-store.js";
 import { runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
@@ -1541,6 +1543,37 @@ if (args[0] === "worktree" && args[1] === "list") {
     );
     const alreadySet = { NODE_OPTIONS: `--trace-warnings ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` };
     expect(withHappyEyeballsEnv(alreadySet)).toBe(alreadySet);
+
+    // F4: mixed-format layer with review.reviewer_family + cross_family.oracle preserves both independently
+    const mixedGlobal = mergeScopedPolicyOverlays(
+      { review: { reviewer_family: "require_cross" }, cross_family: { oracle: "any" } },
+      {},
+      { globalPath: "/g.yaml", repoPath: null, globalExists: true, repoExists: false, hashes: { global: "h", repo: null } },
+    );
+    expect(mixedGlobal.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
+
+    // F6: Linux Orca shell launcher that runs `unset NODE_OPTIONS` is unwrapped to invoke bundled Node directly with Happy Eyeballs flag
+    if (process.platform !== "win32") {
+      const f6Dir = mkdtempSync(join(tmpdir(), "owlgate-f6-orca-"));
+      try {
+        const fakeNode = join(f6Dir, "node");
+        const fakeCli = join(f6Dir, "index.js");
+        const fakeLauncher = join(f6Dir, "orca");
+        writeFileSync(fakeNode, "", "utf8");
+        writeFileSync(fakeCli, "", "utf8");
+        writeFileSync(
+          fakeLauncher,
+          `#!/usr/bin/env sh\nset -eu\nexport ORCA_USER_DATA_PATH='/tmp/orca-data'\nunset BUN_OPTIONS NODE_OPTIONS\nexec '${fakeNode}' '${fakeCli}' "$@"\n`,
+          "utf8",
+        );
+        const spec = resolveOrcaExecSpec(fakeLauncher, ["host", "list", "--json"], {});
+        expect(spec.file).toBe(fakeNode);
+        expect(spec.args).toEqual([HAPPY_EYEBALLS_TIMEOUT_FLAG, fakeCli, "host", "list", "--json"]);
+        expect(spec.env["ORCA_USER_DATA_PATH"]).toBe("/tmp/orca-data");
+      } finally {
+        rmSync(f6Dir, { recursive: true, force: true });
+      }
+    }
 
     // 2. Nonce isolation & 2000-line truncation guard
     const okPayloadB64 = Buffer.from(JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }), "utf8").toString("base64");

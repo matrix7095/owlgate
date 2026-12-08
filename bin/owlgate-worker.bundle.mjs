@@ -15081,9 +15081,34 @@ ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
     return { installedPath: null, created: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
+  const env = withHappyEyeballsEnv(baseEnv);
+  if (process.platform !== "win32" && existsSync8(file)) {
+    try {
+      const st = statSync2(file);
+      if (st.isFile() && st.size > 0 && st.size <= 4096) {
+        const script = readFileSync5(file, "utf8");
+        if (script.startsWith("#!") && /\bunset\b[^\n]*\bNODE_OPTIONS\b/.test(script)) {
+          const execMatch = /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script);
+          if (execMatch?.[1] && execMatch[2] && existsSync8(execMatch[1]) && existsSync8(execMatch[2])) {
+            const userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
+            return {
+              file: execMatch[1],
+              args: [HAPPY_EYEBALLS_TIMEOUT_FLAG, execMatch[2], ...args],
+              env: userDataMatch?.[1] && !env["ORCA_USER_DATA_PATH"] ? { ...env, ORCA_USER_DATA_PATH: userDataMatch[1] } : env
+            };
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  return { file, args, env };
+}
 function execFileAsync2(file, args, opts) {
+  const spec = resolveOrcaExecSpec(file, args);
   return new Promise((resolvePromise, reject) => {
-    const child = execFile2(file, [...args], { maxBuffer: 16 * 1024 * 1024, env: withHappyEyeballsEnv(), ...opts }, (err, stdout, stderr) => {
+    const child = execFile2(spec.file, [...spec.args], { maxBuffer: 16 * 1024 * 1024, env: spec.env, ...opts }, (err, stdout, stderr) => {
       if (err) {
         const enriched = err;
         if (enriched.stdout === void 0 && stdout) enriched.stdout = String(stdout);
@@ -18091,21 +18116,17 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
     }
     merged["review"] = review;
     const cf = isObj(merged["cross_family"]) ? { ...merged["cross_family"] } : { reviewer: asFamily(review["reviewer_family"]) ?? "prefer_cross", oracle: "prefer_cross" };
-    if (isObj(ov["cross_family"])) {
-      const revF = asFamily(ov["cross_family"]["reviewer"]);
-      const oraF = asFamily(ov["cross_family"]["oracle"]);
-      if (revF) {
-        cf["reviewer"] = revF;
-        delete review["reviewer_family"];
-        fieldSources["cross_family.reviewer"] = src;
-      }
-      if (oraF) {
-        cf["oracle"] = oraF;
-        fieldSources["cross_family.oracle"] = src;
-      }
-    } else if (isObj(ov["review"])) {
-      const legacyF = asFamily(ov["review"]["reviewer_family"]);
-      if (legacyF) cf["reviewer"] = legacyF;
+    const rawCf = isObj(ov["cross_family"]) ? ov["cross_family"] : void 0;
+    const revF = asFamily(rawCf?.["reviewer"]) ?? (isObj(ov["review"]) ? asFamily(ov["review"]["reviewer_family"]) : void 0);
+    const oraF = asFamily(rawCf?.["oracle"]);
+    if (revF) {
+      cf["reviewer"] = revF;
+      delete review["reviewer_family"];
+      fieldSources["cross_family.reviewer"] = src;
+    }
+    if (oraF) {
+      cf["oracle"] = oraF;
+      fieldSources["cross_family.oracle"] = src;
     }
     merged["cross_family"] = cf;
     const roles = isObj(merged["roles"]) ? { ...merged["roles"] } : {};
@@ -18413,7 +18434,9 @@ async function buildPairedEnvSnapshot(envName, options) {
   const updatedHosts = options.hosts.map(
     (h) => h.hostId === options.hostId ? { ...h, reachable: true, stale: false, errorMessage: null } : h
   );
-  const effectiveRepos = effectiveRepo && !repos.some((r) => r.path === effectiveRepo) ? [{ path: effectiveRepo, name: basename3(effectiveRepo.replace(/[\\/]+$/, "")) || effectiveRepo }, ...repos] : repos;
+  const baseRepos = effectiveRepo && !repos.some((r) => r.path === effectiveRepo) ? [{ path: effectiveRepo, name: basename3(effectiveRepo.replace(/[\\/]+$/, "")) || effectiveRepo }, ...repos] : repos;
+  const activeRepoOverride = policy?.layers !== void 0 ? Boolean(policy.layers.repo) : policy?.source === "repo" ? true : void 0;
+  const effectiveRepos = effectiveRepo && activeRepoOverride !== void 0 ? baseRepos.map((r) => r.path === effectiveRepo ? { ...r, hasOverride: activeRepoOverride } : r) : baseRepos;
   return {
     hostId: options.hostId,
     hosts: updatedHosts,
@@ -18579,6 +18602,7 @@ function createPluginWorker(deps = {}) {
     const workspacePathById = /* @__PURE__ */ new Map();
     const workspaceHostById = /* @__PURE__ */ new Map();
     const envIdByName = /* @__PURE__ */ new Map();
+    const repoOverrideByHost = /* @__PURE__ */ new Map();
     const selectedRepoByHost = /* @__PURE__ */ new Map();
     const modelCacheByHost = /* @__PURE__ */ new Map();
     const lastSnapshotByHost = /* @__PURE__ */ new Map();
@@ -18658,11 +18682,26 @@ function createPluginWorker(deps = {}) {
       const cached = modelCacheByHost.get(hostId);
       return cached ? { count: cached.models.length, fetchedAt: cached.atMs, warningCount: cached.warnings?.length ?? (cached.error ? 1 : 0) } : { count: 0, fetchedAt: null, warningCount: 0 };
     };
+    const recordRepoOverrideFromPolicy = (hostId, repoRoot, pol) => {
+      if (!repoRoot || !pol) return;
+      const hasOv = pol.layers !== void 0 ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : void 0;
+      if (hasOv === void 0) return;
+      let m = repoOverrideByHost.get(hostId);
+      if (!m) {
+        m = /* @__PURE__ */ new Map();
+        repoOverrideByHost.set(hostId, m);
+      }
+      m.set(repoRoot, hasOv);
+    };
     const decorateSnapshot = (snap, persist = true) => {
+      recordRepoOverrideFromPolicy(snap.hostId, snap.repoRoot, snap.policy);
+      const ovMap = repoOverrideByHost.get(snap.hostId);
+      const repos = ovMap ? snap.repos.map((r) => r.hasOverride === void 0 && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path) } : r) : snap.repos;
       const latestVersion = latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION;
       const cliUpdateAvailable = snap.cliUpdateAvailable || Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0);
       const decorated = {
         ...snap,
+        repos,
         latestCliVersion: latestVersion,
         cliUpdateAvailable,
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
@@ -19086,6 +19125,7 @@ function createPluginWorker(deps = {}) {
     orca.panels.handle("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
       const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+      if (ctx.scope === "repo") recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, res.policy);
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...res.policy.error ? { error: res.policy.error } : {} };
     });
     orca.panels.handle("v1.config.save", async (req) => {

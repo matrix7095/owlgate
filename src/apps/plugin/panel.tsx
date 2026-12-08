@@ -185,6 +185,7 @@ const settingsOpenAtom = atom<boolean>("settingsOpen", false, { persist: "storag
 const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
 const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
 const pendingScopeAtom = atom<string | null>(null);
+const scopedLoadingAtom = atom<boolean>(false);
 const scopedPolicyAtom = atom<{ readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView } | null>(null);
 const selectedHostAtom = atom<string>("activeHost", "local", { persist: "storage" });
 const selectedRepoAtom = atom<string>("");
@@ -529,10 +530,11 @@ function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string): void {
   set(draftDirtyAtom, false);
 }
 
-async function loadScopedPolicy(scopeKey: string): Promise<void> {
+async function loadScopedPolicy(scopeKey: string, opts: { readonly preserveDirty?: boolean } = {}): Promise<void> {
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++scopedSeq;
   const isGlobal = scopeKey === GLOBAL_SCOPE;
+  set(scopedLoadingAtom, true);
   try {
     const res = await plugin.request<V1ConfigShowResponse | null>(
       "v1.config.show",
@@ -542,13 +544,22 @@ async function loadScopedPolicy(scopeKey: string): Promise<void> {
     if (seq !== scopedSeq || (read(selectedHostAtom) || "local") !== hostId || (read(settingsScopeAtom) || GLOBAL_SCOPE) !== scopeKey) return;
     if (res?.policy) {
       set(scopedPolicyAtom, { hostId, scopeKey, policy: res.policy });
-      syncDraftFromPolicy(res.policy, scopeKey);
+      if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
+        syncDraftFromPolicy(res.policy, scopeKey);
+      }
       return;
     }
   } catch {
+  } finally {
+    if (seq === scopedSeq) set(scopedLoadingAtom, false);
   }
   const fallback = read(snapshotAtom)?.policy;
-  if (seq === scopedSeq && fallback && (read(selectedHostAtom) || "local") === hostId) syncDraftFromPolicy(fallback, scopeKey);
+  if (seq === scopedSeq && fallback && (read(selectedHostAtom) || "local") === hostId && (read(settingsScopeAtom) || GLOBAL_SCOPE) === scopeKey) {
+    set(scopedPolicyAtom, { hostId, scopeKey, policy: fallback });
+    if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
+      syncDraftFromPolicy(fallback, scopeKey);
+    }
+  }
 }
 
 const STALE_RED_BANNER_MS = 60_000;
@@ -779,6 +790,7 @@ async function switchHost(
   set(selectedRepoAtom, opts.repoRoot ?? "");
   set(settingsScopeAtom, GLOBAL_SCOPE);
   set(pendingScopeAtom, null);
+  set(scopedLoadingAtom, false);
   set(scopedPolicyAtom, null);
   set(policyTestAtom, null);
   set(noticeAtom, null);
@@ -1105,7 +1117,9 @@ export default function Panel() {
     ...(!isGlobalScope && !rawRepos.some((r) => r.path === scopeKey) ? [{ value: scopeKey, label: scopeKey }] : []),
   ];
   const scopedEntry = read(scopedPolicyAtom);
-  const activePol = scopedEntry && scopedEntry.hostId === hostId && scopedEntry.scopeKey === scopeKey ? scopedEntry.policy : (snap?.policy ?? null);
+  const scopeLoading = read(scopedLoadingAtom);
+  const scopeMatches = Boolean(scopedEntry && scopedEntry.hostId === hostId && scopedEntry.scopeKey === scopeKey);
+  const activePol = scopeMatches ? scopedEntry!.policy : scopeLoading ? null : (snap?.policy ?? null);
   const isStaleSnapshot = Boolean(
     read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)),
   );
@@ -1166,6 +1180,8 @@ export default function Panel() {
 
   const applyScopeSwitch = (nextScope: string) => {
     set(pendingScopeAtom, null);
+    set(scopedPolicyAtom, null);
+    set(scopedLoadingAtom, true);
     set(settingsScopeAtom, nextScope);
     if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
     set(policyTestAtom, null);
@@ -1217,7 +1233,7 @@ export default function Panel() {
   };
 
   const handleSaveConfig = async () => {
-    if (!draftCheck.ok || !draftCheck.hasChanges) return;
+    if (scopeLoading || !activePol || !draftCheck.ok || !draftCheck.hasChanges) return;
     const expectHash = resolveExpectHash(isGlobalScope ? "global" : "repo");
     await runConfigMutation(
       "save-config",
@@ -1228,7 +1244,7 @@ export default function Panel() {
   };
 
   const handleUnsetKeys = (keys: readonly string[]) => {
-    if (!scopeRepoRoot) return;
+    if (!scopeRepoRoot || isDirty || scopeLoading) return;
     const expectHash = resolveExpectHash("repo");
     void runConfigMutation(
       "unset-config",
@@ -1239,7 +1255,7 @@ export default function Panel() {
   };
 
   const handlePromoteKeys = (keys: readonly string[]) => {
-    if (!scopeRepoRoot) return;
+    if (!scopeRepoRoot || isDirty || scopeLoading) return;
     const expectRepoHash = resolveExpectHash("repo");
     const expectGlobalHash = resolveExpectHash("global");
     void runConfigMutation(
@@ -1252,10 +1268,12 @@ export default function Panel() {
 
   const renderFieldActions = (keys: readonly string[], disabled: boolean) => {
     if (isGlobalScope || !keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return null;
+    const actionDisabled = disabled || isDirty || scopeLoading;
+    const tip = isDirty ? "请先保存或撤销当前修改" : undefined;
     return (
       <Row gap="xs">
-        <Button size="xs" variant="ghost" disabled={disabled} onPress={() => handleUnsetKeys(keys)}>恢复继承</Button>
-        <Button size="xs" variant="ghost" disabled={disabled} onPress={() => handlePromoteKeys(keys)}>设为全局默认</Button>
+        <Button size="xs" variant="ghost" disabled={actionDisabled} {...(tip ? { tooltip: tip } : {})} onPress={() => handleUnsetKeys(keys)}>恢复继承</Button>
+        <Button size="xs" variant="ghost" disabled={actionDisabled} {...(tip ? { tooltip: tip } : {})} onPress={() => handlePromoteKeys(keys)}>设为全局默认</Button>
       </Row>
     );
   };
@@ -1396,8 +1414,8 @@ export default function Panel() {
     );
 
   const renderSaveBar = () => {
-    const locked = isBusy || !hostReady;
-    const canSave = Boolean(isDirty && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot));
+    const locked = isBusy || !hostReady || scopeLoading;
+    const canSave = Boolean(isDirty && activePol && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot));
     if (!isDirty && pending !== "save-config") return null;
     return (
       <Stack gap="xs">
@@ -1439,19 +1457,14 @@ export default function Panel() {
     const activePicker = read(openPickerAtom);
     const curAgent = read(pickerAgentAtom);
     const curQuery = read(pickerQueryAtom);
-    const locked = isBusy || !hostReady;
+    const locked = isBusy || !hostReady || scopeLoading;
     const familyMode = role === "oracle" ? oracleFamilyDraft : reviewerFamilyDraft;
     const catalogLoaded = (mState.hostId === hostId && mState.fetchedAt !== null) || models.length > 0;
-    const lastRow = role === "oracle" ? snap?.oracles?.[0] : snap?.reviewers?.[0];
-    const lastRunText = (() => {
-      if (!lastRow?.modelLabel) return null;
-      const parsed = parseAgentAndModel(lastRow.agent, lastRow.modelLabel);
-      const hitIdx = list.findIndex((c) => c.agent === parsed.agent && c.model === parsed.model);
-      const verb = role === "oracle" ? "裁决" : "审查";
-      const prefix = hitIdx >= 0 ? `#${hitIdx + 1} ` : "";
-      const note = hitIdx > 0 ? "（#1 不可用）" : "";
-      return `上次由 ${prefix}${lastRow.modelLabel} ${verb}${note}`;
-    })();
+    const catalogComplete = catalogLoaded && !(models.length === 0 && (mState.error || mState.warnings.length > 0));
+    const roleRows = role === "oracle" ? (snap?.oracles ?? []) : (snap?.reviewers ?? []);
+    const scopedRows = scopeRepoRoot ? roleRows.filter((r) => r.worktreePath === scopeRepoRoot) : roleRows;
+    const lastRow = scopedRows[0];
+    const lastRunText = lastRow?.modelLabel ? `上次使用：${lastRow.modelLabel}` : null;
 
     const discoveredAgents = Array.from(new Set(models.map((m) => m.agent)));
     const orderedAgents = Array.from(
@@ -1555,7 +1568,17 @@ export default function Panel() {
           const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme);
           const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || "选择模型";
           const candEnabled = cand.enabled !== false;
-          const availText = catalogLoaded ? (modelMeta ? "可用" : "当前主机未安装此模型") : null;
+          const providerUnavailable = mState.warnings.some((w) => {
+            const low = w.toLowerCase();
+            return low.startsWith(`${cand.agent.toLowerCase()}:`) || low.startsWith("orca:");
+          });
+          const availText = catalogLoaded
+            ? modelMeta
+              ? "可用"
+              : !catalogComplete || providerUnavailable
+                ? "模型目录暂不可用"
+                : "当前主机未安装此模型"
+            : null;
           const candMeta = [AGENT_LABELS[cand.agent] ?? cand.agent, EFFORT_LABELS[cand.effort], !candEnabled ? "已停用" : null, availText].filter(Boolean).join(" · ");
           const allowedEfforts =
             modelMeta?.efforts && modelMeta.efforts.length > 0
@@ -1971,7 +1994,7 @@ export default function Panel() {
   };
 
   const renderSettings = () => {
-    const locked = isBusy || !hostReady;
+    const locked = isBusy || !hostReady || scopeLoading;
     const pol = activePol;
     const rules = pol?.rules ?? [];
     const arbVal = read(draftArbitrateAfterAtom) || "3";
@@ -2184,7 +2207,12 @@ export default function Panel() {
               const connChannel = isLocal ? "本机 CLI" : `${stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程"}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
               const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
               const showLatencySkeleton = !isLocal && (isLoading || (isRefreshing && !hasLatency));
-              const manualUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
+              const npmUpgradeCmd = `npm install -g owlgate@${targetCliVersion ?? snap?.pluginVersion ?? "latest"}`;
+              const manualUpgradeCmd = isLocal
+                ? npmUpgradeCmd
+                : connPlatform === "win32"
+                  ? `Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs"; ${npmUpgradeCmd}`
+                  : `rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs && ${npmUpgradeCmd}`;
               const globalPolicyPath = snap?.policy?.layers?.global ?? null;
               const repoPolicyPath = snap?.policy?.layers ? (snap.policy.layers.repo ?? null) : (snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null);
               const useLocalModels = mState.hostId === hostId && mState.fetchedAt !== null;
@@ -2608,7 +2636,11 @@ export default function Panel() {
                 }
                 if (nextOpen) {
                   const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-                  void loadScopedPolicy(read(settingsScopeAtom) || GLOBAL_SCOPE);
+                  const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+                  const keepDirtyDraft = read(draftDirtyAtom) && read(draftScopeAtom) === curScope;
+                  if (!keepDirtyDraft) {
+                    void loadScopedPolicy(curScope, { preserveDirty: true });
+                  }
                   if (nextTab === "review" && read(modelsStateAtom).hostId !== hostId) {
                     void loadModels(false);
                   } else if (nextTab === "system") {

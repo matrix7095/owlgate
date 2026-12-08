@@ -90,15 +90,11 @@ export function mergeScopedPolicyOverlays(
     }
     merged["review"] = review;
     const cf = isObj(merged["cross_family"]) ? { ...merged["cross_family"] } : { reviewer: asFamily(review["reviewer_family"]) ?? "prefer_cross", oracle: "prefer_cross" };
-    if (isObj(ov["cross_family"])) {
-      const revF = asFamily(ov["cross_family"]["reviewer"]);
-      const oraF = asFamily(ov["cross_family"]["oracle"]);
-      if (revF) { cf["reviewer"] = revF; delete review["reviewer_family"]; fieldSources["cross_family.reviewer"] = src; }
-      if (oraF) { cf["oracle"] = oraF; fieldSources["cross_family.oracle"] = src; }
-    } else if (isObj(ov["review"])) {
-      const legacyF = asFamily(ov["review"]["reviewer_family"]);
-      if (legacyF) cf["reviewer"] = legacyF;
-    }
+    const rawCf = isObj(ov["cross_family"]) ? ov["cross_family"] : undefined;
+    const revF = asFamily(rawCf?.["reviewer"]) ?? (isObj(ov["review"]) ? asFamily(ov["review"]["reviewer_family"]) : undefined);
+    const oraF = asFamily(rawCf?.["oracle"]);
+    if (revF) { cf["reviewer"] = revF; delete review["reviewer_family"]; fieldSources["cross_family.reviewer"] = src; }
+    if (oraF) { cf["oracle"] = oraF; fieldSources["cross_family.oracle"] = src; }
     merged["cross_family"] = cf;
     const roles = isObj(merged["roles"]) ? { ...merged["roles"] } : {};
     if (isObj(ov["roles"])) {

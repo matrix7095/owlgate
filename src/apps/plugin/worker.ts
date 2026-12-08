@@ -63,6 +63,7 @@ import {
   runV1PolicyTest,
   type HostOptionView,
   type PolicySavePatch,
+  type PolicySummaryView,
   type PolicyTestView,
   type V1ActionResult,
   type V1CheckUpdateResponse,
@@ -165,6 +166,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const workspacePathById = new Map<string, string>();
     const workspaceHostById = new Map<string, string>();
     const envIdByName = new Map<string, string>();
+    const repoOverrideByHost = new Map<string, Map<string, boolean>>();
     const selectedRepoByHost = new Map<string, string>();
     const modelCacheByHost = new Map<
       string,
@@ -281,7 +283,21 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         : { count: 0, fetchedAt: null, warningCount: 0 };
     };
 
+    const recordRepoOverrideFromPolicy = (hostId: string, repoRoot: string | null | undefined, pol: PolicySummaryView | undefined): void => {
+      if (!repoRoot || !pol) return;
+      const hasOv = pol.layers !== undefined ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : undefined;
+      if (hasOv === undefined) return;
+      let m = repoOverrideByHost.get(hostId);
+      if (!m) { m = new Map<string, boolean>(); repoOverrideByHost.set(hostId, m); }
+      m.set(repoRoot, hasOv);
+    };
+
     const decorateSnapshot = (snap: V1PanelSnapshot, persist = true): V1PanelSnapshot => {
+      recordRepoOverrideFromPolicy(snap.hostId, snap.repoRoot, snap.policy);
+      const ovMap = repoOverrideByHost.get(snap.hostId);
+      const repos = ovMap
+        ? snap.repos.map((r) => (r.hasOverride === undefined && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path)! } : r))
+        : snap.repos;
       const latestVersion =
         latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0
           ? latestRemoteVersion
@@ -291,6 +307,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0);
       const decorated: V1PanelSnapshot = {
         ...snap,
+        repos,
         latestCliVersion: latestVersion,
         cliUpdateAvailable,
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
@@ -792,6 +809,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     orca.panels.handle<{ readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null }, V1ConfigShowResponse>("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
       const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+      if (ctx.scope === "repo") recordRepoOverrideFromPolicy(ctx.targetHost, ctx.repoRoot, res.policy);
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...(res.policy.error ? { error: res.policy.error } : {}) };
     });
 
