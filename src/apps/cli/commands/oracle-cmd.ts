@@ -26,13 +26,19 @@ import {
   buildOracleArbitrateSpec,
   buildOracleDecideSpec,
   buildOraclePlanSpec,
+  computePlanSectionDiff,
+  enforcePlanConvergenceFreeze,
+  formatPlanFindingsForDisplay,
+  hydratePriorPlanBlockerAcceptanceCriteria,
   validateOracleConclusionSemantics,
   type DecisionOptionInput,
   type OracleValidationContext,
+  type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import {
   pickOracleModel,
   resolveCrossFamilyConfig,
+  resolveOracleConfig,
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
@@ -94,12 +100,79 @@ async function listAvailableModels(orca: OrcaPort): Promise<AvailableModel[]> {
   return out;
 }
 
+const PLAN_CASE_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function persistPlanFindings(
+  store: SqliteV1Store,
+  caseId: string,
+  round: number,
+  conclusion: OracleConclusion,
+  options: { readonly cleanApprove: boolean },
+): void {
+  const existing = store.listFindings(caseId);
+  const existingById = new Map(existing.map((f) => [f.findingId, f]));
+
+  for (const resolvedId of conclusion.resolved_prior_ids ?? []) {
+    const prev = existingById.get(resolvedId);
+    if (prev) {
+      store.upsertFinding({ ...prev, lastRound: round, status: "resolved" });
+      existingById.set(resolvedId, { ...prev, lastRound: round, status: "resolved" });
+    }
+  }
+
+  for (const f of conclusion.findings ?? []) {
+    const prev = existingById.get(f.id);
+    const nextRec = {
+      caseId,
+      findingId: f.id,
+      firstRound: prev?.firstRound ?? round,
+      lastRound: round,
+      severity: f.severity,
+      file: f.section,
+      line: null,
+      claim: f.claim,
+      acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null,
+      status: "open" as const,
+      dispute: prev?.dispute ?? null,
+      rulingReason: prev?.rulingReason ?? null,
+    };
+    store.upsertFinding(nextRec);
+    existingById.set(f.id, nextRec);
+  }
+
+  if (options.cleanApprove) {
+    for (const prev of existingById.values()) {
+      if (prev.status === "open" && prev.severity === "blocker") {
+        store.upsertFinding({ ...prev, lastRound: round, status: "resolved" });
+      }
+    }
+  }
+}
+
+function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): ReadonlySet<string> {
+  const hashes = new Set<string>();
+  if (priorCase.planHash) hashes.add(priorCase.planHash);
+  for (const r of store.listRounds(priorCase.caseId)) {
+    if (!r.result) continue;
+    try {
+      const parsed = JSON.parse(r.result) as { plan_hash?: unknown };
+      if (typeof parsed.plan_hash === "string" && parsed.plan_hash.trim().length > 0) {
+        hashes.add(parsed.plan_hash.trim());
+      }
+    } catch {
+    }
+  }
+  return hashes;
+}
+
 async function dispatchOracleSession(input: {
   readonly orca: OrcaPort;
   readonly store: SqliteV1Store;
   readonly repoRoot: string;
   readonly stateDir: string;
   readonly caseRecord: CaseRecord;
+  readonly round?: number;
+  readonly restoreOnFailure?: { readonly status: CaseRecord["status"]; readonly round: number };
   readonly trigger: RoundTrigger;
   readonly reason: string;
   readonly pick: { readonly agent: string; readonly model: string; readonly effort: "low" | "medium" | "high" | "xhigh"; readonly family: string };
@@ -111,18 +184,44 @@ async function dispatchOracleSession(input: {
   readonly timeoutMinutes: number;
   readonly pollIntervalMs: number;
   readonly validationContext: OracleValidationContext;
+  readonly hydrateRaw?: (raw: unknown) => unknown;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
 }): Promise<
-  | { readonly ok: true; readonly conclusion: OracleConclusion; readonly terminalHandle: string; readonly sessionId: string | null }
+  | {
+      readonly ok: true;
+      readonly conclusion: OracleConclusion;
+      readonly terminalHandle: string;
+      readonly sessionId: string | null;
+      readonly roundRecord: RoundRecord;
+    }
   | { readonly ok: false; readonly exitCode: number; readonly code: string; readonly message: string }
 > {
-  const roundDir = join(input.stateDir, "cases", input.caseRecord.caseId, "round-1");
+  const round = input.round ?? input.caseRecord.round ?? 1;
+  const roundDir = join(input.stateDir, "cases", input.caseRecord.caseId, `round-${round}`);
   mkdirSync(roundDir, { recursive: true });
   const specPath = join(roundDir, "spec.md");
   const conclusionPath = join(roundDir, "conclusion.json");
   const startedAt = new Date().toISOString();
 
-  input.store.upsertCase({ ...input.caseRecord, status: "running", round: 1, updatedAt: startedAt });
+  const persistFailureCase = (fallbackStatus: CaseRecord["status"], endIso: string): void => {
+    if (input.restoreOnFailure) {
+      input.store.upsertCase({
+        ...input.caseRecord,
+        status: input.restoreOnFailure.status,
+        round: input.restoreOnFailure.round,
+        updatedAt: endIso,
+      });
+    } else {
+      input.store.upsertCase({
+        ...input.caseRecord,
+        status: fallbackStatus,
+        round,
+        updatedAt: endIso,
+      });
+    }
+  };
+
+  input.store.upsertCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
 
   let retryCount = 0;
   let retryErrors: readonly string[] | undefined;
@@ -136,8 +235,8 @@ async function dispatchOracleSession(input: {
 
     const seed =
       retryCount === 0
-        ? `${input.caseRecord.caseId}:1`
-        : `${input.caseRecord.caseId}:1:retry${retryCount}`;
+        ? `${input.caseRecord.caseId}:${round}`
+        : `${input.caseRecord.caseId}:${round}:retry${retryCount}`;
     const startRes = await input.orca.workerStart({
       specPath,
       agent: input.pick.agent,
@@ -156,7 +255,7 @@ async function dispatchOracleSession(input: {
       Boolean(startRes.dispatchId) &&
       Boolean(startRes.terminal);
     if (!accepted || !startRes.dispatchId || !startRes.terminal) {
-      input.store.upsertCase({ ...input.caseRecord, status: "error", round: 1, updatedAt: new Date().toISOString() });
+      persistFailureCase("error", new Date().toISOString());
       return {
         ok: false,
         exitCode: 10,
@@ -171,7 +270,7 @@ async function dispatchOracleSession(input: {
 
     const roundRec: RoundRecord = {
       caseId: input.caseRecord.caseId,
-      round: 1,
+      round,
       headSha: input.headSha,
       trigger: input.trigger,
       ruleIndex: null,
@@ -206,21 +305,21 @@ async function dispatchOracleSession(input: {
 
     if (input.checkTamper && input.headSha && (poll.kind === "tampered" || isWorktreeTampered(input.repoRoot, input.headSha))) {
       const endIso = new Date().toISOString();
-      input.store.upsertCase({ ...input.caseRecord, status: "tampered", round: 1, updatedAt: endIso });
+      persistFailureCase("tampered", endIso);
       input.store.upsertRound({ ...roundRec, endedAt: endIso });
       await input.orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
       return { ok: false, exitCode: 5, code: "WORKTREE_TAMPERED", message: "Worktree changed during Oracle run." };
     }
     if (poll.kind === "timeout") {
       const endIso = new Date().toISOString();
-      input.store.upsertCase({ ...input.caseRecord, status: "error", round: 1, updatedAt: endIso });
+      persistFailureCase("error", endIso);
       input.store.upsertRound({ ...roundRec, endedAt: endIso });
       await input.orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
       return { ok: false, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` };
     }
     if (poll.kind === "question") {
       const endIso = new Date().toISOString();
-      input.store.upsertCase({ ...input.caseRecord, status: "human", round: 1, updatedAt: endIso });
+      persistFailureCase("human", endIso);
       input.store.upsertRound({ ...roundRec, endedAt: endIso });
       await input.orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
       return {
@@ -243,9 +342,10 @@ async function dispatchOracleSession(input: {
       }
     }
 
+    const hydrated = parseErrors.length === 0 && input.hydrateRaw ? input.hydrateRaw(parsed) : parsed;
     const validated =
       parseErrors.length === 0
-        ? validateOracleConclusionSemantics(parsed, input.validationContext)
+        ? validateOracleConclusionSemantics(hydrated, input.validationContext)
         : ({ ok: false, errors: parseErrors } as const);
 
     if (!validated.ok) {
@@ -255,7 +355,7 @@ async function dispatchOracleSession(input: {
         continue;
       }
       const endIso = new Date().toISOString();
-      input.store.upsertCase({ ...input.caseRecord, status: "human", round: 1, updatedAt: endIso });
+      persistFailureCase("human", endIso);
       input.store.upsertRound({ ...roundRec, endedAt: endIso });
       await input.orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
       return {
@@ -267,17 +367,19 @@ async function dispatchOracleSession(input: {
     }
 
     const endIso = new Date().toISOString();
-    input.store.upsertRound({
+    const completedRound: RoundRecord = {
       ...roundRec,
       result: JSON.stringify(validated.conclusion),
       endedAt: endIso,
-    });
+    };
+    input.store.upsertRound(completedRound);
     await input.orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
     return {
       ok: true,
       conclusion: validated.conclusion,
       terminalHandle: activeTerminal,
       sessionId,
+      roundRecord: completedRound,
     };
   }
 }
@@ -727,7 +829,39 @@ export async function handleOracle(
 
       const planContent = readFileSync(planAbs, "utf8");
       const planHash = createHash("sha256").update(planContent).digest("hex");
-      const caseId = `plan-${randomUUID().slice(0, 8)}`;
+      const authorNote = stringFlag(args.flags, "note")?.trim() || null;
+      const oracleCfg = resolveOracleConfig(loadedPolicy.policy);
+      const planMaxRounds = oracleCfg.plan_max_rounds;
+
+      const normPlanPath = normalizeWorktreePath(planAbs);
+      const latestPlanCase =
+        store
+          .listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 })
+          .find((c) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlanPath) ?? null;
+      const nowMs = Date.now();
+      const latestUpdatedMs = latestPlanCase ? Date.parse(latestPlanCase.updatedAt) : Number.NaN;
+      const reusableCase =
+        latestPlanCase &&
+        latestPlanCase.status === "revise" &&
+        Number.isFinite(latestUpdatedMs) &&
+        nowMs - latestUpdatedMs <= PLAN_CASE_REUSE_MAX_AGE_MS
+          ? latestPlanCase
+          : null;
+
+      if (reusableCase && !authorNote) {
+        const priorHashes = collectPriorPlanHashes(store, reusableCase);
+        if (priorHashes.has(planHash)) {
+          return errorOutput(
+            "oracle plan",
+            "UNCHANGED_PLAN",
+            `Plan file "${target}" is unchanged from a prior round of ${reusableCase.caseId}. Revise the plan to address blockers or pass \`--note "<rationale>"\` before re-running.`,
+            2,
+          );
+        }
+      }
+
+      const caseId = reusableCase?.caseId ?? `plan-${randomUUID().slice(0, 8)}`;
+      const round = reusableCase ? reusableCase.round + 1 : 1;
       const now = new Date().toISOString();
       const headSha = (() => {
         try {
@@ -736,6 +870,38 @@ export async function handleOracle(
           return null;
         }
       })();
+
+      const allPriorFindings = reusableCase ? store.listFindings(caseId) : [];
+      const priorOpenBlockers: PriorPlanFindingContext[] = allPriorFindings
+        .filter((f) => f.status === "open" && f.severity === "blocker")
+        .map((f) => ({
+          id: f.findingId,
+          severity: f.severity,
+          section: f.file,
+          claim: f.claim,
+          acceptanceCriteria: f.acceptanceCriteria ?? null,
+        }));
+      const priorNonBlockers: PriorPlanFindingContext[] = allPriorFindings
+        .filter((f) => f.severity !== "blocker")
+        .map((f) => ({
+          id: f.findingId,
+          severity: f.severity,
+          section: f.file,
+          claim: f.claim,
+          acceptanceCriteria: f.acceptanceCriteria ?? null,
+        }));
+      const reservedFindingIds = Array.from(new Set(allPriorFindings.map((f) => f.findingId)));
+
+      const roundDir = join(stateDir, "cases", caseId, `round-${round}`);
+      mkdirSync(roundDir, { recursive: true });
+      writeFileSync(join(roundDir, "plan-snapshot.md"), planContent, "utf8");
+      const prevSnapshotPath =
+        round >= 2 ? join(stateDir, "cases", caseId, `round-${round - 1}`, "plan-snapshot.md") : null;
+      const planDiff =
+        prevSnapshotPath && existsSync(prevSnapshotPath)
+          ? computePlanSectionDiff(readFileSync(prevSnapshotPath, "utf8"), planContent)
+          : null;
+
       const caseRec: CaseRecord = {
         caseId,
         role: "oracle",
@@ -744,12 +910,12 @@ export async function handleOracle(
         branch,
         worktreePath: normalizeWorktreePath(repoRoot),
         status: "running",
-        round: 1,
+        round,
         baseSha: null,
         lastReviewedSha: headSha,
         planPath: planAbs,
-        planHash,
-        createdAt: now,
+        planHash: reusableCase?.planHash ?? planHash,
+        createdAt: reusableCase?.createdAt ?? now,
         updatedAt: now,
       };
       const template = loadOraclePromptTemplate(repoRoot, "oracle-plan.md");
@@ -761,13 +927,15 @@ export async function handleOracle(
         repoRoot,
         stateDir,
         caseRecord: caseRec,
+        round,
+        ...(reusableCase ? { restoreOnFailure: { status: "revise" as const, round: reusableCase.round } } : {}),
         trigger: "manual",
         reason:
           oracleMode === "prefer_cross" && pick.crossFamily === false
             ? pick.family === "unknown"
-              ? `Oracle plan review (${target})（无可用跨家族模型，已用未知家族模型 ${pick.model}）`
-              : `Oracle plan review (${target})（无可用跨家族模型，已用同家族 ${pick.model}）`
-            : `Oracle plan review (${target})`,
+              ? `Oracle plan review (${target}, R${round}/${planMaxRounds})（无可用跨家族模型，已用未知家族模型 ${pick.model}）`
+              : `Oracle plan review (${target}, R${round}/${planMaxRounds})（无可用跨家族模型，已用同家族 ${pick.model}）`
+            : `Oracle plan review (${target}, R${round}/${planMaxRounds})`,
         pick,
         headSha,
         checkTamper: false,
@@ -776,35 +944,85 @@ export async function handleOracle(
         promptHash,
         timeoutMinutes: timeoutOverride ?? reviewCfg.timeout_minutes,
         pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
-        validationContext: { kind: "plan" },
+        validationContext: { kind: "plan", requireStructuredFindings: true },
+        hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
         renderSpec: (conclusionPath, retryErrors) =>
           buildOraclePlanSpec({
             template,
             caseId,
+            round,
+            planMaxRounds,
             planPath: planAbs,
             planHash,
             repo,
             branch,
             conclusionPath,
+            ...(priorOpenBlockers.length > 0 ? { priorFindings: priorOpenBlockers } : {}),
+            ...(reservedFindingIds.length > 0 ? { reservedFindingIds } : {}),
+            ...(planDiff ? { planDiff } : {}),
+            ...(authorNote ? { authorNote } : {}),
             ...(retryErrors ? { retryErrors } : {}),
           }),
       });
       if (!dispatched.ok) {
         return errorOutput("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode);
       }
-      const result = dispatched.conclusion.result;
-      const points = dispatched.conclusion.points ?? [];
-      const approved = result === "APPROVE";
+
+      const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, {
+        round,
+        planDiff,
+        priorOpenBlockers,
+        priorNonBlockers,
+        reservedFindingIds: new Set(reservedFindingIds),
+      });
+      const conclusion = frozen.conclusion;
+      const findings = conclusion.findings ?? [];
+      const resolvedPriorIds = conclusion.resolved_prior_ids ?? [];
+      const points = conclusion.points ?? [];
+      const softLanded = conclusion.result === "REVISE" && round >= planMaxRounds;
+      const approved = conclusion.result === "APPROVE" || softLanded;
+      const effectiveResult = approved ? "APPROVE" : "REVISE";
+      const advisoryWatchpointIds = softLanded
+        ? findings.filter((f) => f.severity === "blocker").map((f) => f.id)
+        : [];
+
+      persistPlanFindings(store, caseId, round, conclusion, { cleanApprove: approved && !softLanded });
+
+      const endIso = new Date().toISOString();
+      const persistedResult = {
+        ...conclusion,
+        plan_hash: planHash,
+        plan_max_rounds: planMaxRounds,
+        ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
+        ...(frozen.downgraded.length > 0 ? { convergence_downgrades: frozen.downgraded } : {}),
+        ...(frozen.rekeyedIds.length > 0 ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
+      };
+      store.upsertRound({
+        ...dispatched.roundRecord,
+        result: JSON.stringify(persistedResult),
+        endedAt: endIso,
+      });
       store.upsertCase({
         ...caseRec,
+        planHash,
         status: approved ? "approve" : "revise",
-        updatedAt: new Date().toISOString(),
+        round,
+        updatedAt: endIso,
       });
+
       const payload = okOutput("oracle plan", {
         caseId,
-        result,
+        round,
+        planMaxRounds,
+        result: effectiveResult,
+        rawResult: conclusion.result,
+        softLanded,
         planPath: planAbs,
         planHash,
+        findings,
+        resolvedPriorIds,
+        advisoryWatchpointIds,
+        downgraded: frozen.downgraded,
         points,
         agent: pick.agent,
         model: pick.model,
@@ -818,10 +1036,16 @@ export async function handleOracle(
             ? ` [未知家族 ${pick.model}]`
             : ` [已用同家族 ${pick.model}]`
           : "";
+      const softLandTag = softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`;
+      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, legacyPoints: points });
+      const nextHint =
+        !approved
+          ? `\nNext: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).`
+          : "";
       return {
         exitCode: approved ? 0 : 1,
         output: payload.output,
-        plainText: `${approved ? "APPROVE" : "REVISE"} (${caseId}, ${pick.agent}/${pick.model}${sameFamNote})\n${points.map((pt) => `- ${pt}`).join("\n")}\n`,
+        plainText: `${effectiveResult} (${caseId}${softLandTag}, ${pick.agent}/${pick.model}${sameFamNote})${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };
     }
 

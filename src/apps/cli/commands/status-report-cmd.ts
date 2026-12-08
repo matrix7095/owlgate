@@ -299,10 +299,21 @@ export function handleV1Report(
 
     const oracleSummary = oracles.map((c) => {
       const last = latestRound(store.listRounds(c.caseId));
+      let softLanded = false;
+      if (last?.result) {
+        try {
+          const parsed = JSON.parse(last.result) as { soft_landed?: unknown };
+          softLanded = parsed.soft_landed === true;
+        } catch {
+          softLanded = false;
+        }
+      }
       return {
         caseId: c.caseId,
         kind: c.kind,
         status: c.status,
+        round: c.round,
+        softLanded,
         target: c.planPath ?? c.branch ?? c.caseId,
         model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
         updatedAt: c.updatedAt,

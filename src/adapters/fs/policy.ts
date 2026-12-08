@@ -94,6 +94,8 @@ export const REVIEW_SCALAR_KEYS = [
   "timeout_minutes",
 ] as const;
 
+export const ORACLE_SCALAR_KEYS = ["plan_max_rounds"] as const;
+
 export function resolveGlobalPolicyPath(
   env?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
@@ -265,6 +267,16 @@ function applyLayer(
     delete rev["reviewer_family"];
     acc["review"] = rev;
   }
+  if (layer.oracle) {
+    const ora = { ...(acc["oracle"] as Record<string, unknown> | undefined) };
+    for (const k of ORACLE_SCALAR_KEYS) {
+      if (layer.oracle[k] !== undefined) {
+        ora[k] = layer.oracle[k];
+        fieldSources[`oracle.${k}`] = source;
+      }
+    }
+    if (Object.keys(ora).length > 0) acc["oracle"] = ora;
+  }
   if (layer.roles) {
     const roles = { ...(acc["roles"] as Record<string, unknown>) };
     if (layer.roles.oracle !== undefined) {
@@ -316,12 +328,17 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   for (const k of REVIEW_SCALAR_KEYS) {
     if (base.review?.[k] !== undefined) rev[k] = base.review[k];
   }
+  const ora: Record<string, unknown> = {};
+  for (const k of ORACLE_SCALAR_KEYS) {
+    if (base.oracle?.[k] !== undefined) ora[k] = base.oracle[k];
+  }
   const acc: Record<string, unknown> = {
     version: 1,
     enforce: base.enforce ?? true,
     cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
     ...(Object.keys(rev).length > 0 ? { review: rev } : {}),
+    ...(Object.keys(ora).length > 0 ? { oracle: ora } : {}),
     rules: structuredClone(base.rules),
   };
   const fieldSources: Record<string, PolicyLayerSource> = {
@@ -332,6 +349,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     "roles.reviewer": "default",
     rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
+    ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
   };
   const warnings: string[] = [];
   const globalRelaxations: string[] = [];
