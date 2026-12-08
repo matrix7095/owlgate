@@ -532,7 +532,8 @@ export async function handleReview(
       startStep.action.kind === "dispatch_reuse" ? prevRunId : undefined;
     let lastDispatchId: string | null = null;
     let lastTaskId: string | null = null;
-    let sessionId: string | null = lastRound?.sessionId ?? null;
+    let sessionId: string | null =
+      startStep.action.kind === "dispatch_reuse" ? (lastRound?.sessionId ?? null) : null;
     let retryCount = 0;
     let retryErrors: readonly string[] | undefined;
 

@@ -9,7 +9,7 @@ import {
   runGit,
   runGitRaw,
 } from "../../../adapters/git/index.js";
-import { listOrcaWorktreeAgents } from "../../../adapters/orca-cli/index.js";
+import { listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { inferAuthorFamily, type ChangedFileStat } from "../../../kernel/policy.js";
 import type { OrcaPort, OrcaWorkerReadResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -182,7 +182,8 @@ export async function resolveSessionIdForTerminal(
 }
 
 export async function resolveAuthor(
-  ctx: CliRuntimeContext,
+  ctx: Pick<CliRuntimeContext, "orca" | "env"> & { readonly cwd?: string },
+  fromTerminal?: string,
 ): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
   let agents: readonly OrcaWorktreeAgent[] = [];
   if (ctx.orca?.listAgents) {
@@ -199,7 +200,18 @@ export async function resolveAuthor(
     }
   }
   if (agents.length === 0) return { authorAgent: null, authorFamily: null };
-  const callerPane = (ctx.env ?? process.env)["ORCA_PANE_KEY"]?.trim();
+  const env = ctx.env ?? process.env;
+  let callerPane = env["ORCA_PANE_KEY"]?.trim();
+  const handle = fromTerminal?.trim() || env["ORCA_TERMINAL_HANDLE"]?.trim();
+  if (!callerPane && handle) {
+    try {
+      const info = ctx.orca?.showTerminal
+        ? await ctx.orca.showTerminal(handle)
+        : await new OrcaCliPort(ctx.cwd ? { defaultCwd: ctx.cwd } : {}).showTerminal(handle);
+      callerPane = info?.paneKey?.trim();
+    } catch {
+    }
+  }
   const matched =
     (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
     agents.find((a) => a.state === "working") ??

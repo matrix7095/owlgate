@@ -589,6 +589,15 @@ export function saveLocalPolicyPatch(
       for (const [k, v] of Object.entries(patch.review)) {
         if (v !== undefined) prevReview[k] = v;
       }
+      const existingCf =
+        nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
+          ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
+          : null;
+      if (existingCf && patch.review.reviewer_family !== undefined) {
+        existingCf["reviewer"] = patch.review.reviewer_family;
+        nextObj["cross_family"] = existingCf;
+        delete prevReview["reviewer_family"];
+      }
       nextObj["review"] = prevReview;
     }
 

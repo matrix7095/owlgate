@@ -48,6 +48,12 @@ function mergePolicyPatch(
     }
     next["roles"] = existingRoles;
   }
+  if (isPlainObject(patch["cross_family"])) {
+    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+    if (patch["cross_family"]["reviewer"] !== undefined) cf["reviewer"] = patch["cross_family"]["reviewer"];
+    if (patch["cross_family"]["oracle"] !== undefined) cf["oracle"] = patch["cross_family"]["oracle"];
+    next["cross_family"] = cf;
+  }
   if (isPlainObject(patch["review"])) {
     const existingReview = isPlainObject(next["review"]) ? { ...next["review"] } : {};
     for (const key of [
@@ -61,6 +67,14 @@ function mergePolicyPatch(
       if (patch["review"][key] !== undefined) {
         existingReview[key] = patch["review"][key];
       }
+    }
+    if (
+      patch["review"]["reviewer_family"] !== undefined &&
+      isPlainObject(next["cross_family"]) &&
+      !(isPlainObject(patch["cross_family"]) && patch["cross_family"]["reviewer"] !== undefined)
+    ) {
+      next["cross_family"] = { ...next["cross_family"], reviewer: patch["review"]["reviewer_family"] };
+      delete existingReview["reviewer_family"];
     }
     next["review"] = existingReview;
   }

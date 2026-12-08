@@ -1451,6 +1451,7 @@ export default function Panel() {
                                     prev.map((item, j) =>
                                       j === idx
                                         ? {
+                                            ...item,
                                             agent: m.agent,
                                             model: m.model,
                                             effort:

@@ -7,28 +7,18 @@
 
 ## Context
 
-In OwlGate v1.0–v1.1:
-1. **Single repository layer**: `loadPolicy` (`src/adapters/fs/policy.ts`) only reads `<repo>/.owlgate/policy.yaml` or bundled `policy/default.yaml`, requires every repo file to be complete (`version`, `roles`, `rules`), and `owlgate init` copies the full default policy into every repo.
-2. **Reviewer-only cross-family**: Cross-family enforcement (`review.reviewer_family`) only applied to Reviewer. `pickOracleModel` (`src/kernel/policy.ts`) ignored author and reviewer families.
-3. **Candidate toggling & write safety**: Disabling a candidate required deleting it; policy writers (`config-cmd.ts`, `v1-panel-service.ts`) wrote directly without optimistic hash checks, backups, or atomic renames.
+In v1.0–v1.1: (1) `loadPolicy` (`src/adapters/fs/policy.ts`) only read `<repo>/.owlgate/policy.yaml` or bundled `policy/default.yaml`, requiring full repo policies and copying the full default in `owlgate init`; (2) `review.reviewer_family` only governed Reviewer while `pickOracleModel` ignored author/reviewer families; (3) disabling a candidate required deleting it, and policy writers lacked hash checks, backups, and atomic renames.
 
 ## Decision
 
 ### 1. Three-Layer Policy Resolution, Merge & Contracts
 
 Priority (low to high):
-1. **Built-in default (`default`)**: `<repo>/policy/default.yaml` **only** when `<repoRoot>/package.json` has `"name": "owlgate"`; otherwise always `resolvePackagedAsset("policy", "default.yaml")` (prevents unrelated user `policy/default.yaml` files from hijacking or fail-opening hooks).
-2. **Global user overlay (`global`)**: `resolveGlobalPolicyPath(env?)` checks `OWLGATE_GLOBAL_POLICY_PATH` first, then Windows `%APPDATA%\owlgate\policy.yaml` (`%USERPROFILE%\AppData\Roaming\owlgate\policy.yaml`), or Unix `$XDG_CONFIG_HOME/owlgate/policy.yaml` (`$HOME/.config/owlgate/policy.yaml`). When an explicit `env` is passed, `os.homedir()` is never consulted.
-3. **Repository overlay (`repo`)**: `<repo>/.owlgate/policy.yaml`.
+1. **Default (`default`)**: `<repo>/policy/default.yaml` only when `<repoRoot>/package.json` has `"name": "owlgate"`; otherwise always `resolvePackagedAsset("policy", "default.yaml")`.
+2. **Global (`global`)**: `resolveGlobalPolicyPath(env?)` checks `OWLGATE_GLOBAL_POLICY_PATH`, then Windows `%APPDATA%\owlgate\policy.yaml` (`%USERPROFILE%\AppData\Roaming\owlgate\policy.yaml`), or Unix `$XDG_CONFIG_HOME/owlgate/policy.yaml` (`$HOME/.config/owlgate/policy.yaml`), never consulting `os.homedir()` when explicit `env` is passed.
+3. **Repo (`repo`)**: `<repo>/.owlgate/policy.yaml`.
 
-| Field | Merge rule |
-|---|---|
-| `version` | Remains `1` |
-| `enforce` | Scalar override by highest layer defining it |
-| `review.*` (`arbitrate_after`, `max_rounds`, `rotate_after_rounds`, `rotate_after_tokens`, `timeout_minutes`) | Per-key scalar override |
-| `cross_family.reviewer`, `cross_family.oracle` | Per-key override (with `review.reviewer_family` read alias per layer) |
-| `roles.reviewer`, `roles.oracle` | Whole-list replacement (no concatenation) |
-| `rules` | Whole-list replacement |
+Merge rules: `version` stays `1`; `enforce` and `review.*` (`arbitrate_after`, `max_rounds`, `rotate_after_rounds`, `rotate_after_tokens`, `timeout_minutes`) and `cross_family.{reviewer,oracle}` override per key (with per-layer `review.reviewer_family` alias); `roles.{reviewer,oracle}` and `rules` replace whole lists.
 
 - **Overlay schema (`contracts/schemas/policy-overlay.schema.json`, `OwlGatePolicyOverlay`)**: Identical constraints to `policy.schema.json` (`additionalProperties: false`) with all top-level and `roles.*` fields optional. Uses distinct definition names (`Overlay*`) to avoid duplicate exported identifiers in `src/contracts/types.generated.ts`, enforced by a contract drift test asserting structural equivalence to `policy.schema.json` minus `required`.
 - **Canonical normalization**: `loadPolicy` resolves `review.reviewer_family` into `cross_family.reviewer` per layer, emits canonical `cross_family: { reviewer, oracle }` on the effective policy, and drops `review.reviewer_family` from the effective object. `policy/default.yaml` keeps the v1.1.1-compatible `review.reviewer_family: prefer_cross` alias during rollout (normalized on load to `cross_family: { reviewer: prefer_cross, oracle: prefer_cross }`) so existing v1.1.1 hosts/hooks do not fail-open before upgrading to v1.2.0.
@@ -76,4 +66,4 @@ Shared writer in `src/adapters/fs/policy-writer.ts` (`computePolicyFileHash`, `a
 ## Consequences
 
 - Non-breaking `minor` schema extension; zero new runtime dependencies; `src/kernel/` stays pure; no SQLite migration.
-- Delivered in 3 stacked PRs (`<= 600` non-generated lines each per `CONTRIBUTING.md`): B1 (ADR, schemas, kernel), B2 (3-layer loader, hook safety, Oracle/policy/status CLI), B3 (shared writer, `config` CLI, minimal `init`, `v1-panel-service`, docs).
+- Delivered in stacked PRs (`<= 600` non-generated lines each per `CONTRIBUTING.md`): B1 (ADR-0004, `policy.schema.json`, kernel `cross_family`/`enabled`/L2 short-circuit, Oracle cross-family dispatch & panel `enabled` preservation), B2a (`policy-overlay.schema.json` + parity test, 3-layer loader, hook safety), B2b (`policy test`/`status`), B3a (shared writer), B3b (`config` CLI, minimal `init`, guide).

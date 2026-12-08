@@ -409,6 +409,10 @@ export async function runOracleArbitration(input: {
 
   const template = loadOraclePromptTemplate(input.repoRoot, "oracle-arbitrate.md");
   const reviewCfg = resolveReviewConfig(loadedPolicy.policy);
+  const sameFamSuffix =
+    oracleMode === "prefer_cross" && pick.crossFamily === false
+      ? `（无可用跨家族模型，已用同家族 ${pick.model}）`
+      : "";
   const dispatched = await dispatchOracleSession({
     orca: input.orca,
     store: input.store,
@@ -416,10 +420,7 @@ export async function runOracleArbitration(input: {
     stateDir: input.stateDir,
     caseRecord: oracleCase,
     trigger: input.trigger,
-    reason:
-      oracleMode === "prefer_cross" && pick.crossFamily === false
-        ? `Oracle arbitration for ${reviewCase.caseId}（无可用跨家族模型，已用同家族 ${pick.model}）`
-        : `Oracle arbitration for ${reviewCase.caseId}`,
+    reason: `Oracle arbitration for ${reviewCase.caseId}${sameFamSuffix}`,
     pick,
     headSha: reviewCase.lastReviewedSha,
     checkTamper: false,
@@ -535,7 +536,7 @@ export async function runOracleArbitration(input: {
       rulings,
       arbitrationsCount: step.nextState.arbitrations,
       model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily },
-      message: `经 Oracle 仲裁通过 (${oracleCaseId})`,
+      message: `经 Oracle 仲裁通过 (${oracleCaseId})${sameFamSuffix}`,
     };
   }
 
@@ -562,7 +563,7 @@ export async function runOracleArbitration(input: {
       rulings,
       arbitrationsCount: step.nextState.arbitrations,
       model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily },
-      message: step.action.reason,
+      message: `${step.action.reason}${sameFamSuffix}`,
     };
   }
 
@@ -585,7 +586,7 @@ export async function runOracleArbitration(input: {
     rulings,
     arbitrationsCount: step.nextState.arbitrations,
     model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily },
-    message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).`,
+    message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFamSuffix}`,
   };
 }
 
@@ -656,7 +657,7 @@ export async function handleOracle(
         return errorOutput("oracle plan", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
       const available = await listAvailableModels(orca);
-      const { authorFamily } = await resolveAuthor(ctx);
+      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
       const pick = pickOracleModel(loadedPolicy.policy, available, { authorFamily });
       const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
       if (!pick) {
@@ -748,10 +749,14 @@ export async function handleOracle(
         family: pick.family,
         crossFamily: pick.crossFamily,
       });
+      const sameFamNote =
+        oracleMode === "prefer_cross" && pick.crossFamily === false
+          ? ` [已用同家族 ${pick.model}]`
+          : "";
       return {
         exitCode: approved ? 0 : 1,
         output: payload.output,
-        plainText: `${approved ? "APPROVE" : "REVISE"} (${caseId}, ${pick.agent}/${pick.model})\n${points.map((pt) => `- ${pt}`).join("\n")}\n`,
+        plainText: `${approved ? "APPROVE" : "REVISE"} (${caseId}, ${pick.agent}/${pick.model}${sameFamNote})\n${points.map((pt) => `- ${pt}`).join("\n")}\n`,
       };
     }
 
@@ -791,7 +796,7 @@ export async function handleOracle(
         return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
       const available = await listAvailableModels(orca);
-      const { authorFamily } = await resolveAuthor(ctx);
+      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
       const pick = pickOracleModel(loadedPolicy.policy, available, { authorFamily });
       const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
       if (!pick) {
@@ -873,12 +878,16 @@ export async function handleOracle(
         family: pick.family,
         crossFamily: pick.crossFamily,
       });
+      const sameFamNote =
+        oracleMode === "prefer_cross" && pick.crossFamily === false
+          ? ` [已用同家族 ${pick.model}]`
+          : "";
       return {
         exitCode: decided ? 0 : 3,
         output: payload.output,
         plainText: decided
-          ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model})\nrollback_plan: ${c.rollback_plan}\n`
-          : `ESCALATE_HUMAN (${caseId})\n`,
+          ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model}${sameFamNote})\nrollback_plan: ${c.rollback_plan}\n`
+          : `ESCALATE_HUMAN (${caseId}${sameFamNote})\n`,
       };
     }
 
@@ -887,7 +896,7 @@ export async function handleOracle(
         return errorOutput("oracle arbitrate", "MISSING_CASE_ID", "Usage: owlgate oracle arbitrate <case_id>", 2);
       }
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
-      const { authorFamily } = await resolveAuthor(ctx);
+      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
       const arb = await runOracleArbitration({
         reviewCaseId: target,
         repoRoot,
@@ -974,7 +983,7 @@ export async function handleV1Dispute(
     const shouldArbitrate = boolFlag(args.flags, "arbitrate") || reviewCase.round >= threshold;
     if (shouldArbitrate) {
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
-      const { authorFamily } = await resolveAuthor(ctx);
+      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
       const arb = await runOracleArbitration({
         reviewCaseId: caseId,
         repoRoot,

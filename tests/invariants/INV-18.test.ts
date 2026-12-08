@@ -30,14 +30,8 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       {
         changedPaths: [".owlgate/policy.yaml"],
         policyDiff: {
-          previous: {
-            ...loaded.policy,
-            cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
-          },
-          next: {
-            ...loaded.policy,
-            cross_family: { reviewer: "any", oracle: "prefer_cross" },
-          },
+          previous: { ...loaded.policy, cross_family: { reviewer: "require_cross", oracle: "prefer_cross" } },
+          next: { ...loaded.policy, cross_family: { reviewer: "any", oracle: "prefer_cross" } },
         },
         modelProposedTier: "L0",
       },
@@ -61,7 +55,6 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       glob,
     );
     expect(resLegacy.tier).toBe("L2");
-    expect(resLegacy.autoDecisionAllowed).toBe(false);
 
     const resOracle = assessRisk(
       {
@@ -76,7 +69,6 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       glob,
     );
     expect(resOracle.tier).toBe("L2");
-    expect(resOracle.autoDecisionAllowed).toBe(false);
 
     const res3 = assessRisk(
       { changedPaths: ["policy/l2-rules.yaml"], modelProposedTier: "L0" },

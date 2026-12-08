@@ -329,15 +329,16 @@ export function decide(
   input: PolicyInput,
   glob: GlobMatcher,
 ): PolicyDecision {
-  const lines = totalLinesChanged(input.changedFiles);
-  // Kernel INV-02 guarantee: L2 changes always escalate to human before any rule is evaluated.
+  // Kernel INV-02 guarantee: L2 changes always escalate to human before any rule/glob evaluation.
   if (input.risk === "L2") {
     const l2Idx = policy.rules.findIndex(
       (r) =>
         "when" in r &&
         r.when.risk === "L2" &&
-        r.then.action === "human" &&
-        matchesCondition(r.when, input, lines, glob),
+        r.when.paths === undefined &&
+        r.when.lines_changed === undefined &&
+        (r.when.event === undefined || r.when.event === input.event) &&
+        r.then.action === "human",
     );
     return {
       action: "human",
@@ -348,6 +349,7 @@ export function decide(
           : "确定性风险为 L2，内核强制转人工处理（不受规则顺序影响）",
     };
   }
+  const lines = totalLinesChanged(input.changedFiles);
   let matchedRule: PolicyRule | null = null;
   let ruleIndex = -1;
 
