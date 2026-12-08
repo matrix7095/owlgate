@@ -12395,7 +12395,7 @@ function parseWorktreeAgents(jsonRaw) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v1.1.2";
+var DEFAULT_RELEASE_TAG = "v1.1.3";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
