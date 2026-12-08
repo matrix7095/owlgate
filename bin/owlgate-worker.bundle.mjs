@@ -12551,7 +12551,7 @@ function resolveGitTreeBlob(repoRoot, ref, relPath) {
     }
     if (parts.length > 0) {
       if (kind !== "tree") {
-        return { status: "broken", reason: `Expected directory at ${candidate}` };
+        return hops > 0 ? { status: "broken", reason: `Expected directory at ${candidate}` } : { status: "absent" };
       }
       prefix.push(seg);
     } else {
