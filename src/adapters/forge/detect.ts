@@ -14,6 +14,16 @@ export interface ForgeDetectionResult {
   readonly source: "config" | "hostname" | "http_probe" | "fallback";
 }
 
+const KNOWN_HOSTS: Readonly<Record<string, readonly [DetectedForgeType, string, string]>> = {
+  "github.com": ["github", "https://github.com", "https://api.github.com"],
+  "gitlab.com": ["gitlab", "https://gitlab.com", "https://gitlab.com/api/v4"],
+};
+const PROBES: readonly (readonly [DetectedForgeType, string, string])[] = [
+  ["gitlab", "/api/v4/version", "/api/v4"],
+  ["gitea", "/api/v1/version", "/api/v1"],
+  ["github", "/api/v3/meta", "/api/v3"],
+];
+
 export async function detectForge(input: {
   readonly configuredType?: "auto" | DetectedForgeType;
   readonly configuredBaseUrl?: string;
@@ -25,77 +35,32 @@ export async function detectForge(input: {
     : extractOriginBase(input.remoteUrl);
 
   if (input.configuredType && input.configuredType !== "auto") {
-    return {
-      type: input.configuredType,
-      baseUrl,
-      apiBaseUrl: apiBaseFor(input.configuredType, baseUrl),
-      source: "config",
-    };
+    const type = input.configuredType;
+    return { type, baseUrl, apiBaseUrl: apiBaseFor(type, baseUrl), source: "config" };
   }
-
   if (baseUrl) {
     try {
-      const host = new URL(baseUrl).hostname.toLowerCase();
-      if (host === "github.com") {
-        return {
-          type: "github",
-          baseUrl: "https://github.com",
-          apiBaseUrl: "https://api.github.com",
-          source: "hostname",
-        };
-      }
-      if (host === "gitlab.com") {
-        return {
-          type: "gitlab",
-          baseUrl: "https://gitlab.com",
-          apiBaseUrl: "https://gitlab.com/api/v4",
-          source: "hostname",
-        };
-      }
+      const hit = KNOWN_HOSTS[new URL(baseUrl).hostname.toLowerCase()];
+      if (hit) return { type: hit[0], baseUrl: hit[1], apiBaseUrl: hit[2], source: "hostname" };
     } catch {
     }
-
     const fetchFn = input.fetchFn ?? defaultFetch();
-    const probes: readonly { readonly type: DetectedForgeType; readonly path: string; readonly apiSuffix: string }[] = [
-      { type: "gitlab", path: "/api/v4/version", apiSuffix: "/api/v4" },
-      { type: "gitea", path: "/api/v1/version", apiSuffix: "/api/v1" },
-      { type: "github", path: "/api/v3/meta", apiSuffix: "/api/v3" },
-    ];
-
-    for (const probe of probes) {
+    for (const [type, path, apiSuffix] of PROBES) {
       try {
-        const res = await fetchFn(`${baseUrl}${probe.path}`, {
-          method: "GET",
-          headers: { Accept: "application/json" },
-        });
+        const res = await fetchFn(`${baseUrl}${path}`, { method: "GET", headers: { Accept: "application/json" } });
         if (res.ok || res.status === 401) {
-          return {
-            type: probe.type,
-            baseUrl,
-            apiBaseUrl: `${baseUrl}${probe.apiSuffix}`,
-            source: "http_probe",
-          };
+          return { type, baseUrl, apiBaseUrl: `${baseUrl}${apiSuffix}`, source: "http_probe" };
         }
       } catch {
       }
     }
   }
-
-  return {
-    type: "generic-git",
-    baseUrl,
-    apiBaseUrl: null,
-    source: "fallback",
-  };
+  return { type: "generic-git", baseUrl, apiBaseUrl: null, source: "fallback" };
 }
 
 function apiBaseFor(type: DetectedForgeType, baseUrl: string | null): string | null {
   if (!baseUrl) return null;
   const clean = trimTrailingSlash(baseUrl);
-  if (type === "github") {
-    return clean === "https://github.com" ? "https://api.github.com" : `${clean}/api/v3`;
-  }
-  if (type === "gitlab") return `${clean}/api/v4`;
-  if (type === "gitea") return `${clean}/api/v1`;
-  return null;
+  if (type === "github") return clean === "https://github.com" ? "https://api.github.com" : `${clean}/api/v3`;
+  return type === "gitlab" ? `${clean}/api/v4` : type === "gitea" ? `${clean}/api/v1` : null;
 }

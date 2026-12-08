@@ -9,13 +9,11 @@ export interface DiagnosticLogEntry {
 }
 
 const MAX_DETAIL_CHARS = 600;
-const DEFAULT_MAX_ENTRIES = 150;
-
-const SENSITIVE_KEY_NAME =
-  "(?:[\"'])?[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|AUTH[-_]?KEY|CREDENTIAL|COOKIE|SESSION[-_]?ID|AUTHORIZATION)[A-Za-z0-9_-]*(?:[\"'])?";
-const KV_PREFIX = `${SENSITIVE_KEY_NAME}\\s*[:=]\\s*`;
-const LINE_HEADER_NAME =
-  "(?:Proxy-)?Authorization|(?:Set-)?Cookie|X-API-Key|X-Auth-Token|X-Access-Token";
+const SENSITIVE_WORDS =
+  "TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|AUTH[-_]?KEY|CREDENTIAL|COOKIE|SESSION[-_]?ID|AUTHORIZATION";
+const SENSITIVE_KEY_RE = new RegExp(`(?:${SENSITIVE_WORDS})`, "i");
+const KV_PREFIX = `(?:["'])?[A-Za-z0-9_-]*(?:${SENSITIVE_WORDS})[A-Za-z0-9_-]*(?:["'])?\\s*[:=]\\s*`;
+const LINE_HEADER_NAME = "(?:Proxy-)?Authorization|(?:Set-)?Cookie|X-API-Key|X-Auth-Token|X-Access-Token";
 
 const SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
@@ -29,45 +27,36 @@ const SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [new RegExp(`(${KV_PREFIX})(["'])(?:\\\\.|(?!\\2)[^\\\\])*\\2`, "gi"), "$1$2[REDACTED]$2"],
   [/(\b(?:Bearer|Basic|Digest|Negotiate|NTLM|Token|AWS4-HMAC-SHA256)\s+)[^\s"',;}\r\n]+/gi, "$1[REDACTED]"],
   [new RegExp(`(\\b(?:${LINE_HEADER_NAME})\\s*[:=]\\s*)(?:(?:["'])\\[REDACTED\\](?:["'])\\s*;[^\\r\\n]*|(?!["'])[^\\r\\n]+)`, "gi"), "$1[REDACTED]"],
-  [/([?&][A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id)[A-Za-z0-9_-]*=)[^&\s"'#]+/gi, "$1[REDACTED]"],
+  [new RegExp(`([?&][A-Za-z0-9_-]*(?:${SENSITIVE_WORDS})[A-Za-z0-9_-]*=)[^&\\s"'#]+`, "gi"), "$1[REDACTED]"],
   [new RegExp(`(${KV_PREFIX})[^\\s"',;}\\]]+`, "gi"), "$1[REDACTED]"],
 ];
 
-function applySecretPatterns(raw: string): string {
-  let out = raw;
-  for (const [re, rep] of SECRET_PATTERNS) out = out.replace(re, rep);
-  return out;
-}
+const applySecretPatterns = (raw: string): string =>
+  SECRET_PATTERNS.reduce((out, [re, rep]) => out.replace(re, rep), raw);
 
 function redactStructuredJsonStrings(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    const keyRe =
-      /(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id|authorization)/i;
     const scrub = (node: unknown, sensitive = false): unknown => {
       if (Array.isArray(node)) return node.map((item) => scrub(item, sensitive));
       if (node && typeof node === "object") {
-        const out: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-          const childSensitive = sensitive || keyRe.test(k);
-          out[k] = childSensitive && typeof v === "string" ? "[REDACTED]" : scrub(v, childSensitive);
-        }
-        return out;
+        return Object.fromEntries(
+          Object.entries(node as Record<string, unknown>).map(([k, v]) => {
+            const sens = sensitive || SENSITIVE_KEY_RE.test(k);
+            return [k, sens && typeof v === "string" ? "[REDACTED]" : scrub(v, sens)];
+          }),
+        );
       }
-      if (typeof node === "string") return sensitive ? "[REDACTED]" : applySecretPatterns(node);
-      return node;
+      return typeof node === "string" ? (sensitive ? "[REDACTED]" : applySecretPatterns(node)) : node;
     };
-    return JSON.stringify(scrub(parsed));
+    return JSON.stringify(scrub(JSON.parse(trimmed)));
   } catch {
     return raw;
   }
 }
 
-export function redactSecrets(raw: string): string {
-  return applySecretPatterns(redactStructuredJsonStrings(raw));
-}
+export const redactSecrets = (raw: string): string => applySecretPatterns(redactStructuredJsonStrings(raw));
 
 function sanitizeLogDetail(raw: string, maxChars = MAX_DETAIL_CHARS): string {
   const cleaned = redactSecrets(raw).replace(/\s+/g, " ").trim();
@@ -77,18 +66,15 @@ function sanitizeLogDetail(raw: string, maxChars = MAX_DETAIL_CHARS): string {
 export class DiagnosticRingBuffer {
   private entries: DiagnosticLogEntry[] = [];
   private readonly maxEntries: number;
-
-  constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+  constructor(maxEntries = 150) {
     this.maxEntries = Math.max(10, maxEntries);
   }
-
   seed(initial: readonly DiagnosticLogEntry[]): void {
     this.entries = initial
       .filter((e) => e && typeof e.at === "string" && typeof e.event === "string" && typeof e.detail === "string")
       .map((e) => ({ ...e, detail: sanitizeLogDetail(e.detail) }))
       .slice(-this.maxEntries);
   }
-
   record(input: Omit<DiagnosticLogEntry, "at"> & { readonly at?: string }): DiagnosticLogEntry {
     const entry: DiagnosticLogEntry = {
       at: input.at ?? new Date().toISOString(),
@@ -100,20 +86,15 @@ export class DiagnosticRingBuffer {
       detail: sanitizeLogDetail(input.detail),
     };
     this.entries.push(entry);
-    if (this.entries.length > this.maxEntries) {
-      this.entries.splice(0, this.entries.length - this.maxEntries);
-    }
+    if (this.entries.length > this.maxEntries) this.entries.splice(0, this.entries.length - this.maxEntries);
     return entry;
   }
-
   list(): readonly DiagnosticLogEntry[] {
     return [...this.entries];
   }
-
   clear(): void {
     this.entries = [];
   }
-
   clearHost(hostId: string): void {
     this.entries = this.entries.filter((e) => Boolean(e.hostId && e.hostId !== hostId));
   }
@@ -131,7 +112,11 @@ export function formatDiagnosticReport(meta: {
   readonly hostsSummary: string;
   readonly entries: readonly DiagnosticLogEntry[];
 }): string {
-  const header = [
+  const lines = meta.entries.map((e) => {
+    const ctx = [e.hostId, e.durationMs !== undefined ? `${e.durationMs}ms` : undefined].filter(Boolean);
+    return `${e.at} [${e.level.toUpperCase().padEnd(5, " ")}] [${e.source}] ${e.event}${ctx.length ? ` (${ctx.join(", ")})` : ""}: ${sanitizeLogDetail(e.detail)}`;
+  });
+  return [
     "=== OwlGate Diagnostics ===",
     `Generated: ${meta.generatedAt}`,
     `Plugin: v${meta.pluginVersion}`,
@@ -142,16 +127,12 @@ export function formatDiagnosticReport(meta: {
     ...(meta.connection ? [`Connection: ${redactSecrets(meta.connection)}`] : []),
     "",
     `--- Events (${meta.entries.length}) ---`,
-  ];
-  const lines = meta.entries.map((e) => {
-    const ctx = [e.hostId, e.durationMs !== undefined ? `${e.durationMs}ms` : undefined].filter(Boolean);
-    return `${e.at} [${e.level.toUpperCase().padEnd(5, " ")}] [${e.source}] ${e.event}${ctx.length ? ` (${ctx.join(", ")})` : ""}: ${sanitizeLogDetail(e.detail)}`;
-  });
-  return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
+    ...(lines.length > 0 ? lines : ["(no events recorded)"]),
+    "",
+  ].join("\n");
 }
 
 export type RemoteTransportKind = "host_api" | "in_process" | "orca_subprocess";
-
 export interface RemoteTimingSample {
   readonly durationMs: number;
   readonly spawns: number | null;
@@ -160,7 +141,6 @@ export interface RemoteTimingSample {
   readonly error?: string;
   readonly transport?: RemoteTransportKind;
 }
-
 export interface HostTimingSnapshot {
   readonly lastRoundTripMs: number | null;
   readonly medianRoundTripMs: number | null;
@@ -182,13 +162,18 @@ export class HostTimingTracker {
   private readonly maxPerHost: number;
   private readonly byHost = new Map<
     string,
-    { samples: number[]; lastRoundTripMs: number | null; lastOkAt: number | null; lastError: string | null; spawnsPerCall: number | null; lastTransport?: RemoteTransportKind }
+    {
+      samples: number[];
+      lastRoundTripMs: number | null;
+      lastOkAt: number | null;
+      lastError: string | null;
+      spawnsPerCall: number | null;
+      lastTransport?: RemoteTransportKind;
+    }
   >();
-
   constructor(maxPerHost = 20) {
     this.maxPerHost = Math.max(1, maxPerHost);
   }
-
   record(hostId: string, sample: RemoteTimingSample): void {
     let e = this.byHost.get(hostId);
     if (!e) {
@@ -208,7 +193,6 @@ export class HostTimingTracker {
       e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "连接失败";
     }
   }
-
   snapshot(
     hostId: string,
     meta: { readonly platform?: string | null; readonly transport?: RemoteTransportKind } = {},

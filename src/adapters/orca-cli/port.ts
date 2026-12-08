@@ -128,81 +128,94 @@ export class OrcaCliPort implements OrcaPort {
     });
   }
 
+  private parseMessageOutcome(res: ExecOutcome): {
+    readonly ok: boolean;
+    readonly messageId?: string;
+    readonly errorMessage?: string;
+  } {
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as {
+        ok?: boolean;
+        result?: { messageId?: string };
+        error?: { message?: string };
+      };
+      return {
+        ok: Boolean(parsed.ok),
+        ...(parsed.result?.messageId ? { messageId: parsed.result.messageId } : {}),
+        ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}),
+      };
+    } catch {
+      return {
+        ok: res.exitCode === 0,
+        ...(res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {}),
+      };
+    }
+  }
+
+  private async runJsonOk<T>(args: readonly string[]): Promise<T | null> {
+    const res = await this.run(args);
+    if (res.exitCode !== 0 || !res.stdout.trim()) return null;
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as { ok?: boolean; result?: T };
+      return parsed.ok && parsed.result ? parsed.result : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async runParsedList<T>(
+    args: readonly string[],
+    parse: (stdout: string) => readonly T[],
+  ): Promise<readonly T[]> {
+    const res = await this.run(args);
+    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+    try {
+      return parse(res.stdout);
+    } catch {
+      return [];
+    }
+  }
+
   async version(): Promise<string | null> {
     const res = await this.run(["--version"], { timeoutMs: 10_000 });
     return res.exitCode === 0 && res.stdout.trim() ? res.stdout.trim() : null;
   }
 
   async listInstalledAgents(environment?: string): Promise<readonly OrcaAgentInfo[]> {
-    const args = ["agent", "installed", ...(environment ? ["--environment", environment] : []), "--json"];
-    const res = await this.run(args);
-    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
-    try {
-      return parseInstalledAgents(res.stdout);
-    } catch {
-      return [];
-    }
+    return this.runParsedList(
+      ["agent", "installed", ...(environment ? ["--environment", environment] : []), "--json"],
+      parseInstalledAgents,
+    );
   }
 
   async listModels(agent: string, environment?: string): Promise<readonly OrcaModelInfo[]> {
-    const args = [
-      "agent",
-      "models",
-      "--agent",
-      agent,
-      ...(environment ? ["--environment", environment] : []),
-      "--json",
-    ];
-    const res = await this.run(args);
-    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
-    try {
-      return parseAgentModels(agent, res.stdout);
-    } catch {
-      return [];
-    }
+    return this.runParsedList(
+      ["agent", "models", "--agent", agent, ...(environment ? ["--environment", environment] : []), "--json"],
+      (stdout) => parseAgentModels(agent, stdout),
+    );
   }
 
   async listAgents(worktree = "current"): Promise<readonly OrcaWorktreeAgent[]> {
-    const res = await this.run(["agent", "list", "--worktree", worktree, "--json"]);
-    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
-    return parseWorktreeAgents(res.stdout);
+    return this.runParsedList(["agent", "list", "--worktree", worktree, "--json"], parseWorktreeAgents);
   }
 
   async workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult> {
-    const args = buildWorkerStartArgs(req);
-    const proc = await this.run(args, {
+    const proc = await this.run(buildWorkerStartArgs(req), {
       ...(req.cwd ? { cwd: req.cwd } : {}),
       timeoutMs: req.timeoutMs ?? 120_000,
     });
-    const classification = classifyReceipt({
-      exitCode: proc.exitCode,
-      signal: proc.signal,
-      timedOut: proc.timedOut,
-      stdout: proc.stdout,
-      stderr: proc.stderr,
-    });
+    const classification = classifyReceipt(proc);
     const recoverable = isRecoverableStartUnknown({
       timedOut: proc.timedOut,
       classification,
       receipt: classification.receipt,
-      process: {
-        exit_code: proc.exitCode,
-        timed_out: proc.timedOut,
-        signal: proc.signal,
-      },
+      process: { exit_code: proc.exitCode, timed_out: proc.timedOut, signal: proc.signal },
     });
     const result = classification.result;
-    const errObj =
-      classification.receipt &&
-      typeof classification.receipt["error"] === "object" &&
-      classification.receipt["error"] !== null
-        ? (classification.receipt["error"] as Record<string, unknown>)
-        : null;
-
+    const rawErr = classification.receipt?.["error"];
+    const errObj = rawErr && typeof rawErr === "object" ? (rawErr as Record<string, unknown>) : null;
     const str = (obj: Record<string, unknown> | null, key: string): string | undefined =>
-      typeof obj?.[key] === "string" && (obj[key] as string).trim()
-        ? (obj[key] as string).trim()
-        : undefined;
+      typeof obj?.[key] === "string" && (obj[key] as string).trim() ? (obj[key] as string).trim() : undefined;
 
     const runId = recoverable?.runId ?? str(result, "runId");
     const taskId = recoverable?.taskId ?? str(result, "taskId");
@@ -211,8 +224,7 @@ export class OrcaCliPort implements OrcaPort {
     const workspace = str(result, "workspace");
     const state = recoverable?.state ?? str(result, "state");
     const errorCode = str(errObj, "code");
-    const errorMessage =
-      str(errObj, "message") ?? str(result, "lastError") ?? (proc.stderr.trim() || undefined);
+    const errorMessage = str(errObj, "message") ?? str(result, "lastError") ?? (proc.stderr.trim() || undefined);
 
     return {
       status: classification.status,
@@ -231,243 +243,156 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult> {
+    const failRead = (errorMessage: string): OrcaWorkerReadResult => ({
+      ok: false,
+      dispatchId: req.dispatchId,
+      attention: [],
+      errorMessage,
+    });
     const res = await this.run(buildWorkerReadArgs(req), { timeoutMs: 20_000 });
-    if (!res.stdout.trim()) {
-      return {
-        ok: false,
-        dispatchId: req.dispatchId,
-        attention: [],
-        errorMessage: res.stderr.trim() || `worker-read exited with ${String(res.exitCode)}`,
-      };
-    }
+    if (!res.stdout.trim()) return failRead(res.stderr.trim() || `worker-read exited with ${String(res.exitCode)}`);
     try {
       const parsed = JSON.parse(res.stdout.trim()) as {
         ok?: boolean;
         error?: { message?: string };
         result?: {
           status?: { worker?: string; liveness?: string; terminal?: string };
-          projection?: {
-            outcome?: string | null;
-            stage?: { worker?: string; dispatch?: string; activity?: string };
-          };
+          projection?: { outcome?: string | null; stage?: { worker?: string; dispatch?: string; activity?: string } };
           attention?: unknown[];
           sourceIdentity?: string | null;
           autoReleaseAt?: string | null;
         };
       };
-      if (!parsed.ok || !parsed.result) {
-        return {
-          ok: false,
-          dispatchId: req.dispatchId,
-          attention: [],
-          errorMessage: parsed.error?.message ?? "worker-read returned ok=false",
-        };
-      }
+      if (!parsed.ok || !parsed.result) return failRead(parsed.error?.message ?? "worker-read returned ok=false");
       const r = parsed.result;
-      const attention = Array.isArray(r.attention)
-        ? r.attention.filter((x): x is string => typeof x === "string")
-        : [];
-      const workerState = r.projection?.stage?.worker ?? r.status?.worker;
-      const dispatchState = r.projection?.stage?.dispatch;
-      const activity = r.projection?.stage?.activity;
-      const liveness = r.status?.liveness;
-      const terminalState = r.status?.terminal;
-
+      const stage = r.projection?.stage;
+      const workerState = stage?.worker ?? r.status?.worker;
       return {
         ok: true,
         dispatchId: req.dispatchId,
         ...(workerState ? { workerState } : {}),
-        ...(dispatchState ? { dispatchState } : {}),
-        ...(activity ? { activity } : {}),
+        ...(stage?.dispatch ? { dispatchState: stage.dispatch } : {}),
+        ...(stage?.activity ? { activity: stage.activity } : {}),
         ...(r.projection?.outcome !== undefined ? { outcome: r.projection.outcome } : {}),
-        ...(liveness ? { liveness } : {}),
-        ...(terminalState ? { terminalState } : {}),
-        attention,
+        ...(r.status?.liveness ? { liveness: r.status.liveness } : {}),
+        ...(r.status?.terminal ? { terminalState: r.status.terminal } : {}),
+        attention: Array.isArray(r.attention) ? r.attention.filter((x): x is string => typeof x === "string") : [],
         ...(r.sourceIdentity !== undefined ? { sourceIdentity: r.sourceIdentity } : {}),
         ...(r.autoReleaseAt !== undefined ? { autoReleaseAt: r.autoReleaseAt } : {}),
       };
     } catch (err) {
-      return {
-        ok: false,
-        dispatchId: req.dispatchId,
-        attention: [],
-        errorMessage: err instanceof Error ? err.message : String(err),
-      };
+      return failRead(err instanceof Error ? err.message : String(err));
     }
   }
 
   async sendMessage(req: OrcaSendMessageRequest): Promise<OrcaSendMessageResult> {
-    const args = ["orchestration", "send", "--to", req.to, "--type", req.type, "--body-file", "-"];
-    if (req.subject) args.push("--subject", req.subject);
-    if (req.fromTerminal) args.push("--from", req.fromTerminal);
-    if (req.taskId) args.push("--task-id", req.taskId);
-    if (req.dispatchId) args.push("--dispatch-id", req.dispatchId);
-    if (req.outcome) args.push("--outcome", req.outcome);
-    args.push("--json");
-
-    const res = await this.runWithStdin(args, req.body);
-    try {
-      const parsed = JSON.parse(res.stdout.trim()) as {
-        ok?: boolean;
-        result?: { messageId?: string };
-        error?: { message?: string };
-      };
-      return {
-        ok: Boolean(parsed.ok),
-        ...(parsed.result?.messageId ? { messageId: parsed.result.messageId } : {}),
-        ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}),
-      };
-    } catch {
-      return { ok: res.exitCode === 0, ...(res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {}) };
-    }
+    const args = [
+      "orchestration",
+      "send",
+      "--to",
+      req.to,
+      "--type",
+      req.type,
+      "--body-file",
+      "-",
+      ...(req.subject ? ["--subject", req.subject] : []),
+      ...(req.fromTerminal ? ["--from", req.fromTerminal] : []),
+      ...(req.taskId ? ["--task-id", req.taskId] : []),
+      ...(req.dispatchId ? ["--dispatch-id", req.dispatchId] : []),
+      ...(req.outcome ? ["--outcome", req.outcome] : []),
+      "--json",
+    ];
+    return this.parseMessageOutcome(await this.runWithStdin(args, req.body));
   }
 
   async readInbox(terminal: string): Promise<readonly OrcaInboxMessage[]> {
-    const res = await this.run(["orchestration", "inbox", "--terminal", terminal, "--full", "--json"]);
-    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
-    try {
-      const parsed = JSON.parse(res.stdout.trim()) as {
-        ok?: boolean;
-        result?: {
-          messages?: Array<{
-            id?: string;
-            type?: string;
-            from_handle?: string;
-            subject?: string;
-            body?: string;
-            delivered_at?: string | null;
-            payload?: { options?: unknown[]; taskId?: string; dispatchId?: string };
-          }>;
-        };
-      };
-      if (!parsed.ok || !Array.isArray(parsed.result?.messages)) return [];
-      const out: OrcaInboxMessage[] = [];
-      for (const m of parsed.result.messages) {
-        if (!m.id || !m.type) continue;
-        const options = Array.isArray(m.payload?.options)
-          ? m.payload.options.filter((o): o is string => typeof o === "string")
-          : undefined;
-        out.push({
-          id: m.id,
-          type: m.type,
-          ...(m.from_handle ? { fromHandle: m.from_handle } : {}),
-          ...(m.subject ? { subject: m.subject } : {}),
-          body: typeof m.body === "string" ? m.body : "",
-          ...(options ? { options } : {}),
-          ...(m.payload?.taskId ? { taskId: m.payload.taskId } : {}),
-          ...(m.payload?.dispatchId ? { dispatchId: m.payload.dispatchId } : {}),
-          ...(m.delivered_at !== undefined ? { deliveredAt: m.delivered_at } : {}),
-        });
-      }
-      return out;
-    } catch {
-      return [];
+    const r = await this.runJsonOk<{
+      messages?: Array<{
+        id?: string;
+        type?: string;
+        from_handle?: string;
+        subject?: string;
+        body?: string;
+        delivered_at?: string | null;
+        payload?: { options?: unknown[]; taskId?: string; dispatchId?: string };
+      }>;
+    }>(["orchestration", "inbox", "--terminal", terminal, "--full", "--json"]);
+    if (!Array.isArray(r?.messages)) return [];
+    const out: OrcaInboxMessage[] = [];
+    for (const m of r.messages) {
+      if (!m.id || !m.type) continue;
+      const options = Array.isArray(m.payload?.options)
+        ? m.payload.options.filter((o): o is string => typeof o === "string")
+        : undefined;
+      out.push({
+        id: m.id,
+        type: m.type,
+        ...(m.from_handle ? { fromHandle: m.from_handle } : {}),
+        ...(m.subject ? { subject: m.subject } : {}),
+        body: typeof m.body === "string" ? m.body : "",
+        ...(options ? { options } : {}),
+        ...(m.payload?.taskId ? { taskId: m.payload.taskId } : {}),
+        ...(m.payload?.dispatchId ? { dispatchId: m.payload.dispatchId } : {}),
+        ...(m.delivered_at !== undefined ? { deliveredAt: m.delivered_at } : {}),
+      });
     }
+    return out;
   }
 
   async replyMessage(req: OrcaReplyMessageRequest): Promise<OrcaReplyMessageResult> {
-    const args = [
-      "orchestration",
-      "reply",
-      "--id",
-      req.messageId,
-      "--body",
-      req.body,
-      "--run",
-      req.runId,
-      ...(req.fromTerminal ? ["--from", req.fromTerminal] : []),
-      "--json",
-    ];
-    const res = await this.run(args);
-    try {
-      const parsed = JSON.parse(res.stdout.trim()) as {
-        ok?: boolean;
-        result?: { messageId?: string };
-        error?: { message?: string };
-      };
-      return {
-        ok: Boolean(parsed.ok),
-        ...(parsed.result?.messageId ? { messageId: parsed.result.messageId } : {}),
-        ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}),
-      };
-    } catch {
-      return { ok: res.exitCode === 0, ...(res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {}) };
-    }
+    return this.parseMessageOutcome(
+      await this.run([
+        "orchestration",
+        "reply",
+        "--id",
+        req.messageId,
+        "--body",
+        req.body,
+        "--run",
+        req.runId,
+        ...(req.fromTerminal ? ["--from", req.fromTerminal] : []),
+        "--json",
+      ]),
+    );
   }
 
   async showTerminal(terminal: string): Promise<OrcaTerminalInfo | null> {
-    const res = await this.run(["terminal", "show", "--terminal", terminal, "--json"]);
-    if (res.exitCode !== 0 || !res.stdout.trim()) return null;
-    try {
-      const parsed = JSON.parse(res.stdout.trim()) as {
-        ok?: boolean;
-        result?: {
-          terminal?: {
-            handle?: string;
-            tabId?: string;
-            leafId?: string;
-            worktreeId?: string;
-            status?: string;
-            connected?: boolean;
-            orphaned?: boolean;
-          };
-          handle?: string;
-          tabId?: string;
-          leafId?: string;
-          worktreeId?: string;
-          status?: string;
-          connected?: boolean;
-          orphaned?: boolean;
-        };
-      };
-      if (!parsed.ok || !parsed.result) return null;
-      const t = parsed.result.terminal ?? parsed.result;
-      const handle = t.handle ?? terminal;
-      const paneKey = t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : undefined;
-      const status =
-        t.orphaned === true || t.connected === false ? "closed" : (t.status ?? "running");
-      return {
-        handle,
-        ...(t.tabId ? { tabId: t.tabId } : {}),
-        ...(t.leafId ? { leafId: t.leafId } : {}),
-        ...(paneKey ? { paneKey } : {}),
-        ...(t.worktreeId ? { worktreeId: t.worktreeId } : {}),
-        status,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  async closeTerminal(
-    terminal: string,
-    options?: { readonly tab?: boolean },
-  ): Promise<OrcaCloseTerminalResult> {
-    const args = [
+    type TermRow = {
+      handle?: string;
+      tabId?: string;
+      leafId?: string;
+      worktreeId?: string;
+      status?: string;
+      connected?: boolean;
+      orphaned?: boolean;
+    };
+    const r = await this.runJsonOk<TermRow & { terminal?: TermRow }>([
       "terminal",
-      "close",
+      "show",
       "--terminal",
       terminal,
-      ...(options?.tab !== false ? ["--tab"] : []),
       "--json",
-    ];
-    const res = await this.run(args);
-    try {
-      const parsed = JSON.parse(res.stdout.trim()) as {
-        ok?: boolean;
-        error?: { message?: string };
-      };
-      return {
-        ok: Boolean(parsed.ok),
-        handle: terminal,
-        ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}),
-      };
-    } catch {
-      return {
-        ok: res.exitCode === 0,
-        handle: terminal,
-        ...(res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {}),
-      };
-    }
+    ]);
+    if (!r) return null;
+    const t = r.terminal ?? r;
+    const paneKey = t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : undefined;
+    return {
+      handle: t.handle ?? terminal,
+      ...(t.tabId ? { tabId: t.tabId } : {}),
+      ...(t.leafId ? { leafId: t.leafId } : {}),
+      ...(paneKey ? { paneKey } : {}),
+      ...(t.worktreeId ? { worktreeId: t.worktreeId } : {}),
+      status: t.orphaned === true || t.connected === false ? "closed" : (t.status ?? "running"),
+    };
+  }
+
+  async closeTerminal(terminal: string, options?: { readonly tab?: boolean }): Promise<OrcaCloseTerminalResult> {
+    const args = ["terminal", "close", "--terminal", terminal, ...(options?.tab !== false ? ["--tab"] : []), "--json"];
+    const outcome = this.parseMessageOutcome(await this.run(args));
+    return {
+      ok: outcome.ok,
+      handle: terminal,
+      ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+    };
   }
 }

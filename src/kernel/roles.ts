@@ -3,6 +3,16 @@ import {
   type ReviewerConclusion,
   type ReviewerFinding,
 } from "../contracts/index.js";
+import {
+  appendJsonFormatSection,
+  appendRetryErrorsSection,
+  appendSpecMetaHeader,
+  formatFindingLoc,
+  hydrateBlockerAcceptanceCriteria,
+  restoreUnresolvedBlockers,
+  runConvergenceFreezeCore,
+  validateBlockerVerdictConsistency,
+} from "./oracle-roles.js";
 import { isGeneratedArtifactPath } from "./policy.js";
 
 export interface ReviewerConclusionValidation {
@@ -15,59 +25,7 @@ export interface ReviewerConclusionInvalid {
   readonly errors: readonly string[];
 }
 
-export type ReviewerConclusionCheckResult =
-  | ReviewerConclusionValidation
-  | ReviewerConclusionInvalid;
-
-export function validateReviewerConclusionSemantics(
-  raw: unknown,
-  expectedHeadSha: string,
-): ReviewerConclusionCheckResult {
-  const checked = validateReviewerConclusion(raw);
-  if (!checked.ok) {
-    return {
-      ok: false,
-      errors: checked.issues.map((i) => `${i.path}: ${i.message}`),
-    };
-  }
-
-  const conclusion = checked.value;
-  const errors: string[] = [];
-
-  if (conclusion.head_sha.toLowerCase() !== expectedHeadSha.toLowerCase()) {
-    errors.push(
-      `head_sha mismatch: expected "${expectedHeadSha}", got "${conclusion.head_sha}"`,
-    );
-  }
-
-  const hasBlocker = conclusion.findings.some((f) => f.severity === "blocker");
-  if (conclusion.verdict === "BLOCK" && !hasBlocker) {
-    errors.push(
-      'verdict is "BLOCK" but no finding has severity "blocker"; findings with only major/minor must return "PASS"',
-    );
-  }
-  if (conclusion.verdict === "PASS" && hasBlocker) {
-    errors.push(
-      'verdict is "PASS" but findings contain severity "blocker"; blocker findings must return "BLOCK"',
-    );
-  }
-
-  for (const f of conclusion.findings) {
-    if (
-      f.severity === "blocker" &&
-      (typeof f.acceptance_criteria !== "string" || f.acceptance_criteria.trim().length === 0)
-    ) {
-      errors.push(
-        `finding "${f.id}" has severity "blocker" and must include non-empty "acceptance_criteria" (pass condition, all affected sibling entry points, and required regression tests)`,
-      );
-    }
-  }
-
-  if (errors.length > 0) {
-    return { ok: false, errors };
-  }
-  return { ok: true, conclusion };
-}
+export type ReviewerConclusionCheckResult = ReviewerConclusionValidation | ReviewerConclusionInvalid;
 
 export interface PriorFindingContext {
   readonly id: string;
@@ -121,20 +79,6 @@ export interface FilterOverruledResult {
   readonly ignoredOverruledIds: readonly string[];
 }
 
-function normalizeComparePath(p: string | null): string {
-  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
-}
-
-function isSameFindingSubject(
-  finding: ReviewerFinding,
-  overruled: OverruledFindingContext,
-): boolean {
-  const fFile = normalizeComparePath(finding.file);
-  const oFile = normalizeComparePath(overruled.file);
-  if (fFile && oFile && fFile === oFile) return true;
-  return finding.claim.trim().toLowerCase() === overruled.claim.trim().toLowerCase();
-}
-
 export interface RawDiffEntry {
   readonly path: string;
   readonly oldMode: string;
@@ -159,363 +103,9 @@ export interface CleanSyncCheckResult {
   readonly sourceFileCount: number;
 }
 
-function isBinaryDiffSection(section: string): boolean {
-  return /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
-}
-
-/**
- * Normalize a unified diff into per-file sections keyed by normalized path, stripping ONLY
- * git `index ...` metadata lines and `@@ ... @@` hunk line-number headers while preserving
- * EVERY added, removed, and context line byte-for-byte (including all whitespace & indentation).
- * Generated artifact sections are skipped so callers compare only non-generated source patches.
- */
-export function normalizeSourceDiffSections(rawDiff: string): ReadonlyMap<string, string> {
-  const out = new Map<string, string>();
-  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
-
-  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
-  for (const section of sections) {
-    const path = extractDiffSectionPath(section);
-    if (!path) continue;
-    const normPath = normalizeComparePath(path);
-    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
-
-    const lines = section.split("\n");
-    const keptLines: string[] = [];
-    for (const line of lines) {
-      const noCr = line.replace(/\r$/, "");
-      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
-      if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr)) {
-        keptLines.push("@@");
-        continue;
-      }
-      keptLines.push(line);
-    }
-    out.set(normPath, keptLines.join("\n"));
-  }
-  return out;
-}
-
-function rawBlobKey(e: RawDiffEntry): string {
-  return `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
-}
-
-function rawMetaKey(e: RawDiffEntry): string {
-  return `${e.oldMode}|${e.newMode}|${e.status}`;
-}
-
-/**
- * Pure fail-closed check (INV-16) for carrying forward a prior `PASS` across a clean
- * merge/rebase/amend:
- * - Non-generated source file sets, modes, and statuses must match 1:1.
- * - Binary non-generated files must have identical old/new blob hashes.
- * - Text non-generated files must have byte-identical whitespace-sensitive normalized diffs.
- * - Generated artifacts may change only if upstream (`prevBase..newBase`) also changed that
- *   same artifact (legitimate rebuild); generated-only PRs require exact raw equality.
- */
-export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncCheckResult {
-  if (input.currRaw.length === 0) {
-    return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
-  }
-
-  const prevMap = new Map<string, RawDiffEntry>();
-  for (const e of input.prevRaw) prevMap.set(normalizeComparePath(e.path), e);
-  const currMap = new Map<string, RawDiffEntry>();
-  for (const e of input.currRaw) currMap.set(normalizeComparePath(e.path), e);
-  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
-  const binaryNorm = new Set(Array.from(input.binaryPaths, (p) => normalizeComparePath(p)));
-
-  const prevSource = new Map<string, RawDiffEntry>();
-  const currSource = new Map<string, RawDiffEntry>();
-  const prevGen = new Map<string, RawDiffEntry>();
-  const currGen = new Map<string, RawDiffEntry>();
-
-  for (const [p, e] of prevMap) {
-    if (isGeneratedArtifactPath(p)) prevGen.set(p, e);
-    else prevSource.set(p, e);
-  }
-  for (const [p, e] of currMap) {
-    if (isGeneratedArtifactPath(p)) currGen.set(p, e);
-    else currSource.set(p, e);
-  }
-
-  if (prevSource.size !== currSource.size) {
-    return { ok: false, reason: "source_file_set_changed", sourceFileCount: currSource.size };
-  }
-
-  if (currSource.size === 0) {
-    if (prevGen.size !== currGen.size) {
-      return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
-    }
-    for (const [p, currEntry] of currGen) {
-      const prevEntry = prevGen.get(p);
-      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
-        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
-      }
-    }
-    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
-  }
-
-  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
-  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
-
-  for (const [p, currEntry] of currSource) {
-    const prevEntry = prevSource.get(p);
-    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
-      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: currSource.size };
-    }
-    const prevSec = prevSections.get(p);
-    const currSec = currSections.get(p);
-    const isBinary =
-      binaryNorm.has(p) ||
-      (prevSec !== undefined && isBinaryDiffSection(prevSec)) ||
-      (currSec !== undefined && isBinaryDiffSection(currSec));
-    if (isBinary) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
-        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: currSource.size };
-      }
-      continue;
-    }
-    if (prevSec === undefined || currSec === undefined) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
-        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: currSource.size };
-      }
-      continue;
-    }
-    if (prevSec !== currSec) {
-      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: currSource.size };
-    }
-  }
-
-  for (const [p, currEntry] of currGen) {
-    const prevEntry = prevGen.get(p);
-    if (prevEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
-    if (!upstreamPaths.has(p)) {
-      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: currSource.size };
-    }
-  }
-  for (const [p, prevEntry] of prevGen) {
-    const currEntry = currGen.get(p);
-    if (currEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
-    if (!upstreamPaths.has(p)) {
-      return { ok: false, reason: `unexpected_generated_removal:${p}`, sourceFileCount: currSource.size };
-    }
-  }
-
-  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: currSource.size };
-}
-
-function isUnchangedOverruledDuplicate(
-  finding: ReviewerFinding,
-  overruled: OverruledFindingContext,
-): boolean {
-  return (
-    normalizeComparePath(finding.file) === normalizeComparePath(overruled.file) &&
-    finding.line === overruled.line &&
-    finding.claim.trim().toLowerCase() === overruled.claim.trim().toLowerCase()
-  );
-}
-
-/**
- * Enforce binding Oracle `overruled` rulings within a review case:
- * - Always strips exact re-emissions of an already-overruled finding ID.
- * - On a same-SHA retry (`sameReviewedSha === true`), also strips renamed duplicates
- *   whose `prior_id` references an overruled finding with identical file/line/claim.
- * - Preserves fresh finding IDs on new commits so genuine regressions are never discarded.
- * - Never lowers BLOCK -> PASS while any prior open/upheld blocker remains unresolved
- *   (including if the reviewer repeated it at a lower severity), and includes outstanding
- *   blockers in `findings` so the resulting conclusion stays semantically valid.
- */
-export function filterAlreadyOverruledFindings(
-  conclusion: ReviewerConclusion,
-  overruledIds: ReadonlySet<string>,
-  priorOpenBlockers: readonly PriorFindingContext[] = [],
-  options?: {
-    readonly sameReviewedSha?: boolean;
-    readonly overruledById?: ReadonlyMap<string, OverruledFindingContext>;
-  },
-): FilterOverruledResult {
-  const resolvedSet = new Set(conclusion.resolved_prior_ids);
-  const unresolvedUpheldById = new Map(
-    priorOpenBlockers
-      .filter(
-        (b) =>
-          b.severity === "blocker" &&
-          b.status === "upheld" &&
-          !overruledIds.has(b.id) &&
-          !resolvedSet.has(b.id),
-      )
-      .map((b) => [b.id, b]),
-  );
-
-  if (
-    (overruledIds.size === 0 && unresolvedUpheldById.size === 0) ||
-    conclusion.findings.length === 0
-  ) {
-    return { conclusion, ignoredOverruledIds: [] };
-  }
-
-  const sameReviewedSha = options?.sameReviewedSha === true;
-  const overruledById = options?.overruledById;
-  const kept: ReviewerFinding[] = [];
-  const ignoredIds: string[] = [];
-  let restoredUpheldSeverity = false;
-
-  for (const f of conclusion.findings) {
-    if (overruledIds.has(f.id)) {
-      const priorOverruled = overruledById?.get(f.id);
-      const isConfirmedMatch =
-        !priorOverruled || f.prior_id === f.id || isSameFindingSubject(f, priorOverruled);
-      if (isConfirmedMatch) {
-        ignoredIds.push(f.id);
-        continue;
-      }
-    }
-    if (sameReviewedSha && f.prior_id && overruledIds.has(f.prior_id)) {
-      const priorOverruled = overruledById?.get(f.prior_id);
-      if (priorOverruled && isUnchangedOverruledDuplicate(f, priorOverruled)) {
-        ignoredIds.push(f.prior_id);
-        continue;
-      }
-    }
-    if (f.severity !== "blocker" && unresolvedUpheldById.has(f.id)) {
-      const upheldPrior = unresolvedUpheldById.get(f.id)!;
-      restoredUpheldSeverity = true;
-      kept.push({
-        ...f,
-        severity: "blocker",
-        acceptance_criteria:
-          typeof f.acceptance_criteria === "string" && f.acceptance_criteria.trim().length > 0
-            ? f.acceptance_criteria
-            : (upheldPrior.acceptanceCriteria ??
-              "Resolve the upheld blocker and add a regression test."),
-      });
-      continue;
-    }
-    kept.push(f);
-  }
-
-  if (ignoredIds.length === 0 && !restoredUpheldSeverity) {
-    return { conclusion, ignoredOverruledIds: [] };
-  }
-
-  const keptBlockerIds = new Set(
-    kept.filter((f) => f.severity === "blocker").map((f) => f.id),
-  );
-  const unresolvedPriorBlockers = priorOpenBlockers.filter(
-    (b) =>
-      b.severity === "blocker" &&
-      !overruledIds.has(b.id) &&
-      !resolvedSet.has(b.id) &&
-      !keptBlockerIds.has(b.id),
-  );
-  let effectiveFindings: ReviewerFinding[] = [...kept];
-  if (
-    ignoredIds.length > 0 &&
-    !effectiveFindings.some((f) => f.severity === "blocker") &&
-    unresolvedPriorBlockers.length > 0
-  ) {
-    const unresolvedIds = new Set(unresolvedPriorBlockers.map((b) => b.id));
-    effectiveFindings = effectiveFindings.filter((f) => !unresolvedIds.has(f.id));
-    for (const b of unresolvedPriorBlockers) {
-      effectiveFindings.push({
-        id: b.id,
-        severity: "blocker",
-        file: b.file,
-        line: b.line,
-        claim: b.claim,
-        evidence: b.rulingReason
-          ? `Outstanding prior blocker (${b.status ?? "open"}): ${b.rulingReason}`
-          : `Outstanding prior blocker (${b.status ?? "open"}) not listed in resolved_prior_ids.`,
-        repro: null,
-        acceptance_criteria:
-          b.acceptanceCriteria ?? "Resolve the prior blocker and add a regression test.",
-        prior_id: b.id,
-      });
-    }
-  }
-  const hasRemainingBlocker = effectiveFindings.some((f) => f.severity === "blocker");
-  const summarySuffix =
-    ignoredIds.length > 0
-      ? ` [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]`
-      : "";
-  return {
-    conclusion: {
-      ...conclusion,
-      verdict: hasRemainingBlocker ? "BLOCK" : "PASS",
-      findings: effectiveFindings,
-      summary: `${conclusion.summary}${summarySuffix}`,
-    },
-    ignoredOverruledIds: ignoredIds,
-  };
-}
-
-function extractDiffSectionPath(section: string): string | null {
-  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
-  let minusPath: string | null = null;
-  for (const line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line.startsWith("rename to ")) return line.slice(10).trim();
-    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
-    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
-  }
-  if (minusPath) return minusPath;
-  const header = lines[0] ?? "";
-  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(header);
-  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
-}
-
 export interface LineRange {
   readonly start: number;
   readonly end: number;
-}
-
-/**
- * Parse a unified git diff (generated with `--no-ext-diff --no-textconv --no-color
- * --src-prefix=a/ --dst-prefix=b/` and `-c core.quotePath=false`) into per-file new-side
- * line ranges expanded by `marginLines`.
- *
- * shortcut: the fixed +-15-line hunk margin heuristic may downgrade an in-function
- * regression located >15 lines from an incremental hunk in a long function; tracked via
- * structured `convergence_downgrades` telemetry on each round.
- *
- * Binary diffs, deletions, and header-only sections mark the entire file as touched so
- * genuine file-level regressions on those changes are preserved.
- */
-export function parseUnifiedDiffChangedRanges(
-  rawDiff: string,
-  marginLines = 15,
-): ReadonlyMap<string, readonly LineRange[]> {
-  const out = new Map<string, LineRange[]>();
-  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
-
-  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
-  for (const section of sections) {
-    const path = extractDiffSectionPath(section);
-    if (!path) continue;
-    const normPath = normalizeComparePath(path);
-    if (!normPath) continue;
-
-    const ranges = out.get(normPath) ?? [];
-    let foundHunk = false;
-    const isDeleted = /^\+\+\+ \/dev\/null\r?$/m.test(section);
-    for (const line of section.split("\n")) {
-      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line.replace(/\r$/, ""));
-      if (!m) continue;
-      foundHunk = true;
-      const newStart = Number.parseInt(m[1]!, 10);
-      const newCount = m[2] !== undefined ? Number.parseInt(m[2], 10) : 1;
-      const start = Math.max(1, newStart - marginLines);
-      const end = newStart + Math.max(newCount, 1) - 1 + marginLines;
-      ranges.push({ start, end });
-    }
-    if (!foundHunk || isDeleted) {
-      ranges.push({ start: 1, end: Number.MAX_SAFE_INTEGER });
-    }
-    out.set(normPath, ranges);
-  }
-  return out;
 }
 
 export interface ConvergenceFreezeInput {
@@ -549,6 +139,11 @@ export interface ConvergenceFreezeResult {
   readonly rekeyedIds: readonly { readonly from: string; readonly to: string }[];
 }
 
+type FindingPathResolution =
+  | { readonly status: "empty" }
+  | { readonly status: "relative"; readonly path: string }
+  | { readonly status: "unresolvable_absolute" };
+
 const DOWNGRADE_REASON_TEXT: Readonly<Record<ConvergenceDowngradeReason, string>> = {
   promoted_non_blocker: "prior non-blocker cannot escalate to blocker on re-review",
   no_incremental_diff: "no incremental diff on re-review",
@@ -556,36 +151,309 @@ const DOWNGRADE_REASON_TEXT: Readonly<Record<ConvergenceDowngradeReason, string>
   outside_incremental_hunk: "line outside incremental diff hunks",
 };
 
-type FindingPathResolution =
-  | { readonly status: "empty" }
-  | { readonly status: "relative"; readonly path: string }
-  | { readonly status: "unresolvable_absolute" };
+const normalizeComparePath = (p: string | null): string =>
+  p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
 
-function stripLeadingDotSlash(p: string): string {
-  return p.replace(/^(?:\.\/)+/, "");
+const isBinaryDiffSection = (section: string): boolean =>
+  /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
+
+const rawBlobKey = (e: RawDiffEntry): string =>
+  `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
+
+const rawMetaKey = (e: RawDiffEntry): string => `${e.oldMode}|${e.newMode}|${e.status}`;
+
+function isSameFindingSubject(finding: ReviewerFinding, overruled: OverruledFindingContext): boolean {
+  const fFile = normalizeComparePath(finding.file);
+  const oFile = normalizeComparePath(overruled.file);
+  if (fFile && oFile && fFile === oFile) return true;
+  return finding.claim.trim().toLowerCase() === overruled.claim.trim().toLowerCase();
 }
 
-function isAbsoluteFilePath(p: string): boolean {
-  return p.startsWith("/") || /^[a-zA-Z]:\//.test(p);
+function isUnchangedOverruledDuplicate(finding: ReviewerFinding, overruled: OverruledFindingContext): boolean {
+  return (
+    normalizeComparePath(finding.file) === normalizeComparePath(overruled.file) &&
+    finding.line === overruled.line &&
+    finding.claim.trim().toLowerCase() === overruled.claim.trim().toLowerCase()
+  );
+}
+
+function buildRestoredPriorBlocker(b: PriorFindingContext): ReviewerFinding {
+  return {
+    id: b.id,
+    severity: "blocker",
+    file: b.file,
+    line: b.line,
+    claim: b.claim,
+    evidence: b.rulingReason
+      ? `Outstanding prior blocker (${b.status ?? "open"}): ${b.rulingReason}`
+      : `Outstanding prior blocker (${b.status ?? "open"}) not listed in resolved_prior_ids.`,
+    repro: null,
+    acceptance_criteria: b.acceptanceCriteria ?? "Resolve the prior blocker and add a regression test.",
+    prior_id: b.id,
+  };
+}
+
+export function validateReviewerConclusionSemantics(
+  raw: unknown,
+  expectedHeadSha: string,
+): ReviewerConclusionCheckResult {
+  const checked = validateReviewerConclusion(raw);
+  if (!checked.ok) {
+    return { ok: false, errors: checked.issues.map((i) => `${i.path}: ${i.message}`) };
+  }
+  const conclusion = checked.value;
+  const errors: string[] = [];
+  if (conclusion.head_sha.toLowerCase() !== expectedHeadSha.toLowerCase()) {
+    errors.push(`head_sha mismatch: expected "${expectedHeadSha}", got "${conclusion.head_sha}"`);
+  }
+  validateBlockerVerdictConsistency(errors, conclusion.verdict, "verdict", "BLOCK", "PASS", conclusion.findings, {
+    criteriaSuffix: " (pass condition, all affected sibling entry points, and required regression tests)",
+  });
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, conclusion };
+}
+
+function extractDiffSectionPath(section: string): string | null {
+  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
+  let minusPath: string | null = null;
+  for (const line of lines) {
+    if (line.startsWith("+++ b/")) return line.slice(6).trim();
+    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
+    if (line.startsWith("rename to ")) return line.slice(10).trim();
+    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
+    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
+  }
+  if (minusPath) return minusPath;
+  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(lines[0] ?? "");
+  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
+}
+
+function splitDiffSections(rawDiff: string): string[] {
+  return rawDiff && rawDiff.includes("diff --git ")
+    ? rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0)
+    : [];
+}
+
+export function normalizeSourceDiffSections(rawDiff: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const section of splitDiffSections(rawDiff)) {
+    const normPath = normalizeComparePath(extractDiffSectionPath(section));
+    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
+    const keptLines: string[] = [];
+    for (const line of section.split("\n")) {
+      const noCr = line.replace(/\r$/, "");
+      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
+      keptLines.push(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr) ? "@@" : line);
+    }
+    out.set(normPath, keptLines.join("\n"));
+  }
+  return out;
+}
+
+function partitionRawEntries(entries: readonly RawDiffEntry[]) {
+  const source = new Map<string, RawDiffEntry>();
+  const gen = new Map<string, RawDiffEntry>();
+  for (const e of entries) {
+    const p = normalizeComparePath(e.path);
+    (isGeneratedArtifactPath(p) ? gen : source).set(p, e);
+  }
+  return { source, gen };
+}
+
+export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncCheckResult {
+  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+
+  const prev = partitionRawEntries(input.prevRaw);
+  const curr = partitionRawEntries(input.currRaw);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const binaryNorm = new Set(Array.from(input.binaryPaths, normalizeComparePath));
+  const sc = curr.source.size;
+
+  if (prev.source.size !== sc) return { ok: false, reason: "source_file_set_changed", sourceFileCount: sc };
+
+  if (sc === 0) {
+    if (prev.gen.size !== curr.gen.size) return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    for (const [p, currEntry] of curr.gen) {
+      const prevEntry = prev.gen.get(p);
+      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+      }
+    }
+    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+
+  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
+  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
+
+  for (const [p, currEntry] of curr.source) {
+    const prevEntry = prev.source.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
+      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
+    }
+    const prevSec = prevSections.get(p);
+    const currSec = currSections.get(p);
+    const isBinary =
+      binaryNorm.has(p) ||
+      (prevSec !== undefined && isBinaryDiffSection(prevSec)) ||
+      (currSec !== undefined && isBinaryDiffSection(currSec));
+    if (isBinary) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: sc };
+      }
+    } else if (prevSec === undefined || currSec === undefined) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: sc };
+      }
+    } else if (prevSec !== currSec) {
+      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: sc };
+    }
+  }
+
+  for (const [label, left, right] of [
+    ["unexpected_generated_change", curr.gen, prev.gen],
+    ["unexpected_generated_removal", prev.gen, curr.gen],
+  ] as const) {
+    for (const [p, entry] of left) {
+      const other = right.get(p);
+      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) {
+        return { ok: false, reason: `${label}:${p}`, sourceFileCount: sc };
+      }
+    }
+  }
+  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
+}
+
+export function filterAlreadyOverruledFindings(
+  conclusion: ReviewerConclusion,
+  overruledIds: ReadonlySet<string>,
+  priorOpenBlockers: readonly PriorFindingContext[] = [],
+  options?: {
+    readonly sameReviewedSha?: boolean;
+    readonly overruledById?: ReadonlyMap<string, OverruledFindingContext>;
+  },
+): FilterOverruledResult {
+  const resolvedSet = new Set(conclusion.resolved_prior_ids);
+  const unresolvedUpheldById = new Map(
+    priorOpenBlockers
+      .filter(
+        (b) =>
+          b.severity === "blocker" &&
+          b.status === "upheld" &&
+          !overruledIds.has(b.id) &&
+          !resolvedSet.has(b.id),
+      )
+      .map((b) => [b.id, b]),
+  );
+
+  if ((overruledIds.size === 0 && unresolvedUpheldById.size === 0) || conclusion.findings.length === 0) {
+    return { conclusion, ignoredOverruledIds: [] };
+  }
+
+  const sameReviewedSha = options?.sameReviewedSha === true;
+  const overruledById = options?.overruledById;
+  const kept: ReviewerFinding[] = [];
+  const ignoredIds: string[] = [];
+  let restoredUpheldSeverity = false;
+
+  for (const f of conclusion.findings) {
+    if (overruledIds.has(f.id)) {
+      const priorOverruled = overruledById?.get(f.id);
+      if (!priorOverruled || f.prior_id === f.id || isSameFindingSubject(f, priorOverruled)) {
+        ignoredIds.push(f.id);
+        continue;
+      }
+    }
+    if (sameReviewedSha && f.prior_id && overruledIds.has(f.prior_id)) {
+      const priorOverruled = overruledById?.get(f.prior_id);
+      if (priorOverruled && isUnchangedOverruledDuplicate(f, priorOverruled)) {
+        ignoredIds.push(f.prior_id);
+        continue;
+      }
+    }
+    if (f.severity !== "blocker" && unresolvedUpheldById.has(f.id)) {
+      const upheldPrior = unresolvedUpheldById.get(f.id)!;
+      restoredUpheldSeverity = true;
+      kept.push({
+        ...f,
+        severity: "blocker",
+        acceptance_criteria:
+          typeof f.acceptance_criteria === "string" && f.acceptance_criteria.trim().length > 0
+            ? f.acceptance_criteria
+            : (upheldPrior.acceptanceCriteria ?? "Resolve the upheld blocker and add a regression test."),
+      });
+      continue;
+    }
+    kept.push(f);
+  }
+
+  if (ignoredIds.length === 0 && !restoredUpheldSeverity) return { conclusion, ignoredOverruledIds: [] };
+
+  const effectiveFindings = restoreUnresolvedBlockers(
+    kept,
+    priorOpenBlockers,
+    resolvedSet,
+    overruledIds,
+    ignoredIds.length > 0,
+    false,
+    buildRestoredPriorBlocker,
+  );
+  const summarySuffix =
+    ignoredIds.length > 0
+      ? ` [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]`
+      : "";
+  return {
+    conclusion: {
+      ...conclusion,
+      verdict: effectiveFindings.some((f) => f.severity === "blocker") ? "BLOCK" : "PASS",
+      findings: effectiveFindings,
+      summary: `${conclusion.summary}${summarySuffix}`,
+    },
+    ignoredOverruledIds: ignoredIds,
+  };
 }
 
 /**
- * Normalize a Reviewer finding `file` path to a repository-relative POSIX path for diff matching:
- * - Strips leading `./` prefixes.
- * - Strips `repoRoot` prefix when the Reviewer emitted an absolute path inside the worktree.
- * - Returns `unresolvable_absolute` (fail-closed: skip location downgrade) when an absolute path
- *   cannot be mapped inside `repoRoot`.
+ * shortcut: the fixed +-15-line hunk margin heuristic may downgrade an in-function
+ * regression located >15 lines from an incremental hunk in a long function; tracked via
+ * structured `convergence_downgrades` telemetry on each round.
  */
-export function resolveFindingPathForDiff(
-  filePath: string | null,
-  repoRoot?: string | null,
-): FindingPathResolution {
+export function parseUnifiedDiffChangedRanges(
+  rawDiff: string,
+  marginLines = 15,
+): ReadonlyMap<string, readonly LineRange[]> {
+  const out = new Map<string, LineRange[]>();
+  for (const section of splitDiffSections(rawDiff)) {
+    const normPath = normalizeComparePath(extractDiffSectionPath(section));
+    if (!normPath) continue;
+    const ranges = out.get(normPath) ?? [];
+    let foundHunk = false;
+    const isDeleted = /^\+\+\+ \/dev\/null\r?$/m.test(section);
+    for (const line of section.split("\n")) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line.replace(/\r$/, ""));
+      if (!m) continue;
+      foundHunk = true;
+      const newStart = Number.parseInt(m[1]!, 10);
+      const newCount = m[2] !== undefined ? Number.parseInt(m[2], 10) : 1;
+      ranges.push({
+        start: Math.max(1, newStart - marginLines),
+        end: newStart + Math.max(newCount, 1) - 1 + marginLines,
+      });
+    }
+    if (!foundHunk || isDeleted) ranges.push({ start: 1, end: Number.MAX_SAFE_INTEGER });
+    out.set(normPath, ranges);
+  }
+  return out;
+}
+
+const stripLeadingDotSlash = (p: string): string => p.replace(/^(?:\.\/)+/, "");
+const isAbsoluteFilePath = (p: string): boolean => p.startsWith("/") || /^[a-zA-Z]:\//.test(p);
+
+export function resolveFindingPathForDiff(filePath: string | null, repoRoot?: string | null): FindingPathResolution {
   if (!filePath) return { status: "empty" };
   const slashNorm = filePath.trim().replace(/\\/g, "/");
   if (!slashNorm) return { status: "empty" };
 
   if (isAbsoluteFilePath(slashNorm)) {
-    if (repoRoot && repoRoot.trim().length > 0) {
+    if (repoRoot?.trim()) {
       const rootNorm = repoRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
       const isWinPath = /^[a-zA-Z]:\//.test(rootNorm);
       const cmpPath = isWinPath ? slashNorm.toLowerCase() : slashNorm;
@@ -597,77 +465,17 @@ export function resolveFindingPathForDiff(
     }
     return { status: "unresolvable_absolute" };
   }
-
   const rel = stripLeadingDotSlash(slashNorm);
   return rel ? { status: "relative", path: rel } : { status: "empty" };
 }
 
-/**
- * Backfill `acceptance_criteria` from persisted active prior blockers when the Reviewer
- * re-emits an existing prior blocker (matching `id` or `prior_id`) without repeating it,
- * avoiding a wasted retry or escalation on a field the kernel already stored.
- */
 export function hydratePriorBlockerAcceptanceCriteria(
   raw: unknown,
   priorOpenBlockers: readonly PriorFindingContext[],
 ): unknown {
-  if (!raw || typeof raw !== "object" || priorOpenBlockers.length === 0) return raw;
-  const obj = raw as Record<string, unknown>;
-  if (!Array.isArray(obj["findings"])) return raw;
-
-  const priorById = new Map(priorOpenBlockers.map((b) => [b.id, b]));
-  let changed = false;
-  const nextFindings = obj["findings"].map((item: unknown) => {
-    if (!item || typeof item !== "object") return item;
-    const f = item as Record<string, unknown>;
-    if (f["severity"] !== "blocker") return item;
-    const existing = f["acceptance_criteria"];
-    if (typeof existing === "string" && existing.trim().length > 0) return item;
-    const id = typeof f["id"] === "string" ? f["id"] : null;
-    const priorId = typeof f["prior_id"] === "string" ? f["prior_id"] : null;
-    const matched = (priorId ? priorById.get(priorId) : undefined) ?? (id ? priorById.get(id) : undefined);
-    if (!matched?.acceptanceCriteria || matched.acceptanceCriteria.trim().length === 0) return item;
-    changed = true;
-    return { ...f, acceptance_criteria: matched.acceptanceCriteria };
-  });
-
-  return changed ? { ...obj, findings: nextFindings } : raw;
+  return hydrateBlockerAcceptanceCriteria(raw, priorOpenBlockers);
 }
 
-function allocateFreshFindingId(baseId: string, round: number, usedIds: Set<string>): string {
-  const first = `${baseId}-r${round}`;
-  if (!usedIds.has(first)) {
-    usedIds.add(first);
-    return first;
-  }
-  let seq = 2;
-  while (usedIds.has(`${first}-${seq}`)) {
-    seq += 1;
-  }
-  const next = `${first}-${seq}`;
-  usedIds.add(next);
-  return next;
-}
-
-/**
- * Deterministic Round 2+ convergence freeze (fail-closed on diff parsing, paths, and ID collisions):
- * - Never affects Round 1 (`round < 2`) or runs without `lastReviewedSha`.
- * - Preserves all active prior open/upheld blockers (`id` or `prior_id`).
- * - Classifies a finding as a prior non-blocker promotion ONLY when `prior_id` explicitly
- *   targets a prior non-blocker, or when `id` matches a prior non-blocker with the same
- *   normalized claim. Downgrades as `promoted_non_blocker` ONLY when there is no incremental
- *   diff or its anchor (own file/line, falling back to the prior note's file/line) lies outside
- *   the incremental touched ranges; if it sits inside a touched range (or location checks are
- *   skipped / path is unresolvable), keeps it as a `blocker` and re-keys it (`<id>-r<round>`)
- *   so the Round 1 row is not overwritten.
- * - Any other brand-new finding reusing a reserved ID is re-keyed (`<id>-r<round>`) and checked
- *   against the incremental touched ranges.
- * - Cross-checks parsed diff ranges against `incrementalChangedFiles` (from `git diff -z`):
- *   if diff parsing yields no ranges despite changed files, skips location downgrades
- *   (fail-closed); any changed file missing from parsed ranges is treated as full-file touched.
- * - Preserves file-less (`file: null`) blockers when an incremental diff exists (e.g., build break).
- * - Never flips `BLOCK -> PASS` while any unresolved prior open/upheld blocker remains.
- */
 export function enforceRoundConvergenceFreeze(
   conclusion: ReviewerConclusion,
   input: ConvergenceFreezeInput,
@@ -677,28 +485,15 @@ export function enforceRoundConvergenceFreeze(
   }
 
   const activePriorBlockerIds = new Set(
-    input.priorFindings
-      .filter((b) => b.severity === "blocker" && !input.overruledIds.has(b.id))
-      .map((b) => b.id),
-  );
-  const priorNonBlockerById = new Map<string, PriorFindingContext>(
-    input.priorNonBlockers.map((nb) => [nb.id, nb]),
+    input.priorFindings.filter((b) => b.severity === "blocker" && !input.overruledIds.has(b.id)).map((b) => b.id),
   );
   const reservedIds = new Set<string>(input.reservedFindingIds ?? []);
   for (const nb of input.priorNonBlockers) reservedIds.add(nb.id);
   for (const ov of input.overruledIds) reservedIds.add(ov);
 
-  const usedIds = new Set<string>(reservedIds);
-  for (const f of conclusion.findings) usedIds.add(f.id);
-
-  const normalizedChangedFiles = (input.incrementalChangedFiles ?? [])
-    .map((p) => normalizeComparePath(p))
-    .filter((p) => p.length > 0);
-  const hasRawIncrementalDiff =
-    !input.sameReviewedSha &&
-    Boolean(input.incrementalDiff && input.incrementalDiff.trim().length > 0);
-  const hasIncrementalChanges =
-    !input.sameReviewedSha && (hasRawIncrementalDiff || normalizedChangedFiles.length > 0);
+  const normalizedChangedFiles = (input.incrementalChangedFiles ?? []).map(normalizeComparePath).filter(Boolean);
+  const hasRawIncrementalDiff = !input.sameReviewedSha && Boolean(input.incrementalDiff?.trim());
+  const hasIncrementalChanges = !input.sameReviewedSha && (hasRawIncrementalDiff || normalizedChangedFiles.length > 0);
 
   let touchedRanges: Map<string, readonly LineRange[]> | null = null;
   let skipLocationDowngrades = false;
@@ -707,7 +502,6 @@ export function enforceRoundConvergenceFreeze(
       ? parseUnifiedDiffChangedRanges(input.incrementalDiff!, input.marginLines ?? 15)
       : new Map<string, readonly LineRange[]>();
     if (parsed.size === 0) {
-      // Fail closed: non-empty incremental change could not be parsed (e.g., custom git diff driver).
       skipLocationDowngrades = true;
     } else {
       touchedRanges = new Map(parsed);
@@ -725,144 +519,56 @@ export function enforceRoundConvergenceFreeze(
   ): "untouched_file" | "outside_incremental_hunk" | null => {
     if (skipLocationDowngrades || !touchedRanges || file === null) return null;
     const resolvedPath = resolveFindingPathForDiff(file, input.repoRoot);
-    if (resolvedPath.status !== "relative") return null; // Fail closed on unresolvable absolute / empty
+    if (resolvedPath.status !== "relative") return null;
     const fileRanges = touchedRanges.get(resolvedPath.path);
     if (!fileRanges) return "untouched_file";
-    if (line !== null && !fileRanges.some((r) => line >= r.start && line <= r.end)) {
-      return "outside_incremental_hunk";
-    }
+    if (line !== null && !fileRanges.some((r) => line >= r.start && line <= r.end)) return "outside_incremental_hunk";
     return null;
   };
 
-  const downgraded: DowngradedFindingNote[] = [];
-  const rekeyedIds: { readonly from: string; readonly to: string }[] = [];
-  const nextFindings: ReviewerFinding[] = [];
+  const { nextFindings, downgraded, rekeyedIds } = runConvergenceFreezeCore<
+    ReviewerFinding,
+    PriorFindingContext,
+    ConvergenceDowngradeReason
+  >({
+    round: input.round,
+    findings: conclusion.findings,
+    activePriorBlockerIds,
+    priorNonBlockers: input.priorNonBlockers,
+    reservedIds,
+    classifyPromoted: (f, prior) =>
+      !hasIncrementalChanges || checkLocationReason(f.file ?? prior.file ?? null, f.line ?? prior.line ?? null) !== null
+        ? "promoted_non_blocker"
+        : null,
+    classifyNew: (f) => (!hasIncrementalChanges ? "no_incremental_diff" : checkLocationReason(f.file, f.line)),
+    applyDowngrade: (f, reason) => ({
+      ...f,
+      severity: "major",
+      evidence: `${f.evidence} [downgraded: ${DOWNGRADE_REASON_TEXT[reason]}]`,
+    }),
+    withId: (f, id) => ({ ...f, id }),
+  });
 
-  for (const rawFinding of conclusion.findings) {
-    let f = rawFinding;
+  if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion, downgraded: [], rekeyedIds: [] };
 
-    const isPriorBlocker =
-      activePriorBlockerIds.has(f.id) ||
-      (Boolean(f.prior_id) && activePriorBlockerIds.has(f.prior_id!));
-    if (isPriorBlocker) {
-      nextFindings.push(f);
-      continue;
-    }
-
-    const priorNbByPriorId = f.prior_id ? priorNonBlockerById.get(f.prior_id) : undefined;
-    const priorNbById = priorNonBlockerById.get(f.id);
-    const matchedPriorNb =
-      priorNbByPriorId ??
-      (priorNbById &&
-      f.claim.trim().toLowerCase() === priorNbById.claim.trim().toLowerCase()
-        ? priorNbById
-        : undefined);
-    const isPromotedNonBlocker = Boolean(matchedPriorNb);
-
-    if (f.severity !== "blocker") {
-      // Re-key a non-blocker that accidentally reused a different reserved ID
-      if (!isPromotedNonBlocker && reservedIds.has(f.id) && f.prior_id !== f.id) {
-        const freshId = allocateFreshFindingId(f.id, input.round, usedIds);
-        rekeyedIds.push({ from: f.id, to: freshId });
-        f = { ...f, id: freshId };
-      }
-      nextFindings.push(f);
-      continue;
-    }
-
-    let reason: ConvergenceDowngradeReason | null = null;
-    if (isPromotedNonBlocker) {
-      if (!hasIncrementalChanges) {
-        reason = "promoted_non_blocker";
-      } else {
-        const anchorFile = f.file ?? matchedPriorNb?.file ?? null;
-        const anchorLine = f.line ?? matchedPriorNb?.line ?? null;
-        const locReason = checkLocationReason(anchorFile, anchorLine);
-        if (locReason !== null) {
-          reason = "promoted_non_blocker";
-        } else if (reservedIds.has(f.id)) {
-          // Inside a touched incremental range (or fail-closed): preserve as blocker and re-key so the R1 row is not overwritten.
-          const freshId = allocateFreshFindingId(f.id, input.round, usedIds);
-          rekeyedIds.push({ from: f.id, to: freshId });
-          f = { ...f, id: freshId };
-        }
-      }
-    } else {
-      if (reservedIds.has(f.id) && f.prior_id !== f.id) {
-        const freshId = allocateFreshFindingId(f.id, input.round, usedIds);
-        rekeyedIds.push({ from: f.id, to: freshId });
-        f = { ...f, id: freshId };
-      }
-      if (!hasIncrementalChanges) {
-        reason = "no_incremental_diff";
-      } else {
-        reason = checkLocationReason(f.file, f.line);
-      }
-    }
-
-    if (reason) {
-      downgraded.push({ id: f.id, reason });
-      nextFindings.push({
-        ...f,
-        severity: "major",
-        evidence: `${f.evidence} [downgraded: ${DOWNGRADE_REASON_TEXT[reason]}]`,
-      });
-    } else {
-      nextFindings.push(f);
-    }
-  }
-
-  if (downgraded.length === 0 && rekeyedIds.length === 0) {
-    return { conclusion, downgraded: [], rekeyedIds: [] };
-  }
-
-  const resolvedSet = new Set(conclusion.resolved_prior_ids);
-  const keptBlockerIds = new Set(
-    nextFindings.filter((f) => f.severity === "blocker").map((f) => f.id),
+  const effectiveFindings = restoreUnresolvedBlockers(
+    nextFindings,
+    input.priorFindings,
+    new Set(conclusion.resolved_prior_ids),
+    input.overruledIds,
+    downgraded.length > 0,
+    false,
+    buildRestoredPriorBlocker,
   );
-  const unresolvedPriorBlockers = input.priorFindings.filter(
-    (b) =>
-      b.severity === "blocker" &&
-      !input.overruledIds.has(b.id) &&
-      !resolvedSet.has(b.id) &&
-      !keptBlockerIds.has(b.id),
-  );
-
-  let effectiveFindings: ReviewerFinding[] = [...nextFindings];
-  if (
-    downgraded.length > 0 &&
-    !effectiveFindings.some((f) => f.severity === "blocker") &&
-    unresolvedPriorBlockers.length > 0
-  ) {
-    const unresolvedIds = new Set(unresolvedPriorBlockers.map((b) => b.id));
-    effectiveFindings = effectiveFindings.filter((f) => !unresolvedIds.has(f.id));
-    for (const b of unresolvedPriorBlockers) {
-      effectiveFindings.push({
-        id: b.id,
-        severity: "blocker",
-        file: b.file,
-        line: b.line,
-        claim: b.claim,
-        evidence: b.rulingReason
-          ? `Outstanding prior blocker (${b.status ?? "open"}): ${b.rulingReason}`
-          : `Outstanding prior blocker (${b.status ?? "open"}) not listed in resolved_prior_ids.`,
-        repro: null,
-        acceptance_criteria:
-          b.acceptanceCriteria ?? "Resolve the prior blocker and add a regression test.",
-        prior_id: b.id,
-      });
-    }
-  }
-
-  const hasRemainingBlocker = effectiveFindings.some((f) => f.severity === "blocker");
+  const downgradeSummary = downgraded.map((d) => `${d.id}(${d.reason})`).join(", ");
   const summarySuffix =
     downgraded.length > 0
-      ? ` [downgraded ${downgraded.length} out-of-scope R${input.round} blocker(s): ${downgraded.map((d) => `${d.id}(${d.reason})`).join(", ")}]`
+      ? ` [downgraded ${downgraded.length} out-of-scope R${input.round} blocker(s): ${downgradeSummary}]`
       : "";
   return {
     conclusion: {
       ...conclusion,
-      verdict: hasRemainingBlocker ? "BLOCK" : "PASS",
+      verdict: effectiveFindings.some((f) => f.severity === "blocker") ? "BLOCK" : "PASS",
       findings: effectiveFindings,
       summary: `${conclusion.summary}${summarySuffix}`,
     },
@@ -871,52 +577,32 @@ export function enforceRoundConvergenceFreeze(
   };
 }
 
-/**
- * Omit generated artifact hunks (bundles, lockfiles, codegen) from unified diffs
- * whenever non-generated source hunks are present, so source changes are not truncated out.
- */
 export function filterGeneratedUnifiedDiff(rawDiff: string): string {
   const trimmed = rawDiff.trim();
   if (!trimmed) return "";
   if (!trimmed.startsWith("diff --git ")) return rawDiff;
-
-  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
   const kept: string[] = [];
   const omitted: string[] = [];
-  for (const section of sections) {
+  for (const section of splitDiffSections(rawDiff)) {
     const path = extractDiffSectionPath(section);
-    if (path && isGeneratedArtifactPath(path)) {
-      omitted.push(path);
-    } else {
-      kept.push(section);
-    }
+    if (path && isGeneratedArtifactPath(path)) omitted.push(path);
+    else kept.push(section);
   }
-  if (omitted.length === 0 || kept.length === 0) {
-    return rawDiff;
-  }
-  const body = kept.join("").trimEnd();
-  return `${body}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
+  if (omitted.length === 0 || kept.length === 0) return rawDiff;
+  return `${kept.join("").trimEnd()}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
 }
 
 export function buildReviewerSpec(input: ReviewerSpecInput): string {
   const isReReview = input.round >= 2 && Boolean(input.lastReviewedSha);
-  const lines: string[] = [
-    input.template.trim(),
-    "",
-    "---",
-    "",
-    "## Review Task Metadata",
+  const lines = appendSpecMetaHeader(input.template, "## Review Task Metadata", [
     `- case_id: \`${input.caseId}\``,
     `- round: \`${input.round}\``,
     `- base_sha: \`${input.baseSha}\``,
     `- head_sha: \`${input.headSha}\``,
     ...(input.lastReviewedSha ? [`- last_reviewed_sha: \`${input.lastReviewedSha}\``] : []),
     `- conclusion_path: \`${input.conclusionPath}\``,
-  ];
-
-  if (input.approvedPlanPath) {
-    lines.push(`- approved_plan_path: \`${input.approvedPlanPath}\``);
-  }
+    ...(input.approvedPlanPath ? [`- approved_plan_path: \`${input.approvedPlanPath}\``] : []),
+  ]);
 
   if (!isReReview && input.planAdvisoryWatchpoints && input.planAdvisoryWatchpoints.length > 0) {
     lines.push(
@@ -925,11 +611,8 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
       "The following items remained open when pre-coding plan review soft-landed at its round cap. Inspect them only as hints against the actual diff; apply the normal Blocker Admission Gate with concrete code evidence and NEVER block solely because a watchpoint was raised during planning:",
     );
     for (const w of input.planAdvisoryWatchpoints) {
-      const sec = w.section ? ` \`${w.section}\`` : "";
-      lines.push(`- [${w.id}]${sec}: ${w.claim}`);
-      if (w.acceptanceCriteria && w.acceptanceCriteria.trim().length > 0) {
-        lines.push(`  - expected_check: ${w.acceptanceCriteria.trim()}`);
-      }
+      lines.push(`- [${w.id}]${w.section ? ` \`${w.section}\`` : ""}: ${w.claim}`);
+      if (w.acceptanceCriteria?.trim()) lines.push(`  - expected_check: ${w.acceptanceCriteria.trim()}`);
     }
   }
 
@@ -943,7 +626,6 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
       "- If the incremental diff introduces a real regression (including breaking an untouched caller), anchor `file`/`line` at the incremental-diff line that introduced it and cite affected callers in `evidence` and `acceptance_criteria`.",
       "- Out-of-scope new blockers and promoted prior non-blockers are automatically downgraded to `major` by OwlGate.",
     );
-
     if (input.reservedFindingIds && input.reservedFindingIds.length > 0) {
       lines.push(
         "",
@@ -951,42 +633,35 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
         `These IDs already exist on this case (including resolved, non-blocking, and overruled findings): ${input.reservedFindingIds.map((id) => `\`${id}\``).join(", ")}. Assign a fresh ID not in this list for any new finding.`,
       );
     }
-
     const incFiles =
       input.incrementalChangedFiles && input.incrementalChangedFiles.length > 0
         ? input.incrementalChangedFiles
         : input.incrementalDiff
           ? Array.from(parseUnifiedDiffChangedRanges(input.incrementalDiff, 0).keys())
           : [];
-    lines.push("", "## Incremental Changed Files");
-    if (incFiles.length === 0) {
-      lines.push("- (none — same commit or empty incremental diff)");
-    } else {
-      for (const file of incFiles) {
-        lines.push(`- \`${file}\``);
-      }
-    }
+    lines.push(
+      "",
+      "## Incremental Changed Files",
+      ...(incFiles.length === 0
+        ? ["- (none — same commit or empty incremental diff)"]
+        : incFiles.map((f) => `- \`${f}\``)),
+    );
   } else {
-    lines.push("", "## Changed Files");
-    if (input.changedFiles.length === 0) {
-      lines.push("- (none)");
-    } else {
-      for (const file of input.changedFiles) {
-        lines.push(`- \`${file}\``);
-      }
-    }
+    lines.push(
+      "",
+      "## Changed Files",
+      ...(input.changedFiles.length === 0 ? ["- (none)"] : input.changedFiles.map((f) => `- \`${f}\``)),
+    );
   }
 
   if (input.priorFindings && input.priorFindings.length > 0) {
     lines.push("", "## Prior Round Open Findings (Re-Review)");
     for (const f of input.priorFindings) {
-      const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
       const statusTag = f.status === "upheld" ? ", upheld by Oracle" : "";
       const rulingNote = f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : "";
+      const loc = formatFindingLoc(f.file, f.line);
       lines.push(`- [${f.id}] (${f.severity}${statusTag}) \`${loc}\`: ${f.claim}${rulingNote}`);
-      if (f.acceptanceCriteria && f.acceptanceCriteria.trim().length > 0) {
-        lines.push(`  - acceptance_criteria: ${f.acceptanceCriteria.trim()}`);
-      }
+      if (f.acceptanceCriteria?.trim()) lines.push(`  - acceptance_criteria: ${f.acceptanceCriteria.trim()}`);
     }
   }
 
@@ -998,40 +673,30 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
       "",
       "## Oracle Overruled Findings (Do Not Re-Raise)",
       `The following findings were already arbitrated and ruled non-blocking (\`overruled\`) by Oracle on this branch against the same base commit. Do NOT re-raise them ${scopeNote}:`,
+      ...input.overruledFindings.map((f) => {
+        const rulingNote = f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : "";
+        return `- [${f.id}] (${f.severity}) \`${formatFindingLoc(f.file, f.line)}\`: ${f.claim}${rulingNote}`;
+      }),
     );
-    for (const f of input.overruledFindings) {
-      const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
-      const rulingNote = f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : "";
-      lines.push(`- [${f.id}] (${f.severity}) \`${loc}\`: ${f.claim}${rulingNote}`);
-    }
   }
 
-  if (!isReReview && input.initialDiff && input.initialDiff.trim().length > 0) {
+  if (!isReReview && input.initialDiff?.trim()) {
     const filtered = filterGeneratedUnifiedDiff(input.initialDiff);
-    if (filtered.length <= 16_000) {
-      lines.push(
-        "",
-        `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`,
-        "<<<UNTRUSTED_DIFF>>>",
-        "```diff",
-        filtered,
-        "```",
-        "<<<END_UNTRUSTED_DIFF>>>",
-      );
-    } else {
-      lines.push(
-        "",
-        `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`,
-        `Filtered source diff exceeds 16,000 characters (${filtered.length} chars); inspect changed source files directly via \`git diff ${input.baseSha}..${input.headSha}\`.`,
-      );
-    }
+    const title = `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`;
+    lines.push(
+      "",
+      title,
+      ...(filtered.length <= 16_000
+        ? ["<<<UNTRUSTED_DIFF>>>", "```diff", filtered, "```", "<<<END_UNTRUSTED_DIFF>>>"]
+        : [
+            `Filtered source diff exceeds 16,000 characters (${filtered.length} chars); inspect changed source files directly via \`git diff ${input.baseSha}..${input.headSha}\`.`,
+          ]),
+    );
   }
 
-  if (input.incrementalDiff && input.incrementalDiff.trim().length > 0) {
+  if (input.incrementalDiff?.trim()) {
     const filtered = filterGeneratedUnifiedDiff(input.incrementalDiff);
-    const diffHint = input.lastReviewedSha
-      ? `git diff ${input.lastReviewedSha}..${input.headSha}`
-      : `git diff ${input.baseSha}..${input.headSha}`;
+    const diffHint = `git diff ${input.lastReviewedSha ?? input.baseSha}..${input.headSha}`;
     const trimmed =
       filtered.length > 16_000
         ? `${filtered.slice(0, 16_000)}\n... (truncated; run \`${diffHint}\` for full changes)`
@@ -1047,49 +712,32 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     );
   }
 
-  if (input.retryErrors && input.retryErrors.length > 0) {
-    lines.push("", "## Previous Conclusion Format Errors (Fix and Re-Write)");
-    for (const err of input.retryErrors) {
-      lines.push(`- ${err}`);
-    }
-  }
-
-  lines.push(
-    "",
-    "## Required Conclusion JSON Format",
+  appendRetryErrorsSection(lines, input.retryErrors, "## Previous Conclusion Format Errors (Fix and Re-Write)");
+  appendJsonFormatSection(
+    lines,
     `Write a single valid JSON object to \`${input.conclusionPath}\` (do NOT modify any repository files):`,
-    "```json",
-    JSON.stringify(
-      {
-        verdict: "PASS | BLOCK",
-        head_sha: input.headSha,
-        summary: "One-sentence verdict summary",
-        findings: [
-          {
-            id: "F1",
-            severity: "blocker | major | minor",
-            file: "src/example.ts",
-            line: 42,
-            claim: "What the defect is",
-            evidence: "Why it is broken",
-            repro: null,
-            acceptance_criteria:
-              "Exact pass condition, all sibling entry points to update, and required regression test(s) (REQUIRED non-empty for blocker; null allowed for major/minor)",
-            prior_id: null,
-          },
-        ],
-        resolved_prior_ids: [],
-      },
-      null,
-      2,
-    ),
-    "```",
-    "",
-    "Rules: `verdict` MUST be `BLOCK` iff at least one finding has `severity: \"blocker\"`; if only `major`/`minor` or empty findings, `verdict` MUST be `PASS`. Every `blocker` MUST provide non-empty `acceptance_criteria`. `file` MUST be a repository-relative path (e.g. `src/example.ts`, no leading `./` or absolute path) or `null`. `head_sha` MUST equal `" +
-      input.headSha +
-      "`.",
+    {
+      verdict: "PASS | BLOCK",
+      head_sha: input.headSha,
+      summary: "One-sentence verdict summary",
+      findings: [
+        {
+          id: "F1",
+          severity: "blocker | major | minor",
+          file: "src/example.ts",
+          line: 42,
+          claim: "What the defect is",
+          evidence: "Why it is broken",
+          repro: null,
+          acceptance_criteria:
+            "Exact pass condition, all sibling entry points to update, and required regression test(s) (REQUIRED non-empty for blocker; null allowed for major/minor)",
+          prior_id: null,
+        },
+      ],
+      resolved_prior_ids: [],
+    },
+    `Rules: \`verdict\` MUST be \`BLOCK\` iff at least one finding has \`severity: "blocker"\`; if only \`major\`/\`minor\` or empty findings, \`verdict\` MUST be \`PASS\`. Every \`blocker\` MUST provide non-empty \`acceptance_criteria\`. \`file\` MUST be a repository-relative path (e.g. \`src/example.ts\`, no leading \`./\` or absolute path) or \`null\`. \`head_sha\` MUST equal \`${input.headSha}\`.`,
   );
-
   return `${lines.join("\n")}\n`;
 }
 
@@ -1099,38 +747,25 @@ export function formatFindingsForDisplay(findings: readonly ReviewerFinding[]): 
   if (findings.length === 0) return "No findings.";
   const blockers = findings.filter((f) => f.severity === "blocker");
   const nonBlockers = findings.filter((f) => f.severity !== "blocker");
+  const formatDetailed = (f: ReviewerFinding, includeCriteria: boolean): string => {
+    const criteria =
+      includeCriteria && f.acceptance_criteria?.trim() ? `\n    acceptance_criteria: ${f.acceptance_criteria.trim()}` : "";
+    const repro = f.repro ? `\n    repro: ${f.repro}` : "";
+    return `  - [${f.id}] (${f.severity}) ${formatFindingLoc(f.file, f.line)}: ${f.claim}\n    evidence: ${f.evidence}${criteria}${repro}`;
+  };
 
   if (blockers.length > 0) {
-    const sections: string[] = [
+    return [
       "Blockers (must fix — satisfy acceptance_criteria and add regression tests):",
-      ...blockers.map((f) => {
-        const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
-        const criteria =
-          f.acceptance_criteria && f.acceptance_criteria.trim().length > 0
-            ? `\n    acceptance_criteria: ${f.acceptance_criteria.trim()}`
-            : "";
-        const repro = f.repro ? `\n    repro: ${f.repro}` : "";
-        return `  - [${f.id}] (blocker) ${loc}: ${f.claim}\n    evidence: ${f.evidence}${criteria}${repro}`;
-      }),
-    ];
-    if (nonBlockers.length > 0) {
-      sections.push(
-        "",
-        "Non-blocking notes (major/minor — DO NOT modify in this fix commit; extra edits widen the incremental diff and can trigger extra review rounds):",
-        ...nonBlockers.map((f) => {
-          const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
-          return `  - [${f.id}] (${f.severity}) ${loc}: ${f.claim}`;
-        }),
-      );
-    }
-    return sections.join("\n");
+      ...blockers.map((f) => formatDetailed(f, true)),
+      ...(nonBlockers.length > 0
+        ? [
+            "",
+            "Non-blocking notes (major/minor — DO NOT modify in this fix commit; extra edits widen the incremental diff and can trigger extra review rounds):",
+            ...nonBlockers.map((f) => `  - [${f.id}] (${f.severity}) ${formatFindingLoc(f.file, f.line)}: ${f.claim}`),
+          ]
+        : []),
+    ].join("\n");
   }
-
-  return findings
-    .map((f) => {
-      const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";
-      const repro = f.repro ? `\n    repro: ${f.repro}` : "";
-      return `  - [${f.id}] (${f.severity}) ${loc}: ${f.claim}\n    evidence: ${f.evidence}${repro}`;
-    })
-    .join("\n");
+  return findings.map((f) => formatDetailed(f, false)).join("\n");
 }

@@ -11,11 +11,9 @@ import {
   type GuidanceHookLauncher,
 } from "../../kernel/guidance.js";
 
-export function hashCodexHookIdentity(identity: string): string {
-  return `sha256:${createHash("sha256").update(identity).digest("hex")}`;
-}
+export const hashCodexHookIdentity = (identity: string): string =>
+  `sha256:${createHash("sha256").update(identity).digest("hex")}`;
 
-/** The hooks.json path Codex uses in trust keys: realpath of its directory plus the file name. */
 export function canonicalCodexHooksJsonPath(hooksJsonPath: string): string {
   try {
     return join(realpathSync(dirname(hooksJsonPath)), basename(hooksJsonPath));
@@ -33,10 +31,8 @@ function realFile(p: string): string | null {
   }
 }
 
-/** Nearest directory at or above `start` holding a `.git` entry (a checkout or worktree), if any. */
 export function findGitRoot(start: string): string | null {
-  let dir = start;
-  for (;;) {
+  for (let dir = start; ; ) {
     if (existsSync(join(dir, ".git"))) return dir;
     const parent = dirname(dir);
     if (parent === dir) return null;
@@ -99,42 +95,43 @@ export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherRe
   const isOrcaPlugin =
     basename(entry) === "owlgate.bundle.mjs" && sameDir(dirname(root), join(input.orcaUserDataDir, "plugins"));
   const isManagedInstall = sameDir(root, join(input.homeDir, ".local", "share", "owlgate"));
-  const isGlobalNpm = (() => {
-    if (basename(root) !== "owlgate" || basename(dirname(root)) !== "node_modules") return false;
-    if (!sameDir(dirname(root), join(dirname(dirname(interp)), "lib", "node_modules"))) return false;
+  let isGlobalNpm = false;
+  if (
+    basename(root) === "owlgate" &&
+    basename(dirname(root)) === "node_modules" &&
+    sameDir(dirname(root), join(dirname(dirname(interp)), "lib", "node_modules"))
+  ) {
     try {
-      const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown };
-      return pkg.name === "owlgate";
+      isGlobalNpm = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown }).name === "owlgate";
     } catch {
-      return false;
     }
-  })();
-  if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate 不是用户级安装（插件、托管安装或 npm 全局）");
+  }
+  if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) {
+    return no("owlgate 不是用户级安装（插件、托管安装或 npm 全局）");
+  }
 
   const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
   if (!git) return no("未找到仓库外的 git");
   const path = [...new Set([dirname(git), "/usr/bin", "/bin"])].join(":");
-  if (!path.split(":").every((d) => isPosixSafeLauncherPath(d))) return no("git 路径无法安全引用");
+  if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git 路径无法安全引用");
 
   return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
 
-export function defaultLauncherInput(homeDir: string, orcaUserDataDir: string, platform: NodeJS.Platform): LauncherResolveInput {
-  return {
-    platform,
-    execPath: process.execPath,
-    electron: Boolean(process.versions["electron"]),
-    moduleFile: fileURLToPath(import.meta.url),
-    homeDir,
-    orcaUserDataDir,
-    pathEnv: process.env["PATH"],
-  };
-}
+export const defaultLauncherInput = (
+  homeDir: string,
+  orcaUserDataDir: string,
+  platform: NodeJS.Platform,
+): LauncherResolveInput => ({
+  platform,
+  execPath: process.execPath,
+  electron: Boolean(process.versions["electron"]),
+  moduleFile: fileURLToPath(import.meta.url),
+  homeDir,
+  orcaUserDataDir,
+  pathEnv: process.env["PATH"],
+});
 
-/**
- * PATH entries fit for user-wide trust: absolute, and neither the entry nor its realpath lies inside
- * any checkout (a directory with a `.git` at or above it) — not just the caller's.
- */
 export function filterTrustedPath(pathValue: string | undefined): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -146,29 +143,24 @@ export function filterTrustedPath(pathValue: string | undefined): string[] {
     } catch {
       continue;
     }
-    if (findGitRoot(entry) || findGitRoot(real)) continue;
-    if (seen.has(real)) continue;
+    if (findGitRoot(entry) || findGitRoot(real) || seen.has(real)) continue;
     seen.add(real);
     out.push(entry);
   }
   return out;
 }
 
-export function resolveCodexExecutable(trustedPath: readonly string[]): string | null {
-  return resolveExecutable(trustedPath, "codex");
-}
+export const resolveCodexExecutable = (trustedPath: readonly string[]): string | null =>
+  resolveExecutable(trustedPath, "codex");
 
-/** First executable `name` on the trusted PATH whose realpath is also outside every checkout. */
 function resolveExecutable(trustedPath: readonly string[], name: string): string | null {
   for (const dir of trustedPath) {
     const real = realFile(join(dir, name));
     if (!real || findGitRoot(dirname(real))) continue;
     try {
-      if ((statSync(real).mode & 0o111) === 0) continue;
+      if ((statSync(real).mode & 0o111) !== 0) return real;
     } catch {
-      continue;
     }
-    return real;
   }
   return null;
 }
@@ -178,7 +170,6 @@ export interface CodexRpcSession {
   close(): void;
 }
 
-/** JSON-RPC over stdio with `codex app-server` (the API Codex's own `/hooks` trust uses). */
 export async function openCodexAppServerSession(opts: {
   readonly codexPath: string;
   readonly codexHome: string;
@@ -211,29 +202,26 @@ export async function openCodexAppServerSession(opts: {
     kill();
   }, opts.timeoutMs);
   timer.unref();
-  child.on("error", (e) => failAll(e));
+  child.on("error", failAll);
   child.on("close", () => failAll(new Error("codex app-server 已退出")));
-  child.stdin.on("error", (e) => failAll(e));
+  child.stdin.on("error", failAll);
   let buf = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
     buf += chunk;
-    let nl: number;
-    while ((nl = buf.indexOf("\n")) >= 0) {
+    for (let nl: number; (nl = buf.indexOf("\n")) >= 0; ) {
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
-      let msg: { id?: unknown; result?: unknown; error?: { message?: unknown } };
       try {
-        msg = JSON.parse(line) as typeof msg;
+        const msg = JSON.parse(line) as { id?: unknown; result?: unknown; error?: { message?: unknown } };
+        if (typeof msg.id !== "number") continue;
+        const p = pending.get(msg.id);
+        if (!p) continue;
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(String(msg.error.message ?? "codex app-server 返回错误")));
+        else p.resolve(msg.result);
       } catch {
-        continue;
       }
-      if (typeof msg.id !== "number") continue;
-      const p = pending.get(msg.id);
-      if (!p) continue;
-      pending.delete(msg.id);
-      if (msg.error) p.reject(new Error(String(msg.error.message ?? "codex app-server 返回错误")));
-      else p.resolve(msg.result);
     }
   });
   const send = (obj: unknown) => child.stdin.write(`${JSON.stringify(obj)}\n`);
@@ -305,6 +293,22 @@ export async function grantCodexHookTrust(input: {
   }));
   const empty = { confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const skipped = (reason: string): CodexTrustReceipt => ({ state: "skipped", reason, ...empty });
+  const classify = <T,>(
+    lookup: ReadonlyMap<string, T>,
+    isDisabled: (v: T | undefined) => boolean,
+    isMatched: (v: T | undefined, hash: string) => boolean,
+  ) => {
+    const matched: string[] = [];
+    const disabled: string[] = [];
+    const unresolved: string[] = [];
+    for (const e of expected) {
+      const v = lookup.get(e.key);
+      if (isDisabled(v)) disabled.push(e.key);
+      else if (isMatched(v, e.hash)) matched.push(e.key);
+      else unresolved.push(e.key);
+    }
+    return { matched, disabled, unresolved };
+  };
 
   let session: CodexRpcSession;
   try {
@@ -323,7 +327,9 @@ export async function grantCodexHookTrust(input: {
       if (h.currentHash !== e.hash) return skipped(`Codex 计算的钩子哈希与 OwlGate 写入的内容不一致：${e.key}`);
     }
     const disabled = expected.filter((e) => byKey.get(e.key)!.enabled === false).map((e) => e.key);
-    const toSend = expected.filter((e) => byKey.get(e.key)!.enabled !== false && byKey.get(e.key)!.trustStatus !== "trusted");
+    const toSend = expected.filter(
+      (e) => byKey.get(e.key)!.enabled !== false && byKey.get(e.key)!.trustStatus !== "trusted",
+    );
     if (toSend.length > 0) {
       sent = true;
       const res = (await session.request("config/batchWrite", {
@@ -336,21 +342,16 @@ export async function grantCodexHookTrust(input: {
         ],
         reloadUserConfig: true,
       })) as { filePath?: unknown } | null;
-      const fp = res?.filePath;
       const relisted = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h]));
-      const confirmed: string[] = [];
-      const reDisabled: string[] = [];
-      const unresolved: string[] = [];
-      for (const e of expected) {
-        const h = relisted.get(e.key);
-        if (h?.enabled === false) reDisabled.push(e.key);
-        else if (h && h.currentHash === e.hash && h.trustStatus === "trusted") confirmed.push(e.key);
-        else unresolved.push(e.key);
-      }
+      const { matched: confirmed, disabled: reDisabled, unresolved } = classify(
+        relisted,
+        (h) => h?.enabled === false,
+        (h, hash) => Boolean(h && h.currentHash === hash && h.trustStatus === "trusted"),
+      );
       return {
         state: unresolved.length === 0 ? "granted" : "unconfirmed",
         ...(unresolved.length > 0 ? { reason: "复查时部分钩子未处于信任状态" } : {}),
-        configPath: typeof fp === "string" ? fp : configPath,
+        configPath: typeof res?.filePath === "string" ? res.filePath : configPath,
         confirmed,
         disabled: reDisabled,
         unresolved,
@@ -368,22 +369,16 @@ export async function grantCodexHookTrust(input: {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!sent) return skipped(msg);
-    // The write may or may not have landed: report only what the file proves.
     let state: ReadonlyMap<string, { enabled?: boolean; trustedHash?: string }> = new Map();
     try {
       state = parseCodexHookTrustState(readFileSync(configPath, "utf8"));
     } catch {
-      // unreadable: everything stays unresolved
     }
-    const persistedOnly: string[] = [];
-    const disabled: string[] = [];
-    const unresolved: string[] = [];
-    for (const e of expected) {
-      const st = state.get(e.key);
-      if (st?.enabled === false) disabled.push(e.key);
-      else if (st?.trustedHash === e.hash) persistedOnly.push(e.key);
-      else unresolved.push(e.key);
-    }
+    const { matched: persistedOnly, disabled, unresolved } = classify(
+      state,
+      (st) => st?.enabled === false,
+      (st, hash) => st?.trustedHash === hash,
+    );
     return { state: "unconfirmed", reason: msg, configPath, confirmed: [], disabled, unresolved, persistedOnly };
   } finally {
     session.close();
