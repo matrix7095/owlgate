@@ -17,6 +17,7 @@ import {
   SESSION_MISSING_MESSAGE,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
+import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
 interface RenderedNode {
   readonly type: unknown;
@@ -2159,5 +2160,254 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     const afterDiscardInput = findNodes(hDiscard.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
     expect(afterDiscardInput.props["value"]).toBe("8");
+  });
+
+  it("preserves explicit paired repoRoot /B on panel startup, after worker restart, and on workspace-driven host switch without leaking /A policy from cache (F1 regression)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-panel-repo-cache-"));
+    try {
+      const sharedStorage = new Map<string, unknown>();
+      const pairedHosts = [
+        { hostId: "local", label: "本地", kind: "local" as const, platform: "darwin" },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, envName: "Gcp", envId: "env-gcp", runtimeId: "rt-gcp", platform: "linux" },
+      ];
+      const makeRemotePolicy = (repoRoot: string, enforce: boolean, maxRounds: number) => ({
+        ok: true,
+        source: "repo",
+        path: `${repoRoot}/.owlgate/policy.yaml`,
+        hashes: { global: "h-global", repo: `h-${repoRoot}` },
+        policy: {
+          version: 1,
+          enforce,
+          review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: maxRounds, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+          roles: { oracle: [], reviewer: [] },
+          rules: [{ default: null, then: { action: "review" } }],
+        },
+      });
+      const globalPolPayload = {
+        ok: true,
+        scope: "global",
+        path: "/home/dev/.config/owlgate/policy.yaml",
+        exists: true,
+        hash: "h-global",
+        hashes: { global: "h-global", repo: null },
+        layer: { enforce: true },
+      };
+
+      const startWorker = (opts: {
+        readonly activeWorkspaceId: string;
+        readonly activeRepoRoot: string;
+        readonly liveGate?: () => Promise<void>;
+      }) => {
+        const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+        const liveRepoRequests: Array<string | null> = [];
+        const presenceRequests: Array<Record<string, unknown>> = [];
+        createPluginWorker({
+          v1DbPath: join(tmpDir, "v1.sqlite"),
+          discoverHosts: async () => ({ hosts: pairedHosts }),
+          remoteOps: {
+            listRepos: async () => [
+              { path: "/A", name: "A" },
+              { path: "/B", name: "B" },
+            ],
+            runRemote: async (_env, args) => {
+              if (args[0] === "presence") {
+                presenceRequests.push({ args: [...args] });
+                return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } } };
+              }
+              if (opts.liveGate) await opts.liveGate();
+              const rrIdx = args.indexOf("--repo-root");
+              const reqRepo = rrIdx >= 0 ? (args[rrIdx + 1] ?? null) : null;
+              liveRepoRequests.push(reqRepo);
+              const targetRepo = reqRepo ?? "/A";
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.7.1",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: makeRemotePolicy(targetRepo, targetRepo === "/B", targetRepo === "/B" ? 9 : 4),
+                    globalPolicy: globalPolPayload,
+                  },
+                },
+              };
+            },
+          },
+        })({
+          log: () => {},
+          host: {
+            call: async (method) => {
+              if (method === "workspace.list") {
+                return {
+                  workspaces: [
+                    { id: "ws-local", path: "/local-repo", hostId: "local" },
+                    { id: "ws-a", path: "/A", hostId: "runtime:rt-gcp" },
+                    { id: "ws-b", path: "/B", hostId: "runtime:rt-gcp" },
+                  ],
+                };
+              }
+              if (method === "workspace.readContext") {
+                return { workspaceId: opts.activeWorkspaceId };
+              }
+              return null;
+            },
+          },
+          panels: {
+            handle: (m, fn) => {
+              handlers.set(m, fn as (req?: unknown) => Promise<unknown>);
+            },
+            post: () => {},
+          },
+          hooks: { on: () => {} },
+          storage: {
+            get: async (k) => sharedStorage.get(k) ?? null,
+            set: async (k, v) => { sharedStorage.set(k, v); },
+          },
+        });
+        return { handlers, liveRepoRequests, presenceRequests };
+      };
+
+      const flushMicrotasks = async (n = 16) => {
+        for (let i = 0; i < n; i += 1) await Promise.resolve();
+      };
+
+      // 1. Prime host cache (both in-memory and persisted storage) with /A on env:Gcp
+      const worker1 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
+      await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
+      await flushMicrotasks();
+      worker1.liveRepoRequests.length = 0;
+
+      // 2. First open in /B while host cache holds /A -> must NOT leak /A's policy, MUST request /B live, and MUST retain /B on repo-specific actions
+      let releaseFirstLive: (() => void) | null = null;
+      const liveFirstSnapRequests: Array<{ hostId?: string; repoRoot?: string | null; cachedOnly?: boolean }> = [];
+      const firstOpenPresencePayloads: Array<Record<string, unknown>> = [];
+      const hFirstOpen = loadV1PanelHarness({
+        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-b", repoRoot: "/B" }),
+        "v1.snapshot": async (p) => {
+          const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+          liveFirstSnapRequests.push(req);
+          if (req.cachedOnly) {
+            // Even if a cache layer returns /A's snapshot, panel MUST ignore it for /B!
+            return (await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as V1PanelSnapshot | null;
+          }
+          await new Promise<void>((r) => { releaseFirstLive = r; });
+          return worker1.handlers.get("v1.snapshot")!(req);
+        },
+        "v1.presence.set": async (p) => {
+          firstOpenPresencePayloads.push((p ?? {}) as Record<string, unknown>);
+          return { ok: true, snapshot: await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/B" }) };
+        },
+      });
+      hFirstOpen.setup({ subscriptions: [] });
+      await flushMicrotasks();
+      // While live /B request is pending, /A's cached snapshot MUST NOT have been applied
+      expect(findNodes(hFirstOpen.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+      expect(liveFirstSnapRequests.find((r) => !r.cachedOnly)?.repoRoot).toBe("/B");
+      releaseFirstLive!();
+      await flushMicrotasks();
+      expect(worker1.liveRepoRequests[0]).toBe("/B");
+      // Repo-specific action (v1.presence.set) retains /B
+      (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
+      await flushMicrotasks();
+      expect(firstOpenPresencePayloads[0]?.["repoRoot"]).toBe("/B");
+
+      // 3. Worker restart with persisted storage containing /A -> panel startup in /B still requests /B and does NOT supply /A's policy
+      // Re-seed storage with /A as the persisted snapshot for env:Gcp
+      const wSeed = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
+      await wSeed.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
+      await flushMicrotasks();
+
+      let releaseRestartLive: (() => void) | null = null;
+      const workerRestart = startWorker({
+        activeWorkspaceId: "ws-b",
+        activeRepoRoot: "/B",
+        liveGate: () => new Promise<void>((r) => { releaseRestartLive = r; }),
+      });
+      const restartSnapCalls: Array<{ hostId?: string; repoRoot?: string | null; cachedOnly?: boolean }> = [];
+      const hRestart = loadV1PanelHarness({
+        "v1.workspaceHost": () => workerRestart.handlers.get("v1.workspaceHost")!(),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+          restartSnapCalls.push(req);
+          return workerRestart.handlers.get("v1.snapshot")!(req);
+        },
+      });
+      hRestart.setup({ subscriptions: [] });
+      await flushMicrotasks();
+      // Worker cachedOnly for /B rejected persisted /A -> panel stays loading, live call explicitly requests /B
+      expect(findNodes(hRestart.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+      expect(restartSnapCalls.find((r) => r.cachedOnly)?.repoRoot).toBe("/B");
+      expect(restartSnapCalls.find((r) => !r.cachedOnly)?.repoRoot).toBe("/B");
+      releaseRestartLive!();
+      await flushMicrotasks();
+      expect(workerRestart.liveRepoRequests).toEqual(["/B"]);
+
+      // 4. Cache HIT for /B after worker restart -> displays immediately with 0 Spinner while live /B refresh is pending
+      let releaseHitLive: (() => void) | null = null;
+      const workerHit = startWorker({
+        activeWorkspaceId: "ws-b",
+        activeRepoRoot: "/B",
+        liveGate: () => new Promise<void>((r) => { releaseHitLive = r; }),
+      });
+      const hHit = loadV1PanelHarness({
+        "v1.workspaceHost": () => workerHit.handlers.get("v1.workspaceHost")!(),
+        "v1.snapshot": (p) => workerHit.handlers.get("v1.snapshot")!(p),
+      });
+      hHit.setup({ subscriptions: [] });
+      await flushMicrotasks();
+      // Cache hit for /B hydrated immediately -> NO Spinner!
+      expect(findNodes(hHit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
+      expect(collectText(hHit.Panel())).toContain("连接中…");
+      releaseHitLive!();
+      await flushMicrotasks();
+      expect(workerHit.liveRepoRequests).toEqual(["/B"]);
+      expect(collectText(hHit.Panel())).toContain("运行中");
+
+      // 5. Workspace-driven host switching (local -> env:Gcp with explicit repoRoot /B while cache holds /A) preserves /B and does NOT leak /A's policy
+      const wSeedA2 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
+      await wSeedA2.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
+      await flushMicrotasks();
+
+      let releaseSwitchLive: (() => void) | null = null;
+      const switchWorker = startWorker({
+        activeWorkspaceId: "ws-local",
+        activeRepoRoot: "/local-repo",
+        liveGate: () => new Promise<void>((r) => { releaseSwitchLive = r; }),
+      });
+      const switchSnapCalls: Array<{ hostId?: string; repoRoot?: string | null; cachedOnly?: boolean }> = [];
+      const hSwitch = loadV1PanelHarness({
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-local", repoRoot: "/local-repo" }),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+          switchSnapCalls.push(req);
+          if (req.hostId === "local") {
+            return switchWorker.handlers.get("v1.snapshot")!(req);
+          }
+          return switchWorker.handlers.get("v1.snapshot")!(req);
+        },
+      });
+      hSwitch.setup({ subscriptions: [] });
+      await flushMicrotasks();
+      switchSnapCalls.length = 0;
+      switchWorker.liveRepoRequests.length = 0;
+
+      // Focus shifts to paired workspace /B on env:Gcp
+      hSwitch.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-b", repoRoot: "/B" });
+      await flushMicrotasks();
+      expect(findNodes(hSwitch.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+      expect(switchSnapCalls.find((r) => r.cachedOnly && r.hostId === "env:Gcp")?.repoRoot).toBe("/B");
+      expect(switchSnapCalls.find((r) => !r.cachedOnly && r.hostId === "env:Gcp")?.repoRoot).toBe("/B");
+      releaseSwitchLive!();
+      await flushMicrotasks();
+      expect(switchWorker.liveRepoRequests).toEqual(["/B"]);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -808,11 +808,12 @@ async function switchHost(
 
   let cached: V1PanelSnapshot | null = null;
   let cachedModelsRes: V1ModelsListResponse | null = null;
+  const cachedReq = { hostId: target, ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}), cachedOnly: true };
   try {
     if (wantCachedModels) {
       [cached, cachedModelsRes] = await Promise.all([
         plugin
-          .request<V1PanelSnapshot | null>("v1.snapshot", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 })
+          .request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 })
           .catch(() => null),
         plugin
           .request<V1ModelsListResponse | null>(
@@ -825,7 +826,7 @@ async function switchHost(
     } else {
       cached = await plugin.request<V1PanelSnapshot | null>(
         "v1.snapshot",
-        { hostId: target, cachedOnly: true },
+        cachedReq,
         { timeoutMs: 3_000 },
       );
     }
@@ -841,8 +842,8 @@ async function switchHost(
     set(modelsAtom, cachedModelsRes.models);
     set(modelsStateAtom, { hostId: target, loading: false, fetchedAt: null, warnings, error });
   }
-  if (cached) {
-    applySnapshot(opts.repoRoot ? { ...cached, repoRoot: opts.repoRoot } : cached, false, { stale: true });
+  if (cached && (!opts.repoRoot || cached.repoRoot === opts.repoRoot)) {
+    applySnapshot(cached, false, { stale: true });
     set(loadingAtom, false);
   } else {
     set(snapshotAtom, null);
@@ -1013,6 +1014,7 @@ function filterModels(
 }
 
 async function initPanel(): Promise<void> {
+  let initRepoRoot: string | null = null;
   try {
     const wsHost = await plugin.request<V1WorkspaceHostResponse | null>(
       "v1.workspaceHost",
@@ -1024,6 +1026,7 @@ async function initPanel(): Promise<void> {
         set(selectedHostAtom, wsHost.hostId);
       }
       if (wsHost.repoRoot) {
+        initRepoRoot = wsHost.repoRoot;
         set(selectedRepoAtom, wsHost.repoRoot);
       }
     }
@@ -1034,16 +1037,21 @@ async function initPanel(): Promise<void> {
     try {
       const cached = await plugin.request<V1PanelSnapshot | null>(
         "v1.snapshot",
-        { hostId: initHost, cachedOnly: true },
+        { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true },
         { timeoutMs: 3_000 },
       );
-      if (cached && (read(selectedHostAtom) || "local") === initHost) {
+      if (
+        cached &&
+        (read(selectedHostAtom) || "local") === initHost &&
+        (!initRepoRoot || cached.repoRoot === initRepoRoot)
+      ) {
         applySnapshot(cached, false, { stale: true });
       }
     } catch {
     }
   }
-  const liveSnap = await refreshSnapshot(undefined, false);
+  const liveRepoOverride = (read(selectedHostAtom) || "local") === initHost ? (initRepoRoot ?? undefined) : undefined;
+  const liveSnap = await refreshSnapshot(liveRepoOverride, false);
   if (read(settingsOpenAtom)) {
     const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
     const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);

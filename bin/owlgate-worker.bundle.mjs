@@ -19888,6 +19888,12 @@ function createPluginWorker(deps = {}) {
       if (req?.cachedOnly) {
         await ensureCacheHydrated();
         const targetHost = toHostKey(req.hostId ?? activeHostId);
+        if (req.repoRoot) {
+          const exactRepo = lastGoodByHostRepo.get(`${targetHost}\0${req.repoRoot}`);
+          if (exactRepo) return exactRepo;
+          const latest = lastSnapshotByHost.get(targetHost);
+          return latest && latest.repoRoot === req.repoRoot ? latest : null;
+        }
         return lastSnapshotByHost.get(targetHost) ?? null;
       }
       return buildSnapshotForHost(req ?? {});
