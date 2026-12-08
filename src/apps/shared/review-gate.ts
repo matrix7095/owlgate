@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
+import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
+import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, resolvePolicyForHook } from "../../adapters/fs/policy.js";
 import {
@@ -33,6 +34,7 @@ export interface ReviewGateInput {
   readonly targetHeadSha?: string;
   readonly targetBaseSha?: string;
   readonly targetBranch?: string;
+  readonly targetRemote?: string;
   readonly isNewRemoteRef?: boolean;
 }
 
@@ -142,25 +144,30 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
     let baseSha: string | null = null;
     let diffBaseTree: string | null = null;
+    let baseUnverified = false;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
         diffBaseTree = baseSha;
       } catch {
         baseSha = null;
+        baseUnverified = true;
       }
     } else if (input.isNewRemoteRef) {
-      const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+      const remote = input.targetRemote?.trim();
       let publishedBase: string | null = null;
-      for (const candidate of [`refs/remotes/origin/${defaultBranch}`, "refs/remotes/origin/HEAD"]) {
-        try {
-          const mb = getMergeBase(repoRoot, candidate, headSha);
-          if (mb && mb !== headSha) {
-            publishedBase = mb;
-            break;
+      if (remote && !remote.includes("/") && !remote.includes(":")) {
+        const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+        for (const candidate of [`refs/remotes/${remote}/${defaultBranch}`, `refs/remotes/${remote}/HEAD`]) {
+          try {
+            const mb = getMergeBase(repoRoot, candidate, headSha);
+            if (mb && mb !== headSha) {
+              publishedBase = mb;
+              break;
+            }
+          } catch {
+            // Remote ref absent; try next fallback.
           }
-        } catch {
-          // Remote ref absent; try next fallback.
         }
       }
       baseSha = publishedBase;
@@ -174,16 +181,33 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     if (diffBaseTree) {
       const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
-      let l2Rules: L2RuleSet | null = null;
+      let l2Rules: L2RuleSet;
       if (input.targetHeadSha) {
+        let rawL2: string | null = null;
         try {
-          const rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
-          l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+          rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
         } catch {
-          l2Rules = null;
+          rawL2 = null;
         }
+        if (rawL2 !== null) {
+          try {
+            l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+          } catch {
+            gateRelaxed = true;
+            const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+            l2Rules = packagedL2 && existsSync(packagedL2)
+              ? loadL2RulesFromYaml(packagedL2)
+              : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+          }
+        } else {
+          const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+          l2Rules = packagedL2 && existsSync(packagedL2)
+            ? loadL2RulesFromYaml(packagedL2)
+            : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+        }
+      } else {
+        l2Rules = loadBundledL2Rules(repoRoot);
       }
-      l2Rules = l2Rules ?? loadBundledL2Rules(repoRoot);
       const changedPaths = changedFiles.map((f) => f.path);
       const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
       const risk = assessRisk(
@@ -191,13 +215,16 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         l2Rules,
         glob,
       );
-      gateRelaxed = risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION");
+      if (risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION")) {
+        gateRelaxed = true;
+      }
+      const effectiveTier = gateRelaxed ? "L2" : risk.tier;
       const decision = decide(
         effectivePolicy,
         {
           event: input.event,
           changedFiles,
-          risk: risk.tier,
+          risk: effectiveTier,
           authorAgent: null,
           authorFamily: null,
           available: [],
@@ -215,7 +242,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    if (effectivePolicy.enforce === false && !gateRelaxed) {
+    if (effectivePolicy.enforce === false && !gateRelaxed && !baseUnverified) {
       return {
         decision: "allow",
         reason: "enforce_disabled",

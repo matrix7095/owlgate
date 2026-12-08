@@ -9870,6 +9870,18 @@ function loadL2RulesFromYaml(filePath) {
   return parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
 }
 
+// src/adapters/fs/package-asset.ts
+import { existsSync } from "node:fs";
+import { dirname as dirname2, join as join2, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+var CURRENT_FILE = fileURLToPath(import.meta.url);
+var CURRENT_DIR = dirname2(CURRENT_FILE);
+var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve(CURRENT_DIR, "..", "..", "..") : resolve(CURRENT_DIR, "..");
+function resolvePackagedAsset(...segments) {
+  const candidate = join2(PACKAGE_ROOT, ...segments);
+  return existsSync(candidate) ? candidate : null;
+}
+
 // src/adapters/fs/policy.ts
 var import_yaml2 = __toESM(require_dist(), 1);
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
@@ -11411,18 +11423,6 @@ function validateOwlGatePolicy2(input) {
   return runValidator(validateOwlGatePolicy, input);
 }
 
-// src/adapters/fs/package-asset.ts
-import { existsSync } from "node:fs";
-import { dirname as dirname2, join as join2, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-var CURRENT_FILE = fileURLToPath(import.meta.url);
-var CURRENT_DIR = dirname2(CURRENT_FILE);
-var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve(CURRENT_DIR, "..", "..", "..") : resolve(CURRENT_DIR, "..");
-function resolvePackagedAsset(...segments) {
-  const candidate = join2(PACKAGE_ROOT, ...segments);
-  return existsSync(candidate) ? candidate : null;
-}
-
 // src/adapters/fs/policy.ts
 var POLICY_REL_PATH = ".owlgate/policy.yaml";
 function parseAndValidatePolicyFile(filePath, source) {
@@ -12199,13 +12199,13 @@ function matchesSimpleGlobLiteral(pattern, literal) {
 }
 function isGlobPatternCovered(prevPattern, nextPattern, glob) {
   if (prevPattern === nextPattern) return true;
-  if (nextPattern.includes("..") || /[{}!]/.test(nextPattern)) return false;
+  if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return false;
   if (!/[*?[\]]/.test(nextPattern)) {
     return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
   }
   if (prevPattern.endsWith("/**")) {
     const prefix = prevPattern.slice(0, -2);
-    if (!/[*?[\]{}!]/.test(prefix) && nextPattern.startsWith(prefix)) {
+    if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) {
       return true;
     }
   }
@@ -12513,15 +12513,28 @@ function resolvePolicyForRef(repoRoot, ref) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+function readL2RulesRawAtRef(repoRoot, ref) {
+  if (ref) {
+    try {
+      return runGitRaw(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]);
+    } catch {
+    }
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
+}
 function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPolicy) {
   const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
   if (!prevRaw) return void 0;
   if (targetRef !== null) {
     const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
-    if (!nextRaw || prevRaw === nextRaw) return void 0;
+    const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
+    const nextL2 = readL2RulesRawAtRef(repoRoot, targetRef);
+    const l2Changed = prevL2 !== nextL2;
+    if (!nextRaw || prevRaw === nextRaw && !l2Changed) return void 0;
     const previous2 = parsePolicyRaw(prevRaw);
     const next = parsePolicyRaw(nextRaw);
-    return previous2 && next ? { previous: previous2, next } : void 0;
+    return previous2 && next ? { previous: previous2, next, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} } : void 0;
   }
   if (!workingCopyPolicy) return void 0;
   const previous = parsePolicyRaw(prevRaw);
@@ -12606,24 +12619,29 @@ function evaluateLocalReviewGate(input) {
     }
     let baseSha = null;
     let diffBaseTree = null;
+    let baseUnverified = false;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
         diffBaseTree = baseSha;
       } catch {
         baseSha = null;
+        baseUnverified = true;
       }
     } else if (input.isNewRemoteRef) {
-      const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+      const remote = input.targetRemote?.trim();
       let publishedBase = null;
-      for (const candidate of [`refs/remotes/origin/${defaultBranch}`, "refs/remotes/origin/HEAD"]) {
-        try {
-          const mb = getMergeBase(repoRoot, candidate, headSha);
-          if (mb && mb !== headSha) {
-            publishedBase = mb;
-            break;
+      if (remote && !remote.includes("/") && !remote.includes(":")) {
+        const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+        for (const candidate of [`refs/remotes/${remote}/${defaultBranch}`, `refs/remotes/${remote}/HEAD`]) {
+          try {
+            const mb = getMergeBase(repoRoot, candidate, headSha);
+            if (mb && mb !== headSha) {
+              publishedBase = mb;
+              break;
+            }
+          } catch {
           }
-        } catch {
         }
       }
       baseSha = publishedBase;
@@ -12636,16 +12654,29 @@ function evaluateLocalReviewGate(input) {
     if (diffBaseTree) {
       const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
-      let l2Rules = null;
+      let l2Rules;
       if (input.targetHeadSha) {
+        let rawL2 = null;
         try {
-          const rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
-          l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+          rawL2 = runGitRaw(repoRoot, ["show", `${headSha}:policy/l2-rules.yaml`]);
         } catch {
-          l2Rules = null;
+          rawL2 = null;
         }
+        if (rawL2 !== null) {
+          try {
+            l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
+          } catch {
+            gateRelaxed = true;
+            const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+            l2Rules = packagedL2 && existsSync6(packagedL2) ? loadL2RulesFromYaml(packagedL2) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+          }
+        } else {
+          const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+          l2Rules = packagedL2 && existsSync6(packagedL2) ? loadL2RulesFromYaml(packagedL2) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+        }
+      } else {
+        l2Rules = loadBundledL2Rules(repoRoot);
       }
-      l2Rules = l2Rules ?? loadBundledL2Rules(repoRoot);
       const changedPaths = changedFiles.map((f) => f.path);
       const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
       const risk = assessRisk(
@@ -12653,13 +12684,16 @@ function evaluateLocalReviewGate(input) {
         l2Rules,
         glob
       );
-      gateRelaxed = risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION");
+      if (risk.matchedRuleIds.includes("L2-BUILTIN-GATE-RELAXATION")) {
+        gateRelaxed = true;
+      }
+      const effectiveTier = gateRelaxed ? "L2" : risk.tier;
       const decision = decide(
         effectivePolicy,
         {
           event: input.event,
           changedFiles,
-          risk: risk.tier,
+          risk: effectiveTier,
           authorAgent: null,
           authorFamily: null,
           available: [],
@@ -12676,7 +12710,7 @@ function evaluateLocalReviewGate(input) {
         };
       }
     }
-    if (effectivePolicy.enforce === false && !gateRelaxed) {
+    if (effectivePolicy.enforce === false && !gateRelaxed && !baseUnverified) {
       return {
         decision: "allow",
         reason: "enforce_disabled",

@@ -240,6 +240,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
 
     const ctx = {
       cwd: repo,
+      env: {},
       v1DbPath: dbPath,
       stateDir,
       pollIntervalMs: 5,

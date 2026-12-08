@@ -138,13 +138,13 @@ function isGlobPatternCovered(
   glob?: GlobMatcher,
 ): boolean {
   if (prevPattern === nextPattern) return true;
-  if (nextPattern.includes("..") || /[{}!]/.test(nextPattern)) return false;
+  if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return false;
   if (!/[*?[\]]/.test(nextPattern)) {
     return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
   }
   if (prevPattern.endsWith("/**")) {
     const prefix = prevPattern.slice(0, -2); // keep trailing '/'
-    if (!/[*?[\]{}!]/.test(prefix) && nextPattern.startsWith(prefix)) {
+    if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) {
       return true;
     }
   }

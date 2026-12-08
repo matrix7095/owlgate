@@ -75,10 +75,12 @@ export function handleCheckPush(
       return null;
     }
   };
+  const targetRemote = args.positionals[1]?.trim() || undefined;
   const targets: Array<{
     targetHeadSha?: string;
     targetBaseSha?: string;
     targetBranch?: string;
+    targetRemote?: string;
     isNewRemoteRef?: boolean;
   }> = [];
   if (nonDeleteUpdates.length > 0) {
@@ -95,6 +97,7 @@ export function handleCheckPush(
         targetHeadSha: peeledHead ?? u.localSha,
         ...(targetBaseSha ? { targetBaseSha } : {}),
         ...(targetBranch ? { targetBranch } : {}),
+        ...(targetRemote ? { targetRemote } : {}),
         ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
       });
     }

@@ -497,7 +497,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
 
       // 1. Single .md edit -> skip
       writeFileSync(join(repo, "README.md"), "# updated\n", "utf8");
-      const mdRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
+      const mdRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(mdRes.exitCode).toBe(0);
       expect(mdRes.output.data).toEqual(
         expect.objectContaining({
@@ -509,7 +509,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       // 2. Kernel code edit -> review with cross-family codex model
       mkdirSync(join(repo, "src", "kernel"), { recursive: true });
       writeFileSync(join(repo, "src", "kernel", "foo.ts"), "export const a = 1;\n", "utf8");
-      const codeRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
+      const codeRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(codeRes.exitCode).toBe(0);
       expect(codeRes.output.data).toEqual(
         expect.objectContaining({

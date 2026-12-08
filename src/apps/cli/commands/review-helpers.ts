@@ -232,12 +232,9 @@ export async function resolveAuthor(
     callerPane = await lookupPaneForHandle(ctx, envHandle);
   }
   const hasCallerHint = Boolean(env["ORCA_PANE_KEY"]?.trim() || envHandle);
-  const matchedByPane = callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined;
-  const matched =
-    matchedByPane ??
-    (hasCallerHint && agents.some((a) => Boolean(a.paneKey))
-      ? undefined
-      : (agents.find((a) => a.state === "working") ?? agents[0]));
+  const matched = hasCallerHint
+    ? (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined)
+    : (agents.find((a) => a.state === "working") ?? agents[0]);
   const authorAgent = matched?.agent ?? null;
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
 }
@@ -282,6 +279,18 @@ export function resolvePolicyForRef(
   }
 }
 
+function readL2RulesRawAtRef(repoRoot: string, ref: string | null): string | null {
+  if (ref) {
+    try {
+      return runGitRaw(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]);
+    } catch {
+      // File absent in this revision; fall back to packaged default.
+    }
+  }
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : null;
+}
+
 export function resolvePolicyDiffForRange(
   repoRoot: string,
   baseSha: string | null,
@@ -292,10 +301,15 @@ export function resolvePolicyDiffForRange(
   if (!prevRaw) return undefined;
   if (targetRef !== null) {
     const nextRaw = readPolicyRawAtRef(repoRoot, targetRef);
-    if (!nextRaw || prevRaw === nextRaw) return undefined;
+    const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
+    const nextL2 = readL2RulesRawAtRef(repoRoot, targetRef);
+    const l2Changed = prevL2 !== nextL2;
+    if (!nextRaw || (prevRaw === nextRaw && !l2Changed)) return undefined;
     const previous = parsePolicyRaw(prevRaw);
     const next = parsePolicyRaw(nextRaw);
-    return previous && next ? { previous, next } : undefined;
+    return previous && next
+      ? { previous, next, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) }
+      : undefined;
   }
   if (!workingCopyPolicy) return undefined;
   const previous = parsePolicyRaw(prevRaw);
