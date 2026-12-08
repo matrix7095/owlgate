@@ -1,6 +1,7 @@
-import { fstatSync, readFileSync, realpathSync } from "node:fs";
+import { fstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseCliArgs } from "./args.js";
 import type { CliRuntimeContext } from "./context.js";
 import {
   CLI_COMMANDS,
@@ -22,32 +23,31 @@ export async function runCli(
 
 const STDIN_COMMANDS = new Set(["why", "check-push"]);
 
-async function readOptionalStdin(command?: string): Promise<string | undefined> {
+async function readOptionalStdin(argv: readonly string[]): Promise<string | undefined> {
+  const parsed = parseCliArgs(argv);
+  const command = parsed.positionals[0];
+  if (!command || !STDIN_COMMANDS.has(command)) return undefined;
+  if (command === "why" && parsed.positionals.length > 1) return undefined;
   if (process.stdin.isTTY) return undefined;
-  if (command && STDIN_COMMANDS.has(command)) {
-    try {
-      const st = fstatSync(0);
-      if (st.isFIFO() || st.isFile()) {
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin) {
-          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
-        }
-        return Buffer.concat(chunks).toString("utf8");
-      }
-    } catch {
-      return undefined;
-    }
-  }
   try {
-    return readFileSync(0, "utf8");
+    const st = fstatSync(0);
+    if (st.isFIFO() || st.isFile() || st.isSocket()) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+      }
+      return Buffer.concat(chunks).toString("utf8");
+    }
   } catch {
     return undefined;
   }
+  return undefined;
 }
 
 export async function runCliMain(): Promise<void> {
-  const stdinText = await readOptionalStdin(process.argv[2]);
-  const res = await runCli(process.argv.slice(2), {
+  const argv = process.argv.slice(2);
+  const stdinText = await readOptionalStdin(argv);
+  const res = await runCli(argv, {
     cwd: process.cwd(),
     ...(stdinText !== undefined ? { stdinText } : {}),
   });

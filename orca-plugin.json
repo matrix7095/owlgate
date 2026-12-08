@@ -89,6 +89,9 @@
       "kind": "history:read"
     },
     {
+      "kind": "storage:own"
+    },
+    {
       "kind": "notifications:show"
     }
   ]

@@ -53,6 +53,7 @@ describe("Orca plugin manifest v2 validation (v1)", () => {
       "agent:read",
       "agent:launch",
       "history:read",
+      "storage:own",
       "notifications:show",
     ]);
   });

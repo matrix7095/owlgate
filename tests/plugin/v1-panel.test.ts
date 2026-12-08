@@ -83,6 +83,7 @@ function loadV1PanelHarness(requests: Record<string, (payload?: unknown) => unkn
       on: () => ({ dispose() {} }),
     },
     Badge: "Badge",
+    Box: "Box",
     Button: "Button",
     Callout: "Callout",
     EmptyState: "EmptyState",
@@ -362,6 +363,211 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
       ),
     ).toBe(true);
   });
+
+  it("matches fallback sessions by opaque Orca 1.4.294 workspaceId via workspace.list map", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-opaque-ws-"));
+    const dbPath = join(dir, "owlgate.v1.sqlite");
+    const store = new SqliteV1Store(dbPath);
+    try {
+      store.upsertCase({
+        caseId: "rev-opaque-1",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "feat/opaque",
+        worktreePath: "/wt/target-repo",
+        status: "pass",
+        round: 1,
+        baseSha: "111",
+        lastReviewedSha: "222",
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-07T10:00:00Z",
+        updatedAt: "2026-12-07T10:03:00Z",
+      });
+      store.upsertRound({
+        caseId: "rev-opaque-1",
+        round: 1,
+        headSha: "222",
+        trigger: "manual",
+        ruleIndex: 0,
+        reason: "default",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        orcaRunId: "run_opaque",
+        orcaTaskId: "task_opaque",
+        orcaDispatchId: "ctx_opaque",
+        terminalHandle: null,
+        sessionId: null,
+        result: '{"verdict":"PASS"}',
+        startedAt: "2026-12-07T10:00:10Z",
+        endedAt: "2026-12-07T10:03:00Z",
+      });
+    } finally {
+      store.close();
+    }
+
+    let workspaceListCalls = 0;
+    const orca = makeFakeOrcaApi(async (method) => {
+      if (method === "workspace.list") {
+        workspaceListCalls += 1;
+        return {
+          workspaces: [
+            { id: "identity:wt2:local:11111111-aaaa-bbbb-cccc-000000000001", path: "/wt/other-repo" },
+            { id: "identity:wt2:local:22222222-aaaa-bbbb-cccc-000000000002", path: "/wt/target-repo" },
+          ],
+        };
+      }
+      if (method === "agent.listSessions") {
+        return {
+          sessions: [
+            {
+              sessionId: "sess-wrong-ws",
+              agent: "codex",
+              workspaceId: "identity:wt2:local:11111111-aaaa-bbbb-cccc-000000000001",
+              totalTokens: 99_000,
+              running: false,
+              createdAt: Date.parse("2026-12-07T10:00:10Z"),
+            },
+            {
+              sessionId: "sess-opaque-hit",
+              agent: "codex",
+              workspaceId: "identity:wt2:local:22222222-aaaa-bbbb-cccc-000000000002",
+              totalTokens: 45_678,
+              running: false,
+              createdAt: Date.parse("2026-12-07T10:00:15Z"),
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    const snap = await buildV1PanelSnapshot(orca, { repoRoot: process.cwd(), v1DbPath: dbPath });
+    expect(workspaceListCalls).toBe(1);
+    expect(snap.reviewers).toHaveLength(1);
+    expect(snap.reviewers[0]).toEqual(
+      expect.objectContaining({
+        caseId: "rev-opaque-1",
+        sessionId: "sess-opaque-hit",
+        totalTokens: 45_678,
+      }),
+    );
+
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("handles v1.jump edge cases: running without terminalHandle (terminal.list or workspace.open) and disabled agent.resume error", async () => {
+    // Case A: running without terminalHandle -> terminal.list finds active terminal -> terminal.focus
+    const callsA: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const orcaA = makeFakeOrcaApi(async (method, params) => {
+      callsA.push({ method, ...(params ? { params } : {}) });
+      if (method === "agent.listSessions") {
+        return {
+          sessions: [
+            {
+              sessionId: "sess-run-no-handle",
+              agent: "codex",
+              workspaceId: "identity:wt2:local:run-1",
+              running: true,
+            },
+          ],
+        };
+      }
+      if (method === "terminal.list") {
+        return {
+          terminals: [
+            {
+              handle: "term_live_resolved",
+              workspaceId: "identity:wt2:local:run-1",
+              agentIdentity: "codex",
+            },
+          ],
+        };
+      }
+      return { ok: true };
+    });
+
+    const resA = await jumpToV1Session(orcaA, {
+      sessionId: "sess-run-no-handle",
+      terminalHandle: null,
+      worktreePath: "/wt/run",
+      agent: "codex",
+    });
+    expect(resA).toEqual({ ok: true, mode: "focused" });
+    expect(
+      callsA.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "term_live_resolved"),
+    ).toBe(true);
+
+    // Case B: running without terminalHandle & terminal.list unavailable -> workspace.open (NOT SESSION_MISSING_MESSAGE)
+    const callsB: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const orcaB = makeFakeOrcaApi(async (method, params) => {
+      callsB.push({ method, ...(params ? { params } : {}) });
+      if (method === "agent.listSessions") {
+        return {
+          sessions: [
+            {
+              sessionId: "sess-run-open-ws",
+              agent: "claude",
+              workspaceId: "identity:wt2:local:run-2",
+              running: true,
+            },
+          ],
+        };
+      }
+      if (method === "terminal.list") {
+        throw new Error("method_not_found");
+      }
+      return { ok: true };
+    });
+
+    const resB = await jumpToV1Session(orcaB, {
+      sessionId: "sess-run-open-ws",
+      terminalHandle: null,
+      worktreePath: "/wt/run-2",
+      agent: "claude",
+    });
+    expect(resB.ok).toBe(true);
+    expect(resB.mode).toBe("workspace_focused");
+    expect(resB.message).not.toBe(SESSION_MISSING_MESSAGE);
+    expect(
+      callsB.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "identity:wt2:local:run-2"),
+    ).toBe(true);
+
+    // Case C: ended session with disabled agent -> agent.resume throws -> returns structured error, never throws
+    const callsC: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const orcaC = makeFakeOrcaApi(async (method, params) => {
+      callsC.push({ method, ...(params ? { params } : {}) });
+      if (method === "agent.listSessions") {
+        return {
+          sessions: [
+            {
+              sessionId: "sess-disabled-agent",
+              agent: "opencode2",
+              workspaceId: "identity:wt2:local:ws-3",
+              running: false,
+            },
+          ],
+        };
+      }
+      if (method === "agent.resume") {
+        throw new Error("action_failed: Selected agent is disabled");
+      }
+      return { ok: true };
+    });
+
+    const resC = await jumpToV1Session(orcaC, {
+      sessionId: "sess-disabled-agent",
+      worktreePath: "/wt/ws-3",
+      agent: "opencode2",
+    });
+    expect(resC.ok).toBe(false);
+    expect(resC.mode).toBe("error");
+    expect(resC.message).toContain("Selected agent is disabled");
+    expect(callsC.some((c) => c.method === "notifications.show")).toBe(true);
+  });
 });
 
 describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test button, jump error)", () => {
@@ -465,8 +671,25 @@ describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test butto
     expect(popText).toContain("[方案] v1-oracle-reviewer.md");
     expect(popText).toContain("25.6k tokens");
 
+    // Assert strict Orca 1.4.294 component props across rendered tree
+    const allListItems = findNodes(populatedTree, (n) => n.type === "ListItem");
+    expect(allListItems.length).toBeGreaterThan(0);
+    for (const item of allListItems) {
+      expect(item.props["label"]).toBeUndefined();
+      expect(item.props["trailing"]).toBeUndefined();
+    }
+    for (const stack of findNodes(populatedTree, (n) => n.type === "Stack")) {
+      expect(stack.props["padding"]).toBeUndefined();
+    }
+    for (const btn of findNodes(populatedTree, (n) => n.type === "Button")) {
+      expect(["solid", "outline", "ghost", undefined]).toContain(btn.props["variant"]);
+    }
+    for (const heading of findNodes(populatedTree, (n) => n.type === "Heading")) {
+      expect([1, 2, 3, undefined]).toContain(heading.props["level"]);
+    }
+
     // Click Reviewer row -> jump returns workspace_fallback -> Callout shows "会话已不在 Orca 历史中"
-    const revItem = findNodes(populatedTree, (n) => n.type === "ListItem" && String(n.props["label"]).includes("feat/ui"))[0];
+    const revItem = findNodes(populatedTree, (n) => n.type === "ListItem" && collectText(n).includes("feat/ui"))[0];
     expect(revItem).toBeDefined();
     await (revItem!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -148,5 +149,41 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("does not read stdin or hang on non-stdin commands when stdin is an open non-TTY pipe", async () => {
+    const cliEntry = join(process.cwd(), "src", "apps", "cli", "index.ts");
+    const result = await new Promise<{ readonly code: number | null; readonly stdout: string; readonly timedOut: boolean }>(
+      (resolvePromise) => {
+        const child = spawn(process.execPath, ["--import", "tsx", cliEntry, "version", "--json"], {
+          cwd: process.cwd(),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        // Deliberately keep child.stdin open (no .end()) to simulate SSH non-TTY open stdin.
+        let stdout = "";
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          child.kill("SIGKILL");
+          resolvePromise({ code: null, stdout, timedOut: true });
+        }, 5_000);
+        child.once("exit", (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolvePromise({ code, stdout, timedOut: false });
+        });
+      },
+    );
+    expect(result.timedOut).toBe(false);
+    expect(result.code).toBe(0);
+    const parsed = JSON.parse(result.stdout) as { ok?: boolean; command?: string };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.command).toBe("version");
   });
 });

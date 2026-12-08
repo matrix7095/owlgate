@@ -1,6 +1,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   EmptyState,
@@ -119,7 +120,9 @@ async function handleJump(target: {
   try {
     const res = await plugin.request<V1JumpResult>("v1.jump", target);
     if (!res?.ok && res?.message) {
-      set(noticeAtom, { tone: "warning", text: res.message });
+      set(noticeAtom, { tone: res.mode === "error" ? "danger" : "warning", text: res.message });
+    } else if (res?.ok && res?.message) {
+      set(noticeAtom, { tone: "neutral", text: res.message });
     }
   } catch (err) {
     set(noticeAtom, {
@@ -181,17 +184,23 @@ export default function Panel() {
     return (
       <List>
         {rows.map((row) => (
-          <ListItem
-            key={row.caseId}
-            label={`${row.branch} · ${row.verdictLabel}`}
-            description={reviewerSubtitle(row)}
-            trailing={
+          <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
+            <Row justify="between" align="center" gap="xs">
+              <Box grow minWidth={0}>
+                <Stack gap="none">
+                  <Text size="sm" weight="medium" truncate>
+                    {`${row.branch} · ${row.verdictLabel}`}
+                  </Text>
+                  <Text size="xs" muted truncate>
+                    {reviewerSubtitle(row)}
+                  </Text>
+                </Stack>
+              </Box>
               <Badge tone={row.running ? "accent" : statusTone(row.status)}>
                 {row.running ? "运行中" : row.verdictLabel}
               </Badge>
-            }
-            onPress={() => void handleJump(row)}
-          />
+            </Row>
+          </ListItem>
         ))}
       </List>
     );
@@ -210,17 +219,23 @@ export default function Panel() {
     return (
       <List>
         {rows.map((row) => (
-          <ListItem
-            key={row.caseId}
-            label={`[${row.kindLabel}] ${row.title}`}
-            description={oracleSubtitle(row)}
-            trailing={
+          <ListItem key={row.caseId} onPress={() => void handleJump(row)}>
+            <Row justify="between" align="center" gap="xs">
+              <Box grow minWidth={0}>
+                <Stack gap="none">
+                  <Text size="sm" weight="medium" truncate>
+                    {`[${row.kindLabel}] ${row.title}`}
+                  </Text>
+                  <Text size="xs" muted truncate>
+                    {oracleSubtitle(row)}
+                  </Text>
+                </Stack>
+              </Box>
               <Badge tone={row.running ? "accent" : statusTone(row.status)}>
                 {row.running ? "运行中" : row.conclusion}
               </Badge>
-            }
-            onPress={() => void handleJump(row)}
-          />
+            </Row>
+          </ListItem>
         ))}
       </List>
     );
@@ -238,7 +253,7 @@ export default function Panel() {
               : "策略未加载"}
           </Text>
           <Button
-            variant="primary"
+            variant="solid"
             disabled={testingPolicy}
             onPress={() => void handlePolicyTest()}
           >
@@ -254,13 +269,13 @@ export default function Panel() {
         ) : null}
 
         <Separator />
-        <Heading level={4}>Oracle 候选表</Heading>
+        <Heading level={3}>Oracle 候选表</Heading>
         {pol && pol.oracleCandidates.length > 0 ? (
           <List>
             {pol.oracleCandidates.map((c, idx) => (
               <ListItem
                 key={`oracle-${idx}`}
-                label={`${idx + 1}. ${c.agent}/${c.model}`}
+                title={`${idx + 1}. ${c.agent}/${c.model}`}
                 description={`effort: ${c.effort}`}
               />
             ))}
@@ -269,13 +284,13 @@ export default function Panel() {
           <Text size="sm">暂无 Oracle 候选模型</Text>
         )}
 
-        <Heading level={4}>Reviewer 候选表</Heading>
+        <Heading level={3}>Reviewer 候选表</Heading>
         {pol && pol.reviewerCandidates.length > 0 ? (
           <List>
             {pol.reviewerCandidates.map((c, idx) => (
               <ListItem
                 key={`reviewer-${idx}`}
-                label={`${idx + 1}. ${c.agent}/${c.model}`}
+                title={`${idx + 1}. ${c.agent}/${c.model}`}
                 description={`effort: ${c.effort}`}
               />
             ))}
@@ -284,13 +299,13 @@ export default function Panel() {
           <Text size="sm">暂无 Reviewer 候选模型</Text>
         )}
 
-        <Heading level={4}>规则列表</Heading>
+        <Heading level={3}>规则列表</Heading>
         {pol && pol.rules.length > 0 ? (
           <List>
             {pol.rules.map((r) => (
               <ListItem
                 key={`rule-${r.index}`}
-                label={`#${r.index} ${r.when}`}
+                title={`#${r.index} ${r.when}`}
                 description={`-> ${r.then}`}
               />
             ))}
@@ -303,32 +318,34 @@ export default function Panel() {
   };
 
   return (
-    <Stack gap="sm" padding="sm">
-      <Row justify="between" align="center">
-        <Heading level={3}>OwlGate</Heading>
-        <Button variant="ghost" onPress={() => void refreshSnapshot()}>
-          刷新
-        </Button>
-      </Row>
+    <Box padding="sm">
+      <Stack gap="sm">
+        <Row justify="between" align="center">
+          <Heading level={3}>OwlGate</Heading>
+          <Button variant="ghost" onPress={() => void refreshSnapshot()}>
+            刷新
+          </Button>
+        </Row>
 
-      {notice ? <Callout tone={notice.tone}>{notice.text}</Callout> : null}
-      {isLoading && !snap ? <Spinner label="加载中…" /> : null}
+        {notice ? <Callout tone={notice.tone}>{notice.text}</Callout> : null}
+        {isLoading && !snap ? <Spinner label="加载中…" /> : null}
 
-      <Tabs
-        value={tab}
-        label="OwlGate 视图"
-        onChange={(next: string) => set(activeTab, normalizeTab(next))}
-      >
-        <Tab value="reviewer" label="Reviewer">
-          {renderReviewerTab()}
-        </Tab>
-        <Tab value="oracle" label="Oracle">
-          {renderOracleTab()}
-        </Tab>
-        <Tab value="policy" label="策略">
-          {renderPolicyTab()}
-        </Tab>
-      </Tabs>
-    </Stack>
+        <Tabs
+          value={tab}
+          label="OwlGate 视图"
+          onChange={(next: string) => set(activeTab, normalizeTab(next))}
+        >
+          <Tab value="reviewer" label="Reviewer">
+            {renderReviewerTab()}
+          </Tab>
+          <Tab value="oracle" label="Oracle">
+            {renderOracleTab()}
+          </Tab>
+          <Tab value="policy" label="策略">
+            {renderPolicyTab()}
+          </Tab>
+        </Tabs>
+      </Stack>
+    </Box>
   );
 }

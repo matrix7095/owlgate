@@ -109,11 +109,13 @@ export interface V1JumpRequest {
 
 export interface V1JumpResult {
   readonly ok: boolean;
-  readonly mode: "focused" | "resumed" | "workspace_fallback" | "error";
+  readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error";
   readonly message?: string;
 }
 
 export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
+const RUNNING_WORKSPACE_FOCUSED_MESSAGE = "会话运行中，已切换到对应工作区";
+const RUNNING_UNREACHABLE_MESSAGE = "会话运行中，但未找到可聚焦的终端或工作区";
 
 function parseSessionTimestamp(raw: unknown): string | number | undefined {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
@@ -167,6 +169,25 @@ async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaS
   }
 }
 
+async function listWorkspacePathsByIdSafe(
+  orca: OrcaWorkerApi,
+): Promise<ReadonlyMap<string, string>> {
+  const map = new Map<string, string>();
+  try {
+    const listed = (await orca.host.call("workspace.list", {})) as {
+      readonly workspaces?: readonly { readonly id?: string; readonly path?: string }[];
+    } | null;
+    for (const w of listed?.workspaces ?? []) {
+      if (w?.id && w.path) {
+        const norm = normalizeWorktreePath(w.path);
+        if (norm) map.set(w.id, norm);
+      }
+    }
+  } catch {
+  }
+  return map;
+}
+
 function matchOrcaSession(
   sessions: readonly OrcaSessionSummary[],
   query: {
@@ -175,6 +196,7 @@ function matchOrcaSession(
     readonly agent?: string | null;
     readonly startedAt?: string | null;
   },
+  workspacePathsById?: ReadonlyMap<string, string>,
 ): OrcaSessionSummary | null {
   if (query.sessionId) {
     const exact = sessions.find((s) => s.sessionId === query.sessionId);
@@ -189,7 +211,8 @@ function matchOrcaSession(
   let bestDelta = 5 * 60_000;
   for (const s of sessions) {
     if (s.agent.toLowerCase() !== targetAgent) continue;
-    const wsMatches = !s.workspaceId || workspaceIdMatchesPath(s.workspaceId, targetPath);
+    const wsMatches =
+      !s.workspaceId || workspaceIdMatchesPath(s.workspaceId, targetPath, workspacePathsById);
     if (!wsMatches) continue;
     const ts = s.createdAt ?? s.updatedAt;
     if (Number.isNaN(startedMs) || ts === undefined) {
@@ -324,19 +347,32 @@ export async function buildV1PanelSnapshot(
         .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
         .map((c) => c.planPath!),
     );
+    const casesWithLastRound = allCases.map((c) => {
+      const rounds = store.listRounds(c.caseId);
+      return { c, lastRound: rounds[rounds.length - 1] ?? null };
+    });
+    const needsWorkspaceMap = casesWithLastRound.some(({ lastRound }) => {
+      const sid = lastRound?.sessionId;
+      return !sid || !sessions.some((s) => s.sessionId === sid);
+    });
+    const workspacePathsById = needsWorkspaceMap
+      ? await listWorkspacePathsByIdSafe(orca)
+      : new Map<string, string>();
 
     const reviewers: ReviewerRowView[] = [];
     const oracles: OracleRowView[] = [];
 
-    for (const c of allCases) {
-      const rounds = store.listRounds(c.caseId);
-      const lastRound = rounds[rounds.length - 1] ?? null;
-      const matchedSession = matchOrcaSession(sessions, {
-        sessionId: lastRound?.sessionId ?? null,
-        worktreePath: c.worktreePath,
-        agent: lastRound?.agent ?? null,
-        startedAt: lastRound?.startedAt ?? c.createdAt,
-      });
+    for (const { c, lastRound } of casesWithLastRound) {
+      const matchedSession = matchOrcaSession(
+        sessions,
+        {
+          sessionId: lastRound?.sessionId ?? null,
+          worktreePath: c.worktreePath,
+          agent: lastRound?.agent ?? null,
+          startedAt: lastRound?.startedAt ?? c.createdAt,
+        },
+        workspacePathsById,
+      );
       const modelLabel =
         lastRound?.agent && lastRound?.model
           ? `${lastRound.agent}/${lastRound.model}`
@@ -407,7 +443,15 @@ export async function buildV1PanelSnapshot(
   }
 }
 
-function workspaceIdMatchesPath(workspaceId: string, normalizedTarget: string): boolean {
+function workspaceIdMatchesPath(
+  workspaceId: string,
+  normalizedTarget: string,
+  workspacePathsById?: ReadonlyMap<string, string>,
+): boolean {
+  const mapped = workspacePathsById?.get(workspaceId);
+  if (mapped) {
+    return mapped === normalizedTarget;
+  }
   const sep = workspaceId.indexOf("::");
   const candidate = sep !== -1 ? workspaceId.slice(sep + 2) : workspaceId;
   return (
@@ -416,26 +460,93 @@ function workspaceIdMatchesPath(workspaceId: string, normalizedTarget: string): 
   );
 }
 
-async function resolveWorkspaceIdByPath(
-  orca: OrcaWorkerApi,
+function findWorkspaceIdInMap(
+  workspacePathsById: ReadonlyMap<string, string>,
   worktreePath: string,
-): Promise<string | null> {
+): string | null {
   const target = normalizeWorktreePath(worktreePath);
   if (!target) return null;
-  try {
-    const listed = (await orca.host.call("workspace.list", {})) as {
-      readonly workspaces?: readonly { readonly id?: string; readonly path?: string }[];
-    } | null;
-    const list = listed?.workspaces ?? [];
-    for (const w of list) {
-      if (!w?.id) continue;
-      const wp = w.path ? normalizeWorktreePath(w.path) : "";
-      if (wp && wp === target) return w.id;
-      if (workspaceIdMatchesPath(w.id, target)) return w.id;
-    }
-  } catch {
+  for (const [id, path] of workspacePathsById.entries()) {
+    if (path === target || workspaceIdMatchesPath(id, target)) return id;
   }
   return null;
+}
+
+async function findRunningTerminalIdSafe(
+  orca: OrcaWorkerApi,
+  opts: {
+    readonly workspaceId: string | null;
+    readonly worktreePath: string;
+    readonly agent: string | null;
+    readonly workspacePathsById: ReadonlyMap<string, string>;
+  },
+): Promise<string | null> {
+  try {
+    const raw = await orca.host.call(
+      "terminal.list",
+      opts.workspaceId ? { workspaceId: opts.workspaceId } : {},
+    );
+    const list = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === "object" && Array.isArray((raw as { terminals?: unknown[] }).terminals)
+        ? (raw as { terminals: unknown[] }).terminals
+        : [];
+    const targetPath = normalizeWorktreePath(opts.worktreePath);
+    const targetAgent = opts.agent?.trim().toLowerCase() ?? "";
+
+    const matchingWorkspace: Array<{
+      readonly id: string;
+      readonly agent: string;
+      readonly title: string;
+    }> = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const t = item as Record<string, unknown>;
+      const id =
+        typeof t["id"] === "string"
+          ? t["id"]
+          : typeof t["terminalId"] === "string"
+            ? t["terminalId"]
+            : typeof t["handle"] === "string"
+              ? t["handle"]
+              : "";
+      if (!id) continue;
+      const tWsId =
+        typeof t["workspaceId"] === "string"
+          ? t["workspaceId"]
+          : typeof t["worktreeId"] === "string"
+            ? t["worktreeId"]
+            : "";
+      const tPath =
+        typeof t["worktreePath"] === "string" ? normalizeWorktreePath(t["worktreePath"]) : "";
+      const wsMatches =
+        (opts.workspaceId !== null && tWsId === opts.workspaceId) ||
+        (tPath !== "" && targetPath !== "" && tPath === targetPath) ||
+        (tWsId !== "" &&
+          targetPath !== "" &&
+          workspaceIdMatchesPath(tWsId, targetPath, opts.workspacePathsById));
+      if (!wsMatches) continue;
+      const tAgent =
+        typeof t["agent"] === "string"
+          ? t["agent"]
+          : typeof t["agentIdentity"] === "string"
+            ? t["agentIdentity"]
+            : "";
+      const tTitle = typeof t["title"] === "string" ? t["title"] : "";
+      matchingWorkspace.push({ id, agent: tAgent.toLowerCase(), title: tTitle.toLowerCase() });
+    }
+    if (matchingWorkspace.length === 0) return null;
+    if (targetAgent) {
+      const byAgent = matchingWorkspace.find(
+        (t) => t.agent === targetAgent || t.title.includes(targetAgent),
+      );
+      if (byAgent) return byAgent.id;
+    }
+    if (matchingWorkspace.length === 1) return matchingWorkspace[0]!.id;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function jumpToV1Session(
@@ -443,40 +554,110 @@ export async function jumpToV1Session(
   req: V1JumpRequest,
 ): Promise<V1JumpResult> {
   const sessions = await listOrcaSessionsSafe(orca);
-  const matched = matchOrcaSession(sessions, {
-    sessionId: req.sessionId ?? null,
-    worktreePath: req.worktreePath,
-    agent: req.agent ?? null,
-    startedAt: req.startedAt ?? null,
-  });
+  let cachedWorkspacePaths: ReadonlyMap<string, string> | null = null;
+  const getWorkspacePathsById = async (): Promise<ReadonlyMap<string, string>> => {
+    if (cachedWorkspacePaths === null) {
+      cachedWorkspacePaths = await listWorkspacePathsByIdSafe(orca);
+    }
+    return cachedWorkspacePaths;
+  };
+  const resolveWorkspaceId = async (worktreePath: string): Promise<string | null> =>
+    findWorkspaceIdInMap(await getWorkspacePathsById(), worktreePath);
+
+  let matched = req.sessionId
+    ? (sessions.find((s) => s.sessionId === req.sessionId) ?? null)
+    : null;
+  if (!matched && req.agent && req.worktreePath) {
+    const wsMap = await getWorkspacePathsById();
+    matched = matchOrcaSession(
+      sessions,
+      {
+        sessionId: null,
+        worktreePath: req.worktreePath,
+        agent: req.agent,
+        startedAt: req.startedAt ?? null,
+      },
+      wsMap,
+    );
+  }
 
   if (matched) {
     if (matched.running === true) {
-      const terminalId = matched.terminalId ?? req.terminalHandle;
-      if (terminalId) {
-        await orca.host.call("terminal.focus", { terminalId });
-        return { ok: true, mode: "focused" };
+      const directTerminalId = matched.terminalId || req.terminalHandle || null;
+      if (directTerminalId) {
+        try {
+          await orca.host.call("terminal.focus", { terminalId: directTerminalId });
+          return { ok: true, mode: "focused" };
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          return { ok: false, mode: "error", message: `无法聚焦运行中的终端：${detail}` };
+        }
       }
+      const workspaceId = matched.workspaceId ?? (await resolveWorkspaceId(req.worktreePath));
+      const wsMap = cachedWorkspacePaths ?? new Map<string, string>();
+      const activeTerminalId = await findRunningTerminalIdSafe(orca, {
+        workspaceId,
+        worktreePath: req.worktreePath,
+        agent: matched.agent || req.agent || null,
+        workspacePathsById: wsMap,
+      });
+      if (activeTerminalId) {
+        try {
+          await orca.host.call("terminal.focus", { terminalId: activeTerminalId });
+          return { ok: true, mode: "focused" };
+        } catch {
+        }
+      }
+      if (workspaceId) {
+        try {
+          await orca.host.call("workspace.open", { workspaceId });
+          return {
+            ok: true,
+            mode: "workspace_focused",
+            message: RUNNING_WORKSPACE_FOCUSED_MESSAGE,
+          };
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          return { ok: false, mode: "error", message: `无法打开运行中的工作区：${detail}` };
+        }
+      }
+      return { ok: false, mode: "error", message: RUNNING_UNREACHABLE_MESSAGE };
     } else {
-      const workspaceId = matched.workspaceId ?? (await resolveWorkspaceIdByPath(orca, req.worktreePath));
+      const workspaceId = matched.workspaceId ?? (await resolveWorkspaceId(req.worktreePath));
       const agent = (matched.agent || req.agent || "").trim();
       if (workspaceId && agent) {
-        const resumed = (await orca.host.call("agent.resume", {
-          workspaceId,
-          agent,
-          sessionId: matched.sessionId,
-        })) as { terminalId?: string; terminal?: string; handle?: string } | null;
-        const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
-        if (terminalId) {
-          await orca.host.call("terminal.focus", { terminalId });
+        try {
+          const resumed = (await orca.host.call("agent.resume", {
+            workspaceId,
+            agent,
+            sessionId: matched.sessionId,
+          })) as { terminalId?: string; terminal?: string; handle?: string } | null;
+          const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
+          if (terminalId) {
+            try {
+              await orca.host.call("terminal.focus", { terminalId });
+            } catch {
+            }
+          }
+          return { ok: true, mode: "resumed" };
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          const message = `无法恢复会话：${detail}`;
+          try {
+            await orca.host.call("notifications.show", {
+              title: "OwlGate",
+              body: message,
+            });
+          } catch {
+          }
+          return { ok: false, mode: "error", message };
         }
-        return { ok: true, mode: "resumed" };
       }
     }
   }
 
   try {
-    const workspaceId = await resolveWorkspaceIdByPath(orca, req.worktreePath);
+    const workspaceId = await resolveWorkspaceId(req.worktreePath);
     if (workspaceId) {
       await orca.host.call("workspace.open", { workspaceId });
     }

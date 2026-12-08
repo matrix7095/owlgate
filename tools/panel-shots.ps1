@@ -39,11 +39,23 @@ public static class W {
   }
 }
 '@
-# PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI: escape both.
-$acts = @{
+# PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI;
+# PowerShell 7+ passes quotes natively, so only escape quotes on PS < 7 while keeping \uXXXX ASCII-safe.
+$rawActs = @{
   'reviewer' = $null
-  'oracle' = '[{\"select\":{\"label\":\"OwlGate \u89c6\u56fe\"},\"value\":\"oracle\"}]'
-  'policy' = '[{\"select\":{\"label\":\"OwlGate \u89c6\u56fe\"},\"value\":\"policy\"}]'
+  'oracle' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"oracle"}]'
+  'policy' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"policy"}]'
+}
+$acts = @{}
+foreach ($k in $rawActs.Keys) {
+  $v = $rawActs[$k]
+  if ($null -eq $v) {
+    $acts[$k] = $null
+  } elseif ($PSVersionTable.PSVersion.Major -ge 7) {
+    $acts[$k] = $v
+  } else {
+    $acts[$k] = ($v -replace '"', '\"')
+  }
 }
 $orcaPids = [System.Collections.Generic.HashSet[uint32]]::new([uint32[]](Get-Process -Name Orca -EA SilentlyContinue | % { [uint32]$_.Id }))
 $wins = [W]::FindByPids($orcaPids)
