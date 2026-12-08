@@ -58,15 +58,29 @@ owlgate review
   ```
   Running it records `skipped` in `owlgate.v1.sqlite` and publishes `owlgate/review = success` with description `用户跳过：<reason>`.
 
-## 5. Pre-Coding Plan Review & Config Tweaks
+## 5. Pre-Coding Plan Review & Layered Policy Config
+
+Policy settings merge across three layers (lowest to highest):
+1. Built-in default (`policy/default.yaml`)
+2. Global user overlay (`$XDG_CONFIG_HOME/owlgate/policy.yaml` / `~/.config/owlgate/policy.yaml` on Linux/macOS; `%APPDATA%\owlgate\policy.yaml` on Windows)
+3. Repository overlay (`.owlgate/policy.yaml` — `owlgate init` creates a minimal `version: 1` overlay so global defaults are inherited automatically)
 
 ```bash
 # Review a design plan before coding
 owlgate oracle plan docs/design/my-feature.md
 
-# Temporarily switch to warn-only mode
-owlgate config set enforce false
+# Inspect effective merged policy, field sources, and layer hashes
+owlgate config show
 
-# Enforce strict cross-family reviewers
-owlgate config set review.reviewer_family require_cross
+# Configure global cross-family preference per role (reviewer / oracle)
+owlgate config set --scope global --patch '{"cross_family":{"reviewer":"prefer_cross","oracle":"prefer_cross"}}'
+
+# Override a setting for one repo (with optimistic concurrency check)
+owlgate config set --scope repo --expect-hash <sha256|absent> review.max_rounds 4
+
+# Remove a repo override to inherit from global/default again
+owlgate config unset --scope repo review.max_rounds
+
+# Promote a repo override into the global layer
+owlgate config promote review.max_rounds
 ```

@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
@@ -16,12 +16,10 @@ import {
   resolvePolicyForHook,
   type PolicyLayerRawOverride,
 } from "../../adapters/fs/policy.js";
+import { applyPolicyPatch } from "../../adapters/fs/policy-writer.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
-import {
-  validateOwlGatePolicyOverlay,
-  type OwlGatePolicy,
-} from "../../contracts/index.js";
+import type { OwlGatePolicy } from "../../contracts/index.js";
 import {
   DEFAULT_REVIEW_CONFIG,
   decide,
@@ -575,8 +573,7 @@ export function saveLocalPolicyPatch(
 
     const baseObj = existsSync(policyPath)
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : { version: 1 };
-    const nextObj = structuredClone(baseObj);
+      : {};
     const currentReview = resolveReviewConfig(loaded.policy);
     const currentEnforce = loaded.policy.enforce ?? true;
     const sameCandidates = (
@@ -595,20 +592,25 @@ export function saveLocalPolicyPatch(
         );
       });
 
-    if (typeof patch.enforce === "boolean" && (baseObj["enforce"] !== undefined || patch.enforce !== currentEnforce)) {
-      nextObj["enforce"] = patch.enforce;
+    const filteredPatch: Record<string, unknown> = {};
+    if (
+      typeof patch.enforce === "boolean" &&
+      (baseObj["enforce"] !== undefined || patch.enforce !== currentEnforce)
+    ) {
+      filteredPatch["enforce"] = patch.enforce;
     }
     if (patch.roles) {
-      const prevRoles =
-        nextObj["roles"] && typeof nextObj["roles"] === "object" && !Array.isArray(nextObj["roles"])
-          ? { ...(nextObj["roles"] as Record<string, unknown>) }
+      const baseRoles =
+        baseObj["roles"] && typeof baseObj["roles"] === "object" && !Array.isArray(baseObj["roles"])
+          ? (baseObj["roles"] as Record<string, unknown>)
           : {};
+      const nextRoles: Record<string, unknown> = {};
       if (
         patch.roles.oracle &&
-        (prevRoles["oracle"] !== undefined ||
+        (baseRoles["oracle"] !== undefined ||
           !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))
       ) {
-        prevRoles["oracle"] = patch.roles.oracle.map((c) => ({
+        nextRoles["oracle"] = patch.roles.oracle.map((c) => ({
           agent: c.agent,
           model: c.model,
           ...(c.effort ? { effort: c.effort } : {}),
@@ -617,71 +619,52 @@ export function saveLocalPolicyPatch(
       }
       if (
         patch.roles.reviewer &&
-        (prevRoles["reviewer"] !== undefined ||
+        (baseRoles["reviewer"] !== undefined ||
           !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))
       ) {
-        prevRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
+        nextRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
           agent: c.agent,
           model: c.model,
           ...(c.effort ? { effort: c.effort } : {}),
           ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      if (Object.keys(prevRoles).length > 0) {
-        nextObj["roles"] = prevRoles;
-      } else {
-        delete nextObj["roles"];
-      }
+      if (Object.keys(nextRoles).length > 0) filteredPatch["roles"] = nextRoles;
     }
     if (patch.review) {
-      const prevReview =
-        nextObj["review"] && typeof nextObj["review"] === "object" && !Array.isArray(nextObj["review"])
-          ? { ...(nextObj["review"] as Record<string, unknown>) }
+      const baseReview =
+        baseObj["review"] && typeof baseObj["review"] === "object" && !Array.isArray(baseObj["review"])
+          ? (baseObj["review"] as Record<string, unknown>)
           : {};
-      const existingCf =
-        nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
-          ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
+      const baseCf =
+        baseObj["cross_family"] && typeof baseObj["cross_family"] === "object" && !Array.isArray(baseObj["cross_family"])
+          ? (baseObj["cross_family"] as Record<string, unknown>)
           : null;
+      const nextReview: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(patch.review)) {
         if (v === undefined || k === "reviewer_family") continue;
         const currentVal = (currentReview as unknown as Record<string, unknown>)[k];
-        if (prevReview[k] !== undefined || v !== currentVal) {
-          prevReview[k] = v;
+        if (baseReview[k] !== undefined || v !== currentVal) {
+          nextReview[k] = v;
         }
       }
       if (
         patch.review.reviewer_family !== undefined &&
-        ((existingCf && existingCf["reviewer"] !== undefined) ||
-          prevReview["reviewer_family"] !== undefined ||
+        ((baseCf && baseCf["reviewer"] !== undefined) ||
+          baseReview["reviewer_family"] !== undefined ||
           patch.review.reviewer_family !== currentReview.reviewer_family)
       ) {
-        const nextCf = existingCf ?? {};
-        nextCf["reviewer"] = patch.review.reviewer_family;
-        nextObj["cross_family"] = nextCf;
-        delete prevReview["reviewer_family"];
+        nextReview["reviewer_family"] = patch.review.reviewer_family;
       }
-      if (Object.keys(prevReview).length > 0) {
-        nextObj["review"] = prevReview;
-      } else {
-        delete nextObj["review"];
-      }
+      if (Object.keys(nextReview).length > 0) filteredPatch["review"] = nextReview;
     }
 
-    const validated = validateOwlGatePolicyOverlay(nextObj);
-    if (!validated.ok) {
-      const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-      return { ok: false, error: `策略配置无效：${detail}` };
-    }
-    const nextYaml = stringifyYaml(nextObj);
-    const mergedCheck = loadPolicy(repoRoot, {
-      repoPolicyOverride: { raw: nextYaml, path: policyPath },
+    const written = applyPolicyPatch({
+      repoRoot,
+      scope: "repo",
+      patch: filteredPatch,
     });
-    if (!mergedCheck.ok) {
-      return { ok: false, error: `策略配置无效：${mergedCheck.error}` };
-    }
-    mkdirSync(dirname(policyPath), { recursive: true });
-    writeFileSync(policyPath, nextYaml, "utf8");
-    return { ok: true, path: policyPath };
+    return written.ok ? { ok: true, path: written.path } : { ok: false, error: written.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
