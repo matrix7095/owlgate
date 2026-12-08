@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.7.2
+
+### Patch Changes
+
+- 4d5d020: Speed up paired-host CLI auto-upgrade by streaming framed base64 chunks without `--enter` prompt-wait overhead and using platform-safe chunk sizes (32 KB POSIX, 24 KB Windows `.exe`, 6 KB Windows `.cmd`), and format chunk transfer/timeout errors cleanly without leaking raw base64 payloads.
+- c22ad5c: Harden remote paired-host performance paths and policy mutation error handling:
+  - Guard `computePolicyFileHash` against unreadable/directory policy paths (`EISDIR`/`EACCES`) so `owlgate status --all --include-policy` and `config show` never crash, and include file hashes when reporting invalid global policy overlays.
+  - Restrict permanent `hostApiSendTextUnsupported` marking in `orca-env.ts` to permanent method/permission errors (excluding transient `unavailable`/`invalid_params` errors and `null` responses), preventing permanent terminal-reuse degradation and unsafe write-command replay on transient runtime disconnects; also prevent `listModelsViaOrca` from falling through to CLI subprocesses after plugin deactivation.
+  - Ensure `finishConfigMutation` and `panel.tsx` never treat stale fallback snapshots (`dataStale: true`) as fresh post-mutation policy after saves or conflicts.
+  - Avoid duplicate `diagnostics.list` requests when switching hosts on the System tab with cached diagnostics, and refresh expired or cold-hydrated model catalogs when returning to the Review tab.
+- 3b4b595: Optimize OwlGate plugin remote paired-host performance and fix Host API `runtimeId` matching:
+  - Backfill `runtimeId` from `orca-environments.json` / `orca environment list` into discovered paired hosts and match `runtime:<runtimeId>` in both `resolvePairedEnvViaHostApi` and `canonicalizeWorkspaceHost` (fixing 100% Host API fallback and remote workspace misclassification as `local`).
+  - Add a 60s TTL cache for Host API `workspace.list` lookups and persistent Host API terminal reuse via `terminal.sendText` (with confirmed handle-gone recreate, mutating command no-replay protection, `rate_limited` backoff, scrollback truncation retry, and 1.2s deactivate shutdown budget).
+  - Cache resolved Node >= 24 binary paths (`_OG_N` / `$script:_ogN`) inside reused remote shells and tune Host API read polling (`40ms -> 80ms -> 120ms -> 200ms`).
+  - Include optional `globalPolicy` in `owlgate status --all --include-policy`, consume it in the worker/panel to eliminate redundant `config show` RPCs on host switch and global saves, persist snapshot/model caches in `orca.storage`, and prevent model probes from blocking host-switch snapshots.
+  - Unwrap macOS `Orca.app` CLI symlinks directly to the bundled Node helper with `--dns-result-order=ipv4first` and Happy Eyeballs timeout flags.
+
 ## 1.7.1
 
 ### Patch Changes
