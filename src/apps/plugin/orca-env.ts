@@ -5,12 +5,13 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
+import { parseWorktreeAgents, resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
+import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 
-export const DEFAULT_RELEASE_TAG = "v1.1.1";
+export const DEFAULT_RELEASE_TAG = "v1.1.2";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
@@ -48,6 +49,21 @@ export interface RemoteCliResult {
   readonly output: CliOutput | null;
   readonly error?: string;
   readonly cliMissing?: boolean;
+}
+
+export type RunOrcaJsonFn = (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>>;
+
+export interface RemoteExecDiag {
+  readonly envName: string;
+  readonly command: string;
+  readonly mode: "create" | "send" | "recreate";
+  readonly stageMs: number;
+  readonly readPolls: number;
+  readonly readMs: number;
+  readonly totalMs: number;
+  readonly spawns: number;
+  readonly ok: boolean;
+  readonly error?: string;
 }
 
 export interface OrcaModelListRaw {
@@ -511,14 +527,67 @@ export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntr
 }
 
 type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
+interface SyncTerminalHandle {
+  readonly handle: string;
+  readonly selector: string;
+  readonly isWindows: boolean;
+  readonly orcaBin: string;
+  readonly runJson: RunOrcaJsonFn;
+  cursor: number | null;
+}
 let cacheEpoch = 0;
 let cliHostsCache: { readonly atMs: number; readonly stamp: string | null; readonly epoch: number; readonly result: CliHostsRes } | null = null;
 const envWorktreeCache = new Map<string, PersistedEnvWorktree>();
+const envSyncTerminals = new Map<string, SyncTerminalHandle>();
+const inFlightSyncTerminals = new Map<string, { readonly envName: string; readonly handle: string; readonly orcaBin: string; readonly runJson: RunOrcaJsonFn }>();
+const inFlightCreatePromises = new Set<Promise<void>>();
+const inFlightClosePromises = new Set<Promise<void>>();
+const envCommandChains = new Map<string, Promise<unknown>>();
+let syncTerminalEpoch = 0;
+let syncTransportDeactivated = false;
+
+export function activateSyncTerminals(): void {
+  syncTransportDeactivated = false;
+}
+
+export async function clearSyncTerminals(opts: { readonly close?: boolean; readonly deactivate?: boolean } = {}): Promise<void> {
+  syncTerminalEpoch += 1;
+  if (opts.deactivate) syncTransportDeactivated = true;
+  if (inFlightCreatePromises.size > 0) await Promise.all([...inFlightCreatePromises]);
+  const targets = new Map<string, { readonly envName: string; readonly handle: string; readonly orcaBin: string; readonly runJson: RunOrcaJsonFn }>();
+  for (const [envName, h] of envSyncTerminals.entries()) targets.set(h.handle, { envName, handle: h.handle, orcaBin: h.orcaBin, runJson: h.runJson });
+  for (const [h, info] of inFlightSyncTerminals.entries()) targets.set(h, info);
+  envSyncTerminals.clear();
+  inFlightSyncTerminals.clear();
+  if (opts.close !== false) {
+    await Promise.all([
+      ...[...targets.values()].map((t) => t.runJson(t.orcaBin, ["terminal", "close", "--environment", t.envName, "--terminal", t.handle], 6_000).catch(() => {})),
+      ...[...inFlightClosePromises],
+    ]);
+  }
+}
+
+export function closeSyncTerminalForEnv(envName: string): void {
+  const h = envSyncTerminals.get(envName);
+  if (!h) return;
+  envSyncTerminals.delete(envName);
+  const p = h.runJson(h.orcaBin, ["terminal", "close", "--environment", envName, "--terminal", h.handle], 6_000).then(() => undefined, () => undefined);
+  inFlightClosePromises.add(p);
+  void p.finally(() => inFlightClosePromises.delete(p));
+}
 
 export function clearOrcaEnvCaches(): void {
   cacheEpoch += 1;
   cliHostsCache = null;
   envWorktreeCache.clear();
+}
+
+export function enqueueEnvCommand<T>(envName: string, fn: () => Promise<T>): Promise<T> {
+  const next = (envCommandChains.get(envName) ?? Promise.resolve()).catch(() => {}).then(fn);
+  const tail = next.then(() => undefined, () => undefined);
+  envCommandChains.set(envName, tail);
+  void tail.then(() => { if (envCommandChains.get(envName) === tail) envCommandChains.delete(envName); });
+  return next;
 }
 
 export async function discoverOrcaCliHostsAsync(
@@ -659,12 +728,13 @@ function parsePairedEnvWorktrees(
 async function resolvePairedEnvWorktreeAsync(
   orcaBin: string,
   envName: string,
+  runJson: RunOrcaJsonFn = runOrcaJsonAsync,
 ): Promise<PersistedEnvWorktree | null> {
   const stamp = environmentsFileStamp();
   const cached = envWorktreeCache.get(envName);
   if (cached && cached.selector && (stamp === null || cached.stamp === stamp)) return cached;
   try {
-    const raw = (await runOrcaJsonAsync(
+    const raw = (await runJson(
       orcaBin,
       ["worktree", "list", "--environment", envName],
       10_000,
@@ -680,8 +750,22 @@ async function resolvePairedEnvWorktreeAsync(
 export async function listPairedEnvReposAsync(
   envName: string,
   orcaBin = resolveOrcaCliBin(),
+  runJson: RunOrcaJsonFn = runOrcaJsonAsync,
 ): Promise<readonly RepoOptionView[]> {
-  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName))?.repos ?? [];
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson))?.repos ?? [];
+}
+
+export async function listWorktreeAgentsAsync(
+  worktree = "current",
+  orcaBin = resolveOrcaCliBin(),
+  runJson: RunOrcaJsonFn = runOrcaJsonAsync,
+): Promise<readonly OrcaWorktreeAgent[]> {
+  try {
+    const res = await runJson(orcaBin, ["agent", "list", "--worktree", worktree], 10_000);
+    return parseWorktreeAgents(JSON.stringify(res));
+  } catch {
+    return [];
+  }
 }
 
 export function parseOrcaModelList(agent: string, res: OrcaModelListRaw): ModelOptionView[] {
@@ -797,7 +881,7 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
       .map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`)
       .join(", ");
     return (
-      `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; $env:ELECTRON_RUN_AS_NODE="1"; $env:NODE_USE_ENV_PROXY="1"; ` +
+      `$og="$env:LOCALAPPDATA\\owlgate"; if (($env:PATH -split ';')[0] -ne $og) { $env:PATH="$og;$env:PATH" }; $env:ELECTRON_RUN_AS_NODE="1"; $env:NODE_USE_ENV_PROXY="1"; ` +
       `$ogArgs = @(${psArgs}); ` +
       `Write-Output ("@@OG" + "-BEGIN-B64"); ` +
       `$bundle = "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs"; ` +
@@ -816,7 +900,7 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return [
-    `PATH="$HOME/.local/bin:$PATH"; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; _OG_N=""`,
+    `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; hash -r 2>/dev/null || true; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; _OG_N=""`,
     `if [ -f "$_OG_B" ]; then for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
     `if [ -n "$_OG_N" ] || command -v owlgate >/dev/null 2>&1; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); set -- ${shArgs}`,
     `if [ -n "$_OG_N" ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
@@ -910,55 +994,180 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function runPairedTerminalCommand(
+interface TermMetrics {
+  readonly mode: "create" | "send" | "recreate";
+  readonly stageMs: number;
+  readonly readPolls: number;
+  readonly readMs: number;
+  readonly totalMs: number;
+  readonly spawns: number;
+}
+
+function parseTerminalCursor(v: unknown): number | null {
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
+  if (typeof v === "string" && /^\d+$/.test(v.trim())) {
+    const n = Number.parseInt(v.trim(), 10);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  return null;
+}
+
+function isConfirmedHandleGoneError(err: unknown): boolean {
+  if (!err || typeof err !== "object" || err instanceof SyntaxError) return false;
+  const e = err as { code?: unknown; killed?: unknown; signal?: unknown; stdout?: unknown };
+  if (e.killed === true || e.signal != null || e.code === "ETIMEDOUT" || e.code === "ECONNRESET" || e.code === "EPIPE") return false;
+  const out = typeof e.stdout === "string" ? e.stdout.trim() : Buffer.isBuffer(e.stdout) ? e.stdout.toString("utf8").trim() : "";
+  if (!out.startsWith("{")) return false;
+  try {
+    const p = JSON.parse(out) as {
+      error?: {
+        code?: unknown;
+        message?: unknown;
+        data?: { effectsApplied?: unknown; deliveryOutcome?: unknown; retrySafe?: unknown; orchestrationRequestId?: unknown };
+      };
+    };
+    if (!p.error || typeof p.error !== "object") return false;
+    const d = p.error.data;
+    if (!d || typeof d !== "object") return false;
+    if (d.orchestrationRequestId != null && String(d.orchestrationRequestId).trim() !== "") return false;
+    if (d.effectsApplied !== undefined && d.effectsApplied !== false) return false;
+    if (d.retrySafe !== undefined && d.retrySafe !== true) return false;
+    const outcome = d.deliveryOutcome !== undefined ? String(d.deliveryOutcome).trim().toLowerCase() : undefined;
+    if (outcome !== undefined && outcome !== "not_delivered") return false;
+    if (!(d.effectsApplied === false || d.retrySafe === true || outcome === "not_delivered")) return false;
+    const code = String(p.error.code ?? "");
+    const msg = String(p.error.message ?? "");
+    if (/--retry-request\b/i.test(msg)) return false;
+    return (
+      /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i.test(code) ||
+      /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i.test(msg)
+    );
+  } catch {
+    return false;
+  }
+}
+
+type PairedTermOpts = {
+  readonly timeoutMs: number;
+  readonly pollIntervalMs: number;
+  readonly isDone: (lines: readonly string[]) => boolean;
+  readonly reuse?: boolean;
+  readonly runJson?: RunOrcaJsonFn;
+  readonly startEpoch?: number;
+};
+
+async function runPairedTerminalOnce(
   orcaBin: string,
   envName: string,
   wt: PersistedEnvWorktree,
   title: string,
   command: string,
-  opts: {
-    readonly timeoutMs: number;
-    readonly pollIntervalMs: number;
-    readonly isDone: (lines: readonly string[]) => boolean;
-  },
-): Promise<{ readonly ok: true; readonly lines: readonly string[] } | { readonly ok: false; readonly error: string }> {
+  opts: PairedTermOpts,
+): Promise<({ readonly ok: true; readonly lines: readonly string[] } | { readonly ok: false; readonly error: string }) & { readonly metrics: TermMetrics }> {
+  const runJson = opts.runJson ?? runOrcaJsonAsync;
+  const tStart = Date.now();
+  const startEpoch = opts.startEpoch ?? syncTerminalEpoch;
+  let mode: "create" | "send" | "recreate" = "create", stageMs = 0, readPolls = 0, readMs = 0, spawns = 0;
+  const snapMetrics = (): TermMetrics => ({ mode, stageMs, readPolls, readMs, totalMs: Date.now() - tStart, spawns });
+  const closeHandle = (h: string) => {
+    inFlightSyncTerminals.delete(h);
+    spawns += 1;
+    const p = runJson(orcaBin, ["terminal", "close", "--environment", envName, "--terminal", h], 6_000).then(() => undefined, () => undefined);
+    inFlightClosePromises.add(p);
+    void p.finally(() => inFlightClosePromises.delete(p));
+  };
+
   let handle = "";
-  try {
-    const created = (await runOrcaJsonAsync(
-      orcaBin,
-      [
-        "terminal",
-        "create",
-        "--environment",
-        envName,
-        "--worktree",
-        wt.selector,
-        "--title",
-        title,
-        "--keep-open",
-        ...(wt.isWindows ? ["--shell", "powershell.exe"] : []),
-        "--command",
-        command,
-      ],
-      12_000,
-    )) as { readonly result?: { readonly terminal?: { readonly handle?: string } } };
-    handle = created?.result?.terminal?.handle ?? "";
-  } catch (err) {
-    envWorktreeCache.delete(envName);
-    return {
-      ok: false,
-      error: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}`,
-    };
+  let cursor: number | null = 0;
+  let reusing = false;
+  const cached = opts.reuse ? envSyncTerminals.get(envName) : undefined;
+  if (cached && (cached.selector !== wt.selector || cached.isWindows !== wt.isWindows)) {
+    envSyncTerminals.delete(envName);
+    closeHandle(cached.handle);
+  } else if (cached) {
+    let sendAttempted = false;
+    try {
+      cursor = cached.cursor;
+      if (cursor === null) {
+        spawns += 1;
+        const p = (await runJson(orcaBin, ["terminal", "read", "--environment", envName, "--terminal", cached.handle, "--limit", "1"], 8_000)) as { readonly ok?: boolean; readonly result?: { readonly terminal?: { readonly latestCursor?: unknown; readonly nextCursor?: unknown } } };
+        if (p?.ok === false) throw new Error("probe");
+        cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
+      }
+      const tSend = Date.now();
+      spawns += 1;
+      sendAttempted = true;
+      let sent: Record<string, unknown>;
+      try {
+        sent = await runJson(orcaBin, ["terminal", "send", "--environment", envName, "--terminal", cached.handle, "--text", command, "--enter"], 12_000);
+      } finally {
+        stageMs = Date.now() - tSend;
+      }
+      if (sent?.["ok"] === false) {
+        throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
+      }
+      handle = cached.handle;
+      reusing = true;
+      mode = "send";
+    } catch (err) {
+      envSyncTerminals.delete(envName);
+      if (sendAttempted && !isConfirmedHandleGoneError(err)) {
+        closeHandle(cached.handle);
+        return { ok: false, error: `向 ${envName} 复用终端发送命令失败: ${extractExecErrorDetail(err)}`, metrics: { ...snapMetrics(), mode: "send" } };
+      }
+      cursor = 0;
+      mode = "recreate";
+    }
   }
-  if (!handle) {
-    envWorktreeCache.delete(envName);
-    return { ok: false, error: `主机 ${envName} 未返回终端句柄。` };
+
+  if (!reusing) {
+    if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
+      return { ok: false, error: `插件已卸载，取消在 ${envName} 打开终端。`, metrics: snapMetrics() };
+    }
+    try {
+      const tCreate = Date.now();
+      spawns += 1;
+      const createAndRegisterP = (async () => {
+        const res = (await runJson(
+          orcaBin,
+          ["terminal", "create", "--environment", envName, "--worktree", wt.selector, "--title", title, "--keep-open", ...(wt.isWindows ? ["--shell", "powershell.exe"] : []), "--command", command],
+          12_000,
+        )) as { readonly ok?: boolean; readonly error?: unknown; readonly result?: { readonly terminal?: { readonly handle?: string } } };
+        if (res?.ok === false) throw new Error(extractExecErrorDetail(res.error ?? "terminal create failed"));
+        const h = res?.result?.terminal?.handle ?? "";
+        if (h) inFlightSyncTerminals.set(h, { envName, handle: h, orcaBin, runJson });
+        return h;
+      })();
+      const trackP = createAndRegisterP.then(() => undefined, () => undefined);
+      inFlightCreatePromises.add(trackP);
+      try {
+        handle = await createAndRegisterP;
+      } finally {
+        inFlightCreatePromises.delete(trackP);
+        stageMs = Date.now() - tCreate;
+      }
+    } catch (err) {
+      envWorktreeCache.delete(envName);
+      return {
+        ok: false,
+        error: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}`,
+        metrics: snapMetrics(),
+      };
+    }
+    if (!handle) {
+      envWorktreeCache.delete(envName);
+      return { ok: false, error: `主机 ${envName} 未返回终端句柄。`, metrics: snapMetrics() };
+    }
+    if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
+      if (inFlightSyncTerminals.has(handle)) closeHandle(handle);
+      return { ok: false, error: `插件已卸载，已关闭 ${envName} 终端。`, metrics: snapMetrics() };
+    }
   }
 
   const deadline = Date.now() + opts.timeoutMs;
+  let keepReusable = false;
   try {
     const accumulated: string[] = [];
-    let cursor: number | null = null;
     let rewound = false;
     let pollAttempt = 0;
     const MAX_LINES = 20_000;
@@ -974,7 +1183,11 @@ async function runPairedTerminalCommand(
         "--limit",
         "2000",
       ];
-      const readRes = (await runOrcaJsonAsync(orcaBin, readArgs, 8_000)) as {
+      const tRead = Date.now();
+      spawns += 1;
+      readPolls += 1;
+      let readRes: {
+        readonly ok?: boolean;
         readonly result?: {
           readonly terminal?: {
             readonly tail?: readonly string[];
@@ -985,36 +1198,61 @@ async function runPairedTerminalCommand(
           };
         };
       };
+      try {
+        readRes = (await runJson(orcaBin, readArgs, 8_000)) as typeof readRes;
+      } finally {
+        readMs += Date.now() - tRead;
+      }
+      if (readRes?.ok === false) throw new Error("terminal read failed");
       const term = readRes?.result?.terminal;
       const tail = term?.tail ?? [];
-      const hasCursors = typeof term?.nextCursor === "number";
+      const nextCur = parseTerminalCursor(term?.nextCursor);
+      const oldestCur = parseTerminalCursor(term?.oldestCursor);
+      const latestCur = parseTerminalCursor(term?.latestCursor);
+      const hasCursors = nextCur !== null;
 
       if (
-        cursor === null &&
+        cursor === 0 &&
         !rewound &&
         term?.limited &&
-        typeof term.oldestCursor === "number" &&
+        oldestCur !== null &&
+        oldestCur > 0 &&
         Date.now() < deadline
       ) {
         rewound = true;
         accumulated.length = 0;
-        cursor = term.oldestCursor;
+        cursor = oldestCur;
         continue;
       }
       const prevCursor: number | null = cursor;
       if (!hasCursors) accumulated.length = 0;
-      for (const line of tail) {
-        if (accumulated.length < MAX_LINES) accumulated.push(line);
+      const completedBase = prevCursor !== null ? prevCursor : oldestCur;
+      const sliceCount =
+        hasCursors && completedBase !== null && nextCur >= completedBase && tail.length > nextCur - completedBase
+          ? nextCur - completedBase
+          : tail.length;
+      for (let i = 0; i < sliceCount; i += 1) {
+        if (accumulated.length < MAX_LINES) accumulated.push(tail[i]!);
       }
-      if (hasCursors) cursor = term.nextCursor as number;
-      if (opts.isDone(accumulated) || Date.now() >= deadline) {
-        return { ok: true, lines: accumulated };
+      if (hasCursors) cursor = nextCur;
+      const done = opts.isDone(accumulated);
+      if (done || Date.now() >= deadline) {
+        if (opts.reuse && done && hasCursors && cursor !== null && !syncTransportDeactivated && syncTerminalEpoch === startEpoch) {
+          inFlightSyncTerminals.delete(handle);
+          envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor });
+          keepReusable = true;
+        } else {
+          if (opts.reuse) envSyncTerminals.delete(envName);
+          if (inFlightSyncTerminals.has(handle) || reusing) closeHandle(handle);
+          keepReusable = true;
+        }
+        return { ok: true, lines: accumulated, metrics: snapMetrics() };
       }
       if (
         hasCursors &&
         term?.limited &&
-        typeof term.latestCursor === "number" &&
-        cursor !== term.latestCursor &&
+        latestCur !== null &&
+        cursor !== latestCur &&
         cursor !== prevCursor
       ) {
         continue;
@@ -1029,67 +1267,93 @@ async function runPairedTerminalCommand(
         );
         pollAttempt += 1;
       } else {
-        return { ok: true, lines: accumulated };
+        closeHandle(handle);
+        keepReusable = true;
+        return { ok: true, lines: accumulated, metrics: snapMetrics() };
       }
     }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    if (reusing) envSyncTerminals.delete(envName);
+    closeHandle(handle);
+    keepReusable = true;
+    return { ok: false, error: err instanceof Error ? err.message : String(err), metrics: snapMetrics() };
   } finally {
-    void runOrcaJsonAsync(
-      orcaBin,
-      ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"],
-      6_000,
-    ).catch(() => {});
+    if (!keepReusable) closeHandle(handle);
   }
 }
 
 export async function runCliOnPairedEnv(
   envName: string,
   args: readonly string[],
-  opts: { readonly orcaBin?: string; readonly timeoutMs?: number; readonly pollIntervalMs?: number } = {},
+  opts: {
+    readonly orcaBin?: string;
+    readonly timeoutMs?: number;
+    readonly pollIntervalMs?: number;
+    readonly runJson?: RunOrcaJsonFn;
+    readonly onExecDiag?: (diag: RemoteExecDiag) => void;
+  } = {},
 ): Promise<RemoteCliResult> {
-  const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
-  const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
-  if (!wt) {
-    return { ok: false, output: null, error: `主机 ${envName} 上未找到可用工作区或未连通。` };
+  const tTotal = Date.now();
+  const startEpoch = syncTerminalEpoch;
+  if (syncTransportDeactivated) {
+    return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
   }
+  return enqueueEnvCommand(envName, async () => {
+    if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
+      return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
+    }
+    const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+    const runJson = opts.runJson ?? runOrcaJsonAsync;
+    const cmdLabel = args.slice(0, 2).join(" ") || "cli";
+    const hadWtCache = envWorktreeCache.has(envName);
+    const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson);
+    const wtSpawns = hadWtCache ? 0 : 1;
+    if (!wt) {
+      const error = `主机 ${envName} 上未找到可用工作区或未连通。`;
+      opts.onExecDiag?.({ envName, command: cmdLabel, mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
+      return { ok: false, output: null, error };
+    }
 
-  const run = await runPairedTerminalCommand(
-    orcaBin,
-    envName,
-    wt,
-    "[owlgate · sync]",
-    buildPairedEnvCommand(args, wt.isWindows),
-    {
-      timeoutMs: opts.timeoutMs ?? 20_000,
-      pollIntervalMs: opts.pollIntervalMs ?? 250,
-      isDone: (lines) =>
-        lines.some((raw) => {
-          const t = cleanTerminalLine(raw).trim();
-          return /^@@OG-END\s+-?\d+\b/.test(t) || /^@@OG-ERR\b/.test(t);
-        }),
-    },
-  );
-  if (!run.ok) return { ok: false, output: null, error: run.error };
+    const run = await runPairedTerminalOnce(
+      orcaBin,
+      envName,
+      wt,
+      "[owlgate · sync]",
+      buildPairedEnvCommand(args, wt.isWindows),
+      {
+        timeoutMs: opts.timeoutMs ?? 20_000,
+        pollIntervalMs: opts.pollIntervalMs ?? 250,
+        reuse: true,
+        runJson,
+        startEpoch,
+        isDone: (lines) =>
+          lines.some((raw) => {
+            const t = cleanTerminalLine(raw).trim();
+            return /^@@OG-END\s+-?\d+\b/.test(t) || /^@@OG-ERR\b/.test(t);
+          }),
+      },
+    );
+    const report = (ok: boolean, error?: string) =>
+      opts.onExecDiag?.({ envName, command: cmdLabel, ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns, ok, ...(error ? { error } : {}) });
+    if (!run.ok) {
+      report(false, run.error);
+      return { ok: false, output: null, error: run.error };
+    }
 
-  const extracted = extractMarkedCliJson(run.lines);
-  if (!extracted.ok) {
-    return {
-      ok: false,
-      output: null,
-      ...(extracted.cliMissing ? { cliMissing: true } : {}),
-      error: extracted.error,
-    };
-  }
-  const checked = validateCliOutput(JSON.parse(extracted.jsonText) as unknown);
-  if (!checked.ok) {
-    return { ok: false, output: null, error: "远端 JSON 未通过 schema 校验。" };
-  }
-  return {
-    ok: checked.value.ok,
-    output: checked.value,
-    ...(checked.value.ok ? {} : { error: checked.value.error?.message ?? "远端命令执行失败" }),
-  };
+    const extracted = extractMarkedCliJson(run.lines);
+    if (!extracted.ok) {
+      report(false, extracted.error);
+      return { ok: false, output: null, ...(extracted.cliMissing ? { cliMissing: true } : {}), error: extracted.error };
+    }
+    const checked = validateCliOutput(JSON.parse(extracted.jsonText) as unknown);
+    if (!checked.ok) {
+      report(false, "远端 JSON 未通过 schema 校验。");
+      return { ok: false, output: null, error: "远端 JSON 未通过 schema 校验。" };
+    }
+    const errMsg = checked.value.ok ? undefined : (checked.value.error?.message ?? "远端命令执行失败");
+    report(checked.value.ok, errMsg);
+    return { ok: checked.value.ok, output: checked.value, ...(errMsg ? { error: errMsg } : {}) };
+  });
 }
 
 const INSTALL_READY_MARKER = "@@OG-INSTALL-READY";
@@ -1417,193 +1681,231 @@ export async function installCliOnPairedEnv(
   const timeoutMs = opts.timeoutMs ?? 85_000;
   const deadline = Date.now() + timeoutMs;
   const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
-  const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
-  const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
-  if (!wt) return { ok: false, message: `主机 ${envName} 上未找到可用工作区。` };
-
-  let handle = "";
-  try {
-    const createBudget = deadline - Date.now();
-    if (createBudget <= 0) {
-      return { ok: false, message: `${envName} 安装超时，请检查配对主机连通性。` };
+  const startEpoch = syncTerminalEpoch;
+  if (syncTransportDeactivated) {
+    return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
+  }
+  return enqueueEnvCommand(envName, async () => {
+    const isDeactivated = () => syncTransportDeactivated || syncTerminalEpoch !== startEpoch;
+    if (isDeactivated()) {
+      return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
     }
-    const created = (await runOrcaJsonAsync(
-      orcaBin,
-      [
-        "terminal",
-        "create",
-        "--environment",
-        envName,
-        "--worktree",
-        wt.selector,
-        "--title",
-        "[owlgate · install]",
-        "--keep-open",
-        ...(wt.isWindows ? ["--shell", "powershell.exe"] : []),
-        "--command",
-        buildCliInstallCommand(wt.isWindows, payload.sha256),
-      ],
-      Math.min(12_000, createBudget),
-    )) as { readonly result?: { readonly terminal?: { readonly handle?: string } } };
-    handle = created?.result?.terminal?.handle ?? "";
-  } catch (err) {
-    envWorktreeCache.delete(envName);
-    return {
-      ok: false,
-      message: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-  if (!handle) {
-    envWorktreeCache.delete(envName);
-    return { ok: false, message: `主机 ${envName} 未返回终端句柄。` };
-  }
+    const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+    const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
+    if (isDeactivated()) {
+      return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
+    }
+    if (!wt) return { ok: false, message: `主机 ${envName} 上未找到可用工作区。` };
 
-  const accumulated: string[] = [];
-  let cursor: number | null = null;
-  let rewound = false;
-  const MAX_LINES = 20_000;
+    let handle = "";
+    try {
+      const createBudget = deadline - Date.now();
+      if (createBudget <= 0) {
+        return { ok: false, message: `${envName} 安装超时，请检查配对主机连通性。` };
+      }
+      const createAndRegisterP = (async () => {
+        const created = (await runOrcaJsonAsync(
+          orcaBin,
+          [
+            "terminal",
+            "create",
+            "--environment",
+            envName,
+            "--worktree",
+            wt.selector,
+            "--title",
+            "[owlgate · install]",
+            "--keep-open",
+            ...(wt.isWindows ? ["--shell", "powershell.exe"] : []),
+            "--command",
+            buildCliInstallCommand(wt.isWindows, payload.sha256),
+          ],
+          Math.min(12_000, createBudget),
+        )) as { readonly result?: { readonly terminal?: { readonly handle?: string } } };
+        const h = created?.result?.terminal?.handle ?? "";
+        if (h) inFlightSyncTerminals.set(h, { envName, handle: h, orcaBin, runJson: runOrcaJsonAsync });
+        return h;
+      })();
+      const trackP = createAndRegisterP.then(() => undefined, () => undefined);
+      inFlightCreatePromises.add(trackP);
+      try {
+        handle = await createAndRegisterP;
+      } finally {
+        inFlightCreatePromises.delete(trackP);
+      }
+    } catch (err) {
+      envWorktreeCache.delete(envName);
+      return {
+        ok: false,
+        message: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (!handle) {
+      envWorktreeCache.delete(envName);
+      return { ok: false, message: `主机 ${envName} 未返回终端句柄。` };
+    }
 
-  const pollUntil = async (
-    isDone: (lines: readonly string[]) => boolean,
-    pollDeadline: number,
-  ): Promise<boolean> => {
-    let pollAttempt = 0;
-    while (true) {
-      const readArgs = [
-        "terminal",
-        "read",
-        "--environment",
-        envName,
-        "--terminal",
-        handle,
-        ...(cursor !== null ? ["--cursor", String(cursor)] : []),
-        "--limit",
-        "2000",
-      ];
-      const readRes = (await runOrcaJsonAsync(orcaBin, readArgs, 8_000)) as {
-        readonly result?: {
-          readonly terminal?: {
-            readonly tail?: readonly string[];
-            readonly limited?: boolean;
-            readonly oldestCursor?: number | null;
-            readonly nextCursor?: number | null;
-            readonly latestCursor?: number | null;
+    const accumulated: string[] = [];
+    let cursor: number | null = null;
+    let rewound = false;
+    const MAX_LINES = 20_000;
+
+    const pollUntil = async (
+      isDone: (lines: readonly string[]) => boolean,
+      pollDeadline: number,
+    ): Promise<boolean> => {
+      let pollAttempt = 0;
+      while (true) {
+        if (isDeactivated()) throw new Error(`插件已卸载，取消在 ${envName} 安装 CLI。`);
+        const readArgs = [
+          "terminal",
+          "read",
+          "--environment",
+          envName,
+          "--terminal",
+          handle,
+          ...(cursor !== null ? ["--cursor", String(cursor)] : []),
+          "--limit",
+          "2000",
+        ];
+        const readRes = (await runOrcaJsonAsync(orcaBin, readArgs, 8_000)) as {
+          readonly result?: {
+            readonly terminal?: {
+              readonly tail?: readonly string[];
+              readonly limited?: boolean;
+              readonly oldestCursor?: number | null;
+              readonly nextCursor?: number | null;
+              readonly latestCursor?: number | null;
+            };
           };
         };
-      };
-      const term = readRes?.result?.terminal;
-      const tail = term?.tail ?? [];
-      const hasCursors = typeof term?.nextCursor === "number";
-      if (
-        cursor === null &&
-        !rewound &&
-        term?.limited &&
-        typeof term.oldestCursor === "number" &&
-        Date.now() < pollDeadline
-      ) {
-        rewound = true;
-        accumulated.length = 0;
-        cursor = term.oldestCursor;
-        continue;
-      }
-      const prevCursor: number | null = cursor;
-      if (!hasCursors) accumulated.length = 0;
-      for (const line of tail) {
-        if (accumulated.length < MAX_LINES) accumulated.push(line);
-      }
-      if (hasCursors) cursor = term.nextCursor as number;
-      if (isDone(accumulated)) return true;
-      if (Date.now() >= pollDeadline) return false;
-      if (
-        hasCursors &&
-        term?.limited &&
-        typeof term.latestCursor === "number" &&
-        cursor !== term.latestCursor &&
-        cursor !== prevCursor
-      ) {
-        continue;
-      }
-      await sleep(pollAttempt === 0 ? 100 : pollAttempt === 1 ? 200 : 350);
-      pollAttempt += 1;
-    }
-  };
-
-  try {
-    const ready = await pollUntil(
-      (lines) =>
-        lines.some((raw) => {
-          const t = cleanTerminalLine(raw).trim();
-          return t === INSTALL_READY_MARKER || INSTALL_ERR_RE.test(t);
-        }),
-      Math.min(deadline, Date.now() + 20_000),
-    );
-    const earlyErr = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-    if (earlyErr) {
-      return { ok: false, message: `${envName} 安装失败：${earlyErr.trim()}` };
-    }
-    if (!ready) {
-      return { ok: false, message: `${envName} 安装器启动超时，请检查配对主机 Node >= 24。` };
-    }
-
-    const sendLine = async (text: string): Promise<void> => {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
-      }
-      await runOrcaJsonAsync(
-        orcaBin,
-        ["terminal", "send", "--environment", envName, "--terminal", handle, "--text", text, "--enter"],
-        Math.min(15_000, remainingMs),
-      );
-      if (Date.now() >= deadline) {
-        throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
+        if (isDeactivated()) throw new Error(`插件已卸载，取消在 ${envName} 安装 CLI。`);
+        const term = readRes?.result?.terminal;
+        const tail = term?.tail ?? [];
+        const hasCursors = typeof term?.nextCursor === "number";
+        if (
+          cursor === null &&
+          !rewound &&
+          term?.limited &&
+          typeof term.oldestCursor === "number" &&
+          Date.now() < pollDeadline
+        ) {
+          rewound = true;
+          accumulated.length = 0;
+          cursor = term.oldestCursor;
+          continue;
+        }
+        const prevCursor: number | null = cursor;
+        if (!hasCursors) accumulated.length = 0;
+        for (const line of tail) {
+          if (accumulated.length < MAX_LINES) accumulated.push(line);
+        }
+        if (hasCursors) cursor = term.nextCursor as number;
+        if (isDone(accumulated)) return true;
+        if (Date.now() >= pollDeadline) return false;
+        if (
+          hasCursors &&
+          term?.limited &&
+          typeof term.latestCursor === "number" &&
+          cursor !== term.latestCursor &&
+          cursor !== prevCursor
+        ) {
+          continue;
+        }
+        await sleep(pollAttempt === 0 ? 100 : pollAttempt === 1 ? 200 : 350);
+        pollAttempt += 1;
       }
     };
 
-    await sendLine(PAYLOAD_BEGIN_MARKER);
-    for (let i = 0; i < payload.base64.length; i += chunkSize) {
-      await sendLine(payload.base64.slice(i, i + chunkSize));
-    }
-    await sendLine(PAYLOAD_END_MARKER);
-
-    await pollUntil(
-      (lines) =>
-        lines.some((raw) => {
-          const t = cleanTerminalLine(raw).trim();
-          return INSTALL_OK_RE.test(t) || INSTALL_ERR_RE.test(t);
-        }),
-      deadline,
-    );
-
-    const okLine = accumulated
-      .map((l) => cleanTerminalLine(l).trim())
-      .find((l) => INSTALL_OK_RE.test(l));
-    if (okLine) {
-      const preserved = okLine.includes("SHIM-PRESERVED");
-      return {
-        ok: true,
-        message: preserved
-          ? `${envName} CLI 已同步为插件内置版本 v${payload.version}（已保留现有的非插件管理 shim）`
-          : `${envName} CLI 已同步为插件内置版本 v${payload.version}`,
-      };
-    }
-    const errLine = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-    return {
-      ok: false,
-      message: errLine
-        ? `${envName} 安装失败：${errLine.trim()}`
-        : `${envName} 安装超时，请检查配对主机连通性与 Node >= 24。`,
-    };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
-  } finally {
     try {
-      await runOrcaJsonAsync(
-        orcaBin,
-        ["terminal", "close", "--environment", envName, "--terminal", handle, "--tab"],
-        6_000,
+      if (isDeactivated()) {
+        return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
+      }
+      const ready = await pollUntil(
+        (lines) =>
+          lines.some((raw) => {
+            const t = cleanTerminalLine(raw).trim();
+            return t === INSTALL_READY_MARKER || INSTALL_ERR_RE.test(t);
+          }),
+        Math.min(deadline, Date.now() + 20_000),
       );
-    } catch {
+      const earlyErr = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
+      if (earlyErr) {
+        return { ok: false, message: `${envName} 安装失败：${earlyErr.trim()}` };
+      }
+      if (!ready) {
+        return { ok: false, message: `${envName} 安装器启动超时，请检查配对主机 Node >= 24。` };
+      }
+
+      const sendLine = async (text: string): Promise<void> => {
+        if (isDeactivated()) {
+          throw new Error(`插件已卸载，取消在 ${envName} 安装 CLI。`);
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
+        }
+        await runOrcaJsonAsync(
+          orcaBin,
+          ["terminal", "send", "--environment", envName, "--terminal", handle, "--text", text, "--enter"],
+          Math.min(15_000, remainingMs),
+        );
+        if (Date.now() >= deadline) {
+          throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
+        }
+      };
+
+      await sendLine(PAYLOAD_BEGIN_MARKER);
+      for (let i = 0; i < payload.base64.length; i += chunkSize) {
+        await sendLine(payload.base64.slice(i, i + chunkSize));
+      }
+      await sendLine(PAYLOAD_END_MARKER);
+
+      await pollUntil(
+        (lines) =>
+          lines.some((raw) => {
+            const t = cleanTerminalLine(raw).trim();
+            return INSTALL_OK_RE.test(t) || INSTALL_ERR_RE.test(t);
+          }),
+        deadline,
+      );
+
+      const okLine = accumulated
+        .map((l) => cleanTerminalLine(l).trim())
+        .find((l) => INSTALL_OK_RE.test(l));
+      if (okLine) {
+        closeSyncTerminalForEnv(envName);
+        const preserved = okLine.includes("SHIM-PRESERVED");
+        return {
+          ok: true,
+          message: preserved
+            ? `${envName} CLI 已同步为插件内置版本 v${payload.version}（已保留现有的非插件管理 shim）`
+            : `${envName} CLI 已同步为插件内置版本 v${payload.version}`,
+        };
+      }
+      const errLine = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
+      return {
+        ok: false,
+        message: errLine
+          ? `${envName} 安装失败：${errLine.trim()}`
+          : `${envName} 安装超时，请检查配对主机连通性与 Node >= 24。`,
+      };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (inFlightSyncTerminals.delete(handle)) {
+        const closeP = runOrcaJsonAsync(
+          orcaBin,
+          ["terminal", "close", "--environment", envName, "--terminal", handle],
+          6_000,
+        ).then(() => undefined, () => undefined);
+        inFlightClosePromises.add(closeP);
+        try {
+          await closeP;
+        } finally {
+          inFlightClosePromises.delete(closeP);
+        }
+      }
     }
-  }
+  });
 }

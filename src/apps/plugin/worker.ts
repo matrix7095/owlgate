@@ -16,7 +16,9 @@ import {
 import { hostKeyLabel, parseHostKey, toHostKey } from "./host-key.js";
 import { evaluateToolBeforeHook } from "./hook.js";
 import {
+  activateSyncTerminals,
   clearOrcaEnvCaches,
+  clearSyncTerminals,
   compareSemver,
   copyToSystemClipboard,
   discoverOrcaCliHostsAsync,
@@ -136,6 +138,7 @@ function buildHostOptions(
 
 export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWorkerApi) => void {
   return (orca: OrcaWorkerApi): void => {
+    activateSyncTerminals();
     const workspacePathById = new Map<string, string>();
     const workspaceHostById = new Map<string, string>();
     const selectedRepoByHost = new Map<string, string>();
@@ -204,6 +207,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       };
       lastSnapshotByHost.set(decorated.hostId, decorated);
       return decorated;
+    };
+
+    const effectiveRemoteOps: RemoteHostOps = {
+      ...deps.remoteOps,
+      onExecDiag: (diag) => {
+        deps.remoteOps?.onExecDiag?.(diag);
+        logDiag({
+          level: diag.ok ? "info" : "warn",
+          event: "remote.exec",
+          hostId: toHostKey(`env:${diag.envName}`),
+          durationMs: diag.totalMs,
+          detail: `cmd=${diag.command} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`,
+        });
+      },
     };
 
     const refreshWorkspaceIndex = async (): Promise<void> => {
@@ -352,7 +369,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           hostId: targetHost,
           hosts,
           repoRoot,
-          ...(deps.remoteOps ? { ops: deps.remoteOps } : {}),
+          ops: effectiveRemoteOps,
         }),
       );
       logDiag({
@@ -490,7 +507,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
 
       const startedAt = Date.now();
-      const saved = await saveRemotePolicyPatch(parsed.envName, repoRoot, req.patch, deps.remoteOps);
+      const saved = await saveRemotePolicyPatch(parsed.envName, repoRoot, req.patch, effectiveRemoteOps);
       logDiag({
         level: saved.ok ? "info" : "error",
         event: "v1.config.save",
@@ -519,7 +536,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           store.close();
         }
       } else {
-        const res = await setRemotePresence(parsed.envName, mode, deps.remoteOps);
+        const res = await setRemotePresence(parsed.envName, mode, effectiveRemoteOps);
         if (!res.ok) return { ok: false, error: res.error ?? "切换托管状态失败" };
       }
       const snapshot = await buildSnapshotForHost({
@@ -549,7 +566,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           store.close();
         }
       } else {
-        const res = await setRemotePaused(parsed.envName, paused, deps.remoteOps);
+        const res = await setRemotePaused(parsed.envName, paused, effectiveRemoteOps);
         if (!res.ok) return { ok: false, error: res.error ?? "切换暂停状态失败" };
       }
       const snapshot = await buildSnapshotForHost({
@@ -599,7 +616,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         };
       }
 
-      const res = await installRemoteCli(parsed.envName, deps.remoteOps);
+      const res = await installRemoteCli(parsed.envName, effectiveRemoteOps);
       logDiag({
         level: res.ok ? "info" : "error",
         event: "v1.installCli",
@@ -807,7 +824,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
         if (!repoRoot) return { ok: false, error: "当前没有打开的仓库工作区。" };
         if (parsed.kind === "paired") {
-          return runRemotePolicyTest(parsed.envName, repoRoot, deps.remoteOps);
+          return runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
         }
         return runV1PolicyTest(repoRoot);
       },
@@ -823,6 +840,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       await pushSnapshotUpdate();
     });
   };
+}
+
+export async function deactivate(): Promise<void> {
+  await clearSyncTerminals({ deactivate: true });
 }
 
 export default createPluginWorker();
