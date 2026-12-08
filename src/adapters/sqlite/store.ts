@@ -17,14 +17,14 @@ import type {
   StorePort,
 } from "../../ports/store.js";
 
-export function defaultV1StateDir(): string {
-  const override = process.env["OWLGATE_STATE_DIR"]?.trim();
+export function defaultV1StateDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const override = env["OWLGATE_STATE_DIR"]?.trim();
   return override || join(homedir(), ".local", "state", "owlgate");
 }
 
-export function defaultV1DbPath(): string {
-  const override = process.env["OWLGATE_V1_DB_PATH"]?.trim();
-  return override || join(defaultV1StateDir(), "owlgate.v1.sqlite");
+export function defaultV1DbPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const override = env["OWLGATE_V1_DB_PATH"]?.trim();
+  return override || join(defaultV1StateDir(env), "owlgate.v1.sqlite");
 }
 
 const SCHEMA_SQL = `
@@ -170,8 +170,8 @@ export class SqliteV1Store implements StorePort {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
     this.ensureColumn("rounds", "cli_version", "TEXT");

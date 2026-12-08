@@ -9186,13 +9186,13 @@ function normalizeWorktreePath(input) {
 }
 
 // src/adapters/sqlite/store.ts
-function defaultV1StateDir() {
-  const override = process.env["OWLGATE_STATE_DIR"]?.trim();
+function defaultV1StateDir(env = process.env) {
+  const override = env["OWLGATE_STATE_DIR"]?.trim();
   return override || join(homedir(), ".local", "state", "owlgate");
 }
-function defaultV1DbPath() {
-  const override = process.env["OWLGATE_V1_DB_PATH"]?.trim();
-  return override || join(defaultV1StateDir(), "owlgate.v1.sqlite");
+function defaultV1DbPath(env = process.env) {
+  const override = env["OWLGATE_V1_DB_PATH"]?.trim();
+  return override || join(defaultV1StateDir(env), "owlgate.v1.sqlite");
 }
 var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
@@ -9327,8 +9327,8 @@ var SqliteV1Store = class {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
     this.ensureColumn("rounds", "cli_version", "TEXT");

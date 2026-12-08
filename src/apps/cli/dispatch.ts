@@ -1,4 +1,5 @@
 import type { CliOutput } from "../../contracts/index.js";
+import { defaultV1DbPath } from "../../adapters/sqlite/store.js";
 import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/index.js";
 import { errorOutput, okOutput, parseCliArgs } from "./args.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
@@ -71,7 +72,15 @@ export async function dispatchCli(
   argv: readonly string[],
   ctx: CliRuntimeContext,
 ): Promise<CliExecutionResult> {
-  const runtimeCtx: CliRuntimeContext = ctx.cliVersion ? ctx : { ...ctx, cliVersion: CLI_VERSION };
+  const envDbPath =
+    !ctx.v1DbPath && ctx.env && (ctx.env["OWLGATE_V1_DB_PATH"]?.trim() || ctx.env["OWLGATE_STATE_DIR"]?.trim())
+      ? defaultV1DbPath(ctx.env)
+      : undefined;
+  const runtimeCtx: CliRuntimeContext = {
+    ...ctx,
+    ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }),
+    ...(envDbPath ? { v1DbPath: envDbPath } : {}),
+  };
   const parsed = parseCliArgs(argv);
   const command = parsed.positionals[0] ?? "help";
 
