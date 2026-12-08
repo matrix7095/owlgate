@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -6,7 +8,6 @@ import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
-import { discoverOrcaModelCatalog, listOrcaWorktreeAgents } from "../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
 import {
@@ -14,11 +15,19 @@ import {
   decide,
   inferAuthorFamily,
   resolveReviewConfig,
+  type ChangedFileStat,
 } from "../../kernel/policy.js";
 import { assessRisk } from "../../kernel/risk.js";
+import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
-import { collectChangedFileStats } from "../cli/commands/policy-cmd.js";
-import { PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
+import {
+  listModelsViaOrca,
+  listWorktreeAgentsAsync,
+  PLUGIN_VERSION,
+  resolveLocalCliPath,
+  type ModelOptionView,
+  type RepoOptionView,
+} from "./orca-env.js";
 import type { DiagnosticLogEntry } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
 
@@ -221,6 +230,8 @@ export interface V1PanelSnapshot {
   readonly oracles: readonly OracleRowView[];
   readonly policy: PolicySummaryView;
   readonly prompts?: readonly PromptTemplateView[];
+  readonly dataStale?: boolean;
+  readonly lastSuccessAt?: string | null;
   readonly refreshedAt: string;
 }
 
@@ -1004,23 +1015,123 @@ export async function jumpToV1Session(
   return { ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE };
 }
 
-export function runV1PolicyTest(repoPath: string): PolicyTestView {
+function execGitAsync(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (err, stdout) =>
+      err ? reject(err) : resolvePromise(String(stdout)),
+    );
+  });
+}
+
+function parseNumstatZ(raw: string): ChangedFileStat[] {
+  const tokens = raw.split("\0");
+  const out: ChangedFileStat[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const parts = tokens[i]?.split("\t");
+    if (!parts || parts.length < 3) continue;
+    const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0] ?? "0", 10) || 0;
+    const deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1] ?? "0", 10) || 0;
+    const pathPart = parts.slice(2).join("\t");
+    const target = pathPart === "" ? ((i += 2), tokens[i] || tokens[i - 1]) : pathPart;
+    if (target) out.push({ path: target, added, deleted });
+  }
+  return out;
+}
+
+function countBufferLines(buf: Buffer): number {
+  if (buf.length === 0) return 0;
+  let count = 1;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0) return 0;
+    if (buf[i] === 0x0a) count += 1;
+  }
+  return buf[buf.length - 1] === 0x0a ? count - 1 : count;
+}
+
+async function collectChangedFileStatsAsync(repoRoot: string): Promise<readonly ChangedFileStat[]> {
+  const statusRaw = (await execGitAsync(repoRoot, ["status", "--porcelain"])).trim();
+  if (statusRaw.length > 0) {
+    const byPath = new Map<string, { added: number; deleted: number }>();
+    const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    const trackedRaw = await execGitAsync(repoRoot, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]);
+    for (const s of parseNumstatZ(trackedRaw)) {
+      const prev = byPath.get(s.path);
+      byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
+    }
+    const untrackedRaw = await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]);
+    for (const rel of untrackedRaw.split("\0").filter(Boolean)) {
+      if (byPath.has(rel)) continue;
+      const buf = await readFile(join(repoRoot, rel)).catch(() => Buffer.alloc(0));
+      byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
+    }
+    return Array.from(byPath.entries()).map(([path, s]) => ({ path, added: s.added, deleted: s.deleted }));
+  }
+  const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
+  const refMap = new Map<string, { readonly sym: string; readonly sha: string }>();
+  for (const line of allRefsRaw.split(/\r?\n/)) {
+    if (!line) continue;
+    const [ref, sym = "", sha = ""] = line.split("\t");
+    if (ref) refMap.set(ref, { sym, sha });
+  }
+  const ohSym = refMap.get("refs/remotes/origin/HEAD")?.sym ?? "";
+  let branch = ohSym.startsWith("refs/remotes/origin/") ? ohSym.slice("refs/remotes/origin/".length) : "";
+  if (!branch) branch = ["main", "master"].find((c) => refMap.has(`refs/heads/${c}`)) ?? ["main", "master"].find((c) => refMap.has(`refs/remotes/origin/${c}`)) ?? ((await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main");
+  let targetRef = branch;
+  if (!branch.includes("/")) {
+    let localSha = refMap.get(`refs/heads/${branch}`)?.sha ?? "";
+    let remoteSha = refMap.get(`refs/remotes/origin/${branch}`)?.sha ?? "";
+    if (!localSha && !remoteSha) {
+      const extra = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(objectname)", `refs/heads/${branch}`, `refs/remotes/origin/${branch}`]).catch(() => "");
+      for (const line of extra.split(/\r?\n/)) {
+        const [ref, sha = ""] = line.split("\t");
+        if (ref === `refs/heads/${branch}`) localSha = sha;
+        if (ref === `refs/remotes/origin/${branch}`) remoteSha = sha;
+      }
+    }
+    targetRef = remoteSha ? `refs/remotes/origin/${branch}` : branch;
+    if (localSha && remoteSha && localSha !== remoteSha) {
+      const localAnc = await execGitAsync(repoRoot, ["merge-base", "--is-ancestor", localSha, remoteSha]).then(() => true, () => false);
+      const remoteAnc = localAnc ? false : await execGitAsync(repoRoot, ["merge-base", "--is-ancestor", remoteSha, localSha]).then(() => true, () => false);
+      targetRef = remoteAnc ? branch : `refs/remotes/origin/${branch}`;
+    }
+  }
+  const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
+  return baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+}
+
+export async function runV1PolicyTest(
+  repoPath: string,
+  deps: {
+    readonly availableModels?: readonly ModelOptionView[];
+    readonly listModels?: () => Promise<readonly ModelOptionView[]>;
+    readonly listWorktreeAgents?: () => Promise<readonly OrcaWorktreeAgent[]>;
+  } = {},
+): Promise<PolicyTestView> {
   try {
-    const repoRoot = resolveRepoRoot(repoPath);
+    const repoRoot = (await execGitAsync(repoPath, ["rev-parse", "--show-toplevel"])).trim();
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) {
       return { ok: false, error: loaded.error };
     }
-    const changedFiles = collectChangedFileStats(repoRoot);
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
+    const [changedFiles, modelsList, wtAgents] = await Promise.all([
+      collectChangedFileStatsAsync(repoRoot),
+      deps.availableModels
+        ? Promise.resolve(deps.availableModels)
+        : deps.listModels
+          ? deps.listModels().catch(() => [] as readonly ModelOptionView[])
+          : listModelsViaOrca(null).then((r) => r.models).catch(() => [] as readonly ModelOptionView[]),
+      deps.listWorktreeAgents
+        ? deps.listWorktreeAgents().catch(() => [] as readonly OrcaWorktreeAgent[])
+        : listWorktreeAgentsAsync("current"),
+    ]);
     const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
-    const available = discoverOrcaModelCatalog().map((m) => ({
+    const available = modelsList.map((m) => ({
       agent: m.agent,
       model: m.model,
       family: m.family,
     }));
-    const wtAgents = listOrcaWorktreeAgents("current");
     const author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0];
     const authorAgent = author?.agent ?? null;
     const authorFamily = inferAuthorFamily(authorAgent, author?.model ?? null);
