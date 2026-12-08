@@ -262,6 +262,8 @@ export async function buildPairedEnvSnapshot(
     ? async (e: string) => ({
         repos: await options.ops!.listRepos!(e),
         hiddenPaths: [] as readonly string[],
+        ambiguousNames: [] as readonly string[],
+        fromWorkspaceFallback: false,
       })
     : (e: string) =>
         listPairedEnvReposWithMetaAsync(e, undefined, undefined, {
@@ -272,11 +274,17 @@ export async function buildPairedEnvSnapshot(
 
   const repoDiscovery = await listReposMeta(envName).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
-    return { repos: [] as readonly RepoOptionView[], hiddenPaths: [] as readonly string[] };
+    return {
+      repos: [] as readonly RepoOptionView[],
+      hiddenPaths: [] as readonly string[],
+      ambiguousNames: [] as readonly string[],
+      fromWorkspaceFallback: false,
+    };
   });
   const repos = repoDiscovery.repos;
   const hiddenPathsRaw = repoDiscovery.hiddenPaths;
   const hiddenPathsSet = new Set<string>(hiddenPathsRaw.map((p) => normRepoPathKey(p)).filter(Boolean));
+  const ambiguousNamesSet = new Set<string>(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
   const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
 
   const statusArgs = [
@@ -442,23 +450,57 @@ export async function buildPairedEnvSnapshot(
     );
   const effectiveHiddenPaths = new Set<string>(hiddenPathsSet);
   const effectiveHiddenRawPaths = [...hiddenPathsRaw];
+  const markHiddenPath = (rawPath: string) => {
+    const normP = normRepoPathKey(rawPath);
+    if (!normP || effectiveHiddenPaths.has(normP)) return;
+    effectiveHiddenPaths.add(normP);
+    effectiveHiddenRawPaths.push(rawPath);
+  };
+  const isStrictSubdirOf = (childPath: string, parentPath: string): boolean => {
+    const normChild = normRepoPathKey(childPath);
+    const normParent = normRepoPathKey(parentPath);
+    return (
+      Boolean(normChild && normParent) &&
+      normChild !== normParent &&
+      (normChild.startsWith(`${normParent}/`) || normChild.startsWith(`${normParent}\\`))
+    );
+  };
   const remoteReportedRepoRoot = "repoRoot" in data ? asStr(data["repoRoot"]) : undefined;
   const activeIsNonGitOrNestedSubdir = (() => {
     if (!effectiveRepo || !("repoRoot" in data)) return false;
     if (data["repoRoot"] === null) return true;
     if (!remoteReportedRepoRoot) return false;
-    const normEff = normRepoPathKey(effectiveRepo);
-    const normRep = normRepoPathKey(remoteReportedRepoRoot);
-    return (
-      normEff !== normRep &&
-      (normEff.startsWith(`${normRep}/`) || normEff.startsWith(`${normRep}\\`))
-    );
+    return isStrictSubdirOf(effectiveRepo, remoteReportedRepoRoot);
   })();
   if (effectiveRepo && (activeInheritsHidden || activeIsNonGitOrNestedSubdir)) {
-    const normEff = normRepoPathKey(effectiveRepo);
-    if (!effectiveHiddenPaths.has(normEff)) {
-      effectiveHiddenPaths.add(normEff);
-      effectiveHiddenRawPaths.push(effectiveRepo);
+    markHiddenPath(effectiveRepo);
+  }
+  // When project.list was unavailable and discovery fell back to workspace.list, confirm non-active
+  // candidates are exact Git repository roots so non-Git or nested folders cannot be offered for writes.
+  if (repoDiscovery.fromWorkspaceFallback && !isLegacyV0Cli && repos.length > 0) {
+    const normTarget = targetRepo ? normRepoPathKey(targetRepo) : "";
+    for (const r of repos) {
+      const normR = normRepoPathKey(r.path);
+      if (effectiveHiddenPaths.has(normR)) continue;
+      if (normTarget && normR === normTarget) {
+        if (activeIsNonGitOrNestedSubdir) markHiddenPath(r.path);
+        continue;
+      }
+      const probe = await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(
+        () => null,
+      );
+      if (!probe || probe.output === null) continue;
+      if (!probe.ok || probe.output.ok === false) {
+        markHiddenPath(r.path);
+        continue;
+      }
+      const reportedPath = asStr(probe.output.data?.["path"]);
+      if (reportedPath) {
+        const policyRoot = reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "");
+        if (policyRoot && isStrictSubdirOf(r.path, policyRoot)) {
+          markHiddenPath(r.path);
+        }
+      }
     }
   }
 
@@ -466,6 +508,7 @@ export async function buildPairedEnvSnapshot(
     activePolicyRepoPath,
     activeRepoOverride,
     hiddenPaths: effectiveHiddenPaths,
+    ambiguousNames: ambiguousNamesSet,
   });
 
   return {

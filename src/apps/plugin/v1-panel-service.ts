@@ -406,6 +406,7 @@ interface LocalWorkspacesScan {
   readonly coveredPaths: ReadonlySet<string>;
   readonly hiddenPaths: ReadonlySet<string>;
   readonly hiddenRawPaths: readonly string[];
+  readonly ambiguousNames: ReadonlySet<string>;
 }
 
 function isNonExactLocalGitRoot(dirPath: string): boolean {
@@ -433,6 +434,7 @@ async function listLocalWorkspacesSafe(
   const coveredPaths = new Set<string>();
   const hiddenPaths = new Set<string>();
   const hiddenRawPaths: string[] = [];
+  const ambiguousNames = new Set<string>();
   const addHidden = (rawPath: string | undefined) => {
     if (!rawPath?.trim()) return;
     const key = normRepoPathKey(rawPath);
@@ -519,6 +521,9 @@ async function listLocalWorkspacesSafe(
         for (const p of allLocalProjects) {
           const rn = projectRawName(p);
           if (rn) projectNameCounts.set(rn, (projectNameCounts.get(rn) ?? 0) + 1);
+        }
+        for (const [rn, cnt] of projectNameCounts.entries()) {
+          if (cnt > 1) ambiguousNames.add(rn);
         }
         const hiddenIds = new Set<string>();
         const hiddenUniqueNames = new Set<string>();
@@ -630,7 +635,7 @@ async function listLocalWorkspacesSafe(
       }
     }
   }
-  return { pathsById, repos, coveredPaths, hiddenPaths, hiddenRawPaths };
+  return { pathsById, repos, coveredPaths, hiddenPaths, hiddenRawPaths, ambiguousNames };
 }
 
 async function listWorkspacePathsByIdSafe(
@@ -836,6 +841,9 @@ export function saveLocalPolicyPatch(
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
   try {
     const repoRoot = resolveRepoRoot(repoPath);
+    if (isNonExactLocalGitRoot(repoPath)) {
+      return { ok: false, error: `所选目录 ${repoPath} 不是独立的 Git 仓库根目录。` };
+    }
     const policyPath = resolveEffectiveRepoPolicyPath(repoRoot);
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
@@ -1012,6 +1020,7 @@ export async function buildV1PanelSnapshot(
           coveredPaths: new Set<string>(),
           hiddenPaths: new Set<string>(),
           hiddenRawPaths: [] as readonly string[],
+          ambiguousNames: new Set<string>(),
         };
     const workspacePathsById = wsScan.pathsById;
 
@@ -1135,6 +1144,7 @@ export async function buildV1PanelSnapshot(
       activeRepoOverride: repoRoot ? activeHasRepoPolicy : undefined,
       coveredPaths: wsScan.coveredPaths,
       hiddenPaths: effectiveHiddenPaths,
+      ambiguousNames: wsScan.ambiguousNames,
     });
     const repos: RepoOptionView[] = reconciled.map((r) => ({
       ...r,

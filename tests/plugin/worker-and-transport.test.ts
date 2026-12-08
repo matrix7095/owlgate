@@ -43,7 +43,13 @@ import {
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
 import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
-import { mergeScopedPolicyOverlays } from "../../src/apps/plugin/policy-scope-store.js";
+import {
+  mergeScopedPolicyOverlays,
+  promoteLocalPolicyKeys,
+  saveLocalScopedPolicyPatch,
+  unsetLocalPolicyKeys,
+} from "../../src/apps/plugin/policy-scope-store.js";
+import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { buildV1PanelSnapshot, runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
@@ -3981,6 +3987,135 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(pairedNestedSnap.repos.map((r) => r.path)).toEqual(["/repos/git-app"]);
       expect(pairedNestedSnap.hiddenRepoPaths).toEqual(expect.arrayContaining(["/tmp/notes", "/repos/git-app/subdir"]));
+
+      // F3 (round 2a): Paired CLI project-setups with ALL setups hidden propagates worktree child aliases into hiddenPaths so child never becomes selectable
+      clearOrcaEnvCaches();
+      const hiddenCliMeta = await listPairedEnvReposWithMetaAsync("Gcp", "orca", async (_bin, args) => {
+        if (args[0] === "project" && args[1] === "setups") {
+          return {
+            ok: true,
+            result: {
+              setups: [
+                { id: "s-hid", projectId: "github:u/secret", hostId: "local", path: "/repos/secret", displayName: "secret", kind: "git", hidden: true, setupState: "ready" },
+              ],
+            },
+          };
+        }
+        if (args[0] === "worktree" && args[1] === "list") {
+          return {
+            ok: true,
+            result: {
+              worktrees: [
+                { id: "wt-s1", path: "/worktrees/secret/fix", project: "secret", projectId: "github:u/secret" },
+              ],
+            },
+          };
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      });
+      expect(hiddenCliMeta.repos).toEqual([]);
+      expect(hiddenCliMeta.hiddenPaths).toEqual(expect.arrayContaining(["/repos/secret", "/worktrees/secret/fix"]));
+      const hiddenCliReconciled = reconcileActiveRepoIntoProjects(hiddenCliMeta.repos, "/worktrees/secret/fix", {
+        activePolicyRepoPath: "/worktrees/secret/fix/.owlgate/policy.yaml",
+        activeRepoOverride: true,
+        hiddenPaths: new Set(hiddenCliMeta.hiddenPaths),
+      });
+      expect(hiddenCliReconciled).toEqual([]);
+
+      // F3 (round 2b): Visible + hidden same-name projects ("dup") preserve ambiguity through final reconciliation so opaque /worktrees/dup/fix cannot replace /repos/org-a/dup
+      clearOrcaEnvCaches();
+      const visibleHiddenDupApi: HostApiBridge = {
+        has: (m) => m === "project.list" || m === "workspace.list",
+        call: async (method) => {
+          if (method === "project.list") {
+            return {
+              projects: [
+                { id: "github:org-a/dup", name: "dup", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/org-a/dup" },
+                { id: "github:org-b/dup", name: "dup", kind: "git", hostId: "runtime:rt-gcp", path: "/repos/org-b/dup", hidden: true },
+              ],
+            };
+          }
+          if (method === "workspace.list") {
+            return {
+              workspaces: [{ id: "opaque-dup", hostId: "runtime:rt-gcp", path: "/worktrees/dup/fix" }],
+            };
+          }
+          throw new Error(`unexpected ${method}`);
+        },
+      };
+      const dupSnap = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts,
+        repoRoot: "/worktrees/dup/fix",
+        ops: {
+          hostApi: visibleHiddenDupApi,
+          resolveRuntimeId: () => "rt-gcp",
+          runRemote: async () =>
+            mkStatus({
+              ...baseOkPol,
+              source: "repo",
+              path: "/worktrees/dup/fix/.owlgate/policy.yaml",
+              layers: { ...baseOkPol.layers, repo: "/worktrees/dup/fix/.owlgate/policy.yaml" },
+            }),
+        },
+      });
+      expect(dupSnap.repos.find((r) => r.name === "dup")?.path).toBe("/repos/org-a/dup");
+
+      // F4 (round 2): project.list unavailable, working workspace.list with 1 Git root + 1 nested folder + 1 outside-Git folder, backed by real CLI status & config semantics
+      clearOrcaEnvCaches();
+      const wsOnlyApi: HostApiBridge = {
+        has: (m) => m === "workspace.list",
+        call: async () => ({
+          workspaces: [
+            { id: "w-git", hostId: "runtime:rt-gcp", path: realGit, name: "real-git" },
+            { id: "w-nest", hostId: "runtime:rt-gcp", path: realNested, name: "docs-folder" },
+            { id: "w-out", hostId: "runtime:rt-gcp", path: realOutside, name: "plain-notes" },
+          ],
+        }),
+      };
+      const cliEnv = {
+        OWLGATE_GLOBAL_POLICY_PATH: join(dir, "global.yaml"),
+        OWLGATE_V1_DB_PATH: join(dir, "cli.v1.sqlite"),
+      };
+      const runRealRemote = async (_env: string, args: readonly string[]) => {
+        const res = await runCli([...args, "--json"], { cwd: dir, env: cliEnv });
+        return { ok: res.exitCode === 0, output: res.output, ...(res.output.error ? { error: res.output.error.message } : {}) };
+      };
+      for (const activeCand of [realGit, realNested, realOutside]) {
+        clearOrcaEnvCaches();
+        const wsFallbackSnap = await buildPairedEnvSnapshot("Gcp", {
+          hostId: "env:Gcp",
+          hosts,
+          repoRoot: activeCand,
+          ops: {
+            hostApi: wsOnlyApi,
+            resolveRuntimeId: () => "rt-gcp",
+            runRemote: runRealRemote,
+          },
+        });
+        expect(wsFallbackSnap.repos.map((r) => r.path)).toEqual([realGit]);
+        expect(wsFallbackSnap.hiddenRepoPaths).toEqual(expect.arrayContaining([realNested, realOutside]));
+      }
+
+      // Neither nested folder nor outside-Git folder can target ancestor realGit through remote/CLI save, unset, or promote, or local scope mutations
+      const ancestorPolicyPath = join(realGit, ".owlgate", "policy.yaml");
+      mkdirSync(join(realGit, ".owlgate"), { recursive: true });
+      writeFileSync(ancestorPolicyPath, "review:\n  max_rounds: 6\n", "utf8");
+      const beforeAncestorRaw = readFileSync(ancestorPolicyPath, "utf8");
+
+      for (const badDir of [realNested, realOutside]) {
+        const setRes = await runCli(["config", "set", "--scope", "repo", "--repo-root", badDir, "review.max_rounds", "11", "--json"], { cwd: dir, env: cliEnv });
+        expect(setRes.exitCode).toBe(2);
+        const unsetRes = await runCli(["config", "unset", "--scope", "repo", "--repo-root", badDir, "review.max_rounds", "--json"], { cwd: dir, env: cliEnv });
+        expect(unsetRes.exitCode).toBe(2);
+        const promRes = await runCli(["config", "promote", "--repo-root", badDir, "review.max_rounds", "--json"], { cwd: dir, env: cliEnv });
+        expect(promRes.exitCode).toBe(2);
+
+        expect(saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: badDir, patch: { review: { max_rounds: 11 } }, env: cliEnv }).ok).toBe(false);
+        expect(unsetLocalPolicyKeys({ scope: "repo", repoRoot: badDir, keys: ["review.max_rounds"], env: cliEnv }).ok).toBe(false);
+        expect(promoteLocalPolicyKeys({ repoRoot: badDir, keys: ["review.max_rounds"], env: cliEnv }).ok).toBe(false);
+      }
+      expect(readFileSync(ancestorPolicyPath, "utf8")).toBe(beforeAncestorRaw);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

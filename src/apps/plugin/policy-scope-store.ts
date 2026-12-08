@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -152,6 +153,29 @@ function mapWriteResult(res: ReturnType<typeof applyPolicyPatch>): LocalMutation
     : { ok: false, error: res.error };
 }
 
+function resolveExactGitRepoRoot(dirPath: string): { readonly ok: true; readonly root: string } | { readonly ok: false; readonly error: string } {
+  try {
+    const resolved = resolveRepoRoot(dirPath);
+    let realHint = dirPath;
+    let realResolved = resolved;
+    try {
+      realHint = realpathSync(dirPath);
+      realResolved = realpathSync(resolved);
+    } catch {
+    }
+    const same =
+      process.platform === "win32"
+        ? realHint.replace(/\//g, "\\").toLowerCase() === realResolved.replace(/\//g, "\\").toLowerCase()
+        : realHint === realResolved;
+    if (!same) {
+      return { ok: false, error: `所选目录 ${dirPath} 位于 Git 仓库 ${resolved} 内部，不是独立的仓库根目录。` };
+    }
+    return { ok: true, root: resolved };
+  } catch {
+    return { ok: false, error: `所选目录 ${dirPath} 不是 Git 仓库根目录，无法写入仓库级策略。` };
+  }
+}
+
 export function saveLocalScopedPolicyPatch(opts: {
   readonly scope: PolicyScope;
   readonly repoRoot: string | null;
@@ -160,7 +184,12 @@ export function saveLocalScopedPolicyPatch(opts: {
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }): LocalMutationResult {
-  const repoRoot = opts.scope === "repo" && opts.repoRoot ? resolveRepoRoot(opts.repoRoot) : null;
+  let repoRoot: string | null = null;
+  if (opts.scope === "repo" && opts.repoRoot) {
+    const rr = resolveExactGitRepoRoot(opts.repoRoot);
+    if (!rr.ok) return { ok: false, error: rr.error };
+    repoRoot = rr.root;
+  }
   return mapWriteResult(
     applyPolicyPatch({
       scope: opts.scope,
@@ -181,7 +210,12 @@ export function unsetLocalPolicyKeys(opts: {
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }): LocalMutationResult {
-  const repoRoot = opts.scope === "repo" && opts.repoRoot ? resolveRepoRoot(opts.repoRoot) : null;
+  let repoRoot: string | null = null;
+  if (opts.scope === "repo" && opts.repoRoot) {
+    const rr = resolveExactGitRepoRoot(opts.repoRoot);
+    if (!rr.ok) return { ok: false, error: rr.error };
+    repoRoot = rr.root;
+  }
   return mapWriteResult(
     unsetPolicyKeys({
       scope: opts.scope,
@@ -204,8 +238,10 @@ export function promoteLocalPolicyKeys(opts: {
 }):
   | { readonly ok: true; readonly globalPath: string; readonly repoPath: string }
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string } {
+  const rr = resolveExactGitRepoRoot(opts.repoRoot);
+  if (!rr.ok) return { ok: false, error: rr.error };
   const res = promotePolicyKeys({
-    repoRoot: resolveRepoRoot(opts.repoRoot),
+    repoRoot: rr.root,
     keys: opts.keys,
     ...(opts.expectRepoHash !== undefined ? { expectRepoHash: opts.expectRepoHash } : {}),
     ...(opts.expectGlobalHash !== undefined ? { expectGlobalHash: opts.expectGlobalHash } : {}),
