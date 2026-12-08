@@ -69,10 +69,16 @@ export function handleCheckPush(
 
   const targets =
     nonDeleteUpdates.length > 0
-      ? nonDeleteUpdates.map((u) => ({
-          targetHeadSha: u.localSha,
-          ...(u.remoteSha && u.remoteSha !== ZERO_SHA ? { targetBaseSha: u.remoteSha } : {}),
-        }))
+      ? nonDeleteUpdates.map((u) => {
+          const targetBranch = u.localRef.startsWith("refs/heads/")
+            ? u.localRef.slice("refs/heads/".length)
+            : undefined;
+          return {
+            targetHeadSha: u.localSha,
+            ...(u.remoteSha && u.remoteSha !== ZERO_SHA ? { targetBaseSha: u.remoteSha } : {}),
+            ...(targetBranch ? { targetBranch } : {}),
+          };
+        })
       : [{}];
 
   const warnings: string[] = [];

@@ -12174,6 +12174,33 @@ function isLinesConditionSubset(prevExpr, nextExpr) {
   if (next[0] > next[1]) return true;
   return prev[0] <= next[0] && next[1] <= prev[1];
 }
+function isGlobPatternCovered(prevPattern, nextPattern) {
+  if (prevPattern === nextPattern) return true;
+  if (prevPattern.endsWith("/**")) {
+    const prefix = prevPattern.slice(0, -2);
+    if (!/[*?[\]{}!]/.test(prefix) && !nextPattern.includes("..") && !/[{}!]/.test(nextPattern) && nextPattern.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+function canonicalRuleSignature(rule) {
+  const thenSig = {
+    action: rule.then.action,
+    effort: rule.then.effort ?? null,
+    model: rule.then.model ?? null
+  };
+  if ("default" in rule) return JSON.stringify({ kind: "default", then: thenSig });
+  return JSON.stringify({
+    kind: "when",
+    event: rule.when.event ?? null,
+    risk: rule.when.risk ?? null,
+    lines_changed: rule.when.lines_changed ?? null,
+    only: Boolean(rule.when.only),
+    paths: rule.when.paths ? [...rule.when.paths].sort() : null,
+    then: thenSig
+  });
+}
 function isSkipRuleCovered(prev, next) {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
   if ("default" in prev && "default" in next) return true;
@@ -12182,7 +12209,7 @@ function isSkipRuleCovered(prev, next) {
   if (prev.when.risk !== void 0 && prev.when.risk !== next.when.risk) return false;
   if (!isLinesConditionSubset(prev.when.lines_changed, next.when.lines_changed)) return false;
   if (prev.when.only && !next.when.only) return false;
-  if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((p) => prev.when.paths.includes(p)))) {
+  if (prev.when.paths !== void 0 && (next.when.paths === void 0 || !next.when.paths.every((np) => prev.when.paths.some((pp) => isGlobPatternCovered(pp, np))))) {
     return false;
   }
   return true;
@@ -12192,10 +12219,10 @@ function hasAddedOrBroadenedSkipRule(previous, next) {
     const nr = next.rules[ni];
     if (nr.then.action !== "skip") continue;
     const nextBeforeNonSkip = new Set(
-      next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map((r) => JSON.stringify(r))
+      next.rules.slice(0, ni).filter((r) => r.then.action !== "skip").map(canonicalRuleSignature)
     );
     const covered = previous.rules.some(
-      (pr, pi) => isSkipRuleCovered(pr, nr) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((r) => nextBeforeNonSkip.has(JSON.stringify(r)))
+      (pr, pi) => isSkipRuleCovered(pr, nr) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((r) => nextBeforeNonSkip.has(canonicalRuleSignature(r)))
     );
     if (!covered) return true;
   }
@@ -12487,32 +12514,9 @@ function evaluateLocalReviewGate(input) {
     }
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
     const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
-    const branch = revOut[1]?.trim() || resolveCurrentBranch(repoRoot);
+    const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
-    const resolveGateBaseSha = () => {
-      if (input.targetBaseSha) {
-        try {
-          return runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
-        } catch {
-          return null;
-        }
-      }
-      return resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
-    };
-    const isGitAncestor = (anc, desc) => {
-      try {
-        runGit(repoRoot, ["merge-base", "--is-ancestor", anc, desc]);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    let cachedBaseSha;
-    const getGateBaseSha = () => {
-      if (cachedBaseSha === void 0) cachedBaseSha = resolveGateBaseSha();
-      return cachedBaseSha;
-    };
     if (dbPath === ":memory:" || existsSync6(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
@@ -12525,19 +12529,13 @@ function evaluateLocalReviewGate(input) {
           let reviewedCoversPush = latest.status === "pass";
           if (!reviewedCoversPush && latest.status === "skipped") {
             const round = store.getRound(latest.caseId, latest.round);
-            let isPolicySkip = false;
             if (round?.result) {
               try {
-                isPolicySkip = JSON.parse(round.result).policySkip === true;
+                const parsed = JSON.parse(round.result);
+                reviewedCoversPush = parsed.skipped === true && parsed.policySkip !== true;
               } catch {
-                isPolicySkip = false;
+                reviewedCoversPush = false;
               }
-            }
-            if (!isPolicySkip) {
-              reviewedCoversPush = true;
-            } else {
-              const requiredBase = getGateBaseSha();
-              reviewedCoversPush = requiredBase !== null && latest.baseSha !== null && (latest.baseSha === requiredBase || isGitAncestor(latest.baseSha, requiredBase) && isGitAncestor(requiredBase, headSha));
             }
           }
           if (reviewedCoversPush) {
@@ -12553,7 +12551,16 @@ function evaluateLocalReviewGate(input) {
         store.close();
       }
     }
-    const baseSha = getGateBaseSha();
+    let baseSha;
+    if (input.targetBaseSha) {
+      try {
+        baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+      } catch {
+        baseSha = null;
+      }
+    } else {
+      baseSha = resolveReviewBaseSha(repoRoot, headSha, void 0, branch);
+    }
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();

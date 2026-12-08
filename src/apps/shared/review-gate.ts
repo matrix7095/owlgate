@@ -25,6 +25,7 @@ export interface ReviewGateInput {
   readonly v1DbPath?: string;
   readonly targetHeadSha?: string;
   readonly targetBaseSha?: string;
+  readonly targetBranch?: string;
 }
 
 export interface ReviewGateResult {
@@ -71,33 +72,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
 
     const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
     const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
-    const branch = revOut[1]?.trim() || resolveCurrentBranch(repoRoot);
+    const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
-
-    const resolveGateBaseSha = (): string | null => {
-      if (input.targetBaseSha) {
-        try {
-          return runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
-        } catch {
-          return null;
-        }
-      }
-      return resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
-    };
-    const isGitAncestor = (anc: string, desc: string): boolean => {
-      try {
-        runGit(repoRoot, ["merge-base", "--is-ancestor", anc, desc]);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    let cachedBaseSha: string | null | undefined;
-    const getGateBaseSha = (): string | null => {
-      if (cachedBaseSha === undefined) cachedBaseSha = resolveGateBaseSha();
-      return cachedBaseSha;
-    };
 
     if (dbPath === ":memory:" || existsSync(dbPath)) {
       const store = new SqliteV1Store(dbPath);
@@ -112,24 +89,16 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         if (latest && latest.lastReviewedSha === headSha) {
           let reviewedCoversPush = latest.status === "pass";
           if (!reviewedCoversPush && latest.status === "skipped") {
+            // Only honor explicit user `--skip --reason` records directly; policy auto-skips
+            // are always re-evaluated below against the exact push range and event.
             const round = store.getRound(latest.caseId, latest.round);
-            let isPolicySkip = false;
             if (round?.result) {
               try {
-                isPolicySkip = (JSON.parse(round.result) as { policySkip?: unknown }).policySkip === true;
+                const parsed = JSON.parse(round.result) as { skipped?: unknown; policySkip?: unknown };
+                reviewedCoversPush = parsed.skipped === true && parsed.policySkip !== true;
               } catch {
-                isPolicySkip = false;
+                reviewedCoversPush = false;
               }
-            }
-            if (!isPolicySkip) {
-              reviewedCoversPush = true;
-            } else {
-              const requiredBase = getGateBaseSha();
-              reviewedCoversPush =
-                requiredBase !== null &&
-                latest.baseSha !== null &&
-                (latest.baseSha === requiredBase ||
-                  (isGitAncestor(latest.baseSha, requiredBase) && isGitAncestor(requiredBase, headSha)));
             }
           }
           if (reviewedCoversPush) {
@@ -147,7 +116,16 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     }
 
     // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
-    const baseSha = getGateBaseSha();
+    let baseSha: string | null;
+    if (input.targetBaseSha) {
+      try {
+        baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
+      } catch {
+        baseSha = null;
+      }
+    } else {
+      baseSha = resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
+    }
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();
