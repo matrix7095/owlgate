@@ -1380,7 +1380,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(winCopied[0]).toContain("npm install -g owlgate@1.1.3;");
     expect(winCopied[0]).toContain("& $g version");
     expect(winCopied[0]).toContain("rem owlgate-plugin-shim");
+    expect(winCopied[0]).toContain('set `"PATH=$nd;%PATH%`"');
     expect(winCopied[0]).toContain('call `"$g`" %*');
+    expect(winCopied[0]).toContain('$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32');
     expect(winCopied[0]).not.toMatch(/Remove-Item[^}]+owlgate\.cmd/i);
   });
 
