@@ -1366,6 +1366,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const hostApiTxt = collectText((await openSys({ ...remoteSnap, connectionStats: { ...remoteSnap.connectionStats!, transport: "host_api", spawnsPerCall: 0 } })).Panel());
     expect(hostApiTxt).toContain("进程内调用（0 进程/次）");
+
+    // Windows paired host upgrade command must verify the installed CLI via `& $g version`,
+    // check `rem owlgate-plugin-shim` before touching %LOCALAPPDATA%\owlgate\owlgate.cmd,
+    // and never unconditionally remove user-owned owlgate.cmd.
+    const winCopied: string[] = [];
+    const hWin = await openSys(
+      { ...remoteSnap, connectionStats: { ...remoteSnap.connectionStats!, platform: "win32" } },
+      { "diagnostics.copy": (p) => { winCopied.push(String((p as { text?: string })?.text ?? "")); return { ok: true }; } },
+    );
+    (findNodes(hWin.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "复制升级命令")[0]!.props["onPress"] as () => void)();
+    await Promise.resolve();
+    expect(winCopied[0]).toContain("npm install -g owlgate@1.1.3;");
+    expect(winCopied[0]).toContain("& $g version");
+    expect(winCopied[0]).toContain("rem owlgate-plugin-shim");
+    expect(winCopied[0]).toContain('call `"$g`" %*');
+    expect(winCopied[0]).not.toMatch(/Remove-Item[^}]+owlgate\.cmd/i);
   });
 
   it("supports Settings scope grouping, dirty guard, candidate cards, inheritance actions, and POLICY_CONFLICT reload", async () => {
