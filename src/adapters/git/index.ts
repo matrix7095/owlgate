@@ -51,27 +51,37 @@ export function resolveRepoRoot(cwd: string): string {
   return runGit(cwd, ["rev-parse", "--show-toplevel"]);
 }
 
-export function resolveDefaultBranch(cwd: string): string {
+export function resolveDefaultBranch(cwd: string, fallbackBranch?: string): string {
   try {
-    const sym = runGit(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
-    const name = sym.replace(/^refs\/remotes\/origin\//, "");
-    if (name) return name;
+    const raw = runGit(cwd, [
+      "for-each-ref",
+      "--format=%(refname)\t%(symref)",
+      "refs/remotes/origin/HEAD",
+      "refs/heads/main",
+      "refs/heads/master",
+      "refs/remotes/origin/main",
+      "refs/remotes/origin/master",
+    ]);
+    const refs = new Map<string, string>();
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const [refname, symref = ""] = line.split("\t");
+      if (refname) refs.set(refname, symref);
+    }
+    const originHead = refs.get("refs/remotes/origin/HEAD");
+    if (originHead?.startsWith("refs/remotes/origin/")) {
+      const name = originHead.slice("refs/remotes/origin/".length);
+      if (name) return name;
+    }
+    for (const candidate of ["main", "master"]) {
+      if (refs.has(`refs/heads/${candidate}`)) return candidate;
+    }
+    for (const candidate of ["main", "master"]) {
+      if (refs.has(`refs/remotes/origin/${candidate}`)) return candidate;
+    }
   } catch {
   }
-  for (const candidate of ["main", "master"]) {
-    try {
-      runGit(cwd, ["rev-parse", "--verify", "-q", `refs/heads/${candidate}`]);
-      return candidate;
-    } catch {
-    }
-  }
-  for (const candidate of ["main", "master"]) {
-    try {
-      runGit(cwd, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${candidate}`]);
-      return candidate;
-    } catch {
-    }
-  }
+  if (fallbackBranch) return fallbackBranch;
   try {
     return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
   } catch {
@@ -224,21 +234,31 @@ function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: 
 
 export function resolveDefaultTargetRef(repoRoot: string, targetRef: string): string {
   if (targetRef.includes("/")) return targetRef;
+  const localRef = `refs/heads/${targetRef}`;
   const remoteRef = `refs/remotes/origin/${targetRef}`;
   const shortRemoteRef = `origin/${targetRef}`;
   let localSha: string | null = null;
   let remoteSha: string | null = null;
   try {
-    localSha = runGit(repoRoot, ["rev-parse", "--verify", `refs/heads/${targetRef}^{commit}`]);
+    const raw = runGit(repoRoot, [
+      "for-each-ref",
+      "--format=%(refname)\t%(objectname)",
+      localRef,
+      remoteRef,
+    ]);
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const [refname, sha] = line.split("\t");
+      if (refname === localRef && sha) localSha = sha;
+      if (refname === remoteRef && sha) remoteSha = sha;
+    }
   } catch {
+  }
+  if (!localSha && !remoteSha) {
     try {
       localSha = runGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`]);
     } catch {
     }
-  }
-  try {
-    remoteSha = runGit(repoRoot, ["rev-parse", "--verify", `${remoteRef}^{commit}`]);
-  } catch {
   }
   if (localSha && remoteSha) {
     if (localSha === remoteSha) return targetRef;

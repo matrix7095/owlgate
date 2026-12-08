@@ -101,7 +101,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     }
 
     // Pure local policy check: allow if policy returns `skip` (zero network / zero Orca calls).
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha);
+    const baseSha = resolveReviewBaseSha(repoRoot, headSha, undefined, branch);
     if (baseSha) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();

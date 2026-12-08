@@ -33,6 +33,7 @@ export function resolveReviewBaseSha(
   repoRoot: string,
   headSha: string,
   explicitBase?: string,
+  knownBranch?: string,
 ): string | null {
   if (explicitBase) {
     try {
@@ -41,17 +42,19 @@ export function resolveReviewBaseSha(
       return null;
     }
   }
-  const defaultBranch = resolveDefaultBranch(repoRoot);
+  const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
+  const defaultBranch = resolveDefaultBranch(repoRoot, currentBranch);
   const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
-  try {
-    const mb = getMergeBase(repoRoot, targetRef, "HEAD");
-    if (mb && mb !== headSha) return mb;
-  } catch {
+  if (targetRef !== currentBranch) {
+    try {
+      const mb = getMergeBase(repoRoot, targetRef, "HEAD");
+      if (mb && mb !== headSha) return mb;
+    } catch {
+    }
   }
-  const currentBranch = resolveCurrentBranch(repoRoot);
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try {
-      return runGit(repoRoot, ["rev-parse", "HEAD~1"]);
+      return runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD~1"]);
     } catch {
       return null;
     }
