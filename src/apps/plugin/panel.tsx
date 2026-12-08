@@ -1168,14 +1168,21 @@ export default function Panel() {
     );
   };
 
-  const renderFieldActions = (keys: readonly string[], disabled: boolean) => {
+  const renderFieldActions = (keys: readonly string[], disabled: boolean, label?: string) => {
     if (isGlobalScope || !keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return null;
     const actionDisabled = disabled || isDirty || scopeLoading;
     const tip = isDirty ? "请先保存或撤销当前修改" : undefined;
-    return (
+    const buttons = (
       <Row gap="xs">
         <Button size="xs" variant="ghost" disabled={actionDisabled} {...(tip ? { tooltip: tip } : {})} onPress={() => handleUnsetKeys(keys)}>恢复继承</Button>
         <Button size="xs" variant="ghost" disabled={actionDisabled} {...(tip ? { tooltip: tip } : {})} onPress={() => handlePromoteKeys(keys)}>设为全局默认</Button>
+      </Row>
+    );
+    if (!label) return buttons;
+    return (
+      <Row justify="between" align="center" gap="xs">
+        <Box shrink={false}><Text size="xs" muted>{label}</Text></Box>
+        {buttons}
       </Row>
     );
   };
@@ -1453,7 +1460,8 @@ export default function Panel() {
             />
           </Box>
         </Row>
-        {renderFieldActions([`roles.${role}`, `cross_family.${role}`], locked)}
+        {renderFieldActions([`roles.${role}`], locked, "模型列表已覆盖")}
+        {renderFieldActions([`cross_family.${role}`], locked, "跨家族已覆盖")}
 
         {list.map((cand, idx) => {
           const isOpen = Boolean(

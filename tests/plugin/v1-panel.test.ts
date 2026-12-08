@@ -5,6 +5,8 @@ import { transformSync } from "esbuild";
 import type { OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it } from "vitest";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
+import { loadPolicy } from "../../src/adapters/fs/policy.js";
+import { promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { formatModelCatalogWarning } from "../../src/apps/plugin/orca-env.js";
 import { formatPolicyRuleZh } from "../../src/apps/plugin/policy-format.js";
@@ -1699,5 +1701,156 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(remoteSnap.reviewers[0]?.totalTokens).toBe(55_000);
     expect(remoteSnap.reviewers[1]?.durationMs).toBe(180_000);
     expect(remoteSnap.reviewers[1]?.totalTokens).toBe(31_200);
+  });
+
+  it("targets roles.<role> and cross_family.<role> independently for restore/promote on local and paired hosts (F1 regression)", async () => {
+    for (const hostId of ["local", "env:Gcp"] as const) {
+      const unsetPayloads: Array<{ readonly keys: readonly string[]; readonly hostId: string }> = [];
+      const promotePayloads: Array<{ readonly keys: readonly string[]; readonly hostId: string }> = [];
+      const bothOverriddenPol = {
+        source: "repo" as const,
+        path: "/repo-ov/.owlgate/policy.yaml",
+        enforce: true,
+        reviewerFamily: "require_cross" as const,
+        crossFamily: { reviewer: "require_cross" as const, oracle: "require_cross" as const },
+        fieldSources: {
+          enforce: "global" as const,
+          "roles.reviewer": "repo" as const,
+          "cross_family.reviewer": "repo" as const,
+          "roles.oracle": "repo" as const,
+          "cross_family.oracle": "repo" as const,
+        },
+        hashes: { global: "hash-g1", repo: "hash-r1" },
+        review: {
+          reviewer_family: "require_cross" as const,
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      };
+      const snap: V1PanelSnapshot = {
+        hostId,
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+        ],
+        repos: [{ path: "/repo-ov", name: "overridden", hasOverride: true }],
+        repoRoot: "/repo-ov",
+        pluginVersion: "1.7.0",
+        cliVersion: "1.7.0",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        paused: false,
+        reviewers: [],
+        oracles: [],
+        policy: bothOverriddenPol,
+        refreshedAt: "2026-12-08T00:00:00Z",
+      };
+      const h = loadV1PanelHarness({
+        "v1.workspaceHost": () => ({ hostId, workspaceId: "ws", repoRoot: "/repo-ov" }),
+        "v1.snapshot": () => snap,
+        "v1.models.list": () => ({ ok: true, hostId, models: [] }),
+        "v1.config.show": () => ({ ok: true, scope: "repo", policy: bothOverriddenPol }),
+        "v1.config.unset": (p) => {
+          const req = p as { hostId: string; keys: readonly string[] };
+          unsetPayloads.push({ hostId: req.hostId, keys: req.keys });
+          return { ok: true, message: "已恢复继承全局设置", policy: bothOverriddenPol };
+        },
+        "v1.config.promote": (p) => {
+          const req = p as { hostId: string; keys: readonly string[] };
+          promotePayloads.push({ hostId: req.hostId, keys: req.keys });
+          return { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: bothOverriddenPol };
+        },
+      });
+      h.setup({ subscriptions: [] });
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+      await Promise.resolve(); await Promise.resolve();
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+      await Promise.resolve(); await Promise.resolve();
+
+      const tree = h.Panel();
+      const restoreBtns = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "恢复继承");
+      const promoteBtns = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "设为全局默认");
+      expect(restoreBtns).toHaveLength(4);
+      expect(promoteBtns).toHaveLength(4);
+
+      for (const btn of restoreBtns) await (btn.props["onPress"] as () => Promise<void>)();
+      for (const btn of promoteBtns) await (btn.props["onPress"] as () => Promise<void>)();
+
+      const expectedKeys = [["roles.reviewer"], ["cross_family.reviewer"], ["roles.oracle"], ["cross_family.oracle"]];
+      expect(unsetPayloads).toEqual(expectedKeys.map((keys) => ({ hostId, keys })));
+      expect(promotePayloads).toEqual(expectedKeys.map((keys) => ({ hostId, keys })));
+    }
+
+    // End-to-end disk check: restoring roles.reviewer preserves repo require_cross; promoting roles.reviewer leaves global any unchanged
+    const base = mkdtempSync(join(tmpdir(), "owlgate-f1-disk-"));
+    try {
+      const globalPath = join(base, "global-policy.yaml");
+      const repoRoot = join(base, "repo");
+      mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
+      const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+      writeFileSync(
+        globalPath,
+        [
+          "version: 1",
+          "cross_family:",
+          "  reviewer: any",
+          "roles:",
+          "  reviewer:",
+          "    - agent: claude",
+          "      model: claude-opus-5-5",
+          "      effort: high",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const repoYaml = [
+        "version: 1",
+        "cross_family:",
+        "  reviewer: require_cross",
+        "roles:",
+        "  reviewer:",
+        "    - agent: codex",
+        "      model: gpt-6.2-astra",
+        "      effort: high",
+        "",
+      ].join("\n");
+      const repoPolicyPath = join(repoRoot, ".owlgate", "policy.yaml");
+      writeFileSync(repoPolicyPath, repoYaml, "utf8");
+
+      const unsetRes = unsetPolicyKeys({ repoRoot, scope: "repo", keys: ["roles.reviewer"], env });
+      expect(unsetRes.ok).toBe(true);
+      const afterUnset = loadPolicy(repoRoot, { env });
+      expect(afterUnset.ok).toBe(true);
+      if (afterUnset.ok) {
+        expect(afterUnset.policy.cross_family?.reviewer).toBe("require_cross");
+        expect(afterUnset.fieldSources["cross_family.reviewer"]).toBe("repo");
+        expect(afterUnset.fieldSources["roles.reviewer"]).toBe("global");
+      }
+
+      // Restore repo fixture and verify promoting roles.reviewer keeps global cross_family.reviewer = any
+      writeFileSync(repoPolicyPath, repoYaml, "utf8");
+      const promoteRes = promotePolicyKeys({ repoRoot, keys: ["roles.reviewer"], env });
+      expect(promoteRes.ok).toBe(true);
+      const globalRaw = readFileSync(globalPath, "utf8");
+      expect(globalRaw).toContain("gpt-6.2-astra");
+      expect(globalRaw).toContain("reviewer: any");
+      expect(globalRaw).not.toContain("require_cross");
+      const afterPromote = loadPolicy(repoRoot, { env });
+      expect(afterPromote.ok).toBe(true);
+      if (afterPromote.ok) {
+        expect(afterPromote.policy.cross_family?.reviewer).toBe("require_cross");
+        expect(afterPromote.fieldSources["cross_family.reviewer"]).toBe("repo");
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
