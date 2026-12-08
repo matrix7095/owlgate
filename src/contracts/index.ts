@@ -5,12 +5,13 @@ export * from "./types.generated.js";
 import {
   validateCliOutput as raw_validateCliOutput,
   validateOracleConclusion as raw_validateOracleConclusion,
+  validateOwlGatePolicyOverlay as raw_validateOwlGatePolicyOverlay,
   validateOwlGatePolicy as raw_validateOwlGatePolicy,
   validateReviewerConclusion as raw_validateReviewerConclusion,
   type RawValidationError,
   type RawValidator,
 } from "./validators.generated.mjs";
-import type { CliOutput, OracleConclusion, OwlGatePolicy, ReviewerConclusion } from "./types.generated.js";
+import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion } from "./types.generated.js";
 
 export interface ContractValidationIssue {
   readonly path: string;
@@ -56,6 +57,10 @@ export function validateOracleConclusion(input: unknown): ContractValidationResu
   return runValidator(raw_validateOracleConclusion, input);
 }
 
+export function validateOwlGatePolicyOverlay(input: unknown): ContractValidationResult<OwlGatePolicyOverlay> {
+  return runValidator(raw_validateOwlGatePolicyOverlay, input);
+}
+
 export function validateOwlGatePolicy(input: unknown): ContractValidationResult<OwlGatePolicy> {
   return runValidator(raw_validateOwlGatePolicy, input);
 }
@@ -64,4 +69,4 @@ export function validateReviewerConclusion(input: unknown): ContractValidationRe
   return runValidator(raw_validateReviewerConclusion, input);
 }
 
-export const CONTRACTS_SCHEMA_DIGEST = "111d0b33d9228c43b672d0ec208ee23927dade677d4b1e9efa5e8a7266af475f";
+export const CONTRACTS_SCHEMA_DIGEST = "ef549cb804274b1646fbbcbb84aba06aa9a57124349ee73e2873e915714efba9";

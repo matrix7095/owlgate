@@ -32,11 +32,11 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
         policyDiff: {
           previous: {
             ...loaded.policy,
-            review: { ...loaded.policy.review, reviewer_family: "require_cross" },
+            cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
           },
           next: {
             ...loaded.policy,
-            review: { ...loaded.policy.review, reviewer_family: "any" },
+            cross_family: { reviewer: "any", oracle: "prefer_cross" },
           },
         },
         modelProposedTier: "L0",
@@ -46,6 +46,37 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     );
     expect(res2.tier).toBe("L2");
     expect(res2.autoDecisionAllowed).toBe(false);
+
+    const { cross_family: _omit, ...legacyBase } = loaded.policy;
+    const resLegacy = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...legacyBase, review: { ...loaded.policy.review, reviewer_family: "require_cross" } },
+          next: { ...legacyBase, review: { ...loaded.policy.review, reviewer_family: "any" } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(resLegacy.tier).toBe("L2");
+    expect(resLegacy.autoDecisionAllowed).toBe(false);
+
+    const resOracle = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, cross_family: { reviewer: "prefer_cross", oracle: "require_cross" } },
+          next: { ...loaded.policy, cross_family: { reviewer: "prefer_cross", oracle: "any" } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(resOracle.tier).toBe("L2");
+    expect(resOracle.autoDecisionAllowed).toBe(false);
 
     const res3 = assessRisk(
       { changedPaths: ["policy/l2-rules.yaml"], modelProposedTier: "L0" },

@@ -12,6 +12,20 @@
     "enforce": {
       "type": "boolean"
     },
+    "cross_family": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reviewer": {
+          "type": "string",
+          "enum": ["prefer_cross", "require_cross", "any"]
+        },
+        "oracle": {
+          "type": "string",
+          "enum": ["prefer_cross", "require_cross", "any"]
+        }
+      }
+    },
     "roles": {
       "type": "object",
       "additionalProperties": false,
@@ -86,6 +100,9 @@
         "effort": {
           "type": "string",
           "enum": ["low", "medium", "high", "xhigh"]
+        },
+        "enabled": {
+          "type": "boolean"
         }
       }
     },

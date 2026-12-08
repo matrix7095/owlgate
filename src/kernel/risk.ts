@@ -74,13 +74,13 @@ const FAMILY_STRICTNESS: Readonly<Record<"any" | "prefer_cross" | "require_cross
   require_cross: 2,
 };
 
-function hasL2HumanGuardRule(policy: OwlGatePolicy): boolean {
+export function hasL2HumanGuardRule(policy: OwlGatePolicy): boolean {
   return policy.rules.some(
     (rule) => "when" in rule && rule.when.risk === "L2" && rule.then.action === "human",
   );
 }
 
-function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] {
+export function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) {
     reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -90,10 +90,21 @@ function detectPolicyRelaxation(diff: PolicyRelaxationInput): readonly string[] 
   if (prevEnforce && !nextEnforce) {
     reasons.push("gate-relaxation: enforce disabled (true -> false)");
   }
-  const prevFamily = diff.previous.review?.reviewer_family ?? "prefer_cross";
-  const nextFamily = diff.next.review?.reviewer_family ?? "prefer_cross";
-  if (FAMILY_STRICTNESS[nextFamily] < FAMILY_STRICTNESS[prevFamily]) {
-    reasons.push(`gate-relaxation: reviewer_family weakened (${prevFamily} -> ${nextFamily})`);
+  const prevReviewerFamily =
+    diff.previous.cross_family?.reviewer ?? diff.previous.review?.reviewer_family ?? "prefer_cross";
+  const nextReviewerFamily =
+    diff.next.cross_family?.reviewer ?? diff.next.review?.reviewer_family ?? "prefer_cross";
+  if (FAMILY_STRICTNESS[nextReviewerFamily] < FAMILY_STRICTNESS[prevReviewerFamily]) {
+    reasons.push(
+      `gate-relaxation: cross_family.reviewer weakened (${prevReviewerFamily} -> ${nextReviewerFamily})`,
+    );
+  }
+  const prevOracleFamily = diff.previous.cross_family?.oracle ?? "prefer_cross";
+  const nextOracleFamily = diff.next.cross_family?.oracle ?? "prefer_cross";
+  if (FAMILY_STRICTNESS[nextOracleFamily] < FAMILY_STRICTNESS[prevOracleFamily]) {
+    reasons.push(
+      `gate-relaxation: cross_family.oracle weakened (${prevOracleFamily} -> ${nextOracleFamily})`,
+    );
   }
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) {
     reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");

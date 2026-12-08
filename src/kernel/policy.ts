@@ -12,6 +12,23 @@ import type { GlobMatcher, RiskTier } from "./risk.js";
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
 
 export type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
+export type CrossFamilyMode = ReviewerFamilyMode;
+
+export interface ResolvedCrossFamilyConfig {
+  readonly reviewer: CrossFamilyMode;
+  readonly oracle: CrossFamilyMode;
+}
+
+export const DEFAULT_CROSS_FAMILY_CONFIG: ResolvedCrossFamilyConfig = {
+  reviewer: "prefer_cross",
+  oracle: "prefer_cross",
+};
+
+export interface OraclePickOptions {
+  readonly authorFamily?: string | null;
+  readonly avoidFamily?: string | null;
+  readonly overrideEffort?: OrcaEffort;
+}
 
 export interface ChangedFileStat {
   readonly path: string;
@@ -91,10 +108,20 @@ export const DEFAULT_REVIEW_CONFIG: ResolvedReviewConfig = {
   timeout_minutes: 30,
 };
 
+export function resolveCrossFamilyConfig(policy: OwlGatePolicy): ResolvedCrossFamilyConfig {
+  return {
+    reviewer:
+      policy.cross_family?.reviewer ??
+      policy.review?.reviewer_family ??
+      DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
+    oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle,
+  };
+}
+
 export function resolveReviewConfig(policy: OwlGatePolicy): ResolvedReviewConfig {
   const r = policy.review;
   return {
-    reviewer_family: r?.reviewer_family ?? DEFAULT_REVIEW_CONFIG.reviewer_family,
+    reviewer_family: resolveCrossFamilyConfig(policy).reviewer,
     arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
     max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
     rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
@@ -178,14 +205,31 @@ function describeRule(rule: PolicyRule, ruleIndex: number): string {
   return `命中规则 #${ruleIndex}（${parts.join(", ")}）`;
 }
 
+function normalizeFamily(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.length > 0 && trimmed !== "unknown" ? trimmed : null;
+}
+
 export function pickModel(
   candidates: readonly RoleCandidate[],
   available: readonly AvailableModel[],
-  excludeFamily: string | null,
+  excludeFamily: string | readonly string[] | null,
   defaultEffort: OrcaEffort = "high",
   overrideEffort?: OrcaEffort,
 ): ModelPick | null {
+  const excluded = (
+    Array.isArray(excludeFamily)
+      ? excludeFamily
+      : excludeFamily !== null
+        ? [excludeFamily]
+        : []
+  )
+    .map((f) => normalizeFamily(f))
+    .filter((f): f is string => f !== null);
+
   for (const candidate of candidates) {
+    if (candidate.enabled === false) continue;
     const found = available.find(
       (a) => a.agent === candidate.agent && a.model === candidate.model,
     );
@@ -194,12 +238,12 @@ export function pickModel(
       found.family && found.family.trim().length > 0
         ? found.family.trim().toLowerCase()
         : inferModelFamily(candidate.model);
-    if (excludeFamily !== null && !isProvenCrossFamily(excludeFamily, family)) {
+    if (excluded.length > 0 && excluded.some((ex) => !isProvenCrossFamily(ex, family))) {
       continue;
     }
     const effort: OrcaEffort = overrideEffort ?? candidate.effort ?? defaultEffort;
     const crossFamily =
-      excludeFamily === null ? null : isProvenCrossFamily(excludeFamily, family);
+      excluded.length === 0 ? null : isProvenCrossFamily(excluded[0]!, family);
     return {
       agent: candidate.agent,
       model: candidate.model,
@@ -214,9 +258,43 @@ export function pickModel(
 export function pickOracleModel(
   policy: OwlGatePolicy,
   available: readonly AvailableModel[],
-  overrideEffort?: OrcaEffort,
+  options?: OraclePickOptions,
 ): ModelPick | null {
-  return pickModel(policy.roles.oracle, available, null, "xhigh", overrideEffort);
+  const candidates = policy.roles.oracle;
+  const author = normalizeFamily(options?.authorFamily);
+  const avoid = normalizeFamily(options?.avoidFamily);
+  const overrideEffort = options?.overrideEffort;
+  const mode = resolveCrossFamilyConfig(policy).oracle;
+
+  if (author === null) {
+    const pick =
+      (avoid && mode === "prefer_cross"
+        ? pickModel(candidates, available, avoid, "xhigh", overrideEffort)
+        : null) ?? pickModel(candidates, available, null, "xhigh", overrideEffort);
+    return pick ? { ...pick, crossFamily: null } : null;
+  }
+
+  if (mode === "any") {
+    const pick = pickModel(candidates, available, null, "xhigh", overrideEffort);
+    return pick ? { ...pick, crossFamily: isProvenCrossFamily(author, pick.family) } : null;
+  }
+
+  if (mode === "require_cross") {
+    const pick =
+      (avoid ? pickModel(candidates, available, [author, avoid], "xhigh", overrideEffort) : null) ??
+      pickModel(candidates, available, author, "xhigh", overrideEffort);
+    return pick ? { ...pick, crossFamily: true } : null;
+  }
+
+  // prefer_cross
+  const crossPick =
+    (avoid ? pickModel(candidates, available, [author, avoid], "xhigh", overrideEffort) : null) ??
+    pickModel(candidates, available, author, "xhigh", overrideEffort);
+  if (crossPick) {
+    return { ...crossPick, crossFamily: true };
+  }
+  const samePick = pickModel(candidates, available, null, "xhigh", overrideEffort);
+  return samePick ? { ...samePick, crossFamily: false } : null;
 }
 
 export function shouldReuseSession(
@@ -241,6 +319,21 @@ export function decide(
   input: PolicyInput,
   glob: GlobMatcher,
 ): PolicyDecision {
+  // Kernel INV-02 guarantee: L2 changes always escalate to human before any rule is evaluated.
+  if (input.risk === "L2") {
+    const l2Idx = policy.rules.findIndex(
+      (r) => "when" in r && r.when.risk === "L2" && r.then.action === "human",
+    );
+    return {
+      action: "human",
+      ruleIndex: l2Idx,
+      reason:
+        l2Idx >= 0
+          ? describeRule(policy.rules[l2Idx]!, l2Idx)
+          : "确定性风险为 L2，内核强制转人工处理（不受规则顺序影响）",
+    };
+  }
+
   const lines = totalLinesChanged(input.changedFiles);
   let matchedRule: PolicyRule | null = null;
   let ruleIndex = -1;
@@ -275,10 +368,19 @@ export function decide(
         thenAction.model !== undefined
           ? policy.roles.reviewer.filter((c) => c.model === thenAction.model)
           : policy.roles.reviewer;
-      const authorFamily =
-        input.authorFamily && input.authorFamily.trim() !== "" && input.authorFamily !== "unknown"
-          ? input.authorFamily.trim().toLowerCase()
-          : null;
+      if (
+        thenAction.model !== undefined &&
+        candidates.length > 0 &&
+        candidates.every((c) => c.enabled === false)
+      ) {
+        return {
+          action: "no_model",
+          role: "reviewer",
+          ruleIndex,
+          reason: `${baseReason}；规则指定模型 ${thenAction.model} 已禁用（enabled: false）`,
+        };
+      }
+      const authorFamily = normalizeFamily(input.authorFamily);
       const reuseSession = shouldReuseSession(policy, input.reviewState);
 
       if (authorFamily === null) {
@@ -340,19 +442,27 @@ export function decideArbitration(
   policy: OwlGatePolicy,
   available: readonly AvailableModel[],
   reason: string,
+  options?: OraclePickOptions,
 ): PolicyDecision {
-  const pick = pickOracleModel(policy, available);
+  const pick = pickOracleModel(policy, available, options);
   if (!pick) {
+    const mode = resolveCrossFamilyConfig(policy).oracle;
+    const author = normalizeFamily(options?.authorFamily);
     return {
       action: "no_model",
       role: "oracle",
-      reason: `${reason}；候选表中无可用 Oracle 模型`,
+      reason:
+        mode === "require_cross" && author
+          ? `${reason}；cross_family.oracle=require_cross，无可用跨家族模型（作者家族：${author}）`
+          : `${reason}；候选表中无可用 Oracle 模型`,
     };
   }
+  const fullReason =
+    pick.crossFamily === false ? `${reason}；无可用跨家族模型，已用同家族 ${pick.model}` : reason;
   return {
     action: "arbitrate",
     role: "oracle",
     pick,
-    reason,
+    reason: fullReason,
   };
 }
