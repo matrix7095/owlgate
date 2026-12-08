@@ -30,12 +30,13 @@ function sameFsPath(a: string, b: string): boolean {
 /**
  * Resolve the effective checkout root for working-tree repository policy operations:
  * own `<repoRoot>/.owlgate/policy.yaml` always wins; otherwise a linked git worktree
- * inherits `<primary>/.owlgate/policy.yaml` when the primary checkout already owns one.
+ * with a confirmed primary checkout targets `<primary>` so project Settings and CLI
+ * repo-scoped reads/writes share one canonical file.
  */
 export function resolveEffectiveRepoPolicyRoot(repoRoot: string): string {
   if (existsSync(join(repoRoot, POLICY_REL_PATH))) return repoRoot;
   const primary = resolvePrimaryRepoRoot(repoRoot);
-  if (primary && existsSync(join(primary, POLICY_REL_PATH))) return primary;
+  if (primary) return primary;
   return repoRoot;
 }
 
@@ -402,7 +403,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   let policyBeforeRepo: OwlGatePolicy = base;
   if (topSource === "global") {
     const checkedBeforeRepo = validateOwlGatePolicy(acc);
-    if (checkedBeforeRepo.ok) policyBeforeRepo = checkedBeforeRepo.value;
+    if (checkedBeforeRepo.ok) policyBeforeRepo = structuredClone(checkedBeforeRepo.value);
   }
 
   let inheritedFromPrimary = false;

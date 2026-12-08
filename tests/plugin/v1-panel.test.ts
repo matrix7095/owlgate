@@ -2755,5 +2755,39 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(opts2.map((o) => o.value)).toEqual(["__global__", "/worktrees/app/fix"]);
     expect(scopeSel2.props["value"]).toBe("/worktrees/app/fix");
     expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
+
+    // 3. F5: Hidden project (including Windows path normalization) resets persisted settingsScope to __global__ instead of appending it
+    const snapHiddenWin: V1PanelSnapshot = {
+      ...snapPrimaryBound,
+      repos: [{ path: "/repos/visible", name: "visible" }],
+      hiddenRepoPaths: ["C:\\Repos\\Secret", "/worktrees/app/fix"],
+      repoRoot: "c:/repos/secret",
+    };
+    currentSnap = snapHiddenWin;
+    h.emit("v1.snapshot.updated", snapHiddenWin);
+    await flush();
+    const scopeSel3 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    const opts3 = scopeSel3.props["options"] as readonly { value: string; label: string }[];
+    expect(opts3.map((o) => o.value)).toEqual(["__global__", "/repos/visible"]);
+    expect(scopeSel3.props["value"]).toBe("__global__");
+
+    // 4. F8: Invalid child policy error binds sole option and error path display to the child worktree
+    const snapErrChild: V1PanelSnapshot = {
+      ...snapChildBound,
+      policy: {
+        ...snapChildBound.policy,
+        source: "error",
+        path: "/worktrees/app/fix/.owlgate/policy.yaml",
+        error: "Invalid YAML in /worktrees/app/fix/.owlgate/policy.yaml",
+        layers: { repo: "/worktrees/app/fix/.owlgate/policy.yaml" },
+      },
+    };
+    currentSnap = snapErrChild;
+    h.emit("v1.snapshot.updated", snapErrChild);
+    await flush();
+    const scopeSel4 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (scopeSel4.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
+    await flush();
+    expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
   });
 });

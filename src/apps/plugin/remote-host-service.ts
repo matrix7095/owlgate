@@ -7,8 +7,9 @@ import type {
 import {
   compareSemver,
   installCliOnPairedEnv,
-  listPairedEnvReposAsync,
+  listPairedEnvReposWithMetaAsync,
   normalizeVersion,
+  normRepoPathKey,
   PLUGIN_VERSION,
   reconcileActiveRepoIntoProjects,
   runCliOnPairedEnv,
@@ -204,7 +205,17 @@ function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   const layers = parsePolicyLayers(obj["layers"]);
   const fieldSources = parseFieldSources(obj["fieldSources"]);
   const hashes = parseLayerHashes(obj["hashes"]);
-  if (obj["ok"] === false) return { ...emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误"), ...(layers ? { layers } : {}), ...(hashes ? { hashes } : {}) };
+  if (obj["ok"] === false) {
+    const errRepoLayer =
+      layers?.repo ??
+      (obj["source"] === "repo" && asStr(obj["path"]) ? asStr(obj["path"])! : undefined);
+    const errLayers = errRepoLayer ? { ...(layers ?? {}), repo: errRepoLayer } : layers;
+    return {
+      ...emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误"),
+      ...(errLayers ? { layers: errLayers } : {}),
+      ...(hashes ? { hashes } : {}),
+    };
+  }
   const source: "repo" | "global" | "default" = obj["source"] === "repo" ? "repo" : obj["source"] === "global" ? "global" : "default";
   return parsePolicyObjectCompat(obj["policy"], source, path, { ...(layers ? { layers } : {}), ...(fieldSources ? { fieldSources } : {}), ...(hashes ? { hashes } : {}) });
 }
@@ -247,19 +258,25 @@ export async function buildPairedEnvSnapshot(
   },
 ): Promise<V1PanelSnapshot> {
   const runRemote = defaultRunRemote(options.ops);
-  const listRepos =
-    options.ops?.listRepos ??
-    ((e) =>
-      listPairedEnvReposAsync(e, undefined, undefined, {
-        ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
-        ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
-        ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {}),
-      }));
+  const listReposMeta = options.ops?.listRepos
+    ? async (e: string) => ({
+        repos: await options.ops!.listRepos!(e),
+        hiddenPaths: [] as readonly string[],
+      })
+    : (e: string) =>
+        listPairedEnvReposWithMetaAsync(e, undefined, undefined, {
+          ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
+          ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
+          ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {}),
+        });
 
-  const repos = await listRepos(envName).catch((err) => {
+  const repoDiscovery = await listReposMeta(envName).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
-    return [] as readonly RepoOptionView[];
+    return { repos: [] as readonly RepoOptionView[], hiddenPaths: [] as readonly string[] };
   });
+  const repos = repoDiscovery.repos;
+  const hiddenPathsRaw = repoDiscovery.hiddenPaths;
+  const hiddenPathsSet = new Set<string>(hiddenPathsRaw.map((p) => normRepoPathKey(p)).filter(Boolean));
   const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
 
   const statusArgs = [
@@ -297,6 +314,7 @@ export async function buildPairedEnvSnapshot(
       hostId: options.hostId,
       hosts: updatedHosts,
       repos,
+      ...(hiddenPathsRaw.length > 0 ? { hiddenRepoPaths: hiddenPathsRaw } : {}),
       repoRoot: targetRepo,
       pluginVersion: PLUGIN_VERSION,
       cliVersion,
@@ -417,12 +435,14 @@ export async function buildPairedEnvSnapshot(
   const effectiveRepos = reconcileActiveRepoIntoProjects(repos, effectiveRepo, {
     activePolicyRepoPath: policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null),
     activeRepoOverride,
+    hiddenPaths: hiddenPathsSet,
   });
 
   return {
     hostId: options.hostId,
     hosts: updatedHosts,
     repos: effectiveRepos,
+    ...(hiddenPathsRaw.length > 0 ? { hiddenRepoPaths: hiddenPathsRaw } : {}),
     repoRoot: effectiveRepo,
     pluginVersion: PLUGIN_VERSION,
     cliVersion,

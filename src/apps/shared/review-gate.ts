@@ -67,28 +67,34 @@ function formatReviewDenyMessage(headSha: string): string {
 
 function buildGlobalNotice(
   policyRes: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>,
+  opts: { readonly suppressGlobalEnforcePath?: string | null } = {},
 ): { readonly notifyTitle: string; readonly notifyBody: string } | null {
+  const titles: string[] = [];
+  const bodies: string[] = [];
   if (policyRes.globalWarning) {
-    return {
-      notifyTitle: policyRes.globalWarning.notifyTitle,
-      notifyBody: policyRes.globalWarning.notifyBody,
-    };
+    titles.push(policyRes.globalWarning.notifyTitle);
+    bodies.push(policyRes.globalWarning.notifyBody);
   }
   if (policyRes.globalRelaxations.length > 0) {
     const globalPath = policyRes.layers.global ?? "全局 policy.yaml";
-    return {
-      notifyTitle: "owlgate: 全局策略已放宽默认门禁",
-      notifyBody: `全局策略 ${globalPath} 包含放宽项：${policyRes.globalRelaxations.join("；")}`,
-    };
+    const suppressedOnlyEnforce =
+      Boolean(opts.suppressGlobalEnforcePath && globalPath === opts.suppressGlobalEnforcePath) &&
+      policyRes.globalRelaxations.every((r) => r.includes("enforce"));
+    if (!suppressedOnlyEnforce) {
+      titles.push("owlgate: 全局策略已放宽默认门禁");
+      bodies.push(`全局策略 ${globalPath} 包含放宽项：${policyRes.globalRelaxations.join("；")}`);
+    }
   }
   if (policyRes.inheritedRepoRelaxations && policyRes.inheritedRepoRelaxations.length > 0) {
     const repoPath = policyRes.layers.repo ?? "主仓 .owlgate/policy.yaml";
-    return {
-      notifyTitle: "owlgate: 主仓策略已放宽默认门禁",
-      notifyBody: `继承的主仓策略 ${repoPath} 包含放宽项：${policyRes.inheritedRepoRelaxations.join("；")}`,
-    };
+    titles.push("owlgate: 主仓策略已放宽默认门禁");
+    bodies.push(`继承的主仓策略 ${repoPath} 包含放宽项：${policyRes.inheritedRepoRelaxations.join("；")}`);
   }
-  return null;
+  if (bodies.length === 0) return null;
+  return {
+    notifyTitle: titles.length === 1 ? titles[0]! : "owlgate: 策略告警（多层生效）",
+    notifyBody: bodies.join("\n"),
+  };
 }
 
 /**
@@ -110,6 +116,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
 
     let effectivePolicy: OwlGatePolicy;
+    let hookPolicyForNotice: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>;
     let globalNotice: { readonly notifyTitle: string; readonly notifyBody: string } | null = null;
     let enforceFromGlobalPath: string | null = null;
     const policyOpts = input.env ? { env: input.env } : undefined;
@@ -125,6 +132,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         };
       }
       effectivePolicy = refPol.policy;
+      hookPolicyForNotice = refPol.hook;
       globalNotice = buildGlobalNotice(refPol.hook);
       if (refPol.hook.fieldSources["enforce"] === "global" && refPol.hook.layers.global) {
         enforceFromGlobalPath = refPol.hook.layers.global;
@@ -141,6 +149,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         };
       }
       effectivePolicy = policyRes.policy;
+      hookPolicyForNotice = policyRes;
       globalNotice = buildGlobalNotice(policyRes);
       if (policyRes.fieldSources["enforce"] === "global" && policyRes.layers.global) {
         enforceFromGlobalPath = policyRes.layers.global;
@@ -383,8 +392,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         const baseBody = enforceFromGlobalPath
           ? `${formatReviewDenyMessage(headSha)}（来源：全局策略 ${enforceFromGlobalPath}）`
           : formatReviewDenyMessage(headSha);
-        const includeGlobalNotice =
-          globalNotice && (!enforceFromGlobalPath || !globalNotice.notifyBody.includes(enforceFromGlobalPath));
+        const extraNotice = buildGlobalNotice(hookPolicyForNotice, {
+          suppressGlobalEnforcePath: enforceFromGlobalPath,
+        });
         return {
           decision: "allow",
           reason: "enforce_disabled",
@@ -392,10 +402,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           notifyTitle: enforceFromGlobalPath
             ? "owlgate: 提醒（全局 enforce=false 未拦截）"
             : "owlgate: 提醒（enforce=false 未拦截）",
-          notifyBody:
-            globalNotice && includeGlobalNotice
-              ? `${baseBody}\n${globalNotice.notifyBody}`
-              : baseBody,
+          notifyBody: extraNotice ? `${baseBody}\n${extraNotice.notifyBody}` : baseBody,
           elapsedMs: elapsed(),
         };
       }

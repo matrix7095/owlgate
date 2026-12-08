@@ -39,6 +39,7 @@ import {
   listModelsViaOrca,
   listWorktreeAgentsAsync,
   normalizeProjectListToRepos,
+  normRepoPathKey,
   PLUGIN_VERSION,
   reconcileActiveRepoIntoProjects,
   resolveLocalCliPath,
@@ -303,6 +304,7 @@ export interface V1PanelSnapshot {
   readonly hostId: string;
   readonly hosts: readonly HostOptionView[];
   readonly repos: readonly RepoOptionView[];
+  readonly hiddenRepoPaths?: readonly string[];
   readonly repoRoot: string | null;
   readonly pluginVersion: string;
   readonly cliVersion: string | null;
@@ -400,6 +402,8 @@ interface LocalWorkspacesScan {
   readonly pathsById: ReadonlyMap<string, string>;
   readonly repos: readonly RepoOptionView[];
   readonly coveredPaths: ReadonlySet<string>;
+  readonly hiddenPaths: ReadonlySet<string>;
+  readonly hiddenRawPaths: readonly string[];
 }
 
 async function listLocalWorkspacesSafe(
@@ -408,12 +412,27 @@ async function listLocalWorkspacesSafe(
 ): Promise<LocalWorkspacesScan> {
   const pathsById = new Map<string, string>();
   const coveredPaths = new Set<string>();
+  const hiddenPaths = new Set<string>();
+  const hiddenRawPaths: string[] = [];
+  const addHidden = (rawPath: string | undefined) => {
+    if (!rawPath?.trim()) return;
+    const key = normRepoPathKey(rawPath);
+    if (!key) return;
+    coveredPaths.add(key);
+    if (!hiddenPaths.has(key)) {
+      hiddenPaths.add(key);
+      hiddenRawPaths.push(rawPath);
+    }
+  };
   const localWorkspaces: Array<{
     readonly id?: string;
     readonly path: string;
     readonly name?: string;
     readonly project?: string | null;
     readonly projectId?: string | null;
+    readonly repoId?: string | null;
+    readonly repoName?: string | null;
+    readonly isMainWorktree?: boolean;
   }> = [];
   const seenPaths = new Set<string>();
   try {
@@ -424,6 +443,9 @@ async function listLocalWorkspacesSafe(
         readonly name?: string;
         readonly project?: string | null;
         readonly projectId?: string | null;
+        readonly repoId?: string | null;
+        readonly repoName?: string | null;
+        readonly isMainWorktree?: boolean;
         readonly branch?: string | null;
         readonly hostId?: string | null;
       }[];
@@ -441,6 +463,9 @@ async function listLocalWorkspacesSafe(
         ...(w.name ? { name: w.name } : {}),
         ...(w.project !== undefined ? { project: w.project } : {}),
         ...(w.projectId !== undefined ? { projectId: w.projectId } : {}),
+        ...(w.repoId !== undefined ? { repoId: w.repoId } : {}),
+        ...(w.repoName !== undefined ? { repoName: w.repoName } : {}),
+        ...(w.isMainWorktree !== undefined ? { isMainWorktree: w.isMainWorktree } : {}),
       });
     }
   } catch {
@@ -477,20 +502,16 @@ async function listLocalWorkspacesSafe(
           if (rn) projectNameCounts.set(rn, (projectNameCounts.get(rn) ?? 0) + 1);
         }
         const hiddenIds = new Set<string>();
-        const hiddenNormPaths = new Set<string>();
         const hiddenUniqueNames = new Set<string>();
         const visibleIdByNormPath = new Map<string, string>();
         const visibleUniqueNameByNormPath = new Map<string, string>();
         for (const p of allLocalProjects) {
-          const normP = p.path ? normalizeWorktreePath(p.path) : "";
+          const normP = p.path ? normRepoPathKey(p.path) : "";
           const rn = projectRawName(p);
           const isUniqueName = Boolean(rn && projectNameCounts.get(rn) === 1);
           if (p.hidden === true) {
             if (p.id) hiddenIds.add(p.id);
-            if (normP) {
-              hiddenNormPaths.add(normP);
-              coveredPaths.add(normP);
-            }
+            addHidden(p.path);
             if (isUniqueName) hiddenUniqueNames.add(rn);
           } else if (normP) {
             if (p.id) visibleIdByNormPath.set(normP, p.id);
@@ -503,17 +524,17 @@ async function listLocalWorkspacesSafe(
         const wsByPrimaryNorm = new Map<string, string[]>();
         const wsByUniqueName = new Map<string, string[]>();
         for (const w of localWorkspaces) {
-          const normW = normalizeWorktreePath(w.path);
+          const normW = normRepoPathKey(w.path);
           const primary = resolvePrimaryRepoRoot(w.path);
-          const normPrimary = primary ? normalizeWorktreePath(primary) : "";
+          const normPrimary = primary ? normRepoPathKey(primary) : "";
           const wProjName = (w.project ?? "").trim().toLowerCase();
           if (
             (w.projectId && hiddenIds.has(w.projectId)) ||
-            (normPrimary && hiddenNormPaths.has(normPrimary)) ||
-            (normW && hiddenNormPaths.has(normW)) ||
+            (normPrimary && hiddenPaths.has(normPrimary)) ||
+            (normW && hiddenPaths.has(normW)) ||
             (!w.projectId && !normPrimary && wProjName && hiddenUniqueNames.has(wProjName))
           ) {
-            if (normW) coveredPaths.add(normW);
+            addHidden(w.path);
             continue;
           }
           if (w.projectId) {
@@ -533,7 +554,7 @@ async function listLocalWorkspacesSafe(
           }
         }
         repos = normalized.map((r) => {
-          const normR = normalizeWorktreePath(r.path);
+          const normR = normRepoPathKey(r.path);
           const pid = normR ? visibleIdByNormPath.get(normR) : undefined;
           const uniqueName = normR ? visibleUniqueNameByNormPath.get(normR) : undefined;
           const rawAliases = [
@@ -544,7 +565,7 @@ async function listLocalWorkspacesSafe(
           const seenAlias = new Set<string>([normR]);
           const aliases: string[] = [];
           for (const a of rawAliases) {
-            const na = normalizeWorktreePath(a);
+            const na = normRepoPathKey(a);
             if (!na || seenAlias.has(na)) continue;
             seenAlias.add(na);
             coveredPaths.add(na);
@@ -561,15 +582,15 @@ async function listLocalWorkspacesSafe(
       resolvePrimaryRoot: resolvePrimaryRepoRoot,
     });
     for (const r of repos) {
-      const nr = normalizeWorktreePath(r.path);
+      const nr = normRepoPathKey(r.path);
       if (nr) coveredPaths.add(nr);
       for (const a of r.aliasPaths ?? []) {
-        const na = normalizeWorktreePath(a);
+        const na = normRepoPathKey(a);
         if (na) coveredPaths.add(na);
       }
     }
   }
-  return { pathsById, repos, coveredPaths };
+  return { pathsById, repos, coveredPaths, hiddenPaths, hiddenRawPaths };
 }
 
 async function listWorkspacePathsByIdSafe(
@@ -945,7 +966,13 @@ export async function buildV1PanelSnapshot(
       });
     const wsScan = needsWorkspaceMap
       ? await listLocalWorkspacesSafe(orca)
-      : { pathsById: new Map<string, string>(), repos: [], coveredPaths: new Set<string>() };
+      : {
+          pathsById: new Map<string, string>(),
+          repos: [],
+          coveredPaths: new Set<string>(),
+          hiddenPaths: new Set<string>(),
+          hiddenRawPaths: [] as readonly string[],
+        };
     const workspacePathsById = wsScan.pathsById;
 
     const reviewers: ReviewerRowView[] = [];
@@ -1033,11 +1060,20 @@ export async function buildV1PanelSnapshot(
     const rawBaseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
     const primaryOfActive = repoRoot ? resolvePrimaryRepoRoot(repoRoot) : null;
-    const normPrimaryOfActive = primaryOfActive ? normalizeWorktreePath(primaryOfActive) : "";
+    const normPrimaryOfActive = primaryOfActive ? normRepoPathKey(primaryOfActive) : "";
+    const effectiveHiddenPaths = new Set<string>(wsScan.hiddenPaths);
+    const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
+    if (repoRoot && normPrimaryOfActive && effectiveHiddenPaths.has(normPrimaryOfActive)) {
+      const normActive = normRepoPathKey(repoRoot);
+      if (!effectiveHiddenPaths.has(normActive)) {
+        effectiveHiddenPaths.add(normActive);
+        effectiveHiddenRawPaths.push(repoRoot);
+      }
+    }
     const linkedBaseRepos =
       repoRoot && normPrimaryOfActive
         ? rawBaseRepos.map((r) =>
-            normalizeWorktreePath(r.path) === normPrimaryOfActive
+            normRepoPathKey(r.path) === normPrimaryOfActive
               ? {
                   ...r,
                   aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), repoRoot])),
@@ -1051,6 +1087,7 @@ export async function buildV1PanelSnapshot(
       activePolicyRepoPath: activeHasRepoPolicy ? activeEffectivePolicyPath : null,
       activeRepoOverride: repoRoot ? activeHasRepoPolicy : undefined,
       coveredPaths: wsScan.coveredPaths,
+      hiddenPaths: effectiveHiddenPaths,
     });
     const repos: RepoOptionView[] = reconciled.map((r) => ({
       ...r,
@@ -1065,6 +1102,7 @@ export async function buildV1PanelSnapshot(
       hostId: "local",
       hosts,
       repos,
+      ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
       repoRoot,
       pluginVersion: PLUGIN_VERSION,
       cliVersion: PLUGIN_VERSION,

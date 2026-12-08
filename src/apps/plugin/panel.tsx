@@ -588,9 +588,13 @@ function normalizeScopePath(p: string): string {
 function canonicalizeScopeKey(
   rawScope: string,
   repos: readonly { readonly path: string; readonly aliasPaths?: readonly string[] }[],
+  hiddenRepoPaths?: readonly string[],
 ): string {
   if (!rawScope || rawScope === GLOBAL_SCOPE) return GLOBAL_SCOPE;
   const norm = normalizeScopePath(rawScope);
+  if (hiddenRepoPaths?.some((h) => h === rawScope || normalizeScopePath(h) === norm)) {
+    return GLOBAL_SCOPE;
+  }
   const exact = repos.find((r) => r.path === rawScope || normalizeScopePath(r.path) === norm);
   if (exact) return exact.path;
   const aliased = repos.find((r) =>
@@ -630,7 +634,7 @@ function applySnapshot(
   set(selectedRepoAtom, next.repoRoot ?? "");
   set(loadingAtom, false);
   const rawScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-  const curScope = canonicalizeScopeKey(rawScope, next.repos ?? []);
+  const curScope = canonicalizeScopeKey(rawScope, next.repos ?? [], next.hiddenRepoPaths);
   if (curScope !== rawScope) set(settingsScopeAtom, curScope);
   const prevScoped = read(scopedPolicyAtom);
   const preserveScoped = Boolean(
@@ -1278,7 +1282,7 @@ export default function Panel() {
   }));
 
   const rawRepos = snap?.repos ?? [];
-  const scopeKey = canonicalizeScopeKey(read(settingsScopeAtom) || GLOBAL_SCOPE, rawRepos);
+  const scopeKey = canonicalizeScopeKey(read(settingsScopeAtom) || GLOBAL_SCOPE, rawRepos, snap?.hiddenRepoPaths);
   const isGlobalScope = scopeKey === GLOBAL_SCOPE;
   const scopeRepoRoot = isGlobalScope ? null : scopeKey;
   const pendingScope = read(pendingScopeAtom);
