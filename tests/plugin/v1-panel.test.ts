@@ -4129,7 +4129,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       paused: false,
       reviewers: [],
       oracles: [],
-      policy: mkPol("/repos/other/.owlgate/policy.yaml"),
+      policy: mkPol("/repos/other/.owlgate/policy.yaml", true, "h-other"),
       globalPolicy: mkPol(null),
       lastSuccessAt: "2026-12-08T10:00:00Z",
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -4137,20 +4137,40 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const gcpSnap: V1PanelSnapshot = {
       ...localSnap,
       hostId: "env:Gcp",
-      repos: [{ path: "/gcp/app", name: "app", aliasPaths: ["/gcp/wt-alias"], hasOverride: true }],
+      repos: [
+        { path: "/gcp/app", name: "app", aliasPaths: ["/gcp/wt-alias"], hasOverride: true },
+        { path: "/gcp/other", name: "gcp-other", hasOverride: true },
+      ],
       hiddenRepoPaths: ["/gcp/hidden-folder"],
       repoRoot: "/gcp/hidden-folder",
       cliVersion: "1.8.0",
       cliUpdateAvailable: true,
-      policy: mkPol("/gcp/app/.owlgate/policy.yaml"),
+      policy: mkPol("/gcp/app/.owlgate/policy.yaml", true, "h-gcp-app"),
       globalPolicy: mkPol(null),
     };
 
     const configShowCalls: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
+    const configSaveCalls: Array<{
+      hostId?: string;
+      scope?: string;
+      repoRoot?: string;
+      expectPath?: string;
+      expectHash?: string;
+      patch?: Record<string, unknown>;
+    }> = [];
     const presenceResolvers: Array<(r: unknown) => void> = [];
     let resolveCheckUpdate: ((r: unknown) => void) | null = null;
     let resolveLocalSave: ((r: unknown) => void) | null = null;
+    let holdNextSave = false;
     let liveSnapCalls: string[] = [];
+
+    const hashForRepo = (repoRoot: string | undefined): string => {
+      if (repoRoot === "/repos/main") return "h-main";
+      if (repoRoot === "/repos/other") return "h-other";
+      if (repoRoot === "/gcp/app") return "h-gcp-app";
+      if (repoRoot === "/gcp/other") return "h-gcp-other";
+      return "h-1";
+    };
 
     const h = loadV1PanelHarness(
       {
@@ -4159,12 +4179,21 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
           const hid = req.hostId ?? "local";
           if (!req.cachedOnly) liveSnapCalls.push(hid);
-          if (hid === "env:Gcp") return gcpSnap;
+          if (hid === "env:Gcp") {
+            if (req.repoRoot === "/gcp/wt-alias") {
+              return {
+                ...gcpSnap,
+                repoRoot: "/gcp/wt-alias",
+                policy: mkPol("/gcp/app/.owlgate/policy.yaml", true, "h-gcp-app"),
+              };
+            }
+            return gcpSnap;
+          }
           if (req.repoRoot === "/worktrees/main/wt2") {
             return {
               ...localSnap,
               repoRoot: "/worktrees/main/wt2",
-              policy: mkPol("/repos/main/.owlgate/policy.yaml"),
+              policy: mkPol("/repos/main/.owlgate/policy.yaml", true, "h-main"),
             };
           }
           return localSnap;
@@ -4172,14 +4201,45 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         "v1.config.show": (p) => {
           const req = (p ?? {}) as { hostId?: string; scope?: string; repoRoot?: string };
           configShowCalls.push(req);
-          return { ok: true, scope: req.scope ?? "repo", policy: mkPol(req.scope === "global" ? null : `${req.repoRoot ?? "/repos/main"}/.owlgate/policy.yaml`) };
+          return {
+            ok: true,
+            scope: req.scope ?? "repo",
+            policy: mkPol(
+              req.scope === "global" ? null : `${req.repoRoot ?? "/repos/main"}/.owlgate/policy.yaml`,
+              true,
+              hashForRepo(req.repoRoot),
+            ),
+          };
         },
         "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
         "diagnostics.list": () => ({ entries: [], reportText: "" }),
         "v1.guidance.status": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", status: { enabled: true, agents: [] } }),
         "v1.presence.set": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.checkUpdate": () => new Promise((r) => { resolveCheckUpdate = r; }),
-        "v1.config.save": () => new Promise((r) => { resolveLocalSave = r; }),
+        "v1.config.save": (p) => {
+          const req = (p ?? {}) as {
+            hostId?: string;
+            scope?: string;
+            repoRoot?: string;
+            expectPath?: string;
+            expectHash?: string;
+            patch?: Record<string, unknown>;
+          };
+          configSaveCalls.push(req);
+          if (holdNextSave) {
+            return new Promise((r) => { resolveLocalSave = r; });
+          }
+          const nextPol = mkPol(
+            req.scope === "global" ? null : `${req.repoRoot ?? "/repos/main"}/.owlgate/policy.yaml`,
+            Boolean(req.patch?.["enforce"] ?? true),
+            `${hashForRepo(req.repoRoot)}-next`,
+          );
+          return {
+            ok: true,
+            policy: nextPol,
+            snapshot: req.hostId === "env:Gcp" ? gcpSnap : localSnap,
+          };
+        },
       },
       { initialStorage: { followWorkspace: true, panelTab: "settings", settingsTab: "review", settingsScope: "/repos/other" } },
     );
@@ -4194,7 +4254,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(h.atoms.get("settingsScope")?.value).toBe("/repos/other");
 
-    // 1. Bug 2a: same-host click on aliased worktree of a DIFFERENT project (/worktrees/main/wt2) switches scope from /repos/other to /repos/main!
+    // 1. Bug 2a + F1 (rev-c6c4fc08): same-host click on linked worktree of a DIFFERENT project (/worktrees/main/wt2)
+    //    resolves scope to /repos/main, loads /repos/main policy, enables editing, and saves with B's resolved root/path/hash!
+    configShowCalls.length = 0;
+    configSaveCalls.length = 0;
     h.emit("v1.workspaceHost.changed", {
       hostId: "local",
       workspaceId: "loc::/worktrees/main/wt2",
@@ -4203,10 +4266,74 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     await flush();
     expect(h.atoms.get("settingsScope")?.value).toBe("/repos/main");
+    expect(configShowCalls).toContainEqual(
+      expect.objectContaining({ hostId: "local", scope: "repo", repoRoot: "/repos/main" }),
+    );
+    const mainEnforceSw = findNodes(
+      h.Panel(),
+      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+    )[0]!;
+    expect(mainEnforceSw.props["disabled"]).toBeFalsy();
+    (mainEnforceSw.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    const mainSaveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    expect(mainSaveBtn.props["disabled"]).toBeFalsy();
+    (mainSaveBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(configSaveCalls[0]).toEqual(
+      expect.objectContaining({
+        hostId: "local",
+        scope: "repo",
+        repoRoot: "/repos/main",
+        expectPath: "/repos/main/.owlgate/policy.yaml",
+        expectHash: "h-main",
+        patch: { enforce: false },
+      }),
+    );
 
-    // 2. Bug 2b: warm env:Gcp cache, switch back to local /repos/main, then auto-follow to hidden folder on env:Gcp within 45s TTL -> canonicalizes to __global__ with 0 bogus v1.config.show for hidden folder!
+    // 1b. F1 on paired host (env:Gcp): Settings open on /gcp/other -> click linked worktree /gcp/wt-alias belonging to /gcp/app ->
+    //     finishes loading /gcp/app policy, enables editing, and saves with /gcp/app's root, policy path, and hash!
     selectHost("env:Gcp");
     await flush();
+    const gcpScopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (gcpScopeSel.props["onChange"] as (v: string) => void)("/gcp/other");
+    await flush();
+    configShowCalls.length = 0;
+    configSaveCalls.length = 0;
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "env:Gcp",
+      workspaceId: "gcp::/gcp/wt-alias",
+      repoRoot: "/gcp/wt-alias",
+      worktreePath: "/gcp/wt-alias",
+    });
+    await flush();
+    expect(h.atoms.get("settingsScope")?.value).toBe("/gcp/app");
+    expect(configShowCalls).toContainEqual(
+      expect.objectContaining({ hostId: "env:Gcp", scope: "repo", repoRoot: "/gcp/app" }),
+    );
+    const gcpEnforceSw = findNodes(
+      h.Panel(),
+      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+    )[0]!;
+    expect(gcpEnforceSw.props["disabled"]).toBeFalsy();
+    (gcpEnforceSw.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    const gcpSaveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    expect(gcpSaveBtn.props["disabled"]).toBeFalsy();
+    (gcpSaveBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(configSaveCalls[0]).toEqual(
+      expect.objectContaining({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/app",
+        expectPath: "/gcp/app/.owlgate/policy.yaml",
+        expectHash: "h-gcp-app",
+        patch: { enforce: false },
+      }),
+    );
+
+    // 2. Bug 2b: warm env:Gcp cache, switch back to local /repos/main, then auto-follow to hidden folder on env:Gcp within 45s TTL -> canonicalizes to __global__ with 0 bogus v1.config.show for hidden folder!
     selectHost("local");
     await flush();
     const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
@@ -4225,6 +4352,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls.some((c) => c.repoRoot === "/gcp/hidden-folder")).toBe(false);
 
     // 3. Bug 4: start checkUpdate on env:Gcp, switch to local and start save-config -> checkUpdate settles in background -> caches updated env:Gcp snapshot AND does NOT clear local's pendingActionAtom!
+    holdNextSave = true;
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "检查更新")[0]!.props["onPress"] as () => void)();
@@ -4277,5 +4405,480 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(collectText(h.Panel())).toContain("托管中");
     expect(collectText(h.Panel())).toContain("network blip");
+  });
+
+  it("F2 (rev-c6c4fc08): reschedules pending paired-host refresh across same-host workspace clicks within 600ms on Reviewer, Oracle, and Settings while keeping 0 reads for fresh hosts", async () => {
+    const mkPol = (repoLayer: string | null, hash = "h-1"): PolicySummaryView => ({
+      source: repoLayer ? "repo" : "global",
+      path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+      hashes: { global: "h-g", repo: repoLayer ? hash : null },
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+    ];
+    const localSnap: V1PanelSnapshot = {
+      hostId: "local",
+      hosts,
+      repos: [{ path: "/local/repo", name: "local-repo", hasOverride: true }],
+      repoRoot: "/local/repo",
+      pluginVersion: "1.9.1",
+      cliVersion: "1.9.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: mkPol("/local/repo/.owlgate/policy.yaml", "h-loc"),
+      globalPolicy: mkPol(null),
+      lastSuccessAt: "2026-12-08T10:00:00Z",
+      refreshedAt: "2026-12-08T10:00:00Z",
+    };
+    const mkGcpSnap = (repoRoot: string): V1PanelSnapshot => ({
+      ...localSnap,
+      hostId: "env:Gcp",
+      repos: [
+        { path: "/gcp/wt1", name: "wt1", hasOverride: true },
+        { path: "/gcp/wt2", name: "wt2", hasOverride: true },
+      ],
+      repoRoot,
+      policy: mkPol(`${repoRoot}/.owlgate/policy.yaml`, `h-${repoRoot}`),
+    });
+
+    const liveSnapCalls: Array<{ hostId?: string; repoRoot?: string | null }> = [];
+    const configShowCalls: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
+    const visibleAtom = { value: true };
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({
+          hostId: "local",
+          workspaceId: "loc::/local/repo",
+          repoRoot: "/local/repo",
+          worktreePath: "/local/repo",
+        }),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+          const hid = req.hostId ?? "local";
+          if (req.cachedOnly) {
+            return hid === "env:Gcp" ? mkGcpSnap("/gcp/wt1") : localSnap;
+          }
+          liveSnapCalls.push({ hostId: hid, repoRoot: req.repoRoot ?? null });
+          return hid === "env:Gcp" ? mkGcpSnap(req.repoRoot ?? "/gcp/wt1") : localSnap;
+        },
+        "v1.config.show": (p) => {
+          const req = (p ?? {}) as { hostId?: string; scope?: string; repoRoot?: string };
+          configShowCalls.push(req);
+          return {
+            ok: true,
+            scope: req.scope ?? "repo",
+            policy: mkPol(
+              req.scope === "global" ? null : `${req.repoRoot ?? "/gcp/wt2"}/.owlgate/policy.yaml`,
+              `h-${req.repoRoot ?? "global"}`,
+            ),
+          };
+        },
+        "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+        "v1.guidance.status": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", status: { enabled: true, agents: [] } }),
+      },
+      { initialStorage: { followWorkspace: true } },
+    );
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+    const isRefreshDisabled = () =>
+      Boolean(
+        findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("刷新"))[0]
+          ?.props["disabled"],
+      );
+
+    vi.useFakeTimers();
+    const subs: Array<{ dispose(): void }> = [];
+    try {
+      (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({
+        visible: visibleAtom,
+        subscriptions: subs,
+      });
+      await flush();
+
+      // 1. Reviewer tab + cached-only paired snapshot: two clicks within 600ms -> 1 live read for final selection (/gcp/wt2), refreshing clears!
+      liveSnapCalls.length = 0;
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt1",
+        repoRoot: "/gcp/wt1",
+        worktreePath: "/gcp/wt1",
+      });
+      await flush();
+      expect(isRefreshDisabled()).toBe(true);
+      vi.advanceTimersByTime(200);
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt2",
+        repoRoot: "/gcp/wt2",
+        worktreePath: "/gcp/wt2",
+      });
+      await flush();
+      // Still debouncing until 600ms after the second click
+      vi.advanceTimersByTime(450);
+      await flush();
+      expect(liveSnapCalls).toHaveLength(0);
+      vi.advanceTimersByTime(200);
+      await flush();
+      expect(liveSnapCalls).toEqual([{ hostId: "env:Gcp", repoRoot: "/gcp/wt2" }]);
+      expect(isRefreshDisabled()).toBe(false);
+
+      // 2. Already-fresh paired host within 45s TTL: two clicks within 600ms -> 0 live reads!
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "local",
+        workspaceId: "loc::/local/repo",
+        repoRoot: "/local/repo",
+        worktreePath: "/local/repo",
+      });
+      await flush();
+      liveSnapCalls.length = 0;
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt1",
+        repoRoot: "/gcp/wt1",
+        worktreePath: "/gcp/wt1",
+      });
+      await flush();
+      vi.advanceTimersByTime(150);
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt2",
+        repoRoot: "/gcp/wt2",
+        worktreePath: "/gcp/wt2",
+      });
+      await flush();
+      vi.advanceTimersByTime(700);
+      await flush();
+      expect(liveSnapCalls).toHaveLength(0);
+      expect(isRefreshDisabled()).toBe(false);
+
+      // 3. Oracle tab + expired snapshot (>45s): two clicks within 600ms -> 1 live read for final selection (/gcp/wt2), refreshing clears!
+      selectMainTab(h.Panel(), "oracle");
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "local",
+        workspaceId: "loc::/local/repo",
+        repoRoot: "/local/repo",
+        worktreePath: "/local/repo",
+      });
+      await flush();
+      vi.advanceTimersByTime(50_000); // Expire env:Gcp snapshot past 45s TTL
+      liveSnapCalls.length = 0;
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt1",
+        repoRoot: "/gcp/wt1",
+        worktreePath: "/gcp/wt1",
+      });
+      await flush();
+      vi.advanceTimersByTime(250);
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt2",
+        repoRoot: "/gcp/wt2",
+        worktreePath: "/gcp/wt2",
+      });
+      await flush();
+      vi.advanceTimersByTime(650);
+      await flush();
+      expect(liveSnapCalls).toEqual([{ hostId: "env:Gcp", repoRoot: "/gcp/wt2" }]);
+      expect(isRefreshDisabled()).toBe(false);
+
+      // 4. Settings tab open on repo scope + expired snapshot (>45s): two clicks within 600ms -> 1 live read for final selection (/gcp/wt2), scope & policy load cleanly, refreshing clears!
+      selectMainTab(h.Panel(), "settings");
+      await flush();
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "local",
+        workspaceId: "loc::/local/repo",
+        repoRoot: "/local/repo",
+        worktreePath: "/local/repo",
+      });
+      await flush();
+      vi.advanceTimersByTime(700);
+      await flush();
+      const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+      (scopeSel.props["onChange"] as (v: string) => void)("/local/repo");
+      await flush();
+      vi.advanceTimersByTime(50_000); // Expire env:Gcp snapshot past 45s TTL
+      liveSnapCalls.length = 0;
+      configShowCalls.length = 0;
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt1",
+        repoRoot: "/gcp/wt1",
+        worktreePath: "/gcp/wt1",
+      });
+      await flush();
+      vi.advanceTimersByTime(200);
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt2",
+        repoRoot: "/gcp/wt2",
+        worktreePath: "/gcp/wt2",
+      });
+      await flush();
+      vi.advanceTimersByTime(650);
+      await flush();
+      expect(liveSnapCalls).toEqual([{ hostId: "env:Gcp", repoRoot: "/gcp/wt2" }]);
+      expect(h.atoms.get("settingsScope")?.value).toBe("/gcp/wt2");
+      expect(configShowCalls).toContainEqual(
+        expect.objectContaining({ hostId: "env:Gcp", scope: "repo", repoRoot: "/gcp/wt2" }),
+      );
+      expect(isRefreshDisabled()).toBe(false);
+      const enforceSw = findNodes(
+        h.Panel(),
+        (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+      )[0]!;
+      expect(enforceSw.props["disabled"]).toBeFalsy();
+    } finally {
+      for (const s of subs) s.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("F3 (rev-c6c4fc08): synchronizes worker activeHost on panel cache-hit switches (manual & auto-follow) so local agent.status.changed reaches the panel and reverse switches update worker host", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f3-integration-"));
+    const dbPath = join(tmpDir, "v1.sqlite");
+    const store = new SqliteV1Store(dbPath);
+    try {
+      const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const workerEvents = new Map<string, () => Promise<void>>();
+      const workerStorage = new Map<string, unknown>();
+      let remoteStatusCalls = 0;
+      let panelPushCount = 0;
+      let emitToPanel: ((event: string, payload: unknown) => void) | null = null;
+
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/gcp-repo", name: "gcp-repo" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              remoteStatusCalls += 1;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.9.1",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: {
+                      ok: true,
+                      source: "global",
+                      path: "/home/dev/.config/owlgate/policy.yaml",
+                      hashes: { global: "h-gcp", repo: null },
+                      policy: {
+                        version: 1,
+                        enforce: true,
+                        review: {
+                          reviewer_family: "prefer_cross",
+                          arbitrate_after: 3,
+                          max_rounds: 6,
+                          rotate_after_rounds: 3,
+                          rotate_after_tokens: 400_000,
+                          timeout_minutes: 30,
+                        },
+                        roles: { oracle: [], reviewer: [] },
+                        rules: [{ default: null, then: { action: "review" } }],
+                      },
+                    },
+                  },
+                },
+              };
+            }
+            return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: {
+          handle: (m, fn) => {
+            workerHandlers.set(m, fn as (req?: unknown) => Promise<unknown>);
+          },
+          post: (event, payload) => {
+            if (event === "v1.snapshot.updated") panelPushCount += 1;
+            emitToPanel?.(event, payload);
+          },
+        },
+        hooks: { on: () => {} },
+        events: {
+          on: (ev, fn) => {
+            workerEvents.set(ev, fn as () => Promise<void>);
+          },
+        },
+        storage: {
+          get: async (k) => workerStorage.get(k) ?? null,
+          set: async (k, v) => {
+            workerStorage.set(k, v);
+          },
+        },
+      });
+
+      const rpcLog: Array<{ method: string; payload: unknown }> = [];
+      const forward = (method: string) => async (payload?: unknown) => {
+        rpcLog.push({ method, payload });
+        const fn = workerHandlers.get(method);
+        return fn ? fn(payload) : null;
+      };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": forward("v1.workspaceHost"),
+          "v1.activeHost.set": forward("v1.activeHost.set"),
+          "v1.snapshot": forward("v1.snapshot"),
+          "v1.models.list": forward("v1.models.list"),
+          "v1.config.show": forward("v1.config.show"),
+        },
+        { initialStorage: { followWorkspace: true } },
+      );
+      emitToPanel = (event, payload) => h.emit(event, payload);
+
+      const flush = async () => {
+        for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+      };
+      const selectHost = (target: string) => {
+        (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(target);
+      };
+
+      // 1. Open local panel -> caches fresh local snapshot
+      h.setup({ subscriptions: [] });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+
+      // 2. Manual switch to paired host env:Gcp -> live snapshot completes, worker activeHostId becomes env:Gcp
+      selectHost("env:Gcp");
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+      expect(remoteStatusCalls).toBe(1);
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+
+      // 3. Manual return to fresh cached local within 45s -> 0 v1.snapshot calls, 0 remote status calls, worker activeHostId syncs to local!
+      rpcLog.length = 0;
+      selectHost("local");
+      await flush();
+      expect(rpcLog.filter((r) => r.method === "v1.snapshot")).toHaveLength(0);
+      expect(rpcLog).toContainEqual(
+        expect.objectContaining({ method: "v1.activeHost.set", payload: expect.objectContaining({ hostId: "local" }) }),
+      );
+      expect(remoteStatusCalls).toBe(1);
+      expect(workerStorage.get("activeHost")).toBe("local");
+
+      // Insert a new local review case and fire agent.status.changed -> reaches panel!
+      const nowIso = new Date().toISOString();
+      store.upsertCase({
+        caseId: "case-f3-manual",
+        role: "reviewer",
+        kind: "review",
+        repo: "owlgate",
+        branch: "feat/live-after-cached-local",
+        worktreePath: tmpDir,
+        status: "running",
+        round: 1,
+        baseSha: "aaa",
+        lastReviewedSha: null,
+        planPath: null,
+        planHash: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await workerEvents.get("agent.status.changed")!();
+      await flush();
+      expect(collectText(h.Panel())).toContain("feat/live-after-cached-local");
+
+      // 4. Reverse cached switch via manual dropdown (local -> cached env:Gcp) -> 0 v1.snapshot / 0 remote calls, updates worker host to env:Gcp!
+      rpcLog.length = 0;
+      selectHost("env:Gcp");
+      await flush();
+      expect(rpcLog.filter((r) => r.method === "v1.snapshot")).toHaveLength(0);
+      expect(remoteStatusCalls).toBe(1);
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+      const pushesBeforeIgnoredEvent = panelPushCount;
+      await workerEvents.get("agent.status.changed")!();
+      await flush();
+      expect(panelPushCount).toBe(pushesBeforeIgnoredEvent);
+
+      // 5. Auto-follow cached return to local (env:Gcp -> cached local) -> 0 v1.snapshot calls, later local agent.status.changed reaches panel!
+      rpcLog.length = 0;
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "local",
+        workspaceId: `loc::${tmpDir}`,
+        repoRoot: tmpDir,
+        worktreePath: tmpDir,
+      });
+      await flush();
+      expect(rpcLog.filter((r) => r.method === "v1.snapshot")).toHaveLength(0);
+      expect(workerStorage.get("activeHost")).toBe("local");
+      store.upsertCase({
+        caseId: "case-f3-auto",
+        role: "reviewer",
+        kind: "review",
+        repo: "owlgate",
+        branch: "feat/live-after-autofollow-local",
+        worktreePath: tmpDir,
+        status: "running",
+        round: 1,
+        baseSha: "ccc",
+        lastReviewedSha: null,
+        planPath: null,
+        planHash: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await workerEvents.get("agent.status.changed")!();
+      await flush();
+      expect(collectText(h.Panel())).toContain("feat/live-after-autofollow-local");
+
+      // 6. Reverse cached switch via auto-follow (local -> cached env:Gcp) -> 0 v1.snapshot / 0 remote status calls, updates worker host to env:Gcp!
+      rpcLog.length = 0;
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/home/dev/gcp-repo",
+        repoRoot: "/home/dev/gcp-repo",
+        worktreePath: "/home/dev/gcp-repo",
+      });
+      await flush();
+      expect(rpcLog.filter((r) => r.method === "v1.snapshot")).toHaveLength(0);
+      expect(remoteStatusCalls).toBe(1);
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+      const pushesAfterReverseAuto = panelPushCount;
+      await workerEvents.get("agent.status.changed")!();
+      await flush();
+      expect(panelPushCount).toBe(pushesAfterReverseAuto);
+    } finally {
+      store.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

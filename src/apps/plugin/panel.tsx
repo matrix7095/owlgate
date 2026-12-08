@@ -255,6 +255,12 @@ const pauseRollbackBaselineByHost = new Map<string, boolean>();
 const presenceOptimisticTargetByHost = new Map<string, "online" | "resting">();
 const pauseOptimisticTargetByHost = new Map<string, boolean>();
 let autoFollowRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingAutoFollowRefresh: {
+  readonly hostId: string;
+  readonly switchSeq: number;
+  readonly repoRoot: string | null;
+  readonly silent: boolean;
+} | null = null;
 let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
 
@@ -271,6 +277,17 @@ function clearAutoFollowRefreshTimer(): void {
     clearTimeout(autoFollowRefreshTimer);
     autoFollowRefreshTimer = null;
   }
+  pendingAutoFollowRefresh = null;
+}
+
+function syncWorkerActiveHost(hostId: string, repoRoot?: string | null): void {
+  void plugin
+    .request(
+      "v1.activeHost.set",
+      { hostId, ...(repoRoot ? { repoRoot } : {}) },
+      { timeoutMs: 3_000 },
+    )
+    .catch(() => {});
 }
 
 function clearKeepAliveTimer(): void {
@@ -957,6 +974,7 @@ async function refreshSnapshot(
   force = false,
   opts: { readonly silent?: boolean; readonly maxAgeMs?: number } = {},
 ): Promise<V1PanelSnapshot | null> {
+  clearAutoFollowRefreshTimer();
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++snapshotSeq;
   set(refreshingAtom, true);
@@ -1008,6 +1026,57 @@ async function refreshSnapshot(
   }
 }
 
+function runPostHostSwitchSync(
+  target: string,
+  switchSeq: number,
+  repoRoot: string | null,
+  silent: boolean,
+): Promise<void> {
+  return (async () => {
+    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+    const liveSnap = await refreshSnapshot(repoRoot, false, {
+      maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS,
+      ...(silent ? { silent: true } : {}),
+    });
+    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
+    if (isSettingsTabActive()) {
+      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
+      if (curScope === GLOBAL_SCOPE) {
+        if (liveReady && !liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
+        else if (!liveReady) set(scopedLoadingAtom, false);
+      } else if (liveReady) {
+        void loadScopedPolicy(curScope);
+      } else {
+        set(scopedLoadingAtom, false);
+      }
+      const nextTab = normalizeSettingsTab(read(settingsTabAtom));
+      if (nextTab === "review") void loadModels(false);
+      else if (nextTab === "system") {
+        void loadDiagnostics();
+        void loadGuidanceStatus();
+      }
+    }
+  })();
+}
+
+function scheduleAutoFollowRefresh(
+  target: string,
+  switchSeq: number,
+  repoRoot: string | null,
+  silent: boolean,
+): void {
+  clearAutoFollowRefreshTimer();
+  pendingAutoFollowRefresh = { hostId: target, switchSeq, repoRoot, silent };
+  autoFollowRefreshTimer = setTimeout(() => {
+    autoFollowRefreshTimer = null;
+    const pending = pendingAutoFollowRefresh;
+    pendingAutoFollowRefresh = null;
+    if (!pending) return;
+    void runPostHostSwitchSync(pending.hostId, pending.switchSeq, pending.repoRoot, pending.silent);
+  }, AUTO_FOLLOW_DEBOUNCE_MS);
+}
+
 async function switchHost(
   nextHost: string,
   opts: {
@@ -1018,13 +1087,12 @@ async function switchHost(
     readonly displayName?: string | null;
   } = {},
 ): Promise<void> {
-  clearAutoFollowRefreshTimer();
   const target = nextHost.trim() || "local";
   const wtPath = opts.worktreePath ?? opts.repoRoot ?? null;
   const curHost = read(selectedHostAtom) || "local";
   const curSnap = read(snapshotAtom);
 
-  // Cross-host auto-follow while Settings has unsaved edits: preserve dirty draft AND activeWorktreeAtom without mutating anything!
+  // Cross-host auto-follow while Settings has unsaved edits: preserve dirty draft, activeWorktreeAtom, and any pending refresh on curHost!
   if (opts.auto && target !== curHost && isSettingsTabActive() && read(draftDirtyAtom)) {
     set(noticeAtom, {
       tone: "warning",
@@ -1032,6 +1100,9 @@ async function switchHost(
     });
     return;
   }
+
+  const prevPendingRefresh = pendingAutoFollowRefresh;
+  clearAutoFollowRefreshTimer();
 
   if (opts.manual) {
     set(activeWorktreeAtom, null);
@@ -1050,8 +1121,16 @@ async function switchHost(
     }
   }
 
-  // Same-host switch: 0 status requests on list tabs; on Settings repo scope, update scope or reconcile linked-worktree sibling.
+  // Same-host switch: 0 status requests on list tabs (unless a debounced host refresh is still pending); on Settings repo scope, update scope or reconcile linked-worktree sibling.
   if (target === curHost && curSnap?.hostId === target) {
+    const hasPendingRefresh = Boolean(
+      prevPendingRefresh &&
+        prevPendingRefresh.hostId === target &&
+        prevPendingRefresh.switchSeq === hostSwitchSeq,
+    );
+    const nextPendingRepoRoot = opts.repoRoot ?? prevPendingRefresh?.repoRoot ?? null;
+    let handledPendingRefresh = false;
+
     if (opts.auto && opts.repoRoot) {
       set(selectedRepoAtom, opts.repoRoot);
       const inSettingsNow = isSettingsTabActive();
@@ -1076,7 +1155,11 @@ async function switchHost(
           } else {
             set(scopedPolicyAtom, null);
             set(scopedLoadingAtom, true);
-            void loadScopedPolicy(GLOBAL_SCOPE);
+            if (!hasPendingRefresh) {
+              void loadScopedPolicy(GLOBAL_SCOPE);
+            } else {
+              ++scopedSeq;
+            }
           }
         } else if (aliasedRepo) {
           const normCurScope = normalizeScopePath(curScope);
@@ -1086,20 +1169,84 @@ async function switchHost(
             Boolean(
               aliasedRepo.aliasPaths?.some((a) => a === curScope || normalizeScopePath(a) === normCurScope),
             );
-          if (!sameProject) {
+          if (hasPendingRefresh && prevPendingRefresh) {
+            if (!sameProject) {
+              set(pendingScopeAtom, null);
+              set(settingsScopeAtom, opts.repoRoot);
+              set(scopedPolicyAtom, null);
+              set(scopedLoadingAtom, true);
+              ++scopedSeq;
+            }
+            scheduleAutoFollowRefresh(
+              target,
+              prevPendingRefresh.switchSeq,
+              opts.repoRoot,
+              prevPendingRefresh.silent,
+            );
+            handledPendingRefresh = true;
+          } else if (!sameProject) {
             set(pendingScopeAtom, null);
             set(settingsScopeAtom, opts.repoRoot);
             set(scopedPolicyAtom, null);
             set(scopedLoadingAtom, true);
+            const reqScopedSeq = ++scopedSeq;
+            void refreshSnapshot(opts.repoRoot, false).then((liveSnap) => {
+              if ((read(selectedHostAtom) || "local") !== target || reqScopedSeq !== scopedSeq) return;
+              const resolvedScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+              const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
+              if (liveReady && isSettingsTabActive()) {
+                if (resolvedScope === GLOBAL_SCOPE) {
+                  if (!liveSnap?.globalPolicy) {
+                    void loadScopedPolicy(GLOBAL_SCOPE);
+                  } else {
+                    set(scopedLoadingAtom, false);
+                  }
+                } else {
+                  void loadScopedPolicy(resolvedScope);
+                }
+              } else {
+                set(scopedLoadingAtom, false);
+              }
+            });
+          } else {
+            void refreshSnapshot(opts.repoRoot, false);
           }
-          void refreshSnapshot(opts.repoRoot, false);
         } else if (normalizeScopePath(curScope) !== normRepo) {
           set(pendingScopeAtom, null);
           set(settingsScopeAtom, opts.repoRoot);
           set(scopedPolicyAtom, null);
           set(scopedLoadingAtom, true);
-          void loadScopedPolicy(opts.repoRoot);
+          if (hasPendingRefresh && prevPendingRefresh) {
+            ++scopedSeq;
+            scheduleAutoFollowRefresh(
+              target,
+              prevPendingRefresh.switchSeq,
+              opts.repoRoot,
+              prevPendingRefresh.silent,
+            );
+            handledPendingRefresh = true;
+          } else {
+            void loadScopedPolicy(opts.repoRoot);
+          }
         }
+      }
+    }
+
+    if (hasPendingRefresh && prevPendingRefresh && !handledPendingRefresh) {
+      if (opts.manual) {
+        void runPostHostSwitchSync(
+          target,
+          prevPendingRefresh.switchSeq,
+          nextPendingRepoRoot,
+          prevPendingRefresh.silent,
+        );
+      } else {
+        scheduleAutoFollowRefresh(
+          target,
+          prevPendingRefresh.switchSeq,
+          nextPendingRepoRoot,
+          prevPendingRefresh.silent,
+        );
       }
     }
     return;
@@ -1117,6 +1264,7 @@ async function switchHost(
 
   set(selectedHostAtom, target);
   set(selectedRepoAtom, opts.repoRoot ?? "");
+  syncWorkerActiveHost(target, opts.repoRoot);
   set(settingsScopeAtom, nextScope);
   set(pendingScopeAtom, null);
   set(scopedLoadingAtom, syncAutoRepoScope);
@@ -1266,38 +1414,12 @@ async function switchHost(
     if (!panelCachedDiag) void loadDiagnostics();
     void loadGuidanceStatus();
   }
-  const runLiveSync = async (): Promise<void> => {
-    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
-    const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false, {
-      maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS,
-      ...(warmNonStalePanelSnap ? { silent: true } : {}),
-    });
-    if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
-    if (isSettingsTabActive()) {
-      const curScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-      const liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
-      if (curScope === GLOBAL_SCOPE) {
-        if (liveReady && !liveSnap?.globalPolicy) void loadScopedPolicy(GLOBAL_SCOPE);
-      } else if (liveReady) {
-        void loadScopedPolicy(curScope);
-      }
-      const nextTab = normalizeSettingsTab(read(settingsTabAtom));
-      if (nextTab === "review") void loadModels(false);
-      else if (nextTab === "system") {
-        void loadDiagnostics();
-        void loadGuidanceStatus();
-      }
-    }
-  };
-
+  const silentLiveSync = Boolean(warmNonStalePanelSnap);
   if (opts.auto) {
-    autoFollowRefreshTimer = setTimeout(() => {
-      autoFollowRefreshTimer = null;
-      void runLiveSync();
-    }, AUTO_FOLLOW_DEBOUNCE_MS);
+    scheduleAutoFollowRefresh(target, switchSeq, opts.repoRoot ?? null, silentLiveSync);
     return;
   }
-  await runLiveSync();
+  await runPostHostSwitchSync(target, switchSeq, opts.repoRoot ?? null, silentLiveSync);
 }
 
 async function handleJump(target: {

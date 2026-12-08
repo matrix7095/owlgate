@@ -23540,6 +23540,18 @@ function createPluginWorker(deps = {}) {
       "v1.workspaceHost",
       async () => resolveActiveWorkspaceHost()
     );
+    orca.panels.handle("v1.activeHost.set", async (req) => {
+      const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      if (targetHost !== activeHostId) {
+        activeHostId = targetHost;
+        void orca.storage.set(ACTIVE_HOST_STORAGE_KEY, targetHost).catch(() => {
+        });
+      }
+      if (req?.repoRoot) {
+        selectedRepoByHost.set(targetHost, req.repoRoot);
+      }
+      return { ok: true, hostId: targetHost };
+    });
     orca.panels.handle("v1.snapshot", async (req) => {
       if (req?.cachedOnly) {
         await ensureCacheHydrated();
@@ -23677,7 +23689,7 @@ function createPluginWorker(deps = {}) {
     const getConfigWriteLane = (key) => {
       let lane = configWriteLanes.get(key);
       if (!lane) {
-        lane = { inFlight: false, latestKnownHash: null };
+        lane = { inFlight: false, latestKnownHash: null, pendingSaves: [] };
         configWriteLanes.set(key, lane);
       }
       return lane;
@@ -23904,15 +23916,27 @@ function createPluginWorker(deps = {}) {
         const saved2 = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patchToSend, effectiveRemoteOps);
         logDiag({ level: saved2.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt2, detail: saved2.ok ? "saved legacy repo policy" : saved2.error ?? "failed" });
         const result2 = await finishConfigMutation(ctx, saved2, `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch: patchToSend });
-        return { result: result2, writtenHash: saved2.ok ? saved2.hash ?? null : null, ...saved2.conflict ? { conflict: true } : {} };
+        const legacyWrittenPath = saved2.ok ? saved2.repoPath ?? saved2.path ?? result2.policy?.layers?.repo ?? void 0 : void 0;
+        return {
+          result: result2,
+          writtenHash: saved2.ok ? saved2.hash ?? null : null,
+          ...legacyWrittenPath !== void 0 ? { writtenPath: legacyWrittenPath } : {},
+          ...saved2.conflict ? { conflict: true } : {}
+        };
       }
       const startedAt = nowFn();
       const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectHash !== void 0 ? { expectHash } : {}, ...ctx.scope === "repo" && expectPath !== void 0 ? { expectPath } : {} }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, { ...reqScope ? { scope: ctx.scope } : {}, ...expectHash !== void 0 ? { expectHash } : {}, ...ctx.scope === "repo" && expectPath !== void 0 ? { expectPath } : {} });
       logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed" });
       const okMsg = ctx.scope === "global" ? "\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58" : ctx.parsed.kind === "local" ? "\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml" : `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`;
       const result = await finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch });
-      const resolvedHash = saved.ok ? saved.hash ?? (ctx.scope === "global" ? result.policy?.hashes?.global : result.policy?.hashes?.repo) ?? null : (ctx.scope === "global" ? result.policy?.hashes?.global : result.policy?.hashes?.repo) ?? null;
-      return { result, writtenHash: resolvedHash, ...saved.conflict ? { conflict: true } : {} };
+      const resolvedHash = saved.ok ? saved.hash ?? (ctx.scope === "global" ? result.policy?.hashes?.global : result.policy?.hashes?.repo) ?? null : null;
+      const resolvedPath = saved.ok && ctx.scope === "repo" ? saved.repoPath ?? saved.path ?? result.policy?.layers?.repo ?? void 0 : void 0;
+      return {
+        result,
+        writtenHash: resolvedHash,
+        ...resolvedPath !== void 0 ? { writtenPath: resolvedPath } : {},
+        ...saved.conflict ? { conflict: true } : {}
+      };
     };
     orca.panels.handle("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);
@@ -23928,24 +23952,27 @@ function createPluginWorker(deps = {}) {
       if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "\u914D\u7F6E\u66F4\u65B0\u5185\u5BB9\u4E3A\u7A7A\u3002" };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const lane = getConfigWriteLane(laneKey);
+      const reqExpectPath = ctx.scope === "repo" ? req.expectPath : void 0;
+      const sameExpectPath = (a, b) => {
+        if (ctx.scope !== "repo") return true;
+        if (a === b) return true;
+        if (a === void 0 || b === void 0) return false;
+        return normalizeWorktreePath2(a) === normalizeWorktreePath2(b);
+      };
       if (lane.inFlight) {
         return new Promise((resolve7) => {
-          if (lane.pendingSave) {
-            lane.pendingSave.patch = mergePolicySavePatch(lane.pendingSave.patch, req.patch);
-            if (req.expectHash !== void 0 && lane.pendingSave.expectHash === void 0) {
-              lane.pendingSave.expectHash = req.expectHash;
-            }
-            if (req.expectPath !== void 0 && lane.pendingSave.expectPath === void 0) {
-              lane.pendingSave.expectPath = req.expectPath;
-            }
-            lane.pendingSave.resolveList.push(resolve7);
+          const tail = lane.pendingSaves[lane.pendingSaves.length - 1];
+          if (tail && tail.reqScope === req.scope && tail.expectHash === req.expectHash && sameExpectPath(tail.expectPath, reqExpectPath)) {
+            tail.patch = mergePolicySavePatch(tail.patch, req.patch);
+            tail.resolveList.push(resolve7);
           } else {
-            lane.pendingSave = {
+            lane.pendingSaves.push({
               patch: req.patch,
-              ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {},
-              ...req.expectPath !== void 0 ? { expectPath: req.expectPath } : {},
+              reqScope: req.scope,
+              expectHash: req.expectHash,
+              expectPath: reqExpectPath,
               resolveList: [resolve7]
-            };
+            });
           }
         });
       }
@@ -23956,31 +23983,89 @@ function createPluginWorker(deps = {}) {
       });
       let firstResult;
       try {
-        const burstHashes = /* @__PURE__ */ new Set();
-        if (req.expectHash) burstHashes.add(req.expectHash);
-        const first = await executeConfigSaveOnce(ctx, req.scope, req.patch, req.expectHash, req.expectPath);
+        let activeChainHash = null;
+        const chainBaseHashes = /* @__PURE__ */ new Set();
+        const chainPaths = /* @__PURE__ */ new Set();
+        let brokenChainResult = null;
+        const brokenChainHashes = /* @__PURE__ */ new Set();
+        let brokenChainPath = void 0;
+        const addChainPath = (p) => {
+          if (ctx.scope !== "repo" || !p) return;
+          const norm = normalizeWorktreePath2(p);
+          if (norm) chainPaths.add(norm);
+        };
+        const isPathCompatibleWithChain = (reqPath) => {
+          if (ctx.scope !== "repo" || reqPath === void 0) return true;
+          const norm = normalizeWorktreePath2(reqPath);
+          return Boolean(norm && chainPaths.has(norm));
+        };
+        const first = await executeConfigSaveOnce(ctx, req.scope, req.patch, req.expectHash, reqExpectPath);
         firstResult = first.result;
-        if (first.writtenHash) {
-          lane.latestKnownHash = first.writtenHash;
-          burstHashes.add(first.writtenHash);
+        if (first.result.ok) {
+          if (first.writtenHash) {
+            lane.latestKnownHash = first.writtenHash;
+            activeChainHash = first.writtenHash;
+            if (req.expectHash !== void 0) chainBaseHashes.add(req.expectHash);
+            chainBaseHashes.add(first.writtenHash);
+            addChainPath(reqExpectPath);
+            addChainPath(first.writtenPath);
+          }
+        } else if (first.conflict && req.expectHash !== void 0) {
+          brokenChainResult = firstResult;
+          brokenChainHashes.add(req.expectHash);
+          brokenChainPath = reqExpectPath;
         }
-        let lastConflictResult = first.conflict ? firstResult : null;
-        while (lane.pendingSave) {
-          const pending = lane.pendingSave;
-          lane.pendingSave = void 0;
-          if (lastConflictResult) {
-            for (const r of pending.resolveList) r(lastConflictResult);
+        while (lane.pendingSaves.length > 0) {
+          const pending = lane.pendingSaves.shift();
+          if (brokenChainResult && pending.expectHash !== void 0 && brokenChainHashes.has(pending.expectHash) && sameExpectPath(pending.expectPath, brokenChainPath)) {
+            for (const r of pending.resolveList) r(brokenChainResult);
             continue;
           }
-          const chainedExpectHash = lane.latestKnownHash && (pending.expectHash === void 0 || burstHashes.has(pending.expectHash) || pending.expectHash === lane.latestKnownHash) ? lane.latestKnownHash : pending.expectHash;
-          if (chainedExpectHash) burstHashes.add(chainedExpectHash);
-          lane.inFlightBaseHash = chainedExpectHash;
-          const next = await executeConfigSaveOnce(ctx, req.scope, pending.patch, chainedExpectHash, pending.expectPath);
-          if (next.writtenHash) {
-            lane.latestKnownHash = next.writtenHash;
-            burstHashes.add(next.writtenHash);
+          const canChain = Boolean(
+            activeChainHash && pending.expectHash !== void 0 && (chainBaseHashes.has(pending.expectHash) || pending.expectHash === activeChainHash) && isPathCompatibleWithChain(pending.expectPath)
+          );
+          const effectiveExpectHash = canChain ? activeChainHash : pending.expectHash;
+          lane.inFlightBaseHash = effectiveExpectHash;
+          const next = await executeConfigSaveOnce(
+            ctx,
+            pending.reqScope,
+            pending.patch,
+            effectiveExpectHash,
+            pending.expectPath
+          );
+          if (next.result.ok) {
+            if (next.writtenHash) {
+              lane.latestKnownHash = next.writtenHash;
+              if (canChain || activeChainHash === null) {
+                activeChainHash = next.writtenHash;
+                if (pending.expectHash !== void 0) chainBaseHashes.add(pending.expectHash);
+                if (effectiveExpectHash !== void 0) chainBaseHashes.add(effectiveExpectHash);
+                chainBaseHashes.add(next.writtenHash);
+                addChainPath(pending.expectPath);
+                addChainPath(next.writtenPath);
+              } else {
+                chainBaseHashes.clear();
+                chainPaths.clear();
+                activeChainHash = next.writtenHash;
+                if (pending.expectHash !== void 0) chainBaseHashes.add(pending.expectHash);
+                chainBaseHashes.add(next.writtenHash);
+                addChainPath(pending.expectPath);
+                addChainPath(next.writtenPath);
+              }
+              brokenChainResult = null;
+              brokenChainHashes.clear();
+              brokenChainPath = void 0;
+            }
+          } else if (next.conflict && canChain) {
+            brokenChainResult = next.result;
+            brokenChainHashes.clear();
+            for (const h of chainBaseHashes) brokenChainHashes.add(h);
+            if (pending.expectHash !== void 0) brokenChainHashes.add(pending.expectHash);
+            brokenChainPath = pending.expectPath;
+            chainBaseHashes.clear();
+            chainPaths.clear();
+            activeChainHash = null;
           }
-          if (next.conflict) lastConflictResult = next.result;
           for (const r of pending.resolveList) r(next.result);
         }
       } finally {

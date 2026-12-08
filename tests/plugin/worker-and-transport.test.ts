@@ -45,6 +45,7 @@ import {
 } from "../../src/apps/plugin/orca-env.js";
 import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
 import {
+  loadLocalScopedPolicy,
   mergeScopedPolicyOverlays,
   promoteLocalPolicyKeys,
   saveLocalScopedPolicyPatch,
@@ -5475,6 +5476,350 @@ if (args[0] === "worktree" && args[1] === "list") {
       if (prevUserData === undefined) delete process.env["ORCA_USER_DATA_PATH"];
       else process.env["ORCA_USER_DATA_PATH"] = prevUserData;
       clearOrcaEnvCaches();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F4 (rev-c6c4fc08): rejects incompatible expectHash (H1/H1/H0) and expectPath saves without discarding conflict checks across local and paired global/repo lanes", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4-coalesce-"));
+    const prevXdg = process.env["XDG_CONFIG_HOME"];
+    const prevAppData = process.env["APPDATA"];
+    const prevGlobalPolicyEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+    const xdgDir = join(tmpDir, "xdg");
+    mkdirSync(xdgDir, { recursive: true });
+    process.env["XDG_CONFIG_HOME"] = xdgDir;
+    process.env["APPDATA"] = xdgDir;
+    process.env["OWLGATE_GLOBAL_POLICY_PATH"] = join(xdgDir, "owlgate", "policy.yaml");
+
+    try {
+      // --- Part 1: Paired host lane (global scope H1/H1/H0 + repo scope H1/H1/H0 + repo scope differing expectPath P1/P1/P2) ---
+      const pairedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const remoteSetLog: Array<{ scope: string; expectHash?: string; expectPath?: string; patch: Record<string, unknown> }> = [];
+      let releaseFirstRemoteSave: (() => void) | null = null;
+      let holdNextRemoteSave = false;
+
+      let gHash = "GH1";
+      let gPolicy = {
+        version: 1,
+        enforce: true,
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        roles: { oracle: [], reviewer: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      };
+      let rHash = "RH1";
+      const rActualPath = "/home/dev/owlgate/.owlgate/policy.yaml";
+      let rPolicy = structuredClone(gPolicy);
+      let gSeq = 1;
+      let rSeq = 1;
+
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "paired-f4.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/owlgate", name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.9.1",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: {
+                      ok: true,
+                      source: "repo",
+                      path: rActualPath,
+                      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: rActualPath },
+                      hashes: { global: gHash, repo: rHash },
+                      policy: rPolicy,
+                    },
+                    globalPolicy: {
+                      ok: true,
+                      scope: "global",
+                      path: "/home/dev/.config/owlgate/policy.yaml",
+                      exists: true,
+                      hash: gHash,
+                      hashes: { global: gHash, repo: null },
+                      layer: { enforce: gPolicy.enforce, review: gPolicy.review },
+                    },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              if (holdNextRemoteSave) {
+                holdNextRemoteSave = false;
+                await new Promise<void>((r) => {
+                  releaseFirstRemoteSave = r;
+                });
+              }
+              const scopeIdx = args.indexOf("--scope");
+              const scope = scopeIdx >= 0 ? args[scopeIdx + 1]! : "repo";
+              const ehIdx = args.indexOf("--expect-hash");
+              const expectHash = ehIdx >= 0 ? args[ehIdx + 1] : undefined;
+              const epIdx = args.indexOf("--expect-path");
+              const expectPath = epIdx >= 0 ? args[epIdx + 1] : undefined;
+              const patchIdx = args.indexOf("--patch");
+              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { enforce?: boolean; review?: Record<string, number> }) : {};
+              remoteSetLog.push({ scope, ...(expectHash ? { expectHash } : {}), ...(expectPath ? { expectPath } : {}), patch });
+
+              if (scope === "global") {
+                if (expectHash && expectHash !== gHash) {
+                  return {
+                    ok: false,
+                    output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } },
+                    error: "POLICY_CONFLICT",
+                  };
+                }
+                gPolicy = {
+                  ...gPolicy,
+                  ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+                  ...(patch.review ? { review: { ...gPolicy.review, ...patch.review } } : {}),
+                };
+                gSeq += 1;
+                gHash = `GH${gSeq}`;
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "config",
+                    protocol_version: 1,
+                    data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", hash: gHash, policy: gPolicy },
+                  },
+                };
+              }
+
+              if (expectPath && expectPath !== rActualPath) {
+                return {
+                  ok: false,
+                  output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: `Policy target changed (expected ${expectPath}, actual ${rActualPath}).` } },
+                  error: `Policy target changed (expected ${expectPath}, actual ${rActualPath}).`,
+                };
+              }
+              if (expectHash && expectHash !== rHash) {
+                return {
+                  ok: false,
+                  output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } },
+                  error: "POLICY_CONFLICT",
+                };
+              }
+              rPolicy = {
+                ...rPolicy,
+                ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+                ...(patch.review ? { review: { ...rPolicy.review, ...patch.review } } : {}),
+              };
+              rSeq += 1;
+              rHash = `RH${rSeq}`;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { updated: true, scope: "repo", path: rActualPath, hash: rHash, policy: rPolicy },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              const scopeIdx = args.indexOf("--scope");
+              const scope = scopeIdx >= 0 ? args[scopeIdx + 1] : "effective";
+              if (scope === "global") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "config",
+                    protocol_version: 1,
+                    data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: gHash, hashes: { global: gHash, repo: null }, layer: { enforce: gPolicy.enforce, review: gPolicy.review } },
+                  },
+                };
+              }
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { scope: "effective", source: "repo", path: rActualPath, layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: rActualPath }, hashes: { global: gHash, repo: rHash }, policy: rPolicy },
+                },
+              };
+            }
+            return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { pairedHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
+
+      // 1a. Paired global lane: overlapping H1 / H1 / H0 -> H1 & H1 chain and succeed, H0 rejected with conflict, newer data survives!
+      remoteSetLog.length = 0;
+      holdNextRemoteSave = true;
+      const pg1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH1", patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const pg2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH1", patch: { review: { max_rounds: 7 } } });
+      const pg3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: true, review: { max_rounds: 99 } } });
+      releaseFirstRemoteSave!();
+      const [pgRes1, pgRes2, pgRes3] = (await Promise.all([pg1, pg2, pg3])) as V1ActionResult[];
+      expect([pgRes1?.ok, pgRes2?.ok, pgRes3?.ok, pgRes3?.conflict]).toEqual([true, true, false, true]);
+      expect(gPolicy.enforce).toBe(false);
+      expect(gPolicy.review.max_rounds).toBe(7);
+      expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["GH1", "GH2", "GH0"]);
+
+      // 1b. Paired repo lane: overlapping H1 / H1 / H0 with matching expectPath -> H1 & H1 chain, H0 rejected, newer data survives!
+      remoteSetLog.length = 0;
+      holdNextRemoteSave = true;
+      const pr1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", expectPath: rActualPath, patch: { enforce: false } });
+      await new Promise((r) => setImmediate(r));
+      const pr2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", expectPath: rActualPath, patch: { review: { max_rounds: 8 } } });
+      const pr3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH0", expectPath: rActualPath, patch: { enforce: true, review: { max_rounds: 99 } } });
+      releaseFirstRemoteSave!();
+      const [prRes1, prRes2, prRes3] = (await Promise.all([pr1, pr2, pr3])) as V1ActionResult[];
+      expect([prRes1?.ok, prRes2?.ok, prRes3?.ok, prRes3?.conflict]).toEqual([true, true, false, true]);
+      expect(rPolicy.enforce).toBe(false);
+      expect(rPolicy.review.max_rounds).toBe(8);
+      expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["RH1", "RH2", "RH0"]);
+
+      // 1c. Paired repo lane: differing expectPath (P1 / P1 / P2) with SAME hash -> P1 & P1 chain, P2 rejected with target conflict, newer data survives!
+      const stalePath = "/home/dev/other-primary/.owlgate/policy.yaml";
+      const curRepoHash = rHash; // RH3
+      remoteSetLog.length = 0;
+      holdNextRemoteSave = true;
+      const pp1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: rActualPath, patch: { enforce: true } });
+      await new Promise((r) => setImmediate(r));
+      const pp2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: rActualPath, patch: { review: { arbitrate_after: 2 } } });
+      const pp3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: stalePath, patch: { enforce: false, review: { arbitrate_after: 5 } } });
+      releaseFirstRemoteSave!();
+      const [ppRes1, ppRes2, ppRes3] = (await Promise.all([pp1, pp2, pp3])) as V1ActionResult[];
+      expect([ppRes1?.ok, ppRes2?.ok, ppRes3?.ok, ppRes3?.conflict]).toEqual([true, true, false, true]);
+      expect(rPolicy.enforce).toBe(true);
+      expect(rPolicy.review.arbitrate_after).toBe(2);
+      expect(remoteSetLog.map((e) => ({ expectHash: e.expectHash, expectPath: e.expectPath }))).toEqual([
+        { expectHash: curRepoHash, expectPath: rActualPath },
+        { expectHash: "RH4", expectPath: rActualPath },
+        { expectHash: curRepoHash, expectPath: stalePath },
+      ]);
+
+      // --- Part 2: Local lane (real files on disk: global scope H1/H1/H0 + repo scope H1/H1/H0 + repo scope differing expectPath P1/P1/P2) ---
+      const localRepoDir = join(tmpDir, "local-repo");
+      mkdirSync(localRepoDir, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: localRepoDir });
+
+      // Seed initial global and repo policies on disk
+      const initGlobalSave = saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { enforce: true, review: { max_rounds: 6 } } });
+      expect(initGlobalSave.ok).toBe(true);
+      const localGlobalH1 = loadLocalScopedPolicy("global", null).hashes?.global;
+      expect(localGlobalH1).toBeTruthy();
+
+      const initRepoSave = saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: localRepoDir, patch: { enforce: true, review: { max_rounds: 6 } } });
+      expect(initRepoSave.ok).toBe(true);
+      const initRepoPol = loadLocalScopedPolicy("repo", localRepoDir);
+      const localRepoH1 = initRepoPol.hashes?.repo;
+      const localRepoP1 = initRepoPol.layers?.repo;
+      expect(localRepoH1).toBeTruthy();
+      expect(localRepoP1).toBeTruthy();
+
+      const localHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      let holdNextLocalFinish = false;
+      let releaseLocalFinish: (() => void) | null = null;
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "local-f4.sqlite"),
+        discoverHosts: async () => {
+          if (holdNextLocalFinish) {
+            holdNextLocalFinish = false;
+            await new Promise<void>((r) => {
+              releaseLocalFinish = r;
+            });
+          }
+          return { hosts: [{ hostId: "local", label: "本地", kind: "local" }] };
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { localHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // Wait for worker startup warmup to complete before gating local save finish
+      await new Promise((r) => setTimeout(r, 25));
+
+      // 2a. Local global lane: overlapping H1 / H1 / H0 -> H1 & H1 chain, stale H0 rejected, disk keeps enforce=false & max_rounds=7!
+      releaseLocalFinish = null;
+      holdNextLocalFinish = true;
+      const lg1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1!, patch: { enforce: false } });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(releaseLocalFinish).not.toBeNull();
+      const lg2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1!, patch: { review: { max_rounds: 7 } } });
+      const lg3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "stale-h0", patch: { enforce: true, review: { max_rounds: 99 } } });
+      releaseLocalFinish!();
+      const [lgRes1, lgRes2, lgRes3] = (await Promise.all([lg1, lg2, lg3])) as V1ActionResult[];
+      expect([lgRes1?.ok, lgRes2?.ok, lgRes3?.ok, lgRes3?.conflict]).toEqual([true, true, false, true]);
+      const localGlobalAfter = loadLocalScopedPolicy("global", null);
+      expect(localGlobalAfter.enforce).toBe(false);
+      expect(localGlobalAfter.review.max_rounds).toBe(7);
+
+      // 2b. Local repo lane: overlapping H1 / H1 / H0 -> H1 & H1 chain, stale H0 rejected, disk keeps enforce=false & max_rounds=8!
+      releaseLocalFinish = null;
+      holdNextLocalFinish = true;
+      const lr1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH1!, expectPath: localRepoP1!, patch: { enforce: false } });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(releaseLocalFinish).not.toBeNull();
+      const lr2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH1!, expectPath: localRepoP1!, patch: { review: { max_rounds: 8 } } });
+      const lr3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: "stale-h0", expectPath: localRepoP1!, patch: { enforce: true, review: { max_rounds: 99 } } });
+      releaseLocalFinish!();
+      const [lrRes1, lrRes2, lrRes3] = (await Promise.all([lr1, lr2, lr3])) as V1ActionResult[];
+      expect([lrRes1?.ok, lrRes2?.ok, lrRes3?.ok, lrRes3?.conflict]).toEqual([true, true, false, true]);
+      const localRepoAfterHash = loadLocalScopedPolicy("repo", localRepoDir);
+      expect(localRepoAfterHash.enforce).toBe(false);
+      expect(localRepoAfterHash.review.max_rounds).toBe(8);
+
+      // 2c. Local repo lane: differing expectPath (P1 / P1 / P2) with SAME hash -> P1 & P1 chain, P2 rejected with target conflict, disk keeps enforce=true & arbitrate_after=2!
+      const localRepoH3 = localRepoAfterHash.hashes?.repo;
+      expect(localRepoH3).toBeTruthy();
+      const wrongLocalPath = join(tmpDir, "other-repo", ".owlgate", "policy.yaml");
+      releaseLocalFinish = null;
+      holdNextLocalFinish = true;
+      const lp1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: localRepoP1!, patch: { enforce: true } });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(releaseLocalFinish).not.toBeNull();
+      const lp2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: localRepoP1!, patch: { review: { arbitrate_after: 2 } } });
+      const lp3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: wrongLocalPath, patch: { enforce: false, review: { arbitrate_after: 5 } } });
+      releaseLocalFinish!();
+      const [lpRes1, lpRes2, lpRes3] = (await Promise.all([lp1, lp2, lp3])) as V1ActionResult[];
+      expect([lpRes1?.ok, lpRes2?.ok, lpRes3?.ok, lpRes3?.conflict]).toEqual([true, true, false, true]);
+      expect(lpRes3?.error).toContain("策略目标文件已变更");
+      const localRepoAfterPath = loadLocalScopedPolicy("repo", localRepoDir);
+      expect(localRepoAfterPath.enforce).toBe(true);
+      expect(localRepoAfterPath.review.arbitrate_after).toBe(2);
+    } finally {
+      if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"];
+      else process.env["XDG_CONFIG_HOME"] = prevXdg;
+      if (prevAppData === undefined) delete process.env["APPDATA"];
+      else process.env["APPDATA"] = prevAppData;
+      if (prevGlobalPolicyEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalPolicyEnv;
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
