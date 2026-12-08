@@ -35,7 +35,12 @@ import {
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
-import { canInitiateGate, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import {
+  canInitiateGate,
+  shouldAutoArbitrateRound,
+  stepReviewLoop,
+  type ReviewState,
+} from "../../../kernel/review-loop.js";
 import type { ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
@@ -384,7 +389,7 @@ export async function runOracleArbitration(input: {
 
   const priorArbs = input.store
     .listCases({ role: "oracle", kind: "arbitrate", repo: reviewCase.repo })
-    .filter((c) => c.planPath === reviewCase.caseId && c.status !== "running" && c.status !== "error").length;
+    .filter((c) => c.planPath === reviewCase.caseId && c.status === "decided").length;
 
   const oracleCaseId = `arb-${randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
@@ -960,8 +965,16 @@ export async function handleV1Dispute(
     }
 
     const loadedPolicy = loadPolicy(repoRoot);
-    const threshold = loadedPolicy.ok ? resolveReviewConfig(loadedPolicy.policy).arbitrate_after : 3;
-    const shouldArbitrate = boolFlag(args.flags, "arbitrate") || reviewCase.round >= threshold;
+    const reviewCfg = loadedPolicy.ok ? resolveReviewConfig(loadedPolicy.policy) : null;
+    const priorDecidedArbs = store
+      .listCases({ role: "oracle", kind: "arbitrate", repo: reviewCase.repo })
+      .filter((c) => c.planPath === caseId && c.status === "decided").length;
+    const shouldArbitrate =
+      boolFlag(args.flags, "arbitrate") ||
+      shouldAutoArbitrateRound(reviewCase.round, priorDecidedArbs, {
+        arbitrateAfter: reviewCfg?.arbitrate_after ?? 3,
+        maxRounds: reviewCfg?.max_rounds ?? 6,
+      });
     if (shouldArbitrate) {
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
       const arb = await runOracleArbitration({

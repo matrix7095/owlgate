@@ -206,7 +206,7 @@ function persistFindingsFromConclusion(
       file: f.file,
       line: f.line,
       claim: f.claim,
-      status: "open",
+      status: prev?.status === "upheld" ? "upheld" : "open",
       dispute: prev?.dispute ?? null,
       rulingReason: prev?.rulingReason ?? null,
     });
@@ -422,7 +422,17 @@ export async function handleReview(
     const authorFamily = inferAuthorFamily(authorAgent, activeAuthor?.model ?? null);
 
     const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
-    const reusableCase = latestBranchCase?.status === "block" ? latestBranchCase : null;
+    const reusableCase =
+      latestBranchCase?.status === "block" && latestBranchCase.baseSha === baseSha
+        ? latestBranchCase
+        : null;
+    if (latestBranchCase?.status === "block" && latestBranchCase.baseSha !== baseSha) {
+      const staleRounds = store.listRounds(latestBranchCase.caseId);
+      const staleHandle = staleRounds[staleRounds.length - 1]?.terminalHandle ?? null;
+      if (staleHandle) {
+        await orca.closeTerminal(staleHandle, { tab: true }).catch(() => {});
+      }
+    }
     const prevRounds = reusableCase ? store.listRounds(reusableCase.caseId) : [];
     const lastRound = prevRounds[prevRounds.length - 1] ?? null;
     const prevTerminalHandle = lastRound?.terminalHandle ?? null;
@@ -527,12 +537,7 @@ export async function handleReview(
     const priorArbs = reusableCase
       ? store
           .listCases({ role: "oracle", kind: "arbitrate", repo })
-          .filter(
-            (c) =>
-              c.planPath === reusableCase.caseId &&
-              c.status !== "running" &&
-              c.status !== "error",
-          ).length
+          .filter((c) => c.planPath === reusableCase.caseId && c.status === "decided").length
       : 0;
     const approvedPlan = store.findLatestCase({
       role: "oracle",
@@ -631,6 +636,7 @@ export async function handleReview(
         round,
         baseSha,
         headSha,
+        lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
         changedFiles: changedFiles.map((f) => f.path),
         conclusionPath,
         approvedPlanPath: caseBaseRecord.planPath,
@@ -797,15 +803,21 @@ export async function handleReview(
       }
 
       // Step 9, 10, 11: Apply valid conclusion & persist (preserving binding Oracle overruled rulings)
-      const upheldBlockerIds = new Set(
-        activePriorFindings
-          .filter((f) => f.status === "upheld" && f.severity === "blocker")
-          .map((f) => f.findingId),
-      );
+      const priorOpenBlockers = activePriorFindings
+        .filter((f) => f.severity === "blocker")
+        .map((f) => ({
+          id: f.findingId,
+          severity: f.severity,
+          file: f.file,
+          line: f.line,
+          claim: f.claim,
+          status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld",
+          rulingReason: f.rulingReason,
+        }));
       const filteredConclusion = filterAlreadyOverruledFindings(
         validated.conclusion,
         caseOverruledIds,
-        upheldBlockerIds,
+        priorOpenBlockers,
       );
       const conclusion = filteredConclusion.conclusion;
       const endIso = new Date().toISOString();

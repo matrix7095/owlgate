@@ -83,6 +83,7 @@ export interface ReviewerSpecInput {
   readonly round: number;
   readonly baseSha: string;
   readonly headSha: string;
+  readonly lastReviewedSha?: string | null;
   readonly changedFiles: readonly string[];
   readonly conclusionPath: string;
   readonly approvedPlanPath?: string | null;
@@ -99,14 +100,15 @@ export interface FilterOverruledResult {
 
 /**
  * Enforce binding Oracle `overruled` rulings within a review case:
- * if a Reviewer re-raises an already-overruled finding ID (directly or via `prior_id`),
+ * if a Reviewer re-emits an already-overruled finding under its exact overruled ID,
  * strip it and flip verdict to PASS only when no remaining `blocker` exists and no
- * Oracle-upheld blocker from prior rounds remains unresolved.
+ * prior open/upheld blocker remains unresolved (fresh finding IDs referencing an
+ * overruled area via `prior_id` are preserved so genuine new regressions are never dropped).
  */
 export function filterAlreadyOverruledFindings(
   conclusion: ReviewerConclusion,
   overruledIds: ReadonlySet<string>,
-  upheldBlockerIds: ReadonlySet<string> = new Set(),
+  priorOpenBlockers: readonly PriorFindingContext[] = [],
 ): FilterOverruledResult {
   if (overruledIds.size === 0 || conclusion.findings.length === 0) {
     return { conclusion, ignoredOverruledIds: [] };
@@ -114,13 +116,8 @@ export function filterAlreadyOverruledFindings(
   const kept: ReviewerFinding[] = [];
   const ignoredIds: string[] = [];
   for (const f of conclusion.findings) {
-    const matchedId = overruledIds.has(f.id)
-      ? f.id
-      : f.prior_id && overruledIds.has(f.prior_id)
-        ? f.prior_id
-        : null;
-    if (matchedId) {
-      ignoredIds.push(matchedId);
+    if (overruledIds.has(f.id)) {
+      ignoredIds.push(f.id);
     } else {
       kept.push(f);
     }
@@ -129,16 +126,40 @@ export function filterAlreadyOverruledFindings(
     return { conclusion, ignoredOverruledIds: [] };
   }
   const resolvedSet = new Set(conclusion.resolved_prior_ids);
-  const hasUnresolvedUpheldBlocker = Array.from(upheldBlockerIds).some(
-    (id) => !resolvedSet.has(id),
+  const keptIds = new Set(kept.map((f) => f.id));
+  const unresolvedPriorBlockers = priorOpenBlockers.filter(
+    (b) =>
+      b.severity === "blocker" &&
+      !overruledIds.has(b.id) &&
+      !resolvedSet.has(b.id) &&
+      !keptIds.has(b.id),
   );
-  const hasRemainingBlocker =
-    kept.some((f) => f.severity === "blocker") || hasUnresolvedUpheldBlocker;
+  const effectiveFindings: ReviewerFinding[] = [...kept];
+  if (
+    !effectiveFindings.some((f) => f.severity === "blocker") &&
+    unresolvedPriorBlockers.length > 0
+  ) {
+    for (const b of unresolvedPriorBlockers) {
+      effectiveFindings.push({
+        id: b.id,
+        severity: "blocker",
+        file: b.file,
+        line: b.line,
+        claim: b.claim,
+        evidence: b.rulingReason
+          ? `Outstanding prior blocker (${b.status ?? "open"}): ${b.rulingReason}`
+          : `Outstanding prior blocker (${b.status ?? "open"}) not listed in resolved_prior_ids.`,
+        repro: null,
+        prior_id: b.id,
+      });
+    }
+  }
+  const hasRemainingBlocker = effectiveFindings.some((f) => f.severity === "blocker");
   return {
     conclusion: {
       ...conclusion,
       verdict: hasRemainingBlocker ? "BLOCK" : "PASS",
-      findings: kept,
+      findings: effectiveFindings,
       summary: `${conclusion.summary} [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]`,
     },
     ignoredOverruledIds: ignoredIds,
@@ -199,6 +220,7 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     `- round: \`${input.round}\``,
     `- base_sha: \`${input.baseSha}\``,
     `- head_sha: \`${input.headSha}\``,
+    ...(input.lastReviewedSha ? [`- last_reviewed_sha: \`${input.lastReviewedSha}\``] : []),
     `- conclusion_path: \`${input.conclusionPath}\``,
   ];
 
@@ -240,9 +262,12 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
 
   if (input.incrementalDiff && input.incrementalDiff.trim().length > 0) {
     const filtered = filterGeneratedUnifiedDiff(input.incrementalDiff);
+    const diffHint = input.lastReviewedSha
+      ? `git diff ${input.lastReviewedSha}..${input.headSha}`
+      : `git diff ${input.baseSha}..${input.headSha}`;
     const trimmed =
       filtered.length > 16_000
-        ? `${filtered.slice(0, 16_000)}\n... (truncated; run git diff for full changes)`
+        ? `${filtered.slice(0, 16_000)}\n... (truncated; run \`${diffHint}\` for full changes)`
         : filtered;
     lines.push(
       "",

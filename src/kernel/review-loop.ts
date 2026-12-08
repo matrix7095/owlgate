@@ -183,6 +183,22 @@ function mergeFindings(
   return Array.from(byId.values()).filter((f) => f.status === "open" || f.status === "upheld");
 }
 
+export function shouldAutoArbitrateRound(
+  round: number,
+  arbitrations: number,
+  cfg: Pick<ReviewLoopConfig, "arbitrateAfter" | "maxRounds">,
+): boolean {
+  if (arbitrations >= 2) return false;
+  const nextArbitrateRound =
+    arbitrations === 0
+      ? cfg.arbitrateAfter
+      : Math.min(
+          (arbitrations + 1) * cfg.arbitrateAfter,
+          Math.max(cfg.arbitrateAfter + 1, cfg.maxRounds - 1),
+        );
+  return round >= nextArbitrateRound;
+}
+
 export function stepReviewLoop(
   state: ReviewState,
   event: ReviewLoopEvent,
@@ -292,25 +308,16 @@ export function stepReviewLoop(
         };
       }
 
-      if (state.arbitrations < 2) {
-        const nextArbitrateRound =
-          state.arbitrations === 0
-            ? cfg.arbitrateAfter
-            : Math.min(
-                (state.arbitrations + 1) * cfg.arbitrateAfter,
-                Math.max(cfg.arbitrateAfter + 1, cfg.maxRounds - 1),
-              );
-        if (state.round >= nextArbitrateRound) {
-          return {
-            nextState: updated,
-            action: {
-              kind: "trigger_arbitration",
-              exitCode: 1,
-              closeTerminal: false,
-              reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds`,
-            },
-          };
-        }
+      if (shouldAutoArbitrateRound(state.round, state.arbitrations, cfg)) {
+        return {
+          nextState: updated,
+          action: {
+            kind: "trigger_arbitration",
+            exitCode: 1,
+            closeTerminal: false,
+            reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds`,
+          },
+        };
       }
 
       return {

@@ -242,6 +242,32 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
       glob,
     );
     expect(failClosed.action).toBe("review");
+
+    // Human-review rules with lines_changed also use raw totalLinesChanged (F1 regression guard)
+    const humanByLinesPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [
+        { when: { lines_changed: ">800" }, then: { action: "human" } },
+        { default: null, then: { action: "review" } },
+      ],
+    };
+    const humanPreserved = decide(
+      humanByLinesPolicy,
+      {
+        event: "manual",
+        changedFiles: [
+          { path: "package.json", added: 3, deleted: 0 },
+          { path: "package-lock.json", added: 950, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(humanPreserved.action).toBe("human");
   });
 
   it("supports event condition and then.model override", () => {

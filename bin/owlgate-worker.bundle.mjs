@@ -11949,7 +11949,7 @@ function decide(policy, input, glob) {
       ruleIndex = i;
       break;
     }
-    const linesForRule = rule.then.action === "skip" ? rawLines : nonGeneratedLines;
+    const linesForRule = rule.then.action === "review" ? nonGeneratedLines : rawLines;
     if (matchesCondition(rule.when, input, linesForRule, glob)) {
       matchedRule = rule;
       ruleIndex = i;

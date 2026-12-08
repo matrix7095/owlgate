@@ -13,6 +13,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { ReviewerConclusion } from "../../src/contracts/index.js";
 import {
+  shouldAutoArbitrateRound,
   stepReviewLoop,
   type ReviewLoopConfig,
   type ReviewState,
@@ -232,6 +233,8 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       LOOP_CFG,
     );
     expect(afterArb1Round4.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: false });
+    expect(shouldAutoArbitrateRound(4, 1, LOOP_CFG)).toBe(false);
+    expect(shouldAutoArbitrateRound(5, 1, LOOP_CFG)).toBe(true);
 
     // Round 5 BLOCK (with arbitrateAfter=3, maxRounds=6, arbitrations=1) triggers 2nd auto-arbitration
     const afterArb1Round5 = stepReviewLoop(
@@ -304,6 +307,7 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       round: 2,
       baseSha: SHA1,
       headSha: SHA2,
+      lastReviewedSha: SHA1,
       changedFiles: ["src/a.ts"],
       conclusionPath: "/tmp/c.json",
       priorFindings: [
@@ -340,6 +344,7 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
         "+fixedSourceLine",
       ].join("\n"),
     });
+    expect(spec).toContain(`last_reviewed_sha: \`${SHA1}\``);
     expect(spec).toContain("Prior Round Open Findings");
     expect(spec).toContain("upheld by Oracle");
     expect(spec).toContain("Reproduced crash");
@@ -348,6 +353,20 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(spec).toContain("+fixedSourceLine");
     expect(spec).toContain("Omitted generated artifact diff(s): bin/owlgate-worker.bundle.mjs");
     expect(spec).toContain("/tmp/c.json");
+
+    // Truncated source diff includes exact incremental git diff range (F8)
+    const truncatedSpec = buildReviewerSpec({
+      template: "# Template",
+      caseId: "rev-1",
+      round: 2,
+      baseSha: SHA1,
+      headSha: SHA2,
+      lastReviewedSha: SHA1,
+      changedFiles: ["src/a.ts"],
+      conclusionPath: "/tmp/c.json",
+      incrementalDiff: `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n+${"y".repeat(20_000)}\n`,
+    });
+    expect(truncatedSpec).toContain(`git diff ${SHA1}..${SHA2}`);
 
     // Generated-only diff is preserved rather than emptied
     const bundleOnlyDiff = [
@@ -359,7 +378,19 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     ].join("\n");
     expect(filterGeneratedUnifiedDiff(bundleOnlyDiff)).toContain("+bundleChange");
 
-    // Re-raising an already-overruled finding is stripped and flips BLOCK -> PASS if no upheld/new blockers remain
+    const priorF1 = [
+      {
+        id: "F1",
+        severity: "blocker" as const,
+        file: "src/a.ts",
+        line: 5,
+        claim: "Null crash",
+        status: "upheld" as const,
+        rulingReason: "Reproduced crash",
+      },
+    ];
+
+    // Exact re-emission of overruled ID is stripped and flips BLOCK -> PASS if no prior/new blockers remain
     const filteredPass = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -378,13 +409,39 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
         resolved_prior_ids: ["F1"],
       },
       new Set(["F2"]),
-      new Set(["F1"]),
+      priorF1,
     );
     expect(filteredPass.ignoredOverruledIds).toEqual(["F2"]);
     expect(filteredPass.conclusion.verdict).toBe("PASS");
     expect(filteredPass.conclusion.findings).toEqual([]);
+    expect(validateReviewerConclusionSemantics(filteredPass.conclusion, SHA2).ok).toBe(true);
 
-    // Does NOT flip to PASS if an Oracle-upheld blocker is still unresolved
+    // Fresh finding ID referencing an overruled area via prior_id is NEVER discarded (F2)
+    const newRegressionKept = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F21",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 14,
+            claim: "New regression in previously overruled area",
+            evidence: "Introduced by latest fix",
+            repro: null,
+            prior_id: "F2",
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      new Set(["F2"]),
+      priorF1,
+    );
+    expect(newRegressionKept.ignoredOverruledIds).toEqual([]);
+    expect(newRegressionKept.conclusion.verdict).toBe("BLOCK");
+    expect(newRegressionKept.conclusion.findings.map((f) => f.id)).toEqual(["F21"]);
+
+    // Unresolved prior blocker keeps BLOCK AND remains valid semantically with F1 included (F3 & F5)
     const stillBlockedByUpheld = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -403,9 +460,11 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
         resolved_prior_ids: [],
       },
       new Set(["F2"]),
-      new Set(["F1"]),
+      priorF1,
     );
     expect(stillBlockedByUpheld.conclusion.verdict).toBe("BLOCK");
+    expect(stillBlockedByUpheld.conclusion.findings.map((f) => f.id)).toEqual(["F1"]);
+    expect(validateReviewerConclusionSemantics(stillBlockedByUpheld.conclusion, SHA2).ok).toBe(true);
   });
 });
 
@@ -939,6 +998,18 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(r3.exitCode).toBe(0);
       expect(reviewSpecs[2]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
       expect(reviewSpecs[2]).toContain("Speculative disk full nit");
+
+      // 5. Retargeting --base starts a fresh Round 1 review rather than reusing a blocked case with a narrower base (F4)
+      reviewCall = 0;
+      const rBlocked = await runCli(["review", "--json"], ctx);
+      expect(rBlocked.exitCode).toBe(1);
+      const blockedCaseId = String(rBlocked.output.data?.["caseId"]);
+      const newBaseSha = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: dir, encoding: "utf8" }).trim();
+      reviewCall = 2; // next review returns PASS
+      const rRetargeted = await runCli(["review", "--base", newBaseSha, "--json"], ctx);
+      expect(rRetargeted.exitCode).toBe(0);
+      expect(String(rRetargeted.output.data?.["caseId"])).not.toBe(blockedCaseId);
+      expect(rRetargeted.output.data?.["round"]).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

@@ -167,9 +167,9 @@ export function totalLinesChanged(files: readonly ChangedFileStat[]): number {
 
 /**
  * Count changed lines excluding generated artifacts (bundles, lockfiles, codegen)
- * when non-generated source files are present. Used for non-skip escalation rules
- * (e.g. `lines_changed: ">800"` -> `effort: xhigh`), while `skip` rules always use
- * raw `totalLinesChanged` to remain fail-closed.
+ * when non-generated source files are present. Used only for `review` action rules
+ * (e.g. `lines_changed: ">800"` -> `effort: xhigh`), while `skip` and `human`
+ * action rules always use raw `totalLinesChanged` so required action selection is preserved.
  */
 export function sourceLinesChanged(files: readonly ChangedFileStat[]): number {
   const nonGenerated = files.filter((f) => !isGeneratedArtifactPath(f.path));
@@ -301,7 +301,7 @@ export function decide(
       ruleIndex = i;
       break;
     }
-    const linesForRule = rule.then.action === "skip" ? rawLines : nonGeneratedLines;
+    const linesForRule = rule.then.action === "review" ? nonGeneratedLines : rawLines;
     if (matchesCondition(rule.when, input, linesForRule, glob)) {
       matchedRule = rule;
       ruleIndex = i;
