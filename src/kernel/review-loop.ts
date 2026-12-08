@@ -2,14 +2,43 @@ import type { ReviewerConclusion } from "../contracts/index.js";
 import type { FindingSeverity, FindingStatus } from "../ports/store.js";
 import { assertNever } from "./assert-never.js";
 
-/** INV-07 / INV-20: Prevent recursive gate/skip initiation inside an active OwlGate worker. */
+export interface GateInitiationOptions {
+  readonly isActiveWorkerTerminal?: boolean;
+}
+
+export const DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 60_000;
+export const STARTUP_SUPPRESSION_WINDOW_MS = 120_000;
+
+export function isRunningCaseFresh(
+  timestampIso: string | null | undefined,
+  nowMs: number,
+  maxAgeMs: number,
+): boolean {
+  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
+    return false;
+  }
+  const ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return false;
+  const ageMs = nowMs - ts;
+  return ageMs >= -60_000 && ageMs <= maxAgeMs;
+}
+
+/** INV-07 / INV-20: Prevent recursive gate/skip/config initiation inside an active OwlGate worker. */
 export function canInitiateGate(
   env: Readonly<Record<string, string | undefined>>,
+  opts?: GateInitiationOptions,
 ): { readonly allowed: true } | { readonly allowed: false; readonly reason: string } {
   if (env["OWLGATE_ACTIVE"] === "1") {
     return {
       allowed: false,
       reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1.",
+    };
+  }
+  if (opts?.isActiveWorkerTerminal === true) {
+    return {
+      allowed: false,
+      reason:
+        "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round).",
     };
   }
   return { allowed: true };

@@ -9144,9 +9144,9 @@ var require_dist = __commonJS({
 });
 
 // src/apps/plugin/worker.ts
-import { mkdirSync as mkdirSync5, writeFileSync as writeFileSync4 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join12 } from "node:path";
+import { mkdirSync as mkdirSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { join as join13 } from "node:path";
 
 // src/adapters/sqlite/store.ts
 import { mkdirSync } from "node:fs";
@@ -9560,429 +9560,6 @@ var SqliteV1Store = class {
     this.db.close();
   }
 };
-
-// src/apps/plugin/diagnostics.ts
-var MAX_DETAIL_CHARS = 600;
-var DEFAULT_MAX_ENTRIES = 150;
-var SENSITIVE_KEY_NAME = `(?:["'])?[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|AUTH[-_]?KEY|CREDENTIAL|COOKIE|SESSION[-_]?ID|AUTHORIZATION)[A-Za-z0-9_-]*(?:["'])?`;
-var KV_PREFIX = `${SENSITIVE_KEY_NAME}\\s*[:=]\\s*`;
-var LINE_HEADER_NAME = "(?:Proxy-)?Authorization|(?:Set-)?Cookie|X-API-Key|X-Auth-Token|X-Access-Token";
-var SECRET_PATTERNS = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, "[REDACTED_GH_TOKEN]"],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_PAT]"],
-  [/\bglpat-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_GL_TOKEN]"],
-  [/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[REDACTED_API_KEY]"],
-  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]"],
-  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
-  [/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, "$1[REDACTED]$2"],
-  [new RegExp(`(${KV_PREFIX})(["'])(?:\\\\.|(?!\\2)[^\\\\])*\\2`, "gi"), "$1$2[REDACTED]$2"],
-  [/(\b(?:Bearer|Basic|Digest|Negotiate|NTLM|Token|AWS4-HMAC-SHA256)\s+)[^\s"',;}\r\n]+/gi, "$1[REDACTED]"],
-  [new RegExp(`(\\b(?:${LINE_HEADER_NAME})\\s*[:=]\\s*)(?:(?:["'])\\[REDACTED\\](?:["'])\\s*;[^\\r\\n]*|(?!["'])[^\\r\\n]+)`, "gi"), "$1[REDACTED]"],
-  [/([?&][A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id)[A-Za-z0-9_-]*=)[^&\s"'#]+/gi, "$1[REDACTED]"],
-  [new RegExp(`(${KV_PREFIX})[^\\s"',;}\\]]+`, "gi"), "$1[REDACTED]"]
-];
-function applySecretPatterns(raw) {
-  let out = raw;
-  for (const [re, rep] of SECRET_PATTERNS) out = out.replace(re, rep);
-  return out;
-}
-function redactStructuredJsonStrings(raw) {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
-  try {
-    const parsed = JSON.parse(trimmed);
-    const keyRe = /(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id|authorization)/i;
-    const scrub = (node, sensitive = false) => {
-      if (Array.isArray(node)) return node.map((item) => scrub(item, sensitive));
-      if (node && typeof node === "object") {
-        const out = {};
-        for (const [k, v] of Object.entries(node)) {
-          const childSensitive = sensitive || keyRe.test(k);
-          out[k] = childSensitive && typeof v === "string" ? "[REDACTED]" : scrub(v, childSensitive);
-        }
-        return out;
-      }
-      if (typeof node === "string") return sensitive ? "[REDACTED]" : applySecretPatterns(node);
-      return node;
-    };
-    return JSON.stringify(scrub(parsed));
-  } catch {
-    return raw;
-  }
-}
-function redactSecrets(raw) {
-  return applySecretPatterns(redactStructuredJsonStrings(raw));
-}
-function sanitizeLogDetail(raw, maxChars = MAX_DETAIL_CHARS) {
-  const cleaned = redactSecrets(raw).replace(/\s+/g, " ").trim();
-  return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1)}\u2026`;
-}
-var DiagnosticRingBuffer = class {
-  entries = [];
-  maxEntries;
-  constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
-    this.maxEntries = Math.max(10, maxEntries);
-  }
-  seed(initial) {
-    this.entries = initial.filter((e) => e && typeof e.at === "string" && typeof e.event === "string" && typeof e.detail === "string").map((e) => ({ ...e, detail: sanitizeLogDetail(e.detail) })).slice(-this.maxEntries);
-  }
-  record(input) {
-    const entry = {
-      at: input.at ?? (/* @__PURE__ */ new Date()).toISOString(),
-      level: input.level,
-      source: input.source,
-      event: input.event,
-      ...input.hostId ? { hostId: input.hostId } : {},
-      ...input.durationMs !== void 0 ? { durationMs: Math.max(0, Math.round(input.durationMs)) } : {},
-      detail: sanitizeLogDetail(input.detail)
-    };
-    this.entries.push(entry);
-    if (this.entries.length > this.maxEntries) {
-      this.entries.splice(0, this.entries.length - this.maxEntries);
-    }
-    return entry;
-  }
-  list() {
-    return [...this.entries];
-  }
-  clear() {
-    this.entries = [];
-  }
-  clearHost(hostId) {
-    this.entries = this.entries.filter((e) => Boolean(e.hostId && e.hostId !== hostId));
-  }
-};
-function formatDiagnosticReport(meta) {
-  const header = [
-    "=== OwlGate Diagnostics ===",
-    `Generated: ${meta.generatedAt}`,
-    `Plugin: v${meta.pluginVersion}`,
-    `Runtime: ${meta.platform} (Node ${meta.nodeVersion})`,
-    `Active Host: ${meta.activeHostId} (CLI=${meta.cliVersion ?? "unknown"})`,
-    `Hosts: ${redactSecrets(meta.hostsSummary || "none")}`,
-    ...meta.localCliPath ? [`CLI Path: ${redactSecrets(meta.localCliPath)}`] : [],
-    ...meta.connection ? [`Connection: ${redactSecrets(meta.connection)}`] : [],
-    "",
-    `--- Events (${meta.entries.length}) ---`
-  ];
-  const lines = meta.entries.map((e) => {
-    const ctx = [e.hostId, e.durationMs !== void 0 ? `${e.durationMs}ms` : void 0].filter(Boolean);
-    return `${e.at} [${e.level.toUpperCase().padEnd(5, " ")}] [${e.source}] ${e.event}${ctx.length ? ` (${ctx.join(", ")})` : ""}: ${sanitizeLogDetail(e.detail)}`;
-  });
-  return [...header, ...lines.length > 0 ? lines : ["(no events recorded)"], ""].join("\n");
-}
-function computeMedianMs(values) {
-  if (values.length === 0) return null;
-  const s = [...values].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 === 1 ? Math.round(s[m]) : Math.round((s[m - 1] + s[m]) / 2);
-}
-var HostTimingTracker = class {
-  maxPerHost;
-  byHost = /* @__PURE__ */ new Map();
-  constructor(maxPerHost = 20) {
-    this.maxPerHost = Math.max(1, maxPerHost);
-  }
-  record(hostId, sample) {
-    let e = this.byHost.get(hostId);
-    if (!e) {
-      e = { samples: [], lastRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null };
-      this.byHost.set(hostId, e);
-    }
-    const dur = Math.max(0, Math.round(sample.durationMs));
-    if (sample.transport) e.lastTransport = sample.transport;
-    if (sample.ok) {
-      e.samples.push(dur);
-      if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
-      e.lastRoundTripMs = dur;
-      e.lastOkAt = sample.atMs;
-      e.lastError = null;
-      if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
-    } else {
-      e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "\u8FDE\u63A5\u5931\u8D25";
-    }
-  }
-  snapshot(hostId, meta = {}) {
-    const e = this.byHost.get(hostId);
-    const transport = e?.lastTransport ?? meta.transport;
-    return {
-      lastRoundTripMs: e?.lastRoundTripMs ?? null,
-      medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
-      lastOkAt: e?.lastOkAt ?? null,
-      lastError: e?.lastError ?? null,
-      spawnsPerCall: e?.spawnsPerCall ?? null,
-      platform: meta.platform ?? null,
-      ...transport ? { transport } : {}
-    };
-  }
-};
-
-// src/apps/plugin/host-key.ts
-var PAIRED_ENV_PREFIX = "env:";
-function toHostKey(raw) {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
-  if (!trimmed || trimmed === "local") return "local";
-  if (trimmed.startsWith(PAIRED_ENV_PREFIX)) {
-    const envName = trimmed.slice(PAIRED_ENV_PREFIX.length).trim();
-    return envName ? `${PAIRED_ENV_PREFIX}${envName}` : "local";
-  }
-  return "local";
-}
-function parseHostKey(raw) {
-  const key = toHostKey(raw);
-  if (key.startsWith(PAIRED_ENV_PREFIX)) {
-    return { kind: "paired", raw: key, envName: key.slice(PAIRED_ENV_PREFIX.length) };
-  }
-  return { kind: "local", raw: "local" };
-}
-function hostKeyLabel(raw) {
-  const parsed = parseHostKey(raw);
-  return parsed.kind === "local" ? "\u672C\u5730" : parsed.envName;
-}
-
-// src/apps/plugin/hook.ts
-import { existsSync as existsSync7 } from "node:fs";
-
-// src/kernel/hook-match.ts
-function splitShellSegments(command) {
-  const segments = [];
-  let cur = "";
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (escaped) {
-      cur += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\" && !inSingle) {
-      escaped = true;
-      cur += ch;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      cur += ch;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      cur += ch;
-      continue;
-    }
-    if (!inSingle && !inDouble) {
-      if (ch === ";" || ch === "\n" || ch === "|") {
-        segments.push(cur);
-        cur = "";
-        if (ch === "|" && command[i + 1] === "|") i += 1;
-        continue;
-      }
-      if (ch === "&" && command[i + 1] === "&") {
-        segments.push(cur);
-        cur = "";
-        i += 1;
-        continue;
-      }
-    }
-    cur += ch;
-  }
-  if (cur.trim().length > 0) {
-    segments.push(cur);
-  }
-  return segments;
-}
-function tokenizeSegment(segment) {
-  const tokens = [];
-  let cur = "";
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i];
-    if (escaped) {
-      cur += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\" && !inSingle) {
-      escaped = true;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (!inSingle && !inDouble && /\s/.test(ch)) {
-      if (cur.length > 0) {
-        tokens.push(cur);
-        cur = "";
-      }
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.length > 0) tokens.push(cur);
-  return tokens;
-}
-function basenameOf(token) {
-  const normalized = token.replace(/\\/g, "/");
-  const idx = normalized.lastIndexOf("/");
-  return (idx === -1 ? normalized : normalized.slice(idx + 1)).toLowerCase();
-}
-var GIT_VALUE_FLAGS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
-var ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function matchSegment(segment) {
-  const trimmed = segment.trim();
-  if (!trimmed || trimmed.startsWith("#")) return null;
-  const tokens = tokenizeSegment(trimmed);
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (ENV_ASSIGN_RE.test(tok)) {
-      i += 1;
-      continue;
-    }
-    const base = basenameOf(tok);
-    if (base === "env" || base === "command" || base === "exec") {
-      i += 1;
-      while (i < tokens.length && (tokens[i].startsWith("-") || ENV_ASSIGN_RE.test(tokens[i]))) {
-        i += 1;
-      }
-      continue;
-    }
-    break;
-  }
-  const cmdToken = tokens[i];
-  if (!cmdToken) return null;
-  const cmd = basenameOf(cmdToken);
-  i += 1;
-  if (cmd === "git" || cmd === "git.exe") {
-    while (i < tokens.length) {
-      const tok = tokens[i];
-      if (tok === "--") {
-        i += 1;
-        break;
-      }
-      if (GIT_VALUE_FLAGS.has(tok)) {
-        i += 2;
-        continue;
-      }
-      if (tok.startsWith("-")) {
-        i += 1;
-        continue;
-      }
-      break;
-    }
-    const sub = tokens[i]?.toLowerCase();
-    if (sub === "push") {
-      return { event: "push", matched: "git push" };
-    }
-    return null;
-  }
-  if (cmd === "gh" || cmd === "gh.exe") {
-    while (i < tokens.length && tokens[i].startsWith("-")) {
-      i += 1;
-    }
-    const sub1 = tokens[i]?.toLowerCase();
-    if (sub1 !== "pr") return null;
-    i += 1;
-    while (i < tokens.length && tokens[i].startsWith("-")) {
-      i += 1;
-    }
-    const sub2 = tokens[i]?.toLowerCase();
-    if (sub2 === "create") return { event: "pr_create", matched: "gh pr create" };
-    if (sub2 === "merge") return { event: "pr_merge", matched: "gh pr merge" };
-    return null;
-  }
-  return null;
-}
-function matchGatedShellCommand(command) {
-  if (!command.trim()) return null;
-  for (const segment of splitShellSegments(command)) {
-    const hit = matchSegment(segment);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-// src/apps/shared/review-gate.ts
-import { existsSync as existsSync6 } from "node:fs";
-
-// src/adapters/fs/l2-rules.ts
-var import_picomatch = __toESM(require_picomatch2(), 1);
-var import_yaml = __toESM(require_dist(), 1);
-import { readFileSync } from "node:fs";
-var PicomatchGlobMatcher = class {
-  match(pattern, path) {
-    const isMatch = (0, import_picomatch.default)(pattern, { dot: true, posixSlashes: true });
-    return isMatch(path);
-  }
-};
-var VALID_RISK_CHANGE_TYPES = /* @__PURE__ */ new Set([
-  "schema_change",
-  "data_deletion",
-  "external_send",
-  "secret_file",
-  "gate_relaxation",
-  "regular"
-]);
-function parseL2RulesYaml(raw, sourceLabel) {
-  const parsed = (0, import_yaml.parse)(raw);
-  if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
-    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
-  }
-  const rules = parsed;
-  if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
-    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
-  }
-  for (const entry of rules.path_globs) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.pattern !== "string" || entry.pattern.trim().length === 0 || typeof entry.reason !== "string") {
-      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
-    }
-    (0, import_picomatch.default)(entry.pattern, { dot: true, posixSlashes: true });
-  }
-  for (const entry of rules.command_patterns) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.regex !== "string" || entry.regex.trim().length === 0 || typeof entry.reason !== "string") {
-      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
-    }
-    new RegExp(entry.regex, "i");
-  }
-  for (const entry of rules.change_types) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || !VALID_RISK_CHANGE_TYPES.has(entry.type) || typeof entry.reason !== "string") {
-      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
-    }
-  }
-  return rules;
-}
-function loadL2RulesFromYaml(filePath) {
-  return parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
-}
-
-// src/adapters/fs/package-asset.ts
-import { existsSync } from "node:fs";
-import { dirname as dirname2, join as join2, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-var CURRENT_FILE = fileURLToPath(import.meta.url);
-var CURRENT_DIR = dirname2(CURRENT_FILE);
-var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve(CURRENT_DIR, "..", "..", "..") : resolve(CURRENT_DIR, "..");
-function resolvePackagedAsset(...segments) {
-  const candidate = join2(PACKAGE_ROOT, ...segments);
-  return existsSync(candidate) ? candidate : null;
-}
-
-// src/adapters/fs/policy.ts
-var import_yaml2 = __toESM(require_dist(), 1);
-import { createHash } from "node:crypto";
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join3, posix, win32 } from "node:path";
 
 // src/contracts/validators.generated.mjs
 var __getOwnPropNames2 = Object.getOwnPropertyNames;
@@ -12644,6 +12221,577 @@ function assertNever(value, context = "unexpected value") {
   throw new Error(`${context}: ${JSON.stringify(value)}`);
 }
 
+// src/kernel/guidance.ts
+var SUPPORTED_GUIDANCE_AGENTS = [
+  "claude",
+  "antigravity",
+  "codex"
+];
+var OWLGATE_GUIDANCE_HOOK_KEY = "owlgate-guidance";
+var OWLGATE_GUIDANCE_TIMEOUT_SEC = 5;
+var CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed";
+var CODEX_INERT_CMD_WIN32 = "rem owlgate-guidance-removed";
+var OWLGATE_REMIND_MARKER = "owlgate remind --client ";
+var OWLGATE_REMOVED_MARKER = "owlgate-guidance-removed";
+function isSupportedGuidanceAgent(id) {
+  return id === "claude" || id === "antigravity" || id === "codex";
+}
+function normalizeGuidanceAgentId(raw) {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "agy" || lower === "antigravity") return "antigravity";
+  return lower;
+}
+function buildGuidanceHookCommand(client, event, platform) {
+  const baseCmd = `owlgate remind --client ${client} --event ${event}`;
+  if (platform === "win32") {
+    if (client === "agy") {
+      return `if "%OWLGATE_ACTIVE%"=="1" (echo {}) else (where owlgate >nul 2>nul && ${baseCmd} || echo {})`;
+    }
+    return baseCmd;
+  }
+  return `[ "\${OWLGATE_ACTIVE:-}" = "1" ] && printf '{}\\n' || { command -v owlgate >/dev/null 2>&1 && ${baseCmd} || printf '{}\\n'; }`;
+}
+function isActiveOwlgateHookCommand(cmd) {
+  return typeof cmd === "string" && cmd.includes(OWLGATE_REMIND_MARKER);
+}
+function isRemovedOwlgateHookCommand(cmd) {
+  return typeof cmd === "string" && cmd.includes(OWLGATE_REMOVED_MARKER);
+}
+function isAnyOwlgateHookCommand(cmd) {
+  return isActiveOwlgateHookCommand(cmd) || isRemovedOwlgateHookCommand(cmd);
+}
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+function cloneJson(v) {
+  return JSON.parse(JSON.stringify(v));
+}
+function groupContainsPredicate(group, pred) {
+  if (!isPlainObject(group)) return false;
+  const hooks = group["hooks"];
+  if (!Array.isArray(hooks)) return false;
+  return hooks.some((h) => isPlainObject(h) && pred(h["command"]));
+}
+function inspectAntigravityHooks(raw) {
+  if (!isPlainObject(raw)) return { installed: false };
+  const entry = raw[OWLGATE_GUIDANCE_HOOK_KEY];
+  if (!isPlainObject(entry) || entry["enabled"] === false) return { installed: false };
+  const ss = entry["SessionStart"];
+  const pi = entry["PreInvocation"];
+  const hasSs = Array.isArray(ss) && ss.some((h) => isPlainObject(h) && isActiveOwlgateHookCommand(h["command"]));
+  const hasPi = Array.isArray(pi) && pi.some((h) => isPlainObject(h) && isActiveOwlgateHookCommand(h["command"]));
+  return { installed: hasSs && hasPi };
+}
+function mergeAntigravityHooks(raw, platform) {
+  const next = isPlainObject(raw) ? cloneJson(raw) : {};
+  next[OWLGATE_GUIDANCE_HOOK_KEY] = {
+    SessionStart: [
+      {
+        type: "command",
+        command: buildGuidanceHookCommand("agy", "session_start", platform),
+        timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC
+      }
+    ],
+    PreInvocation: [
+      {
+        type: "command",
+        command: buildGuidanceHookCommand("agy", "turn_start", platform),
+        timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC
+      }
+    ]
+  };
+  return next;
+}
+function removeAntigravityHooks(raw) {
+  if (!isPlainObject(raw)) return { next: {}, changed: false };
+  if (!(OWLGATE_GUIDANCE_HOOK_KEY in raw)) return { next: cloneJson(raw), changed: false };
+  const next = cloneJson(raw);
+  delete next[OWLGATE_GUIDANCE_HOOK_KEY];
+  return { next, changed: true };
+}
+var CLAUDE_HOOK_SPECS = [
+  { eventKey: "SessionStart", event: "session_start" },
+  { eventKey: "UserPromptSubmit", event: "turn_start" }
+];
+function inspectClaudeSettingsHooks(raw) {
+  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { installed: false };
+  const hooksObj = raw["hooks"];
+  for (const spec of CLAUDE_HOOK_SPECS) {
+    const groups = hooksObj[spec.eventKey];
+    if (!Array.isArray(groups) || !groups.some((g) => groupContainsPredicate(g, isActiveOwlgateHookCommand))) {
+      return { installed: false };
+    }
+  }
+  return { installed: true };
+}
+function mergeClaudeSettingsHooks(raw, platform) {
+  const next = isPlainObject(raw) ? cloneJson(raw) : {};
+  const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
+  for (const spec of CLAUDE_HOOK_SPECS) {
+    const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [];
+    const newGroup = {
+      hooks: [
+        {
+          type: "command",
+          command: buildGuidanceHookCommand("claude", spec.event, platform),
+          timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC
+        }
+      ]
+    };
+    const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
+    if (idx >= 0) {
+      existing[idx] = newGroup;
+    } else {
+      existing.push(newGroup);
+    }
+    hooksObj[spec.eventKey] = existing;
+  }
+  next["hooks"] = hooksObj;
+  return next;
+}
+function removeClaudeSettingsHooks(raw) {
+  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) {
+    return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: false };
+  }
+  const next = cloneJson(raw);
+  const hooksObj = next["hooks"];
+  let changed = false;
+  for (const spec of CLAUDE_HOOK_SPECS) {
+    const groups = hooksObj[spec.eventKey];
+    if (!Array.isArray(groups)) continue;
+    const filtered = [];
+    for (const group of groups) {
+      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) {
+        filtered.push(group);
+        continue;
+      }
+      const origHooks = group["hooks"];
+      const keptHooks = origHooks.filter((h) => !(isPlainObject(h) && isAnyOwlgateHookCommand(h["command"])));
+      if (keptHooks.length !== origHooks.length) {
+        changed = true;
+        if (keptHooks.length > 0) {
+          filtered.push({ ...group, hooks: keptHooks });
+        }
+      } else {
+        filtered.push(group);
+      }
+    }
+    if (filtered.length === 0) {
+      delete hooksObj[spec.eventKey];
+    } else {
+      hooksObj[spec.eventKey] = filtered;
+    }
+  }
+  return { next, changed };
+}
+var CODEX_HOOK_SPECS = [
+  { eventKey: "SessionStart", trustEvent: "session_start", event: "session_start" },
+  { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", event: "turn_start" }
+];
+function inspectCodexHooks(raw) {
+  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) {
+    return { installed: false, slots: [] };
+  }
+  const hooksObj = raw["hooks"];
+  const slots = [];
+  let matchedEvents = 0;
+  for (const spec of CODEX_HOOK_SPECS) {
+    const groups = hooksObj[spec.eventKey];
+    if (!Array.isArray(groups)) continue;
+    let foundEvent = false;
+    for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+      const group = groups[gIdx];
+      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) continue;
+      const handlers = group["hooks"];
+      for (let hIdx = 0; hIdx < handlers.length; hIdx++) {
+        const h = handlers[hIdx];
+        if (isPlainObject(h) && isActiveOwlgateHookCommand(h["command"])) {
+          slots.push({
+            eventKey: spec.eventKey,
+            trustEvent: spec.trustEvent,
+            groupIdx: gIdx,
+            hookIdx: hIdx
+          });
+          foundEvent = true;
+        }
+      }
+    }
+    if (foundEvent) matchedEvents += 1;
+  }
+  return { installed: matchedEvents === CODEX_HOOK_SPECS.length, slots };
+}
+function mergeCodexHooks(raw, platform) {
+  const next = isPlainObject(raw) ? cloneJson(raw) : {};
+  const hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
+  for (const spec of CODEX_HOOK_SPECS) {
+    const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [];
+    const newGroup = {
+      hooks: [
+        {
+          type: "command",
+          command: buildGuidanceHookCommand("codex", spec.event, platform),
+          timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
+          statusMessage: "OwlGate guidance"
+        }
+      ]
+    };
+    const idx = existing.findIndex((g) => groupContainsPredicate(g, isAnyOwlgateHookCommand));
+    if (idx >= 0) {
+      existing[idx] = newGroup;
+    } else {
+      existing.push(newGroup);
+    }
+    hooksObj[spec.eventKey] = existing;
+  }
+  next["hooks"] = hooksObj;
+  return next;
+}
+function removeCodexHooks(raw, platform) {
+  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) {
+    return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: false, preservedInertSlots: 0 };
+  }
+  const next = cloneJson(raw);
+  const hooksObj = next["hooks"];
+  let changed = false;
+  let preservedInertSlots = 0;
+  const inertCmd = platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX;
+  for (const spec of CODEX_HOOK_SPECS) {
+    const groups = hooksObj[spec.eventKey];
+    if (!Array.isArray(groups)) continue;
+    const arr = [...groups];
+    for (let i = 0; i < arr.length; i++) {
+      if (!groupContainsPredicate(arr[i], isActiveOwlgateHookCommand)) continue;
+      changed = true;
+      arr[i] = {
+        hooks: [
+          {
+            type: "command",
+            command: inertCmd,
+            timeout: 1,
+            statusMessage: "OwlGate guidance (removed)"
+          }
+        ]
+      };
+    }
+    while (arr.length > 0 && groupContainsPredicate(arr[arr.length - 1], isRemovedOwlgateHookCommand)) {
+      arr.pop();
+      changed = true;
+    }
+    for (const g of arr) {
+      if (groupContainsPredicate(g, isRemovedOwlgateHookCommand)) {
+        preservedInertSlots += 1;
+      }
+    }
+    if (arr.length === 0) {
+      delete hooksObj[spec.eventKey];
+    } else {
+      hooksObj[spec.eventKey] = arr;
+    }
+  }
+  return { next, changed, preservedInertSlots };
+}
+function unescapeTomlBasicString(raw) {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\" && i + 1 < raw.length) {
+      const nxt = raw[i + 1];
+      if (nxt === "\\" || nxt === '"') {
+        out += nxt;
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+function parseCodexTrustedHookKeys(tomlText) {
+  const trusted = /* @__PURE__ */ new Set();
+  const lines = tomlText.split(/\r?\n/);
+  let currentKey = null;
+  let currentEnabled = false;
+  const flush = () => {
+    if (currentKey !== null && currentEnabled) {
+      trusted.add(currentKey);
+    }
+  };
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("[")) {
+      flush();
+      currentKey = null;
+      currentEnabled = false;
+      const basicMatch = trimmed.match(/^\[\s*hooks\.state\."((?:[^"\\]|\\.)+)"\s*\](?:\s*#.*)?$/);
+      if (basicMatch?.[1]) {
+        currentKey = unescapeTomlBasicString(basicMatch[1]);
+        continue;
+      }
+      const literalMatch = trimmed.match(/^\[\s*hooks\.state\.'([^']+)'\s*\](?:\s*#.*)?$/);
+      if (literalMatch?.[1]) {
+        currentKey = literalMatch[1];
+      }
+      continue;
+    }
+    if (currentKey !== null) {
+      const eq = trimmed.match(/^enabled\s*=\s*(true|false)(?:\s*#.*)?$/);
+      if (eq) {
+        currentEnabled = eq[1] === "true";
+      }
+    }
+  }
+  flush();
+  return trusted;
+}
+function areCodexSlotsTrusted(hooksJsonPath, slots, trustedKeys) {
+  if (slots.length === 0) return false;
+  const altPath = hooksJsonPath.includes("\\") ? hooksJsonPath.replace(/\\/g, "/") : hooksJsonPath.replace(/\//g, "\\");
+  return slots.every((slot) => {
+    const k1 = `${hooksJsonPath}:${slot.trustEvent}:${slot.groupIdx}:${slot.hookIdx}`;
+    const k2 = `${altPath}:${slot.trustEvent}:${slot.groupIdx}:${slot.hookIdx}`;
+    return trustedKeys.has(k1) || trustedKeys.has(k2);
+  });
+}
+function summarizeAgentGuidanceStatus(input) {
+  const id = normalizeGuidanceAgentId(input.id);
+  const supported = isSupportedGuidanceAgent(id);
+  if (!supported) {
+    return {
+      id,
+      name: input.name,
+      supported: false,
+      state: "unsupported",
+      reason: "\u8BE5 Agent \u6682\u4E0D\u652F\u6301\u81EA\u52A8\u63D0\u9192\uFF08\u53EF\u914D\u5408\u5168\u5C40 owlgate Skill \u4E0E\u63A8\u9001\u9632\u7EBF\u4F7F\u7528\uFF09",
+      actionHint: null,
+      configPaths: []
+    };
+  }
+  const paths = input.configPaths;
+  const installedCount = paths.filter((p) => p.installed).length;
+  if (paths.length === 0 || installedCount === 0) {
+    return {
+      id,
+      name: input.name,
+      supported: true,
+      state: "not_installed",
+      reason: "\u5C1A\u672A\u6302\u8F7D OwlGate \u81EA\u52A8\u63D0\u9192\u94A9\u5B50",
+      actionHint: `\u8FD0\u884C owlgate guidance install --agent ${id}`,
+      configPaths: paths
+    };
+  }
+  if (installedCount < paths.length) {
+    return {
+      id,
+      name: input.name,
+      supported: true,
+      state: "partial",
+      reason: `\u5DF2\u6709 ${installedCount}/${paths.length} \u4E2A\u914D\u7F6E\u6587\u4EF6\u6302\u8F7D\u94A9\u5B50\uFF0C\u90E8\u5206\u914D\u7F6E\u526F\u672C\u7F3A\u5931`,
+      actionHint: `\u70B9\u51FB\u300C\u8865\u9F50\u300D\u6216\u8FD0\u884C owlgate guidance install --agent ${id}`,
+      configPaths: paths
+    };
+  }
+  if (id === "codex" && paths.some((p) => p.trusted === false)) {
+    return {
+      id,
+      name: input.name,
+      supported: true,
+      state: "needs_trust",
+      reason: "\u5DF2\u5199\u5165 Codex \u94A9\u5B50\uFF0C\u7B49\u5F85\u7528\u6237\u9996\u6B21\u786E\u8BA4\u4FE1\u4EFB",
+      actionHint: "\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u786E\u8BA4\u4FE1\u4EFB OwlGate \u94A9\u5B50",
+      configPaths: paths
+    };
+  }
+  if (!input.guidanceEnabled) {
+    return {
+      id,
+      name: input.name,
+      supported: true,
+      state: "paused_by_switch",
+      reason: "\u94A9\u5B50\u5DF2\u5B89\u88C5\uFF0C\u4F46\u5168\u5C40\u63D0\u9192\u5F00\u5173\u5DF2\u5173\u95ED",
+      actionHint: "\u6253\u5F00\u300C\u542F\u7528\u81EA\u52A8\u63D0\u9192\u300D\u5F00\u5173\u6216\u8FD0\u884C owlgate guidance on",
+      configPaths: paths
+    };
+  }
+  return {
+    id,
+    name: input.name,
+    supported: true,
+    state: "active",
+    reason: "\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09",
+    actionHint: null,
+    configPaths: paths
+  };
+}
+
+// src/kernel/hook-match.ts
+function splitShellSegments(command) {
+  const segments = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === ";" || ch === "\n" || ch === "|") {
+        segments.push(cur);
+        cur = "";
+        if (ch === "|" && command[i + 1] === "|") i += 1;
+        continue;
+      }
+      if (ch === "&" && command[i + 1] === "&") {
+        segments.push(cur);
+        cur = "";
+        i += 1;
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim().length > 0) {
+    segments.push(cur);
+  }
+  return segments;
+}
+function tokenizeSegment(segment) {
+  const tokens = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble && /\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.length > 0) tokens.push(cur);
+  return tokens;
+}
+function basenameOf(token) {
+  const normalized = token.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return (idx === -1 ? normalized : normalized.slice(idx + 1)).toLowerCase();
+}
+var GIT_VALUE_FLAGS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+var ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function matchSegment(segment) {
+  const trimmed = segment.trim();
+  if (!trimmed || trimmed.startsWith("#")) return null;
+  const tokens = tokenizeSegment(trimmed);
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (ENV_ASSIGN_RE.test(tok)) {
+      i += 1;
+      continue;
+    }
+    const base = basenameOf(tok);
+    if (base === "env" || base === "command" || base === "exec") {
+      i += 1;
+      while (i < tokens.length && (tokens[i].startsWith("-") || ENV_ASSIGN_RE.test(tokens[i]))) {
+        i += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  const cmdToken = tokens[i];
+  if (!cmdToken) return null;
+  const cmd = basenameOf(cmdToken);
+  i += 1;
+  if (cmd === "git" || cmd === "git.exe") {
+    while (i < tokens.length) {
+      const tok = tokens[i];
+      if (tok === "--") {
+        i += 1;
+        break;
+      }
+      if (GIT_VALUE_FLAGS.has(tok)) {
+        i += 2;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    const sub = tokens[i]?.toLowerCase();
+    if (sub === "push") {
+      return { event: "push", matched: "git push" };
+    }
+    return null;
+  }
+  if (cmd === "gh" || cmd === "gh.exe") {
+    while (i < tokens.length && tokens[i].startsWith("-")) {
+      i += 1;
+    }
+    const sub1 = tokens[i]?.toLowerCase();
+    if (sub1 !== "pr") return null;
+    i += 1;
+    while (i < tokens.length && tokens[i].startsWith("-")) {
+      i += 1;
+    }
+    const sub2 = tokens[i]?.toLowerCase();
+    if (sub2 === "create") return { event: "pr_create", matched: "gh pr create" };
+    if (sub2 === "merge") return { event: "pr_merge", matched: "gh pr merge" };
+    return null;
+  }
+  return null;
+}
+function matchGatedShellCommand(command) {
+  if (!command.trim()) return null;
+  for (const segment of splitShellSegments(command)) {
+    const hit = matchSegment(segment);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 // src/kernel/model-family.ts
 var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
 var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
@@ -13019,6 +13167,9 @@ function decide(policy, input, glob) {
   }
 }
 
+// src/kernel/review-loop.ts
+var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
+
 // src/kernel/risk.ts
 var TIER_RANK = {
   L0: 0,
@@ -13249,7 +13400,1180 @@ function assessRisk(input, rules, glob) {
   };
 }
 
+// src/kernel/roles.ts
+function normalizeComparePath(p) {
+  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
+}
+function isBinaryDiffSection(section) {
+  return /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
+}
+function normalizeSourceDiffSections(rawDiff) {
+  const out = /* @__PURE__ */ new Map();
+  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
+  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
+  for (const section of sections) {
+    const path = extractDiffSectionPath(section);
+    if (!path) continue;
+    const normPath = normalizeComparePath(path);
+    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
+    const lines = section.split("\n");
+    const keptLines = [];
+    for (const line of lines) {
+      const noCr = line.replace(/\r$/, "");
+      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
+      if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr)) {
+        keptLines.push("@@");
+        continue;
+      }
+      keptLines.push(line);
+    }
+    out.set(normPath, keptLines.join("\n"));
+  }
+  return out;
+}
+function rawBlobKey(e) {
+  return `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
+}
+function rawMetaKey(e) {
+  return `${e.oldMode}|${e.newMode}|${e.status}`;
+}
+function canCarryForwardCleanSync(input) {
+  if (input.currRaw.length === 0) {
+    return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  }
+  const prevMap = /* @__PURE__ */ new Map();
+  for (const e of input.prevRaw) prevMap.set(normalizeComparePath(e.path), e);
+  const currMap = /* @__PURE__ */ new Map();
+  for (const e of input.currRaw) currMap.set(normalizeComparePath(e.path), e);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const binaryNorm = new Set(Array.from(input.binaryPaths, (p) => normalizeComparePath(p)));
+  const prevSource = /* @__PURE__ */ new Map();
+  const currSource = /* @__PURE__ */ new Map();
+  const prevGen = /* @__PURE__ */ new Map();
+  const currGen = /* @__PURE__ */ new Map();
+  for (const [p, e] of prevMap) {
+    if (isGeneratedArtifactPath(p)) prevGen.set(p, e);
+    else prevSource.set(p, e);
+  }
+  for (const [p, e] of currMap) {
+    if (isGeneratedArtifactPath(p)) currGen.set(p, e);
+    else currSource.set(p, e);
+  }
+  if (prevSource.size !== currSource.size) {
+    return { ok: false, reason: "source_file_set_changed", sourceFileCount: currSource.size };
+  }
+  if (currSource.size === 0) {
+    if (prevGen.size !== currGen.size) {
+      return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    }
+    for (const [p, currEntry] of currGen) {
+      const prevEntry = prevGen.get(p);
+      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+      }
+    }
+    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
+  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
+  for (const [p, currEntry] of currSource) {
+    const prevEntry = prevSource.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
+      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: currSource.size };
+    }
+    const prevSec = prevSections.get(p);
+    const currSec = currSections.get(p);
+    const isBinary = binaryNorm.has(p) || prevSec !== void 0 && isBinaryDiffSection(prevSec) || currSec !== void 0 && isBinaryDiffSection(currSec);
+    if (isBinary) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec === void 0 || currSec === void 0) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
+        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: currSource.size };
+      }
+      continue;
+    }
+    if (prevSec !== currSec) {
+      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, currEntry] of currGen) {
+    const prevEntry = prevGen.get(p);
+    if (prevEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  for (const [p, prevEntry] of prevGen) {
+    const currEntry = currGen.get(p);
+    if (currEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_removal:${p}`, sourceFileCount: currSource.size };
+    }
+  }
+  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: currSource.size };
+}
+function extractDiffSectionPath(section) {
+  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
+  let minusPath = null;
+  for (const line of lines) {
+    if (line.startsWith("+++ b/")) return line.slice(6).trim();
+    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
+    if (line.startsWith("rename to ")) return line.slice(10).trim();
+    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
+    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
+  }
+  if (minusPath) return minusPath;
+  const header = lines[0] ?? "";
+  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(header);
+  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
+}
+
+// src/kernel/index.ts
+var PROTOCOL_VERSION = 1;
+
+// src/apps/cli/args.ts
+var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin"]);
+function parseCliArgs(argv) {
+  const positionals = [];
+  const flags = /* @__PURE__ */ new Map();
+  let framed = false;
+  let json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === "--frame") {
+      framed = true;
+      continue;
+    }
+    if (token === "--json") {
+      json = true;
+      continue;
+    }
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      if (eq !== -1) {
+        flags.set(token.slice(2, eq), token.slice(eq + 1));
+      } else {
+        const key = token.slice(2);
+        const next = argv[i + 1];
+        if (!BOOLEAN_FLAGS.has(key) && next !== void 0 && !next.startsWith("--")) {
+          flags.set(key, next);
+          i += 1;
+        } else {
+          flags.set(key, true);
+        }
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+  return { positionals, flags, framed, json };
+}
+function stringFlag(flags, name) {
+  const val = flags.get(name);
+  return typeof val === "string" ? val : void 0;
+}
+function okOutput(command, data, warnings, nextCursor) {
+  const payload = {
+    schema_version: 1,
+    ok: true,
+    command,
+    protocol_version: PROTOCOL_VERSION,
+    data,
+    ...warnings && warnings.length > 0 ? { warnings: [...warnings] } : {},
+    ...nextCursor ? { next_cursor: nextCursor } : {}
+  };
+  const checked = validateCliOutput2(payload);
+  if (!checked.ok) {
+    throw new Error(`Invalid CLI output: ${checked.issues.map((i) => i.message).join("; ")}`);
+  }
+  return { exitCode: 0, output: checked.value };
+}
+function errorOutput(command, code, message, exitCode = 1, nextCommand, details) {
+  const payload = {
+    schema_version: 1,
+    ok: false,
+    command,
+    protocol_version: PROTOCOL_VERSION,
+    error: {
+      code,
+      message,
+      ...nextCommand ? { next_command: nextCommand } : {},
+      ...details ? { details } : {}
+    }
+  };
+  const checked = validateCliOutput2(payload);
+  if (!checked.ok) {
+    throw new Error(`Invalid CLI error output: ${checked.issues.map((i) => i.message).join("; ")}`);
+  }
+  return { exitCode, output: checked.value };
+}
+
+// src/adapters/fs/client-hooks.ts
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync as mkdirSync2,
+  readdirSync,
+  readFileSync,
+  realpathSync as realpathSync2,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, join as join2, resolve } from "node:path";
+function resolveEnv(opts) {
+  return opts?.env ?? process.env;
+}
+function resolveHome(opts) {
+  if (opts?.homeDir) return opts.homeDir;
+  const env = resolveEnv(opts);
+  const envHome = env["HOME"]?.trim() || env["USERPROFILE"]?.trim();
+  return envHome || homedir2();
+}
+function resolvePlatform(opts) {
+  return opts?.platform ?? process.platform;
+}
+function resolveOrcaUserDataDir(opts) {
+  const env = resolveEnv(opts);
+  const explicit = env["ORCA_USER_DATA"]?.trim() || env["ORCA_USER_DATA_PATH"]?.trim();
+  if (explicit) return explicit;
+  const home = resolveHome(opts);
+  const platform = resolvePlatform(opts);
+  if (platform === "darwin") return join2(home, "Library", "Application Support", "Orca");
+  if (platform === "win32") {
+    const appData = env["APPDATA"]?.trim();
+    return appData ? join2(appData, "Orca") : join2(home, "AppData", "Roaming", "Orca");
+  }
+  const xdg = env["XDG_CONFIG_HOME"]?.trim();
+  return xdg ? join2(xdg, "orca") : join2(home, ".config", "orca");
+}
+function dedupePaths(paths) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const p of paths) {
+    let key;
+    try {
+      key = existsSync(p) ? realpathSync2(p) : resolve(p);
+    } catch {
+      key = resolve(p);
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(p);
+    }
+  }
+  return out;
+}
+function discoverAntigravityHookPaths(opts) {
+  const home = resolveHome(opts);
+  const dir = join2(home, ".gemini", "config");
+  const filePath = join2(dir, "hooks.json");
+  if (existsSync(filePath) || existsSync(dir) || opts?.agentInstalled) {
+    return [filePath];
+  }
+  return [];
+}
+function discoverClaudeSettingsPaths(opts) {
+  const env = resolveEnv(opts);
+  const home = resolveHome(opts);
+  const candidates = [];
+  const envConfigDir = env["CLAUDE_CONFIG_DIR"]?.trim();
+  if (envConfigDir) {
+    candidates.push(join2(envConfigDir, "settings.json"));
+  }
+  const defaultDir = join2(home, ".claude");
+  if (existsSync(defaultDir) || opts?.agentInstalled) {
+    candidates.push(join2(defaultDir, "settings.json"));
+  }
+  const profilesRoot = join2(resolveOrcaUserDataDir(opts), "claude-profiles");
+  if (existsSync(profilesRoot)) {
+    try {
+      for (const entry of readdirSync(profilesRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const settingsFile = join2(profilesRoot, entry.name, "home", "settings.json");
+        if (existsSync(settingsFile)) {
+          candidates.push(settingsFile);
+        }
+      }
+    } catch {
+    }
+  }
+  return dedupePaths(candidates);
+}
+function discoverCodexHookLocations(opts) {
+  const env = resolveEnv(opts);
+  const home = resolveHome(opts);
+  const codexHome = env["CODEX_HOME"]?.trim() || join2(home, ".codex");
+  const hooksJsonPath = join2(codexHome, "hooks.json");
+  const configTomlPath = join2(codexHome, "config.toml");
+  const present = existsSync(codexHome) || Boolean(opts?.agentInstalled);
+  return { hooksJsonPath, configTomlPath, present };
+}
+function readJsonObjectStrict(filePath) {
+  if (!existsSync(filePath)) return {};
+  const raw = readFileSync(filePath, "utf8").trim();
+  if (!raw) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `\u914D\u7F6E\u6587\u4EF6\u4E0D\u662F\u5408\u6CD5 JSON\uFF0C\u5DF2\u653E\u5F03\u4FEE\u6539\u4EE5\u907F\u514D\u635F\u574F\uFF1A${filePath}\uFF08${err instanceof Error ? err.message : String(err)}\uFF09`
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`\u914D\u7F6E\u6587\u4EF6\u9876\u5C42\u4E0D\u662F JSON \u5BF9\u8C61\uFF0C\u5DF2\u653E\u5F03\u4FEE\u6539\uFF1A${filePath}`);
+  }
+  return parsed;
+}
+function writeJsonAtomic(filePath, data) {
+  const dir = dirname2(filePath);
+  mkdirSync2(dir, { recursive: true });
+  let prevMode = null;
+  if (existsSync(filePath)) {
+    try {
+      prevMode = statSync(filePath).mode & 511;
+    } catch {
+      prevMode = null;
+    }
+  }
+  const tmpPath = join2(dir, `.owlgate-tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const serialized = `${JSON.stringify(data, null, 2)}
+`;
+  try {
+    writeFileSync(tmpPath, serialized, "utf8");
+    if (prevMode !== null) {
+      try {
+        chmodSync(tmpPath, prevMode);
+      } catch {
+      }
+    }
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+    } catch {
+    }
+    throw err;
+  }
+}
+function inspectClientGuidanceHooks(agentId, opts) {
+  if (agentId === "antigravity") {
+    return discoverAntigravityHookPaths(opts).map((filePath) => {
+      if (!existsSync(filePath)) return { path: filePath, installed: false };
+      try {
+        const parsed = readJsonObjectStrict(filePath);
+        return { path: filePath, installed: inspectAntigravityHooks(parsed).installed };
+      } catch {
+        return { path: filePath, installed: false };
+      }
+    });
+  }
+  if (agentId === "claude") {
+    return discoverClaudeSettingsPaths(opts).map((filePath) => {
+      if (!existsSync(filePath)) return { path: filePath, installed: false };
+      try {
+        const parsed = readJsonObjectStrict(filePath);
+        return { path: filePath, installed: inspectClaudeSettingsHooks(parsed).installed };
+      } catch {
+        return { path: filePath, installed: false };
+      }
+    });
+  }
+  const codex = discoverCodexHookLocations(opts);
+  if (!codex.present) return [];
+  if (!existsSync(codex.hooksJsonPath)) {
+    return [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
+  }
+  try {
+    const parsed = readJsonObjectStrict(codex.hooksJsonPath);
+    const inspected = inspectCodexHooks(parsed);
+    if (!inspected.installed) {
+      return [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
+    }
+    let trusted = false;
+    if (existsSync(codex.configTomlPath)) {
+      try {
+        const toml = readFileSync(codex.configTomlPath, "utf8");
+        const trustedKeys = parseCodexTrustedHookKeys(toml);
+        let canonicalHooksPath = codex.hooksJsonPath;
+        try {
+          canonicalHooksPath = realpathSync2(codex.hooksJsonPath);
+        } catch {
+          canonicalHooksPath = resolve(codex.hooksJsonPath);
+        }
+        trusted = areCodexSlotsTrusted(codex.hooksJsonPath, inspected.slots, trustedKeys) || areCodexSlotsTrusted(canonicalHooksPath, inspected.slots, trustedKeys);
+      } catch {
+        trusted = false;
+      }
+    }
+    return [{ path: codex.hooksJsonPath, installed: true, trusted }];
+  } catch {
+    return [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
+  }
+}
+function tryReadJsonObjectStrict(filePath, warnings) {
+  try {
+    return readJsonObjectStrict(filePath);
+  } catch (err) {
+    warnings.push(err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+function installClientGuidanceHooks(agentId, opts) {
+  const platform = resolvePlatform(opts);
+  const updatedPaths = [];
+  const warnings = [];
+  if (agentId === "antigravity") {
+    const paths = discoverAntigravityHookPaths({ ...opts, agentInstalled: true });
+    for (const filePath of paths) {
+      const current2 = tryReadJsonObjectStrict(filePath, warnings);
+      if (!current2) continue;
+      const next = mergeAntigravityHooks(current2, platform);
+      writeJsonAtomic(filePath, next);
+      updatedPaths.push(filePath);
+    }
+    return { updatedPaths, preservedInertSlots: 0, warnings };
+  }
+  if (agentId === "claude") {
+    const paths = discoverClaudeSettingsPaths({ ...opts, agentInstalled: true });
+    for (const filePath of paths) {
+      const current2 = tryReadJsonObjectStrict(filePath, warnings);
+      if (!current2) continue;
+      const next = mergeClaudeSettingsHooks(current2, platform);
+      writeJsonAtomic(filePath, next);
+      updatedPaths.push(filePath);
+    }
+    return { updatedPaths, preservedInertSlots: 0, warnings };
+  }
+  const codex = discoverCodexHookLocations({ ...opts, agentInstalled: true });
+  const current = tryReadJsonObjectStrict(codex.hooksJsonPath, warnings);
+  if (current) {
+    const next = mergeCodexHooks(current, platform);
+    writeJsonAtomic(codex.hooksJsonPath, next);
+    updatedPaths.push(codex.hooksJsonPath);
+  }
+  const inspected = inspectClientGuidanceHooks("codex", { ...opts, agentInstalled: true });
+  if (inspected.some((p) => p.installed && p.trusted === false)) {
+    warnings.push("Codex \u94A9\u5B50\u5DF2\u5199\u5165 hooks.json\uFF0C\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C `/hooks` \u786E\u8BA4\u4FE1\u4EFB\u540E\u751F\u6548\u3002");
+  }
+  return { updatedPaths, preservedInertSlots: 0, warnings };
+}
+function uninstallClientGuidanceHooks(agentId, opts) {
+  const platform = resolvePlatform(opts);
+  const updatedPaths = [];
+  const warnings = [];
+  let preservedInertSlots = 0;
+  if (agentId === "antigravity") {
+    for (const filePath of discoverAntigravityHookPaths(opts)) {
+      if (!existsSync(filePath)) continue;
+      const current = tryReadJsonObjectStrict(filePath, warnings);
+      if (!current) continue;
+      const res = removeAntigravityHooks(current);
+      if (res.changed) {
+        writeJsonAtomic(filePath, res.next);
+        updatedPaths.push(filePath);
+      }
+    }
+    return { updatedPaths, preservedInertSlots, warnings };
+  }
+  if (agentId === "claude") {
+    for (const filePath of discoverClaudeSettingsPaths(opts)) {
+      if (!existsSync(filePath)) continue;
+      const current = tryReadJsonObjectStrict(filePath, warnings);
+      if (!current) continue;
+      const res = removeClaudeSettingsHooks(current);
+      if (res.changed) {
+        writeJsonAtomic(filePath, res.next);
+        updatedPaths.push(filePath);
+      }
+    }
+    return { updatedPaths, preservedInertSlots, warnings };
+  }
+  const codex = discoverCodexHookLocations(opts);
+  if (existsSync(codex.hooksJsonPath)) {
+    const current = tryReadJsonObjectStrict(codex.hooksJsonPath, warnings);
+    if (current) {
+      const res = removeCodexHooks(current, platform);
+      if (res.changed) {
+        writeJsonAtomic(codex.hooksJsonPath, res.next);
+        updatedPaths.push(codex.hooksJsonPath);
+      }
+      preservedInertSlots += res.preservedInertSlots;
+      if (res.preservedInertSlots > 0) {
+        warnings.push(
+          `Codex hooks.json \u4E2D\u5B58\u5728\u4F4D\u4E8E OwlGate \u4E4B\u540E\u7684\u5176\u4ED6\u94A9\u5B50\uFF0C\u5DF2\u4FDD\u7559 ${res.preservedInertSlots} \u4E2A\u65E0\u64CD\u4F5C\u5360\u4F4D\u69FD\u4EE5\u907F\u514D\u540E\u7EED\u94A9\u5B50\u5931\u53BB\u4FE1\u4EFB\u3002`
+        );
+      }
+    }
+  }
+  return { updatedPaths, preservedInertSlots, warnings };
+}
+
+// src/adapters/orca-cli/index.ts
+import { spawnSync } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join3 } from "node:path";
+
+// src/adapters/orca-cli/port.ts
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+
+// src/adapters/orca-cli/receipt.ts
+import { createHash } from "node:crypto";
+
+// src/adapters/orca-cli/port.ts
+var execFileAsync = promisify(execFile);
+var MAX_BUFFER = 16 * 1024 * 1024;
+
+// src/adapters/orca-cli/index.ts
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir3()) {
+  const candidates = [];
+  const dataDir = process.env["ORCA_USER_DATA_PATH"];
+  if (dataDir) {
+    candidates.push(
+      ...platform === "win32" ? [join3(dataDir, "cli", "bin", "orca.exe"), join3(dataDir, "cli", "bin", "orca.cmd")] : [join3(dataDir, "cli", "bin", "orca")]
+    );
+  }
+  if (platform === "darwin") {
+    candidates.push(
+      join3(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"),
+      "/Applications/Orca.app/Contents/Resources/cli/bin/orca",
+      "/opt/homebrew/bin/orca",
+      "/usr/local/bin/orca",
+      join3(homeDir, ".local", "bin", "orca")
+    );
+  } else if (platform === "win32") {
+    const appData = process.env["APPDATA"] ?? join3(homeDir, "AppData", "Roaming");
+    const localAppData = process.env["LOCALAPPDATA"] ?? join3(homeDir, "AppData", "Local");
+    candidates.push(
+      join3(appData, "orca", "cli", "bin", "orca.exe"),
+      join3(appData, "orca", "cli", "bin", "orca.cmd"),
+      // Where the Windows installer puts the CLI; it is not on a worker's PATH.
+      join3(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")
+    );
+  } else {
+    const xdg = process.env["XDG_CONFIG_HOME"] ?? join3(homeDir, ".config");
+    candidates.push(join3(xdg, "orca", "cli", "bin", "orca"), join3(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+  }
+  return candidates.find((p) => existsSync2(p)) ?? "orca";
+}
+function defaultOrcaExec(args) {
+  const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
+  if (res.status !== 0 || !res.stdout) return null;
+  return res.stdout.trim();
+}
+function parseInstalledAgents(jsonRaw) {
+  const parsed = JSON.parse(jsonRaw);
+  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+  return parsed.result.agents.filter((a) => typeof a.id === "string" && typeof a.name === "string");
+}
+function listInstalledOrcaAgents(environment, execFn = defaultOrcaExec) {
+  const envArgs = environment ? ["--environment", environment] : [];
+  const installedRaw = execFn(["agent", "installed", ...envArgs, "--json"]);
+  if (!installedRaw) return [];
+  try {
+    return parseInstalledAgents(installedRaw);
+  } catch {
+    return [];
+  }
+}
+function parseWorktreeAgents(jsonRaw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonRaw);
+  } catch {
+    return [];
+  }
+  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+  const out = [];
+  for (const a of parsed.result.agents) {
+    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
+    out.push({
+      agent: a.agent,
+      ...typeof a.model === "string" ? { model: a.model } : {},
+      ...typeof a.state === "string" ? { state: a.state } : {},
+      ...typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {},
+      ...typeof a.title === "string" ? { title: a.title } : {},
+      ...typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {},
+      ...typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}
+    });
+  }
+  return out;
+}
+
+// src/adapters/sqlite/readonly.ts
+import { existsSync as existsSync3 } from "node:fs";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
+function readRemindDbState(dbPath, query) {
+  if (!dbPath || dbPath === ":memory:" || !existsSync3(dbPath)) {
+    return null;
+  }
+  let db = null;
+  try {
+    db = new DatabaseSync2(dbPath, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 200;");
+    } catch {
+    }
+    let guidanceSetting = null;
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'guidance'").get();
+      if (row && row["value"] != null) guidanceSetting = String(row["value"]);
+    } catch {
+      guidanceSetting = null;
+    }
+    let activeWorkerRound = null;
+    const handle = query.terminalHandle?.trim();
+    if (handle) {
+      try {
+        const row = db.prepare(
+          `SELECT c.case_id, c.updated_at, r.started_at
+             FROM rounds r
+             JOIN cases c ON c.case_id = r.case_id
+             WHERE r.terminal_handle = ? AND c.status = 'running'
+             ORDER BY c.updated_at DESC
+             LIMIT 1`
+        ).get(handle);
+        if (row && row["case_id"] != null && row["updated_at"] != null) {
+          activeWorkerRound = {
+            caseId: String(row["case_id"]),
+            updatedAt: String(row["updated_at"]),
+            startedAt: row["started_at"] == null ? null : String(row["started_at"])
+          };
+        }
+      } catch {
+        activeWorkerRound = null;
+      }
+    }
+    const normWt = query.worktreePath ? normalizeWorktreePath(query.worktreePath) : null;
+    let latestRunningCaseUpdatedAt = null;
+    if (normWt) {
+      try {
+        const row = db.prepare(
+          `SELECT updated_at FROM cases
+             WHERE worktree_path = ? AND status = 'running'
+             ORDER BY updated_at DESC
+             LIMIT 1`
+        ).get(normWt);
+        if (row && row["updated_at"] != null) {
+          latestRunningCaseUpdatedAt = String(row["updated_at"]);
+        }
+      } catch {
+        latestRunningCaseUpdatedAt = null;
+      }
+    }
+    const repo = query.repo?.trim() || null;
+    const branch = query.branch?.trim() || null;
+    let approvedPlanCaseId = null;
+    try {
+      let row;
+      if (repo && branch) {
+        row = db.prepare(
+          `SELECT case_id FROM cases
+             WHERE role = 'oracle' AND kind = 'plan' AND status = 'approve'
+               AND repo = ? AND branch = ?
+             ORDER BY updated_at DESC
+             LIMIT 1`
+        ).get(repo, branch);
+      }
+      if (!row && normWt) {
+        row = db.prepare(
+          `SELECT case_id FROM cases
+             WHERE role = 'oracle' AND kind = 'plan' AND status = 'approve'
+               AND worktree_path = ?
+             ORDER BY updated_at DESC
+             LIMIT 1`
+        ).get(normWt);
+      }
+      if (row && row["case_id"] != null) {
+        approvedPlanCaseId = String(row["case_id"]);
+      }
+    } catch {
+      approvedPlanCaseId = null;
+    }
+    let latestReviewedSha = null;
+    let latestReviewedStatus = null;
+    try {
+      let row;
+      if (repo && branch) {
+        row = db.prepare(
+          `SELECT last_reviewed_sha, status FROM cases
+             WHERE role = 'reviewer' AND kind = 'review' AND status IN ('pass', 'skipped')
+               AND repo = ? AND branch = ?
+             ORDER BY updated_at DESC
+             LIMIT 1`
+        ).get(repo, branch);
+      }
+      if (!row && normWt) {
+        row = db.prepare(
+          `SELECT last_reviewed_sha, status FROM cases
+             WHERE role = 'reviewer' AND kind = 'review' AND status IN ('pass', 'skipped')
+               AND worktree_path = ?
+             ORDER BY updated_at DESC
+             LIMIT 1`
+        ).get(normWt);
+      }
+      if (row) {
+        latestReviewedSha = row["last_reviewed_sha"] == null ? null : String(row["last_reviewed_sha"]);
+        latestReviewedStatus = row["status"] == null ? null : String(row["status"]);
+      }
+    } catch {
+      latestReviewedSha = null;
+      latestReviewedStatus = null;
+    }
+    return {
+      guidanceSetting,
+      activeWorkerRound,
+      latestRunningCaseUpdatedAt,
+      approvedPlanCaseId,
+      latestReviewedSha,
+      latestReviewedStatus
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+}
+
+// src/apps/cli/commands/guidance-cmd.ts
+var DISPLAY_NAMES = {
+  claude: "Claude",
+  antigravity: "Antigravity",
+  codex: "Codex"
+};
+function discoverInstalledAgentsForGuidance(opts) {
+  const fromOrca = opts?.installedAgents ?? listInstalledOrcaAgents();
+  if (fromOrca.length > 0) {
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const a of fromOrca) {
+      const norm = normalizeGuidanceAgentId(a.id);
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      out.push({ id: norm, name: a.name || norm });
+    }
+    return out;
+  }
+  const fallback = [];
+  if (discoverClaudeSettingsPaths(opts).length > 0) {
+    fallback.push({ id: "claude", name: DISPLAY_NAMES.claude });
+  }
+  if (discoverAntigravityHookPaths(opts).length > 0) {
+    fallback.push({ id: "antigravity", name: DISPLAY_NAMES.antigravity });
+  }
+  if (discoverCodexHookLocations(opts).present) {
+    fallback.push({ id: "codex", name: DISPLAY_NAMES.codex });
+  }
+  return fallback;
+}
+function buildGuidanceStatus(opts) {
+  const dbPath = opts?.v1DbPath ?? defaultV1DbPath();
+  const dbState = readRemindDbState(dbPath, {});
+  const guidanceEnabled = dbState?.guidanceSetting !== "0";
+  const installed = discoverInstalledAgentsForGuidance(opts);
+  const agents = installed.map((agent) => {
+    const normId = normalizeGuidanceAgentId(agent.id);
+    if (!isSupportedGuidanceAgent(normId)) {
+      return summarizeAgentGuidanceStatus({
+        id: normId,
+        name: agent.name,
+        guidanceEnabled,
+        configPaths: []
+      });
+    }
+    const configPaths = inspectClientGuidanceHooks(normId, {
+      ...opts,
+      agentInstalled: true
+    });
+    return summarizeAgentGuidanceStatus({
+      id: normId,
+      name: agent.name || DISPLAY_NAMES[normId],
+      guidanceEnabled,
+      configPaths
+    });
+  });
+  return { enabled: guidanceEnabled, agents };
+}
+function formatGuidanceStatusText(status) {
+  const stateLabels = {
+    active: "\u5DF2\u751F\u6548",
+    paused_by_switch: "\u5DF2\u5173\u95ED",
+    not_installed: "\u672A\u5B89\u88C5",
+    partial: "\u90E8\u5206\u751F\u6548",
+    needs_trust: "\u5F85\u786E\u8BA4\u4FE1\u4EFB",
+    unsupported: "\u6682\u4E0D\u652F\u6301"
+  };
+  const lines = [
+    `OwlGate \u81EA\u52A8\u63D0\u9192\uFF1A${status.enabled ? "\u5DF2\u5F00\u542F" : "\u5DF2\u5173\u95ED"}`,
+    ...status.agents.length === 0 ? ["  (\u672A\u68C0\u6D4B\u5230\u5DF2\u5B89\u88C5 Agent)"] : status.agents.map((a) => {
+      const hint = a.actionHint ? ` \u2014 ${a.actionHint}` : "";
+      return `  - ${a.name} (${a.id}): ${stateLabels[a.state]} \xB7 ${a.reason}${hint}`;
+    })
+  ];
+  return `${lines.join("\n")}
+`;
+}
+function resolveTargetAgents(explicitAgentRaw, installed) {
+  if (explicitAgentRaw !== void 0) {
+    const norm = normalizeGuidanceAgentId(explicitAgentRaw);
+    if (!isSupportedGuidanceAgent(norm)) {
+      return {
+        ok: false,
+        error: `\u4E0D\u652F\u6301\u7684 Agent "${explicitAgentRaw}"\u3002\u5F53\u524D\u652F\u6301\uFF1A${SUPPORTED_GUIDANCE_AGENTS.join(", ")}\u3002`
+      };
+    }
+    return { ok: true, targets: [norm] };
+  }
+  const detectedSupported = installed.map((a) => normalizeGuidanceAgentId(a.id)).filter((id) => isSupportedGuidanceAgent(id));
+  return {
+    ok: true,
+    targets: detectedSupported.length > 0 ? detectedSupported : SUPPORTED_GUIDANCE_AGENTS
+  };
+}
+function handleGuidance(args, ctx, extraOpts) {
+  const sub = (args.positionals[1] ?? "status").toLowerCase();
+  const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+  const baseOpts = {
+    v1DbPath: dbPath,
+    ...ctx.env ? { env: ctx.env } : {},
+    ...extraOpts?.installedAgents ? { installedAgents: extraOpts.installedAgents } : {},
+    ...extraOpts?.homeDir ? { homeDir: extraOpts.homeDir } : {},
+    ...extraOpts?.platform ? { platform: extraOpts.platform } : {}
+  };
+  if (sub === "status") {
+    const status = buildGuidanceStatus(baseOpts);
+    const res = okOutput("guidance", { ...status });
+    return { ...res, plainText: formatGuidanceStatusText(status) };
+  }
+  if (sub === "on" || sub === "off") {
+    const store = new SqliteV1Store(dbPath);
+    try {
+      store.setSetting("guidance", sub === "on" ? "1" : "0");
+    } finally {
+      store.close();
+    }
+    const status = buildGuidanceStatus(baseOpts);
+    const res = okOutput("guidance", { action: sub, ...status });
+    return { ...res, plainText: formatGuidanceStatusText(status) };
+  }
+  if (sub === "install" || sub === "uninstall") {
+    const explicitAgent = stringFlag(args.flags, "agent");
+    const installed = discoverInstalledAgentsForGuidance(baseOpts);
+    const targetRes = resolveTargetAgents(explicitAgent, installed);
+    if (!targetRes.ok) {
+      return errorOutput("guidance", "UNSUPPORTED_AGENT", targetRes.error, 2);
+    }
+    const updatedPaths = [];
+    const warnings = [];
+    let preservedInertSlots = 0;
+    for (const agentId of targetRes.targets) {
+      const res2 = sub === "install" ? installClientGuidanceHooks(agentId, baseOpts) : uninstallClientGuidanceHooks(agentId, baseOpts);
+      updatedPaths.push(...res2.updatedPaths);
+      preservedInertSlots += res2.preservedInertSlots;
+      warnings.push(...res2.warnings);
+    }
+    if (sub === "install") {
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.setSetting("guidance", "1");
+      } finally {
+        store.close();
+      }
+    }
+    const status = buildGuidanceStatus(baseOpts);
+    const res = okOutput(
+      "guidance",
+      {
+        action: sub,
+        targets: targetRes.targets,
+        updatedPaths,
+        preservedInertSlots,
+        ...status
+      },
+      warnings
+    );
+    const warnLines = warnings.map((w) => `\u6CE8\u610F\uFF1A${w}`);
+    return {
+      ...res,
+      plainText: `${formatGuidanceStatusText(status)}${warnLines.length > 0 ? `${warnLines.join("\n")}
+` : ""}`
+    };
+  }
+  return errorOutput(
+    "guidance",
+    "INVALID_SUBCOMMAND",
+    `\u672A\u77E5\u5B50\u547D\u4EE4 "${sub}"\u3002\u7528\u6CD5\uFF1Aowlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex>]`,
+    2
+  );
+}
+
+// src/apps/plugin/diagnostics.ts
+var MAX_DETAIL_CHARS = 600;
+var DEFAULT_MAX_ENTRIES = 150;
+var SENSITIVE_KEY_NAME = `(?:["'])?[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|AUTH[-_]?KEY|CREDENTIAL|COOKIE|SESSION[-_]?ID|AUTHORIZATION)[A-Za-z0-9_-]*(?:["'])?`;
+var KV_PREFIX = `${SENSITIVE_KEY_NAME}\\s*[:=]\\s*`;
+var LINE_HEADER_NAME = "(?:Proxy-)?Authorization|(?:Set-)?Cookie|X-API-Key|X-Auth-Token|X-Access-Token";
+var SECRET_PATTERNS = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, "[REDACTED_GH_TOKEN]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_PAT]"],
+  [/\bglpat-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_GL_TOKEN]"],
+  [/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[REDACTED_API_KEY]"],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, "$1[REDACTED]$2"],
+  [new RegExp(`(${KV_PREFIX})(["'])(?:\\\\.|(?!\\2)[^\\\\])*\\2`, "gi"), "$1$2[REDACTED]$2"],
+  [/(\b(?:Bearer|Basic|Digest|Negotiate|NTLM|Token|AWS4-HMAC-SHA256)\s+)[^\s"',;}\r\n]+/gi, "$1[REDACTED]"],
+  [new RegExp(`(\\b(?:${LINE_HEADER_NAME})\\s*[:=]\\s*)(?:(?:["'])\\[REDACTED\\](?:["'])\\s*;[^\\r\\n]*|(?!["'])[^\\r\\n]+)`, "gi"), "$1[REDACTED]"],
+  [/([?&][A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id)[A-Za-z0-9_-]*=)[^&\s"'#]+/gi, "$1[REDACTED]"],
+  [new RegExp(`(${KV_PREFIX})[^\\s"',;}\\]]+`, "gi"), "$1[REDACTED]"]
+];
+function applySecretPatterns(raw) {
+  let out = raw;
+  for (const [re, rep] of SECRET_PATTERNS) out = out.replace(re, rep);
+  return out;
+}
+function redactStructuredJsonStrings(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
+  try {
+    const parsed = JSON.parse(trimmed);
+    const keyRe = /(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|access[-_]?key|auth[-_]?key|credential|cookie|session[-_]?id|authorization)/i;
+    const scrub = (node, sensitive = false) => {
+      if (Array.isArray(node)) return node.map((item) => scrub(item, sensitive));
+      if (node && typeof node === "object") {
+        const out = {};
+        for (const [k, v] of Object.entries(node)) {
+          const childSensitive = sensitive || keyRe.test(k);
+          out[k] = childSensitive && typeof v === "string" ? "[REDACTED]" : scrub(v, childSensitive);
+        }
+        return out;
+      }
+      if (typeof node === "string") return sensitive ? "[REDACTED]" : applySecretPatterns(node);
+      return node;
+    };
+    return JSON.stringify(scrub(parsed));
+  } catch {
+    return raw;
+  }
+}
+function redactSecrets(raw) {
+  return applySecretPatterns(redactStructuredJsonStrings(raw));
+}
+function sanitizeLogDetail(raw, maxChars = MAX_DETAIL_CHARS) {
+  const cleaned = redactSecrets(raw).replace(/\s+/g, " ").trim();
+  return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1)}\u2026`;
+}
+var DiagnosticRingBuffer = class {
+  entries = [];
+  maxEntries;
+  constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+    this.maxEntries = Math.max(10, maxEntries);
+  }
+  seed(initial) {
+    this.entries = initial.filter((e) => e && typeof e.at === "string" && typeof e.event === "string" && typeof e.detail === "string").map((e) => ({ ...e, detail: sanitizeLogDetail(e.detail) })).slice(-this.maxEntries);
+  }
+  record(input) {
+    const entry = {
+      at: input.at ?? (/* @__PURE__ */ new Date()).toISOString(),
+      level: input.level,
+      source: input.source,
+      event: input.event,
+      ...input.hostId ? { hostId: input.hostId } : {},
+      ...input.durationMs !== void 0 ? { durationMs: Math.max(0, Math.round(input.durationMs)) } : {},
+      detail: sanitizeLogDetail(input.detail)
+    };
+    this.entries.push(entry);
+    if (this.entries.length > this.maxEntries) {
+      this.entries.splice(0, this.entries.length - this.maxEntries);
+    }
+    return entry;
+  }
+  list() {
+    return [...this.entries];
+  }
+  clear() {
+    this.entries = [];
+  }
+  clearHost(hostId) {
+    this.entries = this.entries.filter((e) => Boolean(e.hostId && e.hostId !== hostId));
+  }
+};
+function formatDiagnosticReport(meta) {
+  const header = [
+    "=== OwlGate Diagnostics ===",
+    `Generated: ${meta.generatedAt}`,
+    `Plugin: v${meta.pluginVersion}`,
+    `Runtime: ${meta.platform} (Node ${meta.nodeVersion})`,
+    `Active Host: ${meta.activeHostId} (CLI=${meta.cliVersion ?? "unknown"})`,
+    `Hosts: ${redactSecrets(meta.hostsSummary || "none")}`,
+    ...meta.localCliPath ? [`CLI Path: ${redactSecrets(meta.localCliPath)}`] : [],
+    ...meta.connection ? [`Connection: ${redactSecrets(meta.connection)}`] : [],
+    "",
+    `--- Events (${meta.entries.length}) ---`
+  ];
+  const lines = meta.entries.map((e) => {
+    const ctx = [e.hostId, e.durationMs !== void 0 ? `${e.durationMs}ms` : void 0].filter(Boolean);
+    return `${e.at} [${e.level.toUpperCase().padEnd(5, " ")}] [${e.source}] ${e.event}${ctx.length ? ` (${ctx.join(", ")})` : ""}: ${sanitizeLogDetail(e.detail)}`;
+  });
+  return [...header, ...lines.length > 0 ? lines : ["(no events recorded)"], ""].join("\n");
+}
+function computeMedianMs(values) {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? Math.round(s[m]) : Math.round((s[m - 1] + s[m]) / 2);
+}
+var HostTimingTracker = class {
+  maxPerHost;
+  byHost = /* @__PURE__ */ new Map();
+  constructor(maxPerHost = 20) {
+    this.maxPerHost = Math.max(1, maxPerHost);
+  }
+  record(hostId, sample) {
+    let e = this.byHost.get(hostId);
+    if (!e) {
+      e = { samples: [], lastRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null };
+      this.byHost.set(hostId, e);
+    }
+    const dur = Math.max(0, Math.round(sample.durationMs));
+    if (sample.transport) e.lastTransport = sample.transport;
+    if (sample.ok) {
+      e.samples.push(dur);
+      if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
+      e.lastRoundTripMs = dur;
+      e.lastOkAt = sample.atMs;
+      e.lastError = null;
+      if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
+    } else {
+      e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "\u8FDE\u63A5\u5931\u8D25";
+    }
+  }
+  snapshot(hostId, meta = {}) {
+    const e = this.byHost.get(hostId);
+    const transport = e?.lastTransport ?? meta.transport;
+    return {
+      lastRoundTripMs: e?.lastRoundTripMs ?? null,
+      medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
+      lastOkAt: e?.lastOkAt ?? null,
+      lastError: e?.lastError ?? null,
+      spawnsPerCall: e?.spawnsPerCall ?? null,
+      platform: meta.platform ?? null,
+      ...transport ? { transport } : {}
+    };
+  }
+};
+
+// src/apps/plugin/host-key.ts
+var PAIRED_ENV_PREFIX = "env:";
+function toHostKey(raw) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed || trimmed === "local") return "local";
+  if (trimmed.startsWith(PAIRED_ENV_PREFIX)) {
+    const envName = trimmed.slice(PAIRED_ENV_PREFIX.length).trim();
+    return envName ? `${PAIRED_ENV_PREFIX}${envName}` : "local";
+  }
+  return "local";
+}
+function parseHostKey(raw) {
+  const key = toHostKey(raw);
+  if (key.startsWith(PAIRED_ENV_PREFIX)) {
+    return { kind: "paired", raw: key, envName: key.slice(PAIRED_ENV_PREFIX.length) };
+  }
+  return { kind: "local", raw: "local" };
+}
+function hostKeyLabel(raw) {
+  const parsed = parseHostKey(raw);
+  return parsed.kind === "local" ? "\u672C\u5730" : parsed.envName;
+}
+
+// src/apps/plugin/hook.ts
+import { existsSync as existsSync9 } from "node:fs";
+
+// src/apps/shared/review-gate.ts
+import { existsSync as existsSync8 } from "node:fs";
+
+// src/adapters/fs/l2-rules.ts
+var import_picomatch = __toESM(require_picomatch2(), 1);
+var import_yaml = __toESM(require_dist(), 1);
+import { readFileSync as readFileSync2 } from "node:fs";
+var PicomatchGlobMatcher = class {
+  match(pattern, path) {
+    const isMatch = (0, import_picomatch.default)(pattern, { dot: true, posixSlashes: true });
+    return isMatch(path);
+  }
+};
+var VALID_RISK_CHANGE_TYPES = /* @__PURE__ */ new Set([
+  "schema_change",
+  "data_deletion",
+  "external_send",
+  "secret_file",
+  "gate_relaxation",
+  "regular"
+]);
+function parseL2RulesYaml(raw, sourceLabel) {
+  const parsed = (0, import_yaml.parse)(raw);
+  if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
+    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
+  }
+  const rules = parsed;
+  if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types)) {
+    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
+  }
+  for (const entry of rules.path_globs) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.pattern !== "string" || entry.pattern.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid path_globs entry in L2 rules: ${sourceLabel}`);
+    }
+    (0, import_picomatch.default)(entry.pattern, { dot: true, posixSlashes: true });
+  }
+  for (const entry of rules.command_patterns) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.regex !== "string" || entry.regex.trim().length === 0 || typeof entry.reason !== "string") {
+      throw new Error(`Invalid command_patterns entry in L2 rules: ${sourceLabel}`);
+    }
+    new RegExp(entry.regex, "i");
+  }
+  for (const entry of rules.change_types) {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || !VALID_RISK_CHANGE_TYPES.has(entry.type) || typeof entry.reason !== "string") {
+      throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
+    }
+  }
+  return rules;
+}
+function loadL2RulesFromYaml(filePath) {
+  return parseL2RulesYaml(readFileSync2(filePath, "utf8"), filePath);
+}
+
+// src/adapters/fs/package-asset.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { dirname as dirname3, join as join4, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
+var CURRENT_FILE = fileURLToPath(import.meta.url);
+var CURRENT_DIR = dirname3(CURRENT_FILE);
+var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve2(CURRENT_DIR, "..", "..", "..") : resolve2(CURRENT_DIR, "..");
+function resolvePackagedAsset(...segments) {
+  const candidate = join4(PACKAGE_ROOT, ...segments);
+  return existsSync4(candidate) ? candidate : null;
+}
+
 // src/adapters/fs/policy.ts
+var import_yaml2 = __toESM(require_dist(), 1);
+import { createHash as createHash2 } from "node:crypto";
+import { existsSync as existsSync5, readFileSync as readFileSync3 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join5, posix, win32 } from "node:path";
 var POLICY_REL_PATH = ".owlgate/policy.yaml";
 var EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
 function getEmbeddedDefaultPolicyRaw() {
@@ -13269,29 +14593,29 @@ function resolveGlobalPolicyPath(env, platform = process.platform) {
   if (platform === "win32") {
     const appData = active["APPDATA"]?.trim();
     if (appData && win32.isAbsolute(appData)) return win32.join(appData, "owlgate", "policy.yaml");
-    const home2 = active["USERPROFILE"]?.trim() || (env === void 0 ? homedir2() : "");
+    const home2 = active["USERPROFILE"]?.trim() || (env === void 0 ? homedir4() : "");
     if (!home2 || !win32.isAbsolute(home2)) return null;
     return win32.join(home2, "AppData", "Roaming", "owlgate", "policy.yaml");
   }
   const xdg = active["XDG_CONFIG_HOME"]?.trim();
   if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, "owlgate", "policy.yaml");
-  const home = active["HOME"]?.trim() || (env === void 0 ? homedir2() : "");
+  const home = active["HOME"]?.trim() || (env === void 0 ? homedir4() : "");
   if (!home || !posix.isAbsolute(home)) return null;
   return posix.join(home, ".config", "owlgate", "policy.yaml");
 }
 function isOwlgateDevCheckout(repoRoot) {
-  const pkgPath = join3(repoRoot, "package.json");
-  if (!existsSync2(pkgPath)) return false;
+  const pkgPath = join5(repoRoot, "package.json");
+  if (!existsSync5(pkgPath)) return false;
   try {
-    return JSON.parse(readFileSync2(pkgPath, "utf8")).name === "owlgate";
+    return JSON.parse(readFileSync3(pkgPath, "utf8")).name === "owlgate";
   } catch {
     return false;
   }
 }
 function resolveDefaultPolicyPath(repoRoot) {
   if (isOwlgateDevCheckout(repoRoot)) {
-    const repoDefault = join3(repoRoot, "policy", "default.yaml");
-    if (existsSync2(repoDefault)) return repoDefault;
+    const repoDefault = join5(repoRoot, "policy", "default.yaml");
+    if (existsSync5(repoDefault)) return repoDefault;
   }
   return resolvePackagedAsset("policy", "default.yaml");
 }
@@ -13315,18 +14639,18 @@ function parseYamlRaw(raw, filePath, source) {
 function readYaml(filePath, source) {
   let buf;
   try {
-    buf = readFileSync2(filePath);
+    buf = readFileSync3(filePath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
   }
-  const sha256 = createHash("sha256").update(buf).digest("hex");
+  const sha256 = createHash2("sha256").update(buf).digest("hex");
   const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
   if (!parsed.ok) return parsed;
   return { ok: true, parsed: parsed.parsed, sha256 };
 }
 function parsePolicyOverlayRaw(raw, filePath, source) {
-  const sha256 = createHash("sha256").update(raw, "utf8").digest("hex");
+  const sha256 = createHash2("sha256").update(raw, "utf8").digest("hex");
   const y = parseYamlRaw(raw, filePath, source);
   if (!y.ok) return y;
   const checked = validateOwlGatePolicyOverlay2(y.parsed);
@@ -13411,7 +14735,7 @@ function loadPolicy(repoRoot, options) {
     } else {
       const embedded = getEmbeddedDefaultPolicyRaw();
       if (embedded === null) {
-        return failLoad("default", join3(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+        return failLoad("default", join5(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
       }
       defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
       defYaml = parseYamlRaw(embedded, defaultPath, "default");
@@ -13454,7 +14778,7 @@ function loadPolicy(repoRoot, options) {
   let topSource = "default";
   let topPath = defaultPath;
   const globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
-  if (globalPath && existsSync2(globalPath)) {
+  if (globalPath && existsSync5(globalPath)) {
     const gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
     globalHash = gParsed.sha256;
@@ -13494,8 +14818,8 @@ function loadPolicy(repoRoot, options) {
       topPath = options.repoPolicyOverride.path;
     }
   } else {
-    const repoPolicyPath = join3(repoRoot, POLICY_REL_PATH);
-    if (existsSync2(repoPolicyPath)) {
+    const repoPolicyPath = join5(repoRoot, POLICY_REL_PATH);
+    if (existsSync5(repoPolicyPath)) {
       const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
       if (!rParsed.ok) return rParsed.err;
       repoHash = rParsed.sha256;
@@ -13571,16 +14895,16 @@ function resolvePolicyForHook(repoRoot, options) {
   };
 }
 function loadBundledL2Rules(repoRoot) {
-  const repoRules = join3(repoRoot, "policy", "l2-rules.yaml");
-  if (existsSync2(repoRules)) return loadL2RulesFromYaml(repoRules);
+  const repoRules = join5(repoRoot, "policy", "l2-rules.yaml");
+  if (existsSync5(repoRules)) return loadL2RulesFromYaml(repoRules);
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   return packaged ? loadL2RulesFromYaml(packaged) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 }
 
 // src/adapters/git/index.ts
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync3, statSync, writeFileSync } from "node:fs";
-import { basename, dirname as dirname3, join as join4, resolve as resolve2 } from "node:path";
+import { chmodSync as chmodSync2, existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync4, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename, dirname as dirname4, join as join6, resolve as resolve3 } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 function runGit(cwd, args, input) {
   return execFileSync("git", [...args], {
@@ -13601,20 +14925,20 @@ function runGitRaw(cwd, args, input) {
   });
 }
 function isBareGitDir(dir) {
-  return existsSync3(join4(dir, "HEAD")) && existsSync3(join4(dir, "objects"));
+  return existsSync6(join6(dir, "HEAD")) && existsSync6(join6(dir, "objects"));
 }
 function resolveRepoRoot(cwd) {
   if (!process.env["GIT_DIR"] && !process.env["GIT_WORK_TREE"]) {
-    let cur = resolve2(cwd);
+    let cur = resolve3(cwd);
     while (true) {
       if (basename(cur) === ".git") break;
-      if (existsSync3(join4(cur, ".git"))) {
+      if (existsSync6(join6(cur, ".git"))) {
         return cur;
       }
       if (isBareGitDir(cur)) {
         break;
       }
-      const parent = dirname3(cur);
+      const parent = dirname4(cur);
       if (parent === cur) break;
       cur = parent;
     }
@@ -13662,44 +14986,44 @@ function resolveCurrentBranch(cwd) {
   return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
 }
 function readLinkedGitDirs(repoRoot) {
-  const dotGit = join4(repoRoot, ".git");
+  const dotGit = join6(repoRoot, ".git");
   try {
-    if (!existsSync3(dotGit)) return null;
-    const st = statSync(dotGit);
+    if (!existsSync6(dotGit)) return null;
+    const st = statSync2(dotGit);
     if (!st.isFile()) return null;
-    const content = readFileSync3(dotGit, "utf8");
+    const content = readFileSync4(dotGit, "utf8");
     const m = /^gitdir:\s*(.+)$/m.exec(content);
     if (!m?.[1]) return null;
-    const gitDir = resolve2(repoRoot, m[1].trim());
-    const commonDirFile = join4(gitDir, "commondir");
-    const commonDir = existsSync3(commonDirFile) ? resolve2(gitDir, readFileSync3(commonDirFile, "utf8").trim()) : gitDir;
+    const gitDir = resolve3(repoRoot, m[1].trim());
+    const commonDirFile = join6(gitDir, "commondir");
+    const commonDir = existsSync6(commonDirFile) ? resolve3(gitDir, readFileSync4(commonDirFile, "utf8").trim()) : gitDir;
     return { gitDir, commonDir };
   } catch {
     return null;
   }
 }
 function resolveGitConfigPath(cwd) {
-  const dotGit = join4(cwd, ".git");
-  if (existsSync3(dotGit)) {
-    const st = statSync(dotGit);
+  const dotGit = join6(cwd, ".git");
+  if (existsSync6(dotGit)) {
+    const st = statSync2(dotGit);
     if (st.isDirectory()) {
-      const cfg = join4(dotGit, "config");
-      return existsSync3(cfg) ? cfg : null;
+      const cfg = join6(dotGit, "config");
+      return existsSync6(cfg) ? cfg : null;
     }
     if (st.isFile()) {
       const linked = readLinkedGitDirs(cwd);
       if (!linked) return null;
-      const cfg = join4(linked.commonDir, "config");
-      return existsSync3(cfg) ? cfg : null;
+      const cfg = join6(linked.commonDir, "config");
+      return existsSync6(cfg) ? cfg : null;
     }
   }
-  if (existsSync3(join4(cwd, "HEAD")) && existsSync3(join4(cwd, "config"))) {
-    return join4(cwd, "config");
+  if (existsSync6(join6(cwd, "HEAD")) && existsSync6(join6(cwd, "config"))) {
+    return join6(cwd, "config");
   }
   return null;
 }
 function readOriginUrlFromConfigFile(configPath) {
-  const raw = readFileSync3(configPath, "utf8");
+  const raw = readFileSync4(configPath, "utf8");
   if (/^\s*\[(?:include|includeIf)\b/im.test(raw) || /\b(?:insteadOf|pushInsteadOf)\b/i.test(raw)) {
     return { found: false, url: null };
   }
@@ -13726,19 +15050,19 @@ function readOriginUrlFromConfigFile(configPath) {
   return { found: false, url: null };
 }
 function resolvePrimaryRepoName(repoRoot) {
-  const dotGit = join4(repoRoot, ".git");
+  const dotGit = join6(repoRoot, ".git");
   try {
-    if (existsSync3(dotGit)) {
+    if (existsSync6(dotGit)) {
       const linked = readLinkedGitDirs(repoRoot);
       if (linked) {
         const base = basename(linked.commonDir);
-        if (base === ".git") return basename(dirname3(linked.commonDir)) || basename(repoRoot);
+        if (base === ".git") return basename(dirname4(linked.commonDir)) || basename(repoRoot);
         if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
         return base || basename(repoRoot);
       }
     } else {
       const base = basename(repoRoot);
-      if (base === ".git") return basename(dirname3(repoRoot)) || base;
+      if (base === ".git") return basename(dirname4(repoRoot)) || base;
       if (base.toLowerCase().endsWith(".git") && base.length > 4) return base.slice(0, -4);
     }
   } catch {
@@ -13853,83 +15177,8 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
 }
 
 // src/apps/cli/commands/review-helpers.ts
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join6 } from "node:path";
-
-// src/adapters/orca-cli/index.ts
-import { spawnSync } from "node:child_process";
-import { existsSync as existsSync4 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join5 } from "node:path";
-
-// src/adapters/orca-cli/port.ts
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
-
-// src/adapters/orca-cli/receipt.ts
-import { createHash as createHash2 } from "node:crypto";
-
-// src/adapters/orca-cli/port.ts
-var execFileAsync = promisify(execFile);
-var MAX_BUFFER = 16 * 1024 * 1024;
-
-// src/adapters/orca-cli/index.ts
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir3()) {
-  const candidates = [];
-  const dataDir = process.env["ORCA_USER_DATA_PATH"];
-  if (dataDir) {
-    candidates.push(
-      ...platform === "win32" ? [join5(dataDir, "cli", "bin", "orca.exe"), join5(dataDir, "cli", "bin", "orca.cmd")] : [join5(dataDir, "cli", "bin", "orca")]
-    );
-  }
-  if (platform === "darwin") {
-    candidates.push(
-      join5(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"),
-      "/Applications/Orca.app/Contents/Resources/cli/bin/orca",
-      "/opt/homebrew/bin/orca",
-      "/usr/local/bin/orca",
-      join5(homeDir, ".local", "bin", "orca")
-    );
-  } else if (platform === "win32") {
-    const appData = process.env["APPDATA"] ?? join5(homeDir, "AppData", "Roaming");
-    const localAppData = process.env["LOCALAPPDATA"] ?? join5(homeDir, "AppData", "Local");
-    candidates.push(
-      join5(appData, "orca", "cli", "bin", "orca.exe"),
-      join5(appData, "orca", "cli", "bin", "orca.cmd"),
-      // Where the Windows installer puts the CLI; it is not on a worker's PATH.
-      join5(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")
-    );
-  } else {
-    const xdg = process.env["XDG_CONFIG_HOME"] ?? join5(homeDir, ".config");
-    candidates.push(join5(xdg, "orca", "cli", "bin", "orca"), join5(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  }
-  return candidates.find((p) => existsSync4(p)) ?? "orca";
-}
-function parseWorktreeAgents(jsonRaw) {
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonRaw);
-  } catch {
-    return [];
-  }
-  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
-  const out = [];
-  for (const a of parsed.result.agents) {
-    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
-    out.push({
-      agent: a.agent,
-      ...typeof a.model === "string" ? { model: a.model } : {},
-      ...typeof a.state === "string" ? { state: a.state } : {},
-      ...typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {},
-      ...typeof a.title === "string" ? { title: a.title } : {},
-      ...typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {},
-      ...typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}
-    });
-  }
-  return out;
-}
-
-// src/apps/cli/commands/review-helpers.ts
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { join as join7 } from "node:path";
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   if (explicitBase) {
     try {
@@ -14061,8 +15310,8 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync5(packaged)) {
-    return { raw: readFileSync4(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync7(packaged)) {
+    return { raw: readFileSync5(packaged, "utf8"), path: packaged };
   }
   const embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
@@ -14127,7 +15376,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
+  return packaged && existsSync7(packaged) ? readFileSync5(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let out = "";
@@ -14193,8 +15442,8 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
     };
   }
   if (!workingCopyPolicy) return void 0;
-  const workingL2Path = join6(repoRoot, "policy", "l2-rules.yaml");
-  const nextL2 = existsSync5(workingL2Path) ? readFileSync4(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const workingL2Path = join7(repoRoot, "policy", "l2-rules.yaml");
+  const nextL2 = existsSync7(workingL2Path) ? readFileSync5(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return {
@@ -14202,138 +15451,6 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
     next: workingCopyPolicy,
     ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {}
   };
-}
-
-// src/kernel/roles.ts
-function normalizeComparePath(p) {
-  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
-}
-function isBinaryDiffSection(section) {
-  return /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
-}
-function normalizeSourceDiffSections(rawDiff) {
-  const out = /* @__PURE__ */ new Map();
-  if (!rawDiff || !rawDiff.includes("diff --git ")) return out;
-  const sections = rawDiff.split(/(?=^diff --git )/m).filter((s) => s.length > 0);
-  for (const section of sections) {
-    const path = extractDiffSectionPath(section);
-    if (!path) continue;
-    const normPath = normalizeComparePath(path);
-    if (!normPath || isGeneratedArtifactPath(normPath)) continue;
-    const lines = section.split("\n");
-    const keptLines = [];
-    for (const line of lines) {
-      const noCr = line.replace(/\r$/, "");
-      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
-      if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr)) {
-        keptLines.push("@@");
-        continue;
-      }
-      keptLines.push(line);
-    }
-    out.set(normPath, keptLines.join("\n"));
-  }
-  return out;
-}
-function rawBlobKey(e) {
-  return `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
-}
-function rawMetaKey(e) {
-  return `${e.oldMode}|${e.newMode}|${e.status}`;
-}
-function canCarryForwardCleanSync(input) {
-  if (input.currRaw.length === 0) {
-    return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
-  }
-  const prevMap = /* @__PURE__ */ new Map();
-  for (const e of input.prevRaw) prevMap.set(normalizeComparePath(e.path), e);
-  const currMap = /* @__PURE__ */ new Map();
-  for (const e of input.currRaw) currMap.set(normalizeComparePath(e.path), e);
-  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
-  const binaryNorm = new Set(Array.from(input.binaryPaths, (p) => normalizeComparePath(p)));
-  const prevSource = /* @__PURE__ */ new Map();
-  const currSource = /* @__PURE__ */ new Map();
-  const prevGen = /* @__PURE__ */ new Map();
-  const currGen = /* @__PURE__ */ new Map();
-  for (const [p, e] of prevMap) {
-    if (isGeneratedArtifactPath(p)) prevGen.set(p, e);
-    else prevSource.set(p, e);
-  }
-  for (const [p, e] of currMap) {
-    if (isGeneratedArtifactPath(p)) currGen.set(p, e);
-    else currSource.set(p, e);
-  }
-  if (prevSource.size !== currSource.size) {
-    return { ok: false, reason: "source_file_set_changed", sourceFileCount: currSource.size };
-  }
-  if (currSource.size === 0) {
-    if (prevGen.size !== currGen.size) {
-      return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
-    }
-    for (const [p, currEntry] of currGen) {
-      const prevEntry = prevGen.get(p);
-      if (!prevEntry || rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
-        return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
-      }
-    }
-    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
-  }
-  const prevSections = normalizeSourceDiffSections(input.prevUnifiedDiff);
-  const currSections = normalizeSourceDiffSections(input.currUnifiedDiff);
-  for (const [p, currEntry] of currSource) {
-    const prevEntry = prevSource.get(p);
-    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) {
-      return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: currSource.size };
-    }
-    const prevSec = prevSections.get(p);
-    const currSec = currSections.get(p);
-    const isBinary = binaryNorm.has(p) || prevSec !== void 0 && isBinaryDiffSection(prevSec) || currSec !== void 0 && isBinaryDiffSection(currSec);
-    if (isBinary) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
-        return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: currSource.size };
-      }
-      continue;
-    }
-    if (prevSec === void 0 || currSec === void 0) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) {
-        return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: currSource.size };
-      }
-      continue;
-    }
-    if (prevSec !== currSec) {
-      return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: currSource.size };
-    }
-  }
-  for (const [p, currEntry] of currGen) {
-    const prevEntry = prevGen.get(p);
-    if (prevEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
-    if (!upstreamPaths.has(p)) {
-      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: currSource.size };
-    }
-  }
-  for (const [p, prevEntry] of prevGen) {
-    const currEntry = currGen.get(p);
-    if (currEntry && rawBlobKey(prevEntry) === rawBlobKey(currEntry)) continue;
-    if (!upstreamPaths.has(p)) {
-      return { ok: false, reason: `unexpected_generated_removal:${p}`, sourceFileCount: currSource.size };
-    }
-  }
-  return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: currSource.size };
-}
-function extractDiffSectionPath(section) {
-  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
-  let minusPath = null;
-  for (const line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line.startsWith("rename to ")) return line.slice(10).trim();
-    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
-    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
-  }
-  if (minusPath) return minusPath;
-  const header = lines[0] ?? "";
-  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(header);
-  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
 }
 
 // src/apps/shared/clean-sync.ts
@@ -14508,7 +15625,7 @@ function evaluateLocalReviewGate(input) {
         enforceFromGlobalPath = policyRes.layers.global;
       }
     }
-    if (dbPath === ":memory:" || existsSync6(dbPath)) {
+    if (dbPath === ":memory:" || existsSync8(dbPath)) {
       const store = new SqliteV1Store(dbPath);
       try {
         const latest = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch }) ?? store.findLatestCase({
@@ -14609,7 +15726,7 @@ function evaluateLocalReviewGate(input) {
       lazyGlob = glob;
       const loadPackagedOrEmptyL2 = () => {
         const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
-        if (packagedL2 && existsSync6(packagedL2)) {
+        if (packagedL2 && existsSync8(packagedL2)) {
           try {
             return loadL2RulesFromYaml(packagedL2);
           } catch {
@@ -14669,7 +15786,7 @@ function evaluateLocalReviewGate(input) {
           };
         }
       }
-      if (dbPath === ":memory:" || existsSync6(dbPath)) {
+      if (dbPath === ":memory:" || existsSync8(dbPath)) {
         ensurePolicyDiffChecked();
         const effectiveTier = gateRelaxed ? "L2" : risk.tier;
         const carryBaseDetails = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
@@ -14770,16 +15887,16 @@ var BLOCKED_FALLBACK_PATTERNS = [
 ];
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
-  if (typeof event.input?.["cwd"] === "string" && existsSync7(event.input["cwd"])) {
+  if (typeof event.input?.["cwd"] === "string" && existsSync9(event.input["cwd"])) {
     return event.input["cwd"];
   }
   if (event.workspaceId) {
     const resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync7(resolved)) return resolved;
+    if (resolved && existsSync9(resolved)) return resolved;
     const sep = event.workspaceId.indexOf("::");
     if (sep !== -1) {
       const maybePath = event.workspaceId.slice(sep + 2);
-      if (maybePath && existsSync7(maybePath)) return maybePath;
+      if (maybePath && existsSync9(maybePath)) return maybePath;
     }
   }
   return null;
@@ -14818,10 +15935,10 @@ function evaluateToolBeforeHook(event, options) {
 
 // src/apps/plugin/orca-env.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { createHash as createHash3, randomBytes } from "node:crypto";
-import { chmodSync as chmodSync2, existsSync as existsSync8, lstatSync, mkdirSync as mkdirSync3, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { dirname as dirname4, join as join7, resolve as resolve3 } from "node:path";
+import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
+import { chmodSync as chmodSync3, existsSync as existsSync10, lstatSync, mkdirSync as mkdirSync4, readFileSync as readFileSync6, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { gzipSync } from "node:zlib";
 var DEFAULT_RELEASE_TAG = "v1.7.1";
@@ -14892,18 +16009,18 @@ function compareSemver(a, b) {
 }
 function resolvePluginRoot() {
   const current = fileURLToPath2(import.meta.url);
-  return current.endsWith(".ts") ? resolve3(dirname4(current), "..", "..", "..") : resolve3(dirname4(current), "..");
+  return current.endsWith(".ts") ? resolve4(dirname5(current), "..", "..", "..") : resolve4(dirname5(current), "..");
 }
 function resolveBundledCliEntry(pluginRoot = resolvePluginRoot()) {
-  const entry = join7(pluginRoot, "bin", "owlgate.mjs");
-  if (existsSync8(entry) && (existsSync8(join7(pluginRoot, "dist", "owlgate.mjs")) || existsSync8(join7(pluginRoot, "bin", "owlgate.bundle.mjs")))) {
+  const entry = join8(pluginRoot, "bin", "owlgate.mjs");
+  if (existsSync10(entry) && (existsSync10(join8(pluginRoot, "dist", "owlgate.mjs")) || existsSync10(join8(pluginRoot, "bin", "owlgate.bundle.mjs")))) {
     return entry;
   }
   return null;
 }
-function resolveLocalCliPath(pluginRoot = resolvePluginRoot(), homeDir = homedir4(), platform = process.platform) {
-  const shimPath = platform === "win32" ? join7(process.env["LOCALAPPDATA"] ?? join7(homeDir, "AppData", "Local"), "owlgate", "owlgate.cmd") : join7(homeDir, ".local", "bin", "owlgate");
-  if (existsSync8(shimPath)) return shimPath;
+function resolveLocalCliPath(pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform) {
+  const shimPath = platform === "win32" ? join8(process.env["LOCALAPPDATA"] ?? join8(homeDir, "AppData", "Local"), "owlgate", "owlgate.cmd") : join8(homeDir, ".local", "bin", "owlgate");
+  if (existsSync10(shimPath)) return shimPath;
   return resolveBundledCliEntry(pluginRoot);
 }
 function parseNextLinkHeader(linkHeader) {
@@ -15050,7 +16167,7 @@ function inspectExistingShim(shimPath, platform, winOpts = {}) {
     if (st.isSymbolicLink() || !st.isFile()) {
       return { exists: true, managed: false };
     }
-    const content = readFileSync5(shimPath, "utf8");
+    const content = readFileSync6(shimPath, "utf8");
     const managed = platform === "win32" ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true) || isLegacyManagedWindowsShim(content, winOpts) : hasExactShimMarkerLine(content, UNIX_SHIM_MARKER, false);
     return { exists: true, managed, content };
   } catch (err) {
@@ -15060,17 +16177,17 @@ function inspectExistingShim(shimPath, platform, winOpts = {}) {
     return { exists: true, managed: false };
   }
 }
-function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir4(), platform = process.platform, nodeExec = process.execPath) {
+function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { installedPath: null, created: false, error: "\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u5165\u53E3\u6587\u4EF6\u3002" };
   try {
     if (platform === "win32") {
-      const binDir2 = join7(process.env["LOCALAPPDATA"] ?? join7(homeDir, "AppData", "Local"), "owlgate");
-      mkdirSync3(binDir2, { recursive: true });
-      const shimPath2 = join7(binDir2, "owlgate.cmd");
+      const binDir2 = join8(process.env["LOCALAPPDATA"] ?? join8(homeDir, "AppData", "Local"), "owlgate");
+      mkdirSync4(binDir2, { recursive: true });
+      const shimPath2 = join8(binDir2, "owlgate.cmd");
       const existing2 = inspectExistingShim(shimPath2, "win32", {
         expectedLocalEntry: entry,
-        expectedRemoteEntry: join7(binDir2, "bin", "owlgate.mjs")
+        expectedRemoteEntry: join8(binDir2, "bin", "owlgate.mjs")
       });
       if (existing2.exists && !existing2.managed) {
         return { installedPath: shimPath2, created: false, preserved: true };
@@ -15084,12 +16201,12 @@ set "ELECTRON_RUN_AS_NODE=1"\r
       if (existing2.exists && existing2.content === desired2) {
         return { installedPath: shimPath2, created: false };
       }
-      writeFileSync2(shimPath2, desired2, "utf8");
+      writeFileSync3(shimPath2, desired2, "utf8");
       return { installedPath: shimPath2, created: true };
     }
-    const binDir = join7(homeDir, ".local", "bin");
-    mkdirSync3(binDir, { recursive: true });
-    const shimPath = join7(binDir, "owlgate");
+    const binDir = join8(homeDir, ".local", "bin");
+    mkdirSync4(binDir, { recursive: true });
+    const shimPath = join8(binDir, "owlgate");
     const existing = inspectExistingShim(shimPath, "unix");
     if (existing.exists && !existing.managed) {
       return { installedPath: shimPath, created: false, preserved: true };
@@ -15102,18 +16219,18 @@ ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
     if (existing.exists && existing.content === desired) {
       return { installedPath: shimPath, created: false };
     }
-    writeFileSync2(shimPath, desired, { encoding: "utf8", mode: 493 });
-    chmodSync2(shimPath, 493);
+    writeFileSync3(shimPath, desired, { encoding: "utf8", mode: 493 });
+    chmodSync3(shimPath, 493);
     return { installedPath: shimPath, created: true };
   } catch (err) {
     return { installedPath: null, created: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync8(file)) {
+  if (process.platform !== "win32" && existsSync10(file)) {
     let resolvedFile = file;
     try {
-      resolvedFile = realpathSync2(file);
+      resolvedFile = realpathSync3(file);
     } catch {
     }
     try {
@@ -15121,11 +16238,11 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
       const appContentsMatch = /^(.*\/[^/]+\.app\/Contents)\/Resources\/bin\/[^/]+$/.exec(normalized);
       if (appContentsMatch?.[1]) {
         const contentsDir = appContentsMatch[1];
-        const cliJs = join7(contentsDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js");
-        const helperNode = join7(contentsDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents");
-        const appBin = join7(contentsDir, "MacOS", "Orca");
-        const useHelper = existsSync8(helperNode);
-        if (existsSync8(cliJs) && (useHelper || existsSync8(appBin))) {
+        const cliJs = join8(contentsDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js");
+        const helperNode = join8(contentsDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents");
+        const appBin = join8(contentsDir, "MacOS", "Orca");
+        const useHelper = existsSync10(helperNode);
+        if (existsSync10(cliJs) && (useHelper || existsSync10(appBin))) {
           const cleanEnv = { ...baseEnv };
           delete cleanEnv["NODE_OPTIONS"];
           delete cleanEnv["NODE_REPL_EXTERNAL_MODULE"];
@@ -15140,13 +16257,13 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
           };
         }
       }
-      const st = statSync2(resolvedFile);
+      const st = statSync3(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
-        const script = readFileSync5(resolvedFile, "utf8");
+        const script = readFileSync6(resolvedFile, "utf8");
         const unsetMatch = /^\s*unset\s+([^\n]+)$/m.exec(script);
         if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1])) {
           const execMatch = /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script);
-          if (execMatch?.[1] && execMatch[2] && existsSync8(execMatch[1]) && existsSync8(execMatch[2])) {
+          if (execMatch?.[1] && execMatch[2] && existsSync10(execMatch[1]) && existsSync10(execMatch[2])) {
             const cleanEnv = { ...baseEnv };
             for (const token of unsetMatch[1].trim().split(/\s+/)) {
               if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) delete cleanEnv[token];
@@ -15225,20 +16342,20 @@ async function runOrcaJsonAsync(orcaBin, args, timeoutMs) {
   });
   return JSON.parse(stdout);
 }
-function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir4()) {
+function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir5()) {
   const customUserData = env["ORCA_USER_DATA_PATH"]?.trim();
-  if (customUserData) return join7(customUserData, "orca-environments.json");
+  if (customUserData) return join8(customUserData, "orca-environments.json");
   if (platform === "win32") {
-    return join7(env["APPDATA"] ?? join7(home, "AppData", "Roaming"), "orca", "orca-environments.json");
+    return join8(env["APPDATA"] ?? join8(home, "AppData", "Roaming"), "orca", "orca-environments.json");
   }
   if (platform === "darwin") {
-    return join7(home, "Library", "Application Support", "orca", "orca-environments.json");
+    return join8(home, "Library", "Application Support", "orca", "orca-environments.json");
   }
-  return join7(env["XDG_CONFIG_HOME"] ?? join7(home, ".config"), "orca", "orca-environments.json");
+  return join8(env["XDG_CONFIG_HOME"] ?? join8(home, ".config"), "orca", "orca-environments.json");
 }
 function environmentsFileStamp() {
   try {
-    const st = statSync2(orcaEnvironmentsFile());
+    const st = statSync3(orcaEnvironmentsFile());
     return `${st.mtimeMs}:${st.size}`;
   } catch {
     return null;
@@ -15246,8 +16363,8 @@ function environmentsFileStamp() {
 }
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync8(filePath)) return [];
-    const parsed = JSON.parse(readFileSync5(filePath, "utf8"));
+    if (!existsSync10(filePath)) return [];
+    const parsed = JSON.parse(readFileSync6(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return [];
     const out = [];
     for (const row of parsed.environments) {
@@ -15727,7 +16844,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
     if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) return { models: [] };
     if (viaHost.ok) {
       const attemptProbe = async (reuse) => {
-        const nonce = randomBytes(4).toString("hex");
+        const nonce = randomBytes2(4).toString("hex");
         const rawCmd = buildRemoteModelsProbeCommand(viaHost.wt.isWindows, nonce);
         const hostCmd = viaHost.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
         if (!hostCmd) return null;
@@ -16479,7 +17596,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       });
       if (viaHost.ok) {
         const executeHostApiAttempt = async (reuse) => {
-          const nonce = randomBytes(4).toString("hex");
+          const nonce = randomBytes2(4).toString("hex");
           const rawCmd = buildPairedEnvCommand(args, viaHost.wt.isWindows, { nonce });
           const hostCmd = viaHost.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
           if (!hostCmd) return null;
@@ -16827,17 +17944,17 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   const files = {};
   const fileNames = [];
   for (const rel of BUNDLED_CLI_REQUIRED_FILES) {
-    const abs = join7(pluginRoot, ...rel.split("/"));
-    if (!existsSync8(abs)) {
+    const abs = join8(pluginRoot, ...rel.split("/"));
+    if (!existsSync10(abs)) {
       return { ok: false, error: `\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u6587\u4EF6\uFF1A${rel}` };
     }
-    files[rel] = readFileSync5(abs, "utf8");
+    files[rel] = readFileSync6(abs, "utf8");
     fileNames.push(rel);
   }
   for (const rel of BUNDLED_CLI_OPTIONAL_FILES) {
-    const abs = join7(pluginRoot, ...rel.split("/"));
-    if (existsSync8(abs)) {
-      files[rel] = readFileSync5(abs, "utf8");
+    const abs = join8(pluginRoot, ...rel.split("/"));
+    if (existsSync10(abs)) {
+      files[rel] = readFileSync6(abs, "utf8");
       fileNames.push(rel);
     }
   }
@@ -17087,28 +18204,28 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 
 // src/apps/plugin/policy-scope-store.ts
 import { tmpdir } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 
 // src/adapters/fs/policy-writer.ts
 var import_yaml3 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash4, randomBytes as randomBytes3 } from "node:crypto";
 import {
-  chmodSync as chmodSync3,
+  chmodSync as chmodSync4,
   closeSync,
   copyFileSync,
-  existsSync as existsSync9,
-  mkdirSync as mkdirSync4,
+  existsSync as existsSync11,
+  mkdirSync as mkdirSync5,
   openSync,
-  readFileSync as readFileSync6,
-  renameSync,
+  readFileSync as readFileSync7,
+  renameSync as renameSync2,
   rmSync,
-  statSync as statSync3,
-  writeFileSync as writeFileSync3,
+  statSync as statSync4,
+  writeFileSync as writeFileSync4,
   writeSync
 } from "node:fs";
-import { dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
-function isPlainObject(v) {
+import { dirname as dirname6, join as join9, resolve as resolve5 } from "node:path";
+function isPlainObject2(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
 function checkExpectedHashValue(filePath, actual, expectHash) {
@@ -17143,7 +18260,7 @@ function isPidAlive(pid) {
 }
 function readLockOwner(lockPath) {
   try {
-    const parsed = JSON.parse(readFileSync6(lockPath, "utf8"));
+    const parsed = JSON.parse(readFileSync7(lockPath, "utf8"));
     return {
       ...typeof parsed.pid === "number" ? { pid: parsed.pid } : {},
       ...typeof parsed.token === "string" ? { token: parsed.token } : {}
@@ -17153,7 +18270,7 @@ function readLockOwner(lockPath) {
   }
 }
 function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
-  const uniqueSorted = [...new Set(targetPaths.map((p) => resolve4(p)))].sort();
+  const uniqueSorted = [...new Set(targetPaths.map((p) => resolve5(p)))].sort();
   const acquired = [];
   const releaseAll = () => {
     for (let i = acquired.length - 1; i >= 0; i--) {
@@ -17184,7 +18301,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
         };
       }
       try {
-        mkdirSync4(dirname5(lockPath), { recursive: true });
+        mkdirSync5(dirname6(lockPath), { recursive: true });
       } catch (err) {
         releaseAll();
         return {
@@ -17193,10 +18310,10 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
           error: `Failed to create policy directory for ${target}: ${err instanceof Error ? err.message : String(err)}`
         };
       }
-      if (repoRootForExclude && target === resolve4(join8(repoRootForExclude, POLICY_REL_PATH))) {
+      if (repoRootForExclude && target === resolve5(join9(repoRootForExclude, POLICY_REL_PATH))) {
         ensureRepoBackupExcluded(repoRootForExclude);
       }
-      const token = randomBytes2(8).toString("hex");
+      const token = randomBytes3(8).toString("hex");
       let fd = null;
       for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
         try {
@@ -17221,7 +18338,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
             };
           }
           try {
-            const st = statSync3(lockPath);
+            const st = statSync4(lockPath);
             if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
               const owner = readLockOwner(lockPath);
               const ownerDead = owner?.pid !== void 0 ? !isPidAlive(owner.pid) : true;
@@ -17256,27 +18373,27 @@ function ensureRepoBackupExcluded(repoRoot) {
   const patterns = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"];
   try {
     const rel = execFileSync2("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim();
-    const excludePath = resolve4(repoRoot, rel);
-    mkdirSync4(dirname5(excludePath), { recursive: true });
-    const existing = existsSync9(excludePath) ? readFileSync6(excludePath, "utf8") : "";
+    const excludePath = resolve5(repoRoot, rel);
+    mkdirSync5(dirname6(excludePath), { recursive: true });
+    const existing = existsSync11(excludePath) ? readFileSync7(excludePath, "utf8") : "";
     const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
     const missing = patterns.filter((p) => !lines.has(p));
     if (missing.length > 0) {
       const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}
 ` : existing;
-      writeFileSync3(excludePath, `${prefix}${missing.join("\n")}
+      writeFileSync4(excludePath, `${prefix}${missing.join("\n")}
 `, "utf8");
     }
   } catch {
   }
 }
 function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
-  mkdirSync4(dirname5(filePath), { recursive: true });
+  mkdirSync5(dirname6(filePath), { recursive: true });
   let existingMode = null;
-  if (existsSync9(filePath)) {
+  if (existsSync11(filePath)) {
     if (process.platform !== "win32") {
       try {
-        existingMode = statSync3(filePath).mode & 511;
+        existingMode = statSync4(filePath).mode & 511;
       } catch {
         existingMode = null;
       }
@@ -17284,24 +18401,24 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
     copyFileSync(filePath, `${filePath}.bak`);
     if (existingMode !== null) {
       try {
-        chmodSync3(`${filePath}.bak`, existingMode);
+        chmodSync4(`${filePath}.bak`, existingMode);
       } catch {
       }
     }
     if (repoRootForExclude) ensureRepoBackupExcluded(repoRootForExclude);
   }
-  const tmpPath = `${filePath}.${process.pid}.${randomBytes2(4).toString("hex")}.tmp`;
-  writeFileSync3(tmpPath, content, existingMode !== null ? { encoding: "utf8", mode: existingMode } : "utf8");
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes3(4).toString("hex")}.tmp`;
+  writeFileSync4(tmpPath, content, existingMode !== null ? { encoding: "utf8", mode: existingMode } : "utf8");
   if (existingMode !== null) {
     try {
-      chmodSync3(tmpPath, existingMode);
+      chmodSync4(tmpPath, existingMode);
     } catch {
     }
   }
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      renameSync(tmpPath, filePath);
+      renameSync2(tmpPath, filePath);
       return;
     } catch (err) {
       lastErr = err;
@@ -17314,14 +18431,14 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
 }
 function normalizeWrittenLayer(obj) {
   const next = structuredClone(obj);
-  if (isPlainObject(next["review"]) && next["review"]["reviewer_family"] !== void 0) {
-    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+  if (isPlainObject2(next["review"]) && next["review"]["reviewer_family"] !== void 0) {
+    const cf = isPlainObject2(next["cross_family"]) ? { ...next["cross_family"] } : {};
     if (cf["reviewer"] === void 0) cf["reviewer"] = next["review"]["reviewer_family"];
     next["cross_family"] = cf;
     delete next["review"]["reviewer_family"];
   }
   for (const k of ["cross_family", "roles", "review"]) {
-    if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
+    if (isPlainObject2(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   }
   if (next["version"] === void 0) next["version"] = 1;
   return next;
@@ -17341,10 +18458,10 @@ function resolveTargetPath(repoRoot, scope, env, platform) {
   if (!repoRoot) {
     return { ok: false, code: "POLICY_CONFIG_ERROR", error: "repoRoot is required for repo policy scope." };
   }
-  return { ok: true, path: join8(repoRoot, POLICY_REL_PATH) };
+  return { ok: true, path: join9(repoRoot, POLICY_REL_PATH) };
 }
 function reloadEffectiveForScope(input, targetPath, repoRawOverride) {
-  const root = input.repoRoot ?? dirname5(targetPath);
+  const root = input.repoRoot ?? dirname6(targetPath);
   return loadPolicy(root, {
     ...input.env ? { env: input.env } : {},
     ...input.platform ? { platform: input.platform } : {},
@@ -17355,7 +18472,7 @@ function loadLayerForEdit(input) {
   const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
   if (!resolved.ok) return resolved;
   const targetPath = resolved.path;
-  if (!existsSync9(targetPath)) {
+  if (!existsSync11(targetPath)) {
     const conflict2 = checkExpectedHashValue(targetPath, null, input.expectHash);
     if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
     return { ok: true, targetPath, hash: null, data: {} };
@@ -17363,7 +18480,7 @@ function loadLayerForEdit(input) {
   const parsed = parsePolicyOverlayFile(targetPath, input.scope);
   if (!parsed.ok) {
     if (input.expectHash !== void 0) {
-      const actualHash = createHash4("sha256").update(readFileSync6(targetPath)).digest("hex");
+      const actualHash = createHash4("sha256").update(readFileSync7(targetPath)).digest("hex");
       const conflict2 = checkExpectedHashValue(targetPath, actualHash, input.expectHash);
       if (conflict2) return { ok: false, code: "POLICY_CONFLICT", error: conflict2 };
     }
@@ -17407,7 +18524,7 @@ var FORBIDDEN_SEGMENTS = /* @__PURE__ */ new Set(["__proto__", "constructor", "p
 function getNested(obj, dottedKey) {
   let cur = obj;
   for (const seg of dottedKey.split(".").filter(Boolean)) {
-    if (FORBIDDEN_SEGMENTS.has(seg) || !isPlainObject(cur) || !Object.hasOwn(cur, seg)) return void 0;
+    if (FORBIDDEN_SEGMENTS.has(seg) || !isPlainObject2(cur) || !Object.hasOwn(cur, seg)) return void 0;
     cur = cur[seg];
   }
   return cur;
@@ -17418,7 +18535,7 @@ function setNested(obj, dottedKey, value) {
   let cur = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const seg = parts[i];
-    if (!Object.hasOwn(cur, seg) || !isPlainObject(cur[seg])) cur[seg] = {};
+    if (!Object.hasOwn(cur, seg) || !isPlainObject2(cur[seg])) cur[seg] = {};
     cur = cur[seg];
   }
   cur[parts[parts.length - 1]] = structuredClone(value);
@@ -17431,16 +18548,16 @@ function deleteNested(obj, dottedKey) {
   let cur = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const seg = parts[i];
-    if (!isPlainObject(cur) || !Object.hasOwn(cur, seg)) return false;
+    if (!isPlainObject2(cur) || !Object.hasOwn(cur, seg)) return false;
     stack.push({ parent: cur, key: seg });
     cur = cur[seg];
   }
   const leaf = parts[parts.length - 1];
-  if (!isPlainObject(cur) || !Object.hasOwn(cur, leaf)) return false;
+  if (!isPlainObject2(cur) || !Object.hasOwn(cur, leaf)) return false;
   delete cur[leaf];
   for (let i = stack.length - 1; i >= 0; i--) {
     const { parent, key } = stack[i];
-    if (isPlainObject(parent[key]) && Object.keys(parent[key]).length === 0) delete parent[key];
+    if (isPlainObject2(parent[key]) && Object.keys(parent[key]).length === 0) delete parent[key];
   }
   return true;
 }
@@ -17460,24 +18577,24 @@ function applyPolicyPatch(input) {
       const next = structuredClone(loaded.data);
       const { patch } = input;
       if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
-      const patchCf = isPlainObject(patch["cross_family"]) ? patch["cross_family"] : void 0;
+      const patchCf = isPlainObject2(patch["cross_family"]) ? patch["cross_family"] : void 0;
       if (patchCf) {
-        const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+        const cf = isPlainObject2(next["cross_family"]) ? { ...next["cross_family"] } : {};
         if (patchCf["reviewer"] !== void 0) cf["reviewer"] = patchCf["reviewer"];
         if (patchCf["oracle"] !== void 0) cf["oracle"] = patchCf["oracle"];
         next["cross_family"] = cf;
       }
-      if (isPlainObject(patch["roles"])) {
-        const roles = isPlainObject(next["roles"]) ? { ...next["roles"] } : {};
+      if (isPlainObject2(patch["roles"])) {
+        const roles = isPlainObject2(next["roles"]) ? { ...next["roles"] } : {};
         if (Array.isArray(patch["roles"]["oracle"])) roles["oracle"] = structuredClone(patch["roles"]["oracle"]);
         if (Array.isArray(patch["roles"]["reviewer"])) roles["reviewer"] = structuredClone(patch["roles"]["reviewer"]);
         next["roles"] = roles;
       }
-      if (isPlainObject(patch["review"])) {
-        const rev = isPlainObject(next["review"]) ? { ...next["review"] } : {};
+      if (isPlainObject2(patch["review"])) {
+        const rev = isPlainObject2(next["review"]) ? { ...next["review"] } : {};
         for (const [k, v] of Object.entries(patch["review"])) if (v !== void 0) rev[k] = v;
         if (patch["review"]["reviewer_family"] !== void 0 && patchCf?.["reviewer"] === void 0) {
-          const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
+          const cf = isPlainObject2(next["cross_family"]) ? { ...next["cross_family"] } : {};
           cf["reviewer"] = patch["review"]["reviewer_family"];
           next["cross_family"] = cf;
           delete rev["reviewer_family"];
@@ -17552,7 +18669,7 @@ function promotePolicyKeys(input) {
       const promoteSingleKey = (key, allowAliasLookup = true) => {
         if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
           const container = getNested(repoLoaded.data, key);
-          if (!isPlainObject(container)) return null;
+          if (!isPlainObject2(container)) return null;
           const hasCanonicalReviewer = getNested(repoLoaded.data, "cross_family.reviewer") !== void 0;
           const children = PROMOTABLE_CONTAINER_CHILDREN[key];
           for (const child of children) {
@@ -17566,7 +18683,7 @@ function promotePolicyKeys(input) {
         const isReviewerFamily = key === "cross_family.reviewer" || key === "review.reviewer_family";
         const val = isReviewerFamily && allowAliasLookup ? getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family") : getNested(repoLoaded.data, key);
         if (val === void 0) return null;
-        if (isPlainObject(val)) {
+        if (isPlainObject2(val)) {
           return {
             ok: false,
             code: "INVALID_POLICY_VALUE",
@@ -17623,14 +18740,14 @@ function promotePolicyKeys(input) {
 // src/apps/plugin/v1-panel-service.ts
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync11, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync13, readFileSync as readFileSync9 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename as basename2, join as join10 } from "node:path";
+import { basename as basename2, join as join11 } from "node:path";
 
 // src/adapters/fs/session-tokens.ts
-import { closeSync as closeSync2, existsSync as existsSync10, openSync as openSync2, readdirSync, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join9 } from "node:path";
+import { closeSync as closeSync2, existsSync as existsSync12, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync8, readSync, statSync as statSync5 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join10 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var CLAUDE_HEAD_BYTES = 16384;
 var CODEX_HEAD_BYTES = 16384;
@@ -17684,7 +18801,7 @@ function encodeClaudeProjectDir(worktreePath) {
 }
 function parseClaudeUsageTokens(filePath) {
   try {
-    const content = readFileSync7(filePath, "utf8");
+    const content = readFileSync8(filePath, "utf8");
     const byMsgId = /* @__PURE__ */ new Map();
     let anonymousSum = 0;
     for (const line of content.split("\n")) {
@@ -17737,22 +18854,22 @@ var LocalTranscriptTokenResolver = class {
   claudeDirCache = /* @__PURE__ */ new Map();
   codexDateCache = /* @__PURE__ */ new Map();
   tokenCache = /* @__PURE__ */ new Map();
-  constructor(homeDir = homedir5()) {
+  constructor(homeDir = homedir6()) {
     this.homeDir = homeDir;
   }
   listClaudeFiles(worktreePath) {
     const encoded = encodeClaudeProjectDir(worktreePath);
     const cached = this.claudeDirCache.get(encoded);
     if (cached) return cached;
-    const dir = join9(this.homeDir, ".claude", "projects", encoded);
+    const dir = join10(this.homeDir, ".claude", "projects", encoded);
     const out = [];
-    if (existsSync10(dir)) {
+    if (existsSync12(dir)) {
       try {
-        for (const name of readdirSync(dir)) {
+        for (const name of readdirSync2(dir)) {
           if (!name.endsWith(".jsonl")) continue;
-          const fp = join9(dir, name);
+          const fp = join10(dir, name);
           try {
-            const st = statSync4(fp);
+            const st = statSync5(fp);
             const head = readHeadUtf8(fp, CLAUDE_HEAD_BYTES);
             const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
             const ts = m ? Date.parse(m[1]) : st.birthtimeMs;
@@ -17772,15 +18889,15 @@ var LocalTranscriptTokenResolver = class {
     const key = `${dateObj.getFullYear()}/${String(dateObj.getMonth() + 1).padStart(2, "0")}/${String(dateObj.getDate()).padStart(2, "0")}`;
     const cached = this.codexDateCache.get(key);
     if (cached) return cached;
-    const dir = join9(this.homeDir, ".codex", "sessions", key);
+    const dir = join10(this.homeDir, ".codex", "sessions", key);
     const out = [];
-    if (existsSync10(dir)) {
+    if (existsSync12(dir)) {
       try {
-        for (const name of readdirSync(dir)) {
+        for (const name of readdirSync2(dir)) {
           if (!name.endsWith(".jsonl")) continue;
-          const fp = join9(dir, name);
+          const fp = join10(dir, name);
           try {
-            const st = statSync4(fp);
+            const st = statSync5(fp);
             const head = readHeadUtf8(fp, CODEX_HEAD_BYTES);
             const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
             const cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
@@ -18216,8 +19333,8 @@ var PROMPT_TEMPLATE_SPECS = [
 ];
 function buildPromptTemplatesSummary(repoRoot) {
   return PROMPT_TEMPLATE_SPECS.map((spec) => {
-    const customPath = repoRoot ? join10(repoRoot, ".owlgate", "prompts", spec.file) : null;
-    if (customPath && existsSync11(customPath)) {
+    const customPath = repoRoot ? join11(repoRoot, ".owlgate", "prompts", spec.file) : null;
+    if (customPath && existsSync13(customPath)) {
       return {
         ...spec,
         source: "repo",
@@ -18358,7 +19475,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     }
     const baseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
-    const repos = (repoRoot && !baseRepos.some((r) => r.path === repoRoot) ? [{ path: repoRoot, name: basename2(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos] : [...baseRepos]).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync11(join10(r.path, POLICY_REL_PATH)) }));
+    const repos = (repoRoot && !baseRepos.some((r) => r.path === repoRoot) ? [{ path: repoRoot, name: basename2(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos] : [...baseRepos]).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync13(join11(r.path, POLICY_REL_PATH)) }));
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "\u672C\u5730", kind: "local", reachable: true, stale: false }];
     return {
       hostId: "local",
@@ -18596,7 +19713,7 @@ async function collectChangedFileStatsAsync(repoRoot) {
     const untrackedRaw = await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]);
     for (const rel of untrackedRaw.split("\0").filter(Boolean)) {
       if (byPath.has(rel)) continue;
-      const buf = await readFile(join10(repoRoot, rel)).catch(() => Buffer.alloc(0));
+      const buf = await readFile(join11(repoRoot, rel)).catch(() => Buffer.alloc(0));
       byPath.set(rel, { added: countBufferLines(buf), deleted: 0 });
     }
     return {
@@ -18746,7 +19863,7 @@ async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyP
     if (!next) return void 0;
     return { previous, next, ...l2Changed2 ? { l2RulesRemovedOrWeakened: true } : {} };
   }
-  const nextL2 = await readFile(join10(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
+  const nextL2 = await readFile(join11(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
   const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
@@ -18835,7 +19952,7 @@ function parsePolicyObjectCompat(raw, source, path, meta = {}) {
   };
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
-  const def = loadPolicy(join11(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
+  const def = loadPolicy(join12(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
   const merged = def.ok ? structuredClone(def.policy) : { version: 1, enforce: true, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const fieldSources = {
     enforce: "default",
@@ -18903,7 +20020,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
   return parsePolicyObjectCompat(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ?? emptyPolicySummary("error", path, "\u5408\u5E76\u7B56\u7565\u914D\u7F6E\u5931\u8D25");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
-  let resolvedRepo = join11(tmpdir(), "owlgate-global-only-nonexistent");
+  let resolvedRepo = join12(tmpdir(), "owlgate-global-only-nonexistent");
   if (scope === "repo" && repoPath) {
     try {
       resolvedRepo = resolveRepoRoot(repoPath);
@@ -19201,7 +20318,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     try {
       const rawSessions = await Promise.race([
         options.ops.hostApi.call("agent.listSessions", { limit: 200 }),
-        new Promise((resolve5) => setTimeout(() => resolve5(null), 1500))
+        new Promise((resolve6) => setTimeout(() => resolve6(null), 1500))
       ]);
       const list = Array.isArray(rawSessions) ? rawSessions : rawSessions && typeof rawSessions === "object" && Array.isArray(rawSessions.sessions) ? rawSessions.sessions : [];
       const tokensBySession = /* @__PURE__ */ new Map();
@@ -19370,6 +20487,76 @@ async function setRemotePaused(envName, paused, ops = {}) {
 async function installRemoteCli(envName, ops = {}) {
   const install = ops.installCli ?? ((e) => installCliOnPairedEnv(e));
   return install(envName);
+}
+var VALID_GUIDANCE_STATES = /* @__PURE__ */ new Set([
+  "active",
+  "paused_by_switch",
+  "not_installed",
+  "partial",
+  "needs_trust",
+  "unsupported"
+]);
+function parseGuidanceStatusData(data) {
+  if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
+  const agents = [];
+  for (const item of data["agents"]) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const o = item;
+    const id = typeof o["id"] === "string" ? o["id"] : null;
+    const name = typeof o["name"] === "string" ? o["name"] : id;
+    const rawState = typeof o["state"] === "string" ? o["state"] : "";
+    if (!id || !name || !VALID_GUIDANCE_STATES.has(rawState)) continue;
+    const configPaths = Array.isArray(o["configPaths"]) ? o["configPaths"].filter((p) => Boolean(p) && typeof p === "object").map((p) => ({
+      path: typeof p["path"] === "string" ? p["path"] : "",
+      installed: p["installed"] === true,
+      ...typeof p["trusted"] === "boolean" ? { trusted: p["trusted"] } : {}
+    })).filter((p) => p.path.length > 0) : [];
+    agents.push({
+      id,
+      name,
+      supported: o["supported"] === true,
+      state: rawState,
+      reason: typeof o["reason"] === "string" ? o["reason"] : "",
+      actionHint: typeof o["actionHint"] === "string" ? o["actionHint"] : null,
+      configPaths
+    });
+  }
+  return { enabled: data["enabled"], agents };
+}
+function formatRemoteGuidanceError(envName, res, fallback) {
+  const code = res.output?.error?.code;
+  const msg = res.output?.error?.message ?? res.error ?? "";
+  if (code === "UNKNOWN_COMMAND" || msg.includes('\u672A\u77E5\u547D\u4EE4 "guidance"')) {
+    return `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5347\u7EA7 CLI \u540E\u4F7F\u7528 Agent \u81EA\u52A8\u63D0\u9192\u3002`;
+  }
+  return msg || fallback;
+}
+async function loadRemoteGuidanceStatus(envName, ops = {}) {
+  const runRemote = defaultRunRemote(ops);
+  const res = await runRemote(envName, ["guidance", "status"]);
+  if (!res.ok || !res.output?.data) {
+    return { ok: false, error: formatRemoteGuidanceError(envName, res, `\u8BFB\u53D6\u8FDC\u7AEF ${envName} \u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25`) };
+  }
+  const parsed = parseGuidanceStatusData(res.output.data);
+  if (!parsed) {
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} \u8FD4\u56DE\u7684\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u683C\u5F0F\u65E0\u6CD5\u89E3\u6790` };
+  }
+  return { ok: true, status: parsed };
+}
+async function runRemoteGuidanceAction(envName, action, agent, ops = {}) {
+  const runRemote = defaultRunRemote(ops);
+  const args = ["guidance", action, ...agent ? ["--agent", agent] : []];
+  const res = await runRemote(envName, args);
+  if (!res.ok || !res.output?.data) {
+    return { ok: false, error: formatRemoteGuidanceError(envName, res, `\u8FDC\u7AEF ${envName} \u6267\u884C guidance ${action} \u5931\u8D25`) };
+  }
+  const parsed = parseGuidanceStatusData(res.output.data);
+  const warnings = Array.isArray(res.output.warnings) ? res.output.warnings.filter((w) => typeof w === "string") : [];
+  return {
+    ok: true,
+    ...parsed ? { status: parsed } : {},
+    ...warnings.length > 0 ? { warnings } : {}
+  };
 }
 
 // src/apps/plugin/worker.ts
@@ -20227,6 +21414,96 @@ function createPluginWorker(deps = {}) {
         snapshot
       };
     });
+    orca.panels.handle(
+      "v1.guidance.status",
+      async (req) => {
+        const targetHost = toHostKey(req?.hostId ?? activeHostId);
+        const parsed = parseHostKey(targetHost);
+        if (parsed.kind === "local") {
+          try {
+            const status = buildGuidanceStatus({
+              ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}
+            });
+            return { ok: true, hostId: targetHost, status };
+          } catch (err) {
+            return {
+              ok: false,
+              hostId: targetHost,
+              error: err instanceof Error ? err.message : "\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25"
+            };
+          }
+        }
+        await ensurePairedHostIdentity(parsed);
+        const remote = await loadRemoteGuidanceStatus(parsed.envName, effectiveRemoteOps);
+        return {
+          ok: remote.ok,
+          hostId: targetHost,
+          ...remote.status ? { status: remote.status } : {},
+          ...remote.error ? { error: remote.error } : {}
+        };
+      }
+    );
+    orca.panels.handle("v1.guidance.action", async (req) => {
+      const targetHost = toHostKey(req?.hostId ?? activeHostId);
+      const action = req?.action;
+      const agent = typeof req?.agent === "string" && req.agent.trim() ? req.agent.trim() : void 0;
+      if (action !== "install" && action !== "uninstall" && action !== "on" && action !== "off") {
+        return { ok: false, hostId: targetHost, error: "\u65E0\u6548\u7684\u81EA\u52A8\u63D0\u9192\u64CD\u4F5C" };
+      }
+      const parsed = parseHostKey(targetHost);
+      const okLabels = {
+        install: agent ? `\u5DF2\u4E3A ${agent} \u5B89\u88C5\u81EA\u52A8\u63D0\u9192\u94A9\u5B50` : "\u5DF2\u5B89\u88C5\u81EA\u52A8\u63D0\u9192\u94A9\u5B50",
+        uninstall: agent ? `\u5DF2\u79FB\u9664 ${agent} \u81EA\u52A8\u63D0\u9192\u94A9\u5B50` : "\u5DF2\u79FB\u9664\u81EA\u52A8\u63D0\u9192\u94A9\u5B50",
+        on: "\u5DF2\u5F00\u542F\u81EA\u52A8\u63D0\u9192",
+        off: "\u5DF2\u5173\u95ED\u81EA\u52A8\u63D0\u9192"
+      };
+      if (parsed.kind === "local") {
+        try {
+          const argv = ["guidance", action, ...agent ? ["--agent", agent] : []];
+          const res = handleGuidance(parseCliArgs(argv), {
+            cwd: process.cwd(),
+            ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}
+          });
+          if (res.exitCode !== 0 || !res.output.ok) {
+            return {
+              ok: false,
+              hostId: targetHost,
+              error: res.output.error?.message ?? "\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u914D\u7F6E\u5931\u8D25"
+            };
+          }
+          const status = buildGuidanceStatus({
+            ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}
+          });
+          const warnings2 = res.output.warnings ?? [];
+          return {
+            ok: true,
+            hostId: targetHost,
+            status,
+            message: warnings2.length > 0 ? `${okLabels[action]}\uFF08${warnings2[0]}\uFF09` : okLabels[action],
+            ...warnings2.length > 0 ? { warnings: warnings2 } : {}
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            hostId: targetHost,
+            error: err instanceof Error ? err.message : "\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u914D\u7F6E\u5931\u8D25"
+          };
+        }
+      }
+      await ensurePairedHostIdentity(parsed);
+      const remote = await runRemoteGuidanceAction(parsed.envName, action, agent, effectiveRemoteOps);
+      if (!remote.ok) {
+        return { ok: false, hostId: targetHost, error: remote.error ?? "\u8FDC\u7AEF\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u5931\u8D25" };
+      }
+      const warnings = remote.warnings ?? [];
+      return {
+        ok: true,
+        hostId: targetHost,
+        ...remote.status ? { status: remote.status } : {},
+        message: warnings.length > 0 ? `${okLabels[action]}\uFF08${warnings[0]}\uFF09` : okLabels[action],
+        ...warnings.length > 0 ? { warnings } : {}
+      };
+    });
     orca.panels.handle("v1.installCli", async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
       const parsed = parseHostKey(targetHost);
@@ -20379,11 +21656,11 @@ function createPluginWorker(deps = {}) {
             hostsSummary: (snap?.hosts ?? []).map((h) => `${h.label}(${h.stale ? "stale" : "ok"})`).join(", "),
             entries
           });
-          const logsDir = deps.exportLogsDir ?? join12(homedir6(), ".local", "state", "owlgate", "logs");
-          mkdirSync5(logsDir, { recursive: true });
+          const logsDir = deps.exportLogsDir ?? join13(homedir7(), ".local", "state", "owlgate", "logs");
+          mkdirSync6(logsDir, { recursive: true });
           const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-          const filePath = join12(logsDir, `owlgate-diag-${stamp}.log`);
-          writeFileSync4(filePath, content, "utf8");
+          const filePath = join13(logsDir, `owlgate-diag-${stamp}.log`);
+          writeFileSync5(filePath, content, "utf8");
           logDiag({
             level: "info",
             event: "diagnostics.export",

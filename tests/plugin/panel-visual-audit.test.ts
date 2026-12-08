@@ -183,6 +183,25 @@ test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", asyn
       "diagnostics.export": { ok: true, path: "/tmp/diag.log" },
       "diagnostics.clear": { ok: true },
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
+      "v1.guidance.status": {
+        ok: true,
+        hostId: "local",
+        status: {
+          enabled: true,
+          agents: [
+            {
+              id: "claude",
+              name: "Claude",
+              supported: true,
+              state: "active",
+              reason: "已生效",
+              actionHint: null,
+              configPaths: [{ path: "/home/dev/.claude/settings.json", exists: true, installed: true, validJson: true, trusted: null }],
+            },
+          ],
+        },
+      },
+      "v1.guidance.action": { ok: true, hostId: "local", message: "已更新", status: { enabled: true, agents: [] } },
       "v1.policyTest": { ok: true, action: "review", ruleIndex: 0, reason: "default", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
     },
   });

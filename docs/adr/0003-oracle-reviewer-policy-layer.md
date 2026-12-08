@@ -68,7 +68,7 @@ Introduce a dedicated `src/ports/` layer containing pure TypeScript interfaces (
 | `INV-04` | **v1 已废止** | v1 删除 `WAIVE_AND_MERGE` 与独立 `arbitrator` 角色；Oracle 仲裁改用逐条 `upheld`/`overruled` 裁决（§9.3）。 |
 | `INV-05` | **v1 已废止** | v1 取消四元组结算模型，改用事后核验 `HEAD === head_sha` 且 `git status --porcelain` 为空（§8.1 第 7 步）。 |
 | `INV-06` | **v1 已废止** | v1 删除 `settle.ts` 并发租约结算；防重复派活由重试 UUID（`sha256(case_id + round)`）与 `rounds` 主键保证。 |
-| `INV-07` | **v1 调整/待定** | 保留防递归派活保护（或由 Orca 调度上下文拦截），避免审查员在会话内再次触发 `owlgate review`。 |
+| `INV-07` | **保留（双层防递归）** | 保留 `OWLGATE_ACTIVE=1` 防御检查，并结合 `rounds.terminal_handle`（附超时边界）拦截审查员/Oracle 在其派活终端内再次发起 `review`、`oracle` 派活或 `config set\|unset\|promote` 变更。 |
 | `INV-08` | **v1 已废止** | v1 新建 `owlgate.v1.sqlite`，不读取也不迁移旧 `ledger.v1.sqlite`（§13）。 |
 | `INV-09` | **v1 已废止** | v1 无证明标签与 HMAC-SHA256 `mac` 校验（§4）。 |
 | `INV-10` | **v1 已废止** | v1 不再采用 `events`/`runs` 事件溯源表，直接持久化 `cases`/`rounds`/`findings`/`settings`（§13）。 |

@@ -3,6 +3,7 @@ import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/index.js";
 import { errorOutput, okOutput, parseCliArgs } from "./args.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
+import { handleGuidance } from "./commands/guidance-cmd.js";
 import {
   handleOracle,
   handleV1Dispute,
@@ -10,6 +11,7 @@ import {
   handleV1Presence,
 } from "./commands/oracle-cmd.js";
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
+import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
@@ -33,6 +35,8 @@ export const CLI_COMMANDS: Readonly<
   resume: { stability: "stable", summary: "Resume paused dispatches" },
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
+  guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
+  remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
@@ -98,6 +102,12 @@ export async function dispatchCli(
       case "config":
         res = await handleConfig(parsed, runtimeCtx);
         break;
+      case "guidance":
+        res = handleGuidance(parsed, runtimeCtx);
+        break;
+      case "remind":
+        res = handleRemind(parsed, runtimeCtx);
+        break;
       case "policy":
         res = await handlePolicy(parsed, runtimeCtx);
         break;
@@ -148,7 +158,11 @@ export async function dispatchCli(
     return {
       exitCode: res.exitCode,
       output: res.output,
-      ...(!parsed.json && res.plainText ? { plainText: res.plainText } : {}),
+      ...(command === "remind" && res.plainText !== undefined
+        ? { plainText: res.plainText }
+        : !parsed.json && res.plainText
+          ? { plainText: res.plainText }
+          : {}),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

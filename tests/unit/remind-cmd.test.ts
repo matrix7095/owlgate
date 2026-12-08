@@ -1,0 +1,445 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { runGit } from "../../src/adapters/git/index.js";
+import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
+import { isActiveWorkerTerminalInDb, readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { runCli } from "../../src/apps/cli/index.js";
+
+function parsePlain(plainText: string | undefined): Record<string, any> {
+  return JSON.parse(plainText ?? "") as Record<string, any>;
+}
+
+function initGitRepo(baseDir: string, branch = "feat/demo"): string {
+  const repoDir = join(baseDir, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  runGit(repoDir, ["init", "-b", "main"]);
+  runGit(repoDir, ["config", "user.name", "OwlGate Test"]);
+  runGit(repoDir, ["config", "user.email", "test@owlgate.local"]);
+  writeFileSync(join(repoDir, "README.md"), "# Demo\n", "utf8");
+  writeFileSync(join(repoDir, "src.ts"), "export const a = 1;\n", "utf8");
+  runGit(repoDir, ["add", "."]);
+  runGit(repoDir, ["commit", "-m", "initial"]);
+  if (branch !== "main") {
+    runGit(repoDir, ["checkout", "-b", branch]);
+  }
+  return repoDir;
+}
+
+describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
+  it("never creates SQLite DB when absent and defaults guidance to enabled", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-nodb-"));
+    try {
+      const repoDir = initGitRepo(tmp);
+      const dbPath = join(tmp, "missing", "owlgate.v1.sqlite");
+      const stateDir = join(tmp, "state");
+
+      expect(readRemindDbState(dbPath, {})).toBeNull();
+      expect(isActiveWorkerTerminalInDb(dbPath, "term-1", Date.now(), 60_000)).toBe(false);
+      expect(existsSync(dbPath)).toBe(false);
+
+      const res = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s1", source: "startup" }),
+        env: {},
+      });
+      expect(res.exitCode).toBe(0);
+      expect(existsSync(dbPath)).toBe(false);
+      const parsed = parsePlain(res.plainText) as {
+        hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
+      };
+      expect(parsed.hookSpecificOutput?.hookEventName).toBe("SessionStart");
+      expect(parsed.hookSpecificOutput?.additionalContext).toContain("owlgate oracle plan");
+      expect(parsed.hookSpecificOutput?.additionalContext).toContain("owlgate review");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses when guidance=0, OWLGATE_ACTIVE=1, live worker terminal, spec marker, or agy invocationNum > 0", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-guards-"));
+    try {
+      const repoDir = initGitRepo(tmp);
+      const dbPath = join(tmp, "owlgate.v1.sqlite");
+      const stateDir = join(tmp, "state");
+      const nowIso = new Date().toISOString();
+      const staleIso = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.setSetting("guidance", "0");
+      } finally {
+        store.close();
+      }
+
+      // 1. guidance = '0' -> no-op
+      const rOff = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s1", source: "startup" }),
+        env: {},
+      });
+      expect(rOff.exitCode).toBe(0);
+      expect(parsePlain(rOff.plainText)).toEqual({});
+
+      // Re-enable guidance and seed live & stale worker rounds
+      const store2 = new SqliteV1Store(dbPath);
+      try {
+        store2.setSetting("guidance", "1");
+        store2.upsertCase({
+          caseId: "rev-live",
+          role: "reviewer",
+          kind: "review",
+          repo: `local/${basename(repoDir)}`,
+          branch: "feat/demo",
+          worktreePath: normalizeWorktreePath(repoDir),
+          status: "running",
+          round: 1,
+          baseSha: "aaa",
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        store2.upsertRound({
+          caseId: "rev-live",
+          round: 1,
+          headSha: "bbb",
+          trigger: "manual",
+          ruleIndex: null,
+          reason: "default",
+          agent: "codex",
+          model: "gpt",
+          effort: "high",
+          family: "openai",
+          orcaRunId: "run-1",
+          orcaTaskId: "task-1",
+          orcaDispatchId: "disp-1",
+          terminalHandle: "term-live-worker",
+          sessionId: null,
+          result: null,
+          startedAt: nowIso,
+          endedAt: null,
+        });
+
+        store2.upsertCase({
+          caseId: "rev-stale",
+          role: "reviewer",
+          kind: "review",
+          repo: `local/${basename(repoDir)}`,
+          branch: "feat/other",
+          worktreePath: normalizeWorktreePath(join(tmp, "other-wt")),
+          status: "running",
+          round: 1,
+          baseSha: "aaa",
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: staleIso,
+          updatedAt: staleIso,
+        });
+        store2.upsertRound({
+          caseId: "rev-stale",
+          round: 1,
+          headSha: "ccc",
+          trigger: "manual",
+          ruleIndex: null,
+          reason: "default",
+          agent: "codex",
+          model: "gpt",
+          effort: "high",
+          family: "openai",
+          orcaRunId: "run-2",
+          orcaTaskId: "task-2",
+          orcaDispatchId: "disp-2",
+          terminalHandle: "term-stale-worker",
+          sessionId: null,
+          result: null,
+          startedAt: staleIso,
+          endedAt: null,
+        });
+      } finally {
+        store2.close();
+      }
+
+      // 2. OWLGATE_ACTIVE=1 -> suppressed
+      const rActiveEnv = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s1", source: "compact" }),
+        env: { OWLGATE_ACTIVE: "1" },
+      });
+      expect(parsePlain(rActiveEnv.plainText)).toEqual({});
+
+      // 3. Live worker terminal handle -> suppressed even on compact
+      const rLiveTerm = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s1", source: "compact" }),
+        env: { ORCA_TERMINAL_HANDLE: "term-live-worker" },
+      });
+      expect(parsePlain(rLiveTerm.plainText)).toEqual({});
+
+      // 4. Stale worker terminal handle -> NOT suppressed on compact
+      const rStaleTerm = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s1", source: "compact" }),
+        env: { ORCA_TERMINAL_HANDLE: "term-stale-worker" },
+      });
+      expect(parsePlain(rStaleTerm.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate oracle plan");
+
+      // 5. Startup within 120s of a fresh running case in same worktree -> suppressed
+      const rStartupWin = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s-new", source: "startup" }),
+        env: {},
+      });
+      expect(parsePlain(rStartupWin.plainText)).toEqual({});
+
+      // 6. Compact in same worktree while running case exists -> NEVER suppressed!
+      const rCompact = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s-author", source: "compact" }),
+        env: {},
+      });
+      expect(parsePlain(rCompact.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate review");
+
+      // 7. Spec-prompt marker on turn_start -> suppressed
+      writeFileSync(join(repoDir, "src.ts"), "export const a = 2;\n", "utf8");
+      const rSpec = await runCli(["remind", "--client", "codex", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: repoDir,
+          session_id: "s-spec",
+          prompt: "# OwlGate Reviewer\n请将结论写入 conclusion.json",
+        }),
+        env: {},
+      });
+      expect(parsePlain(rSpec.plainText)).toEqual({});
+
+      // 8. Antigravity invocationNum > 0 -> suppressed
+      const rAgyLoop = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: repoDir,
+          conversationId: "conv-1",
+          invocationNum: 1,
+          lastUserInput: "继续实现",
+        }),
+        env: {},
+      });
+      expect(parsePlain(rAgyLoop.plainText)).toEqual({});
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates multi-worktree running cases, skips policy-exempt docs, reminds missing plan & unreviewed commits with debounce", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-flow-"));
+    try {
+      const repoA = initGitRepo(tmp, "feat/work-a");
+      const wtB = join(tmp, "wt-b");
+      runGit(repoA, ["worktree", "add", "-b", "feat/work-b", wtB, "main"]);
+
+      const dbPath = join(tmp, "owlgate.v1.sqlite");
+      const stateDir = join(tmp, "state");
+      const nowIso = new Date().toISOString();
+
+      // Seed fresh running case ONLY in repoA
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.upsertCase({
+          caseId: "rev-a",
+          role: "reviewer",
+          kind: "review",
+          repo: `local/${basename(repoA)}`,
+          branch: "feat/work-a",
+          worktreePath: normalizeWorktreePath(repoA),
+          status: "running",
+          round: 1,
+          baseSha: "aaa",
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      } finally {
+        store.close();
+      }
+
+      // Multi-worktree isolation: startup in wtB is NOT suppressed by repoA's running case
+      const rWtBStart = await runCli(["remind", "--client", "codex", "--event", "session_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: wtB, session_id: "sess-b", source: "startup" }),
+        env: {},
+      });
+      expect(parsePlain(rWtBStart.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate oracle plan");
+
+      // Docs-only dirty change in wtB -> policy skips -> NO reminder
+      writeFileSync(join(wtB, "README.md"), "# Demo updated\n", "utf8");
+      const rDocsOnly = await runCli(["remind", "--client", "claude", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: wtB, session_id: "sess-b", prompt: "更新文档" }),
+        env: {},
+      });
+      expect(parsePlain(rDocsOnly.plainText)).toEqual({});
+
+      // Non-exempt dirty source file in wtB -> missing plan reminder (agy emits injectSteps!)
+      writeFileSync(join(wtB, "src.ts"), "export const a = 42;\n", "utf8");
+      const rMissingPlan = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: wtB,
+          conversationId: "conv-b",
+          invocationNum: 0,
+          lastUserInput: "继续改代码",
+        }),
+        env: {},
+      });
+      const agyParsed = parsePlain(rMissingPlan.plainText) as {
+        injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }>;
+      };
+      expect(agyParsed.injectSteps?.[0]?.systemMessage?.systemMessage).toContain("owlgate oracle plan");
+
+      // Second turn_start in same session -> debounced ({})
+      const rDebounced = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: wtB,
+          conversationId: "conv-b",
+          invocationNum: 0,
+          lastUserInput: "再改一点",
+        }),
+        env: {},
+      });
+      expect(parsePlain(rDebounced.plainText)).toEqual({});
+
+      // Corrupt debounce file -> fail-open recovers and emits reminder again
+      const debounceDir = join(stateDir, "remind-state");
+      mkdirSync(debounceDir, { recursive: true });
+      const { readdirSync } = await import("node:fs");
+      for (const f of readdirSync(debounceDir)) {
+        writeFileSync(join(debounceDir, f), "{ corrupt json", "utf8");
+      }
+      const rRecovered = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: wtB,
+          conversationId: "conv-b",
+          invocationNum: 0,
+          lastUserInput: "继续",
+        }),
+        env: {},
+      });
+      expect(parsePlain(rRecovered.plainText).injectSteps?.[0]?.systemMessage?.systemMessage).toContain(
+        "owlgate oracle plan",
+      );
+
+      // Record approved plan for feat/work-b -> missing plan reminder disappears
+      const storePlan = new SqliteV1Store(dbPath);
+      try {
+        storePlan.upsertCase({
+          caseId: "plan-b",
+          role: "oracle",
+          kind: "plan",
+          repo: `local/${basename(repoA)}`,
+          branch: "feat/work-b",
+          worktreePath: normalizeWorktreePath(wtB),
+          status: "approve",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: null,
+          planPath: "/tmp/plan.md",
+          planHash: "sha256-plan",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      } finally {
+        storePlan.close();
+      }
+      const rAfterPlan = await runCli(["remind", "--client", "claude", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: wtB, session_id: "sess-b-new", prompt: "继续" }),
+        env: {},
+      });
+      expect(parsePlain(rAfterPlan.plainText)).toEqual({});
+
+      // Commit changes in wtB (clean tree, unreviewed commit ahead of main) -> emits unreviewed commits reminder
+      runGit(wtB, ["add", "."]);
+      runGit(wtB, ["commit", "-m", "feat: add work"]);
+      const headSha = runGit(wtB, ["rev-parse", "HEAD"]).trim();
+
+      const rUnreviewed = await runCli(["remind", "--client", "claude", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: wtB, session_id: "sess-b-rev", prompt: "准备推代码" }),
+        env: {},
+      });
+      expect(parsePlain(rUnreviewed.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate review");
+
+      // After review PASS on headSha -> no reminder
+      const storePass = new SqliteV1Store(dbPath);
+      try {
+        storePass.upsertCase({
+          caseId: "rev-b",
+          role: "reviewer",
+          kind: "review",
+          repo: `local/${basename(repoA)}`,
+          branch: "feat/work-b",
+          worktreePath: normalizeWorktreePath(wtB),
+          status: "pass",
+          round: 1,
+          baseSha: "main",
+          lastReviewedSha: headSha,
+          planPath: "/tmp/plan.md",
+          planHash: "sha256-plan",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      } finally {
+        storePass.close();
+      }
+      const rAfterPass = await runCli(["remind", "--client", "claude", "--event", "turn_start"], {
+        cwd: wtB,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: wtB, session_id: "sess-b-after-pass", prompt: "推代码" }),
+        env: {},
+      });
+      expect(parsePlain(rAfterPass.plainText)).toEqual({});
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

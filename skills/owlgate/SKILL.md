@@ -11,8 +11,8 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
 
 ## Core Workflow
 
-1. **Before coding risky, schema, or protocol changes — Plan Review (Oracle)**:
-   - MUST run BEFORE editing code when changing cross-repo protocols, JSON schemas, SQLite table schemas, or core review/policy workflows.
+1. **Before coding non-trivial source changes — Plan Review (Oracle)**:
+   - Run BEFORE editing code for non-trivial changes (new features, multi-file edits, cross-module refactors, schema/protocol/workflow changes). Skip for pure docs/tests/config/typo/one-line fixes.
    ```bash
    owlgate oracle plan <plan-file.md>
    ```
@@ -52,13 +52,18 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    - When `presence` is `online`, `oracle decide` never dispatches and returns exit `3` (`ask_human`).
    - When `resting`, Oracle chooses among `>= 2` reversible options and MUST supply a non-empty `rollback_plan` (or `ESCALATE_HUMAN`).
 
-5. **Status, Explain, Report & Health**:
+5. **Status, Explain, Report, Guidance & Health**:
    ```bash
    owlgate status
    owlgate why <sha|case_id>
    owlgate report --since <iso-timestamp>
+   owlgate guidance status
+   owlgate guidance install [--agent claude|codex|agy]
+   owlgate guidance on|off
+   owlgate guidance uninstall [--agent claude|codex|agy]
    owlgate doctor
    ```
+   - `owlgate guidance` manages user-level client hooks (Claude Code, Codex, Antigravity) without touching any Git repository; hooks call `owlgate remind --client <client> --event <session_start|turn_start>` (read-only, fail-open `exit 0`).
 
 ## Exit Codes
 

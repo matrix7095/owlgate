@@ -12,7 +12,7 @@ Adding, removing, or modifying any invariant requires an ADR under `docs/adr/` a
 | `INV-04` | **v1 已废止**（见 ADR-0003）：v1 删除 `WAIVE_AND_MERGE` 与独立 `arbitrator` 角色，由 Oracle 逐条 `upheld`/`overruled` 裁决取代。 |
 | `INV-05` | **v1 已废止**（见 ADR-0003）：v1 取消四元组结算模型，改用事后核验 `HEAD === head_sha` 且 `git status --porcelain` 为空（退出码 5）。 |
 | `INV-06` | **v1 已废止**（见 ADR-0003）：v1 删除 `settle.ts` 租约结算，防重复派活由重试 UUID 与 `rounds` 主键保证。 |
-| `INV-07` | `OWLGATE_ACTIVE=1` 时不能发起新的审查或 Oracle 派活（`kernel/review-loop.ts#canInitiateGate`）。 |
+| `INV-07` | `OWLGATE_ACTIVE=1`（防御层）或当前 `ORCA_TERMINAL_HANDLE` 命中 `owlgate.v1.sqlite` 中未超时的活跃 `running` 轮次（`rounds.terminal_handle` + `isRunningCaseFresh`）时，禁止发起新的 `review`、`oracle` 派活或 `config set|unset|promote` 变更（`kernel/review-loop.ts#canInitiateGate`、`apps/cli/commands/guidance-cmd.ts#checkGateInitiationWithDb`）。 |
 | `INV-08` | **v1 已废止**（见 ADR-0003）：v1 启用全新 `owlgate.v1.sqlite`，不读取也不迁移旧版 `ledger.v1.sqlite`。 |
 | `INV-09` | **v1 已废止**（见 ADR-0003）：v1 无本地签名标签与 HMAC-SHA256 校验。 |
 | `INV-10` | **v1 已废止**（见 ADR-0003）：v1 不使用事件溯源 `events`/`runs` 表，直接持久化 `cases`/`rounds`/`findings`/`settings`。 |

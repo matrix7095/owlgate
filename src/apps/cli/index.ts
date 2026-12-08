@@ -21,7 +21,7 @@ export async function runCli(
   return dispatchCli(argv, ctx);
 }
 
-const STDIN_COMMANDS = new Set(["why", "check-push"]);
+const STDIN_COMMANDS = new Set(["why", "check-push", "remind"]);
 
 async function readOptionalStdin(argv: readonly string[]): Promise<string | undefined> {
   const parsed = parseCliArgs(argv);

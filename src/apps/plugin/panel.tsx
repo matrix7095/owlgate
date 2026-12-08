@@ -34,6 +34,8 @@ import {
   type PanelContext,
 } from "orca";
 import type {
+  GuidanceAgentState,
+  GuidanceStatusPayload,
   HostOptionView,
   ModelOptionView,
   OracleRowView,
@@ -45,6 +47,8 @@ import type {
   V1ConfigShowResponse,
   V1DiagnosticsExportResponse,
   V1DiagnosticsListResponse,
+  V1GuidanceActionResponse,
+  V1GuidanceStatusResponse,
   V1JumpResult,
   V1ModelsListResponse,
   V1PanelSnapshot,
@@ -191,6 +195,18 @@ const diagStateAtom = atom<{
   reportText: "",
 });
 
+const guidanceStateAtom = atom<{
+  readonly hostId: string | null;
+  readonly loading: boolean;
+  readonly status: GuidanceStatusPayload | null;
+  readonly error: string | null;
+}>({
+  hostId: null,
+  loading: false,
+  status: null,
+  error: null,
+});
+
 const draftDirtyAtom = atom<boolean>(false);
 const draftScopeAtom = atom<string>(GLOBAL_SCOPE);
 const draftBaselineAtom = atom<{
@@ -215,6 +231,7 @@ let snapshotSeq = 0;
 let hostSwitchSeq = 0;
 let modelsSeq = 0;
 let diagSeq = 0;
+let guidanceSeq = 0;
 let scopedSeq = 0;
 let manualHostSelected = false;
 
@@ -670,6 +687,44 @@ function buildFallbackDiagText(
   ].join("\n");
 }
 
+async function loadGuidanceStatus(): Promise<void> {
+  const hostId = read(selectedHostAtom) || "local";
+  const seq = ++guidanceSeq;
+  const prev = read(guidanceStateAtom);
+  set(guidanceStateAtom, {
+    hostId,
+    loading: true,
+    status: prev.hostId === hostId ? prev.status : null,
+    error: null,
+  });
+  try {
+    const res = await plugin.request<V1GuidanceStatusResponse>(
+      "v1.guidance.status",
+      { hostId },
+      { timeoutMs: REQUEST_TIMEOUT_MS },
+    );
+    if (seq !== guidanceSeq || (read(selectedHostAtom) || "local") !== hostId) return;
+    if (res?.ok && res.status) {
+      set(guidanceStateAtom, { hostId, loading: false, status: res.status, error: null });
+    } else {
+      set(guidanceStateAtom, {
+        hostId,
+        loading: false,
+        status: null,
+        error: res?.error ?? "读取 Agent 自动提醒状态失败",
+      });
+    }
+  } catch (err) {
+    if (seq !== guidanceSeq || (read(selectedHostAtom) || "local") !== hostId) return;
+    set(guidanceStateAtom, {
+      hostId,
+      loading: false,
+      status: null,
+      error: err instanceof Error ? err.message : "读取 Agent 自动提醒状态失败",
+    });
+  }
+}
+
 async function loadModels(force = false): Promise<void> {
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++modelsSeq;
@@ -807,6 +862,7 @@ async function switchHost(
       ? { hostId: target, loading: false, count: panelCachedDiag.count, reportText: panelCachedDiag.reportText }
       : { hostId: target, loading: false, count: 0, reportText: "" },
   );
+  set(guidanceStateAtom, { hostId: target, loading: false, status: null, error: null });
   set(staleSnapshotAtom, true);
   set(liveSnapshotAtom, false);
   set(refreshingAtom, true);
@@ -858,8 +914,9 @@ async function switchHost(
     set(snapshotAtom, null);
     set(loadingAtom, true);
   }
-  if (inSettings && sTab === "system" && !panelCachedDiag) {
-    void loadDiagnostics();
+  if (inSettings && sTab === "system") {
+    if (!panelCachedDiag) void loadDiagnostics();
+    void loadGuidanceStatus();
   }
   const liveSnap = await refreshSnapshot(opts.repoRoot ?? null, false);
   if (switchSeq !== hostSwitchSeq || (read(selectedHostAtom) || "local") !== target) return;
@@ -873,7 +930,10 @@ async function switchHost(
     }
     const nextTab = normalizeSettingsTab(read(settingsTabAtom));
     if (nextTab === "review") void loadModels(false);
-    else if (nextTab === "system") void loadDiagnostics();
+    else if (nextTab === "system") {
+      void loadDiagnostics();
+      void loadGuidanceStatus();
+    }
   }
 }
 
@@ -1069,7 +1129,10 @@ async function initPanel(): Promise<void> {
     }
     const sTab = normalizeSettingsTab(read(settingsTabAtom));
     if (sTab === "review") void loadModels(false);
-    else if (sTab === "system") void loadDiagnostics();
+    else if (sTab === "system") {
+      void loadDiagnostics();
+      void loadGuidanceStatus();
+    }
   }
 }
 
@@ -2014,7 +2077,10 @@ export default function Panel() {
     const selectSettingsTab = (next: SettingsTab) => {
       set(settingsTabAtom, next);
       if (next === "review" && needsModelRefresh(hostId)) void loadModels(false);
-      if (next === "system") void loadDiagnostics();
+      if (next === "system") {
+        void loadDiagnostics();
+        void loadGuidanceStatus();
+      }
     };
     const enforceHint = read(draftEnforceAtom)
       ? "未过审拦截推送（可用 --skip 跳过）"
@@ -2257,6 +2323,189 @@ export default function Panel() {
                     onChange={(checked: boolean) => handleSetPaused(checked)}
                   />
                 </Box>
+
+                {(() => {
+                  const gState = read(guidanceStateAtom);
+                  const gReady = gState.hostId === hostId && gState.status !== null;
+                  const gStatus = gReady ? gState.status : null;
+                  const gLoading = gState.loading && gState.hostId === hostId;
+                  const gAgents = gStatus?.agents ?? [];
+                  const activeCount = gAgents.filter((a) => a.state === "active").length;
+                  const supportedCount = gAgents.filter((a) => a.supported).length;
+                  const gBadge: { readonly tone: Tone; readonly label: string } = gLoading && !gStatus
+                    ? { tone: "neutral", label: "读取中…" }
+                    : gState.error && gState.hostId === hostId
+                      ? { tone: "warning", label: "不可用" }
+                      : !gStatus
+                        ? { tone: "neutral", label: "—" }
+                        : !gStatus.enabled
+                          ? { tone: "neutral", label: "已关闭" }
+                          : supportedCount > 0 && activeCount === supportedCount
+                            ? { tone: "success", label: `${activeCount}/${supportedCount} 已生效` }
+                            : activeCount > 0
+                              ? { tone: "warning", label: `${activeCount}/${supportedCount} 已生效` }
+                              : { tone: "neutral", label: "未安装" };
+
+                  const agentBadgeInfo = (state: GuidanceAgentState): { readonly tone: Tone; readonly label: string } => {
+                    switch (state) {
+                      case "active":
+                        return { tone: "success", label: "已生效" };
+                      case "needs_trust":
+                        return { tone: "warning", label: "待确认信任" };
+                      case "partial":
+                        return { tone: "warning", label: "部分生效" };
+                      case "paused_by_switch":
+                        return { tone: "neutral", label: "已关闭" };
+                      case "not_installed":
+                        return { tone: "neutral", label: "未安装" };
+                      case "unsupported":
+                        return { tone: "neutral", label: "暂不支持" };
+                    }
+                  };
+
+                  const runGuidance = async (action: "install" | "uninstall" | "on" | "off", agent?: string) => {
+                    const actionHost = hostId;
+                    const pKey = `guidance-${action}-${agent ?? "all"}`;
+                    set(pendingActionAtom, pKey);
+                    set(noticeAtom, null);
+                    try {
+                      const res = await plugin.request<V1GuidanceActionResponse>(
+                        "v1.guidance.action",
+                        { hostId: actionHost, action, ...(agent ? { agent } : {}) },
+                        { timeoutMs: REQUEST_TIMEOUT_MS },
+                      );
+                      if ((read(selectedHostAtom) || "local") !== actionHost) return;
+                      if (res?.ok) {
+                        if (res.status) {
+                          set(guidanceStateAtom, { hostId: actionHost, loading: false, status: res.status, error: null });
+                        } else {
+                          void loadGuidanceStatus();
+                        }
+                        const hasWarn = Array.isArray(res.warnings) && res.warnings.length > 0;
+                        set(noticeAtom, {
+                          tone: hasWarn ? "warning" : "success",
+                          text: res.message ?? "已更新 Agent 自动提醒",
+                        });
+                      } else {
+                        set(noticeAtom, { tone: "danger", text: res?.error ?? "更新 Agent 自动提醒失败" });
+                      }
+                    } catch (err) {
+                      if ((read(selectedHostAtom) || "local") === actionHost) {
+                        set(noticeAtom, {
+                          tone: "danger",
+                          text: err instanceof Error ? err.message : "更新 Agent 自动提醒失败",
+                        });
+                      }
+                    } finally {
+                      if (read(pendingActionAtom) === pKey) set(pendingActionAtom, null);
+                    }
+                  };
+
+                  const gActionDisabled = isBusy || gLoading || !hostReady;
+                  return (
+                    <Box {...SYSTEM_CARD}>
+                      <Row justify="between" align="center" gap="xs">
+                        <Text size="xs" weight="semibold">Agent 自动提醒</Text>
+                        <Row gap="xs" align="center">
+                          <Badge tone={gBadge.tone}>{gBadge.label}</Badge>
+                          <IconButton
+                            icon="refresh"
+                            label="刷新 Agent 提醒状态"
+                            tooltip="刷新 Agent 提醒状态"
+                            size="xs"
+                            variant="ghost"
+                            disabled={gLoading || !hostReady}
+                            onPress={() => void loadGuidanceStatus()}
+                          />
+                        </Row>
+                      </Row>
+                      <Text size="xs" muted>
+                        会话启动、压缩后与每轮开始按需提醒先审方案再审查，不拦截操作、不污染仓库。
+                      </Text>
+                      {gState.error && gState.hostId === hostId ? (
+                        <Text size="xs" tone="warning">{gState.error}</Text>
+                      ) : gLoading && !gStatus ? (
+                        <Skeleton shape="text" lines={2} label="读取 Agent 自动提醒状态" />
+                      ) : gStatus ? (
+                        <Stack gap="xs">
+                          <Switch
+                            label="启用自动提醒"
+                            checked={gStatus.enabled}
+                            disabled={gActionDisabled}
+                            onChange={(checked: boolean) => void runGuidance(checked ? "on" : "off")}
+                          />
+                          <Row gap="xs" wrap>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={gActionDisabled || supportedCount === 0}
+                              onPress={() => void runGuidance("install")}
+                            >
+                              {pending === "guidance-install-all" ? "安装中…" : "一键安装"}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={gActionDisabled || supportedCount === 0}
+                              onPress={() => void runGuidance("uninstall")}
+                            >
+                              {pending === "guidance-uninstall-all" ? "移除中…" : "全部移除"}
+                            </Button>
+                          </Row>
+                          {gAgents.length === 0 ? (
+                            <Text size="xs" muted>当前主机未检测到已安装 Agent。</Text>
+                          ) : (
+                            <Stack gap="xs">
+                              {gAgents.map((ag) => {
+                                const badge = agentBadgeInfo(ag.state);
+                                const iconSrc = modelIconPath(ag.id, "", isDarkTheme);
+                                const subText =
+                                  ag.state === "active"
+                                    ? null
+                                    : ag.actionHint ?? ag.reason;
+                                return (
+                                  <Stack key={ag.id} gap="none">
+                                    <Row justify="between" align="center" gap="xs">
+                                      <Row gap="xs" align="center">
+                                        {iconSrc ? <Image src={iconSrc} alt={ag.name} size="xs" fit="contain" /> : null}
+                                        <Text size="xs" weight="medium">{ag.name}</Text>
+                                      </Row>
+                                      <Row gap="xs" align="center">
+                                        <Badge tone={badge.tone}>{badge.label}</Badge>
+                                        {ag.supported && (ag.state === "not_installed" || ag.state === "partial") ? (
+                                          <Button
+                                            size="xs"
+                                            variant="ghost"
+                                            disabled={gActionDisabled}
+                                            onPress={() => void runGuidance("install", ag.id)}
+                                          >
+                                            {ag.state === "partial" ? "补齐" : "安装"}
+                                          </Button>
+                                        ) : ag.supported && (ag.state === "active" || ag.state === "needs_trust" || ag.state === "paused_by_switch") ? (
+                                          <Button
+                                            size="xs"
+                                            variant="ghost"
+                                            disabled={gActionDisabled}
+                                            onPress={() => void runGuidance("uninstall", ag.id)}
+                                          >
+                                            移除
+                                          </Button>
+                                        ) : null}
+                                      </Row>
+                                    </Row>
+                                    {subText ? (
+                                      <Text size="xs" muted>{subText}</Text>
+                                    ) : null}
+                                  </Stack>
+                                );
+                              })}
+                            </Stack>
+                          )}
+                        </Stack>
+                      ) : null}
+                    </Box>
+                  );
+                })()}
 
                 <Box {...SYSTEM_CARD}>
                   <Row justify="between" align="center" gap="xs">

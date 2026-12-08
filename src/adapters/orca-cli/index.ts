@@ -116,6 +116,20 @@ export function parseAgentModels(
   return entries;
 }
 
+export function listInstalledOrcaAgents(
+  environment?: string,
+  execFn: OrcaExecFn = defaultOrcaExec,
+): readonly { readonly id: string; readonly name: string }[] {
+  const envArgs = environment ? ["--environment", environment] : [];
+  const installedRaw = execFn(["agent", "installed", ...envArgs, "--json"]);
+  if (!installedRaw) return [];
+  try {
+    return parseInstalledAgents(installedRaw);
+  } catch {
+    return [];
+  }
+}
+
 export function discoverOrcaModelCatalog(
   environment?: string,
   execFn: OrcaExecFn = defaultOrcaExec,
