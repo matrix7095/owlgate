@@ -538,6 +538,7 @@ interface SyncTerminalHandle {
 let cacheEpoch = 0;
 let cliHostsCache: { readonly atMs: number; readonly stamp: string | null; readonly epoch: number; readonly result: CliHostsRes } | null = null;
 const envWorktreeCache = new Map<string, PersistedEnvWorktree>();
+const envReposStale = new Set<string>();
 const envSyncTerminals = new Map<string, SyncTerminalHandle>();
 const inFlightSyncTerminals = new Map<string, { readonly envName: string; readonly handle: string; readonly orcaBin: string; readonly runJson: RunOrcaJsonFn }>();
 const inFlightCreatePromises = new Set<Promise<void>>();
@@ -580,6 +581,12 @@ export function clearOrcaEnvCaches(): void {
   cacheEpoch += 1;
   cliHostsCache = null;
   envWorktreeCache.clear();
+  envReposStale.clear();
+}
+
+export function invalidatePairedEnvRepos(envName?: string): void {
+  if (envName) envReposStale.add(envName);
+  else for (const k of envWorktreeCache.keys()) envReposStale.add(k);
 }
 
 export function enqueueEnvCommand<T>(envName: string, fn: () => Promise<T>): Promise<T> {
@@ -729,21 +736,32 @@ async function resolvePairedEnvWorktreeAsync(
   orcaBin: string,
   envName: string,
   runJson: RunOrcaJsonFn = runOrcaJsonAsync,
+  refreshRepos = false,
 ): Promise<PersistedEnvWorktree | null> {
   const stamp = environmentsFileStamp();
   const cached = envWorktreeCache.get(envName);
-  if (cached && cached.selector && (stamp === null || cached.stamp === stamp)) return cached;
+  if (!refreshRepos && cached && cached.selector && (stamp === null || cached.stamp === stamp)) return cached;
   try {
     const raw = (await runJson(
       orcaBin,
       ["worktree", "list", "--environment", envName],
       10_000,
-    )) as Parameters<typeof parsePairedEnvWorktrees>[0];
+    )) as Parameters<typeof parsePairedEnvWorktrees>[0] & { readonly ok?: boolean };
     const info = parsePairedEnvWorktrees(raw, stamp);
-    if (info) envWorktreeCache.set(envName, info);
-    return info;
+    if (info) {
+      const worktrees = raw?.result?.worktrees ?? [];
+      const keepSelector = Boolean(cached && refreshRepos && worktrees.some((w) => w?.id && `id:${w.id}` === cached.selector));
+      const next = keepSelector ? { ...info, selector: cached!.selector, isWindows: cached!.isWindows } : info;
+      envWorktreeCache.set(envName, next);
+      return next;
+    }
+    if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) {
+      envWorktreeCache.delete(envName);
+      return null;
+    }
+    return refreshRepos ? (cached ?? null) : null;
   } catch {
-    return null;
+    return refreshRepos ? (cached ?? null) : null;
   }
 }
 
@@ -752,7 +770,8 @@ export async function listPairedEnvReposAsync(
   orcaBin = resolveOrcaCliBin(),
   runJson: RunOrcaJsonFn = runOrcaJsonAsync,
 ): Promise<readonly RepoOptionView[]> {
-  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson))?.repos ?? [];
+  const refresh = envReposStale.delete(envName);
+  return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh))?.repos ?? [];
 }
 
 export async function listWorktreeAgentsAsync(

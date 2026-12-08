@@ -180,6 +180,11 @@ const knownHostsAtom = atom<readonly HostOptionView[]>(DEFAULT_HOSTS);
 const snapshotAtom = atom<V1PanelSnapshot | null>(null);
 const loadingAtom = atom<boolean>(true);
 const refreshingAtom = atom<boolean>(false);
+const staleSnapshotAtom = atom<boolean>(false);
+const liveSnapshotAtom = atom<boolean>(false);
+const staleClockTickAtom = atom<number>(0);
+const lastFetchErrorAtom = atom<string | null>(null);
+let staleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingActionAtom = atom<string | null>(null);
 const testingPolicyAtom = atom<boolean>(false);
 const policyTestAtom = atom<PolicyTestView | null>(null);
@@ -187,10 +192,12 @@ const noticeAtom = atom<NoticeView | null>(null);
 
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
 const modelsStateAtom = atom<{
+  readonly hostId: string | null;
   readonly loading: boolean;
   readonly warnings: readonly string[];
   readonly error: string | null;
 }>({
+  hostId: null,
   loading: false,
   warnings: [],
   error: null,
@@ -517,14 +524,51 @@ function syncDraftFromPolicy(pol: PolicySummaryView): void {
   set(draftDirtyAtom, false);
 }
 
-function applySnapshot(next: V1PanelSnapshot, fromPush = false): void {
+const STALE_RED_BANNER_MS = 60_000;
+
+function clearStaleDeadlineTimer(): void {
+  if (staleDeadlineTimer !== null) { clearTimeout(staleDeadlineTimer); staleDeadlineTimer = null; }
+}
+
+function scheduleStaleDeadline(snap: V1PanelSnapshot | null, isStale: boolean): void {
+  clearStaleDeadlineTimer();
+  if (!snap || !isStale) return;
+  const sinceMs = Date.parse(snap.lastSuccessAt ?? snap.refreshedAt ?? "");
+  const waitMs = Number.isFinite(sinceMs) ? sinceMs + STALE_RED_BANNER_MS - Date.now() + 50 : 0;
+  if (waitMs > 0) {
+    staleDeadlineTimer = setTimeout(() => {
+      staleDeadlineTimer = null;
+      set(staleClockTickAtom, read(staleClockTickAtom) + 1);
+    }, waitMs);
+  }
+}
+
+function formatClockTime(iso: string | null | undefined): string {
+  if (!iso) return "未知时间";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "未知时间";
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function applySnapshot(
+  next: V1PanelSnapshot,
+  fromPush = false,
+  opts: { readonly stale?: boolean } = {},
+): void {
   const curHost = read(selectedHostAtom) || "local";
   const nextHost = next.hostId || "local";
   if (fromPush && nextHost !== curHost) return;
   const prevSnap = read(snapshotAtom);
   const contextChanged =
     !prevSnap || prevSnap.hostId !== nextHost || prevSnap.repoRoot !== next.repoRoot;
+  const hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
+  const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
   set(snapshotAtom, next);
+  set(staleSnapshotAtom, isStale);
+  set(liveSnapshotAtom, opts.stale !== true);
+  if (!isStale) set(lastFetchErrorAtom, null);
+  scheduleStaleDeadline(next, isStale);
   if (Array.isArray(next.hosts) && next.hosts.length > 0) {
     set(knownHostsAtom, next.hosts);
   }
@@ -600,7 +644,12 @@ function buildFallbackDiagText(
 async function loadModels(force = false): Promise<void> {
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++modelsSeq;
-  set(modelsStateAtom, { loading: true, warnings: read(modelsStateAtom).warnings, error: null });
+  set(modelsStateAtom, {
+    hostId,
+    loading: true,
+    warnings: read(modelsStateAtom).hostId === hostId ? read(modelsStateAtom).warnings : [],
+    error: null,
+  });
   try {
     const res = await plugin.request<V1ModelsListResponse>(
       "v1.models.list",
@@ -612,6 +661,7 @@ async function loadModels(force = false): Promise<void> {
     const warnings = parseCatalogWarnings(res);
     set(modelsAtom, list);
     set(modelsStateAtom, {
+      hostId,
       loading: false,
       warnings,
       error: warnings.length > 0 ? warnings.join("; ") : null,
@@ -620,6 +670,7 @@ async function loadModels(force = false): Promise<void> {
     if (seq !== modelsSeq || (read(selectedHostAtom) || "local") !== hostId) return;
     const msg = err instanceof Error ? err.message : "读取模型列表失败";
     set(modelsStateAtom, {
+      hostId,
       loading: false,
       warnings: [msg],
       error: msg,
@@ -631,7 +682,10 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
   const hostId = read(selectedHostAtom) || "local";
   const seq = ++snapshotSeq;
   set(refreshingAtom, true);
-  if (!read(snapshotAtom)) set(loadingAtom, true);
+  const existingSnap = read(snapshotAtom);
+  if (!existingSnap || (existingSnap.hostId && existingSnap.hostId !== hostId)) {
+    set(loadingAtom, true);
+  }
   try {
     const repoRoot = repoOverride !== undefined ? repoOverride : read(selectedRepoAtom) || null;
     const snap = await plugin.request<V1PanelSnapshot>(
@@ -647,10 +701,16 @@ async function refreshSnapshot(repoOverride?: string | null, force = false): Pro
     if (snap) applySnapshot(snap, false);
   } catch (err) {
     if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== hostId) return;
-    set(noticeAtom, {
-      tone: "danger",
-      text: err instanceof Error ? err.message : "加载 OwlGate 状态失败",
-    });
+    const msg = err instanceof Error ? err.message : "加载 OwlGate 状态失败";
+    const cur = read(snapshotAtom);
+    if (cur && (!cur.hostId || cur.hostId === hostId)) {
+      set(staleSnapshotAtom, true);
+      set(liveSnapshotAtom, false);
+      set(lastFetchErrorAtom, msg);
+      scheduleStaleDeadline(cur, true);
+    } else {
+      set(noticeAtom, { tone: "danger", text: msg });
+    }
   } finally {
     if (seq === snapshotSeq) {
       set(loadingAtom, false);
@@ -668,21 +728,44 @@ async function switchHost(
   if (target === (read(selectedHostAtom) || "local") && read(snapshotAtom)?.hostId === target) {
     return;
   }
+  const seq = ++snapshotSeq;
   set(selectedHostAtom, target);
   set(selectedRepoAtom, opts.repoRoot ?? "");
-  set(snapshotAtom, null);
   set(policyTestAtom, null);
   set(noticeAtom, null);
+  set(lastFetchErrorAtom, null);
   set(draftDirtyAtom, false);
   set(openPickerAtom, null);
   set(pickerQueryAtom, "");
   set(modelsAtom, []);
-  set(modelsStateAtom, { loading: false, warnings: [], error: null });
+  set(modelsStateAtom, { hostId: null, loading: false, warnings: [], error: null });
   set(diagStateAtom, { hostId: target, loading: false, count: 0, reportText: "" });
-  set(loadingAtom, true);
-  void loadModels(false);
-  if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
-    void loadDiagnostics();
+  set(staleSnapshotAtom, true);
+  set(liveSnapshotAtom, false);
+  set(refreshingAtom, true);
+
+  let cached: V1PanelSnapshot | null = null;
+  try {
+    cached = await plugin.request<V1PanelSnapshot | null>(
+      "v1.snapshot",
+      { hostId: target, cachedOnly: true },
+      { timeoutMs: 3_000 },
+    );
+  } catch {
+    cached = null;
+  }
+  if (seq !== snapshotSeq || (read(selectedHostAtom) || "local") !== target) return;
+  if (cached) {
+    applySnapshot(opts.repoRoot ? { ...cached, repoRoot: opts.repoRoot } : cached, false, { stale: true });
+    set(loadingAtom, false);
+  } else {
+    set(snapshotAtom, null);
+    set(loadingAtom, true);
+  }
+  if (read(settingsOpenAtom)) {
+    const sTab = normalizeSettingsTab(read(settingsTabAtom));
+    if (sTab === "models") void loadModels(false);
+    else if (sTab === "system") void loadDiagnostics();
   }
   await refreshSnapshot(opts.repoRoot ?? null, false);
 }
@@ -882,7 +965,9 @@ async function initPanel(): Promise<void> {
     }
   } catch {
   }
-  void loadModels(false);
+  if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "models") {
+    void loadModels(false);
+  }
   await refreshSnapshot(undefined, false);
   if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
     void loadDiagnostics();
@@ -911,11 +996,12 @@ export function setup(ctx: PanelContext): void {
       void switchHost(ev.hostId, { manual: false, repoRoot: ev.repoRoot });
     }
   });
-  ctx.subscriptions.push(snapSub, hostSub);
+  ctx.subscriptions.push(snapSub, hostSub, { dispose: clearStaleDeadlineTimer });
   void initPanel();
 }
 
 export default function Panel() {
+  void read(staleClockTickAtom);
   const rawSnap = read(snapshotAtom);
   const hostId = read(selectedHostAtom) || "local";
   const snap = rawSnap && (!rawSnap.hostId || rawSnap.hostId === hostId) ? rawSnap : null;
@@ -954,21 +1040,34 @@ export default function Panel() {
   }));
 
   const repoOptions = (snap?.repos ?? []).map((r) => ({ value: r.path, label: r.name }));
-  const hostReady = Boolean(snap && !snap.cliMissing && !currentHost?.stale);
+  const isStaleSnapshot = Boolean(
+    read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)),
+  );
+  const lastFetchErr = read(lastFetchErrorAtom);
+  const hostReady = Boolean(snap && !snap.cliMissing && !isStaleSnapshot);
+  const cliUpgradeReady = Boolean(
+    snap &&
+      !isRefreshing &&
+      read(liveSnapshotAtom) &&
+      (snap.cliMissing || (snap.cliUpdateAvailable && currentHost?.reachable !== false && !currentHost?.stale)),
+  );
+  const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
   const prompts =
     snap?.prompts && snap.prompts.length > 0 ? snap.prompts : DEFAULT_PROMPTS;
 
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
-    ? { tone: "warning", text: "连接中" }
-    : snap.cliMissing
-      ? { tone: "danger", text: "未连接" }
-      : currentHost?.stale
-        ? { tone: "warning", text: "已离线" }
-        : snap.paused
-          ? { tone: "warning", text: "已暂停" }
-          : snap.presence === "resting"
-            ? { tone: "accent", text: "托管中" }
-            : { tone: "success", text: "运行中" };
+    ? { tone: "warning", text: "连接中…" }
+    : isStaleSnapshot && isRefreshing && !lastFetchErr && !snap.hostError
+      ? { tone: "warning", text: "连接中…" }
+      : snap.cliMissing
+        ? { tone: "danger", text: "未连接" }
+        : isStaleSnapshot
+          ? { tone: "warning", text: "已离线" }
+          : snap.paused
+            ? { tone: "warning", text: "已暂停" }
+            : snap.presence === "resting"
+              ? { tone: "accent", text: "托管中" }
+              : { tone: "success", text: "运行中" };
 
   const draftCheck = validateConfigDraft();
   const isDirty = read(draftDirtyAtom);
@@ -1728,6 +1827,7 @@ export default function Panel() {
           onChange={(v: string) => {
             const next = normalizeSettingsTab(v);
             set(settingsTabAtom, next);
+            if (next === "models" && read(modelsStateAtom).hostId !== hostId) void loadModels(false);
             if (next === "system") void loadDiagnostics();
           }}
         >
@@ -1974,7 +2074,7 @@ export default function Panel() {
                       size="xs"
                       variant="solid"
                       icon="download"
-                      disabled={isBusy}
+                      disabled={cliActionLocked}
                       onPress={() => handleInstallCli()}
                     >
                       {pending === "install-cli" ? "安装中…" : "安装 CLI"}
@@ -1985,7 +2085,7 @@ export default function Panel() {
                       variant="solid"
                       tone="accent"
                       icon="upload"
-                      disabled={isBusy}
+                      disabled={cliActionLocked}
                       onPress={() => handleInstallCli()}
                     >
                       {pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}
@@ -2004,7 +2104,7 @@ export default function Panel() {
                       size="xs"
                       variant="ghost"
                       icon="download"
-                      disabled={isBusy}
+                      disabled={cliActionLocked}
                       onPress={() => handleInstallCli({ reinstall: true })}
                     >
                       {pending === "reinstall-cli" ? "重装中…" : "重装"}
@@ -2099,6 +2199,41 @@ export default function Panel() {
   };
 
   // ONE single unified notice bar at the top of the panel (no scattered Callouts inside tabs/pickers).
+  const hasPriorSuccess = Boolean(snap && snap.lastSuccessAt !== null);
+  const staleSinceIso = snap ? (snap.lastSuccessAt ?? snap.refreshedAt) : null;
+  const staleSinceMs = staleSinceIso ? Date.parse(staleSinceIso) : Number.NaN;
+  const isOverOneMinuteStale = Boolean(
+    snap && isStaleSnapshot && Number.isFinite(staleSinceMs) && Date.now() - staleSinceMs > STALE_RED_BANNER_MS,
+  );
+  const staleClock = formatClockTime(staleSinceIso);
+  const staleErr = lastFetchErr ?? snap?.hostError ?? null;
+  const staleTitle = hasPriorSuccess ? `未更新 · 最后成功 ${staleClock}` : "未更新 · 尚未连接成功";
+  const staleUpgradeAction =
+    cliUpgradeReady && snap?.cliUpdateAvailable
+      ? {
+          label: pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion ?? snap.pluginVersion}`,
+          icon: "upload",
+          tone: "accent" as const,
+          onPress: () => handleInstallCli(),
+        }
+      : undefined;
+  const staleNotice = isOverOneMinuteStale
+    ? {
+        tone: "danger" as const,
+        title: staleTitle,
+        text: hasPriorSuccess
+          ? staleErr
+            ? `数据自 ${staleClock} 起已超过 1 分钟未更新：${staleErr}`
+            : `数据自 ${staleClock} 起已超过 1 分钟未更新，正在连接 ${hostLabel}…`
+          : staleErr
+            ? `自 ${staleClock} 起超过 1 分钟尚未连接成功：${staleErr}`
+            : `自 ${staleClock} 起超过 1 分钟尚未连接成功，正在连接 ${hostLabel}…`,
+        ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}),
+      }
+    : snap && isStaleSnapshot && staleErr && !snap.cliMissing
+      ? { tone: "warning" as const, title: staleTitle, text: staleErr, ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}) }
+      : null;
+
   const unifiedNotice:
     | {
         readonly tone: Tone;
@@ -2119,6 +2254,8 @@ export default function Panel() {
         text: notice.text,
         dismissible: true,
       }
+    : staleNotice
+      ? staleNotice
     : snap?.cliMissing
       ? {
           tone: "warning",
@@ -2203,7 +2340,7 @@ export default function Panel() {
                 variant="solid"
                 {...(unifiedNotice.action.tone ? { tone: unifiedNotice.action.tone } : {})}
                 {...(unifiedNotice.action.icon ? { icon: unifiedNotice.action.icon } : {})}
-                disabled={isBusy}
+                disabled={cliActionLocked}
                 onPress={unifiedNotice.action.onPress}
               >
                 {unifiedNotice.action.label}
@@ -2244,7 +2381,7 @@ export default function Panel() {
                   variant="solid"
                   icon="download"
                   tooltip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`}
-                  disabled={isBusy}
+                  disabled={cliActionLocked}
                   onPress={() => handleInstallCli()}
                 >
                   {pending === "install-cli" ? "安装中…" : "安装"}
@@ -2261,7 +2398,7 @@ export default function Panel() {
                   tone="accent"
                   icon="upload"
                   tooltip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`}
-                  disabled={isBusy}
+                  disabled={cliActionLocked}
                   onPress={() => handleInstallCli()}
                 >
                   {pending === "install-cli" ? "升级中…" : "升级"}
@@ -2318,8 +2455,13 @@ export default function Panel() {
                   set(openPickerAtom, null);
                   set(pickerQueryAtom, "");
                 }
-                if (nextOpen && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
-                  void loadDiagnostics();
+                if (nextOpen) {
+                  const nextTab = normalizeSettingsTab(read(settingsTabAtom));
+                  if (nextTab === "models" && read(modelsStateAtom).hostId !== hostId) {
+                    void loadModels(false);
+                  } else if (nextTab === "system") {
+                    void loadDiagnostics();
+                  }
                 }
               }}
             />

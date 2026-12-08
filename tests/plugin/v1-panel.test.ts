@@ -1140,4 +1140,114 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(installCalls[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp" }));
     expect((installCalls[0] as Record<string, unknown>)["versionTag"]).toBeUndefined();
   });
+
+  it("shows cached snapshot immediately on switchHost without full-page loading, disables writes while stale, shows >1m red banner, and defers loadModels until Models tab", async () => {
+    const staleIso = new Date(Date.now() - 120_000).toISOString();
+    const freshIso = new Date().toISOString();
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+    ];
+    const basePolicy = {
+      source: "default" as const,
+      path: "/repo/policy/default.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross" as const,
+      review: { reviewer_family: "prefer_cross" as const, arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" as const }],
+    };
+    const localSnap: V1PanelSnapshot = {
+      hostId: "local", hosts, repos: [{ path: "/repo", name: "owlgate" }], repoRoot: "/repo",
+      pluginVersion: "1.1.1", cliVersion: "1.1.1", cliMissing: false, cliUpdateAvailable: false,
+      presence: "online", paused: false, reviewers: [], oracles: [], policy: basePolicy, refreshedAt: freshIso,
+    };
+    const cachedGcpSnap: V1PanelSnapshot = {
+      ...localSnap,
+      hostId: "env:Gcp",
+      cliVersion: "1.0.0",
+      cliUpdateAvailable: true,
+      latestCliVersion: "1.1.1",
+      refreshedAt: staleIso,
+      lastSuccessAt: staleIso,
+      reviewers: [{
+        caseId: "gcp-cached-1", repo: "owlgate", branch: "feat/cached-gcp", worktreePath: "/remote/owlgate",
+        status: "pass", verdictLabel: "PASS", round: 1, arbitrated: false, sameFamily: false, userSkipped: false,
+        modelLabel: "codex/gpt-6.2-astra", agent: "codex", totalTokens: null, running: false,
+        sessionId: null, terminalHandle: null, startedAt: staleIso, updatedAt: staleIso,
+      }],
+    };
+
+    let resolveLiveGcp: ((snap: V1PanelSnapshot) => void) | null = null;
+    let modelListCalls = 0;
+    const { Panel, setup } = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: "/repo" }),
+      "v1.models.list": () => {
+        modelListCalls += 1;
+        return { ok: true, hostId: "env:Gcp", models: [] };
+      },
+      "v1.snapshot": (payload) => {
+        const req = (payload ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        if (req.hostId === "env:Gcp" && req.cachedOnly) return cachedGcpSnap;
+        if (req.hostId === "env:Gcp") {
+          return new Promise<V1PanelSnapshot>((r) => { resolveLiveGcp = r; });
+        }
+        return localSnap;
+      },
+    });
+
+    setup({ subscriptions: [] });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(modelListCalls).toBe(0); // Deferred on main view!
+
+    // Switch to env:Gcp -> cached snapshot renders immediately while live fetch is pending
+    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    void (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(modelListCalls).toBe(0); // Still deferred!
+
+    const midTree = Panel();
+    expect(findNodes(midTree, (n) => n.type === "Spinner")).toHaveLength(0); // No full-page loading!
+    const midText = collectText(midTree);
+    expect(midText).toContain("feat/cached-gcp");
+    expect(midText).toContain("连接中…");
+    // >1m stale red banner shown at top
+    const redCallout = findNodes(midTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")[0];
+    expect(redCallout).toBeDefined();
+    expect(collectText(redCallout)).toContain("超过 1 分钟未更新");
+    // Write button (upgrade CLI) is disabled while displaying stale cached snapshot
+    const upgradeWhileStale = findNodes(midTree, (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI"))[0]!;
+    expect(upgradeWhileStale.props["disabled"]).toBe(true);
+
+    // Live snapshot resolves with failure retaining old data -> still shows data + red danger banner
+    resolveLiveGcp!({ ...cachedGcpSnap, dataStale: true, hostError: "ssh timeout" });
+    await Promise.resolve();
+    await Promise.resolve();
+    const errTree = Panel();
+    expect(collectText(errTree)).toContain("feat/cached-gcp");
+    expect(collectText(errTree)).toContain("ssh timeout");
+    expect(collectText(errTree)).toContain("未更新 · 最后成功");
+    expect(findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")).toHaveLength(1);
+
+    // Never-succeeded host (lastSuccessAt: null) never claims "最后成功"
+    const { Panel: NeverPanel, setup: neverSetup } = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: null }),
+      "v1.snapshot": () => ({ ...cachedGcpSnap, reviewers: [], dataStale: true, lastSuccessAt: null, refreshedAt: freshIso, hostError: "host unreachable" }),
+    });
+    neverSetup({ subscriptions: [] });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    const neverText = collectText(NeverPanel());
+    expect(neverText).toContain("未更新 · 尚未连接成功");
+    expect(neverText).not.toContain("最后成功");
+
+    // Opening Settings -> Models tab triggers deferred loadModels
+    const gearBtn = findNodes(errTree, (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!;
+    (gearBtn.props["onPress"] as () => void)();
+    await Promise.resolve();
+    expect(modelListCalls).toBe(1);
+  });
 });
