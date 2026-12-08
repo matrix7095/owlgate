@@ -48,6 +48,8 @@ export interface RoundRecord {
   readonly model: string | null;
   readonly effort: string | null;
   readonly family: string | null;
+  readonly cliVersion?: string | null;
+  readonly promptHash?: string | null;
   readonly orcaRunId: string | null;
   readonly orcaTaskId: string | null;
   readonly orcaDispatchId: string | null;
@@ -67,6 +69,7 @@ export interface FindingRecord {
   readonly file: string | null;
   readonly line: number | null;
   readonly claim: string;
+  readonly acceptanceCriteria?: string | null;
   readonly status: FindingStatus;
   readonly dispute: string | null;
   readonly rulingReason: string | null;

@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS rounds (
   model TEXT,
   effort TEXT,
   family TEXT,
+  cli_version TEXT,
+  prompt_hash TEXT,
   orca_run_id TEXT,
   orca_task_id TEXT,
   orca_dispatch_id TEXT,
@@ -76,6 +78,7 @@ CREATE TABLE IF NOT EXISTS findings (
   file TEXT,
   line INTEGER,
   claim TEXT NOT NULL,
+  acceptance_criteria TEXT,
   status TEXT NOT NULL,
   dispute TEXT,
   ruling_reason TEXT,
@@ -124,6 +127,8 @@ function mapRoundRow(row: RowObj): RoundRecord {
     model: row["model"] == null ? null : String(row["model"]),
     effort: row["effort"] == null ? null : String(row["effort"]),
     family: row["family"] == null ? null : String(row["family"]),
+    cliVersion: row["cli_version"] == null ? null : String(row["cli_version"]),
+    promptHash: row["prompt_hash"] == null ? null : String(row["prompt_hash"]),
     orcaRunId: row["orca_run_id"] == null ? null : String(row["orca_run_id"]),
     orcaTaskId: row["orca_task_id"] == null ? null : String(row["orca_task_id"]),
     orcaDispatchId: row["orca_dispatch_id"] == null ? null : String(row["orca_dispatch_id"]),
@@ -145,6 +150,7 @@ function mapFindingRow(row: RowObj): FindingRecord {
     file: row["file"] == null ? null : String(row["file"]),
     line: row["line"] == null ? null : Number(row["line"]),
     claim: String(row["claim"]),
+    acceptanceCriteria: row["acceptance_criteria"] == null ? null : String(row["acceptance_criteria"]),
     status: row["status"] as FindingStatus,
     dispute: row["dispute"] == null ? null : String(row["dispute"]),
     rulingReason: row["ruling_reason"] == null ? null : String(row["ruling_reason"]),
@@ -163,6 +169,20 @@ export class SqliteV1Store implements StorePort {
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
+    this.ensureColumn("rounds", "cli_version", "TEXT");
+    this.ensureColumn("rounds", "prompt_hash", "TEXT");
+    this.ensureColumn("findings", "acceptance_criteria", "TEXT");
+  }
+
+  private ensureColumn(table: "rounds" | "findings", column: string, definition: string): void {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as RowObj[];
+    if (cols.some((c) => String(c["name"]) === column)) return;
+    try {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/duplicate column name/i.test(msg)) throw err;
+    }
   }
 
   upsertCase(record: CaseRecord): void {
@@ -289,10 +309,10 @@ export class SqliteV1Store implements StorePort {
       .prepare(
         `INSERT INTO rounds (
           case_id, round, head_sha, trigger, rule_index, reason,
-          agent, model, effort, family,
+          agent, model, effort, family, cli_version, prompt_hash,
           orca_run_id, orca_task_id, orca_dispatch_id,
           terminal_handle, session_id, result, started_at, ended_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(case_id, round) DO UPDATE SET
           head_sha = excluded.head_sha,
           trigger = excluded.trigger,
@@ -302,6 +322,8 @@ export class SqliteV1Store implements StorePort {
           model = excluded.model,
           effort = excluded.effort,
           family = excluded.family,
+          cli_version = COALESCE(excluded.cli_version, rounds.cli_version),
+          prompt_hash = COALESCE(excluded.prompt_hash, rounds.prompt_hash),
           orca_run_id = excluded.orca_run_id,
           orca_task_id = excluded.orca_task_id,
           orca_dispatch_id = excluded.orca_dispatch_id,
@@ -322,6 +344,8 @@ export class SqliteV1Store implements StorePort {
         record.model,
         record.effort,
         record.family,
+        record.cliVersion ?? null,
+        record.promptHash ?? null,
         record.orcaRunId,
         record.orcaTaskId,
         record.orcaDispatchId,
@@ -352,14 +376,15 @@ export class SqliteV1Store implements StorePort {
       .prepare(
         `INSERT INTO findings (
           case_id, finding_id, first_round, last_round, severity,
-          file, line, claim, status, dispute, ruling_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          file, line, claim, acceptance_criteria, status, dispute, ruling_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(case_id, finding_id) DO UPDATE SET
           last_round = excluded.last_round,
           severity = excluded.severity,
           file = excluded.file,
           line = excluded.line,
           claim = excluded.claim,
+          acceptance_criteria = COALESCE(excluded.acceptance_criteria, findings.acceptance_criteria),
           status = excluded.status,
           dispute = excluded.dispute,
           ruling_reason = excluded.ruling_reason`,
@@ -373,6 +398,7 @@ export class SqliteV1Store implements StorePort {
         record.file,
         record.line,
         record.claim,
+        record.acceptanceCriteria ?? null,
         record.status,
         record.dispute,
         record.rulingReason,

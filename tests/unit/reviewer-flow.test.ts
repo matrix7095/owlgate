@@ -20,10 +20,16 @@ import {
 } from "../../src/kernel/review-loop.js";
 import {
   buildReviewerSpec,
+  enforceRoundConvergenceFreeze,
   filterAlreadyOverruledFindings,
   filterGeneratedUnifiedDiff,
+  formatFindingsForDisplay,
+  hydratePriorBlockerAcceptanceCriteria,
+  parseUnifiedDiffChangedRanges,
+  resolveFindingPathForDiff,
   validateReviewerConclusionSemantics,
 } from "../../src/kernel/roles.js";
+import { CLI_VERSION } from "../../src/apps/cli/dispatch.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 
 const LOOP_CFG: ReviewLoopConfig = {
@@ -72,6 +78,10 @@ function makeConclusion(
               claim: "Null dereference",
               evidence: "Line 10 reads x.y without checking x",
               repro: "node -e 'process.exit(1)'",
+              acceptance_criteria:
+                severity === "blocker"
+                  ? "Guard x before accessing x.y in all callers and add a null-input unit test."
+                  : null,
               prior_id: null,
             },
           ]
@@ -301,6 +311,72 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       expect(wrongSha.errors.join(" ")).toContain("head_sha mismatch");
     }
 
+    // Blocker without acceptance_criteria is rejected; major/minor without it is accepted
+    const blockerMissingCriteria = validateReviewerConclusionSemantics(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA1,
+        summary: "Missing criteria",
+        findings: [
+          {
+            id: "F1",
+            severity: "blocker",
+            file: "src/app.ts",
+            line: 10,
+            claim: "Crash on empty input",
+            evidence: "Throws TypeError",
+            repro: null,
+            acceptance_criteria: "   ",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      SHA1,
+    );
+    expect(blockerMissingCriteria.ok).toBe(false);
+    if (!blockerMissingCriteria.ok) {
+      expect(blockerMissingCriteria.errors.join(" ")).toContain("acceptance_criteria");
+    }
+
+    const r1InlineSpec = buildReviewerSpec({
+      template: "# Template",
+      caseId: "rev-r1",
+      round: 1,
+      baseSha: SHA1,
+      headSha: SHA2,
+      changedFiles: ["src/a.ts", "bin/owlgate.bundle.mjs"],
+      conclusionPath: "/tmp/c1.json",
+      initialDiff: [
+        "diff --git a/bin/owlgate.bundle.mjs b/bin/owlgate.bundle.mjs",
+        "--- a/bin/owlgate.bundle.mjs",
+        "+++ b/bin/owlgate.bundle.mjs",
+        "@@ -1 +1 @@",
+        `+${"x".repeat(20_000)}`,
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -1 +1 @@",
+        "+export const r1Change = 1;",
+      ].join("\n"),
+    });
+    expect(r1InlineSpec).toContain("## Changed Files");
+    expect(r1InlineSpec).toContain("+export const r1Change = 1;");
+    expect(r1InlineSpec).toContain("Omitted generated artifact diff(s): bin/owlgate.bundle.mjs");
+
+    const r1LargeSpec = buildReviewerSpec({
+      template: "# Template",
+      caseId: "rev-r1-big",
+      round: 1,
+      baseSha: SHA1,
+      headSha: SHA2,
+      changedFiles: ["src/a.ts"],
+      conclusionPath: "/tmp/c1big.json",
+      initialDiff: `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ a/src/a.ts\n@@ -1 +1 @@\n+${"z".repeat(20_000)}\n`,
+    });
+    expect(r1LargeSpec).toContain(`git diff ${SHA1}..${SHA2}`);
+    expect(r1LargeSpec).not.toContain("<<<UNTRUSTED_DIFF>>>");
+
     const spec = buildReviewerSpec({
       template: "# Template",
       caseId: "rev-1",
@@ -308,7 +384,8 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       baseSha: SHA1,
       headSha: SHA2,
       lastReviewedSha: SHA1,
-      changedFiles: ["src/a.ts"],
+      changedFiles: ["src/a.ts", "src/untouched-r1.ts"],
+      incrementalChangedFiles: ["src/a.ts"],
       conclusionPath: "/tmp/c.json",
       priorFindings: [
         {
@@ -317,6 +394,7 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
           file: "src/a.ts",
           line: 5,
           claim: "bug",
+          acceptanceCriteria: "Fix null guard in CLI and panel; add regression test.",
           status: "upheld",
           rulingReason: "Reproduced crash",
         },
@@ -345,6 +423,10 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       ].join("\n"),
     });
     expect(spec).toContain(`last_reviewed_sha: \`${SHA1}\``);
+    expect(spec).toContain("Re-Review Mode (Round 2 — Strict Checklist)");
+    expect(spec).toContain("## Incremental Changed Files");
+    expect(spec).not.toContain("src/untouched-r1.ts");
+    expect(spec).toContain("acceptance_criteria: Fix null guard in CLI and panel; add regression test.");
     expect(spec).toContain("Prior Round Open Findings");
     expect(spec).toContain("upheld by Oracle");
     expect(spec).toContain("Reproduced crash");
@@ -602,6 +684,629 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(collidingIdNewBug.ignoredOverruledIds).toEqual([]);
     expect(collidingIdNewBug.conclusion.verdict).toBe("BLOCK");
     expect(collidingIdNewBug.conclusion.findings[0]?.file).toBe("src/completely-different.ts");
+
+    // Round 2+ convergence freeze: parse ranges, downgrade promoted non-blockers & out-of-scope new blockers
+    const incDiff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -50,2 +50,4 @@",
+      "+const a = 1;",
+      "+const b = 2;",
+    ].join("\n");
+    const parsedRanges = parseUnifiedDiffChangedRanges(incDiff, 15);
+    expect(parsedRanges.get("src/a.ts")).toEqual([{ start: 35, end: 68 }]);
+
+    const priorNonBlockerF2 = [
+      {
+        id: "F2",
+        severity: "major" as const,
+        file: "src/a.ts",
+        line: 200,
+        claim: "Prior major escalated to blocker",
+      },
+    ];
+
+    const frozenPass = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Found promoted and out-of-scope items",
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 200,
+            claim: "Prior major escalated to blocker",
+            evidence: "Was major in R1 outside incremental hunks",
+            repro: null,
+            acceptance_criteria: "Fix major",
+            prior_id: "F2",
+          },
+          {
+            id: "F9",
+            severity: "blocker",
+            file: "src/untouched.ts",
+            line: 10,
+            claim: "Untouched file scan",
+            evidence: "Pre-existing",
+            repro: null,
+            acceptance_criteria: "Fix untouched",
+            prior_id: null,
+          },
+          {
+            id: "F10",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 250,
+            claim: "Far away line in same file",
+            evidence: "Outside hunk",
+            repro: null,
+            acceptance_criteria: "Fix line 250",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: incDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: priorNonBlockerF2,
+        overruledIds: new Set(),
+      },
+    );
+    expect(frozenPass.downgraded.map((d) => d.reason)).toEqual([
+      "promoted_non_blocker",
+      "untouched_file",
+      "outside_incremental_hunk",
+    ]);
+    expect(frozenPass.conclusion.verdict).toBe("PASS");
+    expect(frozenPass.conclusion.findings.every((f) => f.severity === "major")).toBe(true);
+    expect(validateReviewerConclusionSemantics(frozenPass.conclusion, SHA2).ok).toBe(true);
+
+    // Promoted prior non-blocker INSIDE an incremental hunk (fix commit materially worsened it) stays blocker and is re-keyed
+    const worsenedMinorDiff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -45,6 +45,11 @@",
+      "+deleteAllData();",
+    ].join("\n");
+    const priorMinorAt50 = [
+      {
+        id: "F2",
+        severity: "minor" as const,
+        file: "src/a.ts",
+        line: 50,
+        claim: "Error swallowed",
+      },
+    ];
+    const worsenedInHunkKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Fix commit worsened prior minor F2 inside hunk",
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 50,
+            claim: "Rewrite at lines 45-55 now deletes data",
+            evidence: "Line 50 deletes persisted state",
+            repro: null,
+            acceptance_criteria: "Preserve persisted state at src/a.ts:45-55 and add regression test.",
+            prior_id: "F2",
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: worsenedMinorDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: priorMinorAt50,
+        reservedFindingIds: new Set(["F1", "F2"]),
+        overruledIds: new Set(),
+      },
+    );
+    expect(worsenedInHunkKept.downgraded).toEqual([]);
+    expect(worsenedInHunkKept.rekeyedIds).toEqual([{ from: "F2", to: "F2-r2" }]);
+    expect(worsenedInHunkKept.conclusion.verdict).toBe("BLOCK");
+    expect(worsenedInHunkKept.conclusion.findings[0]?.id).toBe("F2-r2");
+    expect(worsenedInHunkKept.conclusion.findings[0]?.severity).toBe("blocker");
+
+    // Same promoted prior non-blocker OUTSIDE incremental hunks (line 200) is downgraded as promoted_non_blocker
+    const promotedOutsideDowngraded = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Promoted prior minor outside hunks",
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 200,
+            claim: "Error swallowed",
+            evidence: "Outside hunk",
+            repro: null,
+            acceptance_criteria: "Log error",
+            prior_id: "F2",
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: worsenedMinorDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: priorMinorAt50,
+        reservedFindingIds: new Set(["F1", "F2"]),
+        overruledIds: new Set(),
+      },
+    );
+    expect(promotedOutsideDowngraded.downgraded).toEqual([
+      { id: "F2", reason: "promoted_non_blocker" },
+    ]);
+    expect(promotedOutsideDowngraded.conclusion.verdict).toBe("PASS");
+
+    // Guard: round >= 2 without lastReviewedSha returns conclusion unchanged (never downgrades as no_incremental_diff)
+    const missingLastShaUnchanged = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Round 2 with no lastReviewedSha",
+        findings: [
+          {
+            id: "F99",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 10,
+            claim: "Real bug",
+            evidence: "Crash",
+            repro: null,
+            acceptance_criteria: "Fix crash and test.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      {
+        round: 2,
+        lastReviewedSha: null,
+        sameReviewedSha: false,
+        incrementalDiff: null,
+        priorFindings: [],
+        priorNonBlockers: [],
+        overruledIds: new Set(),
+      },
+    );
+    expect(missingLastShaUnchanged.downgraded).toEqual([]);
+    expect(missingLastShaUnchanged.conclusion.verdict).toBe("BLOCK");
+
+    // ID collision: brand-new R2 regression inside an incremental hunk reusing prior non-blocker ID on a DIFFERENT file is re-keyed, NEVER downgraded
+    const idCollisionDiff = [
+      "diff --git a/src/new-fix.ts b/src/new-fix.ts",
+      "--- a/src/new-fix.ts",
+      "+++ b/src/new-fix.ts",
+      "@@ -10,1 +10,3 @@",
+      "+throw new Error('boom');",
+    ].join("\n");
+    const idCollisionKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "New regression collided with R1 minor ID F2",
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/new-fix.ts",
+            line: 10,
+            claim: "Unconditional throw in fix commit",
+            evidence: "Line 10 throws",
+            repro: null,
+            acceptance_criteria: "Remove throw in src/new-fix.ts and add test.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: idCollisionDiff,
+        incrementalChangedFiles: ["src/new-fix.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: priorNonBlockerF2,
+        reservedFindingIds: new Set(["F1", "F2"]),
+        overruledIds: new Set(),
+      },
+    );
+    expect(idCollisionKept.downgraded).toEqual([]);
+    expect(idCollisionKept.rekeyedIds).toEqual([{ from: "F2", to: "F2-r2" }]);
+    expect(idCollisionKept.conclusion.verdict).toBe("BLOCK");
+    expect(idCollisionKept.conclusion.findings[0]?.id).toBe("F2-r2");
+
+    // Same-file ID collision: prior minor F2 at src/a.ts:50, new blocker F2 at src/a.ts:11 inside incremental hunk -> re-keyed F2-r2, stays blocker, verdict BLOCK
+    const sameFileCollisionDiff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10,1 +10,3 @@",
+      "+const broken = x.y;",
+    ].join("\n");
+    const sameFileCollisionKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Same-file regression reused R1 minor ID F2",
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 11,
+            claim: "Null dereference introduced at line 11",
+            evidence: "Line 11 throws TypeError",
+            repro: null,
+            acceptance_criteria: "Guard x at src/a.ts:11 and add unit test.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: sameFileCollisionDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: priorNonBlockerF2,
+        reservedFindingIds: new Set(["F1", "F2"]),
+        overruledIds: new Set(),
+      },
+    );
+    expect(sameFileCollisionKept.downgraded).toEqual([]);
+    expect(sameFileCollisionKept.rekeyedIds).toEqual([{ from: "F2", to: "F2-r2" }]);
+    expect(sameFileCollisionKept.conclusion.verdict).toBe("BLOCK");
+    expect(sameFileCollisionKept.conclusion.findings[0]?.id).toBe("F2-r2");
+    expect(sameFileCollisionKept.conclusion.findings[0]?.severity).toBe("blocker");
+
+    // Path normalization: `./` prefix and worktree-absolute paths resolve cleanly; unresolvable absolute paths fail closed
+    expect(resolveFindingPathForDiff("./src/a.ts", "/wt/repo")).toEqual({
+      status: "relative",
+      path: "src/a.ts",
+    });
+    expect(resolveFindingPathForDiff("/wt/repo/src/a.ts", "/wt/repo")).toEqual({
+      status: "relative",
+      path: "src/a.ts",
+    });
+    expect(resolveFindingPathForDiff("/other/place/src/a.ts", "/wt/repo")).toEqual({
+      status: "unresolvable_absolute",
+    });
+
+    const dotSlashAndAbsKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Blockers with ./, worktree-absolute, and unresolvable absolute paths",
+        findings: [
+          {
+            id: "F30",
+            severity: "blocker",
+            file: "./src/a.ts",
+            line: 52,
+            claim: "In-hunk bug with ./ prefix",
+            evidence: "Line 52",
+            repro: null,
+            acceptance_criteria: "Fix line 52 and add test.",
+            prior_id: null,
+          },
+          {
+            id: "F31",
+            severity: "blocker",
+            file: "/wt/repo/src/a.ts",
+            line: 53,
+            claim: "In-hunk bug with worktree absolute path",
+            evidence: "Line 53",
+            repro: null,
+            acceptance_criteria: "Fix line 53 and add test.",
+            prior_id: null,
+          },
+          {
+            id: "F32",
+            severity: "blocker",
+            file: "/outside/repo/src/a.ts",
+            line: 54,
+            claim: "Unresolvable absolute path fails closed",
+            evidence: "Line 54",
+            repro: null,
+            acceptance_criteria: "Fix line 54 and add test.",
+            prior_id: null,
+          },
+          {
+            id: "F33",
+            severity: "blocker",
+            file: "/wt/repo/src/untouched.ts",
+            line: 10,
+            claim: "Untouched file with worktree absolute path",
+            evidence: "Untouched",
+            repro: null,
+            acceptance_criteria: "Fix untouched.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: incDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        repoRoot: "/wt/repo",
+        priorFindings: priorF1,
+        priorNonBlockers: [],
+        overruledIds: new Set(),
+      },
+    );
+    expect(dotSlashAndAbsKept.downgraded).toEqual([{ id: "F33", reason: "untouched_file" }]);
+    expect(dotSlashAndAbsKept.conclusion.verdict).toBe("BLOCK");
+    expect(
+      dotSlashAndAbsKept.conclusion.findings
+        .filter((f) => f.severity === "blocker")
+        .map((f) => f.id),
+    ).toEqual(["F30", "F31", "F32"]);
+
+    // Hydrating missing acceptance_criteria for re-emitted active prior blockers avoids wasted retry
+    const hydrated = hydratePriorBlockerAcceptanceCriteria(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "F1 still broken",
+        findings: [
+          {
+            id: "F1",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 5,
+            claim: "Null crash",
+            evidence: "Still null",
+            repro: null,
+            prior_id: "F1",
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      [
+        {
+          ...priorF1[0]!,
+          acceptanceCriteria: "Guard null in src/a.ts and add unit test.",
+        },
+      ],
+    );
+    expect(validateReviewerConclusionSemantics(hydrated, SHA2).ok).toBe(true);
+
+    // Fail-closed diff parsing: unparseable diff with non-empty incrementalChangedFiles skips location downgrades
+    const unparseableDiffKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Regression with non-standard diff output",
+        findings: [
+          {
+            id: "F20",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 52,
+            claim: "Real regression",
+            evidence: "Broken",
+            repro: null,
+            acceptance_criteria: "Fix src/a.ts and test.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: "custom-external-diff-output-without-git-headers",
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: [],
+        overruledIds: new Set(),
+      },
+    );
+    expect(unparseableDiffKept.downgraded).toEqual([]);
+    expect(unparseableDiffKept.conclusion.verdict).toBe("BLOCK");
+
+    // Changed file missing from parsed ranges (cross-checked via collectRangeChangedFiles -z) is treated as touched
+    const missingFromParsedKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Regression in file listed by -z numstat",
+        findings: [
+          {
+            id: "F21",
+            severity: "blocker",
+            file: "src/中文文件.ts",
+            line: 12,
+            claim: "Crash in non-ASCII path",
+            evidence: "Line 12 throws",
+            repro: null,
+            acceptance_criteria: "Fix src/中文文件.ts and test.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: incDiff,
+        incrementalChangedFiles: ["src/a.ts", "src/中文文件.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: [],
+        overruledIds: new Set(),
+      },
+    );
+    expect(missingFromParsedKept.downgraded).toEqual([]);
+    expect(missingFromParsedKept.conclusion.verdict).toBe("BLOCK");
+
+    // File-less blocker (e.g., global build/typecheck failure) is preserved when incremental diff is non-empty
+    const filelessBlockerKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Fix commit broke TypeScript build",
+        findings: [
+          {
+            id: "F22",
+            severity: "blocker",
+            file: null,
+            line: null,
+            claim: "npm run typecheck fails after signature change in src/a.ts",
+            evidence: "tsc reports error in caller src/caller.ts",
+            repro: "npm run typecheck",
+            acceptance_criteria: "Update all callers of changed signature and ensure npm run typecheck passes.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: incDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: [],
+        overruledIds: new Set(),
+      },
+    );
+    expect(filelessBlockerKept.downgraded).toEqual([]);
+    expect(filelessBlockerKept.conclusion.verdict).toBe("BLOCK");
+
+    // Genuine new blocker INSIDE incremental hunk is preserved as BLOCK
+    const inHunkKept = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Regression inside incremental hunk",
+        findings: [
+          {
+            id: "F11",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 55,
+            claim: "Fix introduced crash",
+            evidence: "Line 55 dereferences null",
+            repro: null,
+            acceptance_criteria: "Check null at line 55 and add test.",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: incDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: priorNonBlockerF2,
+        overruledIds: new Set(),
+      },
+    );
+    expect(inHunkKept.downgraded).toEqual([]);
+    expect(inHunkKept.conclusion.verdict).toBe("BLOCK");
+
+    // Downgrading an out-of-scope blocker NEVER hides an unresolved prior blocker
+    const keepsUnresolvedPrior = enforceRoundConvergenceFreeze(
+      {
+        verdict: "BLOCK",
+        head_sha: SHA2,
+        summary: "Only emitted untouched file finding",
+        findings: [
+          {
+            id: "F12",
+            severity: "blocker",
+            file: "src/untouched.ts",
+            line: 5,
+            claim: "Untouched",
+            evidence: "Old code",
+            repro: null,
+            acceptance_criteria: "Fix",
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      {
+        round: 2,
+        lastReviewedSha: SHA1,
+        sameReviewedSha: false,
+        incrementalDiff: incDiff,
+        incrementalChangedFiles: ["src/a.ts"],
+        priorFindings: priorF1,
+        priorNonBlockers: [],
+        overruledIds: new Set(),
+      },
+    );
+    expect(keepsUnresolvedPrior.conclusion.verdict).toBe("BLOCK");
+    expect(keepsUnresolvedPrior.conclusion.findings.some((f) => f.id === "F1" && f.severity === "blocker")).toBe(true);
+    expect(validateReviewerConclusionSemantics(keepsUnresolvedPrior.conclusion, SHA2).ok).toBe(true);
+
+    // Layered display separates blockers (with acceptance_criteria) from non-blocking notes
+    const formatted = formatFindingsForDisplay([
+      {
+        id: "F1",
+        severity: "blocker",
+        file: "src/a.ts",
+        line: 5,
+        claim: "Crash",
+        evidence: "Throws",
+        repro: null,
+        acceptance_criteria: "Handle empty array and add unit test.",
+        prior_id: null,
+      },
+      {
+        id: "F2",
+        severity: "minor",
+        file: "src/b.ts",
+        line: 9,
+        claim: "Rename helper",
+        evidence: "Nit",
+        repro: null,
+        acceptance_criteria: null,
+        prior_id: null,
+      },
+    ]);
+    expect(formatted).toContain("Blockers (must fix");
+    expect(formatted).toContain("acceptance_criteria: Handle empty array and add unit test.");
+    expect(formatted).toContain("Non-blocking notes (major/minor — DO NOT modify");
+    expect(formatted).toContain("[F2] (minor)");
   });
 });
 
@@ -751,6 +1456,8 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
         model: "gpt-6.2-astra",
         effort: "xhigh",
         family: "openai",
+        cliVersion: "1.6.0",
+        promptHash: "abc123def456",
         orcaRunId: "run_1",
         orcaTaskId: "task_1",
         orcaDispatchId: "ctx_1",
@@ -769,6 +1476,7 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
         file: "src/x.ts",
         line: 42,
         claim: "broken",
+        acceptanceCriteria: "Fix broken path and add unit test.",
         status: "open",
         dispute: null,
         rulingReason: null,
@@ -777,11 +1485,127 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
 
       expect(store.getCase("rev-abc")?.status).toBe("block");
       expect(store.listRounds("rev-abc")).toHaveLength(1);
+      expect(store.listRounds("rev-abc")[0]?.cliVersion).toBe("1.6.0");
+      expect(store.listRounds("rev-abc")[0]?.promptHash).toBe("abc123def456");
       expect(store.listFindings("rev-abc", "open")).toHaveLength(1);
+      expect(store.listFindings("rev-abc", "open")[0]?.acceptanceCriteria).toBe(
+        "Fix broken path and add unit test.",
+      );
       expect(store.getSetting("presence")).toBe("resting");
       expect(store.findByShaOrCaseId(SHA2.slice(0, 8))?.caseRecord.caseId).toBe("rev-abc");
     } finally {
       store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-migrates legacy v1 SQLite databases missing cli_version, prompt_hash, and acceptance_criteria columns", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-v1-legacy-"));
+    const dbPath = join(dir, "legacy.sqlite");
+    const legacy = new SqliteV1Store(dbPath);
+    try {
+      // Simulate an older DB schema without the new columns
+      legacy.db.exec("DROP TABLE findings; DROP TABLE rounds;");
+      legacy.db.exec(`
+        CREATE TABLE rounds (
+          case_id TEXT NOT NULL REFERENCES cases(case_id),
+          round INTEGER NOT NULL,
+          head_sha TEXT,
+          trigger TEXT NOT NULL,
+          rule_index INTEGER,
+          reason TEXT NOT NULL,
+          agent TEXT,
+          model TEXT,
+          effort TEXT,
+          family TEXT,
+          orca_run_id TEXT,
+          orca_task_id TEXT,
+          orca_dispatch_id TEXT,
+          terminal_handle TEXT,
+          session_id TEXT,
+          result TEXT,
+          started_at TEXT NOT NULL,
+          ended_at TEXT,
+          PRIMARY KEY (case_id, round)
+        );
+        CREATE TABLE findings (
+          case_id TEXT NOT NULL,
+          finding_id TEXT NOT NULL,
+          first_round INTEGER NOT NULL,
+          last_round INTEGER NOT NULL,
+          severity TEXT NOT NULL,
+          file TEXT,
+          line INTEGER,
+          claim TEXT NOT NULL,
+          status TEXT NOT NULL,
+          dispute TEXT,
+          ruling_reason TEXT,
+          PRIMARY KEY (case_id, finding_id)
+        );
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new SqliteV1Store(dbPath);
+    try {
+      upgraded.upsertCase({
+        caseId: "rev-mig",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "main",
+        worktreePath: "/wt",
+        status: "pass",
+        round: 1,
+        baseSha: SHA1,
+        lastReviewedSha: SHA2,
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-08T00:00:00Z",
+        updatedAt: "2026-12-08T00:00:00Z",
+      });
+      upgraded.upsertRound({
+        caseId: "rev-mig",
+        round: 1,
+        headSha: SHA2,
+        trigger: "manual",
+        ruleIndex: 1,
+        reason: "ok",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        cliVersion: "1.6.0",
+        promptHash: "deadbeef1234",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: null,
+        result: null,
+        startedAt: "2026-12-08T00:00:00Z",
+        endedAt: "2026-12-08T00:01:00Z",
+      });
+      upgraded.upsertFinding({
+        caseId: "rev-mig",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 1,
+        severity: "blocker",
+        file: "src/a.ts",
+        line: 1,
+        claim: "c",
+        acceptanceCriteria: "Add regression test.",
+        status: "open",
+        dispute: null,
+        rulingReason: null,
+      });
+      expect(upgraded.getRound("rev-mig", 1)?.cliVersion).toBe("1.6.0");
+      expect(upgraded.getRound("rev-mig", 1)?.promptHash).toBe("deadbeef1234");
+      expect(upgraded.getFinding("rev-mig", "F1")?.acceptanceCriteria).toBe("Add regression test.");
+    } finally {
+      upgraded.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -999,6 +1823,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
                       claim: "Real null crash",
                       evidence: "Line 1 dereferences null",
                       repro: null,
+                      acceptance_criteria: "Guard null in app.ts and add a unit test.",
                       prior_id: null,
                     },
                     {
@@ -1009,6 +1834,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
                       claim: "Style polish",
                       evidence: "Non-blocking major",
                       repro: null,
+                      acceptance_criteria: null,
                       prior_id: null,
                     },
                     {
@@ -1019,6 +1845,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
                       claim: "Speculative disk full nit",
                       evidence: "Hypothetical ENOSPC",
                       repro: null,
+                      acceptance_criteria: "Handle ENOSPC and test.",
                       prior_id: null,
                     },
                   ],
@@ -1043,6 +1870,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
                       claim: "Speculative disk full nit",
                       evidence: "Still hypothetical",
                       repro: null,
+                      acceptance_criteria: "Handle ENOSPC and test.",
                       prior_id: "F3",
                     },
                   ],
@@ -1122,7 +1950,18 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const checkStore = new SqliteV1Store(dbPath);
       try {
         expect(checkStore.getFinding(caseId, "F1")?.status).toBe("resolved");
+        expect(checkStore.getFinding(caseId, "F1")?.acceptanceCriteria).toBe(
+          "Guard null in app.ts and add a unit test.",
+        );
         expect(checkStore.getFinding(caseId, "F3")?.status).toBe("overruled");
+        const r1Rec = checkStore.getRound(caseId, 1);
+        expect(r1Rec?.cliVersion).toBe(CLI_VERSION);
+        expect(r1Rec?.promptHash).toMatch(/^[0-9a-f]{12}$/);
+        const arbCases = checkStore.listCases({ role: "oracle", kind: "arbitrate" });
+        expect(arbCases.length).toBeGreaterThan(0);
+        const arbRound = checkStore.getRound(arbCases[0]!.caseId, 1);
+        expect(arbRound?.cliVersion).toBe(CLI_VERSION);
+        expect(arbRound?.promptHash).toMatch(/^[0-9a-f]{12}$/);
       } finally {
         checkStore.close();
       }
@@ -1252,4 +2091,184 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("enforces Round 2+ convergence freeze end-to-end and downgrades promoted non-blockers and untouched-file blockers to PASS", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-r2-freeze-"));
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-r2-freeze-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+      writeFileSync(join(dir, "app.ts"), "export const a = 1;\n", "utf8");
+      writeFileSync(join(dir, "untouched.ts"), "export const u = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["checkout", "-b", "feat/freeze-e2e"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "app.ts"), "export const a = 2;\n", "utf8");
+      writeFileSync(join(dir, "untouched.ts"), "export const u = 2;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "feat work"], { cwd: dir, stdio: "ignore" });
+
+      let callNum = 0;
+      const seenSpecs: string[] = [];
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
+        listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+        listAgents: async () => [{ agent: "claude", model: "claude-opus-5-5", state: "working", paneKey: "p1" }],
+        showTerminal: async () => ({ handle: "term_freeze", status: "open", paneKey: "p1" }),
+        closeTerminal: async (handle) => ({ ok: true, handle }),
+        workerRead: async (req) => ({
+          ok: true,
+          dispatchId: req.dispatchId,
+          outcome: "succeeded",
+          workerState: "succeeded",
+          attention: [],
+        }),
+        workerStart: async (req: OrcaWorkerStartRequest) => {
+          callNum += 1;
+          const spec = readFileSync(req.specPath, "utf8");
+          seenSpecs.push(spec);
+          const m = /conclusion_path:\s*`([^`]+)`/.exec(spec);
+          const conclusionPath = m![1]!;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+          if (callNum === 1) {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                verdict: "BLOCK",
+                head_sha: curHead,
+                summary: "R1 found F1 blocker and F2 minor",
+                findings: [
+                  {
+                    id: "F1",
+                    severity: "blocker",
+                    file: "app.ts",
+                    line: 1,
+                    claim: "Wrong constant in app.ts",
+                    evidence: "Expected 3",
+                    repro: null,
+                    acceptance_criteria: "Set a = 3 in app.ts and add unit test.",
+                    prior_id: null,
+                  },
+                  {
+                    id: "F2",
+                    severity: "minor",
+                    file: "untouched.ts",
+                    line: 1,
+                    claim: "Naming nit",
+                    evidence: "Minor naming preference",
+                    repro: null,
+                    acceptance_criteria: null,
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+          } else {
+            // R2 resolves F1, tries to promote untouched F2 to blocker AND flags untouched.ts as new F9
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                verdict: "BLOCK",
+                head_sha: curHead,
+                summary: "F1 fixed, raised F2 and untouched F9",
+                findings: [
+                  {
+                    id: "F2",
+                    severity: "blocker",
+                    file: "untouched.ts",
+                    line: 1,
+                    claim: "Naming nit promoted to blocker",
+                    evidence: "Promoted",
+                    repro: null,
+                    acceptance_criteria: "Rename u.",
+                    prior_id: "F2",
+                  },
+                  {
+                    id: "F9",
+                    severity: "blocker",
+                    file: "untouched.ts",
+                    line: 1,
+                    claim: "Re-scanned untouched file",
+                    evidence: "Not changed in R2",
+                    repro: null,
+                    acceptance_criteria: "Change untouched.ts.",
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: ["F1"],
+              }),
+              "utf8",
+            );
+          }
+          return {
+            ok: true,
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: "run_freeze",
+            taskId: `t_${callNum}`,
+            dispatchId: `d_${callNum}`,
+            terminal: "term_freeze",
+            notes: [],
+          };
+        },
+      };
+
+      const ctx = {
+        cwd: dir,
+        v1DbPath: dbPath,
+        stateDir,
+        pollIntervalMs: 1,
+        orca: fakeOrca,
+        env: { ...process.env, OWLGATE_ACTIVE: undefined, ORCA_TERMINAL_HANDLE: "term_author" },
+      };
+
+      const r1 = await runCli(["review"], ctx);
+      expect(r1.exitCode).toBe(1);
+      const r1Out = formatCliStdout(r1);
+      expect(r1Out).toContain("Blockers (must fix");
+      expect(r1Out).toContain("acceptance_criteria: Set a = 3 in app.ts and add unit test.");
+      expect(r1Out).toContain("Non-blocking notes (major/minor — DO NOT modify");
+      // R1 spec inlined the small source diff
+      expect(seenSpecs[0]).toContain("+export const a = 2;");
+
+      // Fix ONLY app.ts (untouched.ts is NOT modified in R2)
+      writeFileSync(join(dir, "app.ts"), "export const a = 3;\n", "utf8");
+      execFileSync("git", ["add", "app.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
+
+      const r2 = await runCli(["review", "--json"], ctx);
+      expect(r2.exitCode).toBe(0);
+      expect(r2.output.data?.["verdict"]).toBe("PASS");
+      // R2 spec used strict checklist mode: no untouched.ts, includes acceptance_criteria, lists reserved IDs, omits prior minor F2 from open blockers
+      expect(seenSpecs[1]).toContain("Re-Review Mode (Round 2 — Strict Checklist)");
+      expect(seenSpecs[1]).toContain("Reserved Finding IDs (Do Not Reuse for New Findings)");
+      expect(seenSpecs[1]).toContain("`F2`");
+      expect(seenSpecs[1]).toContain("acceptance_criteria: Set a = 3 in app.ts and add unit test.");
+      expect(seenSpecs[1]).not.toContain("`untouched.ts`");
+      expect(seenSpecs[1]).not.toContain("[F2]");
+
+      // Structured convergence_downgrades telemetry persisted on the round result
+      const freezeStore = new SqliteV1Store(dbPath);
+      try {
+        const caseId = String(r2.output.data?.["caseId"]);
+        const r2Rec = freezeStore.getRound(caseId, 2);
+        const parsedRes = JSON.parse(r2Rec?.result ?? "{}") as {
+          convergence_downgrades?: readonly { id: string; reason: string }[];
+        };
+        expect(parsedRes.convergence_downgrades).toEqual([
+          { id: "F2", reason: "promoted_non_blocker" },
+          { id: "F9", reason: "untouched_file" },
+        ]);
+      } finally {
+        freezeStore.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
 });

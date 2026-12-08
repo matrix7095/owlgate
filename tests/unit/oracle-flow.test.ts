@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
+import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
 import { pickOracleModel } from "../../src/kernel/policy.js";
@@ -159,6 +159,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
                   claim: "Suspected bug",
                   evidence: "Line 1",
                   repro: null,
+                  acceptance_criteria: "Fix suspected bug in app.ts and add a regression test.",
                   prior_id: null,
                 },
               ],
@@ -361,6 +362,14 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       try {
         expect(verifyStore.getCase(revCaseId)?.status).toBe("human");
         expect(verifyStore.getFinding(revCaseId, "F1")?.dispute).toBe("Intentional behavior");
+        const planCases = verifyStore.listCases({ role: "oracle", kind: "plan" });
+        const decideCases = verifyStore.listCases({ role: "oracle", kind: "decide" });
+        const arbCases = verifyStore.listCases({ role: "oracle", kind: "arbitrate" });
+        for (const oc of [...planCases, ...decideCases, ...arbCases]) {
+          const rd = verifyStore.getRound(oc.caseId, 1);
+          expect(rd?.cliVersion).toBe(CLI_VERSION);
+          expect(rd?.promptHash).toMatch(/^[0-9a-f]{12}$/);
+        }
       } finally {
         verifyStore.close();
       }
