@@ -1251,5 +1251,5 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });

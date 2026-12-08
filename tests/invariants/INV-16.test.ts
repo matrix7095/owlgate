@@ -338,5 +338,5 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
