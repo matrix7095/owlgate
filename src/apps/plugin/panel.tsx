@@ -193,6 +193,11 @@ const diagStateAtom = atom<{
 
 const draftDirtyAtom = atom<boolean>(false);
 const draftScopeAtom = atom<string>(GLOBAL_SCOPE);
+const draftBaselineAtom = atom<{
+  readonly hostId: string;
+  readonly scopeKey: string;
+  readonly policy: PolicySummaryView;
+} | null>(null);
 const draftEnforceAtom = atom<boolean>(true);
 const draftReviewerFamilyAtom = atom<ReviewerFamilyMode>("prefer_cross");
 const draftOracleFamilyAtom = atom<ReviewerFamilyMode>("prefer_cross");
@@ -455,7 +460,9 @@ function statusTone(status: string): Tone {
   return "neutral";
 }
 
-function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string): void {
+function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string, hostId?: string): void {
+  const effectiveScope = scopeKey ?? (read(settingsScopeAtom) || GLOBAL_SCOPE);
+  const effectiveHost = hostId ?? (read(selectedHostAtom) || "local");
   set(draftEnforceAtom, pol.enforce);
   set(draftReviewerFamilyAtom, normalizeFamilyMode(pol.crossFamily?.reviewer ?? pol.review?.reviewer_family ?? pol.reviewerFamily));
   set(draftOracleFamilyAtom, normalizeFamilyMode(pol.crossFamily?.oracle ?? "prefer_cross"));
@@ -465,7 +472,8 @@ function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string): void {
   set(draftRotateTokensAtom, String(pol.review?.rotate_after_tokens ?? 400_000));
   set(draftOracleAtom, pol.oracleCandidates.map((c) => ({ agent: c.agent, model: c.model, effort: normalizeEffort(c.effort, "xhigh"), ...(c.enabled === false ? { enabled: false } : {}) })));
   set(draftReviewerAtom, pol.reviewerCandidates.map((c) => ({ agent: c.agent, model: c.model, effort: normalizeEffort(c.effort, "high"), ...(c.enabled === false ? { enabled: false } : {}) })));
-  set(draftScopeAtom, scopeKey ?? (read(settingsScopeAtom) || GLOBAL_SCOPE));
+  set(draftScopeAtom, effectiveScope);
+  set(draftBaselineAtom, { hostId: effectiveHost, scopeKey: effectiveScope, policy: pol });
   set(draftDirtyAtom, false);
 }
 
@@ -484,7 +492,7 @@ async function loadScopedPolicy(scopeKey: string, opts: { readonly preserveDirty
     if (res?.policy) {
       set(scopedPolicyAtom, { hostId, scopeKey, policy: res.policy });
       if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
-        syncDraftFromPolicy(res.policy, scopeKey);
+        syncDraftFromPolicy(res.policy, scopeKey, hostId);
       }
       return;
     }
@@ -495,7 +503,7 @@ async function loadScopedPolicy(scopeKey: string, opts: { readonly preserveDirty
   const fallback = read(snapshotAtom)?.policy;
   if (seq === scopedSeq && fallback && (read(selectedHostAtom) || "local") === hostId && (read(settingsScopeAtom) || GLOBAL_SCOPE) === scopeKey) {
     if (!(opts.preserveDirty && read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey)) {
-      syncDraftFromPolicy(fallback, scopeKey);
+      syncDraftFromPolicy(fallback, scopeKey, hostId);
     }
   }
 }
@@ -575,7 +583,7 @@ function applySnapshot(
     set(scopedPolicyAtom, { hostId: nextHost, scopeKey: GLOBAL_SCOPE, policy: next.globalPolicy });
     set(scopedLoadingAtom, false);
     if (hostChanged || !(read(draftDirtyAtom) && read(draftScopeAtom) === GLOBAL_SCOPE)) {
-      syncDraftFromPolicy(next.globalPolicy, GLOBAL_SCOPE);
+      syncDraftFromPolicy(next.globalPolicy, GLOBAL_SCOPE, nextHost);
     }
     return;
   }
@@ -588,7 +596,7 @@ function applySnapshot(
     !scopedMatchesActive &&
     !(read(settingsOpenAtom) && curScope === GLOBAL_SCOPE && read(scopedLoadingAtom))
   ) {
-    syncDraftFromPolicy(next.policy);
+    syncDraftFromPolicy(next.policy, curScope, nextHost);
   }
 }
 
@@ -766,6 +774,7 @@ async function switchHost(
   set(noticeAtom, null);
   set(lastFetchErrorAtom, null);
   set(draftDirtyAtom, false);
+  set(draftBaselineAtom, null);
   set(openPickerAtom, null);
   set(pickerQueryAtom, "");
   const panelCachedModels = cachedModelsByHost.get(target);
@@ -1127,7 +1136,11 @@ export default function Panel() {
   const scopedEntry = read(scopedPolicyAtom);
   const scopeLoading = read(scopedLoadingAtom);
   const scopeMatches = Boolean(scopedEntry && scopedEntry.hostId === hostId && scopedEntry.scopeKey === scopeKey);
-  const activePol = scopeMatches ? scopedEntry!.policy : scopeLoading ? null : (snap?.policy ?? null);
+  const livePol = scopeMatches ? scopedEntry!.policy : scopeLoading ? null : (snap?.policy ?? null);
+  const isDirty = read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey;
+  const draftBase = read(draftBaselineAtom);
+  const draftBaseMatches = Boolean(draftBase && draftBase.hostId === hostId && draftBase.scopeKey === scopeKey);
+  const activePol = isDirty && draftBaseMatches ? draftBase!.policy : livePol;
   const isStaleSnapshot = Boolean(
     read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)),
   );
@@ -1156,11 +1169,14 @@ export default function Panel() {
               : { tone: "success", text: "运行中" };
 
   const draftCheck = validateConfigDraft(activePol);
-  const isDirty = read(draftDirtyAtom) && read(draftScopeAtom) === scopeKey;
   const reviewerFamilyDraft = read(draftReviewerFamilyAtom);
   const oracleFamilyDraft = read(draftOracleFamilyAtom);
 
   const markDraftDirty = () => {
+    const curBase = read(draftBaselineAtom);
+    if ((!curBase || curBase.hostId !== hostId || curBase.scopeKey !== scopeKey) && livePol) {
+      set(draftBaselineAtom, { hostId, scopeKey, policy: livePol });
+    }
     set(draftScopeAtom, scopeKey);
     set(draftDirtyAtom, true);
   };
@@ -1189,12 +1205,13 @@ export default function Panel() {
     set(settingsScopeAtom, nextScope);
     if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
     set(draftDirtyAtom, false);
+    set(draftBaselineAtom, null);
     set(openPickerAtom, null);
     set(pickerQueryAtom, "");
     if (nextScope === GLOBAL_SCOPE && snap?.globalPolicy && !isStaleSnapshot) {
       set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
       set(scopedLoadingAtom, false);
-      syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE);
+      syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE, hostId);
       return;
     }
     set(scopedPolicyAtom, null);
@@ -1215,10 +1232,13 @@ export default function Panel() {
       if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
       if (res?.snapshot) applySnapshot(res.snapshot, false);
       const sameScope = (read(settingsScopeAtom) || GLOBAL_SCOPE) === actionScope;
-      const nextPol = res?.policy ?? res?.snapshot?.policy;
+      const nextPol =
+        res?.policy ??
+        (actionScope === GLOBAL_SCOPE ? res?.snapshot?.globalPolicy : undefined) ??
+        res?.snapshot?.policy;
       if (res?.conflict) {
         if (sameScope) {
-          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
+          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
           else void loadScopedPolicy(actionScope);
         }
         set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
@@ -1226,8 +1246,8 @@ export default function Panel() {
       }
       if (res?.ok) {
         if (sameScope) {
-          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope); }
-          else set(draftDirtyAtom, false);
+          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
+          else { set(draftDirtyAtom, false); set(draftBaselineAtom, null); }
           set(openPickerAtom, null);
         }
         set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
@@ -1453,7 +1473,8 @@ export default function Panel() {
             variant="ghost"
             disabled={isBusy}
             onPress={() => {
-              if (activePol) syncDraftFromPolicy(activePol, scopeKey);
+              const resetPol = livePol ?? activePol;
+              if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId);
               set(openPickerAtom, null);
             }}
           >
@@ -2580,7 +2601,7 @@ export default function Panel() {
                       if (curScope === GLOBAL_SCOPE && snap?.globalPolicy) {
                         set(scopedPolicyAtom, { hostId, scopeKey: GLOBAL_SCOPE, policy: snap.globalPolicy });
                         set(scopedLoadingAtom, false);
-                        syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE);
+                        syncDraftFromPolicy(snap.globalPolicy, GLOBAL_SCOPE, hostId);
                       } else {
                         void loadScopedPolicy(curScope, { preserveDirty: true });
                       }

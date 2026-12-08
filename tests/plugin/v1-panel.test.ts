@@ -73,6 +73,7 @@ function loadV1PanelHarness(
     target: "es2022",
   });
   const atoms = new Map<string, { value: unknown }>();
+  const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
   const fakeOrca = {
     atom: <T,>(kOrInit: unknown, init?: T) => {
       const a = { value: init === undefined ? kOrInit : init };
@@ -95,7 +96,15 @@ function loadV1PanelHarness(
         const fn = requests[method];
         return fn ? fn(payload) : null;
       },
-      on: () => ({ dispose() {} }),
+      on: (event: string, listener: (payload: unknown) => void) => {
+        let set = eventListeners.get(event);
+        if (!set) {
+          set = new Set();
+          eventListeners.set(event, set);
+        }
+        set.add(listener);
+        return { dispose() { set!.delete(listener); } };
+      },
     },
     Badge: "Badge",
     Box: "Box",
@@ -152,7 +161,10 @@ function loadV1PanelHarness(
   );
   const Panel = mod.exports["default"] as () => RenderedNode;
   const setup = mod.exports["setup"] as (ctx: { subscriptions: unknown[] }) => void;
-  return { Panel, setup, atoms, exports: mod.exports };
+  const emit = (event: string, payload: unknown): void => {
+    for (const fn of eventListeners.get(event) ?? []) fn(payload);
+  };
+  return { Panel, setup, emit, atoms, exports: mod.exports };
 }
 
 function makeFakeOrcaApi(hostCall: (method: string, params?: Record<string, unknown>) => Promise<unknown>): OrcaWorkerApi {
@@ -1985,5 +1997,167 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  it("keeps dirty draft baseline and expectHash pinned across pushed snapshots, refreshes, and scoped reloads on local and paired hosts while clean drafts accept H2 (F1 regression)", async () => {
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false, platform: "darwin" },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false, platform: "linux" },
+    ];
+    const makeGlobalPol = (hash: string, maxRounds: number, enforce = true) => ({
+      source: "global" as const,
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      enforce,
+      reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      hashes: { global: hash, repo: null },
+      review: {
+        reviewer_family: "prefer_cross" as const,
+        arbitrate_after: 3,
+        max_rounds: maxRounds,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+    const makeSnap = (
+      hostId: string,
+      pol: ReturnType<typeof makeGlobalPol>,
+      opts: { readonly includeGlobalPolicy?: boolean } = {},
+    ): V1PanelSnapshot => ({
+      hostId,
+      hosts,
+      repos: [{ path: "/repo", name: "repo" }],
+      repoRoot: "/repo",
+      pluginVersion: "1.7.1",
+      cliVersion: "1.7.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: pol,
+      ...(opts.includeGlobalPolicy === false ? {} : { globalPolicy: pol }),
+      refreshedAt: "2026-12-08T10:00:00Z",
+    });
+
+    type UpdateMode = "push" | "refresh" | "scopedReload";
+    for (const hostId of ["local", "env:Gcp"] as const) {
+      for (const mode of ["push", "refresh", "scopedReload"] as readonly UpdateMode[]) {
+        const polH1 = makeGlobalPol("H1", 6, true);
+        const polH2 = makeGlobalPol("H2", 8, true);
+        let serverPol = polH1;
+        const includeGlobalPolicy = mode !== "scopedReload";
+        const savedPayloads: Array<{ expectHash?: string; patch?: Record<string, unknown> }> = [];
+
+        const h = loadV1PanelHarness({
+          "v1.workspaceHost": () => ({ hostId, workspaceId: "ws-1", repoRoot: "/repo" }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { cachedOnly?: boolean };
+            if (req.cachedOnly) return null;
+            return makeSnap(hostId, serverPol, { includeGlobalPolicy });
+          },
+          "v1.models.list": () => ({ ok: true, hostId, models: [] }),
+          "v1.config.show": () => ({ ok: true, scope: "global", policy: serverPol }),
+          "v1.config.save": (p) => {
+            const req = p as { expectHash?: string; patch?: Record<string, unknown> };
+            savedPayloads.push(req);
+            if (req.expectHash !== serverPol.hashes.global) {
+              return {
+                ok: false,
+                conflict: true,
+                error: "POLICY_CONFLICT",
+                policy: serverPol,
+                snapshot: makeSnap(hostId, serverPol, { includeGlobalPolicy }),
+              };
+            }
+            return {
+              ok: true,
+              policy: serverPol,
+              snapshot: makeSnap(hostId, serverPol, { includeGlobalPolicy }),
+            };
+          },
+        });
+        h.setup({ subscriptions: [] });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+        // Open Settings (global scope with H1, max_rounds=6)
+        (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+        // Edit ONLY enforce (true -> false)
+        (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+
+        // Concurrent external writer updates disk to H2 with max_rounds=8
+        serverPol = polH2;
+        if (mode === "push") {
+          h.emit("v1.snapshot.updated", makeSnap(hostId, polH2, { includeGlobalPolicy }));
+        } else if (mode === "refresh") {
+          (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
+        } else {
+          // Force refresh without snapshot.globalPolicy triggers loadScopedPolicy(GLOBAL_SCOPE, { preserveDirty: true })
+          (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
+        }
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+        // Click Save -> MUST send expectHash=H1 and ONLY { enforce: false } (NEVER max_rounds: 6!)
+        (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+        expect(savedPayloads).toHaveLength(1);
+        expect(savedPayloads[0]?.expectHash).toBe("H1");
+        expect(savedPayloads[0]?.patch).toEqual({ enforce: false });
+        // Conflict response reconciled the draft to H2 (max_rounds=8, enforce=true)
+        const maxRoundsInput = findNodes(h.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
+        expect(maxRoundsInput.props["value"]).toBe("8");
+        expect(collectText(h.Panel())).toContain("POLICY_CONFLICT");
+
+        // Now with a CLEAN draft, receiving H3 (max_rounds=10) updates both the draft and expected hash!
+        const polH3 = makeGlobalPol("H3", 10, true);
+        serverPol = polH3;
+        if (mode === "push") {
+          h.emit("v1.snapshot.updated", makeSnap(hostId, polH3, { includeGlobalPolicy }));
+        } else {
+          (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
+        }
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+        const cleanMaxRounds = findNodes(h.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
+        expect(cleanMaxRounds.props["value"]).toBe("10");
+
+        // Editing enforce on the clean H3 draft sends expectHash=H3 and only { enforce: false }
+        (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+        (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+        expect(savedPayloads).toHaveLength(2);
+        expect(savedPayloads[1]?.expectHash).toBe("H3");
+        expect(savedPayloads[1]?.patch).toEqual({ enforce: false });
+      }
+    }
+
+    // Also verify discarding ("撤销") a dirty H1 draft after H2 arrives reconciles to H2 (max_rounds=8)
+    const polH1 = makeGlobalPol("H1", 6, true);
+    const polH2 = makeGlobalPol("H2", 8, true);
+    const hDiscard = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo" }),
+      "v1.snapshot": (p) => ((p as { cachedOnly?: boolean } | undefined)?.cachedOnly ? null : makeSnap("local", polH1)),
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+    });
+    hDiscard.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    (findNodes(hDiscard.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    (findNodes(hDiscard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    hDiscard.emit("v1.snapshot.updated", makeSnap("local", polH2));
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    (findNodes(hDiscard.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!.props["onPress"] as () => void)();
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    const afterDiscardInput = findNodes(hDiscard.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
+    expect(afterDiscardInput.props["value"]).toBe("8");
   });
 });
