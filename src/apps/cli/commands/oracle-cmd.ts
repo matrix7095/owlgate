@@ -411,7 +411,9 @@ export async function runOracleArbitration(input: {
   const reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFamSuffix =
     oracleMode === "prefer_cross" && pick.crossFamily === false
-      ? `（无可用跨家族模型，已用同家族 ${pick.model}）`
+      ? pick.family === "unknown"
+        ? `（未能确认跨家族，已选用未知家族 ${pick.model}）`
+        : `（无可用跨家族模型，已用同家族 ${pick.model}）`
       : "";
   const dispatched = await dispatchOracleSession({
     orca: input.orca,
@@ -636,7 +638,8 @@ export async function handleOracle(
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   const { orca, isFake } = buildOrcaPort(ctx, repoRoot);
   const stateDir = ctx.stateDir ?? defaultV1StateDir();
-  const fromTerminal = stringFlag(args.flags, "from") ?? process.env["ORCA_TERMINAL_HANDLE"]?.trim();
+  const explicitFrom = stringFlag(args.flags, "from");
+  const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
   const timeoutRaw = stringFlag(args.flags, "timeout");
   const timeoutOverride = timeoutRaw ? Number.parseFloat(timeoutRaw) : undefined;
 
@@ -657,7 +660,7 @@ export async function handleOracle(
         return errorOutput("oracle plan", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
       const available = await listAvailableModels(orca);
-      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
+      const { authorFamily } = await resolveAuthor(ctx, explicitFrom);
       const pick = pickOracleModel(loadedPolicy.policy, available, { authorFamily });
       const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
       if (!pick) {
@@ -751,7 +754,9 @@ export async function handleOracle(
       });
       const sameFamNote =
         oracleMode === "prefer_cross" && pick.crossFamily === false
-          ? ` [已用同家族 ${pick.model}]`
+          ? pick.family === "unknown"
+            ? ` [未知家族 ${pick.model}]`
+            : ` [已用同家族 ${pick.model}]`
           : "";
       return {
         exitCode: approved ? 0 : 1,
@@ -796,7 +801,7 @@ export async function handleOracle(
         return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPolicy.error, 2);
       }
       const available = await listAvailableModels(orca);
-      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
+      const { authorFamily } = await resolveAuthor(ctx, explicitFrom);
       const pick = pickOracleModel(loadedPolicy.policy, available, { authorFamily });
       const oracleMode = resolveCrossFamilyConfig(loadedPolicy.policy).oracle;
       if (!pick) {
@@ -880,7 +885,9 @@ export async function handleOracle(
       });
       const sameFamNote =
         oracleMode === "prefer_cross" && pick.crossFamily === false
-          ? ` [已用同家族 ${pick.model}]`
+          ? pick.family === "unknown"
+            ? ` [未知家族 ${pick.model}]`
+            : ` [已用同家族 ${pick.model}]`
           : "";
       return {
         exitCode: decided ? 0 : 3,
@@ -896,7 +903,7 @@ export async function handleOracle(
         return errorOutput("oracle arbitrate", "MISSING_CASE_ID", "Usage: owlgate oracle arbitrate <case_id>", 2);
       }
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
-      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
+      const { authorFamily } = await resolveAuthor(ctx, explicitFrom);
       const arb = await runOracleArbitration({
         reviewCaseId: target,
         repoRoot,
@@ -951,7 +958,8 @@ export async function handleV1Dispute(
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   const { orca, isFake } = buildOrcaPort(ctx, repoRoot);
-  const fromTerminal = stringFlag(args.flags, "from") ?? process.env["ORCA_TERMINAL_HANDLE"]?.trim();
+  const explicitFrom = stringFlag(args.flags, "from");
+  const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
 
   try {
     const reviewCase = store.getCase(caseId);
@@ -983,7 +991,7 @@ export async function handleV1Dispute(
     const shouldArbitrate = boolFlag(args.flags, "arbitrate") || reviewCase.round >= threshold;
     if (shouldArbitrate) {
       const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
-      const { authorFamily } = await resolveAuthor(ctx, fromTerminal);
+      const { authorFamily } = await resolveAuthor(ctx, explicitFrom);
       const arb = await runOracleArbitration({
         reviewCaseId: caseId,
         repoRoot,

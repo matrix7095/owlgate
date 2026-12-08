@@ -45,6 +45,7 @@ import {
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
   resolveAuthor,
+  resolvePolicyDiffForBase,
   resolveReviewBaseSha,
   resolveSessionIdForTerminal,
   SKIP_ESCAPE_COMMAND,
@@ -322,7 +323,13 @@ export async function handleReview(
     const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const riskAssessment = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const changedPaths = changedFiles.map((f) => f.path);
+    const policyDiff = resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, policy);
+    const riskAssessment = assessRisk(
+      { changedPaths, ...(policyDiff ? { policyDiff } : {}) },
+      l2Rules,
+      glob,
+    );
 
     const installed = await orca.listInstalledAgents();
     const available: AvailableModel[] = [];
@@ -332,9 +339,9 @@ export async function handleReview(
         available.push({ agent: m.agent, model: m.model, family: m.family });
       }
     }
-    const fromTerminal =
-      stringFlag(args.flags, "from") ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
-    const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, fromTerminal);
+    const explicitFrom = stringFlag(args.flags, "from");
+    const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
+    const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
 
     const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
     const reusableCase = latestBranchCase?.status === "block" ? latestBranchCase : null;

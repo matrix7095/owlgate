@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { validateOwlGatePolicy, type OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
+import { POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
 import {
   getMergeBase,
   resolveCurrentBranch,
@@ -11,6 +14,7 @@ import {
 } from "../../../adapters/git/index.js";
 import { listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { inferAuthorFamily, type ChangedFileStat } from "../../../kernel/policy.js";
+import type { PolicyRelaxationInput } from "../../../kernel/risk.js";
 import type { OrcaPort, OrcaWorkerReadResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
 import type { CliRuntimeContext } from "../context.js";
 
@@ -181,9 +185,23 @@ export async function resolveSessionIdForTerminal(
   }
 }
 
+async function lookupPaneForHandle(
+  ctx: Pick<CliRuntimeContext, "orca"> & { readonly cwd?: string },
+  handle: string,
+): Promise<string | undefined> {
+  try {
+    const info = ctx.orca?.showTerminal
+      ? await ctx.orca.showTerminal(handle)
+      : await new OrcaCliPort(ctx.cwd ? { defaultCwd: ctx.cwd } : {}).showTerminal(handle);
+    return info?.paneKey?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function resolveAuthor(
   ctx: Pick<CliRuntimeContext, "orca" | "env"> & { readonly cwd?: string },
-  fromTerminal?: string,
+  explicitFromTerminal?: string,
 ): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
   let agents: readonly OrcaWorktreeAgent[] = [];
   if (ctx.orca?.listAgents) {
@@ -201,16 +219,12 @@ export async function resolveAuthor(
   }
   if (agents.length === 0) return { authorAgent: null, authorFamily: null };
   const env = ctx.env ?? process.env;
-  let callerPane = env["ORCA_PANE_KEY"]?.trim();
-  const handle = fromTerminal?.trim() || env["ORCA_TERMINAL_HANDLE"]?.trim();
-  if (!callerPane && handle) {
-    try {
-      const info = ctx.orca?.showTerminal
-        ? await ctx.orca.showTerminal(handle)
-        : await new OrcaCliPort(ctx.cwd ? { defaultCwd: ctx.cwd } : {}).showTerminal(handle);
-      callerPane = info?.paneKey?.trim();
-    } catch {
-    }
+  const explicit = explicitFromTerminal?.trim();
+  let callerPane = explicit ? await lookupPaneForHandle(ctx, explicit) : undefined;
+  if (!callerPane) callerPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
+  if (!callerPane) {
+    const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim();
+    if (envHandle && envHandle !== explicit) callerPane = await lookupPaneForHandle(ctx, envHandle);
   }
   const matched =
     (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
@@ -218,4 +232,36 @@ export async function resolveAuthor(
     agents[0];
   const authorAgent = matched?.agent ?? null;
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
+}
+
+export function resolvePolicyDiffForBase(
+  repoRoot: string,
+  baseSha: string | null,
+  changedPaths: readonly string[],
+  headPolicy: OwlGatePolicy,
+): PolicyRelaxationInput | undefined {
+  if (!changedPaths.some((p) => p.replace(/^\/+/, "").replace(/\\/g, "/") === POLICY_REL_PATH)) {
+    return undefined;
+  }
+  let raw: string | null = null;
+  if (baseSha) {
+    try {
+      raw = runGitRaw(repoRoot, ["show", `${baseSha}:${POLICY_REL_PATH}`]);
+    } catch {
+      raw = null;
+    }
+  }
+  if (raw === null) {
+    const defPath = existsSync(join(repoRoot, "policy", "default.yaml"))
+      ? join(repoRoot, "policy", "default.yaml")
+      : resolvePackagedAsset("policy", "default.yaml");
+    if (defPath && existsSync(defPath)) raw = readFileSync(defPath, "utf8");
+  }
+  if (!raw) return undefined;
+  try {
+    const checked = validateOwlGatePolicy(parseYaml(raw));
+    return checked.ok ? { previous: checked.value, next: headPolicy } : undefined;
+  } catch {
+    return undefined;
+  }
 }

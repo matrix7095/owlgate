@@ -48,11 +48,10 @@ function mergePolicyPatch(
     }
     next["roles"] = existingRoles;
   }
-  if (isPlainObject(patch["cross_family"])) {
-    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
-    if (patch["cross_family"]["reviewer"] !== undefined) cf["reviewer"] = patch["cross_family"]["reviewer"];
-    if (patch["cross_family"]["oracle"] !== undefined) cf["oracle"] = patch["cross_family"]["oracle"];
-    next["cross_family"] = cf;
+  if (patch["cross_family"] !== undefined) {
+    next["cross_family"] = isPlainObject(patch["cross_family"])
+      ? { ...(isPlainObject(next["cross_family"]) ? next["cross_family"] : {}), ...patch["cross_family"] }
+      : patch["cross_family"];
   }
   if (isPlainObject(patch["review"])) {
     const existingReview = isPlainObject(next["review"]) ? { ...next["review"] } : {};

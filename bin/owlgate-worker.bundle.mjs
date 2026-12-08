@@ -12239,6 +12239,7 @@ function assessRisk(input, rules, glob) {
 }
 
 // src/apps/cli/commands/review-helpers.ts
+var import_yaml3 = __toESM(require_dist(), 1);
 import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
 import { join as join6 } from "node:path";
 
@@ -12422,6 +12423,30 @@ function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   }
   return out;
 }
+function resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, headPolicy) {
+  if (!changedPaths.some((p) => p.replace(/^\/+/, "").replace(/\\/g, "/") === POLICY_REL_PATH)) {
+    return void 0;
+  }
+  let raw = null;
+  if (baseSha) {
+    try {
+      raw = runGitRaw(repoRoot, ["show", `${baseSha}:${POLICY_REL_PATH}`]);
+    } catch {
+      raw = null;
+    }
+  }
+  if (raw === null) {
+    const defPath = existsSync5(join6(repoRoot, "policy", "default.yaml")) ? join6(repoRoot, "policy", "default.yaml") : resolvePackagedAsset("policy", "default.yaml");
+    if (defPath && existsSync5(defPath)) raw = readFileSync4(defPath, "utf8");
+  }
+  if (!raw) return void 0;
+  try {
+    const checked = validateOwlGatePolicy2((0, import_yaml3.parse)(raw));
+    return checked.ok ? { previous: checked.value, next: headPolicy } : void 0;
+  } catch {
+    return void 0;
+  }
+}
 
 // src/apps/shared/review-gate.ts
 function formatReviewDenyMessage(headSha) {
@@ -12473,7 +12498,13 @@ function evaluateLocalReviewGate(input) {
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();
       const l2Rules = loadBundledL2Rules(repoRoot);
-      const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+      const changedPaths = changedFiles.map((f) => f.path);
+      const policyDiff = resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, policyRes.policy);
+      const risk = assessRisk(
+        { changedPaths, ...policyDiff ? { policyDiff } : {} },
+        l2Rules,
+        glob
+      );
       const decision = decide(
         policyRes.policy,
         {
@@ -13805,7 +13836,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 import { basename as basename3 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
-var import_yaml3 = __toESM(require_dist(), 1);
+var import_yaml4 = __toESM(require_dist(), 1);
 import { existsSync as existsSync9, mkdirSync as mkdirSync4, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename as basename2, dirname as dirname5, join as join9 } from "node:path";
 
@@ -14270,7 +14301,7 @@ function saveLocalPolicyPatch(repoPath, patch) {
     const policyPath = join9(repoRoot, POLICY_REL_PATH);
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
-    const baseObj = existsSync9(policyPath) ? (0, import_yaml3.parse)(readFileSync7(policyPath, "utf8")) ?? {} : structuredClone(loaded.policy);
+    const baseObj = existsSync9(policyPath) ? (0, import_yaml4.parse)(readFileSync7(policyPath, "utf8")) ?? {} : structuredClone(loaded.policy);
     const nextObj = structuredClone(baseObj);
     if (typeof patch.enforce === "boolean") {
       nextObj["enforce"] = patch.enforce;
@@ -14314,7 +14345,7 @@ function saveLocalPolicyPatch(repoPath, patch) {
       return { ok: false, error: `\u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF1A${detail}` };
     }
     mkdirSync4(dirname5(policyPath), { recursive: true });
-    writeFileSync3(policyPath, (0, import_yaml3.stringify)(nextObj), "utf8");
+    writeFileSync3(policyPath, (0, import_yaml4.stringify)(nextObj), "utf8");
     return { ok: true, path: policyPath };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

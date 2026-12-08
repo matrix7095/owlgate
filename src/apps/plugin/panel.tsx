@@ -1644,7 +1644,9 @@ export default function Panel() {
     const matchedLabel = matchedRule
       ? fallbackRuleDisplay(matchedRule).title
       : typeof res.ruleIndex === "number"
-        ? `规则 #${res.ruleIndex + 1}`
+        ? res.ruleIndex >= 0
+          ? `规则 #${res.ruleIndex + 1}`
+          : "内核 L2 强制"
         : "默认规则";
     const testIcon =
       res.agent && res.model ? modelIconPath(res.agent, res.model, isDarkTheme) : null;

@@ -10,14 +10,10 @@ import {
   resolveRepoRoot,
   runGitRaw,
 } from "../../../adapters/git/index.js";
-import {
-  discoverOrcaModelCatalog,
-  listOrcaWorktreeAgents,
-} from "../../../adapters/orca-cli/index.js";
+import { discoverOrcaModelCatalog } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
-  inferAuthorFamily,
   totalLinesChanged,
   type AvailableModel,
   type ChangedFileStat,
@@ -25,9 +21,9 @@ import {
   type PolicyEvent,
 } from "../../../kernel/policy.js";
 import { assessRisk } from "../../../kernel/risk.js";
-import type { OrcaWorktreeAgent } from "../../../ports/orca.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { resolveAuthor } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 
@@ -157,39 +153,6 @@ async function resolveAvailableModels(ctx: CliRuntimeContext): Promise<readonly 
   }
 }
 
-async function resolveAuthor(
-  ctx: CliRuntimeContext,
-): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
-  let agents: readonly OrcaWorktreeAgent[] = [];
-  if (ctx.orca?.listAgents) {
-    try {
-      agents = await ctx.orca.listAgents("current");
-    } catch {
-      agents = [];
-    }
-  } else {
-    try {
-      agents = listOrcaWorktreeAgents("current");
-    } catch {
-      agents = [];
-    }
-  }
-
-  if (agents.length === 0) {
-    return { authorAgent: null, authorFamily: null };
-  }
-
-  const callerPane = process.env["ORCA_PANE_KEY"]?.trim();
-  const matched =
-    (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined) ??
-    agents.find((a) => a.state === "working") ??
-    agents[0];
-
-  const authorAgent = matched?.agent ?? null;
-  const authorFamily = inferAuthorFamily(authorAgent, matched?.model ?? null);
-  return { authorAgent, authorFamily };
-}
-
 function decisionToPayloadFields(decision: PolicyDecision): Record<string, unknown> {
   if (decision.action === "review" || decision.action === "arbitrate") {
     return {
@@ -213,7 +176,12 @@ function decisionToPayloadFields(decision: PolicyDecision): Record<string, unkno
 
 function buildHumanSummary(data: Record<string, unknown>): string {
   const action = typeof data["action"] === "string" ? data["action"] : "unknown";
-  const ruleIndex = typeof data["ruleIndex"] === "number" ? `#${data["ruleIndex"]}` : "无";
+  const ruleIndex =
+    typeof data["ruleIndex"] === "number"
+      ? data["ruleIndex"] >= 0
+        ? `#${data["ruleIndex"]}`
+        : "内核L2强制"
+      : "无";
   const reason = typeof data["reason"] === "string" ? data["reason"] : "";
   const agent = typeof data["agent"] === "string" ? data["agent"] : null;
   const model = typeof data["model"] === "string" ? data["model"] : null;

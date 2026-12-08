@@ -319,6 +319,8 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
           "  arbitrate_after: 1",
           "  max_rounds: 6",
           "rules:",
+          "  - when: { risk: L2 }",
+          "    then: { action: human }",
           "  - default:",
           "    then: { action: review }",
         ].join("\n"),

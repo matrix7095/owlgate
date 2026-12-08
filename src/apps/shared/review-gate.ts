@@ -15,6 +15,7 @@ import { decide, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles,
+  resolvePolicyDiffForBase,
   resolveReviewBaseSha,
 } from "../cli/commands/review-helpers.js";
 
@@ -106,7 +107,13 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
       const glob = new PicomatchGlobMatcher();
       const l2Rules = loadBundledL2Rules(repoRoot);
-      const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+      const changedPaths = changedFiles.map((f) => f.path);
+      const policyDiff = resolvePolicyDiffForBase(repoRoot, baseSha, changedPaths, policyRes.policy);
+      const risk = assessRisk(
+        { changedPaths, ...(policyDiff ? { policyDiff } : {}) },
+        l2Rules,
+        glob,
+      );
       const decision = decide(
         policyRes.policy,
         {

@@ -612,4 +612,25 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
     );
     expect(l2Dec).toEqual(expect.objectContaining({ action: "human", ruleIndex: -1 }));
   });
+
+  it("prioritizes explicit --from handle over ORCA_PANE_KEY (F2) and detects .owlgate/policy.yaml oracle relaxation at entry points (F1)", async () => {
+    const { resolveAuthor, resolvePolicyDiffForBase } = await import("../../src/apps/cli/commands/review-helpers.js");
+    const auth = await resolveAuthor(
+      {
+        orca: {
+          listAgents: async () => [{ agent: "claude", paneKey: "p0" }, { agent: "codex", paneKey: "p1" }],
+          showTerminal: async () => ({ handle: "t1", status: "running", paneKey: "p1" }),
+        },
+        env: { ORCA_PANE_KEY: "p0" },
+      },
+      "t1",
+    );
+    expect(auth.authorFamily).toBe("openai");
+
+    const relaxedPolicy: OwlGatePolicy = { ...BASE_POLICY, cross_family: { reviewer: "prefer_cross", oracle: "any" } };
+    const diff = resolvePolicyDiffForBase(process.cwd(), null, [".owlgate/policy.yaml"], relaxedPolicy);
+    expect(diff).toBeDefined();
+    const risk = assessRisk({ changedPaths: [".owlgate/policy.yaml"], ...(diff ? { policyDiff: diff } : {}) }, loadBundledL2Rules(process.cwd()), glob);
+    expect(risk.tier).toBe("L2");
+  });
 });

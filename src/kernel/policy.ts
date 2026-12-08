@@ -479,7 +479,9 @@ export function decideArbitration(
   const mode = resolveCrossFamilyConfig(policy).oracle;
   const fullReason =
     mode === "prefer_cross" && pick.crossFamily === false
-      ? `${reason}；无可用跨家族模型，已用同家族 ${pick.model}`
+      ? pick.family === "unknown"
+        ? `${reason}；未能确认跨家族，已选用未知家族 ${pick.model}`
+        : `${reason}；无可用跨家族模型，已用同家族 ${pick.model}`
       : reason;
   return {
     action: "arbitrate",
