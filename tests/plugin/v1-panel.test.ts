@@ -15,6 +15,7 @@ import {
   buildV1PanelSnapshot,
   jumpToV1Session,
   SESSION_MISSING_MESSAGE,
+  type PolicySummaryView,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
@@ -3150,5 +3151,259 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     ]);
     expect(selGcpSecond.props["value"]).toBe("/worktrees/app/second");
     expect(collectText(h.Panel())).toContain("second/.owlgate/policy.yaml");
+  });
+
+  it("F1 & F2 (rev-a9f7d146): keeps active workspace separate from Settings scope on refresh/save and binds guarded save/unset/promote to baseline effective file", async () => {
+    const mkPol = (
+      repoLayer: string,
+      maxRounds: number,
+      repoHash: string,
+      globalHash = "h-global",
+    ): PolicySummaryView => ({
+      source: "repo",
+      path: repoLayer,
+      enforce: true,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: maxRounds,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 15,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+      fieldSources: { enforce: "default", "review.max_rounds": "repo" },
+      hashes: { global: globalHash, repo: repoHash },
+    });
+
+    const aChildPol = mkPol("/branches/a-child/.owlgate/policy.yaml", 6, "h-shared");
+    const aPrimaryPol = mkPol("/repos/a-primary/.owlgate/policy.yaml", 6, "h-shared");
+    const bPol = mkPol("/repos/b/.owlgate/policy.yaml", 4, "h-b");
+    const globalPol: PolicySummaryView = {
+      ...aChildPol,
+      source: "global",
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null },
+      fieldSources: { enforce: "global" },
+      hashes: { global: "h-global", repo: null },
+    };
+
+    let aChildExists = true;
+    const mkSnap = (hostId: string): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repos: [
+        aChildExists
+          ? { path: "/branches/a-child", name: "proj-a", aliasPaths: ["/repos/a-primary"], hasOverride: true }
+          : { path: "/repos/a-primary", name: "proj-a", aliasPaths: ["/branches/a-child"], hasOverride: true },
+        { path: "/repos/b", name: "proj-b", hasOverride: true },
+      ],
+      repoRoot: "/branches/a-child",
+      pluginVersion: "1.9.0",
+      cliVersion: "1.9.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: hostId === "local" ? "/usr/local/bin/owlgate" : null,
+      connection: hostId === "local" ? "本机 CLI" : "配对环境 Gcp",
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: aChildExists ? aChildPol : aPrimaryPol,
+      globalPolicy: globalPol,
+      refreshedAt: "2026-12-08T00:00:00Z",
+    });
+
+    const snapReqs: Array<{ hostId?: string; repoRoot?: string | null; force?: boolean }> = [];
+    const saveReqs: Array<Record<string, unknown>> = [];
+    const unsetReqs: Array<Record<string, unknown>> = [];
+    const promoteReqs: Array<Record<string, unknown>> = [];
+
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-a-child", repoRoot: "/branches/a-child" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; force?: boolean };
+        snapReqs.push(req);
+        return mkSnap(req.hostId ?? "local");
+      },
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+      "diagnostics.list": () => ({ entries: [], reportText: "" }),
+      "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
+      "v1.config.show": (p) => {
+        const req = (p ?? {}) as { scope?: string; repoRoot?: string | null };
+        if (req.scope === "global") return { ok: true, scope: "global", policy: globalPol };
+        if (req.repoRoot === "/repos/b") return { ok: true, scope: "repo", policy: bPol };
+        return { ok: true, scope: "repo", policy: aChildExists ? aChildPol : aPrimaryPol };
+      },
+      "v1.config.save": (p) => {
+        const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; expectPath?: string };
+        saveReqs.push(req);
+        const actualPath =
+          req.repoRoot === "/repos/b"
+            ? "/repos/b/.owlgate/policy.yaml"
+            : aChildExists
+              ? "/branches/a-child/.owlgate/policy.yaml"
+              : "/repos/a-primary/.owlgate/policy.yaml";
+        if (req.expectPath && req.expectPath !== actualPath) {
+          return {
+            ok: false,
+            conflict: true,
+            error: "策略目标文件已变更，已重新读取当前有效策略",
+            policy: aPrimaryPol,
+            snapshot: mkSnap(req.hostId ?? "local"),
+          };
+        }
+        return {
+          ok: true,
+          policy: req.repoRoot === "/repos/b" ? bPol : aChildExists ? aChildPol : aPrimaryPol,
+          snapshot: mkSnap(req.hostId ?? "local"),
+        };
+      },
+      "v1.config.unset": (p) => {
+        const req = (p ?? {}) as { hostId?: string; expectPath?: string };
+        unsetReqs.push(req);
+        if (req.expectPath && !aChildExists && req.expectPath.includes("a-child")) {
+          return {
+            ok: false,
+            conflict: true,
+            error: "策略目标文件已变更，已重新读取当前有效策略",
+            policy: aPrimaryPol,
+            snapshot: mkSnap(req.hostId ?? "local"),
+          };
+        }
+        return { ok: true, policy: aPrimaryPol, snapshot: mkSnap(req.hostId ?? "local") };
+      },
+      "v1.config.promote": (p) => {
+        const req = (p ?? {}) as { hostId?: string; expectRepoPath?: string };
+        promoteReqs.push(req);
+        if (req.expectRepoPath && !aChildExists && req.expectRepoPath.includes("a-child")) {
+          return {
+            ok: false,
+            conflict: true,
+            error: "策略目标文件已变更，已重新读取当前有效策略",
+            policy: aPrimaryPol,
+            snapshot: mkSnap(req.hostId ?? "local"),
+          };
+        }
+        return { ok: true, policy: aPrimaryPol, snapshot: mkSnap(req.hostId ?? "local") };
+      },
+    });
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+
+    h.setup({ subscriptions: [] });
+    await flush();
+    selectMainTab(h.Panel(), "settings");
+    await flush();
+
+    // F1: select project B in Settings and trigger manual refresh -> v1.snapshot must NOT send /repos/b as active workspace!
+    const selB = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selB.props["onChange"] as (v: string) => void)("/repos/b");
+    await flush();
+    snapReqs.length = 0;
+    const refreshBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("刷新"))[0]!;
+    await (refreshBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(snapReqs).toEqual([expect.objectContaining({ hostId: "local", repoRoot: "/branches/a-child", force: true })]);
+
+    // Switch back to A -> A still targets /branches/a-child
+    const selA = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((selA.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
+      "__global__",
+      "/branches/a-child",
+      "/repos/b",
+    ]);
+    (selA.props["onChange"] as (v: string) => void)("/branches/a-child");
+    await flush();
+
+    // F2 (dirty child save after branch switch removes child override while primary has identical bytes):
+    const expandAdv = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
+    if (expandAdv) {
+      (expandAdv.props["onPress"] as () => void)();
+      await flush();
+    }
+    const maxRoundsInput = findNodes(
+      h.Panel(),
+      (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "6",
+    )[0]!;
+    (maxRoundsInput.props["onChange"] as (v: string) => void)("9");
+    await flush();
+
+    // Remove child override and push rebound snapshot (dirty draft stays pinned to /branches/a-child with child baseline)
+    aChildExists = false;
+    h.emit("v1.snapshot.updated", mkSnap("local"));
+    await flush();
+
+    // Submitting Save sends expectPath=/branches/a-child/.owlgate/policy.yaml -> rejected with conflict, panel rebinds cleanly to /repos/a-primary with fresh baseline (save disabled)
+    const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    await (saveBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(saveReqs[0]).toEqual(
+      expect.objectContaining({
+        repoRoot: "/branches/a-child",
+        expectHash: "h-shared",
+        expectPath: "/branches/a-child/.owlgate/policy.yaml",
+      }),
+    );
+    const treeAfterConflict = h.Panel();
+    expect(collectText(treeAfterConflict)).toContain("策略目标文件已变更");
+    const selAfterConflict = findNodes(treeAfterConflict, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect(selAfterConflict.props["value"]).toBe("/repos/a-primary");
+    expect(findNodes(treeAfterConflict, (n) => n.type === "Button" && collectText(n) === "保存")).toHaveLength(0);
+
+    // F2 (guarded unset & promote send expectPath / expectRepoPath and rebind on conflict):
+    aChildExists = true;
+    h.emit("v1.snapshot.updated", mkSnap("local"));
+    await flush();
+    const selChildAgain = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selChildAgain.props["onChange"] as (v: string) => void)("/branches/a-child");
+    await flush();
+    // Child disappears before user clicks 恢复继承
+    aChildExists = false;
+    const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
+    await (unsetBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(unsetReqs[0]).toEqual(
+      expect.objectContaining({
+        repoRoot: "/branches/a-child",
+        expectHash: "h-shared",
+        expectPath: "/branches/a-child/.owlgate/policy.yaml",
+      }),
+    );
+    expect(
+      findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["value"],
+    ).toBe("/repos/a-primary");
+
+    // Promote also passes expectRepoPath and rebinds on conflict
+    aChildExists = true;
+    h.emit("v1.snapshot.updated", mkSnap("local"));
+    await flush();
+    const selChildForProm = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selChildForProm.props["onChange"] as (v: string) => void)("/branches/a-child");
+    await flush();
+    aChildExists = false;
+    const promoteBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!;
+    await (promoteBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(promoteReqs[0]).toEqual(
+      expect.objectContaining({
+        repoRoot: "/branches/a-child",
+        expectRepoHash: "h-shared",
+        expectGlobalHash: "h-global",
+        expectRepoPath: "/branches/a-child/.owlgate/policy.yaml",
+      }),
+    );
+    expect(
+      findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["value"],
+    ).toBe("/repos/a-primary");
   });
 });

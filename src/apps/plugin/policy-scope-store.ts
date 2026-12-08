@@ -145,11 +145,16 @@ type LocalMutationResult =
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
 
 const CONFLICT_MESSAGE = "文件已被其他地方修改，已重新读取";
+const TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
 
 function mapWriteResult(res: ReturnType<typeof applyPolicyPatch>): LocalMutationResult {
   if (res.ok) return { ok: true, path: res.path };
   return res.code === "POLICY_CONFLICT"
-    ? { ok: false, conflict: true, error: CONFLICT_MESSAGE }
+    ? {
+        ok: false,
+        conflict: true,
+        error: res.error.startsWith("Policy target changed") ? TARGET_CONFLICT_MESSAGE : CONFLICT_MESSAGE,
+      }
     : { ok: false, error: res.error };
 }
 
@@ -181,6 +186,7 @@ export function saveLocalScopedPolicyPatch(opts: {
   readonly repoRoot: string | null;
   readonly patch: PolicySavePatch;
   readonly expectHash?: string;
+  readonly expectPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }): LocalMutationResult {
@@ -196,6 +202,7 @@ export function saveLocalScopedPolicyPatch(opts: {
       repoRoot,
       patch: opts.patch as Record<string, unknown>,
       ...(opts.expectHash !== undefined ? { expectHash: opts.expectHash } : {}),
+      ...(opts.scope === "repo" && opts.expectPath !== undefined ? { expectPath: opts.expectPath } : {}),
       ...(opts.env ? { env: opts.env } : {}),
       ...(opts.platform ? { platform: opts.platform } : {}),
     }),
@@ -207,6 +214,7 @@ export function unsetLocalPolicyKeys(opts: {
   readonly repoRoot: string | null;
   readonly keys: readonly string[];
   readonly expectHash?: string;
+  readonly expectPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }): LocalMutationResult {
@@ -222,6 +230,7 @@ export function unsetLocalPolicyKeys(opts: {
       repoRoot,
       keys: opts.keys,
       ...(opts.expectHash !== undefined ? { expectHash: opts.expectHash } : {}),
+      ...(opts.scope === "repo" && opts.expectPath !== undefined ? { expectPath: opts.expectPath } : {}),
       ...(opts.env ? { env: opts.env } : {}),
       ...(opts.platform ? { platform: opts.platform } : {}),
     }),
@@ -233,6 +242,7 @@ export function promoteLocalPolicyKeys(opts: {
   readonly keys: readonly string[];
   readonly expectRepoHash?: string;
   readonly expectGlobalHash?: string;
+  readonly expectRepoPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }):
@@ -245,11 +255,16 @@ export function promoteLocalPolicyKeys(opts: {
     keys: opts.keys,
     ...(opts.expectRepoHash !== undefined ? { expectRepoHash: opts.expectRepoHash } : {}),
     ...(opts.expectGlobalHash !== undefined ? { expectGlobalHash: opts.expectGlobalHash } : {}),
+    ...(opts.expectRepoPath !== undefined ? { expectRepoPath: opts.expectRepoPath } : {}),
     ...(opts.env ? { env: opts.env } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
   });
   if (res.ok) return { ok: true, globalPath: res.globalPath, repoPath: res.repoPath };
   return res.code === "POLICY_CONFLICT"
-    ? { ok: false, conflict: true, error: CONFLICT_MESSAGE }
+    ? {
+        ok: false,
+        conflict: true,
+        error: res.error.startsWith("Policy target changed") ? TARGET_CONFLICT_MESSAGE : CONFLICT_MESSAGE,
+      }
     : { ok: false, error: res.error };
 }

@@ -12,8 +12,8 @@ import {
   resolveGlobalPolicyPath,
   resolvePolicyForHook,
 } from "../../src/adapters/fs/policy.js";
-import { applyPolicyPatch } from "../../src/adapters/fs/policy-writer.js";
-import { resolvePrimaryRepoRoot } from "../../src/adapters/git/index.js";
+import { applyPolicyPatch, promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
+import { resolvePrimaryRepoRoot, resolveRepoRoot } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import { resolvePolicyDiffForRange, resolvePolicyForRef } from "../../src/apps/cli/commands/review-helpers.js";
@@ -34,7 +34,8 @@ import {
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
-import { policyObjectToSummaryView, saveLocalPolicyPatch } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildV1PanelSnapshot, policyObjectToSummaryView, saveLocalPolicyPatch } from "../../src/apps/plugin/v1-panel-service.js";
+import { saveLocalScopedPolicyPatch } from "../../src/apps/plugin/policy-scope-store.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
 const glob = new PicomatchGlobMatcher();
@@ -1909,6 +1910,259 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       if (hookBadChild.passThrough) {
         expect(hookBadChild.path).toBe(childPolicy);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F3 (rev-a9f7d146): treats bare repo stored at <project>/.git as non-primary so reads, CLI commands, init, and plugin scopes stay in child worktree", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-bare-dotgit-"));
+    try {
+      const seed = join(dir, "seed");
+      mkdirSync(seed, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: seed, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: seed });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: seed });
+      writeFileSync(join(seed, "README.md"), "hi\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: seed });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: seed, stdio: "ignore" });
+
+      // Real bare clone stored at <project>/.git with a linked worktree
+      const bareContainer = join(dir, "bare-project");
+      mkdirSync(bareContainer, { recursive: true });
+      const bareDotGit = join(bareContainer, ".git");
+      execFileSync("git", ["clone", "--bare", seed, bareDotGit], { cwd: dir, stdio: "ignore" });
+      const childWt = join(bareContainer, "wt-feature");
+      execFileSync("git", ["--git-dir", bareDotGit, "worktree", "add", "-b", "feat/bare-wt", childWt, "main"], {
+        cwd: bareContainer,
+        stdio: "ignore",
+      });
+
+      const realContainer = realpathSync.native(bareContainer);
+      const realChild = realpathSync.native(childWt);
+      const childPolicy = join(realChild, ".owlgate", "policy.yaml");
+      const containerOwlgate = join(realContainer, ".owlgate");
+      const globalPath = join(dir, "global.yaml");
+      const dbPath = join(dir, "v1.sqlite");
+      const env = { OWLGATE_GLOBAL_POLICY_PATH: globalPath, OWLGATE_V1_DB_PATH: dbPath };
+
+      // Shared resolver rejects bare <project>/.git and resolveRepoRoot rejects the bare container
+      expect(resolvePrimaryRepoRoot(realChild)).toBeNull();
+      expect(() => resolveRepoRoot(realContainer)).toThrow();
+      expect(resolveEffectiveRepoPolicyPath(realChild)).toBe(childPolicy);
+
+      // Policy read stays in child
+      const loadedBefore = loadPolicy(realChild, { globalPolicyPath: globalPath });
+      expect(loadedBefore.ok).toBe(true);
+      if (loadedBefore.ok) {
+        expect(loadedBefore.layers.repo).toBeUndefined();
+      }
+
+      // CLI config path, config set, config show, status, config unset, config promote, and init all target child — never bareContainer
+      const pathRes = await runCli(["config", "path", "--scope", "repo", "--repo-root", realChild, "--json"], {
+        cwd: realChild,
+        env,
+      });
+      expect(pathRes.exitCode).toBe(0);
+      expect((pathRes.output.data as { path?: string })?.path).toBe(childPolicy);
+
+      const setRes = await runCli(
+        ["config", "set", "--scope", "repo", "--repo-root", realChild, "review.max_rounds", "9", "--json"],
+        { cwd: realChild, env },
+      );
+      expect(setRes.exitCode).toBe(0);
+      expect((setRes.output.data as { path?: string })?.path).toBe(childPolicy);
+      expect(existsSync(childPolicy)).toBe(true);
+      expect(existsSync(containerOwlgate)).toBe(false);
+
+      const showRes = await runCli(["config", "show", "--repo-root", realChild, "--json"], { cwd: realChild, env });
+      expect(showRes.exitCode).toBe(0);
+      expect((showRes.output.data as { layers?: { repo?: string } })?.layers?.repo).toBe(childPolicy);
+
+      const statusRes = await runCli(["status", "--all", "--include-policy", "--repo-root", realChild, "--json"], {
+        cwd: realChild,
+        env,
+      });
+      expect(statusRes.exitCode).toBe(0);
+      expect((statusRes.output.data as { policy?: { layers?: { repo?: string } } })?.policy?.layers?.repo).toBe(childPolicy);
+
+      const promoteRes = await runCli(
+        ["config", "promote", "--repo-root", realChild, "review.max_rounds", "--json"],
+        { cwd: realChild, env },
+      );
+      expect(promoteRes.exitCode).toBe(0);
+      expect((promoteRes.output.data as { repoPath?: string })?.repoPath).toBe(childPolicy);
+      expect(existsSync(containerOwlgate)).toBe(false);
+
+      const unsetRes = await runCli(
+        ["config", "unset", "--scope", "repo", "--repo-root", realChild, "review.max_rounds", "--json"],
+        { cwd: realChild, env },
+      );
+      expect(unsetRes.exitCode).toBe(0);
+      expect((unsetRes.output.data as { path?: string })?.path).toBe(childPolicy);
+
+      // Remove child policy and verify `owlgate init` creates it in child, not bareContainer
+      rmSync(join(realChild, ".owlgate"), { recursive: true, force: true });
+      const initRes = await runCli(["init", "--repo-root", realChild, "--json"], {
+        cwd: realChild,
+        env,
+        forge: {
+          kind: "github",
+          setCommitStatus: async () => ({ ok: true }),
+          getCommitStatus: async () => null,
+          requireStatus: async () => ({ configured: true, manualSteps: [] }),
+          getPullRequest: async () => null,
+        },
+      });
+      expect(initRes.exitCode).toBe(0);
+      expect((initRes.output.data as { policyPath?: string })?.policyPath).toBe(childPolicy);
+      expect(existsSync(childPolicy)).toBe(true);
+      expect(existsSync(containerOwlgate)).toBe(false);
+
+      // Plugin scope discovery & local mutation stay on child (never creating container/.owlgate)
+      const pluginSave = saveLocalScopedPolicyPatch({
+        scope: "repo",
+        repoRoot: realChild,
+        patch: { review: { max_rounds: 7 } },
+        env,
+      });
+      expect(pluginSave).toEqual({ ok: true, path: childPolicy });
+      expect(existsSync(containerOwlgate)).toBe(false);
+
+      const fakeOrca = {
+        host: {
+          call: async (method: string) => {
+            if (method === "workspace.list") {
+              return { workspaces: [{ id: "ws-bare-wt", path: realChild, hostId: "local" }] };
+            }
+            if (method === "project.list") {
+              return { projects: [{ id: "p-bare", name: "wt-feature", kind: "git", hostId: "local", path: realChild }] };
+            }
+            return {};
+          },
+        },
+        panels: { handle: () => {}, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      };
+      const snap = await buildV1PanelSnapshot(fakeOrca as never, {
+        repoRoot: realChild,
+        v1DbPath: dbPath,
+      });
+      expect(snap.repos.map((r) => r.path)).toEqual([realChild]);
+      expect(existsSync(containerOwlgate)).toBe(false);
+
+      // Ordinary non-bare primary + linked checkout inheritance still works
+      const normalChild = join(dir, "seed-wt");
+      execFileSync("git", ["worktree", "add", "-b", "feat/normal", normalChild], { cwd: seed, stdio: "ignore" });
+      expect(resolvePrimaryRepoRoot(realpathSync.native(normalChild))).toBe(realpathSync.native(seed));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F2 (rev-a9f7d146): rejects guarded write/unset/promote when child override disappears and primary has identical bytes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-target-guard-"));
+    try {
+      const primary = join(dir, "app");
+      mkdirSync(primary, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: primary, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: primary });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: primary });
+      writeFileSync(join(primary, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: primary });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: primary, stdio: "ignore" });
+
+      const child = join(dir, "app-wt");
+      execFileSync("git", ["worktree", "add", "-b", "feat/child", child], { cwd: primary, stdio: "ignore" });
+      const realPrimary = realpathSync.native(primary);
+      const realChild = realpathSync.native(child);
+      const primaryPolicy = join(realPrimary, ".owlgate", "policy.yaml");
+      const childPolicy = join(realChild, ".owlgate", "policy.yaml");
+      const globalPath = join(dir, "global.yaml");
+      const env = { OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+
+      const identicalYaml = "version: 1\nreview:\n  max_rounds: 6\n";
+      mkdirSync(join(realPrimary, ".owlgate"), { recursive: true });
+      mkdirSync(join(realChild, ".owlgate"), { recursive: true });
+      writeFileSync(primaryPolicy, identicalYaml, "utf8");
+      writeFileSync(childPolicy, identicalYaml, "utf8");
+      const sharedHash = computePolicyFileHash(childPolicy)!;
+      expect(computePolicyFileHash(primaryPolicy)).toBe(sharedHash);
+
+      // Remove child override (e.g. branch switch) while primary still has identical bytes & identical hash
+      rmSync(childPolicy);
+
+      // Direct writer APIs must reject with POLICY_CONFLICT and leave primary byte-identical
+      const patchRes = applyPolicyPatch({
+        scope: "repo",
+        repoRoot: realChild,
+        patch: { review: { max_rounds: 12 } },
+        expectHash: sharedHash,
+        expectPath: childPolicy,
+        env,
+      });
+      expect(patchRes.ok).toBe(false);
+      if (!patchRes.ok) expect(patchRes.code).toBe("POLICY_CONFLICT");
+
+      const unsetRes = unsetPolicyKeys({
+        scope: "repo",
+        repoRoot: realChild,
+        keys: ["review.max_rounds"],
+        expectHash: sharedHash,
+        expectPath: childPolicy,
+        env,
+      });
+      expect(unsetRes.ok).toBe(false);
+      if (!unsetRes.ok) expect(unsetRes.code).toBe("POLICY_CONFLICT");
+
+      const promRes = promotePolicyKeys({
+        repoRoot: realChild,
+        keys: ["review.max_rounds"],
+        expectRepoHash: sharedHash,
+        expectGlobalHash: "absent",
+        expectRepoPath: childPolicy,
+        env,
+      });
+      expect(promRes.ok).toBe(false);
+      if (!promRes.ok) expect(promRes.code).toBe("POLICY_CONFLICT");
+
+      // CLI --expect-path / --expect-repo-path must also reject
+      const cliSet = await runCli(
+        [
+          "config", "set", "--scope", "repo", "--repo-root", realChild,
+          "--expect-hash", sharedHash, "--expect-path", childPolicy,
+          "review.max_rounds", "12", "--json",
+        ],
+        { cwd: realChild, env },
+      );
+      expect(cliSet.exitCode).toBe(2);
+      expect(cliSet.output.error?.code).toBe("POLICY_CONFLICT");
+
+      const cliUnset = await runCli(
+        [
+          "config", "unset", "--scope", "repo", "--repo-root", realChild,
+          "--expect-hash", sharedHash, "--expect-path", childPolicy,
+          "review.max_rounds", "--json",
+        ],
+        { cwd: realChild, env },
+      );
+      expect(cliUnset.exitCode).toBe(2);
+      expect(cliUnset.output.error?.code).toBe("POLICY_CONFLICT");
+
+      const cliProm = await runCli(
+        [
+          "config", "promote", "--repo-root", realChild,
+          "--expect-repo-hash", sharedHash, "--expect-global-hash", "absent", "--expect-repo-path", childPolicy,
+          "review.max_rounds", "--json",
+        ],
+        { cwd: realChild, env },
+      );
+      expect(cliProm.exitCode).toBe(2);
+      expect(cliProm.output.error?.code).toBe("POLICY_CONFLICT");
+
+      expect(readFileSync(primaryPolicy, "utf8")).toBe(identicalYaml);
+      expect(existsSync(globalPath)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

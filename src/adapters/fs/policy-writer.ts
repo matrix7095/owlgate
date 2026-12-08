@@ -8,13 +8,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
 import { resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../kernel/policy.js";
@@ -47,6 +48,7 @@ interface BaseWriteInput {
   readonly repoRoot?: string | null;
   readonly scope: WritablePolicyScope;
   readonly expectHash?: string;
+  readonly expectPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }
@@ -74,6 +76,36 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
   if (repoOverlay.roles?.reviewer !== undefined && JSON.stringify(repoOverlay.roles.reviewer) === JSON.stringify(lowerPolicy.roles.reviewer)) out.push("roles.reviewer");
   if (repoOverlay.rules !== undefined && JSON.stringify(repoOverlay.rules) === JSON.stringify(lowerPolicy.rules)) out.push("rules");
   return out;
+}
+
+function canonicalizePolicyFilePath(filePath: string, platform: NodeJS.Platform = process.platform): string {
+  let cur = resolve(filePath);
+  const tail: string[] = [];
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    if (existsSync(cur)) cur = realpathSync.native(cur);
+  } catch {
+  }
+  const full = tail.length > 0 ? join(cur, ...tail) : cur;
+  const isWin = platform === "win32" || /^[A-Za-z]:[\\/]/.test(full) || full.startsWith("\\\\");
+  return isWin ? full.replace(/\//g, "\\").toLowerCase() : full;
+}
+
+function checkExpectedTargetPath(
+  actualPath: string,
+  expectPath: string | undefined,
+  platform?: NodeJS.Platform,
+): string | null {
+  if (!expectPath?.trim()) return null;
+  if (canonicalizePolicyFilePath(actualPath, platform) !== canonicalizePolicyFilePath(expectPath, platform)) {
+    return `Policy target changed (expected ${expectPath}, actual ${actualPath}).`;
+  }
+  return null;
 }
 
 function checkExpectedHashValue(filePath: string, actual: string | null, expectHash: string | undefined): string | null {
@@ -352,6 +384,8 @@ function loadLayerForEdit(
   const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
   if (!resolved.ok) return resolved;
   const targetPath = resolved.path;
+  const targetConflict = checkExpectedTargetPath(targetPath, input.expectPath, input.platform);
+  if (targetConflict) return { ok: false, code: "POLICY_CONFLICT", error: targetConflict };
   if (!existsSync(targetPath)) {
     const conflict = checkExpectedHashValue(targetPath, null, input.expectHash);
     if (conflict) return { ok: false, code: "POLICY_CONFLICT", error: conflict };
@@ -585,12 +619,13 @@ export function promotePolicyKeys(input: {
   readonly keys: readonly string[];
   readonly expectRepoHash?: string;
   readonly expectGlobalHash?: string;
+  readonly expectRepoPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }):
   | { readonly ok: true; readonly promotedKeys: readonly string[]; readonly globalPath: string; readonly repoPath: string; readonly globalHash: string; readonly repoHash: string; readonly policy: OwlGatePolicy; readonly warnings: readonly string[] }
   | { readonly ok: false; readonly code: PolicyWriteErrorCode; readonly error: string } {
-  const repoIn: BaseWriteInput = { repoRoot: input.repoRoot, scope: "repo", ...(input.expectRepoHash !== undefined ? { expectHash: input.expectRepoHash } : {}), ...(input.env ? { env: input.env } : {}), ...(input.platform ? { platform: input.platform } : {}) };
+  const repoIn: BaseWriteInput = { repoRoot: input.repoRoot, scope: "repo", ...(input.expectRepoHash !== undefined ? { expectHash: input.expectRepoHash } : {}), ...(input.expectRepoPath !== undefined ? { expectPath: input.expectRepoPath } : {}), ...(input.env ? { env: input.env } : {}), ...(input.platform ? { platform: input.platform } : {}) };
   const globalIn: BaseWriteInput = { repoRoot: input.repoRoot, scope: "global", ...(input.expectGlobalHash !== undefined ? { expectHash: input.expectGlobalHash } : {}), ...(input.env ? { env: input.env } : {}), ...(input.platform ? { platform: input.platform } : {}) };
   const repoTarget = resolveTargetPath(repoIn.repoRoot, "repo", input.env, input.platform);
   if (!repoTarget.ok) return repoTarget;

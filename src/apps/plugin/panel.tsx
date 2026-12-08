@@ -1404,7 +1404,6 @@ export default function Panel() {
   const applyScopeSwitch = (nextScope: string) => {
     set(pendingScopeAtom, null);
     set(settingsScopeAtom, nextScope);
-    if (nextScope !== GLOBAL_SCOPE) set(selectedRepoAtom, nextScope);
     set(draftDirtyAtom, false);
     set(draftBaselineAtom, null);
     set(openPickerAtom, null);
@@ -1423,6 +1422,12 @@ export default function Panel() {
   const resolveExpectHash = (layer: "global" | "repo"): string | undefined =>
     activePol?.hashes ? ((layer === "global" ? activePol.hashes.global : activePol.hashes.repo) ?? "absent") : undefined;
 
+  const resolveExpectRepoPath = (): string | undefined => {
+    if (!activePol) return undefined;
+    if (activePol.layers !== undefined) return activePol.layers.repo ?? undefined;
+    return activePol.source === "repo" && activePol.path ? activePol.path : undefined;
+  };
+
   const runConfigMutation = async (key: string, method: string, payload: Record<string, unknown>, fallbackOk: string): Promise<boolean> => {
     const actionHost = read(selectedHostAtom) || "local";
     const actionScope = scopeKey;
@@ -1432,6 +1437,7 @@ export default function Panel() {
       const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQUEST_TIMEOUT_MS });
       if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
       const snapFresh = Boolean(res?.snapshot && !res.snapshot.dataStale && !res.snapshot.cliMissing);
+      const scopeBeforeSnap = read(settingsScopeAtom) || GLOBAL_SCOPE;
       if (res?.snapshot) {
         if (res.ok && res.snapshot.dataStale && !res.policy) {
           set(staleSnapshotAtom, true);
@@ -1441,7 +1447,13 @@ export default function Panel() {
           applySnapshot(res.snapshot, false);
         }
       }
-      const sameScope = (read(settingsScopeAtom) || GLOBAL_SCOPE) === actionScope;
+      const nextRepos = res?.snapshot?.repos ?? read(snapshotAtom)?.repos ?? [];
+      const nextHidden = res?.snapshot?.hiddenRepoPaths ?? read(snapshotAtom)?.hiddenRepoPaths;
+      const resolvedActionScope = canonicalizeScopeKey(actionScope, nextRepos, nextHidden);
+      const curAfterSnap = read(settingsScopeAtom) || GLOBAL_SCOPE;
+      const sameScope =
+        scopeBeforeSnap === actionScope &&
+        (curAfterSnap === actionScope || curAfterSnap === resolvedActionScope);
       const nextPol =
         res?.policy ??
         (snapFresh
@@ -1453,8 +1465,19 @@ export default function Panel() {
           : undefined);
       if (res?.conflict) {
         if (sameScope) {
-          if (nextPol) { set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol }); syncDraftFromPolicy(nextPol, actionScope, actionHost); }
-          else void loadScopedPolicy(actionScope);
+          set(draftDirtyAtom, false);
+          set(draftBaselineAtom, null);
+          set(pendingScopeAtom, null);
+          if (curAfterSnap !== resolvedActionScope) {
+            set(settingsScopeAtom, resolvedActionScope);
+          }
+          if (nextPol) {
+            set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedActionScope, policy: nextPol });
+            syncDraftFromPolicy(nextPol, resolvedActionScope, actionHost);
+          } else {
+            set(scopedPolicyAtom, null);
+            void loadScopedPolicy(resolvedActionScope);
+          }
         }
         set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
         return false;
@@ -1481,10 +1504,17 @@ export default function Panel() {
   const handleSaveConfig = async () => {
     if (scopeLoading || !activePol || !draftCheck.ok || !draftCheck.hasChanges) return;
     const expectHash = resolveExpectHash(isGlobalScope ? "global" : "repo");
+    const expectPath = isGlobalScope ? undefined : resolveExpectRepoPath();
     await runConfigMutation(
       "save-config",
       "v1.config.save",
-      { scope: isGlobalScope ? "global" : "repo", ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}), ...(expectHash !== undefined ? { expectHash } : {}), patch: draftCheck.patch },
+      {
+        scope: isGlobalScope ? "global" : "repo",
+        ...(scopeRepoRoot ? { repoRoot: scopeRepoRoot } : {}),
+        ...(expectHash !== undefined ? { expectHash } : {}),
+        ...(expectPath ? { expectPath } : {}),
+        patch: draftCheck.patch,
+      },
       "配置已保存",
     );
   };
@@ -1492,10 +1522,17 @@ export default function Panel() {
   const handleUnsetKeys = (keys: readonly string[]) => {
     if (!scopeRepoRoot || isDirty || scopeLoading) return;
     const expectHash = resolveExpectHash("repo");
+    const expectPath = resolveExpectRepoPath();
     void runConfigMutation(
       "unset-config",
       "v1.config.unset",
-      { scope: "repo", repoRoot: scopeRepoRoot, keys, ...(expectHash !== undefined ? { expectHash } : {}) },
+      {
+        scope: "repo",
+        repoRoot: scopeRepoRoot,
+        keys,
+        ...(expectHash !== undefined ? { expectHash } : {}),
+        ...(expectPath ? { expectPath } : {}),
+      },
       "已恢复继承全局设置",
     );
   };
@@ -1504,10 +1541,17 @@ export default function Panel() {
     if (!scopeRepoRoot || isDirty || scopeLoading) return;
     const expectRepoHash = resolveExpectHash("repo");
     const expectGlobalHash = resolveExpectHash("global");
+    const expectRepoPath = resolveExpectRepoPath();
     void runConfigMutation(
       "promote-config",
       "v1.config.promote",
-      { repoRoot: scopeRepoRoot, keys, ...(expectRepoHash !== undefined ? { expectRepoHash } : {}), ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}) },
+      {
+        repoRoot: scopeRepoRoot,
+        keys,
+        ...(expectRepoHash !== undefined ? { expectRepoHash } : {}),
+        ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}),
+        ...(expectRepoPath ? { expectRepoPath } : {}),
+      },
       "已设为全局默认并清理仓库覆盖",
     );
   };

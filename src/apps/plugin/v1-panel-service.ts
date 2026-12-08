@@ -987,6 +987,7 @@ export async function buildV1PanelSnapshot(
   orca: OrcaWorkerApi,
   options: {
     readonly repoRoot?: string | null;
+    readonly activeWorkspaceRepo?: string | null;
     readonly v1DbPath?: string;
     readonly hosts?: readonly HostOptionView[];
     readonly repos?: readonly RepoOptionView[];
@@ -1109,46 +1110,50 @@ export async function buildV1PanelSnapshot(
     }
 
     const rawBaseRepos = options.repos ?? wsScan.repos;
-    const repoRoot = options.repoRoot ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
-    const primaryOfActive = repoRoot ? resolvePrimaryRepoRoot(repoRoot) : null;
+    const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const activeWorkspace = options.activeWorkspaceRepo !== undefined ? options.activeWorkspaceRepo : repoRoot;
+    const primaryOfActive = activeWorkspace ? resolvePrimaryRepoRoot(activeWorkspace) : null;
     const normPrimaryOfActive = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
     const effectiveHiddenPaths = new Set<string>(wsScan.hiddenPaths);
     const effectiveHiddenRawPaths = [...wsScan.hiddenRawPaths];
-    if (repoRoot && isNonExactLocalGitRoot(repoRoot)) {
-      const normActive = normRepoPathKey(repoRoot);
-      if (!effectiveHiddenPaths.has(normActive)) {
-        effectiveHiddenPaths.add(normActive);
-        effectiveHiddenRawPaths.push(repoRoot);
+    const hideLocalPath = (p: string | null) => {
+      if (!p) return;
+      const normP = normRepoPathKey(p);
+      if (!effectiveHiddenPaths.has(normP)) {
+        effectiveHiddenPaths.add(normP);
+        effectiveHiddenRawPaths.push(p);
       }
+    };
+    if (activeWorkspace && isNonExactLocalGitRoot(activeWorkspace)) {
+      hideLocalPath(activeWorkspace);
+    }
+    if (repoRoot && repoRoot !== activeWorkspace && isNonExactLocalGitRoot(repoRoot)) {
+      hideLocalPath(repoRoot);
     }
     if (
-      repoRoot &&
+      activeWorkspace &&
       normPrimaryOfActive &&
       (effectiveHiddenPaths.has(normPrimaryOfActive) ||
         effectiveHiddenRawPaths.some((hp) => canonicalLocalPathKey(hp) === normPrimaryOfActive))
     ) {
-      const normActive = normRepoPathKey(repoRoot);
-      if (!effectiveHiddenPaths.has(normActive)) {
-        effectiveHiddenPaths.add(normActive);
-        effectiveHiddenRawPaths.push(repoRoot);
-      }
+      hideLocalPath(activeWorkspace);
     }
     const linkedBaseRepos =
-      repoRoot && normPrimaryOfActive
+      activeWorkspace && normPrimaryOfActive
         ? rawBaseRepos.map((r) =>
             canonicalLocalPathKey(r.path) === normPrimaryOfActive
               ? {
                   ...r,
-                  aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), repoRoot])),
+                  aliasPaths: Array.from(new Set([...(r.aliasPaths ?? []), activeWorkspace])),
                 }
               : r,
           )
         : rawBaseRepos;
-    const activeEffectivePolicyPath = repoRoot ? resolveEffectiveRepoPolicyPath(repoRoot) : null;
+    const activeEffectivePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null;
     const activeHasRepoPolicy = Boolean(activeEffectivePolicyPath && existsSync(activeEffectivePolicyPath));
-    const reconciled = reconcileActiveRepoIntoProjects(linkedBaseRepos, repoRoot, {
+    const reconciled = reconcileActiveRepoIntoProjects(linkedBaseRepos, activeWorkspace, {
       activePolicyRepoPath: activeHasRepoPolicy ? activeEffectivePolicyPath : null,
-      activeRepoOverride: repoRoot ? activeHasRepoPolicy : undefined,
+      activeRepoOverride: activeWorkspace ? activeHasRepoPolicy : undefined,
       coveredPaths: wsScan.coveredPaths,
       hiddenPaths: effectiveHiddenPaths,
       ambiguousNames: wsScan.ambiguousNames,

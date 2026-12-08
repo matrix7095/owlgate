@@ -253,6 +253,8 @@ export async function handleConfig(
     }
     const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
     if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
+    const expectPathFlag = readOptionalValueFlag(args.flags, "expect-path");
+    if (!expectPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectPathFlag.error, 2);
     let repoRoot: string | null = null;
     if (scope === "repo") {
       const rr = tryResolveRequiredRepoRoot();
@@ -260,6 +262,7 @@ export async function handleConfig(
       repoRoot = rr.root;
     }
     const expectHash = expectHashFlag.value;
+    const expectPath = expectPathFlag.value;
     const patchRaw = stringFlag(args.flags, "patch");
     if (patchRaw !== undefined) {
       let patchObj: unknown;
@@ -276,6 +279,7 @@ export async function handleConfig(
         scope,
         patch: patchObj,
         ...(expectHash !== undefined ? { expectHash } : {}),
+        ...(expectPath !== undefined ? { expectPath } : {}),
         ...(ctx.env ? { env: ctx.env } : {}),
       });
       if (!written.ok) return errorOutput("config", written.code, written.error, 2);
@@ -295,6 +299,7 @@ export async function handleConfig(
       key,
       value: parsedVal,
       ...(expectHash !== undefined ? { expectHash } : {}),
+      ...(expectPath !== undefined ? { expectPath } : {}),
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     if (!written.ok) return errorOutput("config", written.code, written.error, 2);
@@ -316,6 +321,8 @@ export async function handleConfig(
     }
     const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
     if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
+    const expectPathFlag = readOptionalValueFlag(args.flags, "expect-path");
+    if (!expectPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectPathFlag.error, 2);
     const keys = args.positionals.slice(2).map((k) => k.trim()).filter(Boolean);
     if (keys.length === 0) {
       return errorOutput("config", "INVALID_USAGE", "Usage: owlgate config unset --scope repo|global [--expect-hash <sha256|absent>] <key...>", 2);
@@ -327,11 +334,13 @@ export async function handleConfig(
       repoRoot = rr.root;
     }
     const expectHash = expectHashFlag.value;
+    const expectPath = expectPathFlag.value;
     const written = unsetPolicyKeys({
       repoRoot,
       scope,
       keys,
       ...(expectHash !== undefined ? { expectHash } : {}),
+      ...(expectPath !== undefined ? { expectPath } : {}),
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     if (!written.ok) return errorOutput("config", written.code, written.error, 2);
@@ -350,16 +359,22 @@ export async function handleConfig(
     if (!expectRepoHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectRepoHashFlag.error, 2);
     const expectGlobalHashFlag = readOptionalValueFlag(args.flags, "expect-global-hash");
     if (!expectGlobalHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectGlobalHashFlag.error, 2);
+    const expectRepoPathFlag = readOptionalValueFlag(args.flags, "expect-repo-path");
+    if (!expectRepoPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectRepoPathFlag.error, 2);
+    const expectPathFlag = readOptionalValueFlag(args.flags, "expect-path");
+    if (!expectPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectPathFlag.error, 2);
     const rrProm = tryResolveRequiredRepoRoot();
     if (!rrProm.ok) return rrProm.err;
     const repoRoot = rrProm.root;
     const expectRepoHash = expectRepoHashFlag.value ?? expectHashFlag.value;
     const expectGlobalHash = expectGlobalHashFlag.value;
+    const expectRepoPath = expectRepoPathFlag.value ?? expectPathFlag.value;
     const promoted = promotePolicyKeys({
       repoRoot,
       keys,
       ...(expectRepoHash !== undefined ? { expectRepoHash } : {}),
       ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}),
+      ...(expectRepoPath !== undefined ? { expectRepoPath } : {}),
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     if (!promoted.ok) return errorOutput("config", promoted.code, promoted.error, 2);

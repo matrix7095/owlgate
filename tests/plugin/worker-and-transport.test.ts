@@ -42,7 +42,7 @@ import {
   type HostApiBridge,
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
-import { buildPairedEnvSnapshot, clearRemoteRootProbeCache } from "../../src/apps/plugin/remote-host-service.js";
+import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
 import {
   mergeScopedPolicyOverlays,
   promoteLocalPolicyKeys,
@@ -52,11 +52,18 @@ import {
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { buildV1PanelSnapshot, runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
+import {
+  buildV1PanelSnapshot,
+  runV1PolicyTest,
+  type V1ActionResult,
+  type V1ConfigShowResponse,
+  type V1PanelSnapshot,
+} from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
-  readonly workspaces?: readonly { readonly id: string; readonly path: string }[];
+  readonly workspaces?: readonly { readonly id: string; readonly path: string; readonly hostId?: string }[];
+  readonly projects?: readonly { readonly id: string; readonly name: string; readonly kind: string; readonly hostId: string; readonly path: string }[];
   readonly activeWorkspaceId?: string;
 }) {
   const handlers = new Map<string, (req?: unknown) => unknown>();
@@ -72,6 +79,9 @@ function createFakeOrca(opts: {
         hostCalls.push({ method, ...(params ? { params } : {}) });
         if (method === "workspace.list") {
           return { workspaces: opts.workspaces ?? [] };
+        }
+        if (method === "project.list" && opts.projects) {
+          return { projects: opts.projects };
         }
         if (method === "workspace.readContext") {
           return opts.activeWorkspaceId ? { workspaceId: opts.activeWorkspaceId } : null;
@@ -4202,6 +4212,278 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(legacyV180Snap.repos.map((r) => r.path)).toEqual(["/projects/another", "/projects/app/.worktrees/feature"]);
       expect(legacyV180Snap.hiddenRepoPaths).toContain("/projects/app/docs");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F4 (rev-a9f7d146): matches unassociated custom-path child by exact effective repo policy path without merging unrelated active repos", async () => {
+    const hosts = [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, envName: "Gcp", reachable: true, stale: false }];
+    const mkStatus = (repoLayer: string, repoRoot: string) => ({
+      ok: true as const,
+      output: {
+        schema_version: 1 as const,
+        ok: true,
+        command: "status",
+        protocol_version: 1 as const,
+        data: {
+          cliVersion: PLUGIN_VERSION,
+          presence: "online",
+          paused: false,
+          repoRoot,
+          reviewers: [],
+          oracles: [],
+          policy: {
+            ok: true,
+            source: "repo",
+            path: repoLayer,
+            layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
+            hashes: { global: "hg", repo: "hr" },
+            policy: {
+              version: 1,
+              enforce: true,
+              roles: {
+                oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+                reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+              },
+              review: { reviewer_family: "prefer_cross" },
+              rules: [{ default: null, then: { action: "review" } }],
+            },
+          },
+        },
+      },
+    });
+
+    // Unassociated custom-path child /branches/fix inheriting /repos/app/.owlgate/policy.yaml collapses into /repos/app (1 option)
+    const childSnap = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/branches/fix",
+      ops: {
+        listRepos: async () => [{ path: "/repos/app", name: "app" }],
+        runRemote: async () => mkStatus("/repos/app/.owlgate/policy.yaml", "/branches/fix"),
+      },
+    });
+    expect(childSnap.repos).toEqual([
+      { path: "/repos/app", name: "app", aliasPaths: ["/branches/fix"], hasOverride: true },
+    ]);
+
+    // Unrelated active repo /repos/other with its own policy stays separate alongside /repos/app
+    const unrelatedSnap = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp",
+      hosts,
+      repoRoot: "/repos/other",
+      ops: {
+        listRepos: async () => [{ path: "/repos/app", name: "app" }],
+        runRemote: async () => mkStatus("/repos/other/.owlgate/policy.yaml", "/repos/other"),
+      },
+    });
+    expect(unrelatedSnap.repos.map((r) => r.path)).toEqual(["/repos/other", "/repos/app"]);
+  });
+
+  it("F1 & F2 (rev-a9f7d146): separates active Orca workspace from Settings scope on local & paired hosts and rejects target-drift save/unset/promote", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-two-proj-"));
+    try {
+      const mkGitRepo = (name: string) => {
+        const p = join(dir, name);
+        mkdirSync(p, { recursive: true });
+        execFileSync("git", ["init", "-b", "main"], { cwd: p, stdio: "ignore" });
+        execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: p });
+        execFileSync("git", ["config", "user.name", "T"], { cwd: p });
+        writeFileSync(join(p, "index.ts"), "export const x = 1;\n", "utf8");
+        execFileSync("git", ["add", "."], { cwd: p });
+        execFileSync("git", ["commit", "-m", "init"], { cwd: p, stdio: "ignore" });
+        return realpathSync.native(p);
+      };
+
+      const projAPrimary = mkGitRepo("proj-a");
+      const projAChildRaw = join(dir, "branches", "a-child");
+      mkdirSync(join(dir, "branches"), { recursive: true });
+      execFileSync("git", ["worktree", "add", "-b", "feat/a-child", projAChildRaw], { cwd: projAPrimary, stdio: "ignore" });
+      const projAChild = realpathSync.native(projAChildRaw);
+      const projB = mkGitRepo("proj-b");
+
+      const aPrimaryPol = join(projAPrimary, ".owlgate", "policy.yaml");
+      const aChildPol = join(projAChild, ".owlgate", "policy.yaml");
+      const bPol = join(projB, ".owlgate", "policy.yaml");
+      mkdirSync(join(projAPrimary, ".owlgate"), { recursive: true });
+      mkdirSync(join(projAChild, ".owlgate"), { recursive: true });
+      mkdirSync(join(projB, ".owlgate"), { recursive: true });
+      const aPrimaryOrig = "version: 1\nreview:\n  max_rounds: 6\n";
+      writeFileSync(aPrimaryPol, aPrimaryOrig, "utf8");
+      writeFileSync(aChildPol, "version: 1\nreview:\n  max_rounds: 9\n", "utf8");
+      writeFileSync(bPol, "version: 1\nreview:\n  max_rounds: 4\n", "utf8");
+
+      const globalPath = join(dir, "global.yaml");
+      const dbPath = join(dir, "v1.sqlite");
+      const prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPath;
+      try {
+        // 1. LOCAL host: active workspace is A's child; select B, refresh & save B, push update, then save A -> A still targets child, primary byte-identical
+        const localFake = createFakeOrca({
+          activeWorkspaceId: "ws-a-child",
+          workspaces: [
+            { id: "ws-a-primary", path: projAPrimary, hostId: "local" },
+            { id: "ws-a-child", path: projAChild, hostId: "local" },
+            { id: "ws-b", path: projB, hostId: "local" },
+          ],
+          projects: [
+            { id: "p-a", name: "proj-a", kind: "git", hostId: "local", path: projAPrimary },
+            { id: "p-b", name: "proj-b", kind: "git", hostId: "local", path: projB },
+          ],
+        });
+        const localWorker = createPluginWorker({ v1DbPath: dbPath });
+        localWorker(localFake.api);
+
+        const initLocal = (await localFake.handlers.get("v1.snapshot")!({ hostId: "local" })) as V1PanelSnapshot;
+        expect(initLocal.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
+
+        // Refresh even if someone passes B as repoRoot, and save B -> A MUST still target projAChild
+        const afterRefreshWithB = (await localFake.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: projB, force: true })) as V1PanelSnapshot;
+        expect(afterRefreshWithB.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
+
+        const saveBLocal = (await localFake.handlers.get("v1.config.save")!({
+          hostId: "local",
+          scope: "repo",
+          repoRoot: projB,
+          patch: { review: { max_rounds: 5 } },
+        })) as V1ActionResult;
+        expect(saveBLocal.ok).toBe(true);
+        expect(saveBLocal.snapshot?.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
+
+        // Now save A using the option returned by snapshot -> edits A's child; A's primary stays byte-identical
+        const aTargetAfterB = saveBLocal.snapshot!.repos.find((r) => r.name === "proj-a")!.path;
+        expect(aTargetAfterB).toBe(projAChild);
+        const saveALocal = (await localFake.handlers.get("v1.config.save")!({
+          hostId: "local",
+          scope: "repo",
+          repoRoot: aTargetAfterB,
+          patch: { review: { max_rounds: 10 } },
+        })) as V1ActionResult;
+        expect(saveALocal.ok).toBe(true);
+        expect(readFileSync(aChildPol, "utf8")).toContain("max_rounds: 10");
+        expect(readFileSync(aPrimaryPol, "utf8")).toBe(aPrimaryOrig);
+
+        // 2. PAIRED host: active workspace is A's child on env:Gcp; save B & refresh -> A still targets projAChild; save A keeps A's primary byte-identical
+        const cliEnv = { OWLGATE_GLOBAL_POLICY_PATH: globalPath, OWLGATE_V1_DB_PATH: dbPath };
+        const runRealRemote: NonNullable<RemoteHostOps["runRemote"]> = async (_env, args) => {
+          const res = await runCli([...args, "--json"], { cwd: dir, env: cliEnv });
+          return {
+            ok: res.exitCode === 0,
+            output: res.output,
+            ...(res.output.error?.message ? { error: res.output.error.message } : {}),
+          };
+        };
+        const pairedFake = createFakeOrca({
+          activeWorkspaceId: "ws-gcp-a-child",
+          workspaces: [
+            { id: "ws-gcp-a-child", path: projAChild, hostId: "runtime:rt-gcp" },
+            { id: "ws-gcp-b", path: projB, hostId: "runtime:rt-gcp" },
+          ],
+          projects: [
+            { id: "p-a", name: "proj-a", kind: "git", hostId: "runtime:rt-gcp", path: projAPrimary },
+            { id: "p-b", name: "proj-b", kind: "git", hostId: "runtime:rt-gcp", path: projB },
+          ],
+        });
+        const pairedWorker = createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", runtimeId: "rt-gcp", reachable: true, stale: false },
+            ],
+            errors: [],
+          }),
+          remoteOps: {
+            runRemote: runRealRemote,
+            listRepos: async () => [
+              { path: projAPrimary, name: "proj-a", aliasPaths: [projAChild] },
+              { path: projB, name: "proj-b" },
+            ],
+          },
+        });
+        pairedWorker(pairedFake.api);
+
+        const initPaired = (await pairedFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp" })) as V1PanelSnapshot;
+        expect(initPaired.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
+
+        const refreshPairedWithB = (await pairedFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: projB, force: true })) as V1PanelSnapshot;
+        expect(refreshPairedWithB.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
+
+        const saveBPaired = (await pairedFake.handlers.get("v1.config.save")!({
+          hostId: "env:Gcp",
+          scope: "repo",
+          repoRoot: projB,
+          patch: { review: { max_rounds: 7 } },
+        })) as V1ActionResult;
+        expect(saveBPaired.ok).toBe(true);
+        expect(saveBPaired.snapshot?.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
+
+        const saveAPaired = (await pairedFake.handlers.get("v1.config.save")!({
+          hostId: "env:Gcp",
+          scope: "repo",
+          repoRoot: saveBPaired.snapshot!.repos.find((r) => r.name === "proj-a")!.path,
+          patch: { review: { max_rounds: 11 } },
+        })) as V1ActionResult;
+        expect(saveAPaired.ok).toBe(true);
+        expect(readFileSync(aChildPol, "utf8")).toContain("max_rounds: 11");
+        expect(readFileSync(aPrimaryPol, "utf8")).toBe(aPrimaryOrig);
+
+        // 3. F2 on BOTH local and paired workers: matching primary & child bytes -> delete child -> guarded save/unset/promote ALL conflict and preserve primary bytes
+        writeFileSync(aChildPol, aPrimaryOrig, "utf8");
+        const childShowLocal = (await localFake.handlers.get("v1.config.show")!({
+          hostId: "local",
+          scope: "repo",
+          repoRoot: projAChild,
+        })) as V1ConfigShowResponse;
+        const sharedHash = childShowLocal.policy.hashes?.repo!;
+        expect(childShowLocal.policy.layers?.repo).toBe(aChildPol);
+        rmSync(aChildPol);
+
+        for (const [label, fk, hostId] of [
+          ["local", localFake, "local"],
+          ["paired", pairedFake, "env:Gcp"],
+        ] as const) {
+          const confSave = (await fk.handlers.get("v1.config.save")!({
+            hostId,
+            scope: "repo",
+            repoRoot: projAChild,
+            expectHash: sharedHash,
+            expectPath: aChildPol,
+            patch: { review: { max_rounds: 15 } },
+          })) as V1ActionResult;
+          expect(confSave.ok, `${label} save`).toBe(false);
+          expect(confSave.conflict, `${label} save conflict`).toBe(true);
+          expect(confSave.snapshot?.repos.find((r) => r.name === "proj-a")?.path).toBe(projAPrimary);
+
+          const confUnset = (await fk.handlers.get("v1.config.unset")!({
+            hostId,
+            scope: "repo",
+            repoRoot: projAChild,
+            keys: ["review.max_rounds"],
+            expectHash: sharedHash,
+            expectPath: aChildPol,
+          })) as V1ActionResult;
+          expect(confUnset.ok, `${label} unset`).toBe(false);
+          expect(confUnset.conflict, `${label} unset conflict`).toBe(true);
+
+          const confProm = (await fk.handlers.get("v1.config.promote")!({
+            hostId,
+            repoRoot: projAChild,
+            keys: ["review.max_rounds"],
+            expectRepoHash: sharedHash,
+            expectGlobalHash: "absent",
+            expectRepoPath: aChildPol,
+          })) as V1ActionResult;
+          expect(confProm.ok, `${label} promote`).toBe(false);
+          expect(confProm.conflict, `${label} promote conflict`).toBe(true);
+        }
+        expect(readFileSync(aPrimaryPol, "utf8")).toBe(aPrimaryOrig);
+        expect(existsSync(globalPath)).toBe(false);
+      } finally {
+        if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+        else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

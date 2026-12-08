@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -32,12 +32,100 @@ function isBareGitDir(dir: string): boolean {
   return existsSync(join(dir, "HEAD")) && existsSync(join(dir, "objects"));
 }
 
+function normGitPath(p: string): string {
+  let resolved = resolve(p);
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+  }
+  return process.platform === "win32" ? resolved.replace(/\//g, "\\").toLowerCase() : resolved;
+}
+
+function parseCoreBareAndWorktree(
+  configPath: string,
+): { readonly hasIncludes: boolean; readonly bare: boolean | null; readonly worktree: string | null } {
+  const raw = readFileSync(configPath, "utf8");
+  if (/^\s*\[(?:include|includeIf)\b/im.test(raw)) {
+    return { hasIncludes: true, bare: null, worktree: null };
+  }
+  let inCore = false;
+  let bare: boolean | null = null;
+  let worktree: string | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+    if (trimmed.startsWith("[")) {
+      inCore = /^\[core\]$/i.test(trimmed);
+      continue;
+    }
+    if (!inCore) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+      if (val.includes("\\")) return { hasIncludes: true, bare: null, worktree: null };
+      val = val.slice(1, -1);
+    } else {
+      val = val.replace(/\s+[#;].*$/, "").trim();
+    }
+    if (key === "bare") {
+      const lower = val.toLowerCase();
+      if (lower === "true" || lower === "yes" || lower === "on" || lower === "1") bare = true;
+      else if (lower === "false" || lower === "no" || lower === "off" || lower === "0") bare = false;
+    } else if (key === "worktree") {
+      worktree = val;
+    }
+  }
+  return { hasIncludes: false, bare, worktree };
+}
+
+function isNonBarePrimaryGitDir(dotGitDir: string, primaryDir: string): boolean {
+  try {
+    if (!existsSync(dotGitDir) || !statSync(dotGitDir).isDirectory()) return false;
+    if (!existsSync(join(dotGitDir, "HEAD"))) return false;
+    const cfgPath = join(dotGitDir, "config");
+    if (
+      !process.env["GIT_DIR"] &&
+      !process.env["GIT_WORK_TREE"] &&
+      !process.env["GIT_CONFIG_GLOBAL"] &&
+      !process.env["GIT_CONFIG_PARAMETERS"] &&
+      existsSync(cfgPath)
+    ) {
+      const parsed = parseCoreBareAndWorktree(cfgPath);
+      if (!parsed.hasIncludes) {
+        if (parsed.bare === true) return false;
+        if (parsed.worktree !== null) {
+          const wtPath = resolve(dotGitDir, parsed.worktree);
+          if (normGitPath(wtPath) !== normGitPath(primaryDir)) return false;
+        }
+        if (parsed.bare === false) return true;
+      }
+    }
+    if (runGit(primaryDir, ["rev-parse", "--is-bare-repository"]).toLowerCase() !== "false") {
+      return false;
+    }
+    const top = runGit(primaryDir, ["rev-parse", "--show-toplevel"]);
+    return normGitPath(top) === normGitPath(primaryDir);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveRepoRoot(cwd: string): string {
   if (!process.env["GIT_DIR"] && !process.env["GIT_WORK_TREE"]) {
     let cur = resolve(cwd);
     while (true) {
       if (basename(cur) === ".git") break;
-      if (existsSync(join(cur, ".git"))) {
+      const dotGit = join(cur, ".git");
+      if (existsSync(dotGit)) {
+        try {
+          if (statSync(dotGit).isDirectory() && !isNonBarePrimaryGitDir(dotGit, cur)) {
+            break;
+          }
+        } catch {
+          break;
+        }
         return cur;
       }
       if (isBareGitDir(cur)) {
@@ -176,7 +264,7 @@ export function resolvePrimaryRepoRoot(repoRoot: string): string | null {
     };
     if (norm(primary) === norm(repoRoot)) return null;
     const primaryDotGit = join(primary, ".git");
-    if (!existsSync(primaryDotGit) || !statSync(primaryDotGit).isDirectory()) return null;
+    if (!isNonBarePrimaryGitDir(primaryDotGit, primary)) return null;
     return primary;
   } catch {
     return null;

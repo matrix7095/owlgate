@@ -263,6 +263,7 @@ export async function buildPairedEnvSnapshot(
     readonly hostId: string;
     readonly hosts: readonly HostOptionView[];
     readonly repoRoot?: string | null;
+    readonly activeWorkspaceRepo?: string | null;
     readonly knownCliVersion?: string | null;
     readonly ops?: RemoteHostOps;
   },
@@ -295,7 +296,7 @@ export async function buildPairedEnvSnapshot(
   const hiddenPathsRaw = repoDiscovery.hiddenPaths;
   const hiddenPathsSet = new Set<string>(hiddenPathsRaw.map((p) => normRepoPathKey(p)).filter(Boolean));
   const ambiguousNamesSet = new Set<string>(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
-  const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
+  const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
 
   const statusArgs = [
     "status",
@@ -541,12 +542,66 @@ export async function buildPairedEnvSnapshot(
     }
   }
 
-  const effectiveRepos = reconcileActiveRepoIntoProjects(repos, effectiveRepo, {
-    activePolicyRepoPath,
-    activeRepoOverride,
+  const reconcileRepo = options.activeWorkspaceRepo ?? effectiveRepo;
+  let reconcilePolicyRepoPath = activePolicyRepoPath;
+  let reconcileRepoOverride = activeRepoOverride;
+  const reconcileAlreadyPrimary = Boolean(
+    reconcileRepo && repos.some((r) => normRepoPathKey(r.path) === normRepoPathKey(reconcileRepo)),
+  );
+  if (
+    reconcileRepo &&
+    !isLegacyV0Cli &&
+    (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))
+  ) {
+    if (reconcileAlreadyPrimary) {
+      reconcilePolicyRepoPath = null;
+      reconcileRepoOverride = undefined;
+    } else {
+      const activePolRes = await loadRemoteScopedPolicy(envName, "repo", reconcileRepo, options.ops).catch(() => null);
+      if (activePolRes?.ok && activePolRes.policy.source !== "error") {
+        reconcilePolicyRepoPath =
+          activePolRes.policy.layers?.repo ??
+          (activePolRes.policy.source === "repo" ? activePolRes.policy.path : null);
+        reconcileRepoOverride =
+          activePolRes.policy.layers !== undefined
+            ? Boolean(activePolRes.policy.layers.repo)
+            : activePolRes.policy.source === "repo"
+              ? true
+              : undefined;
+        if (
+          reconcilePolicyRepoPath &&
+          Array.from(effectiveHiddenPaths).some(
+            (h) => normRepoPathKey(reconcilePolicyRepoPath!) === normRepoPathKey(`${h}/.owlgate/policy.yaml`),
+          )
+        ) {
+          markHiddenPath(reconcileRepo);
+        }
+      } else {
+        reconcilePolicyRepoPath = null;
+        reconcileRepoOverride = undefined;
+      }
+    }
+  }
+
+  let effectiveRepos = reconcileActiveRepoIntoProjects(repos, reconcileRepo, {
+    activePolicyRepoPath: reconcilePolicyRepoPath,
+    activeRepoOverride: reconcileRepoOverride,
     hiddenPaths: effectiveHiddenPaths,
     ambiguousNames: ambiguousNamesSet,
   });
+  if (
+    effectiveRepo &&
+    activeRepoOverride !== undefined &&
+    reconcileRepo &&
+    normRepoPathKey(effectiveRepo) !== normRepoPathKey(reconcileRepo)
+  ) {
+    const normEff = normRepoPathKey(effectiveRepo);
+    effectiveRepos = effectiveRepos.map((r) =>
+      normRepoPathKey(r.path) === normEff && r.hasOverride === undefined
+        ? { ...r, hasOverride: activeRepoOverride }
+        : r,
+    );
+  }
 
   return {
     hostId: options.hostId,
@@ -623,22 +678,62 @@ export async function loadRemoteScopedPolicy(envName: string, scope: PolicyScope
   return parsed ? { ok: true, policy: parsed } : { ok: false, policy: emptyPolicySummary("error", "", `远端 ${envName} 返回的策略格式无法解析`), error: `远端 ${envName} 返回的策略格式无法解析` };
 }
 
+const REMOTE_TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
+
+async function verifyRemoteExpectedRepoPath(
+  envName: string,
+  repoRoot: string | null,
+  expectPath: string | undefined,
+  ops: RemoteHostOps,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly conflict: true; readonly error: string }> {
+  if (!repoRoot || !expectPath?.trim()) return { ok: true };
+  const probe = await defaultRunRemote(ops)(envName, ["config", "path", "--scope", "repo", "--repo-root", repoRoot]).catch(() => null);
+  if (!probe || !probe.ok || !probe.output?.data) return { ok: true };
+  const actualPath = asStr(probe.output.data["path"]);
+  if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectPath)) {
+    return { ok: false, conflict: true, error: REMOTE_TARGET_CONFLICT_MESSAGE };
+  }
+  return { ok: true };
+}
+
 async function runRemoteConfigMutation(envName: string, args: readonly string[], failMsg: string, ops: RemoteHostOps): Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }> {
   const res = await defaultRunRemote(ops)(envName, args);
-  return res.ok ? { ok: true } : isPolicyConflict(res) ? { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取" } : { ok: false, error: res.error ?? failMsg };
+  return res.ok
+    ? { ok: true }
+    : isPolicyConflict(res)
+      ? {
+          ok: false,
+          conflict: true,
+          error: res.error?.includes("Policy target changed")
+            ? REMOTE_TARGET_CONFLICT_MESSAGE
+            : "文件已被其他地方修改，已重新读取",
+        }
+      : { ok: false, error: res.error ?? failMsg };
 }
 
-export function saveRemotePolicyPatch(envName: string, repoRoot: string | null, patch: PolicySavePatch, ops: RemoteHostOps = {}, scopeOpts: { readonly scope?: PolicyScope; readonly expectHash?: string } = {}) {
+export async function saveRemotePolicyPatch(envName: string, repoRoot: string | null, patch: PolicySavePatch, ops: RemoteHostOps = {}, scopeOpts: { readonly scope?: PolicyScope; readonly expectHash?: string; readonly expectPath?: string } = {}) {
   const scope = scopeOpts.scope ?? "repo";
-  return runRemoteConfigMutation(envName, ["config", "set", ...(scopeOpts.scope ? ["--scope", scope] : []), ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(scopeOpts.expectHash ? ["--expect-hash", scopeOpts.expectHash] : []), "--patch", JSON.stringify(patch)], `远端 ${envName} 保存策略失败`, ops);
+  if (scope === "repo" && scopeOpts.expectPath) {
+    const check = await verifyRemoteExpectedRepoPath(envName, repoRoot, scopeOpts.expectPath, ops);
+    if (!check.ok) return check;
+  }
+  return runRemoteConfigMutation(envName, ["config", "set", ...(scopeOpts.scope ? ["--scope", scope] : []), ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(scopeOpts.expectHash ? ["--expect-hash", scopeOpts.expectHash] : []), ...(scope === "repo" && scopeOpts.expectPath ? ["--expect-path", scopeOpts.expectPath] : []), "--patch", JSON.stringify(patch)], `远端 ${envName} 保存策略失败`, ops);
 }
 
-export function unsetRemotePolicyKeys(envName: string, scope: PolicyScope, repoRoot: string | null, keys: readonly string[], expectHash: string | undefined, ops: RemoteHostOps = {}) {
-  return runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(expectHash ? ["--expect-hash", expectHash] : []), ...keys], `远端 ${envName} 恢复继承失败`, ops);
+export async function unsetRemotePolicyKeys(envName: string, scope: PolicyScope, repoRoot: string | null, keys: readonly string[], expectHash: string | undefined, ops: RemoteHostOps = {}, expectPath?: string) {
+  if (scope === "repo" && expectPath) {
+    const check = await verifyRemoteExpectedRepoPath(envName, repoRoot, expectPath, ops);
+    if (!check.ok) return check;
+  }
+  return runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(expectHash ? ["--expect-hash", expectHash] : []), ...(scope === "repo" && expectPath ? ["--expect-path", expectPath] : []), ...keys], `远端 ${envName} 恢复继承失败`, ops);
 }
 
-export function promoteRemotePolicyKeys(envName: string, repoRoot: string, keys: readonly string[], expectHashes: { readonly repo?: string; readonly global?: string }, ops: RemoteHostOps = {}) {
-  return runRemoteConfigMutation(envName, ["config", "promote", "--repo-root", repoRoot, ...(expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : []), ...(expectHashes.global ? ["--expect-global-hash", expectHashes.global] : []), ...keys], `远端 ${envName} 设为全局默认失败`, ops);
+export async function promoteRemotePolicyKeys(envName: string, repoRoot: string, keys: readonly string[], expectHashes: { readonly repo?: string; readonly global?: string; readonly repoPath?: string }, ops: RemoteHostOps = {}) {
+  if (expectHashes.repoPath) {
+    const check = await verifyRemoteExpectedRepoPath(envName, repoRoot, expectHashes.repoPath, ops);
+    if (!check.ok) return check;
+  }
+  return runRemoteConfigMutation(envName, ["config", "promote", "--repo-root", repoRoot, ...(expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : []), ...(expectHashes.global ? ["--expect-global-hash", expectHashes.global] : []), ...(expectHashes.repoPath ? ["--expect-repo-path", expectHashes.repoPath] : []), ...keys], `远端 ${envName} 设为全局默认失败`, ops);
 }
 
 export async function runRemotePolicyTest(

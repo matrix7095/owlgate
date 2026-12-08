@@ -1241,6 +1241,18 @@ export function reconcileActiveRepoIntoProjects(
       if (candidates.length === 1) matchIdx = candidates[0]!;
     }
   }
+  if (matchIdx === -1 && opts.activePolicyRepoPath?.trim()) {
+    const normActivePol = normRepoPathKey(opts.activePolicyRepoPath);
+    const candidates: number[] = [];
+    for (let i = 0; i < visibleRepos.length; i += 1) {
+      const r = visibleRepos[i]!;
+      const rBase = r.path.replace(/[\\/]+$/, "");
+      if (normRepoPathKey(`${rBase}/.owlgate/policy.yaml`) === normActivePol) {
+        candidates.push(i);
+      }
+    }
+    if (candidates.length === 1) matchIdx = candidates[0]!;
+  }
 
   if (matchIdx >= 0) {
     return visibleRepos.map((r, i) => {
