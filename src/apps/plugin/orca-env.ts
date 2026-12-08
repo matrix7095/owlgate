@@ -591,7 +591,7 @@ export async function clearSyncTerminals(opts: { readonly close?: boolean; reado
   if (opts.close !== false) {
     await Promise.all([
       ...[...targets.values()].map((t) => t.runJson(t.orcaBin, ["terminal", "close", "--environment", t.envName, "--terminal", t.handle], 6_000).catch(() => {})),
-      ...hostTargets.map((t) => t.hostApi.call("terminal.close", { terminalId: t.terminalId }).catch(() => {})),
+      ...hostTargets.map((t) => withCallTimeout(t.hostApi.call("terminal.close", { terminalId: t.terminalId }), 6_000, "terminal.close").catch(() => {})),
       ...[...inFlightClosePromises],
     ]);
   }
@@ -808,16 +808,41 @@ function matchesPairedHostId(rawHostId: string | null | undefined, envName: stri
   return false;
 }
 
+async function withCallTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  const ms = Math.max(50, Math.round(timeoutMs));
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export function isReadOnlyRemoteArgs(args: readonly string[]): boolean {
+  const cmd = args[0] ?? "";
+  const sub = args[1] ?? "";
+  if (cmd === "status" || cmd === "version") return true;
+  if (cmd === "policy" && sub === "test") return true;
+  if (cmd === "config" && (sub === "show" || sub === "path")) return true;
+  return false;
+}
+
 export async function resolvePairedEnvViaHostApi(
   hostApi: HostApiBridge,
   envName: string,
   envId?: string | null,
+  timeoutMs = 10_000,
 ): Promise<{ readonly ok: true; readonly wt: HostApiPairedWorktree } | { readonly ok: false; readonly reason: string }> {
   if (hostApi.has && !hostApi.has("workspace.list")) {
     return { ok: false, reason: "workspace.list not supported by host" };
   }
   try {
-    const listed = (await hostApi.call("workspace.list", {})) as {
+    const listed = (await withCallTimeout(hostApi.call("workspace.list", {}), timeoutMs, "workspace.list")) as {
       readonly workspaces?: ReadonlyArray<{
         readonly id?: string;
         readonly name?: string;
@@ -980,6 +1005,7 @@ export async function listModelsViaOrca(
             timeoutMs: 60_000,
             pollIntervalMs: 250,
             startEpoch: syncTerminalEpoch,
+            isReadOnly: true,
             isDone: (lines) => isMarkedCommandDone(lines, nonce),
           }),
         );
@@ -1532,7 +1558,14 @@ async function runPairedTerminalViaHostApi(
   wt: HostApiPairedWorktree,
   title: string,
   command: string,
-  opts: { readonly timeoutMs: number; readonly pollIntervalMs: number; readonly isDone: (lines: readonly string[]) => boolean; readonly startEpoch: number },
+  opts: {
+    readonly timeoutMs: number;
+    readonly pollIntervalMs: number;
+    readonly isDone: (lines: readonly string[]) => boolean;
+    readonly startEpoch: number;
+    readonly isReadOnly: boolean;
+    readonly createTimeoutMs?: number;
+  },
 ): Promise<
   (
     | { readonly ok: true; readonly lines: readonly string[]; readonly truncated: boolean }
@@ -1552,15 +1585,21 @@ async function runPairedTerminalViaHostApi(
   let terminalId = "";
   const closeTerm = (id: string) => {
     inFlightHostApiTerminals.delete(id);
-    const p = hostApi.call("terminal.close", { terminalId: id }).then(() => undefined, () => undefined);
+    const p = withCallTimeout(hostApi.call("terminal.close", { terminalId: id }), 6_000, "terminal.close").then(() => undefined, () => undefined);
     inFlightClosePromises.add(p);
     void p.finally(() => inFlightClosePromises.delete(p));
   };
 
+  let createTimedOut = false;
   try {
     const tCreate = Date.now();
+    const rawCreateP = hostApi.call("terminal.create", { workspaceId: wt.workspaceId, title, command }) as Promise<{ readonly terminalId?: string } | null>;
+    void rawCreateP.then((late) => {
+      const lateId = typeof late?.terminalId === "string" ? late.terminalId.trim() : "";
+      if (createTimedOut && lateId) closeTerm(lateId);
+    }, () => {});
     const createP = (async () => {
-      const created = (await hostApi.call("terminal.create", { workspaceId: wt.workspaceId, title, command })) as { readonly terminalId?: string } | null;
+      const created = await withCallTimeout(rawCreateP, opts.createTimeoutMs ?? 12_000, "terminal.create");
       const tid = typeof created?.terminalId === "string" ? created.terminalId.trim() : "";
       if (tid) inFlightHostApiTerminals.set(tid, { terminalId: tid, hostApi });
       return tid;
@@ -1574,10 +1613,12 @@ async function runPairedTerminalViaHostApi(
       stageMs = Date.now() - tCreate;
     }
   } catch (err) {
-    return { ok: false, fallback: true, error: `Host API terminal.create 失败: ${extractExecErrorDetail(err)}`, metrics: snapMetrics() };
+    createTimedOut = err instanceof Error && err.message.includes("timed out");
+    const shouldFallback = opts.isReadOnly ? true : isHostApiUnsupportedError(err);
+    return { ok: false, fallback: shouldFallback, error: `Host API terminal.create 失败: ${extractExecErrorDetail(err)}`, metrics: snapMetrics() };
   }
   if (!terminalId) {
-    return { ok: false, fallback: true, error: "Host API terminal.create 未返回 terminalId", metrics: snapMetrics() };
+    return { ok: false, fallback: opts.isReadOnly, error: "Host API terminal.create 未返回 terminalId", metrics: snapMetrics() };
   }
   if (syncTransportDeactivated || syncTerminalEpoch !== opts.startEpoch) {
     if (inFlightHostApiTerminals.has(terminalId)) closeTerm(terminalId);
@@ -1592,11 +1633,12 @@ async function runPairedTerminalViaHostApi(
     while (true) {
       const tRead = Date.now();
       readPolls += 1;
+      const readBudget = Math.min(8_000, Math.max(1_000, deadline - Date.now()));
       let res: { readonly lines?: readonly string[]; readonly truncated?: boolean } | null;
       try {
-        res = (await hostApi.call("terminal.read", { terminalId, maxLines: 2000 })) as typeof res;
+        res = (await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2000 }), readBudget, "terminal.read")) as typeof res;
       } catch (err) {
-        const shouldFallback = readPolls === 1 && isHostApiUnsupportedError(err);
+        const shouldFallback = opts.isReadOnly && readPolls === 1 && isHostApiUnsupportedError(err);
         return { ok: false, fallback: shouldFallback, error: `Host API terminal.read 失败: ${extractExecErrorDetail(err)}`, metrics: snapMetrics() };
       } finally {
         readMs += Date.now() - tRead;
@@ -1627,6 +1669,7 @@ export async function runCliOnPairedEnv(
   opts: {
     readonly orcaBin?: string;
     readonly timeoutMs?: number;
+    readonly createTimeoutMs?: number;
     readonly pollIntervalMs?: number;
     readonly runJson?: RunOrcaJsonFn;
     readonly hostApi?: HostApiBridge;
@@ -1645,6 +1688,7 @@ export async function runCliOnPairedEnv(
       return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
     }
     const cmdLabel = args.slice(0, 2).join(" ") || "cli";
+    const isReadOnly = isReadOnlyRemoteArgs(args);
 
     if (opts.hostApi) {
       const viaHost = await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId);
@@ -1655,8 +1699,10 @@ export async function runCliOnPairedEnv(
         if (hostCmd) {
           const hostRun = await runPairedTerminalViaHostApi(opts.hostApi, viaHost.wt, "[owlgate · sync]", hostCmd, {
             timeoutMs: opts.timeoutMs ?? 20_000,
+            ...(opts.createTimeoutMs !== undefined ? { createTimeoutMs: opts.createTimeoutMs } : {}),
             pollIntervalMs: opts.pollIntervalMs ?? 250,
             startEpoch,
+            isReadOnly,
             isDone: (lines) => isMarkedCommandDone(lines, nonce),
           });
           const reportHost = (ok: boolean, error?: string) =>

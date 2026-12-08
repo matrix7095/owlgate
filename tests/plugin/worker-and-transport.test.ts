@@ -1685,6 +1685,44 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(fallbackWarnings.some((w) => w.includes("not_permitted"))).toBe(true);
       expect(cliCalls.some((c) => c[0] === "terminal" && c[1] === "create")).toBe(true);
 
+      // 4b. Mutating commands MUST NOT replay onto CLI on terminal.read not_permitted OR terminal.create timeout (prevents write replay & deadlocks)
+      let mutatingCliSpawns = 0;
+      const readDeniedHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-mut", path: "/home/dev/repo", hostId: "env:MutHost" }] };
+          if (method === "terminal.create") return { terminalId: "hterm-mut-1" };
+          if (method === "terminal.read") throw new Error("not_permitted: terminal:read denied");
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      const mutReadErr = await runCliOnPairedEnv("MutHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+        hostApi: readDeniedHostApi,
+        pollIntervalMs: 1,
+        runJson: async () => { mutatingCliSpawns += 1; return { ok: true }; },
+      });
+      expect(mutReadErr.ok).toBe(false);
+      expect(mutatingCliSpawns).toBe(0);
+
+      const hungCreateHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-hung", path: "/home/dev/repo", hostId: "env:HungHost" }] };
+          if (method === "terminal.create") return new Promise(() => {}); // hangs forever -> bounded by createTimeoutMs
+          return null;
+        },
+      };
+      const mutCreateTimeout = await runCliOnPairedEnv("HungHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+        hostApi: hungCreateHostApi,
+        createTimeoutMs: 60,
+        pollIntervalMs: 1,
+        runJson: async () => { mutatingCliSpawns += 1; return { ok: true }; },
+      });
+      expect(mutCreateTimeout.ok).toBe(false);
+      expect(mutCreateTimeout.error).toContain("timed out");
+      expect(mutatingCliSpawns).toBe(0);
+
       // 5. Windows remote via Host API wraps powershell.exe -EncodedCommand; oversized falls back cleanly
       const winHostCommands: string[] = [];
       const winHostApi: HostApiBridge = {
