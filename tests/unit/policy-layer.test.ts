@@ -268,6 +268,32 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
       glob,
     );
     expect(humanPreserved.action).toBe("human");
+
+    // Equivalent first-match policy `<20 -> review, default -> human` also preserves human action (F1)
+    const smallReviewElseHumanPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      rules: [
+        { when: { lines_changed: "<20" }, then: { action: "review" } },
+        { default: null, then: { action: "human" } },
+      ],
+    };
+    const defaultHumanPreserved = decide(
+      smallReviewElseHumanPolicy,
+      {
+        event: "manual",
+        changedFiles: [
+          { path: "package.json", added: 3, deleted: 0 },
+          { path: "package-lock.json", added: 950, deleted: 0 },
+        ],
+        risk: "L0",
+        authorAgent: "claude",
+        authorFamily: "claude",
+        available: BOTH_AVAILABLE,
+        reviewState: null,
+      },
+      glob,
+    );
+    expect(defaultHumanPreserved.action).toBe("human");
   });
 
   it("supports event condition and then.model override", () => {

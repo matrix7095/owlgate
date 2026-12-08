@@ -291,23 +291,34 @@ export function decide(
 ): PolicyDecision {
   const rawLines = totalLinesChanged(input.changedFiles);
   const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
-  let matchedRule: PolicyRule | null = null;
-  let ruleIndex = -1;
 
-  for (let i = 0; i < policy.rules.length; i++) {
-    const rule = policy.rules[i]!;
-    if ("default" in rule) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+  const matchFirstRule = (lines: number): { rule: PolicyRule; index: number } | null => {
+    for (let i = 0; i < policy.rules.length; i++) {
+      const rule = policy.rules[i]!;
+      if ("default" in rule) {
+        return { rule, index: i };
+      }
+      if (matchesCondition(rule.when, input, lines, glob)) {
+        return { rule, index: i };
+      }
     }
-    const linesForRule = rule.then.action === "review" ? nonGeneratedLines : rawLines;
-    if (matchesCondition(rule.when, input, linesForRule, glob)) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+    return null;
+  };
+
+  // Always determine the required action (skip / human / review) using raw total lines first,
+  // so generated-file filtering can never bypass a human-review or skip boundary under any
+  // rule ordering. Only when the raw match already selects `review` do we re-evaluate with
+  // non-generated source lines to avoid false review effort/model escalation (e.g. >800 -> xhigh).
+  const rawMatch = matchFirstRule(rawLines);
+  let effectiveMatch = rawMatch;
+  if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
+    const sourceMatch = matchFirstRule(nonGeneratedLines);
+    if (sourceMatch && sourceMatch.rule.then.action === "review") {
+      effectiveMatch = sourceMatch;
     }
   }
+  const matchedRule = effectiveMatch?.rule ?? null;
+  const ruleIndex = effectiveMatch?.index ?? -1;
 
   const thenAction = matchedRule?.then ?? { action: "review" as const };
   const baseReason = matchedRule

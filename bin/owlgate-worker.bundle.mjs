@@ -11940,22 +11940,28 @@ function shouldReuseSession(policy, reviewState) {
 function decide(policy, input, glob) {
   const rawLines = totalLinesChanged(input.changedFiles);
   const nonGeneratedLines = sourceLinesChanged(input.changedFiles);
-  let matchedRule = null;
-  let ruleIndex = -1;
-  for (let i = 0; i < policy.rules.length; i++) {
-    const rule = policy.rules[i];
-    if ("default" in rule) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+  const matchFirstRule = (lines) => {
+    for (let i = 0; i < policy.rules.length; i++) {
+      const rule = policy.rules[i];
+      if ("default" in rule) {
+        return { rule, index: i };
+      }
+      if (matchesCondition(rule.when, input, lines, glob)) {
+        return { rule, index: i };
+      }
     }
-    const linesForRule = rule.then.action === "review" ? nonGeneratedLines : rawLines;
-    if (matchesCondition(rule.when, input, linesForRule, glob)) {
-      matchedRule = rule;
-      ruleIndex = i;
-      break;
+    return null;
+  };
+  const rawMatch = matchFirstRule(rawLines);
+  let effectiveMatch = rawMatch;
+  if (rawMatch && rawMatch.rule.then.action === "review" && nonGeneratedLines !== rawLines) {
+    const sourceMatch = matchFirstRule(nonGeneratedLines);
+    if (sourceMatch && sourceMatch.rule.then.action === "review") {
+      effectiveMatch = sourceMatch;
     }
   }
+  const matchedRule = effectiveMatch?.rule ?? null;
+  const ruleIndex = effectiveMatch?.index ?? -1;
   const thenAction = matchedRule?.then ?? { action: "review" };
   const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "\u672A\u547D\u4E2D\u663E\u5F0F\u89C4\u5219\uFF0C\u9ED8\u8BA4\u6267\u884C\u5BA1\u67E5";
   switch (thenAction.action) {

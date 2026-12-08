@@ -98,47 +98,82 @@ export interface FilterOverruledResult {
   readonly ignoredOverruledIds: readonly string[];
 }
 
+function normalizeComparePath(p: string | null): string {
+  return p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
+}
+
+function isUnchangedOverruledDuplicate(
+  finding: ReviewerFinding,
+  overruled: OverruledFindingContext,
+): boolean {
+  return (
+    normalizeComparePath(finding.file) === normalizeComparePath(overruled.file) &&
+    finding.line === overruled.line &&
+    finding.claim.trim().toLowerCase() === overruled.claim.trim().toLowerCase()
+  );
+}
+
 /**
  * Enforce binding Oracle `overruled` rulings within a review case:
- * if a Reviewer re-emits an already-overruled finding under its exact overruled ID,
- * strip it and flip verdict to PASS only when no remaining `blocker` exists and no
- * prior open/upheld blocker remains unresolved (fresh finding IDs referencing an
- * overruled area via `prior_id` are preserved so genuine new regressions are never dropped).
+ * - Always strips exact re-emissions of an already-overruled finding ID.
+ * - On a same-SHA retry (`sameReviewedSha === true`), also strips renamed duplicates
+ *   whose `prior_id` references an overruled finding with identical file/line/claim.
+ * - Preserves fresh finding IDs on new commits so genuine regressions are never discarded.
+ * - Never lowers BLOCK -> PASS while any prior open/upheld blocker remains unresolved
+ *   (including if the reviewer repeated it at a lower severity), and includes outstanding
+ *   blockers in `findings` so the resulting conclusion stays semantically valid.
  */
 export function filterAlreadyOverruledFindings(
   conclusion: ReviewerConclusion,
   overruledIds: ReadonlySet<string>,
   priorOpenBlockers: readonly PriorFindingContext[] = [],
+  options?: {
+    readonly sameReviewedSha?: boolean;
+    readonly overruledById?: ReadonlyMap<string, OverruledFindingContext>;
+  },
 ): FilterOverruledResult {
   if (overruledIds.size === 0 || conclusion.findings.length === 0) {
     return { conclusion, ignoredOverruledIds: [] };
   }
+  const sameReviewedSha = options?.sameReviewedSha === true;
+  const overruledById = options?.overruledById;
   const kept: ReviewerFinding[] = [];
   const ignoredIds: string[] = [];
   for (const f of conclusion.findings) {
     if (overruledIds.has(f.id)) {
       ignoredIds.push(f.id);
-    } else {
-      kept.push(f);
+      continue;
     }
+    if (sameReviewedSha && f.prior_id && overruledIds.has(f.prior_id)) {
+      const priorOverruled = overruledById?.get(f.prior_id);
+      if (priorOverruled && isUnchangedOverruledDuplicate(f, priorOverruled)) {
+        ignoredIds.push(f.prior_id);
+        continue;
+      }
+    }
+    kept.push(f);
   }
   if (ignoredIds.length === 0) {
     return { conclusion, ignoredOverruledIds: [] };
   }
   const resolvedSet = new Set(conclusion.resolved_prior_ids);
-  const keptIds = new Set(kept.map((f) => f.id));
+  const keptBlockerIds = new Set(
+    kept.filter((f) => f.severity === "blocker").map((f) => f.id),
+  );
   const unresolvedPriorBlockers = priorOpenBlockers.filter(
     (b) =>
       b.severity === "blocker" &&
       !overruledIds.has(b.id) &&
       !resolvedSet.has(b.id) &&
-      !keptIds.has(b.id),
+      !keptBlockerIds.has(b.id),
   );
-  const effectiveFindings: ReviewerFinding[] = [...kept];
+  let effectiveFindings: ReviewerFinding[] = [...kept];
   if (
     !effectiveFindings.some((f) => f.severity === "blocker") &&
     unresolvedPriorBlockers.length > 0
   ) {
+    const unresolvedIds = new Set(unresolvedPriorBlockers.map((b) => b.id));
+    effectiveFindings = effectiveFindings.filter((f) => !unresolvedIds.has(f.id));
     for (const b of unresolvedPriorBlockers) {
       effectiveFindings.push({
         id: b.id,
@@ -248,10 +283,13 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
   }
 
   if (input.overruledFindings && input.overruledFindings.length > 0) {
+    const scopeNote = input.lastReviewedSha
+      ? "unless the new incremental diff introduces a materially new regression"
+      : "unless this commit introduces a materially new regression";
     lines.push(
       "",
       "## Oracle Overruled Findings (Do Not Re-Raise)",
-      "The following findings were already arbitrated and ruled non-blocking (`overruled`) by Oracle on this branch. Do NOT re-raise them unless the new incremental diff introduces a materially new regression:",
+      `The following findings were already arbitrated and ruled non-blocking (\`overruled\`) by Oracle on this branch against the same base commit. Do NOT re-raise them ${scopeNote}:`,
     );
     for (const f of input.overruledFindings) {
       const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "general";

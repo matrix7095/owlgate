@@ -465,6 +465,81 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(stillBlockedByUpheld.conclusion.verdict).toBe("BLOCK");
     expect(stillBlockedByUpheld.conclusion.findings.map((f) => f.id)).toEqual(["F1"]);
     expect(validateReviewerConclusionSemantics(stillBlockedByUpheld.conclusion, SHA2).ok).toBe(true);
+
+    // Repeating an upheld blocker at a lower severity (major) still cannot lower BLOCK -> PASS (F9)
+    const downgradedUpheld = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 12,
+            claim: "re-raised",
+            evidence: "same",
+            repro: null,
+            prior_id: "F2",
+          },
+          {
+            id: "F1",
+            severity: "major",
+            file: "src/a.ts",
+            line: 5,
+            claim: "Downgraded without resolving",
+            evidence: "Still present",
+            repro: null,
+            prior_id: "F1",
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      new Set(["F2"]),
+      priorF1,
+    );
+    expect(downgradedUpheld.conclusion.verdict).toBe("BLOCK");
+    expect(downgradedUpheld.conclusion.findings).toHaveLength(1);
+    expect(downgradedUpheld.conclusion.findings[0]?.id).toBe("F1");
+    expect(downgradedUpheld.conclusion.findings[0]?.severity).toBe("blocker");
+    expect(validateReviewerConclusionSemantics(downgradedUpheld.conclusion, SHA2).ok).toBe(true);
+
+    // Same-SHA retry strips a renamed unchanged duplicate of an overruled finding (F11)
+    const overruledById = new Map([
+      [
+        "F2",
+        {
+          id: "F2",
+          severity: "blocker" as const,
+          file: "src/a.ts",
+          line: 12,
+          claim: "Speculative disk full",
+          rulingReason: "Synthetic ENOSPC",
+        },
+      ],
+    ]);
+    const sameShaRenamedDup = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F99",
+            severity: "blocker",
+            file: "src/a.ts",
+            line: 12,
+            claim: "Speculative disk full",
+            evidence: "Unchanged",
+            repro: null,
+            prior_id: "F2",
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      new Set(["F2"]),
+      priorF1,
+      { sameReviewedSha: true, overruledById },
+    );
+    expect(sameShaRenamedDup.ignoredOverruledIds).toEqual(["F2"]);
+    expect(sameShaRenamedDup.conclusion.verdict).toBe("PASS");
   });
 });
 
@@ -999,7 +1074,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(reviewSpecs[2]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
       expect(reviewSpecs[2]).toContain("Speculative disk full nit");
 
-      // 5. Retargeting --base starts a fresh Round 1 review rather than reusing a blocked case with a narrower base (F4)
+      // 5. Retargeting --base starts a fresh Round 1 review and does NOT import old-base overruled rulings (F4)
       reviewCall = 0;
       const rBlocked = await runCli(["review", "--json"], ctx);
       expect(rBlocked.exitCode).toBe(1);
@@ -1010,6 +1085,29 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(rRetargeted.exitCode).toBe(0);
       expect(String(rRetargeted.output.data?.["caseId"])).not.toBe(blockedCaseId);
       expect(rRetargeted.output.data?.["round"]).toBe(1);
+      expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("Speculative disk full nit");
+      expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("The following findings were already arbitrated");
+
+      // 6. Ordinary follow-up commits on a local default branch preserve the blocked case and original base (F10)
+      execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "app.ts"), "export const x = 'main-bug';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "main commit 1"], { cwd: dir, stdio: "ignore" });
+      const mainOriginalBase = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: dir, encoding: "utf8" }).trim();
+      reviewCall = 0;
+      const rMain1 = await runCli(["review", "--json"], ctx);
+      expect(rMain1.exitCode).toBe(1);
+      const mainCaseId = String(rMain1.output.data?.["caseId"]);
+
+      writeFileSync(join(dir, "app.ts"), "export const x = 'main-fix';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "main follow-up fix"], { cwd: dir, stdio: "ignore" });
+      reviewCall = 2;
+      const rMain2 = await runCli(["review", "--json"], ctx);
+      expect(rMain2.exitCode).toBe(0);
+      expect(String(rMain2.output.data?.["caseId"])).toBe(mainCaseId);
+      expect(rMain2.output.data?.["round"]).toBe(2);
+      expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${mainOriginalBase}\``);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

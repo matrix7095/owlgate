@@ -11,8 +11,11 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import {
+  isCommitAncestor,
   parseRepoSlugFromUrl,
   resolveCurrentBranch,
+  resolveDefaultBranch,
+  resolveDefaultTargetRef,
   resolveOriginUrl,
   resolvePrimaryRepoName,
   resolveRepoRoot,
@@ -117,16 +120,19 @@ function collectBranchOverruledContext(
   store: SqliteV1Store,
   repo: string,
   branch: string,
+  baseSha: string,
   reusableCaseId: string | null,
   changedFiles: readonly { readonly path: string }[],
 ): {
   readonly overruledContext: readonly OverruledFindingContext[];
   readonly caseOverruledIds: ReadonlySet<string>;
+  readonly caseOverruledById: ReadonlyMap<string, OverruledFindingContext>;
 } {
   const changedPathSet = new Set(
     changedFiles.map((f) => normalizeFindingPath(f.path)).filter((p): p is string => Boolean(p)),
   );
   const caseOverruledIds = new Set<string>();
+  const caseOverruledById = new Map<string, OverruledFindingContext>();
   const seenKeys = new Set<string>();
   const out: OverruledFindingContext[] = [];
   const cutoffMs = Date.now() - OVERRULED_LOOKBACK_MS;
@@ -157,6 +163,14 @@ function collectBranchOverruledContext(
   if (reusableCaseId) {
     for (const f of store.listFindings(reusableCaseId, "overruled")) {
       caseOverruledIds.add(f.findingId);
+      caseOverruledById.set(f.findingId, {
+        id: f.findingId,
+        severity: f.severity,
+        file: f.file,
+        line: f.line,
+        claim: f.claim,
+        rulingReason: f.rulingReason,
+      });
       pushFinding(f);
     }
   }
@@ -170,6 +184,9 @@ function collectBranchOverruledContext(
   });
   for (const prevCase of branchCases) {
     if (prevCase.caseId === reusableCaseId) continue;
+    // Scope cross-case Oracle rulings to the exact base commit they were ruled against,
+    // so retargeting a PR to an older base cannot suppress newly included defects.
+    if (prevCase.baseSha !== baseSha) continue;
     const updatedMs = Date.parse(prevCase.updatedAt);
     if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) continue;
     for (const f of store.listFindings(prevCase.caseId, "overruled")) {
@@ -179,7 +196,7 @@ function collectBranchOverruledContext(
     }
   }
 
-  return { overruledContext: out, caseOverruledIds };
+  return { overruledContext: out, caseOverruledIds, caseOverruledById };
 }
 
 function persistFindingsFromConclusion(
@@ -374,8 +391,8 @@ export async function handleReview(
       const prInfo = await forge.getPullRequest(prRef).catch(() => null);
       if (prInfo?.baseBranch) explicitBase = prInfo.baseBranch;
     }
-    const baseSha = resolveReviewBaseSha(repoRoot, headSha, explicitBase);
-    if (!baseSha) {
+    const resolvedBaseSha = resolveReviewBaseSha(repoRoot, headSha, explicitBase, branch);
+    if (!resolvedBaseSha) {
       return failReview(
         "BASE_UNRESOLVABLE",
         "Cannot determine base commit for diff. Push or pass `--base <ref>`.",
@@ -396,6 +413,38 @@ export async function handleReview(
     const timeoutMinutes = timeoutRaw ? Number.parseFloat(timeoutRaw) : reviewCfg.timeout_minutes;
     if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
       return failReview("INVALID_TIMEOUT", `Invalid --timeout "${timeoutRaw ?? ""}".`, 2);
+    }
+
+    const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+    const hasExplicitBase = Boolean(explicitBase);
+    let reusableCase: CaseRecord | null = null;
+    let baseSha = resolvedBaseSha;
+    if (latestBranchCase?.status === "block" && latestBranchCase.baseSha) {
+      if (latestBranchCase.baseSha === resolvedBaseSha) {
+        reusableCase = latestBranchCase;
+      } else if (!hasExplicitBase && latestBranchCase.lastReviewedSha) {
+        // On a local default branch (implicit HEAD~1 base), ordinary follow-up commits
+        // advance resolvedBaseSha along linear history without retargeting: preserve the
+        // original review range and continue the blocked case.
+        const defaultBranch = resolveDefaultBranch(repoRoot, branch);
+        const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+        const isImplicitDefaultBranch = targetRef === branch || targetRef === defaultBranch;
+        if (
+          isImplicitDefaultBranch &&
+          isCommitAncestor(repoRoot, latestBranchCase.baseSha, resolvedBaseSha) &&
+          isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)
+        ) {
+          reusableCase = latestBranchCase;
+          baseSha = latestBranchCase.baseSha;
+        }
+      }
+    }
+    if (latestBranchCase?.status === "block" && !reusableCase) {
+      const staleRounds = store.listRounds(latestBranchCase.caseId);
+      const staleHandle = staleRounds[staleRounds.length - 1]?.terminalHandle ?? null;
+      if (staleHandle) {
+        await orca.closeTerminal(staleHandle, { tab: true }).catch(() => {});
+      }
     }
 
     // Step 2 & 3: Policy decision
@@ -421,18 +470,6 @@ export async function handleReview(
     const authorAgent = activeAuthor?.agent ?? null;
     const authorFamily = inferAuthorFamily(authorAgent, activeAuthor?.model ?? null);
 
-    const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
-    const reusableCase =
-      latestBranchCase?.status === "block" && latestBranchCase.baseSha === baseSha
-        ? latestBranchCase
-        : null;
-    if (latestBranchCase?.status === "block" && latestBranchCase.baseSha !== baseSha) {
-      const staleRounds = store.listRounds(latestBranchCase.caseId);
-      const staleHandle = staleRounds[staleRounds.length - 1]?.terminalHandle ?? null;
-      if (staleHandle) {
-        await orca.closeTerminal(staleHandle, { tab: true }).catch(() => {});
-      }
-    }
     const prevRounds = reusableCase ? store.listRounds(reusableCase.caseId) : [];
     const lastRound = prevRounds[prevRounds.length - 1] ?? null;
     const prevTerminalHandle = lastRound?.terminalHandle ?? null;
@@ -527,10 +564,11 @@ export async function handleReview(
     const activePriorFindings = allReusableFindings.filter(
       (f) => f.status === "open" || f.status === "upheld",
     );
-    const { overruledContext, caseOverruledIds } = collectBranchOverruledContext(
+    const { overruledContext, caseOverruledIds, caseOverruledById } = collectBranchOverruledContext(
       store,
       repo,
       branch,
+      baseSha,
       reusableCase?.caseId ?? null,
       changedFiles,
     );
@@ -818,6 +856,10 @@ export async function handleReview(
         validated.conclusion,
         caseOverruledIds,
         priorOpenBlockers,
+        {
+          sameReviewedSha: reusableCase?.lastReviewedSha === headSha,
+          overruledById: caseOverruledById,
+        },
       );
       const conclusion = filteredConclusion.conclusion;
       const endIso = new Date().toISOString();

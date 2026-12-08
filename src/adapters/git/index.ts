@@ -223,7 +223,7 @@ export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: str
   return `local/${fallbackName}`;
 }
 
-function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): boolean {
+export function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): boolean {
   try {
     runGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]);
     return true;
