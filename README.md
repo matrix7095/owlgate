@@ -116,22 +116,31 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) is an interactive control panel 
 **Linux / macOS:**
 
 ```bash
-# Remove the PATH shim only if it is a regular file (not a symlink) owned by OwlGate
+# 1. Remove the PATH shim only if it is a regular file (not a symlink) owned by OwlGate
 if [ -f ~/.local/bin/owlgate ] && [ ! -L ~/.local/bin/owlgate ] && grep -Fxq '# owlgate-plugin-shim' ~/.local/bin/owlgate; then
   rm -f ~/.local/bin/owlgate
 fi
-# Remove paired-host synced CLI/policy/prompt subdirectories and empty parent directory
-rm -rf ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts
-rmdir ~/.local/share/owlgate 2>/dev/null || true
-# Optional: remove local SQLite review state and exported diagnostic logs
+# 2. Remove only OwlGate's synced manifest files (never following symlinks or deleting user files)
+for rel in \
+  bin/owlgate.mjs bin/owlgate.bundle.mjs \
+  policy/default.yaml policy/l2-rules.yaml \
+  prompts/reviewer.md prompts/oracle-plan.md prompts/oracle-decide.md prompts/oracle-arbitrate.md; do
+  sub="${rel%%/*}"
+  p="$HOME/.local/share/owlgate/$rel"
+  if [ ! -L "$HOME/.local/share/owlgate" ] && [ ! -L "$HOME/.local/share/owlgate/$sub" ] && [ -f "$p" ] && [ ! -L "$p" ]; then
+    rm -f "$p"
+  fi
+done
+rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
+# 3. Optional: remove local SQLite review state and exported diagnostic logs
 rm -rf ~/.local/state/owlgate
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-# Remove owlgate.cmd only if it is a regular file (not a symlink) containing the ownership comment
 $ogDir = Join-Path $env:LOCALAPPDATA "owlgate"
+# 1. Remove owlgate.cmd only if it is a regular file (not a symlink) containing the ownership comment
 $shim = Join-Path $ogDir "owlgate.cmd"
 if (Test-Path -LiteralPath $shim -PathType Leaf) {
   $item = Get-Item -LiteralPath $shim -Force
@@ -141,20 +150,39 @@ if (Test-Path -LiteralPath $shim -PathType Leaf) {
     }
   }
 }
-# Remove paired-host synced subdirectories and remove the parent directory only if now empty
-foreach ($sub in 'bin', 'policy', 'prompts') {
-  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $ogDir $sub)
+# 2. Remove only OwlGate's synced manifest files (never following symlinks or deleting user files)
+$manifestFiles = @(
+  'bin\owlgate.mjs', 'bin\owlgate.bundle.mjs',
+  'policy\default.yaml', 'policy\l2-rules.yaml',
+  'prompts\reviewer.md', 'prompts\oracle-plan.md', 'prompts\oracle-decide.md', 'prompts\oracle-arbitrate.md'
+)
+if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -LiteralPath $ogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+  foreach ($rel in $manifestFiles) {
+    $subDir = Join-Path $ogDir ($rel.Split('\')[0])
+    $p = Join-Path $ogDir $rel
+    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      if (Test-Path -LiteralPath $p -PathType Leaf) {
+        $f = Get-Item -LiteralPath $p -Force
+        if (-not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+          Remove-Item -LiteralPath $p -Force
+        }
+      }
+    }
+  }
+  foreach ($dir in (Join-Path $ogDir 'bin'), (Join-Path $ogDir 'policy'), (Join-Path $ogDir 'prompts'), $ogDir) {
+    if ((Test-Path -LiteralPath $dir -PathType Container) -and -not ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      if (-not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }
+    }
+  }
 }
-if ((Test-Path -LiteralPath $ogDir) -and -not (Get-ChildItem -LiteralPath $ogDir -Force)) {
-  Remove-Item -LiteralPath $ogDir -Force
-}
-# Optional: remove local SQLite review state and exported diagnostic logs
+# 3. Optional: remove local SQLite review state and exported diagnostic logs
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 
-3. In repositories where you ran `owlgate init`, optionally remove `.owlgate/policy.yaml` and clean up the push hook:
+3. In repositories where you ran `owlgate init`, optionally remove `.owlgate/policy.yaml` and clean up hooks and branch protection:
    - If the repository uses **Lefthook** (`lefthook.yml`), remove only the `owlgate` (`run: owlgate check-push --stdin`) command entry under `pre-push:` while keeping your other hooks intact (and re-run `lefthook install` if needed).
    - Otherwise, remove `.git/hooks/pre-push` only if it invokes `owlgate check-push` (or remove only the `owlgate` line if you share the hook with other checks).
+   - If you are retiring OwlGate completely on the repository and `owlgate init` configured `owlgate/review` as a required branch-protection status check, remove `owlgate/review` from the default branch's required status checks in your Git forge (GitHub / GitLab / Gitea) so pull requests are not blocked waiting for it.
 
 ## Documentation
 

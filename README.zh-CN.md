@@ -116,22 +116,31 @@ owlgate why HEAD
 **Linux / macOS：**
 
 ```bash
-# 仅当 ~/.local/bin/owlgate 是普通文件（非符号链接）且包含归属标记行时才删除
+# 1. 仅当 ~/.local/bin/owlgate 是普通文件（非符号链接）且包含归属标记行时才删除
 if [ -f ~/.local/bin/owlgate ] && [ ! -L ~/.local/bin/owlgate ] && grep -Fxq '# owlgate-plugin-shim' ~/.local/bin/owlgate; then
   rm -f ~/.local/bin/owlgate
 fi
-# 仅删除 OwlGate 同步的 bin/policy/prompts 子目录，目录为空时再删除父目录
-rm -rf ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts
-rmdir ~/.local/share/owlgate 2>/dev/null || true
-# 可选：删除本地 SQLite 审查状态与导出的排查日志
+# 2. 仅删除 OwlGate 同步的清单文件（不跟随符号链接、不删除用户自建文件），目录为空时再删除空目录
+for rel in \
+  bin/owlgate.mjs bin/owlgate.bundle.mjs \
+  policy/default.yaml policy/l2-rules.yaml \
+  prompts/reviewer.md prompts/oracle-plan.md prompts/oracle-decide.md prompts/oracle-arbitrate.md; do
+  sub="${rel%%/*}"
+  p="$HOME/.local/share/owlgate/$rel"
+  if [ ! -L "$HOME/.local/share/owlgate" ] && [ ! -L "$HOME/.local/share/owlgate/$sub" ] && [ -f "$p" ] && [ ! -L "$p" ]; then
+    rm -f "$p"
+  fi
+done
+rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
+# 3. 可选：删除本地 SQLite 审查状态与导出的排查日志
 rm -rf ~/.local/state/owlgate
 ```
 
 **Windows（PowerShell）：**
 
 ```powershell
-# 仅当 owlgate.cmd 是普通文件（非符号链接）且包含完整标记行 rem owlgate-plugin-shim 时才删除
 $ogDir = Join-Path $env:LOCALAPPDATA "owlgate"
+# 1. 仅当 owlgate.cmd 是普通文件（非符号链接）且包含完整标记行 rem owlgate-plugin-shim 时才删除
 $shim = Join-Path $ogDir "owlgate.cmd"
 if (Test-Path -LiteralPath $shim -PathType Leaf) {
   $item = Get-Item -LiteralPath $shim -Force
@@ -141,20 +150,39 @@ if (Test-Path -LiteralPath $shim -PathType Leaf) {
     }
   }
 }
-# 仅删除 OwlGate 同步的子目录，父目录为空时再删除
-foreach ($sub in 'bin', 'policy', 'prompts') {
-  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $ogDir $sub)
+# 2. 仅删除 OwlGate 同步的清单文件（不跟随符号链接、不删除用户自建文件），目录为空时再删除空目录
+$manifestFiles = @(
+  'bin\owlgate.mjs', 'bin\owlgate.bundle.mjs',
+  'policy\default.yaml', 'policy\l2-rules.yaml',
+  'prompts\reviewer.md', 'prompts\oracle-plan.md', 'prompts\oracle-decide.md', 'prompts\oracle-arbitrate.md'
+)
+if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -LiteralPath $ogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+  foreach ($rel in $manifestFiles) {
+    $subDir = Join-Path $ogDir ($rel.Split('\')[0])
+    $p = Join-Path $ogDir $rel
+    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      if (Test-Path -LiteralPath $p -PathType Leaf) {
+        $f = Get-Item -LiteralPath $p -Force
+        if (-not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+          Remove-Item -LiteralPath $p -Force
+        }
+      }
+    }
+  }
+  foreach ($dir in (Join-Path $ogDir 'bin'), (Join-Path $ogDir 'policy'), (Join-Path $ogDir 'prompts'), $ogDir) {
+    if ((Test-Path -LiteralPath $dir -PathType Container) -and -not ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      if (-not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }
+    }
+  }
 }
-if ((Test-Path -LiteralPath $ogDir) -and -not (Get-ChildItem -LiteralPath $ogDir -Force)) {
-  Remove-Item -LiteralPath $ogDir -Force
-}
-# 可选：删除本地 SQLite 审查状态与导出的排查日志
+# 3. 可选：删除本地 SQLite 审查状态与导出的排查日志
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 
-3. 在曾运行过 `owlgate init` 的仓库中，可按需删除 `.owlgate/policy.yaml` 并清理推送钩子：
+3. 在曾运行过 `owlgate init` 的仓库中，可按需删除 `.owlgate/policy.yaml` 并清理钩子与分支保护：
    - 若仓库使用 **Lefthook**（`lefthook.yml`），请仅移除 `pre-push:` 下的 `owlgate`（`run: owlgate check-push --stdin`）条目并保留其他钩子（按需重新执行 `lefthook install`）。
    - 否则，仅当 `.git/hooks/pre-push` 调用 `owlgate check-push` 时将其删除（若与其他钩子共用，仅删去 `owlgate` 对应行）。
+   - 若该仓库将彻底停用 OwlGate 且此前由 `owlgate init` 将 `owlgate/review` 设为默认分支的必需状态检查，请在代码平台（GitHub / GitLab / Gitea）的分支保护设置中移除 `owlgate/review`，避免后续 PR 因等待已停用的状态检查而无法合入。
 
 ## 文档索引
 

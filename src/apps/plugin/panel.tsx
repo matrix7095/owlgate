@@ -169,6 +169,7 @@ const SYSTEM_CARD = {
 } as const;
 
 const REQUEST_TIMEOUT_MS = 60_000;
+const INSTALL_REQUEST_TIMEOUT_MS = 180_000;
 
 const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
 const settingsOpenAtom = atom<boolean>("settingsOpen", false, { persist: "storage" });
@@ -749,6 +750,7 @@ async function runHostAction(
   method: string,
   payload: Record<string, unknown>,
   fallbackOk: string,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<boolean> {
   const actionHost = read(selectedHostAtom) || "local";
   set(pendingActionAtom, key);
@@ -757,7 +759,7 @@ async function runHostAction(
     const res = await plugin.request<V1ActionResult>(
       method,
       { hostId: actionHost, ...payload },
-      { timeoutMs: REQUEST_TIMEOUT_MS },
+      { timeoutMs },
     );
     if ((read(selectedHostAtom) || "local") !== actionHost) return Boolean(res?.ok);
     if (res?.snapshot) {
@@ -1004,6 +1006,7 @@ export default function Panel() {
         ...(repoPath ? { repoRoot: repoPath } : {}),
       },
       opts?.reinstall ? "CLI 已重装" : "CLI 已更新",
+      INSTALL_REQUEST_TIMEOUT_MS,
     ).then(() => {
       if (read(settingsOpenAtom) && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
         void loadDiagnostics();

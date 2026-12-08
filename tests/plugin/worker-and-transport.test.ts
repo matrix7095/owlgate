@@ -416,9 +416,33 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
     expect(posixCmd).not.toContain("@@OG-BEGIN-B64");
     expect(posixCmd).toContain("base64");
     expect(posixCmd).toContain("fold -w 100");
+    expect(posixCmd).toContain("bin/owlgate.bundle.mjs");
     const winCmd = buildPairedEnvCommand(["status", "--all"], true);
     expect(winCmd).not.toContain("@@OG-BEGIN-B64");
     expect(winCmd).toContain("ToBase64String");
+    expect(winCmd).toContain("owlgate.bundle.mjs");
+    expect(winCmd).toContain("-ge 24");
+
+    // F10: Arguments are embedded only once so a large policy patch stays well under Linux MAX_CANON (4095)
+    const manyCandidates = Array.from({ length: 14 }, (_, i) => ({
+      agent: "codex",
+      model: `gpt-6.2-astra-${i}`,
+      effort: "high",
+    }));
+    const patchArg = JSON.stringify({ roles: { reviewer: manyCandidates, oracle: manyCandidates } });
+    const largePosixCmd = buildPairedEnvCommand(
+      ["config", "set", "--repo-root", "/repos/example", "--patch", patchArg],
+      false,
+    );
+    expect(largePosixCmd.split(patchArg).length - 1).toBe(1);
+    for (const line of largePosixCmd.split("\n")) {
+      expect(Buffer.byteLength(line, "utf8")).toBeLessThan(3_000);
+    }
+    const largeWinCmd = buildPairedEnvCommand(
+      ["config", "set", "--repo-root", "/repos/example", "--patch", patchArg],
+      true,
+    );
+    expect(largeWinCmd.split("gpt-6.2-astra-0").length - 1).toBe(2); // once in reviewer, once in oracle (NOT duplicated across branches)
 
     // Large (>45 KB) Base64-chunked output survives terminal line splitting intact
     const largePayload = JSON.stringify({
@@ -585,12 +609,23 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(managedReinstall.stdout).not.toContain("SHIM-PRESERVED");
 
         // 3. Unmanaged regular file at ~/.local/bin/owlgate must NOT be overwritten,
-        //    AND F3: buildPairedEnvCommand must run the synced CLI rather than the preserved old PATH shim
+        //    F3: buildPairedEnvCommand must run the synced bin/owlgate.bundle.mjs rather than the preserved old PATH shim OR a stale dist/owlgate.mjs,
+        //    and F9: non-manifest user files like policy/team.yaml must be preserved across sync!
         writeFileSync(shimPath, customContent, { encoding: "utf8", mode: 0o755 });
+        const userPolicyPath = join(shareRoot, "policy", "team.yaml");
+        writeFileSync(userPolicyPath, "custom: true\n", "utf8");
+        const staleDistDir = join(shareRoot, "dist");
+        mkdirSync(staleDistDir, { recursive: true });
+        writeFileSync(
+          join(staleDistDir, "owlgate.mjs"),
+          'export function runCliMain() { console.log(JSON.stringify({ ok: true, data: { version: "0.0.1-stale" } })); }\n',
+          "utf8",
+        );
         const preservedFile = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
         expect(preservedFile.status).toBe(0);
         expect(preservedFile.stdout).toContain("@@OG-INSTALL-OK SHIM-PRESERVED");
         expect(readFileSync(shimPath, "utf8")).toBe(customContent);
+        expect(readFileSync(userPolicyPath, "utf8")).toBe("custom: true\n");
 
         const pairedRun = spawnSync("sh", ["-c", buildPairedEnvCommand(["version"], false)], {
           env: isolatedEnv(fakeHome),
@@ -626,7 +661,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
         expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
 
-        // 6. F5: Atomic swap prevents split-version installs when a target path (e.g. prompts) is occupied by a file
+        // 6. F5: Atomic swap prevents split-version installs when a target path (e.g. prompts) is occupied by a file,
+        //    AND a post-commit backup cleanup EACCES error must NOT roll back or delete the newly installed CLI!
         const atomicHome = join(fakeHome, "atomic-home");
         const atomicShare = join(atomicHome, ".local", "share", "owlgate");
         mkdirSync(join(atomicShare, "bin"), { recursive: true });
@@ -639,6 +675,29 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(readFileSync(oldBundlePath, "utf8")).toBe("old-bundle-content");
         expect(readFileSync(join(atomicShare, "prompts"), "utf8")).toBe("occupied-file");
         expect(readdirSync(atomicShare).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
+
+        const backupErrHome = join(fakeHome, "backup-err-home");
+        const backupErrShare = join(backupErrHome, ".local", "share", "owlgate");
+        mkdirSync(join(backupErrShare, "bin"), { recursive: true });
+        writeFileSync(join(backupErrShare, "bin", "owlgate.bundle.mjs"), "old", "utf8");
+        const payloadJsonPath = join(fakeHome, "direct-payload.json");
+        writeFileSync(
+          payloadJsonPath,
+          gunzipSync(Buffer.from(packed.payload.base64, "base64")).toString("utf8"),
+          "utf8",
+        );
+        const backupRmHook =
+          'const _fs=require("node:fs"),_p=require("node:path"),_rm=_fs.rmSync;' +
+          '_fs.rmSync=(dst,opts)=>{if(_p.basename(dst).startsWith(".backup-")){_rm(_p.join(dst,"bin"),opts);throw new Error("EACCES during backup cleanup");}return _rm(dst,opts);};';
+        const backupErrRun = spawnSync(
+          process.execPath,
+          ["-e", `${backupRmHook}\n${decodedBundle.installer}`, "installer", payloadJsonPath],
+          { env: isolatedEnv(backupErrHome), encoding: "utf8", timeout: 15_000 },
+        );
+        expect(backupErrRun.status, backupErrRun.stderr).toBe(0);
+        expect(backupErrRun.stdout).toContain("@@OG-INSTALL-OK");
+        expect(existsSync(join(backupErrShare, "bin", "owlgate.bundle.mjs"))).toBe(true);
+        expect(readFileSync(join(backupErrShare, "bin", "owlgate.bundle.mjs"), "utf8")).not.toBe("old");
       } else {
         // F1: On Windows CI, execute the native Windows PowerShell installer against an isolated LOCALAPPDATA
         const winEnv = isolatedEnv(fakeHome);
@@ -677,13 +736,20 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winFresh.created).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toContain("rem owlgate-plugin-shim");
 
-        // F6: Wrapper merely referencing a path containing "owlgate-plugin-shim" without the exact comment line must be preserved
+        // F6: Wrappers merely referencing a path containing "owlgate-plugin-shim" OR a user checkout must be preserved
         const trickyWrapper = '@echo off\r\ncall "%USERPROFILE%\\tools\\owlgate-plugin-shim.cmd" %*\r\n';
         writeFileSync(winFresh.installedPath!, trickyWrapper, "utf8");
         const winGuarded = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\node\\node.exe");
         expect(winGuarded.created).toBe(false);
         expect(winGuarded.preserved).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(trickyWrapper);
+
+        const userCheckoutWrapper = '@echo off\r\nnode "%USERPROFILE%\\work\\owlgate\\bin\\owlgate.mjs" %*\r\n';
+        writeFileSync(winFresh.installedPath!, userCheckoutWrapper, "utf8");
+        const winCheckoutGuarded = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\node\\node.exe");
+        expect(winCheckoutGuarded.created).toBe(false);
+        expect(winCheckoutGuarded.preserved).toBe(true);
+        expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(userCheckoutWrapper);
 
         // F7: Legacy v1.1.1 plugin-generated Windows launcher IS safely migrated to the marked format
         const legacyLauncher =
