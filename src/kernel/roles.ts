@@ -89,6 +89,13 @@ export interface OverruledFindingContext {
   readonly rulingReason?: string | null;
 }
 
+export interface PlanAdvisoryWatchpoint {
+  readonly id: string;
+  readonly section: string | null;
+  readonly claim: string;
+  readonly acceptanceCriteria?: string | null;
+}
+
 export interface ReviewerSpecInput {
   readonly template: string;
   readonly caseId: string;
@@ -100,6 +107,7 @@ export interface ReviewerSpecInput {
   readonly incrementalChangedFiles?: readonly string[];
   readonly conclusionPath: string;
   readonly approvedPlanPath?: string | null;
+  readonly planAdvisoryWatchpoints?: readonly PlanAdvisoryWatchpoint[];
   readonly priorFindings?: readonly PriorFindingContext[];
   readonly reservedFindingIds?: readonly string[];
   readonly overruledFindings?: readonly OverruledFindingContext[];
@@ -908,6 +916,21 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
 
   if (input.approvedPlanPath) {
     lines.push(`- approved_plan_path: \`${input.approvedPlanPath}\``);
+  }
+
+  if (!isReReview && input.planAdvisoryWatchpoints && input.planAdvisoryWatchpoints.length > 0) {
+    lines.push(
+      "",
+      "## Plan Advisory Watchpoints (Non-Binding)",
+      "The following items remained open when pre-coding plan review soft-landed at its round cap. Inspect them only as hints against the actual diff; apply the normal Blocker Admission Gate with concrete code evidence and NEVER block solely because a watchpoint was raised during planning:",
+    );
+    for (const w of input.planAdvisoryWatchpoints) {
+      const sec = w.section ? ` \`${w.section}\`` : "";
+      lines.push(`- [${w.id}]${sec}: ${w.claim}`);
+      if (w.acceptanceCriteria && w.acceptanceCriteria.trim().length > 0) {
+        lines.push(`  - expected_check: ${w.acceptanceCriteria.trim()}`);
+      }
+    }
   }
 
   if (isReReview) {

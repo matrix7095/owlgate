@@ -75,6 +75,16 @@
         }
       }
     },
+    "oracle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan_max_rounds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "rules": {
       "type": "array",
       "minItems": 1,

@@ -27,6 +27,19 @@
         "minLength": 1
       }
     },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/OraclePlanFinding"
+      }
+    },
+    "resolved_prior_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "rulings": {
       "type": "array",
       "items": {
@@ -35,6 +48,34 @@
     }
   },
   "definitions": {
+    "OraclePlanFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["blocker", "major", "minor"]
+        },
+        "section": {
+          "type": ["string", "null"]
+        },
+        "claim": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptance_criteria": {
+          "type": ["string", "null"]
+        },
+        "prior_id": {
+          "type": ["string", "null"]
+        }
+      }
+    },
     "OracleRuling": {
       "type": "object",
       "additionalProperties": false,

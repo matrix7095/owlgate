@@ -162,7 +162,7 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
     const oracleSrc = readFileSync(join(process.cwd(), "src/apps/cli/commands/oracle-cmd.ts"), "utf8");
     const reviewSrc = readFileSync(join(process.cwd(), "src/apps/cli/commands/review-cmd.ts"), "utf8");
 
-    const oracleUpsertIdx = oracleSrc.indexOf('status: "running", round: 1');
+    const oracleUpsertIdx = oracleSrc.indexOf('status: "running", round,');
     const oracleStartIdx = oracleSrc.indexOf("await input.orca.workerStart(");
     expect(oracleUpsertIdx).toBeGreaterThan(-1);
     expect(oracleStartIdx).toBeGreaterThan(oracleUpsertIdx);

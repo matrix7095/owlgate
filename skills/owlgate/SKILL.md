@@ -14,9 +14,12 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
 1. **Before coding non-trivial source changes — Plan Review (Oracle)**:
    - Run BEFORE editing code for non-trivial changes (new features, multi-file edits, cross-module refactors, schema/protocol/workflow changes). Skip for pure docs/tests/config/typo/one-line fixes.
    ```bash
-   owlgate oracle plan <plan-file.md>
+   owlgate oracle plan <plan-file.md> [--note "<trade-off rationale>"]
    ```
-   - Returns `APPROVE` (`0`) or `REVISE` (`1`). Approved plan path and SHA-256 hash are stored in `owlgate.v1.sqlite` and attached automatically to subsequent Reviewer specs.
+   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`) or `REVISE` (`1`).
+   - On `REVISE`: address ONLY the listed `blocker` items (do not expand the plan for `major`/`minor` notes) and re-run — OwlGate reuses the active plan case, computes a section diff, and runs Round 2+ in strict checklist mode with deterministic convergence freeze. Pass `--note` if explaining an accepted trade-off.
+   - At `plan_max_rounds`, any remaining blockers automatically soft-land as `APPROVE` (`0`, no human wait) and are attached as non-binding advisory watchpoints to subsequent `owlgate review` specs.
+   - Note: setting `oracle.plan_max_rounds` in a shared `.owlgate/policy.yaml` requires teammates/CI to run a CLI version that supports the optional `oracle` policy key (or keep it in your global `~/.config/owlgate/policy.yaml`).
 
 2. **Preview Policy & Model Selection**:
    ```bash
