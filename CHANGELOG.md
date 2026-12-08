@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+### Patch Changes
+
+- 51b1192: Restore the flat v0.5.0 panel aesthetic with bottom-right Settings navigation (Models, plain-Chinese Policy & dry-run, and System diagnostics with log copy/export), 2-tab Reviewer/Oracle main view, theme-aware PNG agent/model brand icons, unified notice bar, deduplicated model catalog diagnostics, and unified prompt templates overview.
+
 ## 1.1.0
 
 ### Minor Changes
