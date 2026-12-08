@@ -1220,4 +1220,107 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("dedupes concurrent v1.snapshot, serves cachedOnly, retains old data with exponential backoff, bypasses cooldown on force, and caches policyTest models", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-a2-worker-"));
+    try {
+      runGit(dir, ["init", "-b", "main"]);
+      runGit(dir, ["config", "user.name", "OwlGate Test"]);
+      runGit(dir, ["config", "user.email", "test@owlgate.local"]);
+      writeFileSync(join(dir, "app.ts"), "export const x = 1;\n", "utf8");
+      runGit(dir, ["add", "."]);
+      runGit(dir, ["commit", "-m", "init"]);
+      const dbPath = join(dir, "owlgate.v1.sqlite");
+
+      let nowMs = Date.parse("2026-12-08T10:00:00.000Z");
+      let statusCalls = 0;
+      let shouldFail = false;
+      let releaseStatus: (() => void) | null = null;
+      const discoverForceFlags: boolean[] = [];
+
+      const fake = createFakeOrca({ workspaces: [{ id: `ws::${dir}`, path: dir }], activeWorkspaceId: `ws::${dir}` });
+      const origCall = fake.api.host.call;
+      fake.api.host.call = async (method, params) =>
+        method === "agents.list" ? { agents: [{ agent: "claude", state: "working" }] } : origCall(method, params);
+
+      createPluginWorker({
+        v1DbPath: dbPath,
+        now: () => nowMs,
+        discoverHosts: async (opts) => {
+          discoverForceFlags.push(Boolean(opts?.force));
+          return { hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" }] };
+        },
+        listModels: async () => ({ models: [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] }] }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/remote/owlgate", name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            if (args[0] !== "status") return { ok: false, output: null, error: "remote timeout" };
+            statusCalls += 1;
+            if (releaseStatus === null && statusCalls === 1) await new Promise<void>((r) => { releaseStatus = r; });
+            if (shouldFail) return { ok: false, output: null, error: "remote timeout" };
+            return {
+              ok: true,
+              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.1.1", oracles: [], reviewers: [{ caseId: "rem-1", repo: "owlgate", branch: "feat/keep", worktreePath: "/remote/owlgate", status: "pass", round: 1, model: "codex/gpt-6.2-astra", updatedAt: "2026-12-08T09:59:00Z" }] } },
+            };
+          },
+        },
+      })(fake.api);
+      await Promise.resolve();
+
+      expect(await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })).toBeNull();
+
+      const p1 = fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      const p2 = fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      await new Promise((r) => setTimeout(r, 10));
+      releaseStatus!();
+      const [s1, s2] = (await Promise.all([p1, p2])) as Array<{ reviewers: readonly { caseId: string }[] }>;
+      expect(statusCalls).toBe(1);
+      expect(s1?.reviewers[0]?.caseId).toBe("rem-1");
+      expect(s2?.reviewers[0]?.caseId).toBe("rem-1");
+
+      const cached = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
+      expect(cached.reviewers[0]?.caseId).toBe("rem-1");
+      expect(statusCalls).toBe(1);
+
+      shouldFail = true;
+      const failed1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" })) as { reviewers: readonly { caseId: string }[]; dataStale?: boolean; hostError?: string | null };
+      expect(statusCalls).toBe(2);
+      expect(failed1.dataStale).toBe(true);
+      expect(failed1.hostError).toContain("remote timeout");
+      expect(failed1.reviewers[0]?.caseId).toBe("rem-1");
+
+      nowMs += 30_000;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      expect(statusCalls).toBe(2);
+
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate", force: true });
+      expect(statusCalls).toBe(3);
+      expect(discoverForceFlags.every((f) => f === false)).toBe(true);
+
+      nowMs += 90_000;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      expect(statusCalls).toBe(3);
+
+      nowMs += 35_000;
+      shouldFail = false;
+      const recovered = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" })) as { dataStale?: boolean };
+      expect(statusCalls).toBe(4);
+      expect(recovered.dataStale).toBe(false);
+
+      await fake.handlers.get("v1.models.list")!({ hostId: "local" });
+      const testRes = (await fake.handlers.get("v1.policyTest")!({ hostId: "local", repoRoot: dir })) as { ok: boolean; agent?: string };
+      expect(testRes.ok).toBe(true);
+      expect(testRes.agent).toBe("codex");
+
+      // Never-succeeded host preserves lastSuccessAt: null across initial failure & cooldown
+      shouldFail = true;
+      const neverOk1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
+      expect(neverOk1.lastSuccessAt).toBeNull();
+      nowMs += 10_000;
+      const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
+      expect(neverOkCooldown.lastSuccessAt).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
