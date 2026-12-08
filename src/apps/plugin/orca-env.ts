@@ -493,9 +493,29 @@ function execFileAsync(
   });
 }
 
+function isExecTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { killed?: boolean; signal?: string | null; code?: string | number | null };
+  return Boolean(e.killed || e.code === "ETIMEDOUT" || e.signal === "SIGTERM" || e.signal === "SIGKILL");
+}
+
+function sanitizeExecMessage(message: string): string {
+  const firstLine = message.split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLine) return "";
+  const redacted = firstLine.replace(/(--(?:text|command)\s+)\S{80,}/g, "$1<omitted>");
+  return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
+}
+
 function extractExecErrorDetail(err: unknown): string {
   if (!err || typeof err !== "object") return String(err);
-  const e = err as { message?: string; stderr?: string | Buffer; stdout?: string | Buffer };
+  const e = err as {
+    message?: string;
+    stderr?: string | Buffer;
+    stdout?: string | Buffer;
+    killed?: boolean;
+    signal?: string | null;
+    code?: string | number | null;
+  };
   const s = (v?: string | Buffer) =>
     typeof v === "string" ? v.trim() : Buffer.isBuffer(v) ? v.toString("utf8").trim() : "";
   const out = s(e.stdout);
@@ -512,8 +532,12 @@ function extractExecErrorDetail(err: unknown): string {
   const first = s(e.stderr)
     .split(/\r?\n/)
     .find((l) => l.trim().length > 0);
-  if (first) return first.trim();
-  return (typeof e.message === "string" ? e.message.split("\n")[0]?.trim() : "") || String(err);
+  if (first) return sanitizeExecMessage(first);
+  if (isExecTimeoutError(e)) {
+    const tag = e.signal ?? (typeof e.code === "string" ? e.code : "timeout");
+    return `命令执行超时 (${tag})`;
+  }
+  return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 
 async function runOrcaJsonAsync(
@@ -1832,7 +1856,23 @@ const INSTALL_OK_RE = /^@@OG-INSTALL-OK(?:\s+(.*))?$/;
 const INSTALL_ERR_RE = /^@@OG-INSTALL-ERR\b/;
 const PAYLOAD_BEGIN_MARKER = "@@OG-PAYLOAD-BEGIN";
 const PAYLOAD_END_MARKER = "@@OG-PAYLOAD-END";
-const DEFAULT_INSTALL_CHUNK_SIZE = 8_000;
+const DEFAULT_INSTALL_CHUNK_SIZE_POSIX = 32_000;
+const DEFAULT_INSTALL_CHUNK_SIZE_WIN_EXE = 24_000;
+const DEFAULT_INSTALL_CHUNK_SIZE_WIN_CMD = 6_000;
+
+export function resolveInstallChunkSize(
+  orcaBin: string,
+  explicitChunkSize?: number,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (explicitChunkSize !== undefined) return Math.max(256, explicitChunkSize);
+  if (platform === "win32") {
+    return /\.(?:cmd|bat)$/i.test(orcaBin.trim())
+      ? DEFAULT_INSTALL_CHUNK_SIZE_WIN_CMD
+      : DEFAULT_INSTALL_CHUNK_SIZE_WIN_EXE;
+  }
+  return DEFAULT_INSTALL_CHUNK_SIZE_POSIX;
+}
 
 export interface BundledCliPayload {
   readonly version: string;
@@ -2149,9 +2189,8 @@ export async function installCliOnPairedEnv(
     return { ok: false, message: packed.error };
   }
   const { payload } = packed;
-  const timeoutMs = opts.timeoutMs ?? 85_000;
+  const timeoutMs = opts.timeoutMs ?? 90_000;
   const deadline = Date.now() + timeoutMs;
-  const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   const startEpoch = syncTerminalEpoch;
   if (syncTransportDeactivated) {
     return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
@@ -2162,6 +2201,7 @@ export async function installCliOnPairedEnv(
       return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
     }
     const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+    const chunkSize = resolveInstallChunkSize(orcaBin, opts.chunkSize);
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
     if (isDeactivated()) {
       return { ok: false, message: `插件已卸载，取消在 ${envName} 安装 CLI。` };
@@ -2208,7 +2248,7 @@ export async function installCliOnPairedEnv(
       envWorktreeCache.delete(envName);
       return {
         ok: false,
-        message: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}`,
+        message: `无法在 ${envName} 打开终端: ${extractExecErrorDetail(err)}`,
       };
     }
     if (!handle) {
@@ -2308,29 +2348,47 @@ export async function installCliOnPairedEnv(
         return { ok: false, message: `${envName} 安装器启动超时，请检查配对主机 Node >= 24。` };
       }
 
-      const sendLine = async (text: string): Promise<void> => {
+      const framedPayload = `${PAYLOAD_BEGIN_MARKER}${payload.base64}${PAYLOAD_END_MARKER}`;
+      const totalChunks = Math.ceil(framedPayload.length / chunkSize);
+
+      const sendChunk = async (text: string, chunkIndex: number): Promise<void> => {
         if (isDeactivated()) {
           throw new Error(`插件已卸载，取消在 ${envName} 安装 CLI。`);
         }
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
+          throw new Error(`${envName} 安装包传输超时（第 ${chunkIndex}/${totalChunks} 段），请检查配对主机连通性。`);
         }
-        await runOrcaJsonAsync(
-          orcaBin,
-          ["terminal", "send", "--environment", envName, "--terminal", handle, "--text", text, "--enter"],
-          Math.min(15_000, remainingMs),
-        );
+        let sent: Record<string, unknown>;
+        try {
+          // Omit --enter so Orca writes raw bytes directly to the non-canonical PTY without
+          // triggering prompt-submission observation on every payload chunk.
+          sent = await runOrcaJsonAsync(
+            orcaBin,
+            ["terminal", "send", "--environment", envName, "--terminal", handle, "--text", text],
+            Math.min(25_000, remainingMs),
+          );
+        } catch (err) {
+          if (isExecTimeoutError(err) || Date.now() >= deadline) {
+            throw new Error(`${envName} 安装包传输超时（第 ${chunkIndex}/${totalChunks} 段），请检查配对主机连通性。`);
+          }
+          throw new Error(
+            `向 ${envName} 传输安装包失败（第 ${chunkIndex}/${totalChunks} 段）：${extractExecErrorDetail(err)}`,
+          );
+        }
+        if (sent?.["ok"] === false) {
+          throw new Error(
+            `向 ${envName} 传输安装包失败（第 ${chunkIndex}/${totalChunks} 段）：${extractExecErrorDetail(sent["error"] ?? "terminal send failed")}`,
+          );
+        }
         if (Date.now() >= deadline) {
           throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
         }
       };
 
-      await sendLine(PAYLOAD_BEGIN_MARKER);
-      for (let i = 0; i < payload.base64.length; i += chunkSize) {
-        await sendLine(payload.base64.slice(i, i + chunkSize));
+      for (let i = 0, chunkIdx = 1; i < framedPayload.length; i += chunkSize, chunkIdx += 1) {
+        await sendChunk(framedPayload.slice(i, i + chunkSize), chunkIdx);
       }
-      await sendLine(PAYLOAD_END_MARKER);
 
       await pollUntil(
         (lines) =>
@@ -2362,7 +2420,7 @@ export async function installCliOnPairedEnv(
           : `${envName} 安装超时，请检查配对主机连通性与 Node >= 24。`,
       };
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      return { ok: false, message: extractExecErrorDetail(err) };
     } finally {
       if (inFlightSyncTerminals.delete(handle)) {
         const closeP = runOrcaJsonAsync(

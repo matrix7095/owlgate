@@ -15153,6 +15153,17 @@ function execFileAsync2(file, args, opts) {
     child.stdin?.end();
   });
 }
+function isExecTimeoutError(err) {
+  if (!err || typeof err !== "object") return false;
+  const e = err;
+  return Boolean(e.killed || e.code === "ETIMEDOUT" || e.signal === "SIGTERM" || e.signal === "SIGKILL");
+}
+function sanitizeExecMessage(message) {
+  const firstLine = message.split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLine) return "";
+  const redacted = firstLine.replace(/(--(?:text|command)\s+)\S{80,}/g, "$1<omitted>");
+  return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
+}
 function extractExecErrorDetail(err) {
   if (!err || typeof err !== "object") return String(err);
   const e = err;
@@ -15169,8 +15180,12 @@ function extractExecErrorDetail(err) {
     }
   }
   const first = s(e.stderr).split(/\r?\n/).find((l) => l.trim().length > 0);
-  if (first) return first.trim();
-  return (typeof e.message === "string" ? e.message.split("\n")[0]?.trim() : "") || String(err);
+  if (first) return sanitizeExecMessage(first);
+  if (isExecTimeoutError(e)) {
+    const tag = e.signal ?? (typeof e.code === "string" ? e.code : "timeout");
+    return `\u547D\u4EE4\u6267\u884C\u8D85\u65F6 (${tag})`;
+  }
+  return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 async function runOrcaJsonAsync(orcaBin, args, timeoutMs) {
   const { stdout } = await execFileAsync2(orcaBin, [...args, "--json"], {
@@ -16173,7 +16188,16 @@ var INSTALL_OK_RE = /^@@OG-INSTALL-OK(?:\s+(.*))?$/;
 var INSTALL_ERR_RE = /^@@OG-INSTALL-ERR\b/;
 var PAYLOAD_BEGIN_MARKER = "@@OG-PAYLOAD-BEGIN";
 var PAYLOAD_END_MARKER = "@@OG-PAYLOAD-END";
-var DEFAULT_INSTALL_CHUNK_SIZE = 8e3;
+var DEFAULT_INSTALL_CHUNK_SIZE_POSIX = 32e3;
+var DEFAULT_INSTALL_CHUNK_SIZE_WIN_EXE = 24e3;
+var DEFAULT_INSTALL_CHUNK_SIZE_WIN_CMD = 6e3;
+function resolveInstallChunkSize(orcaBin, explicitChunkSize, platform = process.platform) {
+  if (explicitChunkSize !== void 0) return Math.max(256, explicitChunkSize);
+  if (platform === "win32") {
+    return /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? DEFAULT_INSTALL_CHUNK_SIZE_WIN_CMD : DEFAULT_INSTALL_CHUNK_SIZE_WIN_EXE;
+  }
+  return DEFAULT_INSTALL_CHUNK_SIZE_POSIX;
+}
 var REMOTE_BUNDLED_INSTALLER_JS = [
   'const fs = require("node:fs");',
   'const path = require("node:path");',
@@ -16446,9 +16470,8 @@ async function installCliOnPairedEnv(envName, opts = {}) {
     return { ok: false, message: packed.error };
   }
   const { payload } = packed;
-  const timeoutMs = opts.timeoutMs ?? 85e3;
+  const timeoutMs = opts.timeoutMs ?? 9e4;
   const deadline = Date.now() + timeoutMs;
-  const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   const startEpoch = syncTerminalEpoch;
   if (syncTransportDeactivated) {
     return { ok: false, message: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u5B89\u88C5 CLI\u3002` };
@@ -16459,6 +16482,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
       return { ok: false, message: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u5B89\u88C5 CLI\u3002` };
     }
     const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+    const chunkSize = resolveInstallChunkSize(orcaBin, opts.chunkSize);
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
     if (isDeactivated()) {
       return { ok: false, message: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u5B89\u88C5 CLI\u3002` };
@@ -16504,7 +16528,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
       envWorktreeCache.delete(envName);
       return {
         ok: false,
-        message: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${err instanceof Error ? err.message : String(err)}`
+        message: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${extractExecErrorDetail(err)}`
       };
     }
     if (!handle) {
@@ -16574,28 +16598,43 @@ async function installCliOnPairedEnv(envName, opts = {}) {
       if (!ready) {
         return { ok: false, message: `${envName} \u5B89\u88C5\u5668\u542F\u52A8\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A Node >= 24\u3002` };
       }
-      const sendLine = async (text) => {
+      const framedPayload = `${PAYLOAD_BEGIN_MARKER}${payload.base64}${PAYLOAD_END_MARKER}`;
+      const totalChunks = Math.ceil(framedPayload.length / chunkSize);
+      const sendChunk = async (text, chunkIndex) => {
         if (isDeactivated()) {
           throw new Error(`\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u5B89\u88C5 CLI\u3002`);
         }
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          throw new Error(`${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`);
+          throw new Error(`${envName} \u5B89\u88C5\u5305\u4F20\u8F93\u8D85\u65F6\uFF08\u7B2C ${chunkIndex}/${totalChunks} \u6BB5\uFF09\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`);
         }
-        await runOrcaJsonAsync(
-          orcaBin,
-          ["terminal", "send", "--environment", envName, "--terminal", handle, "--text", text, "--enter"],
-          Math.min(15e3, remainingMs)
-        );
+        let sent;
+        try {
+          sent = await runOrcaJsonAsync(
+            orcaBin,
+            ["terminal", "send", "--environment", envName, "--terminal", handle, "--text", text],
+            Math.min(25e3, remainingMs)
+          );
+        } catch (err) {
+          if (isExecTimeoutError(err) || Date.now() >= deadline) {
+            throw new Error(`${envName} \u5B89\u88C5\u5305\u4F20\u8F93\u8D85\u65F6\uFF08\u7B2C ${chunkIndex}/${totalChunks} \u6BB5\uFF09\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`);
+          }
+          throw new Error(
+            `\u5411 ${envName} \u4F20\u8F93\u5B89\u88C5\u5305\u5931\u8D25\uFF08\u7B2C ${chunkIndex}/${totalChunks} \u6BB5\uFF09\uFF1A${extractExecErrorDetail(err)}`
+          );
+        }
+        if (sent?.["ok"] === false) {
+          throw new Error(
+            `\u5411 ${envName} \u4F20\u8F93\u5B89\u88C5\u5305\u5931\u8D25\uFF08\u7B2C ${chunkIndex}/${totalChunks} \u6BB5\uFF09\uFF1A${extractExecErrorDetail(sent["error"] ?? "terminal send failed")}`
+          );
+        }
         if (Date.now() >= deadline) {
           throw new Error(`${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`);
         }
       };
-      await sendLine(PAYLOAD_BEGIN_MARKER);
-      for (let i = 0; i < payload.base64.length; i += chunkSize) {
-        await sendLine(payload.base64.slice(i, i + chunkSize));
+      for (let i = 0, chunkIdx = 1; i < framedPayload.length; i += chunkSize, chunkIdx += 1) {
+        await sendChunk(framedPayload.slice(i, i + chunkSize), chunkIdx);
       }
-      await sendLine(PAYLOAD_END_MARKER);
       await pollUntil(
         (lines) => lines.some((raw) => {
           const t = cleanTerminalLine(raw).trim();
@@ -16618,7 +16657,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
         message: errLine ? `${envName} \u5B89\u88C5\u5931\u8D25\uFF1A${errLine.trim()}` : `${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u4E0E Node >= 24\u3002`
       };
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      return { ok: false, message: extractExecErrorDetail(err) };
     } finally {
       if (inFlightSyncTerminals.delete(handle)) {
         const closeP = runOrcaJsonAsync(
