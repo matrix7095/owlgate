@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -2310,7 +2310,7 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       // 7. RC-5: macOS Orca.app launcher unwrapping via symlink (both Orca Agents helper and MacOS/Orca fallback)
       if (process.platform !== "win32") {
-        const appContents = join(tmpDir, "Orca.app", "Contents");
+        const appContents = join(realpathSync(tmpDir), "Orca.app", "Contents");
         const binScript = join(appContents, "Resources", "bin", "orca");
         const cliJs = join(appContents, "Resources", "app.asar.unpacked", "out", "cli", "index.js");
         const helperBin = join(appContents, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents");
