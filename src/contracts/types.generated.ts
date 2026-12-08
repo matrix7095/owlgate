@@ -29,7 +29,17 @@ export interface OracleConclusion {
   option_id?: string | null;
   rollback_plan?: string | null;
   points?: string[];
+  findings?: OraclePlanFinding[];
+  resolved_prior_ids?: string[];
   rulings?: OracleRuling[];
+}
+export interface OraclePlanFinding {
+  id: string;
+  severity: "blocker" | "major" | "minor";
+  section: string | null;
+  claim: string;
+  acceptance_criteria: string | null;
+  prior_id: string | null;
 }
 export interface OracleRuling {
   finding_id: string;
@@ -58,6 +68,9 @@ export interface OwlGatePolicyOverlay {
     rotate_after_rounds?: number;
     rotate_after_tokens?: number;
     timeout_minutes?: number;
+  };
+  oracle?: {
+    plan_max_rounds?: number;
   };
   /**
    * @minItems 1
@@ -115,6 +128,9 @@ export interface OwlGatePolicy {
     rotate_after_rounds?: number;
     rotate_after_tokens?: number;
     timeout_minutes?: number;
+  };
+  oracle?: {
+    plan_max_rounds?: number;
   };
   /**
    * @minItems 1

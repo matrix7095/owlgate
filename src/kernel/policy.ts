@@ -110,6 +110,21 @@ export const DEFAULT_REVIEW_CONFIG: ResolvedReviewConfig = {
   timeout_minutes: 30,
 };
 
+export interface ResolvedOracleConfig {
+  readonly plan_max_rounds: number;
+}
+
+export const DEFAULT_ORACLE_CONFIG: ResolvedOracleConfig = {
+  plan_max_rounds: 2,
+};
+
+export function resolveOracleConfig(policy: OwlGatePolicy): ResolvedOracleConfig {
+  const o = policy.oracle;
+  return {
+    plan_max_rounds: o?.plan_max_rounds ?? DEFAULT_ORACLE_CONFIG.plan_max_rounds,
+  };
+}
+
 export function resolveCrossFamilyConfig(policy: OwlGatePolicy): ResolvedCrossFamilyConfig {
   return {
     reviewer:

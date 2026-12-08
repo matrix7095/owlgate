@@ -7,7 +7,7 @@ Read `CONTRIBUTING.md` for the engineering rules. This file adds the review and 
 Before editing source code for any non-trivial change (new features, multi-file edits, cross-module refactors, `contracts/schemas/*`, SQLite table schemas, cross-repo protocols, or core review/policy workflows; skip for pure docs, test-only tweaks, typo fixes, or one-line changes):
 
 1. Write a concise design plan outside the repo (or in an ignored path) covering problem, constraints, design, and verification.
-2. Run `owlgate oracle plan <plan-file.md>` and wait for `APPROVE` (`exit 0`) before implementing. On `REVISE` (`exit 1`), address Oracle's feedback and re-run until `APPROVE`.
+2. Run `owlgate oracle plan <plan-file.md>` before implementing. Plan review is bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`): on `REVISE` (`exit 1`), address ONLY the listed blockers (optionally pass `--note "<rationale>"` for accepted trade-offs) and re-run. Once blockers clear or the round cap is reached, `owlgate oracle plan` returns `APPROVE` (`exit 0`, automatically soft-landing any unresolved items as advisory watchpoints forwarded to `owlgate review`).
 
 ## Before merging a branch
 
