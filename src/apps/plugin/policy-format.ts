@@ -43,7 +43,7 @@ function isDocOnlyPatterns(patterns: readonly string[]): boolean {
   );
 }
 
-export function formatRuleActionZh(thenObj: {
+function formatRuleActionZh(thenObj: {
   readonly action?: string;
   readonly effort?: string;
   readonly model?: string;

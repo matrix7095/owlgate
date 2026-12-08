@@ -69,7 +69,7 @@ export function redactSecrets(raw: string): string {
   return applySecretPatterns(redactStructuredJsonStrings(raw));
 }
 
-export function sanitizeLogDetail(raw: string, maxChars = MAX_DETAIL_CHARS): string {
+function sanitizeLogDetail(raw: string, maxChars = MAX_DETAIL_CHARS): string {
   const cleaned = redactSecrets(raw).replace(/\s+/g, " ").trim();
   return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1)}…`;
 }

@@ -195,7 +195,7 @@ export async function fetchLatestReleaseTag(
   }
 }
 
-export function clipboardCommands(
+function clipboardCommands(
   platform: NodeJS.Platform = process.platform,
 ): ReadonlyArray<readonly [string, readonly string[]]> {
   if (platform === "win32") {

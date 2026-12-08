@@ -507,7 +507,7 @@ const PROMPT_TEMPLATE_SPECS: readonly {
   },
 ];
 
-export function buildPromptTemplatesSummary(repoRoot: string | null): readonly PromptTemplateView[] {
+function buildPromptTemplatesSummary(repoRoot: string | null): readonly PromptTemplateView[] {
   return PROMPT_TEMPLATE_SPECS.map((spec) => {
     const customPath = repoRoot ? join(repoRoot, ".owlgate", "prompts", spec.file) : null;
     if (customPath && existsSync(customPath)) {

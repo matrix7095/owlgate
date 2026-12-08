@@ -529,7 +529,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       orca.panels.post("v1.snapshot.updated", snapshot);
       return {
         ok: true,
-        message: mode === "resting" ? "已切为托管模式（resting）" : "已切回在线模式（online）",
+        message: mode === "resting" ? "已切为休息托管" : "已切回在线模式",
         snapshot,
       };
     });

@@ -887,6 +887,15 @@ async function initPanel(): Promise<void> {
   }
 }
 
+function BrandIcon(props: { readonly src: string | null }) {
+  if (!props.src) return null;
+  return (
+    <Box width={18} height={18} shrink={false} align="center" justify="center">
+      <Image src={props.src} alt="" size="full" fit="contain" />
+    </Box>
+  );
+}
+
 export function setup(ctx: PanelContext): void {
   const snapSub = plugin.on("v1.snapshot.updated", (payload) => {
     if (payload && typeof payload === "object") {
@@ -1292,7 +1301,7 @@ export default function Panel() {
                       <Row justify="between" align="center" gap="xs">
                         <Box grow minWidth={0}>
                           <Row gap="xs" align="center">
-                            {candIcon ? <Image src={candIcon} alt="" size="xs" /> : null}
+                            <BrandIcon src={candIcon} />
                             <Box grow minWidth={0}>
                               <Stack gap="none">
                                 <Text size="xs" weight="medium" truncate>
@@ -1454,7 +1463,7 @@ export default function Panel() {
                                 <Row justify="between" align="center" gap="xs">
                                   <Box grow minWidth={0}>
                                     <Row gap="xs" align="center">
-                                      {iconSrc ? <Image src={iconSrc} alt="" size="xs" /> : null}
+                                      <BrandIcon src={iconSrc} />
                                       <Box grow minWidth={0}>
                                         <Stack gap="none">
                                           <Text
@@ -1535,7 +1544,7 @@ export default function Panel() {
               <Row justify="between" align="center" gap="xs">
                 <Box grow minWidth={0}>
                   <Row gap="xs" align="center">
-                    {rowIcon ? <Image src={rowIcon} alt="" size="xs" /> : null}
+                    <BrandIcon src={rowIcon} />
                     <Box grow minWidth={0}>
                       <Stack gap="none">
                         <Text size="sm" weight="medium" truncate>
@@ -1580,7 +1589,7 @@ export default function Panel() {
               <Row justify="between" align="center" gap="xs">
                 <Box grow minWidth={0}>
                   <Row gap="xs" align="center">
-                    {rowIcon ? <Image src={rowIcon} alt="" size="xs" /> : null}
+                    <BrandIcon src={rowIcon} />
                     <Box grow minWidth={0}>
                       <Stack gap="none">
                         <Text size="sm" weight="medium" truncate>
@@ -1660,7 +1669,7 @@ export default function Panel() {
         </Text>
         {res.agent && res.model ? (
           <Row gap="xs" align="center">
-            {testIcon ? <Image src={testIcon} alt="" size="xs" /> : null}
+            <BrandIcon src={testIcon} />
             <Box grow minWidth={0}>
               <Text size="xs" truncate>
                 {`${AGENT_LABELS[res.agent] ?? res.agent} · ${modelNameText} · 强度 ${effortZh}`}
@@ -2131,7 +2140,9 @@ export default function Panel() {
               ? {
                   action: {
                     label:
-                      pending === "install-cli" ? "升级中…" : `升级至 v${snap.pluginVersion}`,
+                      pending === "install-cli"
+                        ? "升级中…"
+                        : `升级至 v${targetCliVersion ?? snap.pluginVersion}`,
                     icon: "upload",
                     tone: "accent" as const,
                     onPress: () => handleInstallCli(),
@@ -2218,95 +2229,101 @@ export default function Panel() {
       </Box>
 
       <Separator />
-      <Row justify="between" align="center" gap="xs" wrap>
-        <Row gap="xs" align="center">
-          <Text size="xs" muted>
-            {`插件 v${snap?.pluginVersion ?? "—"}`}
-          </Text>
-          {snap?.cliMissing ? (
-            <Row gap="xs" align="center">
-              <Badge tone="danger">CLI 未安装</Badge>
-              <Button
-                size="xs"
-                variant="solid"
-                icon="download"
-                disabled={isBusy}
-                onPress={() => handleInstallCli()}
-              >
-                {pending === "install-cli" ? "安装中…" : "安装"}
-              </Button>
-            </Row>
-          ) : snap?.cliVersion ? (
-            <Row gap="xs" align="center">
-              <Text size="xs" muted>
-                {`· CLI v${snap.cliVersion}`}
-              </Text>
-              {snap.cliUpdateAvailable ? (
+      <Row justify="between" align="center" gap="xs">
+        <Box grow minWidth={0}>
+          <Row gap="xs" align="center">
+            {snap?.cliMissing ? (
+              <Row gap="xs" align="center">
+                <Text size="xs" muted truncate>
+                  {`v${snap.pluginVersion}`}
+                </Text>
+                <Badge tone="danger">CLI 未装</Badge>
+                <Button
+                  size="xs"
+                  variant="solid"
+                  icon="download"
+                  tooltip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`}
+                  disabled={isBusy}
+                  onPress={() => handleInstallCli()}
+                >
+                  {pending === "install-cli" ? "安装中…" : "安装"}
+                </Button>
+              </Row>
+            ) : snap?.cliVersion && snap.cliUpdateAvailable ? (
+              <Row gap="xs" align="center">
+                <Text size="xs" muted truncate>
+                  {`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}
+                </Text>
                 <Button
                   size="xs"
                   variant="solid"
                   tone="accent"
                   icon="upload"
+                  tooltip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`}
                   disabled={isBusy}
                   onPress={() => handleInstallCli()}
                 >
-                  {pending === "install-cli" ? "升级中…" : `升级 v${snap.pluginVersion}`}
+                  {pending === "install-cli" ? "升级中…" : "升级"}
                 </Button>
-              ) : null}
-            </Row>
-          ) : (
-            <Text size="xs" muted>
-              · CLI —
-            </Text>
-          )}
-        </Row>
-        <Row gap="none" align="center">
-          {hostReady ? (
-            <Row gap="none" align="center">
-              <Button
-                size="xs"
-                variant={snap?.presence === "resting" ? "solid" : "outline"}
-                tone={snap?.presence === "resting" ? "accent" : "neutral"}
-                tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
-                disabled={isBusy}
-                onPress={() =>
-                  handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
+              </Row>
+            ) : (
+              <Text size="xs" muted truncate>
+                {snap?.cliVersion
+                  ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}`
+                  : `插件 v${snap?.pluginVersion ?? "—"} · CLI —`}
+              </Text>
+            )}
+          </Row>
+        </Box>
+        <Box shrink={false}>
+          <Row gap="none" align="center">
+            {hostReady ? (
+              <Row gap="none" align="center">
+                <Button
+                  size="xs"
+                  variant={snap?.presence === "resting" ? "solid" : "outline"}
+                  tone={snap?.presence === "resting" ? "accent" : "neutral"}
+                  tooltip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
+                  disabled={isBusy}
+                  onPress={() =>
+                    handleSetPresence(snap?.presence === "resting" ? "online" : "resting")
+                  }
+                >
+                  {snap?.presence === "resting" ? "托管中" : "托管"}
+                </Button>
+                <IconButton
+                  icon={snap?.paused ? "play" : "pause"}
+                  label={snap?.paused ? "恢复派发" : "暂停派发"}
+                  tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
+                  size="xs"
+                  variant={snap?.paused ? "solid" : "ghost"}
+                  tone={snap?.paused ? "warning" : "neutral"}
+                  disabled={isBusy}
+                  onPress={() => handleSetPaused(!snap?.paused)}
+                />
+              </Row>
+            ) : null}
+            <IconButton
+              icon="settings"
+              label="设置"
+              tooltip={inSettings ? "返回主界面" : "设置"}
+              variant={inSettings ? "solid" : "ghost"}
+              tone={isDirty ? "accent" : "neutral"}
+              size="xs"
+              onPress={() => {
+                const nextOpen = !inSettings;
+                set(settingsOpenAtom, nextOpen);
+                if (!nextOpen) {
+                  set(openPickerAtom, null);
+                  set(pickerQueryAtom, "");
                 }
-              >
-                {snap?.presence === "resting" ? "托管中" : "托管"}
-              </Button>
-              <IconButton
-                icon={snap?.paused ? "play" : "pause"}
-                label={snap?.paused ? "恢复派发" : "暂停派发"}
-                tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
-                size="xs"
-                variant={snap?.paused ? "solid" : "ghost"}
-                tone={snap?.paused ? "warning" : "neutral"}
-                disabled={isBusy}
-                onPress={() => handleSetPaused(!snap?.paused)}
-              />
-            </Row>
-          ) : null}
-          <IconButton
-            icon="settings"
-            label="设置"
-            tooltip={inSettings ? "返回主界面" : "设置"}
-            variant={inSettings ? "solid" : "ghost"}
-            tone={isDirty ? "accent" : "neutral"}
-            size="xs"
-            onPress={() => {
-              const nextOpen = !inSettings;
-              set(settingsOpenAtom, nextOpen);
-              if (!nextOpen) {
-                set(openPickerAtom, null);
-                set(pickerQueryAtom, "");
-              }
-              if (nextOpen && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
-                void loadDiagnostics();
-              }
-            }}
-          />
-        </Row>
+                if (nextOpen && normalizeSettingsTab(read(settingsTabAtom)) === "system") {
+                  void loadDiagnostics();
+                }
+              }}
+            />
+          </Row>
+        </Box>
       </Row>
     </Box>
   );

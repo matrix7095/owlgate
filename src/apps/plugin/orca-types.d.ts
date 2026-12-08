@@ -136,7 +136,12 @@ declare module "orca" {
     readonly direction?: "row" | "column";
     readonly gap?: OrcaGap;
     readonly padding?: OrcaGap;
+    readonly align?: OrcaAlign;
+    readonly justify?: OrcaJustify;
     readonly grow?: boolean;
+    readonly shrink?: boolean;
+    readonly width?: number | string;
+    readonly height?: number | string;
     readonly minWidth?: number | string;
     readonly maxWidth?: number | string;
     readonly maxHeight?: number | string;
@@ -265,10 +270,11 @@ declare module "orca" {
     readonly onChange?: (value: string) => void;
   }
 
-export interface ImageProps extends OrcaCommonProps {
+  export interface ImageProps extends OrcaCommonProps {
     readonly src: string;
     readonly alt: string;
-    readonly size?: "xs" | "sm" | "md" | "lg";
+    readonly size?: "xs" | "sm" | "md" | "lg" | "full";
+    readonly fit?: "contain" | "cover" | "fill" | "none" | "scale-down";
   }
 
   export interface KeyValueItem {
