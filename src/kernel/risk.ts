@@ -199,6 +199,17 @@ function isNonSkipGuardPreserved(
   return true;
 }
 
+function areRuleConditionsDisjoint(a: PolicyRule, b: PolicyRule): boolean {
+  if (!("when" in a) || !("when" in b)) return false;
+  if (a.when.event !== undefined && b.when.event !== undefined && a.when.event !== b.when.event) {
+    return true;
+  }
+  if (a.when.risk !== undefined && b.when.risk !== undefined && a.when.risk !== b.when.risk) {
+    return true;
+  }
+  return false;
+}
+
 function hasAddedOrBroadenedSkipRule(
   previous: OwlGatePolicy,
   next: OwlGatePolicy,
@@ -213,7 +224,7 @@ function hasAddedOrBroadenedSkipRule(
         isSkipRuleCovered(pr, nr, glob) &&
         previous.rules
           .slice(0, pi)
-          .filter((r) => r.then.action !== "skip")
+          .filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr))
           .every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob))),
     );
     if (!covered) return true;

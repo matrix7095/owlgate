@@ -151,7 +151,6 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     let baseSha: string | null = null;
     let diffBaseTree: string | null = null;
     let baseUnverified = false;
-    let usedRollingParentFallback = false;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
@@ -191,7 +190,6 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       const baseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
       baseSha = baseDetails.baseSha;
       diffBaseTree = baseSha;
-      usedRollingParentFallback = baseDetails.usedRollingParentFallback;
     }
 
     let gateRelaxed = false;
@@ -267,11 +265,22 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
 
       if (dbPath === ":memory:" || existsSync(dbPath)) {
-        const carryBaseDetails =
-          baseSha !== null
-            ? { baseSha, usedRollingParentFallback }
-            : resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
+        const carryBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
         if (carryBaseDetails.baseSha) {
+          let carryRiskTier = effectiveTier;
+          if (carryBaseDetails.baseSha !== baseSha) {
+            const branchChanged = collectRangeChangedFiles(repoRoot, carryBaseDetails.baseSha, headSha);
+            const branchPolicyDiff = resolvePolicyDiffForRange(repoRoot, carryBaseDetails.baseSha, headSha);
+            const branchRisk = assessRisk(
+              {
+                changedPaths: branchChanged.map((f) => f.path),
+                ...(branchPolicyDiff ? { policyDiff: branchPolicyDiff } : {}),
+              },
+              l2Rules,
+              glob,
+            );
+            carryRiskTier = branchRisk.tier;
+          }
           const store = new SqliteV1Store(dbPath);
           try {
             const carry = findCleanSyncPassedCase({
@@ -281,7 +290,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
               branch,
               baseSha: carryBaseDetails.baseSha,
               headSha,
-              riskTier: effectiveTier,
+              riskTier: carryRiskTier,
               usedRollingParentFallback: carryBaseDetails.usedRollingParentFallback,
               hasExplicitBase: false,
             });

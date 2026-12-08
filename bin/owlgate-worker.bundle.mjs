@@ -12317,13 +12317,23 @@ function isNonSkipGuardPreserved(prevGuard, nextGuard, glob) {
   }
   return true;
 }
+function areRuleConditionsDisjoint(a, b) {
+  if (!("when" in a) || !("when" in b)) return false;
+  if (a.when.event !== void 0 && b.when.event !== void 0 && a.when.event !== b.when.event) {
+    return true;
+  }
+  if (a.when.risk !== void 0 && b.when.risk !== void 0 && a.when.risk !== b.when.risk) {
+    return true;
+  }
+  return false;
+}
 function hasAddedOrBroadenedSkipRule(previous, next, glob) {
   for (let ni = 0; ni < next.rules.length; ni += 1) {
     const nr = next.rules[ni];
     if (nr.then.action !== "skip") continue;
     const nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
     const covered = previous.rules.some(
-      (pr, pi) => isSkipRuleCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip").every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob)))
+      (pr, pi) => isSkipRuleCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr)).every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob)))
     );
     if (!covered) return true;
   }
@@ -13070,7 +13080,6 @@ function evaluateLocalReviewGate(input) {
     let baseSha = null;
     let diffBaseTree = null;
     let baseUnverified = false;
-    let usedRollingParentFallback = false;
     if (input.targetBaseSha) {
       try {
         baseSha = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]);
@@ -13109,7 +13118,6 @@ function evaluateLocalReviewGate(input) {
       const baseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
       baseSha = baseDetails.baseSha;
       diffBaseTree = baseSha;
-      usedRollingParentFallback = baseDetails.usedRollingParentFallback;
     }
     let gateRelaxed = false;
     if (diffBaseTree) {
@@ -13182,8 +13190,22 @@ function evaluateLocalReviewGate(input) {
         };
       }
       if (dbPath === ":memory:" || existsSync6(dbPath)) {
-        const carryBaseDetails = baseSha !== null ? { baseSha, usedRollingParentFallback } : resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
+        const carryBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
         if (carryBaseDetails.baseSha) {
+          let carryRiskTier = effectiveTier;
+          if (carryBaseDetails.baseSha !== baseSha) {
+            const branchChanged = collectRangeChangedFiles(repoRoot, carryBaseDetails.baseSha, headSha);
+            const branchPolicyDiff = resolvePolicyDiffForRange(repoRoot, carryBaseDetails.baseSha, headSha);
+            const branchRisk = assessRisk(
+              {
+                changedPaths: branchChanged.map((f) => f.path),
+                ...branchPolicyDiff ? { policyDiff: branchPolicyDiff } : {}
+              },
+              l2Rules,
+              glob
+            );
+            carryRiskTier = branchRisk.tier;
+          }
           const store = new SqliteV1Store(dbPath);
           try {
             const carry = findCleanSyncPassedCase({
@@ -13193,7 +13215,7 @@ function evaluateLocalReviewGate(input) {
               branch,
               baseSha: carryBaseDetails.baseSha,
               headSha,
-              riskTier: effectiveTier,
+              riskTier: carryRiskTier,
               usedRollingParentFallback: carryBaseDetails.usedRollingParentFallback,
               hasExplicitBase: false
             });
