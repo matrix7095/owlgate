@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Policy layer for Oracle + Reviewer workflows on Orca.",
   "author": {
     "name": "matrix7095",
@@ -84,6 +84,12 @@
     },
     {
       "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
     },
     {
       "kind": "history:read"

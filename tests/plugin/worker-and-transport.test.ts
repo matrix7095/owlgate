@@ -8,23 +8,31 @@ import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
+import { computeMedianMs, HostTimingTracker } from "../../src/apps/plugin/diagnostics.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "../../src/apps/plugin/host-key.js";
 import {
+  activateSyncTerminals,
   buildCliInstallCommand,
   buildPairedEnvCommand,
   clearOrcaEnvCaches,
   clearSyncTerminals,
   ensureLocalCliAutoInstalled,
   extractMarkedCliJson,
+  HAPPY_EYEBALLS_TIMEOUT_FLAG,
   installCliOnPairedEnv,
   listModelsViaOrca,
   packBundledCliPayload,
   parseOrcaHostListJson,
   parseOrcaModelList,
   PLUGIN_VERSION,
+  resolveOrcaExecSpec,
   runCliOnPairedEnv,
+  withHappyEyeballsEnv,
+  wrapWindowsHostApiCommand,
+  type HostApiBridge,
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
+import { mergeScopedPolicyOverlays } from "../../src/apps/plugin/policy-scope-store.js";
 import { runV1PolicyTest } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
@@ -1256,6 +1264,10 @@ if (args[0] === "worktree" && args[1] === "list") {
         remoteOps: {
           listRepos: async () => [{ path: "/remote/owlgate", name: "owlgate" }],
           runRemote: async (_env, args) => {
+            if (args[0] === "version") {
+              if (shouldFail) return { ok: false, output: null, error: "remote timeout" };
+              return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.1.3" } } };
+            }
             if (args[0] !== "status") return { ok: false, output: null, error: "remote timeout" };
             statusCalls += 1;
             if (releaseStatus === null && statusCalls === 1) await new Promise<void>((r) => { releaseStatus = r; });
@@ -1321,7 +1333,550 @@ if (args[0] === "worktree" && args[1] === "list") {
       nowMs += 10_000;
       const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
       expect(neverOkCooldown.lastSuccessAt).toBeNull();
+
+      // Package D: HostTimingTracker (20-cap ring buffer, odd/even median, retains values on failure) + v1.ping (clears cooldown & preserves concurrent snapshot)
+      expect([computeMedianMs([]), computeMedianMs([300, 100, 200]), computeMedianMs([100, 200, 300, 400])]).toEqual([null, 200, 250]);
+      const tracker = new HostTimingTracker(20);
+      for (let i = 1; i <= 25; i += 1) tracker.record("env:Gcp", { durationMs: i * 100, spawns: 2, ok: true, atMs: 1_000 + i });
+      const snap20 = tracker.snapshot("env:Gcp", { platform: "linux", transport: "orca_subprocess" });
+      expect([snap20.lastRoundTripMs, snap20.medianRoundTripMs, snap20.lastOkAt, snap20.spawnsPerCall, snap20.lastError]).toEqual([2_500, 1_550, 1_025, 2, null]);
+      tracker.record("env:Gcp", { durationMs: 9_999, spawns: 1, ok: false, atMs: 2_000, error: "timeout" });
+      const afterFail = tracker.snapshot("env:Gcp", { platform: "linux", transport: "orca_subprocess" });
+      expect([afterFail.lastRoundTripMs, afterFail.medianRoundTripMs, afterFail.lastOkAt, afterFail.lastError]).toEqual([2_500, 1_550, 1_025, "timeout"]);
+
+      shouldFail = true;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate", force: true });
+      shouldFail = false;
+      const pingRes = (await fake.handlers.get("v1.ping")!({ hostId: "env:Gcp" })) as { ok: boolean; connectionStats?: { lastOkAt: number | null; transport?: string } };
+      expect([pingRes.ok, pingRes.connectionStats?.lastOkAt !== null, pingRes.connectionStats?.transport]).toEqual([true, true, "orca_subprocess"]);
+      // Successful ping clears cooldown so immediate ordinary snapshot hits remote
+      const beforePingSnapCalls = statusCalls;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      expect(statusCalls).toBe(beforePingSnapCalls + 1);
+      // Concurrent v1.snapshot during v1.ping must NOT be reverted to stale pre-ping snapshot
+      let releasePing: (() => void) | null = null;
+      const raceFake = createFakeOrca({ workspaces: [] });
+      let snapRev = 1;
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({ hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", platform: "linux" }] }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/r", name: "r" }],
+          runRemote: async (_e, a) => {
+            if (a[0] === "version") { await new Promise<void>((r) => { releasePing = r; }); return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.1.3" } } }; }
+            if (a[0] !== "status") return { ok: false, output: null, error: "skip" };
+            return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.1.3", reviewers: [{ caseId: `rev-${snapRev++}`, repo: "r", branch: "b", worktreePath: "/r", status: "pass", round: 1, model: "m", updatedAt: "2026-12-08T00:00:00Z" }], oracles: [] } } };
+          },
+        },
+      })(raceFake.api);
+      await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/r" });
+      const pingP = raceFake.handlers.get("v1.ping")!({ hostId: "env:Gcp" });
+      await new Promise((r) => setImmediate(r));
+      await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/r", force: true });
+      releasePing!();
+      await pingP;
+      const afterRace = (await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
+      expect(afterRace.reviewers[0]?.caseId).toBe("rev-2");
+
+      // Package C1: scoped v1.config.show / save (--expect-hash + POLICY_CONFLICT) / unset / promote (local + remote)
+      const prevXdg = process.env["XDG_CONFIG_HOME"];
+      const prevGlobalPolicyEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      const xdgDir = mkdtempSync(join(tmpdir(), "owlgate-c1-xdg-"));
+      try {
+        process.env["XDG_CONFIG_HOME"] = xdgDir;
+        process.env["OWLGATE_GLOBAL_POLICY_PATH"] = join(xdgDir, "owlgate", "policy.yaml");
+        const c1Fake = createFakeOrca({ workspaces: [{ id: `ws::${dir}`, path: dir }], activeWorkspaceId: `ws::${dir}` });
+        const remoteCmds: string[][] = [];
+        let remoteConflict = false;
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" }] }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/r", name: "r" }],
+            runRemote: async (_e, args) => {
+              remoteCmds.push([...args]);
+              if (args[0] === "config" && args[1] === "set" && remoteConflict) {
+                return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } }, error: "POLICY_CONFLICT" };
+              }
+              if (args[0] === "config" && args[1] === "show") {
+                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/u/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } } } };
+              }
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.5.0", reviewers: [], oracles: [] } } };
+            },
+          },
+        })(c1Fake.api);
+
+        const gSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "absent", patch: { enforce: false, cross_family: { reviewer: "require_cross", oracle: "any" } } })) as { ok: boolean; policy?: { enforce: boolean; hashes?: { global: string | null }; crossFamily?: { reviewer: string; oracle: string } } };
+        expect(gSave.ok).toBe(true);
+        expect(gSave.policy?.enforce).toBe(false);
+        expect(gSave.policy?.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
+        const gHash = gSave.policy?.hashes?.global ?? "";
+        expect(gHash.length).toBeGreaterThan(10);
+
+        const staleSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "wrong-hash", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean };
+        expect([staleSave.ok, staleSave.conflict]).toEqual([false, true]);
+
+        const rSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: dir, expectHash: "absent", patch: { review: { max_rounds: 5 } } })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
+        expect(rSave.ok).toBe(true);
+        expect(rSave.policy?.review.max_rounds).toBe(5);
+        expect([rSave.policy?.fieldSources?.["review.max_rounds"], rSave.policy?.fieldSources?.["enforce"]]).toEqual(["repo", "global"]);
+
+        const promoted = (await c1Fake.handlers.get("v1.config.promote")!({ hostId: "local", repoRoot: dir, keys: ["review.max_rounds"] })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
+        expect(promoted.ok).toBe(true);
+        expect([promoted.policy?.fieldSources?.["review.max_rounds"], promoted.policy?.review.max_rounds]).toEqual(["global", 5]);
+
+        await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: dir, patch: { review: { max_rounds: 8 } } });
+        const unsetRes = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: dir, keys: ["review.max_rounds"] })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
+        expect(unsetRes.ok).toBe(true);
+        expect([unsetRes.policy?.fieldSources?.["review.max_rounds"], unsetRes.policy?.review.max_rounds]).toEqual(["global", 5]);
+
+        remoteConflict = true;
+        const remConf = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "old", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean; policy?: { enforce: boolean } };
+        expect([remConf.ok, remConf.conflict, remConf.policy?.enforce]).toEqual([false, true, false]);
+        expect(remoteCmds.some((c) => c[0] === "config" && c[1] === "set" && c.includes("--scope") && c.includes("--expect-hash"))).toBe(true);
+
+        // Regression: OWLGATE_GLOBAL_POLICY_PATH honored, .bak excluded from git status, validation rejects invalid patch, unset is no-op on absent file/key
+        const prevGlobalEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+        const customGlobalPath = join(xdgDir, "hermetic-global.yaml");
+        const cleanRepo = mkdtempSync(join(tmpdir(), "owlgate-c1-git-"));
+        try {
+          process.env["OWLGATE_GLOBAL_POLICY_PATH"] = customGlobalPath;
+          execFileSync("git", ["init"], { cwd: cleanRepo, stdio: "ignore" });
+          const noopUnsetAbsent = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, keys: ["enforce"] })) as { ok: boolean };
+          expect(noopUnsetAbsent.ok).toBe(true);
+          expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml"))).toBe(false);
+          const badPatch = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { review: { max_rounds: 0 } } })) as { ok: boolean; error?: string };
+          expect(badPatch.ok).toBe(false);
+          expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml"))).toBe(false);
+          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", patch: { enforce: false } });
+          expect(existsSync(customGlobalPath)).toBe(true);
+          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { enforce: true } });
+          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { review: { max_rounds: 7 } } });
+          expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml.bak"))).toBe(true);
+          const gitPorcelain = execFileSync("git", ["status", "--porcelain"], { cwd: cleanRepo, encoding: "utf8" });
+          expect(gitPorcelain).not.toContain("policy.yaml.bak");
+          rmSync(join(cleanRepo, ".owlgate", "policy.yaml.bak"), { force: true });
+          const noopUnsetKey = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, keys: ["roles.oracle"] })) as { ok: boolean };
+          expect(noopUnsetKey.ok).toBe(true);
+          expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml.bak"))).toBe(false);
+        } finally {
+          if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;
+          rmSync(cleanRepo, { recursive: true, force: true });
+        }
+
+        // Regression: legacy remote CLI (< 1.2.0) refuses global/unset/promote/oracle-cross-family and converts repo cross_family.reviewer without --scope/--expect-hash
+        const legacyFake = createFakeOrca({ workspaces: [] });
+        const legacyCmds: string[][] = [];
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:OldGcp", label: "OldGcp", kind: "environment", envName: "OldGcp" }] }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/r", name: "r" }],
+            runRemote: async (_e, args) => {
+              legacyCmds.push([...args]);
+              if (args[0] === "config" && args[1] === "show") {
+                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { source: "repo", path: "/r/.owlgate/policy.yaml", policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: { then: { action: "review" } } }] } } } };
+              }
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.1.3", reviewers: [], oracles: [] } } };
+            },
+          },
+        })(legacyFake.api);
+        // Even before snapshot, global show detects legacy payload missing scope="global"
+        const coldGlobalShow = (await legacyFake.handlers.get("v1.config.show")!({ hostId: "env:OldGcp", scope: "global" })) as { ok: boolean; error?: string };
+        expect(coldGlobalShow.ok).toBe(false);
+        expect(coldGlobalShow.error).toContain("升级 CLI");
+        await legacyFake.handlers.get("v1.snapshot")!({ hostId: "env:OldGcp", repoRoot: "/r" });
+        legacyCmds.length = 0;
+        const legGlobalSave = (await legacyFake.handlers.get("v1.config.save")!({ hostId: "env:OldGcp", scope: "global", patch: { enforce: false } })) as { ok: boolean; error?: string };
+        const legUnset = (await legacyFake.handlers.get("v1.config.unset")!({ hostId: "env:OldGcp", scope: "repo", repoRoot: "/r", keys: ["enforce"] })) as { ok: boolean; error?: string };
+        const legPromote = (await legacyFake.handlers.get("v1.config.promote")!({ hostId: "env:OldGcp", repoRoot: "/r", keys: ["enforce"] })) as { ok: boolean; error?: string };
+        const legOracleSave = (await legacyFake.handlers.get("v1.config.save")!({ hostId: "env:OldGcp", scope: "repo", repoRoot: "/r", patch: { cross_family: { oracle: "require_cross" } } })) as { ok: boolean; error?: string };
+        expect([legGlobalSave.ok, legUnset.ok, legPromote.ok, legOracleSave.ok]).toEqual([false, false, false, false]);
+        expect(legacyCmds).toHaveLength(0);
+        const legRepoSave = (await legacyFake.handlers.get("v1.config.save")!({ hostId: "env:OldGcp", scope: "repo", repoRoot: "/r", expectHash: "h1", patch: { cross_family: { reviewer: "require_cross" } } })) as { ok: boolean };
+        expect(legRepoSave.ok).toBe(true);
+        const setCmd = legacyCmds.find((c) => c[0] === "config" && c[1] === "set")!;
+        expect(setCmd).not.toContain("--scope");
+        expect(setCmd).not.toContain("--expect-hash");
+        expect(setCmd[setCmd.indexOf("--patch") + 1]).toContain("reviewer_family");
+
+        // Regression: 1.4.0 remote CLI (pre-B3) rejects global/unset/promote but allows repo cross_family.oracle without --scope/--expect-hash
+        const v14Fake = createFakeOrca({ workspaces: [] });
+        const v14Cmds: string[][] = [];
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp14", label: "Gcp14", kind: "environment", envName: "Gcp14" }] }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/r", name: "r" }],
+            runRemote: async (_e, args) => {
+              v14Cmds.push([...args]);
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.4.0", reviewers: [], oracles: [] } } };
+            },
+          },
+        })(v14Fake.api);
+        await v14Fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp14", repoRoot: "/r" });
+        v14Cmds.length = 0;
+        const v14Global = (await v14Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp14", scope: "global", patch: { enforce: false } })) as { ok: boolean; error?: string };
+        expect(v14Global.ok).toBe(false);
+        expect(v14Global.error).toContain("1.5.0");
+        const v14OracleRepo = (await v14Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp14", scope: "repo", repoRoot: "/r", expectHash: "h1", patch: { cross_family: { oracle: "require_cross" } } })) as { ok: boolean };
+        expect(v14OracleRepo.ok).toBe(true);
+        const v14SetCmd = v14Cmds.find((c) => c[0] === "config" && c[1] === "set")!;
+        expect(v14SetCmd).not.toContain("--scope");
+        expect(v14SetCmd).not.toContain("--expect-hash");
+        expect(v14SetCmd[v14SetCmd.indexOf("--patch") + 1]).toContain("cross_family");
+      } finally {
+        if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"]; else process.env["XDG_CONFIG_HOME"] = prevXdg;
+        if (prevGlobalPolicyEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalPolicyEnv;
+        rmSync(xdgDir, { recursive: true, force: true });
+      }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses Host API in-process transport as primary paired transport with zero spawns, nonce truncation guard, Windows support, deactivate cleanup, CLI fallback + 2000ms Happy Eyeballs, and smart caches", async () => {
+    // 1. Happy Eyeballs NODE_OPTIONS helper (preserves existing options, never duplicates)
+    expect(withHappyEyeballsEnv({})["NODE_OPTIONS"]).toBe(HAPPY_EYEBALLS_TIMEOUT_FLAG);
+    expect(withHappyEyeballsEnv({ NODE_OPTIONS: "--max-old-space-size=4096" })["NODE_OPTIONS"]).toBe(
+      `--max-old-space-size=4096 ${HAPPY_EYEBALLS_TIMEOUT_FLAG}`,
+    );
+    const alreadySet = { NODE_OPTIONS: `--trace-warnings ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` };
+    expect(withHappyEyeballsEnv(alreadySet)).toBe(alreadySet);
+
+    // F4: mixed-format layer with review.reviewer_family + cross_family.oracle preserves both independently
+    const mixedGlobal = mergeScopedPolicyOverlays(
+      { review: { reviewer_family: "require_cross" }, cross_family: { oracle: "any" } },
+      {},
+      { globalPath: "/g.yaml", repoPath: null, globalExists: true, repoExists: false, hashes: { global: "h", repo: null } },
+    );
+    expect(mixedGlobal.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
+
+    // F6: Linux Orca shell launcher that runs `unset NODE_OPTIONS` is unwrapped to invoke bundled Node directly with Happy Eyeballs flag
+    if (process.platform !== "win32") {
+      const f6Dir = mkdtempSync(join(tmpdir(), "owlgate-f6-orca-"));
+      try {
+        const fakeNode = join(f6Dir, "node");
+        const fakeCli = join(f6Dir, "index.js");
+        const fakeLauncher = join(f6Dir, "orca");
+        writeFileSync(fakeNode, "", "utf8");
+        writeFileSync(fakeCli, "", "utf8");
+        writeFileSync(
+          fakeLauncher,
+          `#!/usr/bin/env sh\nset -eu\nexport ORCA_USER_DATA_PATH='/tmp/orca-data'\nunset BUN_OPTIONS NODE_OPTIONS\nexec '${fakeNode}' '${fakeCli}' "$@"\n`,
+          "utf8",
+        );
+        const spec = resolveOrcaExecSpec(fakeLauncher, ["host", "list", "--json"], { NODE_OPTIONS: "--no-worker-snapshot", BUN_OPTIONS: "--smol" });
+        expect(spec.file).toBe(fakeNode);
+        expect(spec.args).toEqual([HAPPY_EYEBALLS_TIMEOUT_FLAG, fakeCli, "host", "list", "--json"]);
+        expect(spec.env["ORCA_USER_DATA_PATH"]).toBe("/tmp/orca-data");
+        expect(spec.env["NODE_OPTIONS"]).toBeUndefined();
+        expect(spec.env["BUN_OPTIONS"]).toBeUndefined();
+      } finally {
+        rmSync(f6Dir, { recursive: true, force: true });
+      }
+    }
+
+    // 2. Nonce isolation & 2000-line truncation guard
+    const okPayloadB64 = Buffer.from(JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }), "utf8").toString("base64");
+    const staleOtherNonce = ["@@OG-BEGIN-B64:aaaa1111", okPayloadB64, "@@OG-END:aaaa1111 0"];
+    const wrongNonceRes = extractMarkedCliJson(staleOtherNonce, { nonce: "bbbb2222" });
+    expect(wrongNonceRes.ok).toBe(false);
+    const truncMissingBegin = extractMarkedCliJson([okPayloadB64, "@@OG-END:deadbeef 0"], { nonce: "deadbeef", truncated: true });
+    expect(truncMissingBegin.ok).toBe(false);
+    if (!truncMissingBegin.ok) {
+      expect(truncMissingBegin.truncated).toBe(true);
+      expect(truncMissingBegin.error).toContain("2000");
+    }
+
+    // 3. Host API primary transport end-to-end via createPluginWorker (0 execFile / runJson spawns!)
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const closedHostTerminals: string[] = [];
+    const createdHostCommands: string[] = [];
+    let termSeq = 0;
+    const termLines = new Map<string, string[]>();
+    const makeB64Lines = (nonce: string, obj: unknown) => {
+      const b64 = Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+      return [`@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`];
+    };
+
+    const hostApi: HostApiBridge = {
+      has: () => true,
+      call: async (method, params) => {
+        if (method === "workspace.list") {
+          return {
+            workspaces: [
+              { id: "ws-gcp-1", name: "owlgate", project: "owlgate", path: "/home/dev/owlgate", branch: "main", hostId: "runtime:env-gcp-id" },
+            ],
+            truncated: false,
+          };
+        }
+        if (method === "terminal.create") {
+          const cmd = String(params?.["command"] ?? "");
+          createdHostCommands.push(cmd);
+          const m = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd);
+          const nonce = m?.[1] ?? "";
+          const tid = `hterm-${++termSeq}`;
+          if (cmd.includes("agent") && cmd.includes("models")) {
+            termLines.set(
+              tid,
+              makeB64Lines(nonce, {
+                ok: true,
+                agents: ["codex"],
+                modelsByAgent: { codex: { ok: true, result: { models: [{ id: "gpt-6.2-astra", label: "GPT-6.2" }] } } },
+              }),
+            );
+          } else {
+            termLines.set(
+              tid,
+              makeB64Lines(nonce, {
+                schema_version: 1,
+                ok: true,
+                command: "status",
+                protocol_version: 1,
+                data: {
+                  cliVersion: "1.2.0",
+                  presence: "online",
+                  paused: false,
+                  reviewers: [],
+                  oracles: [],
+                  policy: {
+                    ok: true,
+                    source: "default",
+                    path: "policy/default.yaml",
+                    policy: {
+                      version: 1,
+                      enforce: true,
+                      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
+                      roles: { oracle: [], reviewer: [] },
+                      rules: [{ default: null, then: { action: "review" } }],
+                    },
+                  },
+                },
+              }),
+            );
+          }
+          return { terminalId: tid };
+        }
+        if (method === "terminal.read") {
+          const tid = String(params?.["terminalId"] ?? "");
+          return { lines: termLines.get(tid) ?? [], truncated: false };
+        }
+        if (method === "terminal.close") {
+          closedHostTerminals.push(String(params?.["terminalId"] ?? ""));
+          return { closed: true };
+        }
+        return null;
+      },
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-pkg-e-"));
+    try {
+      const dbPath = join(dir, "owlgate.v1.sqlite");
+      const handlers = new Map<string, (req?: unknown) => unknown>();
+      const api: OrcaWorkerApi = {
+        log: () => {},
+        host: hostApi,
+        panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => unknown); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      };
+      const execDiags: RemoteExecDiag[] = [];
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local", platform: "darwin" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-gcp-id", platform: "linux" },
+          ],
+        }),
+        remoteOps: { onExecDiag: (d) => execDiags.push(d) },
+      })(api);
+
+      const snap = (await handlers.get("v1.snapshot")!({ hostId: "env:Gcp" })) as {
+        cliVersion: string | null;
+        repos: readonly { path: string }[];
+        connectionStats?: { transport?: string; spawnsPerCall?: number | null };
+      };
+      expect(snap.cliVersion).toBe("1.2.0");
+      expect(snap.repos[0]?.path).toBe("/home/dev/owlgate");
+      expect(snap.connectionStats?.transport).toBe("host_api");
+      expect(snap.connectionStats?.spawnsPerCall).toBe(0);
+      // Non-redundant version check: status already returned cliVersion -> only 1 terminal created!
+      expect(createdHostCommands).toHaveLength(1);
+      expect(closedHostTerminals).toEqual(["hterm-1"]);
+      expect(execDiags[0]?.transport).toBe("host_api");
+      expect(execDiags[0]?.spawns).toBe(0);
+
+      // Remote model discovery via Host API terminal (0 CLI subprocess spawns)
+      const modelsRes = (await handlers.get("v1.models.list")!({ hostId: "env:Gcp" })) as { ok: boolean; models: readonly { id: string }[] };
+      expect(modelsRes.ok).toBe(true);
+      expect(modelsRes.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+      expect(closedHostTerminals).toEqual(["hterm-1", "hterm-2"]);
+
+      // 4. Unsupported/rejected Host API falls back cleanly to CLI subprocess path with transport="orca_subprocess"
+      const fallbackDiags: RemoteExecDiag[] = [];
+      const fallbackWarnings: string[] = [];
+      const cliCalls: string[][] = [];
+      const rejectedHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") {
+            return { workspaces: [{ id: "ws-fb", name: "owlgate", path: "/home/dev/owlgate", hostId: "env:FallbackHost" }] };
+          }
+          throw new Error("not_permitted: terminal:send denied");
+        },
+      };
+      const fbRes = await runCliOnPairedEnv("FallbackHost", ["version"], {
+        hostApi: rejectedHostApi,
+        pollIntervalMs: 1,
+        onExecDiag: (d) => fallbackDiags.push(d),
+        onDiag: (_lvl, detail) => fallbackWarnings.push(detail),
+        runJson: async (_bin, args) => {
+          cliCalls.push([...args]);
+          if (args[0] === "worktree") return { ok: true, result: { worktrees: [{ id: "wt-fb", path: "/home/dev/owlgate" }] } };
+          if (args[0] === "terminal" && args[1] === "create") return { ok: true, result: { terminal: { handle: "t-fb-1" } } };
+          if (args[0] === "terminal" && args[1] === "read") {
+            return { ok: true, result: { terminal: { tail: ["@@OG-BEGIN-B64", okPayloadB64, "@@OG-END 0"], nextCursor: 3, latestCursor: 3, oldestCursor: 0 } } };
+          }
+          return { ok: true };
+        },
+      });
+      expect(fbRes.ok).toBe(true);
+      expect(fallbackDiags[0]?.transport).toBe("orca_subprocess");
+      expect(fallbackDiags[0]!.spawns).toBeGreaterThan(0);
+      expect(fallbackWarnings.some((w) => w.includes("not_permitted"))).toBe(true);
+      expect(cliCalls.some((c) => c[0] === "terminal" && c[1] === "create")).toBe(true);
+
+      // 4b. Mutating commands MUST NOT replay onto CLI on terminal.read not_permitted OR terminal.create timeout (prevents write replay & deadlocks)
+      let mutatingCliSpawns = 0;
+      const readDeniedHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-mut", path: "/home/dev/repo", hostId: "env:MutHost" }] };
+          if (method === "terminal.create") return { terminalId: "hterm-mut-1" };
+          if (method === "terminal.read") throw new Error("not_permitted: terminal:read denied");
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      const mutReadErr = await runCliOnPairedEnv("MutHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+        hostApi: readDeniedHostApi,
+        pollIntervalMs: 1,
+        runJson: async () => { mutatingCliSpawns += 1; return { ok: true }; },
+      });
+      expect(mutReadErr.ok).toBe(false);
+      expect(mutatingCliSpawns).toBe(0);
+
+      const hungCreateHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-hung", path: "/home/dev/repo", hostId: "env:HungHost" }] };
+          if (method === "terminal.create") return new Promise(() => {}); // hangs forever -> bounded by createTimeoutMs
+          return null;
+        },
+      };
+      const mutCreateTimeout = await runCliOnPairedEnv("HungHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+        hostApi: hungCreateHostApi,
+        createTimeoutMs: 60,
+        pollIntervalMs: 1,
+        runJson: async () => { mutatingCliSpawns += 1; return { ok: true }; },
+      });
+      expect(mutCreateTimeout.ok).toBe(false);
+      expect(mutCreateTimeout.error).toContain("timed out");
+      expect(mutatingCliSpawns).toBe(0);
+
+      // 5. Windows remote via Host API wraps powershell.exe -EncodedCommand; oversized falls back cleanly
+      const winHostCommands: string[] = [];
+      const winHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") {
+            return { workspaces: [{ id: "ws-win", name: "owlgate", path: "C:\\Users\\dev\\owlgate", hostId: "env:WinHost" }] };
+          }
+          if (method === "terminal.create") {
+            const cmd = String(params?.["command"] ?? "");
+            winHostCommands.push(cmd);
+            const enc = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(cmd)?.[1] ?? "";
+            const decodedPs = Buffer.from(enc, "base64").toString("utf16le");
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
+            termLines.set("hterm-win", makeB64Lines(nonce, { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }));
+            return { terminalId: "hterm-win" };
+          }
+          if (method === "terminal.read") return { lines: termLines.get("hterm-win") ?? [], truncated: false };
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      const winRes = await runCliOnPairedEnv("WinHost", ["version"], { hostApi: winHostApi, pollIntervalMs: 1 });
+      expect(winRes.ok).toBe(true);
+      expect(winHostCommands[0]).toMatch(/^powershell\.exe -NoProfile -NonInteractive -EncodedCommand /);
+      expect(wrapWindowsHostApiCommand("x".repeat(3_000))).toBeNull();
+
+      // 6. deactivate() / clearSyncTerminals closes active Host API terminals
+      let releaseRead!: () => void;
+      const deactClosed: string[] = [];
+      const slowHostApi: HostApiBridge = {
+        has: () => true,
+        call: async (method) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-slow", path: "/home/dev/repo", hostId: "env:SlowHost" }] };
+          if (method === "terminal.create") return { terminalId: "hterm-slow" };
+          if (method === "terminal.read") {
+            await new Promise<void>((r) => { releaseRead = r; });
+            return { lines: [], truncated: false };
+          }
+          if (method === "terminal.close") { deactClosed.push("hterm-slow"); return { closed: true }; }
+          return null;
+        },
+      };
+      const slowP = runCliOnPairedEnv("SlowHost", ["version"], { hostApi: slowHostApi, pollIntervalMs: 10 });
+      await new Promise((r) => setTimeout(r, 20));
+      const clearP = clearSyncTerminals({ deactivate: true });
+      releaseRead();
+      await Promise.all([clearP, slowP]);
+      expect(deactClosed).toContain("hterm-slow");
+      activateSyncTerminals();
+
+      // 7. Audit checks: transport failure does NOT trigger redundant `version` probe; empty error model-catalog is NOT cached for 10m
+      const remoteArgsSeen: string[][] = [];
+      let modelCalls = 0;
+      let clockNow = 1_700_000_000_000;
+      const auditFake = createFakeOrca({ workspaces: [] });
+      createPluginWorker({
+        v1DbPath: dbPath,
+        now: () => clockNow,
+        discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Flaky", label: "Flaky", kind: "environment", envName: "Flaky" }] }),
+        listModels: async () => {
+          modelCalls += 1;
+          return modelCalls === 1
+            ? { models: [], warnings: ["codex: timeout"], error: "codex: timeout" }
+            : { models: [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai" }] };
+        },
+        remoteOps: {
+          listRepos: async () => [{ path: "/r", name: "r" }],
+          runRemote: async (_e, args) => {
+            remoteArgsSeen.push([...args]);
+            return { ok: false, output: null, error: "connection timed out" };
+          },
+        },
+      })(auditFake.api);
+      await auditFake.handlers.get("v1.snapshot")!({ hostId: "env:Flaky" });
+      expect(remoteArgsSeen).toEqual([["status", "--all", "--include-policy", "--repo-root", "/r"]]);
+      const m1 = (await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" })) as { models: readonly unknown[] };
+      expect(m1.models).toHaveLength(0);
+      clockNow += 1_000; // Only 1s later: empty error result must NOT be cached for 10m!
+      const m2 = (await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" })) as { models: readonly unknown[] };
+      expect(m2.models).toHaveLength(1);
+      expect(modelCalls).toBe(2);
+      clockNow += 5_000; // Non-empty clean result IS cached for 10m
+      await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" });
+      expect(modelCalls).toBe(2);
+    } finally {
+      await clearSyncTerminals({ close: false });
+      activateSyncTerminals();
       rmSync(dir, { recursive: true, force: true });
     }
   });
