@@ -223,6 +223,7 @@ async function dispatchOracleSession(input: {
 
   input.store.upsertCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
 
+  const attemptSeed = randomUUID().slice(0, 8);
   let retryCount = 0;
   let retryErrors: readonly string[] | undefined;
   let activeTerminal: string | null = null;
@@ -235,8 +236,8 @@ async function dispatchOracleSession(input: {
 
     const seed =
       retryCount === 0
-        ? `${input.caseRecord.caseId}:${round}`
-        : `${input.caseRecord.caseId}:${round}:retry${retryCount}`;
+        ? `${input.caseRecord.caseId}:${round}:${attemptSeed}`
+        : `${input.caseRecord.caseId}:${round}:${attemptSeed}:retry${retryCount}`;
     const startRes = await input.orca.workerStart({
       specPath,
       agent: input.pick.agent,
@@ -840,13 +841,28 @@ export async function handleOracle(
           .find((c) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlanPath) ?? null;
       const nowMs = Date.now();
       const latestUpdatedMs = latestPlanCase ? Date.parse(latestPlanCase.updatedAt) : Number.NaN;
-      const reusableCase =
+      const candidateReusable =
         latestPlanCase &&
         latestPlanCase.status === "revise" &&
         Number.isFinite(latestUpdatedMs) &&
         nowMs - latestUpdatedMs <= PLAN_CASE_REUSE_MAX_AGE_MS
           ? latestPlanCase
           : null;
+      const candidateHasStructuredContext = candidateReusable
+        ? store
+            .listFindings(candidateReusable.caseId)
+            .some((f) => f.status === "open" && f.severity === "blocker") ||
+          existsSync(
+            join(
+              stateDir,
+              "cases",
+              candidateReusable.caseId,
+              `round-${candidateReusable.round}`,
+              "plan-snapshot.md",
+            ),
+          )
+        : false;
+      const reusableCase = candidateHasStructuredContext ? candidateReusable : null;
 
       if (reusableCase && !authorNote) {
         const priorHashes = collectPriorPlanHashes(store, reusableCase);

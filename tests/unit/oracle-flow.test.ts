@@ -245,9 +245,10 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       }),
     };
 
+    const globalPolicyPath = join(stateDir, "global-policy.yaml");
     const ctx = {
       cwd: repo,
-      env: {},
+      env: { OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath },
       v1DbPath: dbPath,
       stateDir,
       pollIntervalMs: 5,
@@ -812,9 +813,10 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       }),
     };
 
+    const globalPolicyPath = join(stateDir, "global-policy.yaml");
     const ctx = {
       cwd: repo,
-      env: {},
+      env: { OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath },
       v1DbPath: dbPath,
       stateDir,
       pollIntervalMs: 5,
@@ -957,6 +959,427 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       } finally {
         endStore.close();
       }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F1-F4 regressions: fresh retryRequestId after exhausted R2 failure, legacy points-only REVISE fallback, duplicate finding ID rejection + retry, and capped vs clean report rendering", async () => {
+    // F3 pure validator check: duplicate finding IDs (blocker + minor) rejected
+    const dupCheck = validateOracleConclusionSemantics(
+      {
+        kind: "plan",
+        result: "REVISE",
+        findings: [
+          {
+            id: "P1",
+            severity: "blocker",
+            section: "2. Architecture",
+            claim: "Missing rollback",
+            acceptance_criteria: "Document rollback",
+            prior_id: null,
+          },
+          {
+            id: "P1",
+            severity: "minor",
+            section: "1. Overview",
+            claim: "Typo",
+            acceptance_criteria: null,
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: [],
+      },
+      { kind: "plan", requireStructuredFindings: true },
+    );
+    expect(dupCheck.ok).toBe(false);
+    if (!dupCheck.ok) {
+      expect(dupCheck.errors.join(" ")).toContain('duplicate finding id "P1"');
+    }
+
+    const repo = initRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-f1-f4-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    const receiptCache = new Map<
+      string,
+      { runId: string; taskId: string; dispatchId: string; terminal: string }
+    >();
+    const specsSeen: string[] = [];
+    const dispatchIdsByMode: Record<string, string[]> = {};
+    let mode:
+      | "f1_r1_revise"
+      | "f1_r2_invalid_twice"
+      | "f1_r2_approve"
+      | "f2_full_approve"
+      | "f3_dup_then_unique"
+      | "f3_review_pass" = "f1_r1_revise";
+    let dupAttempt = 0;
+
+    const fakeForge: ForgePort = {
+      kind: "github",
+      setCommitStatus: async () => ({ ok: true }),
+      getCommitStatus: async () => null,
+      requireStatus: async () => ({ configured: true, manualSteps: [] }),
+      getPullRequest: async () => null,
+    };
+
+    const fakeOrca: Partial<OrcaPort> = {
+      listInstalledAgents: async () => [
+        { id: "claude", name: "Claude" },
+        { id: "codex", name: "Codex" },
+      ],
+      listModels: async (a) =>
+        a === "claude"
+          ? [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }]
+          : [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+      listAgents: async () => [{ agent: "claude", state: "working" }],
+      showTerminal: async (h) => ({ handle: h, status: "running" }),
+      closeTerminal: async (h) => ({ ok: true, handle: h }),
+      workerStart: async (req) => {
+        const key = req.retryRequestId ?? `no-key-${receiptCache.size}`;
+        const cached = receiptCache.get(key);
+        if (cached) {
+          // Simulate Orca replaying an already-finished dispatch without executing a new worker turn
+          return {
+            status: "ready",
+            recoverableStartUnknown: false,
+            ...cached,
+            state: "ready",
+            keptOpen: true,
+            notes: ["replayed"],
+          };
+        }
+        const seq = receiptCache.size + 1;
+        const receipt = {
+          runId: req.runId ?? `run_${seq}`,
+          taskId: `task_${seq}`,
+          dispatchId: `disp_${seq}`,
+          terminal: req.terminal ?? `term_${seq}`,
+        };
+        receiptCache.set(key, receipt);
+        (dispatchIdsByMode[mode] ??= []).push(receipt.dispatchId);
+
+        const specText = readFileSync(req.specPath, "utf8");
+        specsSeen.push(specText);
+        const conclusionPath = extractConclusionPath(req.specPath);
+        const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+        if (mode === "f1_r1_revise") {
+          writeFileSync(
+            conclusionPath,
+            JSON.stringify({
+              kind: "plan",
+              result: "REVISE",
+              findings: [
+                {
+                  id: "P1",
+                  severity: "blocker",
+                  section: "2. Design",
+                  claim: "Add failure recovery",
+                  acceptance_criteria: "Document recovery in 2. Design",
+                  prior_id: null,
+                },
+              ],
+              resolved_prior_ids: [],
+            }),
+            "utf8",
+          );
+        } else if (mode === "f1_r2_invalid_twice") {
+          // Invalid conclusion (REVISE with no blocker) exhausts format retry
+          writeFileSync(
+            conclusionPath,
+            JSON.stringify({ kind: "plan", result: "REVISE", findings: [], resolved_prior_ids: [] }),
+            "utf8",
+          );
+        } else if (mode === "f1_r2_approve" || mode === "f2_full_approve") {
+          writeFileSync(
+            conclusionPath,
+            JSON.stringify({ kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: ["P1"] }),
+            "utf8",
+          );
+        } else if (mode === "f3_dup_then_unique") {
+          dupAttempt += 1;
+          if (dupAttempt === 1) {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                kind: "plan",
+                result: "REVISE",
+                findings: [
+                  {
+                    id: "P1",
+                    severity: "blocker",
+                    section: "2. Design",
+                    claim: "Preserve crash recovery watchpoint",
+                    acceptance_criteria: "Verify crash recovery during implementation",
+                    prior_id: null,
+                  },
+                  {
+                    id: "P1",
+                    severity: "minor",
+                    section: "1. Intro",
+                    claim: "Minor wording polish",
+                    acceptance_criteria: null,
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+          } else {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                kind: "plan",
+                result: "REVISE",
+                findings: [
+                  {
+                    id: "P1",
+                    severity: "blocker",
+                    section: "2. Design",
+                    claim: "Preserve crash recovery watchpoint",
+                    acceptance_criteria: "Verify crash recovery during implementation",
+                    prior_id: null,
+                  },
+                  {
+                    id: "P2",
+                    severity: "minor",
+                    section: "1. Intro",
+                    claim: "Minor wording polish",
+                    acceptance_criteria: null,
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+          }
+        } else if (mode === "f3_review_pass") {
+          writeFileSync(
+            conclusionPath,
+            JSON.stringify({
+              verdict: "PASS",
+              head_sha: curHead,
+              summary: "Checked watchpoints",
+              findings: [],
+              resolved_prior_ids: [],
+            }),
+            "utf8",
+          );
+        }
+        return {
+          status: "ready",
+          recoverableStartUnknown: false,
+          ...receipt,
+          state: "ready",
+          keptOpen: true,
+          notes: ["ready"],
+        };
+      },
+      workerRead: async (req) => ({
+        ok: true,
+        dispatchId: req.dispatchId,
+        workerState: "succeeded",
+        dispatchState: "completed",
+        activity: "done",
+        outcome: "succeeded",
+        attention: [],
+      }),
+    };
+
+    const globalPolicyPath = join(stateDir, "global-policy.yaml");
+    const ctx = {
+      cwd: repo,
+      env: { OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath },
+      v1DbPath: dbPath,
+      stateDir,
+      pollIntervalMs: 5,
+      orca: fakeOrca,
+      forge: fakeForge,
+    };
+
+    try {
+      // F1: R1 revise -> R2 exhausted format retry -> rerun completes R2 with brand-new dispatch (not replayed!)
+      const f1Plan = join(stateDir, "f1-plan.md");
+      writeFileSync(f1Plan, "# F1\n## 1. Intro\nBase.\n## 2. Design\nV1.\n", "utf8");
+      mode = "f1_r1_revise";
+      const f1R1 = await runCli(["oracle", "plan", f1Plan, "--json"], ctx);
+      expect(f1R1.exitCode).toBe(1);
+      const f1CaseId = String(f1R1.output.data?.["caseId"]);
+
+      writeFileSync(f1Plan, "# F1\n## 1. Intro\nBase.\n## 2. Design\nV2 with recovery.\n", "utf8");
+      mode = "f1_r2_invalid_twice";
+      const f1R2Fail = await runCli(["oracle", "plan", f1Plan, "--json"], ctx);
+      expect(f1R2Fail.exitCode).toBe(3);
+      expect(f1R2Fail.output.error?.code).toBe("INVALID_ORACLE_CONCLUSION");
+      expect(dispatchIdsByMode["f1_r2_invalid_twice"]?.length).toBe(2);
+
+      // Re-run with corrected worker; must dispatch a FRESH worker (not replay old retryRequestId!)
+      mode = "f1_r2_approve";
+      const f1R2Ok = await runCli(["oracle", "plan", f1Plan, "--json"], ctx);
+      expect(f1R2Ok.exitCode).toBe(0);
+      expect(f1R2Ok.output.data).toEqual(
+        expect.objectContaining({ caseId: f1CaseId, round: 2, result: "APPROVE", softLanded: false }),
+      );
+      expect(dispatchIdsByMode["f1_r2_approve"]?.length).toBe(1);
+      expect(dispatchIdsByMode["f1_r2_invalid_twice"]).not.toContain(
+        dispatchIdsByMode["f1_r2_approve"]?.[0],
+      );
+
+      // F2: Seed a legacy base-version points-only REVISE case (no findings rows, no plan-snapshot.md)
+      const f2Plan = join(stateDir, "f2-legacy.md");
+      writeFileSync(f2Plan, "# Legacy Plan\n## 1. Scope\nEdited v2.\n", "utf8");
+      const seedStore = new SqliteV1Store(dbPath);
+      try {
+        const refCase = seedStore.getCase(f1CaseId)!;
+        const legacyNow = new Date().toISOString();
+        seedStore.upsertCase({
+          caseId: "plan-legacy01",
+          role: "oracle",
+          kind: "plan",
+          repo: refCase.repo,
+          branch: refCase.branch,
+          worktreePath: refCase.worktreePath,
+          status: "revise",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: refCase.lastReviewedSha,
+          planPath: f2Plan,
+          planHash: "0".repeat(64),
+          createdAt: legacyNow,
+          updatedAt: legacyNow,
+        });
+        seedStore.upsertRound({
+          caseId: "plan-legacy01",
+          round: 1,
+          headSha: refCase.lastReviewedSha,
+          trigger: "manual",
+          ruleIndex: null,
+          reason: "Legacy plan review",
+          agent: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          family: "claude",
+          orcaRunId: null,
+          orcaTaskId: null,
+          orcaDispatchId: null,
+          terminalHandle: null,
+          sessionId: null,
+          result: JSON.stringify({ kind: "plan", result: "REVISE", points: ["Legacy objection"] }),
+          startedAt: legacyNow,
+          endedAt: legacyNow,
+        });
+      } finally {
+        seedStore.close();
+      }
+      mode = "f2_full_approve";
+      const f2Res = await runCli(["oracle", "plan", f2Plan, "--json"], ctx);
+      expect(f2Res.exitCode).toBe(0);
+      expect(f2Res.output.data?.["caseId"]).not.toBe("plan-legacy01");
+      expect(f2Res.output.data?.["round"]).toBe(1);
+      const f2Spec = specsSeen[specsSeen.length - 1]!;
+      expect(f2Spec).not.toContain("Re-Review Mode");
+      expect(f2Spec).toContain("Read the full plan document at");
+
+      // F3 & F4: Duplicate finding ID retried -> unique IDs -> one-round cap soft-land -> reviewer handoff + JSON & text report
+      await runCli(["config", "set", "oracle.plan_max_rounds", "1", "--scope", "global", "--json"], ctx);
+      const f3Plan = join(stateDir, "f3-capped.md");
+      writeFileSync(f3Plan, "# Capped Plan\n## 1. Intro\nIntro.\n## 2. Design\nCrash recovery.\n", "utf8");
+      mode = "f3_dup_then_unique";
+      const f3Res = await runCli(["oracle", "plan", f3Plan, "--json"], ctx);
+      expect(f3Res.exitCode).toBe(0);
+      expect(dupAttempt).toBe(2);
+      const f3CaseId = String(f3Res.output.data?.["caseId"]);
+      expect(f3Res.output.data).toEqual(
+        expect.objectContaining({
+          round: 1,
+          planMaxRounds: 1,
+          result: "APPROVE",
+          softLanded: true,
+          advisoryWatchpointIds: ["P1"],
+        }),
+      );
+
+      // Verify stored open blockers agree with CLI and reviewer handoff
+      const f3Store = new SqliteV1Store(dbPath);
+      try {
+        const storedOpenBlockers = f3Store
+          .listFindings(f3CaseId, "open")
+          .filter((f) => f.severity === "blocker");
+        expect(storedOpenBlockers.map((f) => f.findingId)).toEqual(["P1"]);
+      } finally {
+        f3Store.close();
+      }
+
+      mode = "f3_review_pass";
+      const f3Rev = await runCli(["review", "--json"], ctx);
+      expect(f3Rev.exitCode).toBe(0);
+      const f3RevSpec = specsSeen[specsSeen.length - 1]!;
+      expect(f3RevSpec).toContain("Plan Advisory Watchpoints (Non-Binding)");
+      expect(f3RevSpec).toContain("[P1]");
+      expect(f3RevSpec).toContain("Preserve crash recovery watchpoint");
+
+      // Also verify F3 agreement with next-round checklist under higher cap (plan_max_rounds=2)
+      await runCli(["config", "set", "oracle.plan_max_rounds", "2", "--scope", "global", "--json"], ctx);
+      const f3ChecklistPlan = join(stateDir, "f3-checklist.md");
+      writeFileSync(f3ChecklistPlan, "# Checklist\n## 1. Intro\nV1.\n## 2. Design\nV1.\n", "utf8");
+      dupAttempt = 0;
+      mode = "f3_dup_then_unique";
+      const f3R1 = await runCli(["oracle", "plan", f3ChecklistPlan, "--json"], ctx);
+      expect(f3R1.exitCode).toBe(1);
+      expect(dupAttempt).toBe(2);
+      writeFileSync(f3ChecklistPlan, "# Checklist\n## 1. Intro\nV1.\n## 2. Design\nV2 with recovery.\n", "utf8");
+      mode = "f1_r2_approve";
+      const f3R2 = await runCli(["oracle", "plan", f3ChecklistPlan, "--json"], ctx);
+      expect(f3R2.exitCode).toBe(0);
+      const f3R2Spec = specsSeen[specsSeen.length - 1]!;
+      expect(f3R2Spec).toContain("## Prior Round Open Blockers");
+      expect(f3R2Spec).toContain("[P1] (blocker)");
+      expect(f3R2Spec).toContain("Preserve crash recovery watchpoint");
+
+      // F4: report --json AND default plain-text report show capped watchpoints and omit them for clean approvals
+      const repJson = await runCli(["report", "--since", "2020-01-01T00:00:00Z", "--json"], ctx);
+      expect(repJson.exitCode).toBe(0);
+      const repItems = (repJson.output.data?.["oracleItems"] as Array<Record<string, unknown>>) ?? [];
+      const cappedItem = repItems.find((i) => i["caseId"] === f3CaseId);
+      expect(cappedItem).toEqual(
+        expect.objectContaining({
+          caseId: f3CaseId,
+          round: 1,
+          planMaxRounds: 1,
+          softLanded: true,
+          advisoryWatchpointIds: ["P1"],
+          advisoryWatchpoints: [
+            expect.objectContaining({
+              id: "P1",
+              section: "2. Design",
+              claim: "Preserve crash recovery watchpoint",
+            }),
+          ],
+        }),
+      );
+      const cleanItem = repItems.find((i) => i["caseId"] === f1CaseId);
+      expect(cleanItem).toEqual(
+        expect.objectContaining({
+          caseId: f1CaseId,
+          softLanded: false,
+          advisoryWatchpointIds: [],
+          advisoryWatchpoints: [],
+        }),
+      );
+
+      const repText = await runCli(["report", "--since", "2020-01-01T00:00:00Z"], ctx);
+      expect(repText.exitCode).toBe(0);
+      const plain = formatCliStdout(repText);
+      expect(plain).toContain(f3CaseId);
+      expect(plain).toContain(f3Plan);
+      expect(plain).toContain("1/1");
+      expect(plain).toContain("[P1]");
+      expect(plain).toContain("Preserve crash recovery watchpoint");
+      expect(plain).not.toContain(`软着陆方案 ${f1CaseId}`);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

@@ -86,7 +86,13 @@ export function validateOracleConclusionSemantics(
           'result is "APPROVE" but findings contain severity "blocker"; blocker findings must return "REVISE"',
         );
       }
+      const seenFindingIds = new Set<string>();
       for (const f of c.findings) {
+        if (seenFindingIds.has(f.id)) {
+          errors.push(`duplicate finding id "${f.id}" in plan conclusion; every finding must have a unique "id"`);
+        } else {
+          seenFindingIds.add(f.id);
+        }
         if (
           f.severity === "blocker" &&
           (typeof f.acceptance_criteria !== "string" || f.acceptance_criteria.trim().length === 0)

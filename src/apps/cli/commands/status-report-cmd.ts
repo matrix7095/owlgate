@@ -300,20 +300,42 @@ export function handleV1Report(
     const oracleSummary = oracles.map((c) => {
       const last = latestRound(store.listRounds(c.caseId));
       let softLanded = false;
+      let planMaxRounds: number | null = null;
       if (last?.result) {
         try {
-          const parsed = JSON.parse(last.result) as { soft_landed?: unknown };
+          const parsed = JSON.parse(last.result) as {
+            soft_landed?: unknown;
+            plan_max_rounds?: unknown;
+          };
           softLanded = parsed.soft_landed === true;
+          if (typeof parsed.plan_max_rounds === "number" && Number.isInteger(parsed.plan_max_rounds)) {
+            planMaxRounds = parsed.plan_max_rounds;
+          }
         } catch {
           softLanded = false;
+          planMaxRounds = null;
         }
       }
+      const openWatchpoints =
+        c.kind === "plan" && softLanded
+          ? store
+              .listFindings(c.caseId, "open")
+              .filter((f) => f.severity === "blocker")
+              .map((f) => ({
+                id: f.findingId,
+                section: f.file,
+                claim: f.claim,
+              }))
+          : [];
       return {
         caseId: c.caseId,
         kind: c.kind,
         status: c.status,
         round: c.round,
+        planMaxRounds,
         softLanded,
+        advisoryWatchpointIds: openWatchpoints.map((w) => w.id),
+        advisoryWatchpoints: openWatchpoints,
         target: c.planPath ?? c.branch ?? c.caseId,
         model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
         updatedAt: c.updatedAt,
@@ -356,6 +378,15 @@ export function handleV1Report(
       `- Reviewer: 共 ${reviews.length} 次（PASS ${passed.length} / BLOCK ${blocked.length} / 跳过 ${skipped.length} / 篡改 ${tampered.length} / 同家族降级 ${sameFamilyCases.length}）`,
       `- 方案覆盖: 已审方案 ${plannedReviewsCount} / 未审方案 ${reviews.length - plannedReviewsCount}`,
       `- Oracle: 共 ${oracles.length} 次（方案 ${summary.oracles.plans} / 决策 ${summary.oracles.decisions} / 仲裁 ${summary.oracles.arbitrations}）`,
+      ...oracleSummary
+        .filter((o) => o.kind === "plan" && o.softLanded)
+        .flatMap((o) => {
+          const capLabel = o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`;
+          return [
+            `  · 软着陆方案 ${o.caseId}（${o.target}，第 ${capLabel} 轮，未闭环观察点 ${o.advisoryWatchpoints.length} 项）`,
+            ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),
+          ];
+        }),
       `- 需人工介入: ${humanNeeded.length} 项`,
       ...reviewPlanCoverage.map((r) =>
         `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `已审方案 ${r.planCaseId}` : "未审方案"}`,
