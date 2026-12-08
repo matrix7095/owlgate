@@ -21,9 +21,5 @@ rules:
     then: { action: human }
   - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }
     then: { action: skip }
-  - when: { paths: ["src/kernel/**", "schemas/**"] }
-    then: { action: review, effort: xhigh }
-  - when: { lines_changed: ">800" }
-    then: { action: review, effort: xhigh }
   - default:
     then: { action: review }

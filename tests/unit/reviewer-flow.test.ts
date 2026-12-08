@@ -576,6 +576,32 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     );
     expect(sameShaRenamedDup.ignoredOverruledIds).toEqual(["F2"]);
     expect(sameShaRenamedDup.conclusion.verdict).toBe("PASS");
+
+    // Unrelated new blocker assigned a colliding ID ("F2") on a different file is NOT discarded (F1)
+    const collidingIdNewBug = filterAlreadyOverruledFindings(
+      {
+        ...makeConclusion("BLOCK", SHA2, "blocker"),
+        findings: [
+          {
+            id: "F2",
+            severity: "blocker",
+            file: "src/completely-different.ts",
+            line: 99,
+            claim: "Unrelated auth bypass",
+            evidence: "Missing token check",
+            repro: null,
+            prior_id: null,
+          },
+        ],
+        resolved_prior_ids: ["F1"],
+      },
+      new Set(["F2"]),
+      priorF1,
+      { sameReviewedSha: false, overruledById },
+    );
+    expect(collidingIdNewBug.ignoredOverruledIds).toEqual([]);
+    expect(collidingIdNewBug.conclusion.verdict).toBe("BLOCK");
+    expect(collidingIdNewBug.conclusion.findings[0]?.file).toBe("src/completely-different.ts");
   });
 });
 
@@ -899,7 +925,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       // 4. Tamper during review -> exit 5, last line is --skip, stored as tampered
       nextMode = "tamper";
-      const rTamper = await runCli(["review"], ctx);
+      const rTamper = await runCli(["review", "--force"], ctx);
       expect(rTamper.exitCode).toBe(5);
       const tamperLines = formatCliStdout(rTamper).trim().split("\n");
       expect(tamperLines[tamperLines.length - 1]).toBe('owlgate review --skip --reason "<原因>"');
@@ -1112,7 +1138,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       // 5. Retargeting --base starts a fresh Round 1 review and does NOT import old-base overruled rulings (F4)
       reviewCall = 0;
-      const rBlocked = await runCli(["review", "--json"], ctx);
+      const rBlocked = await runCli(["review", "--force", "--json"], ctx);
       expect(rBlocked.exitCode).toBe(1);
       const blockedCaseId = String(rBlocked.output.data?.["caseId"]);
       const newBaseSha = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: dir, encoding: "utf8" }).trim();
@@ -1169,6 +1195,58 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(String(rFeatAfterMerge.output.data?.["caseId"])).not.toBe(featCaseId);
       expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${updatedMainSha}\``);
       expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("`upstream.ts`");
+
+      // 8. Superseded blocked case cannot be arbitrated after a newer case replaced it (F2)
+      const staleArb = await runCli(["oracle", "arbitrate", featCaseId, "--json"], ctx);
+      expect(staleArb.exitCode).toBe(2);
+      expect(staleArb.output.error?.message).toContain("superseded");
+
+      // 9. Clean merge of unrelated upstream commit carries forward PASS in check-push and review,
+      //    while rejecting pre-push status writes until commit is pushed (INV-16)
+      execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "other.ts"), "export const other = 42;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "unrelated main commit"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["checkout", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
+      const mergedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      // check-push allows locally without calling forge before remote has mergedSha
+      const pushedShas = new Set<string>();
+      const strictForge = {
+        kind: "github" as const,
+        setCommitStatus: async (s: { sha: string; context: string; state: string; description: string }) => {
+          if (!pushedShas.has(s.sha)) {
+            return { ok: false, message: `422 No commit found for SHA ${s.sha}` };
+          }
+          return { ok: true };
+        },
+        getCommitStatus: async () => null,
+        requireStatus: async () => ({ configured: true, manualSteps: [] }),
+        getPullRequest: async () => null,
+      };
+      const checkPushCarry = await runCli(["check-push", "--json"], {
+        ...ctx,
+        forge: strictForge,
+        stdinText: `refs/heads/feat/merge-main ${mergedSha} refs/heads/feat/merge-main 0000000000000000000000000000000000000000\n`,
+      });
+      expect(checkPushCarry.exitCode).toBe(0);
+      expect(checkPushCarry.output.data?.["reason"]).toBe("clean_sync_carry_forward");
+
+      // After push lands on remote, `owlgate review` carries forward PASS in <1s without invoking Reviewer
+      pushedShas.add(mergedSha);
+      const specsBeforeCarry = reviewSpecs.length;
+      const reviewCarry = await runCli(["review", "--json"], { ...ctx, forge: strictForge });
+      expect(reviewCarry.exitCode).toBe(0);
+      expect(reviewCarry.output.data?.["carriedForward"]).toBe(true);
+      expect((reviewCarry.output.data?.["forgeStatus"] as { written?: boolean })?.written).toBe(true);
+      expect(reviewSpecs.length).toBe(specsBeforeCarry);
+
+      // `--force` bypasses carry-forward and invokes Reviewer
+      reviewCall = 2;
+      const reviewForced = await runCli(["review", "--force", "--json"], { ...ctx, forge: strictForge });
+      expect(reviewForced.exitCode).toBe(0);
+      expect(reviewSpecs.length).toBe(specsBeforeCarry + 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

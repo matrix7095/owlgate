@@ -313,6 +313,26 @@ export async function runOracleArbitration(input: {
     };
   }
 
+  if (reviewCase.branch) {
+    const latestForBranch = input.store.findLatestCase({
+      role: "reviewer",
+      kind: "review",
+      repo: reviewCase.repo,
+      branch: reviewCase.branch,
+    });
+    if (latestForBranch && latestForBranch.caseId !== reviewCase.caseId) {
+      return {
+        exitCode: 2,
+        oracleCaseId: "",
+        reviewCaseId: reviewCase.caseId,
+        outcome: "error",
+        rulings: [],
+        arbitrationsCount: 0,
+        message: `Review case "${reviewCase.caseId}" has been superseded by "${latestForBranch.caseId}".`,
+      };
+    }
+  }
+
   const allFindings = input.store.listFindings(reviewCase.caseId);
   const openFindings = allFindings.filter(
     (f) => (f.status === "open" || f.status === "upheld") && f.severity === "blocker",
