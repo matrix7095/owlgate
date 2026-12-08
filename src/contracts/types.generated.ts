@@ -43,6 +43,10 @@ export type PolicyRule = ConditionalPolicyRule | DefaultPolicyRule;
 export interface OwlGatePolicy {
   version: 1;
   enforce?: boolean;
+  cross_family?: {
+    reviewer?: "prefer_cross" | "require_cross" | "any";
+    oracle?: "prefer_cross" | "require_cross" | "any";
+  };
   roles: {
     oracle: RoleCandidate[];
     reviewer: RoleCandidate[];
@@ -64,6 +68,7 @@ export interface RoleCandidate {
   agent: string;
   model: string;
   effort?: "low" | "medium" | "high" | "xhigh";
+  enabled?: boolean;
 }
 export interface ConditionalPolicyRule {
   when: RuleCondition;

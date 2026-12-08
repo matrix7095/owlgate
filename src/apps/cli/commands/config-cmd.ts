@@ -48,6 +48,11 @@ function mergePolicyPatch(
     }
     next["roles"] = existingRoles;
   }
+  if (patch["cross_family"] !== undefined) {
+    next["cross_family"] = isPlainObject(patch["cross_family"])
+      ? { ...(isPlainObject(next["cross_family"]) ? next["cross_family"] : {}), ...patch["cross_family"] }
+      : patch["cross_family"];
+  }
   if (isPlainObject(patch["review"])) {
     const existingReview = isPlainObject(next["review"]) ? { ...next["review"] } : {};
     for (const key of [
@@ -61,6 +66,14 @@ function mergePolicyPatch(
       if (patch["review"][key] !== undefined) {
         existingReview[key] = patch["review"][key];
       }
+    }
+    if (
+      patch["review"]["reviewer_family"] !== undefined &&
+      isPlainObject(next["cross_family"]) &&
+      !(isPlainObject(patch["cross_family"]) && patch["cross_family"]["reviewer"] !== undefined)
+    ) {
+      next["cross_family"] = { ...next["cross_family"], reviewer: patch["review"]["reviewer_family"] };
+      delete existingReview["reviewer_family"];
     }
     next["review"] = existingReview;
   }
@@ -180,7 +193,12 @@ export async function handleConfig(
 
     const parsedVal = parseScalar(rawVal);
     const nextObj = structuredClone(baseObj);
-    setNestedKey(nextObj, key, parsedVal);
+    if (key === "review.reviewer_family") {
+      setNestedKey(nextObj, "cross_family.reviewer", parsedVal);
+      if (isPlainObject(nextObj["review"])) delete nextObj["review"]["reviewer_family"];
+    } else {
+      setNestedKey(nextObj, key, parsedVal);
+    }
 
     const validated = validateOwlGatePolicy(nextObj);
     if (!validated.ok) {

@@ -60,6 +60,7 @@ interface CandidateDraft {
   readonly agent: string;
   readonly model: string;
   readonly effort: Effort;
+  readonly enabled?: boolean;
 }
 
 interface NoticeView {
@@ -511,6 +512,7 @@ function syncDraftFromPolicy(pol: PolicySummaryView): void {
       agent: c.agent,
       model: c.model,
       effort: normalizeEffort(c.effort, "xhigh"),
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
   );
   set(
@@ -519,6 +521,7 @@ function syncDraftFromPolicy(pol: PolicySummaryView): void {
       agent: c.agent,
       model: c.model,
       effort: normalizeEffort(c.effort, "high"),
+      ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
     })),
   );
   set(draftDirtyAtom, false);
@@ -909,11 +912,13 @@ function validateConfigDraft():
           agent: c.agent.trim(),
           model: c.model.trim(),
           effort: c.effort,
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         })),
         reviewer: reviewer.map((c) => ({
           agent: c.agent.trim(),
           model: c.model.trim(),
           effort: c.effort,
+          ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         })),
       },
       review: {
@@ -1546,6 +1551,7 @@ export default function Panel() {
                                     prev.map((item, j) =>
                                       j === idx
                                         ? {
+                                            ...item,
                                             agent: m.agent,
                                             model: m.model,
                                             effort:
@@ -1737,7 +1743,11 @@ export default function Panel() {
     const matchedLabel = matchedRule
       ? fallbackRuleDisplay(matchedRule).title
       : typeof res.ruleIndex === "number"
-        ? `规则 #${res.ruleIndex + 1}`
+        ? res.ruleIndex >= 0
+          ? `规则 #${res.ruleIndex + 1}`
+          : res.action === "human"
+            ? "内核 L2 强制"
+            : "默认规则"
         : "默认规则";
     const testIcon =
       res.agent && res.model ? modelIconPath(res.agent, res.model, isDarkTheme) : null;

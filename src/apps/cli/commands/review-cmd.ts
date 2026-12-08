@@ -24,7 +24,6 @@ import { deriveRetryRequestUUID, OrcaCliPort } from "../../../adapters/orca-cli/
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import {
   decide,
-  inferAuthorFamily,
   resolveReviewConfig,
   type AvailableModel,
 } from "../../../kernel/policy.js";
@@ -49,6 +48,8 @@ import {
   isWorktreeTampered,
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
+  resolveAuthor,
+  resolvePolicyDiffForRange,
   resolveReviewBaseDetails,
   resolveSessionIdForTerminal,
   SKIP_ESCAPE_COMMAND,
@@ -451,7 +452,13 @@ export async function handleReview(
     const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha);
     const glob = new PicomatchGlobMatcher();
     const l2Rules = loadBundledL2Rules(repoRoot);
-    const riskAssessment = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+    const changedPaths = changedFiles.map((f) => f.path);
+    const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
+    const riskAssessment = assessRisk(
+      { changedPaths, ...(policyDiff ? { policyDiff } : {}) },
+      l2Rules,
+      glob,
+    );
 
     const installed = await orca.listInstalledAgents();
     const available: AvailableModel[] = [];
@@ -461,14 +468,9 @@ export async function handleReview(
         available.push({ agent: m.agent, model: m.model, family: m.family });
       }
     }
-    const wtAgents = await orca.listAgents("current");
-    const callerPane = process.env["ORCA_PANE_KEY"]?.trim();
-    const activeAuthor =
-      (callerPane ? wtAgents.find((a) => a.paneKey === callerPane) : undefined) ??
-      wtAgents.find((a) => a.state === "working") ??
-      wtAgents[0];
-    const authorAgent = activeAuthor?.agent ?? null;
-    const authorFamily = inferAuthorFamily(authorAgent, activeAuthor?.model ?? null);
+    const explicitFrom = stringFlag(args.flags, "from");
+    const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
+    const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
 
     const prevRounds = reusableCase ? store.listRounds(reusableCase.caseId) : [];
     const lastRound = prevRounds[prevRounds.length - 1] ?? null;
@@ -487,7 +489,13 @@ export async function handleReview(
         authorFamily,
         available,
         reviewState: reusableCase
-          ? { round: reusableCase.round, reviewerAlive, totalTokens: null }
+          ? {
+              round: reusableCase.round,
+              reviewerAlive,
+              totalTokens: null,
+              agent: lastRound?.agent ?? null,
+              model: lastRound?.model ?? null,
+            }
           : null,
       },
       glob,
@@ -685,8 +693,6 @@ export async function handleReview(
         };
       }
     }
-
-    const fromTerminal = stringFlag(args.flags, "from") ?? process.env["ORCA_TERMINAL_HANDLE"]?.trim();
     if (!isFake && !fromTerminal) {
       return failReview(
         "NO_ORCA_TERMINAL",
@@ -753,7 +759,14 @@ export async function handleReview(
 
     const startStep = stepReviewLoop(
       loopState,
-      { type: "start_round", headSha, reviewerAlive, totalTokens: null },
+      {
+        type: "start_round",
+        headSha,
+        reviewerAlive,
+        totalTokens: null,
+        selectedAgent: decision.pick.agent,
+        selectedModel: decision.pick.model,
+      },
       loopCfg,
     );
     loopState = startStep.nextState;
@@ -798,7 +811,8 @@ export async function handleReview(
       startStep.action.kind === "dispatch_reuse" ? prevRunId : undefined;
     let lastDispatchId: string | null = null;
     let lastTaskId: string | null = null;
-    let sessionId: string | null = lastRound?.sessionId ?? null;
+    let sessionId: string | null =
+      startStep.action.kind === "dispatch_reuse" ? (lastRound?.sessionId ?? null) : null;
     let retryCount = 0;
     let retryErrors: readonly string[] | undefined;
 
@@ -1104,6 +1118,7 @@ export async function handleReview(
           isFakeOrca: isFake,
           fromTerminal,
           stateDir,
+          authorFamily,
           timeoutMinutes,
           ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
         });

@@ -13,6 +13,7 @@ import {
   resolveDefaultBranch,
   resolveGitDir,
   resolveRepoRoot,
+  runGit,
 } from "../../../adapters/git/index.js";
 import {
   discoverOrcaModelCatalog,
@@ -67,50 +68,93 @@ export function handleCheckPush(
     });
   }
 
-  const targetHeadSha = nonDeleteUpdates[0]?.localSha;
-  const gate = evaluateLocalReviewGate({
-    repoRoot,
-    event: "push",
-    ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
-    ...(targetHeadSha ? { targetHeadSha } : {}),
-  });
-
-  if (gate.decision === "allow") {
-    const warnings: string[] = [];
-    if (gate.notifyBody) warnings.push(gate.notifyBody);
-    const ok = okOutput(
-      "check-push",
-      {
-        allowed: true,
-        reason: gate.reason,
-        ...(gate.headSha ? { headSha: gate.headSha } : {}),
-        ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
-        ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
-        elapsedMs: gate.elapsedMs,
-      },
-      warnings,
-    );
-    return {
-      ...ok,
-      ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
-    };
+  const peelCommit = (sha: string): string | null => {
+    try {
+      return runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]);
+    } catch {
+      return null;
+    }
+  };
+  const targetRemote = args.positionals[1]?.trim() || undefined;
+  const targets: Array<{
+    targetHeadSha?: string;
+    targetBaseSha?: string;
+    targetBranch?: string;
+    targetRemote?: string;
+    isNewRemoteRef?: boolean;
+  }> = [];
+  if (nonDeleteUpdates.length > 0) {
+    for (const u of nonDeleteUpdates) {
+      const peeledHead = peelCommit(u.localSha);
+      if (!peeledHead && u.localRef.startsWith("refs/tags/")) continue;
+      const targetBranch = u.localRef.startsWith("refs/heads/")
+        ? u.localRef.slice("refs/heads/".length)
+        : undefined;
+      const isNewRemoteRef = u.remoteSha === ZERO_SHA;
+      const targetBaseSha =
+        u.remoteSha && !isNewRemoteRef ? (peelCommit(u.remoteSha) ?? u.remoteSha) : undefined;
+      targets.push({
+        targetHeadSha: peeledHead ?? u.localSha,
+        ...(targetBaseSha ? { targetBaseSha } : {}),
+        ...(targetBranch ? { targetBranch } : {}),
+        ...(targetRemote ? { targetRemote } : {}),
+        ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
+      });
+    }
+    if (targets.length === 0) {
+      return okOutput("check-push", { allowed: true, reason: "non_commit_tags_only" });
+    }
+  } else {
+    targets.push({});
   }
 
-  const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
-  const err = errorOutput(
+  const warnings: string[] = [];
+  let lastGate: ReturnType<typeof evaluateLocalReviewGate> | null = null;
+  for (const t of targets) {
+    const gate = evaluateLocalReviewGate({
+      repoRoot,
+      event: "push",
+      ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
+      ...t,
+    });
+    if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
+    if (gate.decision !== "allow") {
+      const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
+      const err = errorOutput(
+        "check-push",
+        "UNREVIEWED_HEAD",
+        msg,
+        1,
+        'owlgate review --skip --reason "<原因>"',
+        {
+          ...(gate.headSha ? { headSha: gate.headSha } : {}),
+          elapsedMs: gate.elapsedMs,
+        },
+      );
+      return {
+        ...err,
+        plainText: `${msg}\n`,
+      };
+    }
+    lastGate = gate;
+  }
+
+  const gate = lastGate!;
+  const ok = okOutput(
     "check-push",
-    "UNREVIEWED_HEAD",
-    msg,
-    1,
-    'owlgate review --skip --reason "<原因>"',
     {
+      allowed: true,
+      reason: gate.reason,
       ...(gate.headSha ? { headSha: gate.headSha } : {}),
+      ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
+      ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
       elapsedMs: gate.elapsedMs,
     },
+    warnings,
   );
   return {
-    ...err,
-    plainText: `${msg}\n`,
+    ...ok,
+    ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
   };
 }
 

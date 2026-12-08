@@ -15,12 +15,15 @@ import {
   isGeneratedArtifactPath,
   pickModel,
   pickOracleModel,
+  resolveCrossFamilyConfig,
   shouldReuseSession,
   sourceLinesChanged,
   totalLinesChanged,
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk } from "../../src/kernel/risk.js";
+import { policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
+import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
 const glob = new PicomatchGlobMatcher();
 
@@ -672,7 +675,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
 
       // 1. Single .md edit -> skip
       writeFileSync(join(repo, "README.md"), "# updated\n", "utf8");
-      const mdRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
+      const mdRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(mdRes.exitCode).toBe(0);
       expect(mdRes.output.data).toEqual(
         expect.objectContaining({
@@ -684,7 +687,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       // 2. Kernel code edit -> review with cross-family codex model using candidate default effort (high)
       mkdirSync(join(repo, "src", "kernel"), { recursive: true });
       writeFileSync(join(repo, "src", "kernel", "foo.ts"), "export const a = 1;\n", "utf8");
-      const codeRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
+      const codeRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(codeRes.exitCode).toBe(0);
       expect(codeRes.output.data).toEqual(
         expect.objectContaining({
@@ -723,6 +726,145 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       expect(errRes.output.ok).toBe(false);
       expect(errRes.output.error?.message).toMatch(/\.owlgate[\\/]policy\.yaml/);
       expect(errRes.output.error?.message).toContain("/rules/0/when/lines_changed");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes", () => {
+  it("applies cross_family.oracle (prefer_cross, avoidFamily, require_cross, any) and reviewer alias precedence", () => {
+    const threeFamilies: readonly AvailableModel[] = [...BOTH_AVAILABLE, { agent: "gemini", model: "gemini-3-pro", family: "gemini" }];
+    const policy3: OwlGatePolicy = {
+      ...BASE_POLICY,
+      roles: { ...BASE_POLICY.roles, oracle: [...BASE_POLICY.roles.oracle, { agent: "gemini", model: "gemini-3-pro", effort: "xhigh" }] },
+      cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
+      review: { ...BASE_POLICY.review, reviewer_family: "any" },
+    };
+    expect(resolveCrossFamilyConfig(policy3).reviewer).toBe("require_cross");
+    expect(pickOracleModel(policy3, threeFamilies, { authorFamily: "claude", avoidFamily: "openai" })).toEqual(expect.objectContaining({ agent: "gemini", crossFamily: true }));
+    expect(pickOracleModel(policy3, BOTH_AVAILABLE, { authorFamily: "claude", avoidFamily: "openai" })).toEqual(expect.objectContaining({ agent: "codex", crossFamily: true }));
+
+    const onlyClaude = BOTH_AVAILABLE.filter((m) => m.family === "claude");
+    expect(pickOracleModel(policy3, onlyClaude, { authorFamily: "claude" })).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
+
+    const strictOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "require_cross" } };
+    expect(pickOracleModel(strictOracle, onlyClaude, { authorFamily: "claude" })).toBeNull();
+    expect(decideArbitration(strictOracle, onlyClaude, "arb", { authorFamily: "claude" })).toEqual(expect.objectContaining({ action: "no_model", role: "oracle" }));
+
+    const anyOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "any" } };
+    expect(pickOracleModel(anyOracle, BOTH_AVAILABLE, { authorFamily: "claude" })).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
+    expect(decideArbitration(anyOracle, BOTH_AVAILABLE, "arb", { authorFamily: "claude" }).reason).not.toContain("无可用跨家族模型");
+  });
+
+  it("skips disabled candidates (including then.model pins), rotates session on model change, preserves enabled in panel summary, and attributes L2 accurately", () => {
+    const disabledFirst: OwlGatePolicy = {
+      ...BASE_POLICY,
+      roles: {
+        oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh", enabled: false }, { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh", enabled: true }],
+        reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high", enabled: false }, { agent: "claude", model: "claude-opus-5-5", effort: "high" }],
+      },
+      rules: [{ when: { paths: ["pinned/**"] }, then: { action: "review", model: "gpt-6.2-astra" } }, { default: null, then: { action: "review" } }],
+    };
+    expect(pickOracleModel(disabledFirst, BOTH_AVAILABLE)?.agent).toBe("codex");
+    expect(pickOracleModel({ ...disabledFirst, roles: { ...disabledFirst.roles, oracle: disabledFirst.roles.oracle.map((c) => ({ ...c, enabled: false })) } }, BOTH_AVAILABLE)).toBeNull();
+    expect(
+      decide(disabledFirst, { event: "push", changedFiles: [{ path: "pinned/a.ts", added: 1, deleted: 0 }], risk: "L0", authorAgent: "claude", authorFamily: "claude", available: BOTH_AVAILABLE, reviewState: null }, glob),
+    ).toEqual(expect.objectContaining({ action: "no_model", role: "reviewer", reason: expect.stringContaining("gpt-6.2-astra") }));
+
+    const loopRes = stepReviewLoop(
+      { caseId: "rev-1", repo: "r", branch: "b", worktreePath: "/w", round: 1, lastReviewedSha: "a", lastVerdict: "BLOCK", openFindings: [], arbitrations: 0, reviewer: { agent: "codex", model: "gpt-old", family: "openai", terminalHandle: "term_old", sessionId: null, dispatchId: null } },
+      { type: "start_round", headSha: "b", reviewerAlive: true, totalTokens: null, selectedAgent: "codex", selectedModel: "gpt-new" },
+      { arbitrateAfter: 3, maxRounds: 6, rotateAfterRounds: 3, rotateAfterTokens: 400_000 },
+    );
+    expect(loopRes.action).toEqual(expect.objectContaining({ kind: "dispatch_new", closePreviousTerminal: "term_old" }));
+
+    const summary = policyObjectToSummaryView(disabledFirst, "repo", "policy.yaml");
+    expect(summary.reviewerCandidates[0]?.enabled).toBe(false);
+    expect(summary.oracleCandidates[0]?.enabled).toBe(false);
+
+    const l2Dec = decide(
+      { ...BASE_POLICY, rules: [{ when: { risk: "L2", event: "pr_merge" }, then: { action: "human" } }] },
+      { event: "push", risk: "L2", changedFiles: [], authorAgent: null, authorFamily: null, available: [], reviewState: null },
+      glob,
+    );
+    expect(l2Dec).toEqual(expect.objectContaining({ action: "human", ruleIndex: -1 }));
+  });
+
+  it("prioritizes --from over ORCA_PANE_KEY (F2) and compares commit revisions for rename/push/preview relaxation (F1, F7, F8, F9)", async () => {
+    const { resolveAuthor, resolvePolicyDiffForRange, resolvePreviewPolicyDiff } = await import("../../src/apps/cli/commands/review-helpers.js");
+    const auth = await resolveAuthor(
+      {
+        orca: {
+          listAgents: async () => [{ agent: "claude", paneKey: "p0" }, { agent: "codex", paneKey: "p1" }],
+          showTerminal: async () => ({ handle: "t1", status: "running", paneKey: "p1" }),
+        },
+        env: { ORCA_PANE_KEY: "p0" },
+      },
+      "t1",
+    );
+    expect(auth.authorFamily).toBe("openai");
+    const unmatchedAuth = await resolveAuthor(
+      { orca: { listAgents: async () => [{ agent: "claude", paneKey: "other", state: "working" }], showTerminal: async () => ({ handle: "t2", status: "running", paneKey: "caller" }) }, env: {} },
+      "t2",
+    );
+    expect(unmatchedAuth.authorFamily).toBeNull();
+    const envUnmatched = await resolveAuthor({
+      orca: { listAgents: async () => [{ agent: "claude", paneKey: "other", state: "working" }], showTerminal: async () => ({ handle: "t", status: "running", paneKey: "caller" }) },
+      env: { ORCA_TERMINAL_HANDLE: "t", ORCA_PANE_KEY: "caller" },
+    });
+    expect(envUnmatched.authorFamily).toBeNull();
+
+    const repo = mkdtempSync(join(tmpdir(), "owlgate-b1-diff-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: repo, stdio: "ignore" });
+      mkdirSync(join(repo, ".owlgate"), { recursive: true });
+      const strictYaml = [
+        "version: 1",
+        "cross_family: { reviewer: prefer_cross, oracle: require_cross }",
+        "roles:",
+        "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
+        "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
+        "rules: [{ when: { risk: L2 }, then: { action: human } }, { default: null, then: { action: review } }]",
+      ].join("\n");
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml, "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: repo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      // F1: git-detected rename removing .owlgate/policy.yaml still triggers L2 relaxation
+      execFileSync("git", ["mv", ".owlgate/policy.yaml", ".owlgate/policy.yaml.old"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "rename"], { cwd: repo, stdio: "ignore" });
+      const renameSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const renameDiff = resolvePolicyDiffForRange(repo, baseSha, renameSha);
+      expect(renameDiff).toBeDefined();
+      expect(assessRisk({ changedPaths: [".owlgate/policy.yaml.old"], policyDiff: renameDiff! }, loadBundledL2Rules(repo), glob).tier).toBe("L2");
+
+      // F7: commit-vs-commit ignores uncommitted working copy edits
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml.replace("require_cross", "any"), "utf8");
+      expect(resolvePolicyDiffForRange(repo, baseSha, baseSha)).toBeUndefined();
+
+      // F8: preview diff detects uncommitted working copy relaxation against base/HEAD
+      const loaded = loadPolicy(repo);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        const prevDiff = resolvePreviewPolicyDiff(repo, loaded.policy);
+        expect(prevDiff).toBeDefined();
+        expect(assessRisk({ changedPaths: [".owlgate/policy.yaml"], policyDiff: prevDiff! }, loadBundledL2Rules(repo), glob).tier).toBe("L2");
+      }
+
+      // F9: ordinary L0 unmatched rule labels as 默认规则, not 内核L2强制
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml.replace("rules: [{ when: { risk: L2 }, then: { action: human } }, { default: null, then: { action: review } }]", "rules: [{ when: { risk: L2 }, then: { action: human } }]"), "utf8");
+      const preview = await runCli(["why", "--repo-root", repo], {
+        cwd: repo,
+        env: {},
+        orca: { listInstalledAgents: async () => [], listModels: async () => [], listAgents: async () => [] },
+      });
+      const summary = String((preview.output.data as Record<string, unknown> | undefined)?.["summary"] ?? "");
+      expect(summary).toContain("默认规则");
+      expect(summary).not.toContain("内核L2强制");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
