@@ -41,7 +41,10 @@ describe("Orca plugin visual & UX contracts", () => {
       const stdout = typeof (err as { stdout?: unknown })?.stdout === "string" ? (err as { stdout: string }).stdout : "";
       const stderr = typeof (err as { stderr?: unknown })?.stderr === "string" ? (err as { stderr: string }).stderr : "";
       const combined = `${stdout}\n${stderr}`;
-      if (combined.includes("Cannot find module") && combined.includes("orca-test-hooks.mjs")) {
+      if (
+        combined.includes("Cannot find module") &&
+        (combined.includes("orca-test-hooks.mjs") || combined.includes("orca-test-register.mjs"))
+      ) {
         return;
       }
       throw err;
@@ -55,7 +58,8 @@ describe("Orca plugin visual & UX contracts", () => {
       parsed.ok === false &&
       typeof parsed.error?.message === "string" &&
       parsed.error.message.includes("Cannot find module") &&
-      parsed.error.message.includes("orca-test-hooks.mjs")
+      (parsed.error.message.includes("orca-test-hooks.mjs") ||
+        parsed.error.message.includes("orca-test-register.mjs"))
     ) {
       return;
     }
@@ -67,8 +71,9 @@ describe("Orca plugin visual & UX contracts", () => {
         "reviewer_data",
         "oracle_empty",
         "oracle_data",
-        "policy_data",
-        "config_data",
+        "settings_models",
+        "settings_policy",
+        "settings_system",
         "remote_host",
         "cli_missing",
         "jump_missing",
@@ -79,7 +84,7 @@ describe("Orca plugin visual & UX contracts", () => {
     }
   });
 
-  it("renders Reviewer, Oracle, and Policy tabs via `orca plugin test` with zero refusals or warnings", () => {
+  it("renders 2 main tabs + 3 Settings sub-tabs via `orca plugin test` with zero refusals or warnings", () => {
     let hasOrca = false;
     try {
       execFileSync("orca", ["--version"], { stdio: "ignore" });
@@ -92,7 +97,7 @@ describe("Orca plugin visual & UX contracts", () => {
     try {
       cpSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), join(base, "panel.tsx"));
       const checkSrc = readFileSync(join(process.cwd(), "src/apps/plugin/panel.check.ts"), "utf8");
-      expect(checkSrc).toContain("reviewer_empty");
+      expect(checkSrc).toContain("settings_models");
       writeFileSync(
         join(base, "panel-interactive.test.ts"),
         `import test from "node:test";
@@ -106,12 +111,14 @@ const snap = {
     { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
     { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
   ],
-  repos: [{ path: "/repo", name: "owlgate" }],
+  repos: [{ path: "/repo", name: "owlgate / main" }],
   repoRoot: "/repo",
-  pluginVersion: "1.0.1",
-  cliVersion: "1.0.1",
+  pluginVersion: "1.1.0",
+  cliVersion: "1.1.0",
   cliMissing: false,
   cliUpdateAvailable: false,
+  localCliPath: "/home/dev/.local/bin/owlgate",
+  connection: "本机 CLI",
   presence: "online",
   paused: false,
   reviewers: [
@@ -140,15 +147,16 @@ const snap = {
     },
     oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
     reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
-    rules: [{ index: 0, when: "default", then: "review" }],
+    rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" }],
   },
-  refreshedAt: "2026-12-07T09:50:30.000Z",
+  refreshedAt: "2026-12-08T02:30:00.000Z",
 };
 
-test("all 4 v1 tabs pass Orca runtime layout validation", async () => {
+test("main 2 tabs and 3 settings tabs pass Orca runtime layout validation", async () => {
   const host = mockHost({
     capabilities: ["storage:own"],
     requests: {
+      "v1.workspaceHost": { hostId: "local", workspaceId: null, repoRoot: "/repo" },
       "v1.snapshot": snap,
       "v1.models.list": {
         ok: true,
@@ -158,10 +166,15 @@ test("all 4 v1 tabs pass Orca runtime layout validation", async () => {
           { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["low", "medium", "high", "xhigh"] },
         ],
       },
-      "v1.config.save": { ok: true, message: "策略配置已保存", snapshot: snap },
+      "v1.config.save": { ok: true, message: "配置已保存", snapshot: snap },
       "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
       "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
       "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
+      "v1.checkUpdate": { ok: true, message: "当前已是最新版本", snapshot: snap },
+      "diagnostics.list": { entries: [], reportText: "=== OwlGate Diagnostics ===\\n" },
+      "diagnostics.copy": { ok: true },
+      "diagnostics.export": { ok: true, path: "/tmp/diag.log" },
+      "diagnostics.clear": { ok: true },
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
       "v1.policyTest": { ok: true, action: "review", ruleIndex: 0, reason: "default", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
     },
@@ -173,17 +186,23 @@ test("all 4 v1 tabs pass Orca runtime layout validation", async () => {
     await p.select({ type: "Tabs", label: "OwlGate 视图" }, "oracle");
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "oracle errors");
-    await p.select({ type: "Tabs", label: "OwlGate 视图" }, "policy");
+    const gearBtn = p.find({ type: "IconButton", label: "设置" });
+    assert.ok(gearBtn);
+    await p.press(gearBtn);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "policy errors");
-    const runBtn = p.find({ type: "Button", text: /用当前改动试跑/ });
+    assert.deepEqual(p.errors, [], "settings models errors");
+    assert.deepEqual(p.warnings, [], "settings models warnings");
+    await p.select({ type: "Tabs", label: "设置项" }, "policy");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(p.errors, [], "settings policy errors");
+    const runBtn = p.find({ type: "Button", text: /试跑当前改动/ });
     assert.ok(runBtn);
     await p.press(runBtn);
-    assert.deepEqual(p.errors, [], "policy test errors");
-    await p.select({ type: "Tabs", label: "OwlGate 视图" }, "config");
+    assert.deepEqual(p.errors, [], "policy dry-run errors");
+    await p.select({ type: "Tabs", label: "设置项" }, "system");
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "config errors");
-    assert.deepEqual(p.warnings, [], "config warnings");
+    assert.deepEqual(p.errors, [], "settings system errors");
+    assert.deepEqual(p.warnings, [], "settings system warnings");
   } finally {
     await p.unmount();
   }
@@ -191,7 +210,17 @@ test("all 4 v1 tabs pass Orca runtime layout validation", async () => {
 `,
         "utf8",
       );
-      execFileSync("orca", ["plugin", "test", base], { encoding: "utf8", stdio: "pipe" });
+      try {
+        execFileSync("orca", ["plugin", "test", base], { encoding: "utf8", stdio: "pipe" });
+      } catch (err) {
+        const stdout = typeof (err as { stdout?: unknown })?.stdout === "string" ? (err as { stdout: string }).stdout : "";
+        const stderr = typeof (err as { stderr?: unknown })?.stderr === "string" ? (err as { stderr: string }).stderr : "";
+        const combined = `${stdout}\n${stderr}`;
+        if (combined.includes("Cannot find module") && combined.includes("orca-test-")) {
+          return;
+        }
+        throw err;
+      }
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

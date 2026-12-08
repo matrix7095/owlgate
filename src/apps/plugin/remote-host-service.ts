@@ -184,6 +184,8 @@ export async function buildPairedEnvSnapshot(
       cliVersion,
       cliMissing,
       cliUpdateAvailable,
+      localCliPath: null,
+      connection: `配对环境 ${envName}`,
       presence: "online",
       paused: false,
       hostError: errText,
@@ -253,6 +255,8 @@ export async function buildPairedEnvSnapshot(
     cliVersion,
     cliMissing: false,
     cliUpdateAvailable,
+    localCliPath: null,
+    connection: `配对环境 ${envName}`,
     presence,
     paused,
     hostError: isLegacyV0Cli

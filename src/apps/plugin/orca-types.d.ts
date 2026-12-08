@@ -265,6 +265,28 @@ declare module "orca" {
     readonly onChange?: (value: string) => void;
   }
 
+export interface ImageProps extends OrcaCommonProps {
+    readonly src: string;
+    readonly alt: string;
+    readonly size?: "xs" | "sm" | "md" | "lg";
+  }
+
+  export interface KeyValueItem {
+    readonly label: string;
+    readonly value: string;
+    readonly code?: boolean;
+  }
+
+  export interface KeyValueProps extends OrcaCommonProps {
+    readonly items: readonly KeyValueItem[];
+  }
+
+  export interface CollapsibleProps extends OrcaCommonProps {
+    readonly title: string;
+    readonly description?: string;
+    readonly defaultOpen?: boolean;
+  }
+
   export function Stack(props: StackProps): unknown;
   export function Row(props: RowProps): unknown;
   export function Box(props: BoxProps): unknown;
@@ -275,7 +297,7 @@ declare module "orca" {
   export function Badge(props: BadgeProps): unknown;
   export function Button(props: ButtonProps): unknown;
   export function IconButton(props: IconButtonProps): unknown;
-  export function Image(props: Record<string, unknown>): unknown;
+  export function Image(props: ImageProps): unknown;
   export function Input(props: InputProps): unknown;
   export function Switch(props: SwitchProps): unknown;
   export function Select(props: SelectProps): unknown;
@@ -284,9 +306,16 @@ declare module "orca" {
   export function Tab(props: TabProps): unknown;
   export function Card(props: Record<string, unknown>): unknown;
   export function Callout(props: CalloutProps): unknown;
-  export function CodeView(props: Record<string, unknown>): unknown;
-  export function Collapsible(props: Record<string, unknown>): unknown;
-  export function KeyValue(props: Record<string, unknown>): unknown;
+  export interface CodeViewProps extends OrcaCommonProps {
+    readonly code: string;
+    readonly language?: string;
+    readonly maxHeight?: "xs" | "sm" | "md" | "lg";
+    readonly wrap?: boolean;
+  }
+
+  export function CodeView(props: CodeViewProps): unknown;
+  export function Collapsible(props: CollapsibleProps): unknown;
+  export function KeyValue(props: KeyValueProps): unknown;
   export function List(props: ListProps): unknown;
   export function ListItem(props: ListItemProps): unknown;
   export function EmptyState(props: EmptyStateProps): unknown;

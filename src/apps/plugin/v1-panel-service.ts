@@ -18,7 +18,9 @@ import {
 import { assessRisk } from "../../kernel/risk.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import { collectChangedFileStats } from "../cli/commands/policy-cmd.js";
-import { PLUGIN_VERSION, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
+import { PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
+import type { DiagnosticLogEntry } from "./diagnostics.js";
+import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
 
 export type { ModelOptionView, RepoOptionView };
 
@@ -67,7 +69,43 @@ export interface V1ModelsListResponse {
   readonly ok: boolean;
   readonly hostId: string;
   readonly models: readonly ModelOptionView[];
+  readonly warnings?: readonly string[];
   readonly error?: string;
+}
+
+export interface V1WorkspaceHostResponse {
+  readonly hostId: string;
+  readonly workspaceId: string | null;
+  readonly repoRoot: string | null;
+}
+
+export interface V1DiagnosticsListResponse {
+  readonly entries: readonly DiagnosticLogEntry[];
+  readonly reportText: string;
+}
+
+export interface V1DiagnosticsExportResponse {
+  readonly ok: boolean;
+  readonly path?: string;
+  readonly error?: string;
+}
+
+export interface V1CheckUpdateResponse {
+  readonly ok: boolean;
+  readonly latestVersion?: string | null;
+  readonly currentVersion?: string | null;
+  readonly updateAvailable?: boolean;
+  readonly message: string;
+  readonly snapshot?: V1PanelSnapshot;
+}
+
+export interface PromptTemplateView {
+  readonly id: "reviewer" | "oracle-plan" | "oracle-decide" | "oracle-arbitrate";
+  readonly file: string;
+  readonly role: string;
+  readonly purpose: string;
+  readonly source: "repo" | "bundled";
+  readonly path: string;
 }
 
 export interface V1ActionResult {
@@ -129,6 +167,16 @@ export interface OracleRowView {
   readonly updatedAt: string;
 }
 
+export interface PolicyRuleSummaryView {
+  readonly index: number;
+  readonly when: string;
+  readonly then: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly actionLabel: string;
+  readonly actionTone: RuleActionTone;
+}
+
 export interface PolicySummaryView {
   readonly source: "repo" | "default" | "error";
   readonly path: string;
@@ -138,7 +186,7 @@ export interface PolicySummaryView {
   readonly review: PolicyReviewConfigView;
   readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
   readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
-  readonly rules: readonly { readonly index: number; readonly when: string; readonly then: string }[];
+  readonly rules: readonly PolicyRuleSummaryView[];
 }
 
 export interface PolicyTestView {
@@ -161,14 +209,18 @@ export interface V1PanelSnapshot {
   readonly repoRoot: string | null;
   readonly pluginVersion: string;
   readonly cliVersion: string | null;
+  readonly latestCliVersion?: string | null;
   readonly cliMissing: boolean;
   readonly cliUpdateAvailable: boolean;
+  readonly localCliPath?: string | null;
+  readonly connection?: string | null;
   readonly presence: "online" | "resting";
   readonly paused: boolean;
   readonly hostError?: string | null;
   readonly reviewers: readonly ReviewerRowView[];
   readonly oracles: readonly OracleRowView[];
   readonly policy: PolicySummaryView;
+  readonly prompts?: readonly PromptTemplateView[];
   readonly refreshedAt: string;
 }
 
@@ -389,11 +441,19 @@ export function policyObjectToSummaryView(
       model: c.model,
       effort: c.effort ?? "high",
     })),
-    rules: policy.rules.map((r, index) => ({
-      index,
-      when: formatRuleWhen(r as unknown as Record<string, unknown>),
-      then: formatRuleThen(r as unknown as Record<string, unknown>),
-    })),
+    rules: policy.rules.map((r, index) => {
+      const raw = r as unknown as Record<string, unknown>;
+      const zh = formatPolicyRuleZh(raw);
+      return {
+        index,
+        when: formatRuleWhen(raw),
+        then: formatRuleThen(raw),
+        title: zh.title,
+        ...(zh.subtitle ? { subtitle: zh.subtitle } : {}),
+        actionLabel: zh.actionLabel,
+        actionTone: zh.actionTone,
+      };
+    }),
   };
 }
 
@@ -413,6 +473,56 @@ export function emptyPolicySummary(
     reviewerCandidates: [],
     rules: [],
   };
+}
+
+const PROMPT_TEMPLATE_SPECS: readonly {
+  readonly id: PromptTemplateView["id"];
+  readonly file: string;
+  readonly role: string;
+  readonly purpose: string;
+}[] = [
+  {
+    id: "reviewer",
+    file: "reviewer.md",
+    role: "Reviewer",
+    purpose: "独立审查 base..head 差异、复现阻断问题并输出 PASS/BLOCK",
+  },
+  {
+    id: "oracle-plan",
+    file: "oracle-plan.md",
+    role: "Oracle · 方案",
+    purpose: "编码前方案审查（owlgate oracle plan），输出 APPROVE/REVISE",
+  },
+  {
+    id: "oracle-decide",
+    file: "oracle-decide.md",
+    role: "Oracle · 决策",
+    purpose: "托管期间代理可逆 L1 决策（owlgate oracle decide）",
+  },
+  {
+    id: "oracle-arbitrate",
+    file: "oracle-arbitrate.md",
+    role: "Oracle · 仲裁",
+    purpose: "争议或连续 BLOCK 仲裁（owlgate oracle arbitrate）",
+  },
+];
+
+export function buildPromptTemplatesSummary(repoRoot: string | null): readonly PromptTemplateView[] {
+  return PROMPT_TEMPLATE_SPECS.map((spec) => {
+    const customPath = repoRoot ? join(repoRoot, ".owlgate", "prompts", spec.file) : null;
+    if (customPath && existsSync(customPath)) {
+      return {
+        ...spec,
+        source: "repo" as const,
+        path: `.owlgate/prompts/${spec.file}`,
+      };
+    }
+    return {
+      ...spec,
+      source: "bundled" as const,
+      path: `prompts/${spec.file}`,
+    };
+  });
 }
 
 function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
@@ -649,11 +759,14 @@ export async function buildV1PanelSnapshot(
       cliVersion: PLUGIN_VERSION,
       cliMissing: false,
       cliUpdateAvailable: false,
+      localCliPath: resolveLocalCliPath(),
+      connection: "本机 CLI",
       presence,
       paused,
       reviewers,
       oracles,
       policy: buildPolicySummary(repoRoot),
+      prompts: buildPromptTemplatesSummary(repoRoot),
       refreshedAt: new Date().toISOString(),
     };
   } finally {

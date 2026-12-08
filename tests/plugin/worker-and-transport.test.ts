@@ -11,6 +11,7 @@ import {
   buildCliInstallCommand,
   buildPairedEnvCommand,
   extractMarkedCliJson,
+  listModelsViaOrca,
   parseOrcaHostListJson,
   parseOrcaModelList,
 } from "../../src/apps/plugin/orca-env.js";
@@ -532,6 +533,146 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(legacySnap.cliVersion).toBe("0.4.0");
       expect(legacySnap.cliUpdateAvailable).toBe(true);
       expect(legacySnap.hostError).toContain("v0.4.0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports v1.workspaceHost, v1.checkUpdate, diagnostics list/copy/export/clear with secret redaction, and deduplicated model catalog warnings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-v1-diag-"));
+    try {
+      const dbPath = join(dir, "owlgate.v1.sqlite");
+      const logsDir = join(dir, "exported-logs");
+      const fake = createFakeOrca({
+        workspaces: [{ id: "ws-gcp-1", path: "/remote/owlgate" }],
+        activeWorkspaceId: "ws-gcp-1",
+      });
+      const origCall = fake.api.host.call;
+      fake.api.host.call = async (method, params) => {
+        if (method === "workspace.list") {
+          return {
+            workspaces: [{ id: "ws-gcp-1", path: "/remote/owlgate", hostId: "runtime:env-gcp-id" }],
+          };
+        }
+        return origCall(method, params);
+      };
+
+      let copiedText = "";
+      createPluginWorker({
+        v1DbPath: dbPath,
+        exportLogsDir: logsDir,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-gcp-id" },
+          ],
+        }),
+        listModels: async () => ({
+          models: [
+            { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai" },
+          ],
+          warnings: ["claude: The provider did not return a model listing. (model_catalog_unavailable)"],
+          error: "claude: The provider did not return a model listing. (model_catalog_unavailable)",
+        }),
+        fetchLatestReleaseTag: async () => ({ ok: true, tag: "v9.9.9" }),
+        copyToClipboard: async (text) => {
+          copiedText = text;
+          return true;
+        },
+      })(fake.api);
+      await Promise.resolve();
+
+      // 1. v1.workspaceHost maps active remote workspace to env:Gcp
+      const wsHost = (await fake.handlers.get("v1.workspaceHost")!({})) as {
+        hostId: string;
+        workspaceId: string | null;
+        repoRoot: string | null;
+      };
+      expect(wsHost).toEqual({
+        hostId: "env:Gcp",
+        workspaceId: "ws-gcp-1",
+        repoRoot: "/remote/owlgate",
+      });
+
+      // 2. v1.checkUpdate detects newer tag and logs into diagnostics
+      const checkRes = (await fake.handlers.get("v1.checkUpdate")!({ hostId: "local" })) as {
+        ok: boolean;
+        latestVersion?: string;
+        updateAvailable?: boolean;
+      };
+      expect(checkRes.ok).toBe(true);
+      expect(checkRes.latestVersion).toBe("9.9.9");
+      expect(checkRes.updateAvailable).toBe(true);
+
+      // 3. v1.models.list records partial catalog warnings into diagnostics
+      await fake.handlers.get("v1.models.list")!({ hostId: "local" });
+      await fake.handlers.get("diagnostics.record")!({
+        level: "error",
+        event: "panel.test",
+        hostId: "local",
+        detail: "token=ghp_123456789012345678901234567890 failed",
+      });
+
+      const diagList = (await fake.handlers.get("diagnostics.list")!({ hostId: "local" })) as {
+        entries: readonly { event: string; detail: string }[];
+        reportText: string;
+      };
+      expect(diagList.entries.length).toBeGreaterThanOrEqual(2);
+      expect(diagList.reportText).toContain("v1.models.list");
+      expect(diagList.reportText).toContain("model_catalog_unavailable");
+      expect(diagList.reportText).not.toContain("ghp_123456789012345678901234567890");
+      expect(diagList.reportText).toContain("REDACTED");
+
+      // 4. diagnostics.copy redacts secrets before copying to clipboard
+      const copyRes = (await fake.handlers.get("diagnostics.copy")!({
+        text: "Bearer sk-123456789012345678901234567890 ok",
+      })) as { ok: boolean };
+      expect(copyRes.ok).toBe(true);
+      expect(copiedText).not.toContain("sk-123456789012345678901234567890");
+      expect(copiedText).toContain("[REDACTED");
+
+      // 5. diagnostics.export writes sanitized log file to disk
+      const expRes = (await fake.handlers.get("diagnostics.export")!({ hostId: "local" })) as {
+        ok: boolean;
+        path?: string;
+      };
+      expect(expRes.ok).toBe(true);
+      expect(expRes.path).toBeTruthy();
+      const exported = readFileSync(expRes.path!, "utf8");
+      expect(exported).toContain("=== OwlGate Diagnostics ===");
+      expect(exported).not.toContain("ghp_123456789012345678901234567890");
+
+      // 6. diagnostics.clear clears entries for that host
+      await fake.handlers.get("diagnostics.clear")!({ hostId: "local" });
+      const afterClear = (await fake.handlers.get("diagnostics.list")!({ hostId: "local" })) as {
+        entries: readonly unknown[];
+      };
+      expect(afterClear.entries).toHaveLength(0);
+
+      // 7. listModelsViaOrca strips duplicated `${agent}: ${agent}:` prefix
+      const catalog = await listModelsViaOrca(null, "orca", async (_bin, args) => {
+        if (args[0] === "agent" && args[1] === "installed") {
+          return { ok: true, result: { agents: [{ id: "claude" }, { id: "codex" }] } };
+        }
+        if (args.includes("claude")) {
+          return {
+            ok: false,
+            error: {
+              message: "claude: The provider did not return a model listing for this host and workspace.",
+              code: "model_catalog_unavailable",
+            },
+          };
+        }
+        return {
+          ok: true,
+          result: { models: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }] },
+        };
+      });
+      expect(catalog.models).toHaveLength(1);
+      expect(catalog.warnings).toEqual([
+        "claude: The provider did not return a model listing for this host and workspace.",
+      ]);
+      expect(catalog.error).not.toContain("claude: claude:");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -38,6 +38,14 @@ const SAMPLE_MODELS: readonly ModelOptionView[] = [
     label: "Gemini 3.5 Pro",
     efforts: ["low", "medium", "high"],
   },
+  {
+    id: "opencode/deepseek-r1",
+    agent: "opencode",
+    model: "deepseek-r1",
+    family: "deepseek",
+    label: "DeepSeek R1",
+    efforts: ["high"],
+  },
 ];
 
 const SAMPLE_POLICY: PolicySummaryView = {
@@ -62,29 +70,68 @@ const SAMPLE_POLICY: PolicySummaryView = {
     { agent: "claude", model: "claude-opus-5-5", effort: "high" },
   ],
   rules: [
-    { index: 0, when: "risk=L2", then: "human" },
-    { index: 1, when: 'paths=["docs/**","**/*.md",".changeset/**"] (only)', then: "skip" },
-    { index: 2, when: 'paths=["src/kernel/**","schemas/**"]', then: "review effort=xhigh" },
-    { index: 3, when: "lines >800", then: "review effort=xhigh" },
-    { index: 4, when: "default", then: "review" },
+    {
+      index: 0,
+      when: "risk=L2",
+      then: "human",
+      title: "高风险改动（L2 红线）",
+      actionLabel: "人工确认",
+      actionTone: "warning",
+    },
+    {
+      index: 1,
+      when: 'paths=["docs/**","**/*.md",".changeset/**"] (only)',
+      then: "skip",
+      title: "仅改动文档或变更记录",
+      subtitle: "docs/** · **/*.md · .changeset/**",
+      actionLabel: "跳过审查",
+      actionTone: "neutral",
+    },
+    {
+      index: 2,
+      when: 'paths=["src/kernel/**","schemas/**"]',
+      then: "review effort=xhigh",
+      title: "涉及关键路径",
+      subtitle: "src/kernel/** · schemas/**",
+      actionLabel: "深度审查 · 超高",
+      actionTone: "accent",
+    },
+    {
+      index: 3,
+      when: "lines >800",
+      then: "review effort=xhigh",
+      title: "单次改动超过 800 行",
+      actionLabel: "深度审查 · 超高",
+      actionTone: "accent",
+    },
+    {
+      index: 4,
+      when: "default",
+      then: "review",
+      title: "其余代码改动（兜底）",
+      actionLabel: "标准审查",
+      actionTone: "success",
+    },
   ],
 };
 
 const EMPTY_SNAPSHOT: V1PanelSnapshot = {
   hostId: "local",
   hosts: SAMPLE_HOSTS,
-  repos: [{ path: "/repo", name: "owlgate" }],
+  repos: [{ path: "/repo", name: "owlgate / main" }],
   repoRoot: "/repo",
-  pluginVersion: "1.0.1",
-  cliVersion: "1.0.1",
+  pluginVersion: "1.1.0",
+  cliVersion: "1.1.0",
   cliMissing: false,
   cliUpdateAvailable: false,
+  localCliPath: "/home/dev/.local/bin/owlgate",
+  connection: "本机 CLI",
   presence: "online",
   paused: false,
   reviewers: [],
   oracles: [],
   policy: SAMPLE_POLICY,
-  refreshedAt: "2026-12-07T09:50:30.000Z",
+  refreshedAt: "2026-12-08T02:30:00.000Z",
 };
 
 const POPULATED_SNAPSHOT: V1PanelSnapshot = {
@@ -157,8 +204,8 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
       conclusion: "DECIDE opt_1000",
       status: "decided",
       worktreePath: "/repo",
-      modelLabel: "claude/claude-opus-5-5",
-      agent: "claude",
+      modelLabel: "antigravity/gemini-3.5-pro",
+      agent: "antigravity",
       totalTokens: 11_200,
       running: false,
       sessionId: "sess-ora-2",
@@ -174,8 +221,8 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
       conclusion: "RULED",
       status: "decided",
       worktreePath: "/repo",
-      modelLabel: "claude/claude-opus-5-5",
-      agent: "claude",
+      modelLabel: "codex/gpt-6.2-astra",
+      agent: "codex",
       totalTokens: 19_800,
       running: false,
       sessionId: "sess-ora-3",
@@ -190,12 +237,14 @@ const REMOTE_HOST_SNAPSHOT: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT,
   hostId: "env:Gcp",
   repos: [
-    { path: "/home/dev/owlgate", name: "owlgate" },
-    { path: "/home/dev/matrix-memory", name: "matrix-memory" },
+    { path: "/home/dev/owlgate", name: "owlgate / main" },
+    { path: "/home/dev/matrix-memory", name: "matrix-memory / main" },
   ],
   repoRoot: "/home/dev/owlgate",
-  cliVersion: "1.0.0",
+  cliVersion: "1.0.1",
   cliUpdateAvailable: true,
+  localCliPath: null,
+  connection: "配对环境 Gcp",
   presence: "resting",
 };
 
@@ -204,10 +253,13 @@ const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
   hostId: "env:WinNas",
   cliVersion: null,
   cliMissing: true,
+  localCliPath: null,
+  connection: "配对环境 WinNas",
   hostError: "远端主机 WinNas 尚未安装 owlgate CLI。",
 };
 
 const baseRequests = (snap: V1PanelSnapshot) => ({
+  "v1.workspaceHost": { hostId: snap.hostId, workspaceId: null, repoRoot: snap.repoRoot },
   "v1.snapshot": snap,
   "v1.models.list": {
     ok: true,
@@ -218,12 +270,47 @@ const baseRequests = (snap: V1PanelSnapshot) => ({
   "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
   "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
   "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
+  "v1.checkUpdate": {
+    ok: true,
+    latestVersion: snap.pluginVersion,
+    currentVersion: snap.cliVersion,
+    updateAvailable: snap.cliUpdateAvailable,
+    message: "当前已是最新版本",
+    snapshot: snap,
+  },
+  "diagnostics.list": {
+    entries: [
+      {
+        at: "2026-12-08T02:29:10.000Z",
+        level: "info",
+        source: "worker",
+        event: "v1.snapshot",
+        hostId: snap.hostId,
+        durationMs: 42,
+        detail: "reviewers=2 oracles=3",
+      },
+      {
+        at: "2026-12-08T02:29:11.000Z",
+        level: "warn",
+        source: "worker",
+        event: "v1.models.list",
+        hostId: snap.hostId,
+        durationMs: 185,
+        detail: "models=4 warnings=claude: The provider did not return a model listing. (model_catalog_unavailable)",
+      },
+    ],
+    reportText:
+      "=== OwlGate Diagnostics ===\nGenerated: 2026-12-08T02:30:00.000Z\nPlugin: v1.1.0\nActive Host: local (CLI=1.1.0)\n\n--- Events (2) ---\n2026-12-08T02:29:10.000Z [INFO ] [worker] v1.snapshot (local, 42ms): reviewers=2 oracles=3\n",
+  },
+  "diagnostics.copy": { ok: true },
+  "diagnostics.export": { ok: true, path: "/home/dev/.local/state/owlgate/logs/owlgate-diag.log" },
+  "diagnostics.clear": { ok: true },
   "v1.jump": { ok: true, mode: "focused" },
   "v1.policyTest": {
     ok: true,
     action: "review",
     ruleIndex: 2,
-    reason: '命中规则 #2（paths=["src/kernel/**","schemas/**"]）',
+    reason: "命中核心内核路径规则",
     agent: "codex",
     model: "gpt-6.2-astra",
     effort: "xhigh",
@@ -234,39 +321,43 @@ const baseRequests = (snap: V1PanelSnapshot) => ({
 
 export default defineCheck({
   reviewer_empty: {
-    storage: { panelTab: "reviewer", activeHost: "local" },
+    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local" },
     requests: baseRequests(EMPTY_SNAPSHOT),
   },
   reviewer_data: {
-    storage: { panelTab: "reviewer", activeHost: "local" },
+    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   oracle_empty: {
-    storage: { panelTab: "oracle", activeHost: "local" },
+    storage: { panelTab: "oracle", settingsOpen: false, activeHost: "local" },
     requests: baseRequests(EMPTY_SNAPSHOT),
   },
   oracle_data: {
-    storage: { panelTab: "oracle", activeHost: "local" },
+    storage: { panelTab: "oracle", settingsOpen: false, activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
-  policy_data: {
-    storage: { panelTab: "policy", activeHost: "local" },
+  settings_models: {
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "models", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
-  config_data: {
-    storage: { panelTab: "config", activeHost: "local" },
+  settings_policy: {
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "policy", activeHost: "local" },
+    requests: baseRequests(POPULATED_SNAPSHOT),
+  },
+  settings_system: {
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "system", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   remote_host: {
-    storage: { panelTab: "config", activeHost: "env:Gcp" },
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "models", activeHost: "env:Gcp" },
     requests: baseRequests(REMOTE_HOST_SNAPSHOT),
   },
   cli_missing: {
-    storage: { panelTab: "reviewer", activeHost: "env:WinNas" },
+    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "env:WinNas" },
     requests: baseRequests(CLI_MISSING_SNAPSHOT),
   },
   jump_missing: {
-    storage: { panelTab: "reviewer", activeHost: "local" },
+    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local" },
     requests: {
       ...baseRequests(POPULATED_SNAPSHOT),
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
