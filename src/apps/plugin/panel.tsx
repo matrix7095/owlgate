@@ -635,7 +635,22 @@ function applySnapshot(
   set(selectedRepoAtom, next.repoRoot ?? "");
   set(loadingAtom, false);
   const rawScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
-  const curScope = canonicalizeScopeKey(rawScope, next.repos ?? [], next.hiddenRepoPaths);
+  const isRawHidden = Boolean(
+    rawScope !== GLOBAL_SCOPE &&
+      next.hiddenRepoPaths?.some(
+        (h) => h === rawScope || normalizeScopePath(h) === normalizeScopePath(rawScope),
+      ),
+  );
+  const dirtyForRawScope = Boolean(
+    !hostChanged &&
+      !isRawHidden &&
+      read(draftDirtyAtom) &&
+      read(draftScopeAtom) === rawScope &&
+      read(draftBaselineAtom)?.hostId === nextHost,
+  );
+  const curScope = dirtyForRawScope
+    ? rawScope
+    : canonicalizeScopeKey(rawScope, next.repos ?? [], next.hiddenRepoPaths);
   const scopeRebound = curScope !== rawScope;
   if (scopeRebound) set(settingsScopeAtom, curScope);
   const prevScoped = read(scopedPolicyAtom);
@@ -644,7 +659,7 @@ function applySnapshot(
   );
   if (contextChanged || scopeRebound) {
     if (!preserveScoped) set(scopedPolicyAtom, null);
-    set(pendingScopeAtom, null);
+    if (!dirtyForRawScope) set(pendingScopeAtom, null);
   }
   if (curScope === GLOBAL_SCOPE && next.globalPolicy) {
     set(scopedPolicyAtom, { hostId: nextHost, scopeKey: GLOBAL_SCOPE, policy: next.globalPolicy });
@@ -659,6 +674,7 @@ function applySnapshot(
     curScoped && curScoped.hostId === nextHost && curScoped.scopeKey === curScope,
   );
   if (
+    !dirtyForRawScope &&
     (contextChanged || scopeRebound || !read(draftDirtyAtom)) &&
     !scopedMatchesActive &&
     !(isSettingsTabActive() && curScope === GLOBAL_SCOPE && read(scopedLoadingAtom))
@@ -1291,7 +1307,22 @@ export default function Panel() {
   }));
 
   const rawRepos = snap?.repos ?? [];
-  const scopeKey = canonicalizeScopeKey(read(settingsScopeAtom) || GLOBAL_SCOPE, rawRepos, snap?.hiddenRepoPaths);
+  const rawRenderScope = read(settingsScopeAtom) || GLOBAL_SCOPE;
+  const isRawRenderHidden = Boolean(
+    rawRenderScope !== GLOBAL_SCOPE &&
+      snap?.hiddenRepoPaths?.some(
+        (h) => h === rawRenderScope || normalizeScopePath(h) === normalizeScopePath(rawRenderScope),
+      ),
+  );
+  const keepDirtyRawScope = Boolean(
+    !isRawRenderHidden &&
+      read(draftDirtyAtom) &&
+      read(draftScopeAtom) === rawRenderScope &&
+      read(draftBaselineAtom)?.hostId === hostId,
+  );
+  const scopeKey = keepDirtyRawScope
+    ? rawRenderScope
+    : canonicalizeScopeKey(rawRenderScope, rawRepos, snap?.hiddenRepoPaths);
   const isGlobalScope = scopeKey === GLOBAL_SCOPE;
   const scopeRepoRoot = isGlobalScope ? null : scopeKey;
   const pendingScope = read(pendingScopeAtom);

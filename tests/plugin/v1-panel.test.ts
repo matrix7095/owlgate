@@ -2974,16 +2974,26 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    // Select /repos/app (primary, enforce=true, hash=h-primary) and make dirty edit on enforce -> false
+    // Select /repos/app (primary, enforce=true, hash=h-primary, tokens=400_000) and make dirty edits (enforce=false, tokens=515000)
     const selInit = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (selInit.props["onChange"] as (v: string) => void)("/repos/app");
     await flush();
     const enforceSw1 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
     (enforceSw1.props["onChange"] as (v: boolean) => void)(false);
     await flush();
+    const expandAdv1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
+    if (expandAdv1) {
+      (expandAdv1.props["onPress"] as () => void)();
+      await flush();
+    }
+    const tokenInput0 = findNodes(
+      h.Panel(),
+      (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
+    )[0]!;
+    (tokenInput0.props["onChange"] as (v: string) => void)("515000");
+    await flush();
 
-    // F1a (primary -> child via pushed snapshot): child has enforce=false, hash=h-child, tokens=400_000
-    // Edit ONLY rotate_after_tokens -> Save must submit ONLY rotate_after_tokens with h-child (NO leaked enforce!)
+    // F1a (primary -> child via pushed snapshot): dirty draft survives bound to /repos/app (515000 intact!) until user explicitly switches and confirms discard
     const snapChildOwned = mkSnap(
       "local",
       "/worktrees/app/fix",
@@ -2994,12 +3004,23 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapChildOwned;
     h.emit("v1.snapshot.updated", snapChildOwned);
     await flush();
+    // Unsaved draft 515000 is preserved on /repos/app!
+    expect(
+      findNodes(
+        h.Panel(),
+        (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "515000",
+      ),
+    ).toHaveLength(1);
+    // Explicitly select new target /worktrees/app/fix -> triggers discard confirmation prompt -> confirm 放弃修改
+    const selSwitchToChild = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selSwitchToChild.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
+    await flush();
+    expect(collectText(h.Panel())).toContain("当前范围有未保存的修改");
+    const discardBtn1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!;
+    await (discardBtn1.props["onPress"] as () => void)();
+    await flush();
 
-    const expandAdv1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
-    if (expandAdv1) {
-      (expandAdv1.props["onPress"] as () => void)();
-      await flush();
-    }
+    // Token-only edit on /worktrees/app/fix submits ONLY rotate_after_tokens with h-child (NO leaked enforce!)
     const tokenInput1 = findNodes(
       h.Panel(),
       (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
@@ -3018,10 +3039,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // F1b (child -> primary via action-returned snapshot): make enforce dirty on child (false -> true), then action returns primary (enforce=true, hash=h-primary-2, tokens=400_000)
+    // F1b (child -> primary via action-returned snapshot): make enforce+token dirty on child (tokens=525000), then action returns primary (enforce=false, hash=h-primary-2, tokens=400_000)
     const enforceSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
     (enforceSw2.props["onChange"] as (v: boolean) => void)(true);
     await flush();
+    const tokenInputChildDirty = findNodes(
+      h.Panel(),
+      (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
+    )[0]!;
+    (tokenInputChildDirty.props["onChange"] as (v: string) => void)("525000");
+    await flush();
+
     const snapBackToPrimary = mkSnap(
       "local",
       "/worktrees/app/fix",
@@ -3034,8 +3062,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停"))[0]!;
     await (pauseBtn.props["onPress"] as () => void)();
     await flush();
+    // Unsaved draft 525000 survives action-returned snapshot bound to /worktrees/app/fix!
+    expect(
+      findNodes(
+        h.Panel(),
+        (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "525000",
+      ),
+    ).toHaveLength(1);
+    // Explicitly select /repos/app and confirm 放弃修改
+    const selSwitchToPrimary = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (selSwitchToPrimary.props["onChange"] as (v: string) => void)("/repos/app");
+    await flush();
+    const discardBtn2 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!;
+    await (discardBtn2.props["onPress"] as () => void)();
+    await flush();
 
-    // Edit ONLY rotate_after_tokens -> Save must submit ONLY rotate_after_tokens with h-primary-2 to /repos/app (NO leaked enforce:true!)
+    // Edit ONLY rotate_after_tokens -> Save submits ONLY rotate_after_tokens with h-primary-2 to /repos/app (NO leaked enforce:true!)
     const tokenInput2 = findNodes(
       h.Panel(),
       (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",

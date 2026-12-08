@@ -9,6 +9,7 @@ import {
 import {
   compareSemver,
   installCliOnPairedEnv,
+  isNestedWorktreePath,
   listPairedEnvReposWithMetaAsync,
   normalizeVersion,
   normRepoPathKey,
@@ -518,7 +519,20 @@ export async function buildPairedEnvSnapshot(
         continue;
       }
       const reportedRepoRoot = asStr(probe.output.data?.["repoRoot"]);
-      if (reportedRepoRoot && isStrictSubdirOf(r.path, reportedRepoRoot)) {
+      if (reportedRepoRoot) {
+        const valid = !isStrictSubdirOf(r.path, reportedRepoRoot);
+        if (!valid) markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid, atMs: nowMs });
+        continue;
+      }
+      const reportedPath = asStr(probe.output.data?.["path"]);
+      const policyRoot = reportedPath ? reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "") : "";
+      const isLegacySubdir =
+        Boolean(policyRoot) &&
+        isStrictSubdirOf(r.path, policyRoot) &&
+        !isNestedWorktreePath(r.path) &&
+        !/[\\/]\.worktrees[\\/]/i.test(r.path);
+      if (isLegacySubdir) {
         markHiddenPath(r.path);
         remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
       } else {

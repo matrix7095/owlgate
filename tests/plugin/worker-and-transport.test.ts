@@ -4162,6 +4162,46 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(nestedWtSnap2.repos.map((r) => r.path)).toEqual(expect.arrayContaining([realUnrelated, realNestedWt]));
       expect(configPathProbes).toBe(1);
+
+      // F7 (rev-a8962f39): legacy v1.8.0 remote CLI omitting repoRoot from `config path` still filters inactive nested subfolder /projects/app/docs while keeping /projects/app/.worktrees/feature visible
+      clearOrcaEnvCaches();
+      clearRemoteRootProbeCache();
+      const legacyV180WsApi: HostApiBridge = {
+        has: (m) => m === "workspace.list",
+        call: async () => ({
+          workspaces: [
+            { id: "w-a", hostId: "runtime:rt-gcp", path: "/projects/another", name: "another" },
+            { id: "w-docs", hostId: "runtime:rt-gcp", path: "/projects/app/docs", name: "docs" },
+            { id: "w-wt", hostId: "runtime:rt-gcp", path: "/projects/app/.worktrees/feature", name: "feature" },
+          ],
+        }),
+      };
+      const legacyV180Snap = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts,
+        repoRoot: "/projects/another",
+        ops: {
+          hostApi: legacyV180WsApi,
+          resolveRuntimeId: () => "rt-gcp",
+          runRemote: async (_env, args) => {
+            if (args[0] === "config" && args[1] === "path") {
+              return {
+                ok: true as const,
+                output: {
+                  schema_version: 1 as const,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1 as const,
+                  data: { scope: "repo", path: "/projects/app/.owlgate/policy.yaml", exists: true },
+                },
+              };
+            }
+            return mkStatus(baseOkPol, { repoRoot: "/projects/another" });
+          },
+        },
+      });
+      expect(legacyV180Snap.repos.map((r) => r.path)).toEqual(["/projects/another", "/projects/app/.worktrees/feature"]);
+      expect(legacyV180Snap.hiddenRepoPaths).toContain("/projects/app/docs");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
