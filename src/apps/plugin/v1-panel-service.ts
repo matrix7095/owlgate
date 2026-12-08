@@ -1126,10 +1126,49 @@ async function collectChangedFileStatsAsync(
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 
+async function readGitFileAtRefAsync(repoRoot: string, ref: string, relPath: string): Promise<string | null> {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const prefix: string[] = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const seg = parts.shift()!;
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) return null;
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
+    const line = (await execGitAsync(repoRoot, ["ls-tree", ref, "--", candidate]).catch(() => "")).trim();
+    if (!line) return null;
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m) return null;
+    const mode = m[1]!;
+    const kind = m[2]!;
+    const sha = m[3]!;
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return null;
+      const linkTarget = (await execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => "")).trim();
+      if (!linkTarget || linkTarget.startsWith("/")) return null;
+      parts.unshift(...linkTarget.split("/").filter(Boolean));
+      continue;
+    }
+    if (parts.length > 0) {
+      if (kind !== "tree") return null;
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") return null;
+      return execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => null);
+    }
+  }
+  return null;
+}
+
 async function readPolicyRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
   if (ref) {
     for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      const raw = await execGitAsync(repoRoot, ["show", `${ref}:${rel}`]).catch(() => null);
+      const raw = await readGitFileAtRefAsync(repoRoot, ref, rel);
       if (raw !== null) return raw;
     }
   }
@@ -1139,7 +1178,7 @@ async function readPolicyRawAtRefAsync(repoRoot: string, ref: string | null): Pr
 
 async function readL2RulesRawAtRefAsync(repoRoot: string, ref: string | null): Promise<string | null> {
   if (ref) {
-    const raw = await execGitAsync(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]).catch(() => null);
+    const raw = await readGitFileAtRefAsync(repoRoot, ref, "policy/l2-rules.yaml");
     if (raw !== null) return raw;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");

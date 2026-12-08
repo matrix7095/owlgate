@@ -223,7 +223,7 @@ export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: str
   return `local/${fallbackName}`;
 }
 
-function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): boolean {
+export function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): boolean {
   try {
     runGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]);
     return true;
@@ -310,7 +310,7 @@ export function installPrePushHook(repoRoot: string): {
   if (existsSync(lefthookPath)) {
     const raw = readFileSync(lefthookPath, "utf8");
     if (!raw.includes("owlgate check-push")) {
-      const addition = `\npre-push:\n  commands:\n    owlgate:\n      use_stdin: true\n      run: owlgate check-push --stdin {1} {2}\n`;
+      const addition = `\npre-push:\n  commands:\n    owlgate:\n      run: owlgate check-push --stdin\n`;
       writeFileSync(lefthookPath, `${raw.trimEnd()}${addition}`, "utf8");
     }
     return { mode: "lefthook", path: lefthookPath };

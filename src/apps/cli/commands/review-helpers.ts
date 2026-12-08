@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
@@ -258,43 +258,67 @@ type GitTreeBlobResult =
   | { readonly status: "broken"; readonly reason: string };
 
 function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): GitTreeBlobResult {
-  let current = relPath.replace(/^\/+/, "");
-  let followedSymlink = false;
-  for (let depth = 0; depth < 8; depth += 1) {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const prefix: string[] = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const seg = parts.shift()!;
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) {
+        return { status: "broken", reason: `Symlink escapes repository at ${relPath}` };
+      }
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
     let line = "";
     try {
-      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", current]).trim();
+      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", candidate]).trim();
     } catch {
-      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+      return hops > 0
+        ? { status: "broken", reason: `Broken symlink target ${candidate}` }
+        : { status: "absent" };
     }
     if (!line) {
-      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+      return hops > 0
+        ? { status: "broken", reason: `Broken symlink target ${candidate}` }
+        : { status: "absent" };
     }
     const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
-    if (!m || m[2] !== "blob") {
-      return { status: "broken", reason: `Expected blob at ${current}` };
-    }
+    if (!m) return { status: "broken", reason: `Unreadable tree entry at ${candidate}` };
     const mode = m[1]!;
-    const blobSha = m[3]!;
-    if (mode !== "120000") return { status: "found", blobSha };
-    followedSymlink = true;
-    let linkTarget = "";
-    try {
-      linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", blobSha]).trim();
-    } catch {
-      return { status: "broken", reason: `Unreadable symlink at ${current}` };
+    const kind = m[2]!;
+    const sha = m[3]!;
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return { status: "broken", reason: `Symlink loop at ${relPath}` };
+      let linkTarget = "";
+      try {
+        linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", sha]).trim();
+      } catch {
+        return { status: "broken", reason: `Unreadable symlink at ${candidate}` };
+      }
+      if (!linkTarget || linkTarget.startsWith("/")) {
+        return { status: "broken", reason: `Absolute or empty symlink at ${candidate}` };
+      }
+      const linkParts = linkTarget.split("/").filter(Boolean);
+      parts.unshift(...linkParts);
+      continue;
     }
-    if (!linkTarget || linkTarget.startsWith("/")) {
-      return { status: "broken", reason: `Absolute or empty symlink at ${current}` };
+    if (parts.length > 0) {
+      if (kind !== "tree") {
+        return { status: "broken", reason: `Expected directory at ${candidate}` };
+      }
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") {
+        return { status: "broken", reason: `Expected blob at ${candidate}` };
+      }
+      return { status: "found", blobSha: sha };
     }
-    const dir = posix.dirname(current);
-    const joined = posix.normalize(dir === "." ? linkTarget : posix.join(dir, linkTarget));
-    if (joined === ".." || joined.startsWith("../") || joined.startsWith("/")) {
-      return { status: "broken", reason: `Symlink escapes repository at ${current}` };
-    }
-    current = joined;
   }
-  return { status: "broken", reason: `Symlink loop at ${relPath}` };
+  return { status: "broken", reason: `Empty path at ${relPath}` };
 }
 
 export function readGitFileAtRef(
@@ -381,6 +405,8 @@ function resolveRefPolicyAndL2Keys(
       "ls-tree",
       ref,
       "--",
+      ".owlgate",
+      "policy",
       POLICY_REL_PATH,
       "policy/default.yaml",
       "policy/l2-rules.yaml",
@@ -388,15 +414,25 @@ function resolveRefPolicyAndL2Keys(
   } catch {
     return null;
   }
-  const entries = new Map<string, { readonly mode: string; readonly sha: string }>();
+  const entries = new Map<string, { readonly mode: string; readonly kind: string; readonly sha: string }>();
   for (const line of out.split(/\r?\n/)) {
-    const m = /^(\d{6})\s+blob\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
-    if (m) entries.set(m[3]!, { mode: m[1]!, sha: m[2]! });
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+    if (m) entries.set(m[4]!, { mode: m[1]!, kind: m[2]!, sha: m[3]! });
   }
   const keyFor = (rel: string): string | null => {
+    const topDir = rel.split("/")[0]!;
+    const dirEntry = entries.get(topDir);
+    if (dirEntry && dirEntry.mode === "120000") {
+      const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
+      return resolved.status === "found"
+        ? resolved.blobSha
+        : resolved.status === "broken"
+          ? `broken:${rel}`
+          : null;
+    }
     const e = entries.get(rel);
     if (!e) return null;
-    if (e.mode !== "120000") return e.sha;
+    if (e.mode !== "120000" && e.kind === "blob") return e.sha;
     const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
     return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
   };

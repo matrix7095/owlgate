@@ -1163,9 +1163,9 @@ var require_parse = __commonJS({
                 const idx = prev.value.lastIndexOf("[");
                 const pre = prev.value.slice(0, idx);
                 const rest2 = prev.value.slice(idx + 2);
-                const posix2 = POSIX_REGEX_SOURCE[rest2];
-                if (posix2) {
-                  prev.value = pre + posix2;
+                const posix = POSIX_REGEX_SOURCE[rest2];
+                if (posix) {
+                  prev.value = pre + posix;
                   state.backtrack = true;
                   advance();
                   if (!bos.output && tokens.indexOf(prev) === 1) {
@@ -1682,7 +1682,7 @@ var require_picomatch = __commonJS({
         throw new TypeError("Expected pattern to be a non-empty string");
       }
       const opts = options || {};
-      const posix2 = opts.windows;
+      const posix = opts.windows;
       const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
       const state = regex.state;
       delete regex.state;
@@ -1692,8 +1692,8 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
       }
       const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
-        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
+        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix });
+        const result = { glob, state, regex, posix, input, output, match, isMatch };
         if (typeof opts.onResult === "function") {
           opts.onResult(result);
         }
@@ -1718,7 +1718,7 @@ var require_picomatch = __commonJS({
       }
       return matcher;
     };
-    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
+    picomatch2.test = (input, regex, options, { glob, posix } = {}) => {
       if (typeof input !== "string") {
         throw new TypeError("Expected input to be a string");
       }
@@ -1726,7 +1726,7 @@ var require_picomatch = __commonJS({
         return { isMatch: false, output: "" };
       }
       const opts = options || {};
-      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
+      const format = opts.format || (posix ? utils.toPosixSlashes : null);
       let match = input === glob;
       let output = match && format ? format(input) : input;
       if (match === false) {
@@ -1735,16 +1735,16 @@ var require_picomatch = __commonJS({
       }
       if (match === false || opts.capture === true) {
         if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch2.matchBase(input, regex, options, posix2);
+          match = picomatch2.matchBase(input, regex, options, posix);
         } else {
           match = regex.exec(output);
         }
       }
       return { isMatch: Boolean(match), match, output };
     };
-    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
+    picomatch2.matchBase = (input, glob, options, posix = options && options.windows) => {
       const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix2 }));
+      return regex.test(utils.basename(input, { windows: posix }));
     };
     picomatch2.isMatch = (str, patterns, options) => picomatch2(patterns, options)(str);
     picomatch2.parse = (pattern, options) => {
@@ -12373,7 +12373,7 @@ function assessRisk(input, rules, glob) {
 // src/apps/cli/commands/review-helpers.ts
 var import_yaml3 = __toESM(require_dist(), 1);
 import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join6, posix } from "node:path";
+import { join as join6 } from "node:path";
 
 // src/adapters/orca-cli/index.ts
 import { spawnSync } from "node:child_process";
@@ -12505,43 +12505,63 @@ function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   return out;
 }
 function resolveGitTreeBlob(repoRoot, ref, relPath) {
-  let current = relPath.replace(/^\/+/, "");
-  let followedSymlink = false;
-  for (let depth = 0; depth < 8; depth += 1) {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const prefix = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const seg = parts.shift();
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) {
+        return { status: "broken", reason: `Symlink escapes repository at ${relPath}` };
+      }
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
     let line = "";
     try {
-      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", current]).trim();
+      line = runGitRaw(repoRoot, ["ls-tree", ref, "--", candidate]).trim();
     } catch {
-      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+      return hops > 0 ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
     }
     if (!line) {
-      return followedSymlink ? { status: "broken", reason: `Broken symlink target ${current}` } : { status: "absent" };
+      return hops > 0 ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
     }
     const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
-    if (!m || m[2] !== "blob") {
-      return { status: "broken", reason: `Expected blob at ${current}` };
-    }
+    if (!m) return { status: "broken", reason: `Unreadable tree entry at ${candidate}` };
     const mode = m[1];
-    const blobSha = m[3];
-    if (mode !== "120000") return { status: "found", blobSha };
-    followedSymlink = true;
-    let linkTarget = "";
-    try {
-      linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", blobSha]).trim();
-    } catch {
-      return { status: "broken", reason: `Unreadable symlink at ${current}` };
+    const kind = m[2];
+    const sha = m[3];
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return { status: "broken", reason: `Symlink loop at ${relPath}` };
+      let linkTarget = "";
+      try {
+        linkTarget = runGitRaw(repoRoot, ["cat-file", "blob", sha]).trim();
+      } catch {
+        return { status: "broken", reason: `Unreadable symlink at ${candidate}` };
+      }
+      if (!linkTarget || linkTarget.startsWith("/")) {
+        return { status: "broken", reason: `Absolute or empty symlink at ${candidate}` };
+      }
+      const linkParts = linkTarget.split("/").filter(Boolean);
+      parts.unshift(...linkParts);
+      continue;
     }
-    if (!linkTarget || linkTarget.startsWith("/")) {
-      return { status: "broken", reason: `Absolute or empty symlink at ${current}` };
+    if (parts.length > 0) {
+      if (kind !== "tree") {
+        return { status: "broken", reason: `Expected directory at ${candidate}` };
+      }
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") {
+        return { status: "broken", reason: `Expected blob at ${candidate}` };
+      }
+      return { status: "found", blobSha: sha };
     }
-    const dir = posix.dirname(current);
-    const joined = posix.normalize(dir === "." ? linkTarget : posix.join(dir, linkTarget));
-    if (joined === ".." || joined.startsWith("../") || joined.startsWith("/")) {
-      return { status: "broken", reason: `Symlink escapes repository at ${current}` };
-    }
-    current = joined;
   }
-  return { status: "broken", reason: `Symlink loop at ${relPath}` };
+  return { status: "broken", reason: `Empty path at ${relPath}` };
 }
 function readGitFileAtRef(repoRoot, ref, relPath) {
   const res = resolveGitTreeBlob(repoRoot, ref, relPath);
@@ -12612,6 +12632,8 @@ function resolveRefPolicyAndL2Keys(repoRoot, ref) {
       "ls-tree",
       ref,
       "--",
+      ".owlgate",
+      "policy",
       POLICY_REL_PATH,
       "policy/default.yaml",
       "policy/l2-rules.yaml"
@@ -12621,13 +12643,19 @@ function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   }
   const entries = /* @__PURE__ */ new Map();
   for (const line of out.split(/\r?\n/)) {
-    const m = /^(\d{6})\s+blob\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
-    if (m) entries.set(m[3], { mode: m[1], sha: m[2] });
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+    if (m) entries.set(m[4], { mode: m[1], kind: m[2], sha: m[3] });
   }
   const keyFor = (rel) => {
+    const topDir = rel.split("/")[0];
+    const dirEntry = entries.get(topDir);
+    if (dirEntry && dirEntry.mode === "120000") {
+      const resolved2 = resolveGitTreeBlob(repoRoot, ref, rel);
+      return resolved2.status === "found" ? resolved2.blobSha : resolved2.status === "broken" ? `broken:${rel}` : null;
+    }
     const e = entries.get(rel);
     if (!e) return null;
-    if (e.mode !== "120000") return e.sha;
+    if (e.mode !== "120000" && e.kind === "blob") return e.sha;
     const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
     return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
   };
@@ -15217,10 +15245,48 @@ async function collectChangedFileStatsAsync(repoRoot) {
   const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
+async function readGitFileAtRefAsync(repoRoot, ref, relPath) {
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const prefix = [];
+  let hops = 0;
+  while (parts.length > 0) {
+    const seg = parts.shift();
+    if (seg === ".") continue;
+    if (seg === "..") {
+      if (prefix.length === 0) return null;
+      prefix.pop();
+      continue;
+    }
+    const candidate = [...prefix, seg].join("/");
+    const line = (await execGitAsync(repoRoot, ["ls-tree", ref, "--", candidate]).catch(() => "")).trim();
+    if (!line) return null;
+    const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
+    if (!m) return null;
+    const mode = m[1];
+    const kind = m[2];
+    const sha = m[3];
+    if (mode === "120000") {
+      hops += 1;
+      if (hops > 8) return null;
+      const linkTarget = (await execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => "")).trim();
+      if (!linkTarget || linkTarget.startsWith("/")) return null;
+      parts.unshift(...linkTarget.split("/").filter(Boolean));
+      continue;
+    }
+    if (parts.length > 0) {
+      if (kind !== "tree") return null;
+      prefix.push(seg);
+    } else {
+      if (kind !== "blob") return null;
+      return execGitAsync(repoRoot, ["cat-file", "blob", sha]).catch(() => null);
+    }
+  }
+  return null;
+}
 async function readPolicyRawAtRefAsync(repoRoot, ref) {
   if (ref) {
     for (const rel of [POLICY_REL_PATH, "policy/default.yaml"]) {
-      const raw = await execGitAsync(repoRoot, ["show", `${ref}:${rel}`]).catch(() => null);
+      const raw = await readGitFileAtRefAsync(repoRoot, ref, rel);
       if (raw !== null) return raw;
     }
   }
@@ -15229,7 +15295,7 @@ async function readPolicyRawAtRefAsync(repoRoot, ref) {
 }
 async function readL2RulesRawAtRefAsync(repoRoot, ref) {
   if (ref) {
-    const raw = await execGitAsync(repoRoot, ["show", `${ref}:policy/l2-rules.yaml`]).catch(() => null);
+    const raw = await readGitFileAtRefAsync(repoRoot, ref, "policy/l2-rules.yaml");
     if (raw !== null) return raw;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
