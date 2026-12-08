@@ -39,6 +39,14 @@ describe("Orca plugin zero-node_modules install guard", () => {
     );
   });
 
+  it("ships bin/owlgate-worker.bundle.mjs as a readable unminified zero-dep bundle", () => {
+    const bundlePath = join(process.cwd(), "bin", "owlgate-worker.bundle.mjs");
+    const content = readFileSync(bundlePath, "utf8");
+    const lines = content.split("\n");
+    expect(lines.length).toBeGreaterThan(500);
+    expect(content.length / lines.length).toBeLessThan(200);
+  });
+
   it("loads and executes the worker entrypoint from an isolated temp directory with ZERO node_modules", () => {
     const isolatedPluginDir = mkdtempSync(join(tmpdir(), "owlgate-isolated-plugin-"));
     const sampleRepoDir = mkdtempSync(join(tmpdir(), "owlgate-isolated-repo-"));

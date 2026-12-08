@@ -1119,21 +1119,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    // 8. Host switching to paired environment env:Gcp shows compact upgrade button targeting latestCliVersion (1.2.0) & triggers v1.installCli
+    // 8. Host switching to paired environment env:Gcp shows compact upgrade button targeting bundled pluginVersion (1.1.0) & triggers v1.installCli without arbitrary versionTag
     const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
     await (hostSel.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
     expect(snapshotRequests.some((r) => (r as { hostId?: string })?.hostId === "env:Gcp")).toBe(true);
     const remoteTree = Panel();
-    expect(collectText(remoteTree)).toContain("升级至 v1.2.0");
+    expect(collectText(remoteTree)).toContain("升级至 v1.1.0");
     const upgradeBtn = findNodes(
       remoteTree,
-      (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI 至 v1.2.0"),
+      (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI 至 v1.1.0"),
     )[0]!;
     expect(upgradeBtn).toBeDefined();
     expect(collectText(upgradeBtn)).toBe("升级");
     await (upgradeBtn.props["onPress"] as () => Promise<void>)();
-    expect(installCalls[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp", versionTag: "v1.2.0" }));
+    expect(installCalls[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp" }));
+    expect((installCalls[0] as Record<string, unknown>)["versionTag"]).toBeUndefined();
   });
 });

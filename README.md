@@ -79,11 +79,61 @@ Invoking any removed v0 command (`submit`, `plan-review`, `decision`, `show`, `d
 
 ## Orca Plugin Panel
 
-The sidebar panel (`src/apps/plugin/panel.tsx`) exposes three read-only tabs without duplicating conversation logs:
+The sidebar panel (`src/apps/plugin/panel.tsx`) is an interactive control panel without duplicating conversation logs:
 
-- **Reviewer**: branch, verdict, round count, arbitration/same-family badges, model, `totalTokens` (read from Orca `agent.listSessions`). Clicking a row focuses a running terminal, resumes an ended session via `agent.resume`, or opens the worktree if history is gone.
-- **Oracle**: plan/decision/arbitration cases with conclusion, model, `totalTokens`, and session jump.
-- **Policy**: candidate chains, rule list, and a live **"用当前改动试跑"** button.
+- **Main view (2 tabs)**:
+  - **Reviewer**: branch, verdict, round count, arbitration/same-family badges, model, and `totalTokens` (read from Orca `agent.listSessions`). Clicking a row focuses a running terminal, resumes an ended session via `agent.resume`, or opens the worktree if history is gone.
+  - **Oracle**: plan/decision/arbitration cases with conclusion, model, `totalTokens`, and session jump.
+  - **Host & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), select repository workspaces, refresh snapshots, toggle dispatch pause/resume, install/sync the bundled CLI, and open **Settings**.
+- **Settings view (3 sub-tabs)**:
+  - **Models**: inspect available agent models reported by Orca and edit ordered Oracle / Reviewer candidate chains and effort levels.
+  - **Policy**: review declarative rules, run a live **"试跑当前改动"** dry-run, toggle `enforce`, cross-family policy, round/token limits, and `presence` (`online` / `resting`), and write changes to `.owlgate/policy.yaml` locally or on a paired remote host.
+  - **System**: inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check for newer GitHub releases (read-only metadata lookup), inspect/copy/export/clear redacted diagnostic logs, and view prompt templates.
+
+### Paired-Host Execution & Files Written Outside the Plugin Directory
+
+- **Paired-host terminal execution**: When you target a paired Orca environment (`env:<name>`), the plugin worker runs `owlgate ... --json` commands inside a temporary Orca terminal (`orca terminal create` / `read` / `close`) on that paired host to load status, dry-run policies, save `.owlgate/policy.yaml`, and update `presence` / `pause`. When you click **Install / Reinstall CLI** for a paired host, the plugin streams the reviewed CLI and policy/prompt files already bundled inside the installed plugin package over that terminal and verifies their SHA-256 digest in a staging directory before moving them into place — it does **not** download executable code from GitHub at runtime.
+- **PATH shims & state written outside the plugin directory**:
+  - **Local Linux / macOS**:
+    - `~/.local/bin/owlgate`: executable PATH shim marked with `# owlgate-plugin-shim` pointing to the plugin's bundled `bin/owlgate.mjs`. Existing unmanaged files or symlinks without the marker are never overwritten.
+    - `~/.local/state/owlgate/`: local SQLite state (`owlgate.v1.sqlite`) and exported diagnostic logs (`logs/owlgate-diag-*.log`).
+  - **Local Windows**:
+    - `%LOCALAPPDATA%\owlgate\owlgate.cmd`: PATH shim marked with `rem owlgate-plugin-shim`. Existing unmanaged scripts or symlinks without the marker are never overwritten.
+    - `%USERPROFILE%\.local\state\owlgate\`: local SQLite state and exported diagnostic logs.
+  - **Paired remote Linux / macOS** (created only when you explicitly install/sync the CLI on that paired host):
+    - `~/.local/share/owlgate/`: synced bundled CLI (`bin/`), default policies (`policy/`), and prompt templates (`prompts/`).
+    - `~/.local/bin/owlgate`: executable PATH shim marked with `# owlgate-plugin-shim` (existing unmanaged binaries or symlinks are preserved untouched).
+  - **Paired remote Windows** (created only when you explicitly install/sync the CLI on that paired host):
+    - `%LOCALAPPDATA%\owlgate\`: synced bundled CLI (`bin/`), default policies (`policy/`), prompt templates (`prompts/`), and marker-guarded `owlgate.cmd`.
+  - **Per-repository files** (created only when you run `owlgate init` or save policy settings):
+    - `.owlgate/policy.yaml` and `.git/hooks/pre-push`.
+
+### Uninstalling & Cleaning Up
+
+1. Uninstall the plugin from Orca (`orca plugin uninstall owlgate` or via the Orca Plugins UI).
+2. Remove the plugin-managed PATH shim, synced CLI files, and optional state/logs on your local machine (and on any paired remote host where you installed the CLI):
+
+**Linux / macOS:**
+
+```bash
+# Remove the PATH shim only if it was created by the OwlGate plugin
+grep -q 'owlgate-plugin-shim' ~/.local/bin/owlgate 2>/dev/null && rm -f ~/.local/bin/owlgate
+# Remove paired-host synced CLI/policy files (if present)
+rm -rf ~/.local/share/owlgate
+# Optional: remove local SQLite review state and exported diagnostic logs
+rm -rf ~/.local/state/owlgate
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# Remove the plugin-managed shim and synced CLI/policy files
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\owlgate"
+# Optional: remove local SQLite review state and exported diagnostic logs
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
+```
+
+3. Optionally remove `.owlgate/policy.yaml` and the OwlGate `pre-push` hook from repositories where you ran `owlgate init`.
 
 ## Documentation
 

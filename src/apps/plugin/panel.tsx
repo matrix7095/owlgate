@@ -931,7 +931,7 @@ export default function Panel() {
   const mState = read(modelsStateAtom);
   const diag = read(diagStateAtom);
   const repoPath = read(selectedRepoAtom) || snap?.repoRoot || "";
-  const targetCliVersion = snap?.latestCliVersion ?? snap?.pluginVersion ?? null;
+  const targetCliVersion = snap?.pluginVersion ?? null;
   const isDarkTheme = env?.theme?.colorScheme !== "light";
 
   const hosts = snap?.hosts && snap.hosts.length > 0 ? snap.hosts : read(knownHostsAtom);
@@ -996,12 +996,10 @@ export default function Panel() {
   };
 
   const handleInstallCli = (opts?: { readonly reinstall?: boolean }) => {
-    const targetTag = targetCliVersion ? `v${targetCliVersion}` : undefined;
     void runHostAction(
       opts?.reinstall ? "reinstall-cli" : "install-cli",
       "v1.installCli",
       {
-        ...(targetTag ? { versionTag: targetTag } : {}),
         ...(opts?.reinstall ? { reinstall: true } : {}),
         ...(repoPath ? { repoRoot: repoPath } : {}),
       },

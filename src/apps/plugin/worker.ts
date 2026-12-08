@@ -19,7 +19,6 @@ import {
   clearOrcaEnvCaches,
   compareSemver,
   copyToSystemClipboard,
-  DEFAULT_RELEASE_TAG,
   discoverOrcaCliHostsAsync,
   ensureLocalCliAutoInstalled,
   fetchLatestReleaseTag,
@@ -188,16 +187,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     };
 
     const decorateSnapshot = (snap: V1PanelSnapshot): V1PanelSnapshot => {
-      const targetVersion =
+      const latestVersion =
         latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0
           ? latestRemoteVersion
           : PLUGIN_VERSION;
       const cliUpdateAvailable =
         snap.cliUpdateAvailable ||
-        Boolean(snap.cliVersion && compareSemver(targetVersion, snap.cliVersion) > 0);
+        Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0);
       const decorated: V1PanelSnapshot = {
         ...snap,
-        latestCliVersion: targetVersion,
+        latestCliVersion: latestVersion,
         cliUpdateAvailable,
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
@@ -565,7 +564,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     });
 
     orca.panels.handle<
-      { readonly hostId?: string; readonly versionTag?: string; readonly reinstall?: boolean; readonly repoRoot?: string | null },
+      { readonly hostId?: string; readonly reinstall?: boolean; readonly repoRoot?: string | null },
       V1ActionResult
     >("v1.installCli", async (req) => {
       const targetHost = toHostKey(req?.hostId ?? activeHostId);
@@ -597,16 +596,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         };
       }
 
-      const tag =
-        req?.versionTag?.trim() ||
-        (latestRemoteVersion ? `v${latestRemoteVersion}` : DEFAULT_RELEASE_TAG);
-      const res = await installRemoteCli(parsed.envName, tag, deps.remoteOps);
+      const res = await installRemoteCli(parsed.envName, deps.remoteOps);
       logDiag({
         level: res.ok ? "info" : "error",
         event: "v1.installCli",
         hostId: targetHost,
         durationMs: Date.now() - startedAt,
-        detail: `${tag}: ${res.message}`,
+        detail: `v${PLUGIN_VERSION}: ${res.message}`,
       });
       if (!res.ok) return { ok: false, error: res.message };
       const snapshot = await buildSnapshotForHost({
@@ -639,13 +635,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const updateAvailable = Boolean(
           currentVersion && compareSemver(latestVersion, currentVersion) > 0,
         );
+        const pluginUpdateAvailable = compareSemver(latestVersion, PLUGIN_VERSION) > 0;
         const message = !latestRes.ok
           ? `检查更新失败：${latestRes.error ?? "网络异常"}`
           : snapshot.cliMissing
-            ? `最新版本 v${latestVersion}，当前主机尚未安装 CLI`
-            : updateAvailable
-              ? `发现新版本 v${latestVersion}（当前 v${currentVersion}）`
-              : `当前已是最新版本（v${currentVersion ?? PLUGIN_VERSION}）`;
+            ? `插件内置 CLI v${PLUGIN_VERSION}，当前主机尚未安装 CLI`
+            : pluginUpdateAvailable
+              ? `发现新版本 v${latestVersion}（当前插件 v${PLUGIN_VERSION}），请在 Orca 插件管理中更新插件后同步 CLI`
+              : updateAvailable
+                ? `发现可同步的内置 CLI v${PLUGIN_VERSION}（当前 v${currentVersion}）`
+                : `当前已是最新版本（v${currentVersion ?? PLUGIN_VERSION}）`;
         logDiag({
           level: latestRes.ok ? "info" : "warn",
           event: "v1.checkUpdate",

@@ -2,7 +2,6 @@ import { basename } from "node:path";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
 import {
   compareSemver,
-  DEFAULT_RELEASE_TAG,
   installCliOnPairedEnv,
   listPairedEnvReposAsync,
   normalizeVersion,
@@ -28,7 +27,6 @@ export interface RemoteHostOps {
   readonly listRepos?: (envName: string) => Promise<readonly RepoOptionView[]>;
   readonly installCli?: (
     envName: string,
-    versionTag?: string,
   ) => Promise<{ readonly ok: boolean; readonly message: string }>;
 }
 
@@ -340,9 +338,8 @@ export async function setRemotePaused(
 
 export async function installRemoteCli(
   envName: string,
-  versionTag = DEFAULT_RELEASE_TAG,
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
-  const install = ops.installCli ?? ((e, t) => installCliOnPairedEnv(e, t));
-  return install(envName, versionTag);
+  const install = ops.installCli ?? ((e) => installCliOnPairedEnv(e));
+  return install(envName);
 }
