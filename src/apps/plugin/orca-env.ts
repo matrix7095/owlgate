@@ -248,10 +248,11 @@ export async function copyToSystemClipboard(
   return false;
 }
 
-const PLUGIN_SHIM_MARKER = "owlgate-plugin-shim";
 const UNIX_SHIM_MARKER = "# owlgate-plugin-shim";
 const WIN_SHIM_MARKER = "rem owlgate-plugin-shim";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"[^"]+"\s+"[^"]+[\\/]bin[\\/]owlgate\.mjs"\s+%\*$/i;
+const LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"[^"]+[\\/]owlgate[\\/]bin[\\/]owlgate\.mjs"\s+%\*$/i;
 const BUNDLED_CLI_REQUIRED_FILES = [
   "bin/owlgate.mjs",
   "bin/owlgate.bundle.mjs",
@@ -265,9 +266,40 @@ const BUNDLED_CLI_OPTIONAL_FILES = [
   "prompts/oracle-arbitrate.md",
 ] as const;
 
+function hasExactShimMarkerLine(content: string, marker: string, caseInsensitive = false): boolean {
+  const expected = caseInsensitive ? marker.toLowerCase() : marker;
+  return content
+    .split(/\r?\n/)
+    .some((line) => (caseInsensitive ? line.trim().toLowerCase() : line.trim()) === expected);
+}
+
+function isLegacyManagedWindowsShim(content: string): boolean {
+  const lines = content
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (
+    lines.length === 4 &&
+    lines[0]!.toLowerCase() === "@echo off" &&
+    lines[1]!.toLowerCase() === "setlocal" &&
+    lines[2] === 'set "ELECTRON_RUN_AS_NODE=1"' &&
+    LEGACY_WIN_LOCAL_SHIM_CMD_RE.test(lines[3]!)
+  ) {
+    return true;
+  }
+  if (
+    lines.length === 2 &&
+    lines[0]!.toLowerCase() === "@echo off" &&
+    LEGACY_WIN_REMOTE_SHIM_CMD_RE.test(lines[1]!)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function inspectExistingShim(
   shimPath: string,
-  marker: string,
+  platform: "unix" | "win32",
 ): { readonly exists: boolean; readonly managed: boolean; readonly content?: string } {
   try {
     const st = lstatSync(shimPath);
@@ -275,7 +307,11 @@ function inspectExistingShim(
       return { exists: true, managed: false };
     }
     const content = readFileSync(shimPath, "utf8");
-    return { exists: true, managed: content.includes(marker), content };
+    const managed =
+      platform === "win32"
+        ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true) || isLegacyManagedWindowsShim(content)
+        : hasExactShimMarkerLine(content, UNIX_SHIM_MARKER, false);
+    return { exists: true, managed, content };
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       return { exists: false, managed: true };
@@ -289,7 +325,12 @@ export function ensureLocalCliAutoInstalled(
   homeDir = homedir(),
   platform: NodeJS.Platform = process.platform,
   nodeExec = process.execPath,
-): { readonly installedPath: string | null; readonly created: boolean; readonly error?: string } {
+): {
+  readonly installedPath: string | null;
+  readonly created: boolean;
+  readonly preserved?: boolean;
+  readonly error?: string;
+} {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { installedPath: null, created: false, error: "未找到插件内置的 CLI 入口文件。" };
 
@@ -298,9 +339,9 @@ export function ensureLocalCliAutoInstalled(
       const binDir = join(process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local"), "owlgate");
       mkdirSync(binDir, { recursive: true });
       const shimPath = join(binDir, "owlgate.cmd");
-      const existing = inspectExistingShim(shimPath, PLUGIN_SHIM_MARKER);
+      const existing = inspectExistingShim(shimPath, "win32");
       if (existing.exists && !existing.managed) {
-        return { installedPath: shimPath, created: false };
+        return { installedPath: shimPath, created: false, preserved: true };
       }
       const desired = `@echo off\r\n${WIN_SHIM_MARKER}\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${nodeExec}" "${entry}" %*\r\n`;
       if (existing.exists && existing.content === desired) {
@@ -313,9 +354,9 @@ export function ensureLocalCliAutoInstalled(
     const binDir = join(homeDir, ".local", "bin");
     mkdirSync(binDir, { recursive: true });
     const shimPath = join(binDir, "owlgate");
-    const existing = inspectExistingShim(shimPath, UNIX_SHIM_MARKER);
+    const existing = inspectExistingShim(shimPath, "unix");
     if (existing.exists && !existing.managed) {
-      return { installedPath: shimPath, created: false };
+      return { installedPath: shimPath, created: false, preserved: true };
     }
     const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
     const desired = `#!/bin/sh\n${UNIX_SHIM_MARKER}\nELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"\n`;
@@ -734,7 +775,13 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
     return (
       `$env:PATH="$env:LOCALAPPDATA\\owlgate;$env:PATH"; $env:ELECTRON_RUN_AS_NODE="1"; ` +
       `Write-Output ("@@OG" + "-BEGIN-B64"); ` +
-      `if (Get-Command owlgate -ErrorAction SilentlyContinue) { ` +
+      `$synced = "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.mjs"; ` +
+      `if ((Test-Path -LiteralPath $synced) -and (Get-Command node -ErrorAction SilentlyContinue)) { ` +
+      `$raw = (& node $synced ${psArgs} | Out-String); $rc = $LASTEXITCODE; ` +
+      `$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw)); ` +
+      `for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; ` +
+      `Write-Output ("@@OG" + "-END " + $rc) ` +
+      `} elseif (Get-Command owlgate -ErrorAction SilentlyContinue) { ` +
       `$raw = (& owlgate ${psArgs} | Out-String); $rc = $LASTEXITCODE; ` +
       `$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw)); ` +
       `for ($i = 0; $i -lt $b64.Length; $i += 100) { Write-Output $b64.Substring($i, [Math]::Min(100, $b64.Length - $i)) }; ` +
@@ -745,9 +792,13 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return (
     `PATH="$HOME/.local/bin:$PATH"; printf '%s%s\\n' '@@OG' '-BEGIN-B64'; ` +
-    `if command -v owlgate >/dev/null 2>&1; then ` +
+    `_OG_ENTRY="$HOME/.local/share/owlgate/bin/owlgate.mjs"; _OG_NODE=""; ` +
+    `if [ -f "$_OG_ENTRY" ]; then for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do ` +
+    `[ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_NODE="$c"; break; }; done; fi; ` +
+    `if [ -n "$_OG_NODE" ] || command -v owlgate >/dev/null 2>&1; then ` +
     `_OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); ` +
-    `owlgate ${shArgs} >"$_OG_T"; _OG_RC=$?; ` +
+    `if [ -n "$_OG_NODE" ]; then "$_OG_NODE" "$_OG_ENTRY" ${shArgs} >"$_OG_T"; _OG_RC=$?; ` +
+    `else owlgate ${shArgs} >"$_OG_T"; _OG_RC=$?; fi; ` +
     `base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; ` +
     `rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '-END' "$_OG_RC"; ` +
     `else printf '%s%s 127\\n' '@@OG' '-ERR'; fi`
@@ -1036,6 +1087,137 @@ export interface BundledCliPayload {
   readonly fileNames: readonly string[];
 }
 
+// Static, reviewed Node >= 24 installer script packed inside the SHA-256-verified payload.
+// Performs allowlist validation, whole-directory atomic staging & swap with full rollback on error,
+// exact-line shim ownership checks (plus safe legacy Windows shim migration), and symlink guards.
+const REMOTE_BUNDLED_INSTALLER_JS = [
+  'const fs = require("node:fs");',
+  'const path = require("node:path");',
+  'const os = require("node:os");',
+  "const payloadFile = process.argv[2];",
+  "const nodeBin = process.execPath;",
+  'const isWin = process.platform === "win32";',
+  'const installRoot = isWin ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "owlgate") : path.join(os.homedir(), ".local", "share", "owlgate");',
+  'const suffix = process.pid + "-" + Math.random().toString(36).slice(2, 10);',
+  'const staging = path.join(installRoot, ".staging-" + suffix);',
+  'const backup = path.join(installRoot, ".backup-" + suffix);',
+  'const allowed = new Set(["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml", "prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md"]);',
+  'const required = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"];',
+  "const LEGACY_WIN_LOCAL_RE = /^\"[^\"]+\"\\s+\"[^\"]+[\\\\/]bin[\\\\/]owlgate\\.mjs\"\\s+%\\*$/i;",
+  "const LEGACY_WIN_REMOTE_RE = /^node\\s+\"[^\"]+[\\\\/]owlgate[\\\\/]bin[\\\\/]owlgate\\.mjs\"\\s+%\\*$/i;",
+  "const hasMarkerLine = (text, marker, ci) => text.split(/\\r?\\n/).some((l) => (ci ? l.trim().toLowerCase() : l.trim()) === (ci ? marker.toLowerCase() : marker));",
+  "const isLegacyWinShim = (text) => {",
+  "  const ls = text.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);",
+  '  if (ls.length === 4 && ls[0].toLowerCase() === "@echo off" && ls[1].toLowerCase() === "setlocal" && ls[2] === \'set "ELECTRON_RUN_AS_NODE=1"\' && LEGACY_WIN_LOCAL_RE.test(ls[3])) return true;',
+  '  if (ls.length === 2 && ls[0].toLowerCase() === "@echo off" && LEGACY_WIN_REMOTE_RE.test(ls[1])) return true;',
+  "  return false;",
+  "};",
+  "const swapped = [];",
+  "const rollback = () => {",
+  "  for (let i = swapped.length - 1; i >= 0; i -= 1) {",
+  "    const step = swapped[i];",
+  "    try { fs.rmSync(step.dst, { recursive: true, force: true }); } catch {}",
+  "    if (step.hadPrev) { try { fs.renameSync(step.bak, step.dst); } catch {} }",
+  "  }",
+  "};",
+  "try {",
+  '  const parsed = JSON.parse(fs.readFileSync(payloadFile, "utf8"));',
+  '  if (!parsed || typeof parsed !== "object" || !parsed.files || typeof parsed.files !== "object") throw new Error("Invalid bundle payload");',
+  '  for (const req of required) { if (typeof parsed.files[req] !== "string") throw new Error("Missing " + req); }',
+  "  const entries = Object.entries(parsed.files);",
+  '  for (const [rel, content] of entries) { if (!allowed.has(rel) || typeof content !== "string") throw new Error("Unexpected file " + rel); }',
+  "  const topDirs = [...new Set(entries.map(([rel]) => rel.split(\"/\")[0]))];",
+  "  fs.mkdirSync(installRoot, { recursive: true });",
+  "  for (const sub of topDirs) {",
+  "    const dst = path.join(installRoot, sub);",
+  "    try {",
+  "      const st = fs.lstatSync(dst);",
+  '      if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("Target path is not a directory: " + sub);',
+  '    } catch (e) { if (!e || e.code !== "ENOENT") throw e; }',
+  "  }",
+  "  fs.mkdirSync(staging, { recursive: true });",
+  "  for (const [rel, content] of entries) {",
+  '    const stg = path.join(staging, ...rel.split("/"));',
+  "    fs.mkdirSync(path.dirname(stg), { recursive: true });",
+  '    fs.writeFileSync(stg, content, "utf8");',
+  "  }",
+  '  if (!isWin) fs.chmodSync(path.join(staging, "bin", "owlgate.mjs"), 0o755);',
+  "  fs.mkdirSync(backup, { recursive: true });",
+  "  for (const sub of topDirs) {",
+  "    const stgSub = path.join(staging, sub);",
+  "    const dstSub = path.join(installRoot, sub);",
+  "    const bakSub = path.join(backup, sub);",
+  "    let hadPrev = false;",
+  "    if (fs.existsSync(dstSub)) { fs.renameSync(dstSub, bakSub); hadPrev = true; }",
+  "    try {",
+  "      fs.renameSync(stgSub, dstSub);",
+  "      swapped.push({ dst: dstSub, bak: bakSub, hadPrev });",
+  "    } catch (err) {",
+  "      if (hadPrev) { try { fs.renameSync(bakSub, dstSub); } catch {} }",
+  "      throw err;",
+  "    }",
+  "  }",
+  "  let shimPreserved = false;",
+  "  if (isWin) {",
+  '    const shim = path.join(installRoot, "owlgate.cmd");',
+  '    const entry = path.join(installRoot, "bin", "owlgate.mjs");',
+  '    const marker = "rem owlgate-plugin-shim";',
+  '    const desired = "@echo off\\r\\n" + marker + "\\r\\nsetlocal\\r\\n\\"" + nodeBin + "\\" \\"" + entry + "\\" %*\\r\\n";',
+  "    let exists = false; let managed = true;",
+  "    try {",
+  "      const st = fs.lstatSync(shim); exists = true;",
+  '      if (st.isSymbolicLink() || !st.isFile()) { managed = false; } else { const cur = fs.readFileSync(shim, "utf8"); managed = hasMarkerLine(cur, marker, true) || isLegacyWinShim(cur); }',
+  '    } catch (e) { if (!e || e.code !== "ENOENT") { exists = true; managed = false; } }',
+  "    if (exists && !managed) { shimPreserved = true; }",
+  '    else { fs.writeFileSync(shim, desired, "utf8"); }',
+  "  } else {",
+  '    const binDir = path.join(os.homedir(), ".local", "bin");',
+  "    fs.mkdirSync(binDir, { recursive: true });",
+  '    const shim = path.join(binDir, "owlgate");',
+  '    const entry = path.join(installRoot, "bin", "owlgate.mjs");',
+  '    const marker = "# owlgate-plugin-shim";',
+  "    let exists = false; let managed = true;",
+  "    try {",
+  "      const st = fs.lstatSync(shim); exists = true;",
+  '      managed = !st.isSymbolicLink() && st.isFile() && hasMarkerLine(fs.readFileSync(shim, "utf8"), marker, false);',
+  '    } catch (e) { if (!e || e.code !== "ENOENT") { exists = true; managed = false; } }',
+  "    if (exists && !managed) { shimPreserved = true; }",
+  "    else {",
+  '      const q = (s) => "\'" + s.replace(/\'/g, "\'\\\\\'\'") + "\'";',
+  '      const desired = "#!/bin/sh\\n" + marker + "\\nexec " + q(nodeBin) + " " + q(entry) + " \\"$@\\"\\n";',
+  '      fs.writeFileSync(shim, desired, { encoding: "utf8", mode: 0o755 });',
+  "      fs.chmodSync(shim, 0o755);",
+  "    }",
+  "  }",
+  "  fs.rmSync(backup, { recursive: true, force: true });",
+  "  fs.rmSync(staging, { recursive: true, force: true });",
+  '  process.stdout.write("@@OG" + "-INSTALL-OK" + (shimPreserved ? " SHIM-PRESERVED" : "") + "\\n");',
+  "  process.exit(0);",
+  "} catch (err) {",
+  "  rollback();",
+  "  try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}",
+  "  try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
+  "  const msg = err && err.message ? err.message : String(err);",
+  '  process.stdout.write("@@OG" + "-INSTALL-ERR " + msg.replace(/[\\r\\n]+/g, " ") + "\\n");',
+  "  process.exit(1);",
+  "}",
+].join("\n");
+
+// Compact, single-quote-free bootstrap (< 260 bytes per line on POSIX to stay well under both
+// Linux 4095-byte and macOS 1024-byte canonical PTY MAX_CANON limits). Verifies SHA-256 of the
+// streamed gzipped bundle before extracting and running the bundled installer script.
+const REMOTE_BOOTSTRAP_LINES = [
+  'const R=require,f=R("fs"),H=process.argv.at(-1),B="@@OG"+"-PAYLOAD-BEGIN",E="@@OG"+"-PAYLOAD-END";',
+  'let b="",d=0,F=e=>{if(!d){d=1;console.log("@@OG"+"-INSTALL-ERR",String(e&&e.message||e).replace(/\\s+/g," "));process.exit(1)}};',
+  "try{if(process.stdin.isTTY&&process.stdin.setRawMode)process.stdin.setRawMode(true)}catch{}",
+  'process.stdin.setEncoding("utf8").on("data",k=>{if(d)return;b+=k;if(b.length>1e7)return F("limit");const j=b.indexOf(E);if(j<0)return;d=1;let t="",r=1;',
+  'try{const i=b.indexOf(B);if(i<0||i>j)throw"delims";const g=Buffer.from(b.slice(i+B.length,j).replace(/\\x1b\\[[0-9;?]*[ -/]*[@-~]/g,"").replace(/[^A-Za-z0-9+/=]/g,""),"base64");',
+  'if(R("crypto").createHash("sha256").update(g).digest("hex")!==H)throw"Payload SHA-256 mismatch";',
+  'const u=R("zlib").gunzipSync(g);t=f.mkdtempSync(R("os").tmpdir()+"/og-");f.writeFileSync(t+"/i.cjs",JSON.parse(u).installer);f.writeFileSync(t+"/p.json",u);',
+  'r=R("child_process").spawnSync(process.execPath,[t+"/i.cjs",t+"/p.json"],{stdio:"inherit"}).status??1}catch(e){d=0;return F(e)}finally{if(t)f.rmSync(t,{recursive:true,force:true})}process.exit(r)}).on("end",()=>F("eof"));',
+  'console.log("@@OG"+"-INSTALL-READY");',
+] as const;
+
 export function packBundledCliPayload(
   pluginRoot = resolvePluginRoot(),
 ): { readonly ok: true; readonly payload: BundledCliPayload } | { readonly ok: false; readonly error: string } {
@@ -1056,7 +1238,10 @@ export function packBundledCliPayload(
       fileNames.push(rel);
     }
   }
-  const gz = gzipSync(Buffer.from(JSON.stringify({ files }), "utf8"), { level: 9 });
+  const gz = gzipSync(
+    Buffer.from(JSON.stringify({ installer: REMOTE_BUNDLED_INSTALLER_JS, files }), "utf8"),
+    { level: 9 },
+  );
   const sha256 = createHash("sha256").update(gz).digest("hex");
   return {
     ok: true,
@@ -1069,120 +1254,13 @@ export function packBundledCliPayload(
   };
 }
 
-// Plain, single-quote-free Node >= 24 installer script that receives the reviewed plugin-bundled
-// payload over stdin, verifies its SHA-256 digest before staging and atomic move, and refuses to
-// overwrite any existing unmanaged PATH shim or symlink.
-const REMOTE_BUNDLED_INSTALLER_JS = [
-  'const fs = require("node:fs");',
-  'const path = require("node:path");',
-  'const os = require("node:os");',
-  'const zlib = require("node:zlib");',
-  'const crypto = require("node:crypto");',
-  "const [nodeBin, expectedSha] = process.argv.slice(-2);",
-  'const isWin = process.platform === "win32";',
-  'const installRoot = isWin ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "owlgate") : path.join(os.homedir(), ".local", "share", "owlgate");',
-  'const staging = path.join(installRoot, ".staging-" + process.pid + "-" + Math.random().toString(36).slice(2, 10));',
-  'const allowed = new Set(["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml", "prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md"]);',
-  'const required = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"];',
-  'const BEGIN = "@@OG" + "-PAYLOAD-BEGIN";',
-  'const END = "@@OG" + "-PAYLOAD-END";',
-  "let buf = \"\";",
-  "let done = false;",
-  "let failed = false;",
-  "const fail = (err) => {",
-  "  if (failed) return;",
-  "  done = true;",
-  "  failed = true;",
-  "  try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
-  "  const msg = err && err.message ? err.message : String(err);",
-  '  process.stdout.write("@@OG" + "-INSTALL-ERR " + msg.replace(/[\\r\\n]+/g, " ") + "\\n");',
-  "  process.exit(1);",
-  "};",
-  "const finish = () => {",
-  "  done = true;",
-  "  try {",
-  "    const bIdx = buf.indexOf(BEGIN);",
-  "    const eIdx = buf.indexOf(END, bIdx >= 0 ? bIdx + BEGIN.length : 0);",
-  '    if (bIdx < 0 || eIdx < 0) throw new Error("Missing payload delimiters");',
-  '    const body = buf.slice(bIdx + BEGIN.length, eIdx).replace(/\\x1B\\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[^A-Za-z0-9+/=]/g, "");',
-  '    const gz = Buffer.from(body, "base64");',
-  '    const actualSha = crypto.createHash("sha256").update(gz).digest("hex");',
-  '    if (actualSha !== expectedSha) throw new Error("Payload SHA-256 mismatch");',
-  '    const parsed = JSON.parse(zlib.gunzipSync(gz).toString("utf8"));',
-  '    if (!parsed || typeof parsed !== "object" || !parsed.files || typeof parsed.files !== "object") throw new Error("Invalid bundle payload");',
-  '    for (const req of required) { if (typeof parsed.files[req] !== "string") throw new Error("Missing " + req); }',
-  "    const entries = Object.entries(parsed.files);",
-  '    for (const [rel, content] of entries) { if (!allowed.has(rel) || typeof content !== "string") throw new Error("Unexpected file " + rel); }',
-  "    fs.mkdirSync(staging, { recursive: true });",
-  "    for (const [rel, content] of entries) {",
-  '      const stg = path.join(staging, ...rel.split("/"));',
-  "      fs.mkdirSync(path.dirname(stg), { recursive: true });",
-  '      fs.writeFileSync(stg, content, "utf8");',
-  "    }",
-  "    for (const [rel] of entries) {",
-  '      const stg = path.join(staging, ...rel.split("/"));',
-  '      const dst = path.join(installRoot, ...rel.split("/"));',
-  "      fs.mkdirSync(path.dirname(dst), { recursive: true });",
-  "      fs.renameSync(stg, dst);",
-  "    }",
-  '    if (!isWin) fs.chmodSync(path.join(installRoot, "bin", "owlgate.mjs"), 0o755);',
-  "    let shimPreserved = false;",
-  "    if (isWin) {",
-  '      const shim = path.join(installRoot, "owlgate.cmd");',
-  '      const entry = path.join(installRoot, "bin", "owlgate.mjs");',
-  '      const marker = "owlgate-plugin-shim";',
-  '      const desired = "@echo off\\r\\nrem " + marker + "\\r\\nsetlocal\\r\\n\\"" + nodeBin + "\\" \\"" + entry + "\\" %*\\r\\n";',
-  "      let exists = false; let managed = true;",
-  "      try {",
-  "        const st = fs.lstatSync(shim); exists = true;",
-  '        managed = !st.isSymbolicLink() && st.isFile() && fs.readFileSync(shim, "utf8").includes(marker);',
-  '      } catch (e) { if (!e || e.code !== "ENOENT") { exists = true; managed = false; } }',
-  "      if (exists && !managed) { shimPreserved = true; }",
-  '      else { fs.writeFileSync(shim, desired, "utf8"); }',
-  "    } else {",
-  '      const binDir = path.join(os.homedir(), ".local", "bin");',
-  "      fs.mkdirSync(binDir, { recursive: true });",
-  '      const shim = path.join(binDir, "owlgate");',
-  '      const entry = path.join(installRoot, "bin", "owlgate.mjs");',
-  '      const marker = "# owlgate-plugin-shim";',
-  "      let exists = false; let managed = true;",
-  "      try {",
-  "        const st = fs.lstatSync(shim); exists = true;",
-  '        managed = !st.isSymbolicLink() && st.isFile() && fs.readFileSync(shim, "utf8").includes(marker);',
-  '      } catch (e) { if (!e || e.code !== "ENOENT") { exists = true; managed = false; } }',
-  "      if (exists && !managed) { shimPreserved = true; }",
-  "      else {",
-  "        const sq = String.fromCharCode(39);",
-  '        const q = (s) => sq + s.split(sq).join(sq + "\\\\" + sq + sq) + sq;',
-  '        const desired = "#!/bin/sh\\n" + marker + "\\nexec " + q(nodeBin) + " " + q(entry) + " \\"$@\\"\\n";',
-  '        fs.writeFileSync(shim, desired, { encoding: "utf8", mode: 0o755 });',
-  "        fs.chmodSync(shim, 0o755);",
-  "      }",
-  "    }",
-  "    fs.rmSync(staging, { recursive: true, force: true });",
-  '    process.stdout.write("@@OG" + "-INSTALL-OK" + (shimPreserved ? " SHIM-PRESERVED" : "") + "\\n");',
-  "    process.exit(0);",
-  "  } catch (err) { fail(err); }",
-  "};",
-  'try { if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") process.stdin.setRawMode(true); } catch {}',
-  'process.stdin.setEncoding("utf8");',
-  'process.stdin.on("data", (chunk) => {',
-  "  if (done) return;",
-  "  buf += chunk;",
-  '  if (buf.length > 10 * 1024 * 1024) { fail(new Error("Payload exceeded limit")); return; }',
-  "  if (buf.includes(END)) finish();",
-  "});",
-  'process.stdin.on("end", () => { if (!done) fail(new Error("Payload stream closed before end marker")); });',
-  "process.stdin.resume();",
-  'process.stdout.write("@@OG" + "-INSTALL-READY\\n");',
-].join(" ");
-
 export function buildCliInstallCommand(isWindows: boolean, expectedSha256: string): string {
   const sha = expectedSha256.trim().toLowerCase();
   if (!SHA256_HEX_RE.test(sha)) {
     throw new Error(`Invalid payload SHA-256 digest: ${expectedSha256}`);
   }
   if (isWindows) {
+    const winBoot = REMOTE_BOOTSTRAP_LINES.join(" ");
     return (
       `try { $ErrorActionPreference = "Stop"; ` +
       `$nodeCmd = Get-Command node -ErrorAction Stop; $nodeBin = $nodeCmd.Source; ` +
@@ -1191,21 +1269,21 @@ export function buildCliInstallCommand(isWindows: boolean, expectedSha256: strin
       `$r = "$env:LOCALAPPDATA\\owlgate"; $boot = "$r\\.boot-$PID-$(Get-Random)"; ` +
       `New-Item -ItemType Directory -Force -Path $boot | Out-Null; ` +
       `try { ` +
-      `$code = '${REMOTE_BUNDLED_INSTALLER_JS}'; ` +
-      `Set-Content -LiteralPath "$boot\\install.cjs" -Value $code -Encoding Ascii; ` +
-      `& $nodeBin "$boot\\install.cjs" $nodeBin "${sha}"; ` +
+      `$code = '${winBoot}'; ` +
+      `Set-Content -LiteralPath "$boot\\boot.cjs" -Value $code -Encoding Ascii; ` +
+      `& $nodeBin "$boot\\boot.cjs" "${sha}"; ` +
       `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } ` +
       `} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $boot } ` +
       `} catch { Write-Output ("@@OG" + "-INSTALL-ERR " + $_.Exception.Message) }`
     );
   }
-  return (
-    `( NODE_BIN=""; for cand in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do ` +
-    `[ -n "$cand" ] && [ -x "$cand" ] && "$cand" -e 'process.exit(Number(process.versions.node.split(".")[0])>=24?0:1)' </dev/null 2>/dev/null && { NODE_BIN="$cand"; break; }; done; ` +
-    `if [ -z "$NODE_BIN" ]; then printf '%s%s Node >= 24 required\\n' '@@OG' '-INSTALL-ERR'; exit 1; fi; ` +
-    `stty -echo 2>/dev/null || true; ` +
-    `"$NODE_BIN" -e '${REMOTE_BUNDLED_INSTALLER_JS}' "$NODE_BIN" "${sha}" )`
-  );
+  return [
+    `N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { N="$c"; break; }; done`,
+    `if [ -z "$N" ]; then printf '%s%s Node >= 24 required\\n' '@@OG' '-INSTALL-ERR'; else`,
+    `stty -echo -icanon 2>/dev/null || true`,
+    `"$N" -e '${REMOTE_BOOTSTRAP_LINES.join("\n")}' "${sha}"`,
+    `fi`,
+  ].join("\n");
 }
 
 export async function installCliOnPairedEnv(

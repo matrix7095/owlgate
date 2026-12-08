@@ -106,20 +106,23 @@ owlgate why HEAD
   - **配对远端 Windows**（仅在手动触发远端安装/同步 CLI 时写入）：
     - `%LOCALAPPDATA%\owlgate\`：同步的插件内置 CLI（`bin/`）、默认策略（`policy/`）、提示词模板（`prompts/`）及带标记保护的 `owlgate.cmd`。
   - **仓库级文件**（仅在执行 `owlgate init` 或保存策略时写入）：
-    - `.owlgate/policy.yaml` 与 `.git/hooks/pre-push`。
+    - `.owlgate/policy.yaml`，以及 `.git/hooks/pre-push`（若仓库使用 Lefthook，则在 `lefthook.yml` 的 `pre-push:` 下追加 `owlgate` 条目 `run: owlgate check-push --stdin`）。
 
 ### 卸载与清理
 
 1. 在 Orca 中卸载插件（执行 `orca plugin uninstall owlgate` 或在插件管理界面卸载）。
-2. 在本机（以及曾通过面板安装过 CLI 的配对远端主机）清理插件写入的 PATH shim、同步文件与可选状态目录：
+2. 在本机（以及曾通过面板安装过 CLI 的配对远端主机）仅清理校验过归属标记的普通文件 PATH shim、OwlGate 同步子目录与可选状态目录（绝不删除符号链接或非插件管理的文件）：
 
 **Linux / macOS：**
 
 ```bash
-# 仅删除带 OwlGate 插件标记的 PATH shim
-grep -q 'owlgate-plugin-shim' ~/.local/bin/owlgate 2>/dev/null && rm -f ~/.local/bin/owlgate
-# 删除配对主机同步的 CLI 与策略文件（若存在）
-rm -rf ~/.local/share/owlgate
+# 仅当 ~/.local/bin/owlgate 是普通文件（非符号链接）且包含归属标记行时才删除
+if [ -f ~/.local/bin/owlgate ] && [ ! -L ~/.local/bin/owlgate ] && grep -Fxq '# owlgate-plugin-shim' ~/.local/bin/owlgate; then
+  rm -f ~/.local/bin/owlgate
+fi
+# 仅删除 OwlGate 同步的 bin/policy/prompts 子目录，目录为空时再删除父目录
+rm -rf ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts
+rmdir ~/.local/share/owlgate 2>/dev/null || true
 # 可选：删除本地 SQLite 审查状态与导出的排查日志
 rm -rf ~/.local/state/owlgate
 ```
@@ -127,13 +130,31 @@ rm -rf ~/.local/state/owlgate
 **Windows（PowerShell）：**
 
 ```powershell
-# 删除插件管理的 shim 与同步的 CLI/策略目录
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\owlgate"
+# 仅当 owlgate.cmd 是普通文件（非符号链接）且包含完整标记行 rem owlgate-plugin-shim 时才删除
+$ogDir = Join-Path $env:LOCALAPPDATA "owlgate"
+$shim = Join-Path $ogDir "owlgate.cmd"
+if (Test-Path -LiteralPath $shim -PathType Leaf) {
+  $item = Get-Item -LiteralPath $shim -Force
+  if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    if ((Get-Content -LiteralPath $shim) -contains 'rem owlgate-plugin-shim') {
+      Remove-Item -LiteralPath $shim -Force
+    }
+  }
+}
+# 仅删除 OwlGate 同步的子目录，父目录为空时再删除
+foreach ($sub in 'bin', 'policy', 'prompts') {
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $ogDir $sub)
+}
+if ((Test-Path -LiteralPath $ogDir) -and -not (Get-ChildItem -LiteralPath $ogDir -Force)) {
+  Remove-Item -LiteralPath $ogDir -Force
+}
 # 可选：删除本地 SQLite 审查状态与导出的排查日志
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 
-3. 如不再使用，可按需删除各仓库中的 `.owlgate/policy.yaml` 与 OwlGate `pre-push` 钩子。
+3. 在曾运行过 `owlgate init` 的仓库中，可按需删除 `.owlgate/policy.yaml` 并清理推送钩子：
+   - 若仓库使用 **Lefthook**（`lefthook.yml`），请仅移除 `pre-push:` 下的 `owlgate`（`run: owlgate check-push --stdin`）条目并保留其他钩子（按需重新执行 `lefthook install`）。
+   - 否则，仅当 `.git/hooks/pre-push` 调用 `owlgate check-push` 时将其删除（若与其他钩子共用，仅删去 `owlgate` 对应行）。
 
 ## 文档索引
 

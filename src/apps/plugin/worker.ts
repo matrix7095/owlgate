@@ -77,6 +77,7 @@ export interface PluginWorkerDeps {
   readonly installLocalCli?: () => {
     readonly installedPath: string | null;
     readonly created: boolean;
+    readonly preserved?: boolean;
     readonly error?: string;
   };
   readonly fetchLatestReleaseTag?: () => Promise<{
@@ -591,7 +592,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         });
         return {
           ok: true,
-          message: `本机 CLI 已就绪（${installed.installedPath}）`,
+          message: installed.preserved
+            ? `已保留现有的非插件管理 CLI（${installed.installedPath}），未覆盖`
+            : `本机 CLI 已就绪（${installed.installedPath}）`,
           snapshot,
         };
       }

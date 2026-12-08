@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
@@ -469,13 +470,16 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(cmd).not.toContain("curl ");
       expect(cmd).not.toContain("Invoke-WebRequest");
       expect(cmd).not.toContain('rm -f "$HOME/.local/bin/owlgate"');
-      expect(cmd).toContain("owlgate-plugin-shim");
       expect(cmd).toContain("sha256");
       expect(cmd).toContain(dummySha);
     }
+    // Every line of POSIX bootstrap must stay well below macOS 1024-byte & Linux 4095-byte MAX_CANON limits (F2)
+    for (const line of unixInstallCmd.split("\n")) {
+      expect(Buffer.byteLength(line, "utf8")).toBeLessThan(512);
+    }
   });
 
-  it("syncs reviewed bundled CLI files with SHA-256 verification and guards unmanaged PATH shims and symlinks", async () => {
+  it("syncs reviewed bundled CLI files with SHA-256 verification, atomic rollback, PTY compatibility, and exact shim ownership guards", async () => {
     const packed = packBundledCliPayload(process.cwd());
     expect(packed.ok).toBe(true);
     if (!packed.ok) return;
@@ -490,87 +494,180 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         "prompts/reviewer.md",
       ]),
     );
-
-    const runUnixInstaller = (fakeHome: string, expectedSha: string, b64Body: string) => {
-      const cmd = buildCliInstallCommand(false, expectedSha);
-      const input = `@@OG-PAYLOAD-BEGIN\n${b64Body}\n@@OG-PAYLOAD-END\n`;
-      return spawnSync("sh", ["-c", cmd], {
-        env: { ...process.env, HOME: fakeHome },
-        input,
-        encoding: "utf8",
-        timeout: 30_000,
-      });
-    };
+    const decodedBundle = JSON.parse(
+      gunzipSync(Buffer.from(packed.payload.base64, "base64")).toString("utf8"),
+    ) as { installer: string; files: Record<string, string> };
+    expect(decodedBundle.installer).toContain("# owlgate-plugin-shim");
+    expect(decodedBundle.installer).toContain("rem owlgate-plugin-shim");
+    expect(decodedBundle.installer).not.toContain("raw.githubusercontent.com");
 
     const fakeHome = mkdtempSync(join(tmpdir(), "owlgate-remote-sync-"));
     try {
-      // 1. Fresh install writes bundled files, verifies SHA-256, and creates marker-tagged executable shim
-      const fresh = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
-      expect(fresh.status, fresh.stderr).toBe(0);
-      expect(fresh.stdout).toContain("@@OG-INSTALL-READY");
-      expect(fresh.stdout).toContain("@@OG-INSTALL-OK");
-      expect(fresh.stdout).not.toContain("SHIM-PRESERVED");
+      const isolatedEnv = (homeDir: string) => ({
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        LOCALAPPDATA: join(homeDir, "AppData", "Local"),
+      });
 
-      const shimPath = join(fakeHome, ".local", "bin", "owlgate");
-      const shareRoot = join(fakeHome, ".local", "share", "owlgate");
-      expect(existsSync(join(shareRoot, "bin", "owlgate.mjs"))).toBe(true);
-      expect(existsSync(join(shareRoot, "bin", "owlgate.bundle.mjs"))).toBe(true);
-      expect(existsSync(join(shareRoot, "policy", "default.yaml"))).toBe(true);
-      expect(existsSync(join(shareRoot, "policy", "l2-rules.yaml"))).toBe(true);
-      expect(existsSync(join(shareRoot, "prompts", "reviewer.md"))).toBe(true);
-      expect(readFileSync(shimPath, "utf8")).toContain("# owlgate-plugin-shim");
-      expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-"))).toEqual([]);
+      const customContent = "#!/bin/sh\necho preserved-user-cli\n";
 
-      // Installed shim executes and reports the exact bundled CLI version
-      const verOut = execFileSync(shimPath, ["version", "--json"], { encoding: "utf8" });
-      const verParsed = JSON.parse(verOut) as { ok?: boolean; data?: { version?: string } };
-      expect(verParsed.ok).toBe(true);
-      expect(verParsed.data?.version).toBe(PLUGIN_VERSION);
+      if (process.platform !== "win32") {
+        // F2: Verify POSIX bootstrap starts cleanly inside a canonical /bin/dash -i PTY
+        if (existsSync("/bin/dash")) {
+          const pyCheck = spawnSync("python3", ["--version"], { stdio: "ignore" });
+          if (pyCheck.status === 0) {
+            const ptyScript = [
+              "import os, pty, sys, time, select, signal",
+              "cmd = sys.stdin.buffer.read()",
+              "pid, term = pty.fork()",
+              'if not pid: os.execve("/bin/dash", ["dash", "-i"], dict(os.environ, ENV="/dev/null", PS1="r> ", PS2="c> "))',
+              "try:",
+              "  time.sleep(0.1)",
+              "  if select.select([term], [], [], 0.2)[0]: os.read(term, 4096)",
+              '  os.write(term, cmd + b"\\n")',
+              '  out = b""; end = time.monotonic() + 3',
+              "  while time.monotonic() < end and select.select([term], [], [], max(0, end - time.monotonic()))[0]:",
+              "    out += os.read(term, 65536)",
+              '    if b"@@OG-INSTALL-READY" in out: break',
+              '  sys.exit(0 if b"@@OG-INSTALL-READY" in out else 1)',
+              "finally:",
+              "  os.kill(pid, signal.SIGHUP); os.close(term); os.waitpid(pid, 0)",
+            ].join("\n");
+            const ptyRes = spawnSync("python3", ["-B", "-c", ptyScript], {
+              input: buildCliInstallCommand(false, packed.payload.sha256),
+              env: isolatedEnv(fakeHome),
+              encoding: "utf8",
+              timeout: 15_000,
+            });
+            expect(ptyRes.status, ptyRes.stderr).toBe(0);
+          }
+        }
 
-      // 2. Reinstall over managed shim succeeds cleanly without SHIM-PRESERVED
-      const managedReinstall = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
-      expect(managedReinstall.status).toBe(0);
-      expect(managedReinstall.stdout).toContain("@@OG-INSTALL-OK");
-      expect(managedReinstall.stdout).not.toContain("SHIM-PRESERVED");
+        const runUnixInstaller = (homeDir: string, expectedSha: string, b64Body: string) => {
+          const cmd = buildCliInstallCommand(false, expectedSha);
+          const input = `@@OG-PAYLOAD-BEGIN\n${b64Body}\n@@OG-PAYLOAD-END\n`;
+          return spawnSync("sh", ["-c", cmd], {
+            env: isolatedEnv(homeDir),
+            input,
+            encoding: "utf8",
+            timeout: 30_000,
+          });
+        };
 
-      // 3. Unmanaged regular file at ~/.local/bin/owlgate must NOT be overwritten
-      const customContent = "#!/bin/sh\necho custom-user-owlgate\n";
-      writeFileSync(shimPath, customContent, { encoding: "utf8", mode: 0o755 });
-      const preservedFile = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
-      expect(preservedFile.status).toBe(0);
-      expect(preservedFile.stdout).toContain("@@OG-INSTALL-OK SHIM-PRESERVED");
-      expect(readFileSync(shimPath, "utf8")).toBe(customContent);
+        // 1. Fresh install writes bundled files, verifies SHA-256, and creates marker-tagged executable shim
+        const fresh = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
+        expect(fresh.status, fresh.stderr).toBe(0);
+        expect(fresh.stdout).toContain("@@OG-INSTALL-READY");
+        expect(fresh.stdout).toContain("@@OG-INSTALL-OK");
+        expect(fresh.stdout).not.toContain("SHIM-PRESERVED");
 
-      // 4. Symlink at ~/.local/bin/owlgate must NOT be overwritten even if target contains marker
-      const externalTarget = join(fakeHome, "external-marked.sh");
-      writeFileSync(externalTarget, "#!/bin/sh\n# owlgate-plugin-shim\necho external\n", "utf8");
-      rmSync(shimPath, { force: true });
-      symlinkSync(externalTarget, shimPath);
-      const preservedLink = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
-      expect(preservedLink.status).toBe(0);
-      expect(preservedLink.stdout).toContain("@@OG-INSTALL-OK SHIM-PRESERVED");
-      expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
-      expect(readlinkSync(shimPath)).toBe(externalTarget);
+        const shimPath = join(fakeHome, ".local", "bin", "owlgate");
+        const shareRoot = join(fakeHome, ".local", "share", "owlgate");
+        expect(existsSync(join(shareRoot, "bin", "owlgate.mjs"))).toBe(true);
+        expect(existsSync(join(shareRoot, "bin", "owlgate.bundle.mjs"))).toBe(true);
+        expect(existsSync(join(shareRoot, "policy", "default.yaml"))).toBe(true);
+        expect(existsSync(join(shareRoot, "policy", "l2-rules.yaml"))).toBe(true);
+        expect(existsSync(join(shareRoot, "prompts", "reviewer.md"))).toBe(true);
+        expect(readFileSync(shimPath, "utf8")).toContain("# owlgate-plugin-shim");
+        expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
 
-      // 5. Corrupted payload fails SHA-256 check, leaves no staging dir, and does not alter existing files
-      const tamperedB64 = `AAAA${packed.payload.base64.slice(4)}`;
-      const tampered = runUnixInstaller(fakeHome, packed.payload.sha256, tamperedB64);
-      expect(tampered.status).not.toBe(0);
-      expect(tampered.stdout).toContain("@@OG-INSTALL-ERR");
-      expect(tampered.stdout).toContain("SHA-256 mismatch");
-      expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-"))).toEqual([]);
-      expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
+        // Installed shim executes and reports the exact bundled CLI version
+        const verOut = execFileSync(shimPath, ["version", "--json"], { encoding: "utf8" });
+        const verParsed = JSON.parse(verOut) as { ok?: boolean; data?: { version?: string } };
+        expect(verParsed.ok).toBe(true);
+        expect(verParsed.data?.version).toBe(PLUGIN_VERSION);
 
-      // 6. Local installer guards unmanaged files and symlinks on both POSIX and Windows
+        // 2. Reinstall over managed shim succeeds cleanly without SHIM-PRESERVED
+        const managedReinstall = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
+        expect(managedReinstall.status).toBe(0);
+        expect(managedReinstall.stdout).toContain("@@OG-INSTALL-OK");
+        expect(managedReinstall.stdout).not.toContain("SHIM-PRESERVED");
+
+        // 3. Unmanaged regular file at ~/.local/bin/owlgate must NOT be overwritten,
+        //    AND F3: buildPairedEnvCommand must run the synced CLI rather than the preserved old PATH shim
+        writeFileSync(shimPath, customContent, { encoding: "utf8", mode: 0o755 });
+        const preservedFile = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
+        expect(preservedFile.status).toBe(0);
+        expect(preservedFile.stdout).toContain("@@OG-INSTALL-OK SHIM-PRESERVED");
+        expect(readFileSync(shimPath, "utf8")).toBe(customContent);
+
+        const pairedRun = spawnSync("sh", ["-c", buildPairedEnvCommand(["version"], false)], {
+          env: isolatedEnv(fakeHome),
+          encoding: "utf8",
+          timeout: 15_000,
+        });
+        expect(pairedRun.status, pairedRun.stderr).toBe(0);
+        const extracted = extractMarkedCliJson(pairedRun.stdout.split(/\r?\n/));
+        expect(extracted.ok).toBe(true);
+        if (extracted.ok) {
+          const parsedVer = JSON.parse(extracted.jsonText) as { ok?: boolean; data?: { version?: string } };
+          expect(parsedVer.ok).toBe(true);
+          expect(parsedVer.data?.version).toBe(PLUGIN_VERSION);
+        }
+
+        // 4. Symlink at ~/.local/bin/owlgate must NOT be overwritten even if target contains marker
+        const externalTarget = join(fakeHome, "external-marked.sh");
+        writeFileSync(externalTarget, "#!/bin/sh\n# owlgate-plugin-shim\necho external\n", "utf8");
+        rmSync(shimPath, { force: true });
+        symlinkSync(externalTarget, shimPath);
+        const preservedLink = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
+        expect(preservedLink.status).toBe(0);
+        expect(preservedLink.stdout).toContain("@@OG-INSTALL-OK SHIM-PRESERVED");
+        expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
+        expect(readlinkSync(shimPath)).toBe(externalTarget);
+
+        // 5. Corrupted payload fails SHA-256 check, leaves no staging/backup dir, and does not alter existing files
+        const tamperedB64 = `AAAA${packed.payload.base64.slice(4)}`;
+        const tampered = runUnixInstaller(fakeHome, packed.payload.sha256, tamperedB64);
+        expect(tampered.status).not.toBe(0);
+        expect(tampered.stdout).toContain("@@OG-INSTALL-ERR");
+        expect(tampered.stdout).toContain("SHA-256 mismatch");
+        expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
+        expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
+
+        // 6. F5: Atomic swap prevents split-version installs when a target path (e.g. prompts) is occupied by a file
+        const atomicHome = join(fakeHome, "atomic-home");
+        const atomicShare = join(atomicHome, ".local", "share", "owlgate");
+        mkdirSync(join(atomicShare, "bin"), { recursive: true });
+        const oldBundlePath = join(atomicShare, "bin", "owlgate.bundle.mjs");
+        writeFileSync(oldBundlePath, "old-bundle-content", "utf8");
+        writeFileSync(join(atomicShare, "prompts"), "occupied-file", "utf8");
+        const failedSwap = runUnixInstaller(atomicHome, packed.payload.sha256, packed.payload.base64);
+        expect(failedSwap.status).not.toBe(0);
+        expect(failedSwap.stdout).toContain("@@OG-INSTALL-ERR");
+        expect(readFileSync(oldBundlePath, "utf8")).toBe("old-bundle-content");
+        expect(readFileSync(join(atomicShare, "prompts"), "utf8")).toBe("occupied-file");
+        expect(readdirSync(atomicShare).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
+      } else {
+        // F1: On Windows CI, execute the native Windows PowerShell installer against an isolated LOCALAPPDATA
+        const winEnv = isolatedEnv(fakeHome);
+        const cmd = buildCliInstallCommand(true, packed.payload.sha256);
+        const winRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], {
+          env: winEnv,
+          input: `@@OG-PAYLOAD-BEGIN\r\n${packed.payload.base64}\r\n@@OG-PAYLOAD-END\r\n`,
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        expect(winRun.status, winRun.stderr).toBe(0);
+        expect(winRun.stdout).toContain("@@OG-INSTALL-OK");
+        const winRoot = join(winEnv.LOCALAPPDATA, "owlgate");
+        expect(existsSync(join(winRoot, "bin", "owlgate.mjs"))).toBe(true);
+        expect(readFileSync(join(winRoot, "owlgate.cmd"), "utf8")).toContain("rem owlgate-plugin-shim");
+      }
+
+      // 7. Local installer guards unmanaged files, substring-only wrappers (F6), and migrates legacy Windows shims (F7)
       const localHome = join(fakeHome, "local-home");
       mkdirSync(localHome, { recursive: true });
       const posixFresh = ensureLocalCliAutoInstalled(process.cwd(), localHome, "linux", process.execPath);
       expect(posixFresh.created).toBe(true);
+      expect(posixFresh.preserved).toBeUndefined();
       expect(readFileSync(posixFresh.installedPath!, "utf8")).toContain("# owlgate-plugin-shim");
 
       writeFileSync(posixFresh.installedPath!, customContent, "utf8");
       const posixGuarded = ensureLocalCliAutoInstalled(process.cwd(), localHome, "linux", process.execPath);
       expect(posixGuarded.created).toBe(false);
+      expect(posixGuarded.preserved).toBe(true);
       expect(readFileSync(posixFresh.installedPath!, "utf8")).toBe(customContent);
 
       const prevLocalAppData = process.env["LOCALAPPDATA"];
@@ -580,24 +677,38 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winFresh.created).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toContain("rem owlgate-plugin-shim");
 
-        const customCmd = "@echo off\r\necho custom-win-owlgate\r\n";
-        writeFileSync(winFresh.installedPath!, customCmd, "utf8");
+        // F6: Wrapper merely referencing a path containing "owlgate-plugin-shim" without the exact comment line must be preserved
+        const trickyWrapper = '@echo off\r\ncall "%USERPROFILE%\\tools\\owlgate-plugin-shim.cmd" %*\r\n';
+        writeFileSync(winFresh.installedPath!, trickyWrapper, "utf8");
         const winGuarded = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\node\\node.exe");
         expect(winGuarded.created).toBe(false);
-        expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(customCmd);
+        expect(winGuarded.preserved).toBe(true);
+        expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(trickyWrapper);
+
+        // F7: Legacy v1.1.1 plugin-generated Windows launcher IS safely migrated to the marked format
+        const legacyLauncher =
+          '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Old/Orca.exe" "C:/OldPlugin/bin/owlgate.mjs" %*\r\n';
+        writeFileSync(winFresh.installedPath!, legacyLauncher, "utf8");
+        const winMigrated = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\New\\Orca.exe");
+        expect(winMigrated.created).toBe(true);
+        expect(winMigrated.preserved).toBeUndefined();
+        const migratedText = readFileSync(winFresh.installedPath!, "utf8");
+        expect(migratedText).toContain("rem owlgate-plugin-shim");
+        expect(migratedText).toContain("C:\\New\\Orca.exe");
       } finally {
         if (prevLocalAppData === undefined) delete process.env["LOCALAPPDATA"];
         else process.env["LOCALAPPDATA"] = prevLocalAppData;
       }
 
-      // 7. End-to-end installCliOnPairedEnv chunked transport over fake orca CLI
-      const fakeOrcaDir = join(fakeHome, "fake-orca");
-      const stateFile = join(fakeOrcaDir, "state.json");
-      const fakeOrcaBin = join(fakeOrcaDir, "fake-orca.mjs");
-      mkdirSync(fakeOrcaDir, { recursive: true });
-      writeFileSync(
-        fakeOrcaBin,
-        `#!/usr/bin/env node
+      // 8. End-to-end installCliOnPairedEnv chunked transport over fake orca CLI (POSIX only where executable .mjs shebang runs directly)
+      if (process.platform !== "win32") {
+        const fakeOrcaDir = join(fakeHome, "fake-orca");
+        const stateFile = join(fakeOrcaDir, "state.json");
+        const fakeOrcaBin = join(fakeOrcaDir, "fake-orca.mjs");
+        mkdirSync(fakeOrcaDir, { recursive: true });
+        writeFileSync(
+          fakeOrcaBin,
+          `#!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const statePath = ${JSON.stringify(stateFile)};
@@ -629,28 +740,29 @@ if (args[0] === "worktree" && args[1] === "list") {
   console.log(JSON.stringify({ ok: true }));
 }
 `,
-        { encoding: "utf8", mode: 0o755 },
-      );
-      chmodSync(fakeOrcaBin, 0o755);
+          { encoding: "utf8", mode: 0o755 },
+        );
+        chmodSync(fakeOrcaBin, 0o755);
 
-      const syncRes = await installCliOnPairedEnv("MockEnv", {
-        orcaBin: fakeOrcaBin,
-        pluginRoot: process.cwd(),
-        chunkSize: 16_000,
-      });
-      expect(syncRes.ok).toBe(true);
-      expect(syncRes.message).toContain(`v${PLUGIN_VERSION}`);
-      const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as {
-        command: string;
-        sent: string[];
-        closed: boolean;
-      };
-      expect(recorded.command).not.toContain("raw.githubusercontent.com");
-      expect(recorded.command).toContain(packed.payload.sha256);
-      expect(recorded.sent[0]).toBe("@@OG-PAYLOAD-BEGIN");
-      expect(recorded.sent[recorded.sent.length - 1]).toBe("@@OG-PAYLOAD-END");
-      expect(recorded.sent.slice(1, -1).join("")).toBe(packed.payload.base64);
-      expect(recorded.closed).toBe(true);
+        const syncRes = await installCliOnPairedEnv("MockEnv", {
+          orcaBin: fakeOrcaBin,
+          pluginRoot: process.cwd(),
+          chunkSize: 16_000,
+        });
+        expect(syncRes.ok).toBe(true);
+        expect(syncRes.message).toContain(`v${PLUGIN_VERSION}`);
+        const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as {
+          command: string;
+          sent: string[];
+          closed: boolean;
+        };
+        expect(recorded.command).not.toContain("raw.githubusercontent.com");
+        expect(recorded.command).toContain(packed.payload.sha256);
+        expect(recorded.sent[0]).toBe("@@OG-PAYLOAD-BEGIN");
+        expect(recorded.sent[recorded.sent.length - 1]).toBe("@@OG-PAYLOAD-END");
+        expect(recorded.sent.slice(1, -1).join("")).toBe(packed.payload.base64);
+        expect(recorded.closed).toBe(true);
+      }
     } finally {
       rmSync(fakeHome, { recursive: true, force: true });
     }

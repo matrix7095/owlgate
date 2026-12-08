@@ -106,20 +106,23 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) is an interactive control panel 
   - **Paired remote Windows** (created only when you explicitly install/sync the CLI on that paired host):
     - `%LOCALAPPDATA%\owlgate\`: synced bundled CLI (`bin/`), default policies (`policy/`), prompt templates (`prompts/`), and marker-guarded `owlgate.cmd`.
   - **Per-repository files** (created only when you run `owlgate init` or save policy settings):
-    - `.owlgate/policy.yaml` and `.git/hooks/pre-push`.
+    - `.owlgate/policy.yaml`, and either `.git/hooks/pre-push` or an `owlgate` command entry (`run: owlgate check-push --stdin`) under `pre-push:` in `lefthook.yml` when Lefthook is used.
 
 ### Uninstalling & Cleaning Up
 
 1. Uninstall the plugin from Orca (`orca plugin uninstall owlgate` or via the Orca Plugins UI).
-2. Remove the plugin-managed PATH shim, synced CLI files, and optional state/logs on your local machine (and on any paired remote host where you installed the CLI):
+2. Remove only the plugin-managed PATH shim (after verifying it is a regular file containing the ownership marker, never deleting symlinks or unmanaged binaries), OwlGate's synced subdirectories, and optional state/logs on your local machine (and on any paired remote host where you installed the CLI):
 
 **Linux / macOS:**
 
 ```bash
-# Remove the PATH shim only if it was created by the OwlGate plugin
-grep -q 'owlgate-plugin-shim' ~/.local/bin/owlgate 2>/dev/null && rm -f ~/.local/bin/owlgate
-# Remove paired-host synced CLI/policy files (if present)
-rm -rf ~/.local/share/owlgate
+# Remove the PATH shim only if it is a regular file (not a symlink) owned by OwlGate
+if [ -f ~/.local/bin/owlgate ] && [ ! -L ~/.local/bin/owlgate ] && grep -Fxq '# owlgate-plugin-shim' ~/.local/bin/owlgate; then
+  rm -f ~/.local/bin/owlgate
+fi
+# Remove paired-host synced CLI/policy/prompt subdirectories and empty parent directory
+rm -rf ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts
+rmdir ~/.local/share/owlgate 2>/dev/null || true
 # Optional: remove local SQLite review state and exported diagnostic logs
 rm -rf ~/.local/state/owlgate
 ```
@@ -127,13 +130,31 @@ rm -rf ~/.local/state/owlgate
 **Windows (PowerShell):**
 
 ```powershell
-# Remove the plugin-managed shim and synced CLI/policy files
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\owlgate"
+# Remove owlgate.cmd only if it is a regular file (not a symlink) containing the ownership comment
+$ogDir = Join-Path $env:LOCALAPPDATA "owlgate"
+$shim = Join-Path $ogDir "owlgate.cmd"
+if (Test-Path -LiteralPath $shim -PathType Leaf) {
+  $item = Get-Item -LiteralPath $shim -Force
+  if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    if ((Get-Content -LiteralPath $shim) -contains 'rem owlgate-plugin-shim') {
+      Remove-Item -LiteralPath $shim -Force
+    }
+  }
+}
+# Remove paired-host synced subdirectories and remove the parent directory only if now empty
+foreach ($sub in 'bin', 'policy', 'prompts') {
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $ogDir $sub)
+}
+if ((Test-Path -LiteralPath $ogDir) -and -not (Get-ChildItem -LiteralPath $ogDir -Force)) {
+  Remove-Item -LiteralPath $ogDir -Force
+}
 # Optional: remove local SQLite review state and exported diagnostic logs
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 
-3. Optionally remove `.owlgate/policy.yaml` and the OwlGate `pre-push` hook from repositories where you ran `owlgate init`.
+3. In repositories where you ran `owlgate init`, optionally remove `.owlgate/policy.yaml` and clean up the push hook:
+   - If the repository uses **Lefthook** (`lefthook.yml`), remove only the `owlgate` (`run: owlgate check-push --stdin`) command entry under `pre-push:` while keeping your other hooks intact (and re-run `lefthook install` if needed).
+   - Otherwise, remove `.git/hooks/pre-push` only if it invokes `owlgate check-push` (or remove only the `owlgate` line if you share the hook with other checks).
 
 ## Documentation
 
