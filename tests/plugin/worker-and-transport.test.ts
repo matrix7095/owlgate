@@ -2723,6 +2723,200 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(firstBootFail.cliVersion).toBe("1.7.0");
       expect(firstBootFail.policy.source).toBe("global");
       expect(firstBootFail.policy.enforce).toBe(false);
+
+      // 10. Hardening regressions:
+      // 10a. Unreadable/directory repo policy (.owlgate/policy.yaml is a directory) + invalid global policy YAML never crashes `status --all --include-policy`
+      const badRepoDir = join(tmpDir, "bad-repo");
+      mkdirSync(join(badRepoDir, ".owlgate", "policy.yaml"), { recursive: true });
+      const badGlobalPath = join(tmpDir, "bad-global.yaml");
+      writeFileSync(badGlobalPath, "enforce: [unterminated\n", "utf8");
+      const badStatusOut = handleV1Status(
+        parseCliArgs(["status", "--all", "--include-policy", "--repo", badRepoDir, "--json"]),
+        { cwd: badRepoDir, v1DbPath: join(tmpDir, "bad-status.sqlite"), env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: badGlobalPath } },
+        "1.7.1",
+      );
+      expect(badStatusOut.exitCode).toBe(0);
+      expect(badStatusOut.output.ok).toBe(true);
+      const badGlobalPayload = badStatusOut.output.data?.["globalPolicy"] as {
+        ok?: boolean;
+        hashes?: { global?: string | null; repo?: string | null };
+      } | undefined;
+      expect(badGlobalPayload?.ok).toBe(false);
+      expect(typeof badGlobalPayload?.hashes?.global).toBe("string");
+      expect(badGlobalPayload?.hashes?.repo).toBeNull();
+
+      // 10b. Transient `unavailable` / `null` from terminal.sendText NEVER permanently poisons hostApiSendTextUnsupported and NEVER replays write commands
+      let transCreates = 0;
+      let transSends = 0;
+      let transCliSpawns = 0;
+      let transSendMode: "ok" | "unavailable" | "null" = "ok";
+      const transLines = new Map<string, string[]>();
+      const transApi: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-tr", path: "/r", hostId: "runtime:rt-tr" }] };
+          if (method === "terminal.create") {
+            const tid = `tr-${++transCreates}`;
+            const cmd = String(params?.["command"] ?? "");
+            if (cmd) {
+              const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+              transLines.set(tid, makeOkB64(nonce, "1.7.1"));
+            } else {
+              transLines.set(tid, []);
+            }
+            return { terminalId: tid };
+          }
+          if (method === "terminal.sendText") {
+            transSends += 1;
+            if (transSendMode === "unavailable") throw new Error("remote runtime unavailable");
+            if (transSendMode === "null") return null;
+            const tid = String(params?.["terminalId"] ?? "");
+            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
+            transLines.set(tid, [...(transLines.get(tid) ?? []), ...makeOkB64(nonce, "1.7.1")]);
+            return { accepted: true };
+          }
+          if (method === "terminal.read") return { lines: transLines.get(String(params?.["terminalId"] ?? "")) ?? [], truncated: false };
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      // Warm reusable terminal
+      expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1 })).ok).toBe(true);
+      expect(transCreates).toBe(1);
+      // Transient `unavailable` on write command MUST abort without recreating/replaying AND must not poison sendText
+      transSendMode = "unavailable";
+      const transWrite = await runCliOnPairedEnv("TransHost", ["presence", "resting"], {
+        hostApi: transApi,
+        runtimeId: "rt-tr",
+        pollIntervalMs: 1,
+        runJson: async () => { transCliSpawns += 1; return { ok: true }; },
+      });
+      expect(transWrite.ok).toBe(false);
+      expect(transCreates).toBe(1);
+      expect(transCliSpawns).toBe(0);
+      // Cold-create transient `unavailable` on write command MUST also abort without one-shot replay
+      const transWriteCold = await runCliOnPairedEnv("TransHost", ["presence", "resting"], {
+        hostApi: transApi,
+        runtimeId: "rt-tr",
+        pollIntervalMs: 1,
+        runJson: async () => { transCliSpawns += 1; return { ok: true }; },
+      });
+      expect(transWriteCold.ok).toBe(false);
+      expect(transCreates).toBe(2); // only the initial empty create; NO one-shot command create!
+      expect(transCliSpawns).toBe(0);
+      // Transient `null` on read-only falls back for that call only without permanently disabling sendText
+      transSendMode = "null";
+      expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1 })).ok).toBe(true);
+      // After recovery, terminal.sendText reuse still works (`mode: "send"` on second call, 0 extra creates!)
+      transSendMode = "ok";
+      const recDiags: RemoteExecDiag[] = [];
+      expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1, onExecDiag: (d) => recDiags.push(d) })).ok).toBe(true);
+      const createsAfterFirstRec = transCreates;
+      expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1, onExecDiag: (d) => recDiags.push(d) })).ok).toBe(true);
+      expect(transCreates).toBe(createsAfterFirstRec);
+      expect(recDiags[1]?.mode).toBe("send");
+
+      // 10c. listModelsViaOrca after deactivate does NOT fall through to CLI subprocesses
+      let deactivatedModelCliCalls = 0;
+      await clearSyncTerminals({ close: false, deactivate: true });
+      const deactModels = await listModelsViaOrca(
+        "TransHost",
+        "orca",
+        async () => { deactivatedModelCliCalls += 1; return { ok: true }; },
+        { hostApi: transApi, runtimeId: "rt-tr" },
+      );
+      expect(deactModels.models).toEqual([]);
+      expect(deactivatedModelCliCalls).toBe(0);
+      activateSyncTerminals();
+
+      // 10d. finishConfigMutation when post-save buildSnapshotForHost returns dataStale=true never returns stale pre-save globalPolicy
+      let staleSaveMode: "reload_ok" | "reload_fail" = "reload_ok";
+      let staleSnapshotFail = false;
+      const stalePosts: unknown[] = [];
+      const staleHandlers = new Map<string, (req?: unknown) => unknown>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "stale-mut.sqlite"),
+        discoverHosts: async () => ({ hosts: merged }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/owlgate", name: "owlgate" }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              if (staleSnapshotFail) return { ok: false, output: null, error: "transient snapshot timeout" };
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "1.7.1",
+                    presence: "online",
+                    paused: false,
+                    reviewers: [],
+                    oracles: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: "h-old", repo: null }, policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, oracle: { candidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }] }, reviewer: { candidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] } } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-old", hashes: { global: "h-old", repo: null }, layer: { enforce: true } },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true } } };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              if (staleSaveMode === "reload_fail") return { ok: false, output: null, error: "config show unreachable" };
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-new", hashes: { global: "h-new", repo: null }, layer: { enforce: false } },
+                },
+              };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { staleHandlers.set(m, fn as (req?: unknown) => unknown); }, post: (_e, p) => { stalePosts.push(p); } },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      // Seed lastGoodSnapshot with enforce=true, hash=h-old
+      await staleHandlers.get("v1.snapshot")!({ hostId: "env:Gcp" });
+      staleSnapshotFail = true;
+      stalePosts.length = 0;
+      // Case A: post-save snapshot fails (dataStale=true) but direct config show succeeds -> returns fresh h-new / enforce=false!
+      const staleSaveOk = (await staleHandlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "global",
+        expectHash: "h-old",
+        patch: { enforce: false },
+      })) as { ok: boolean; policy?: { enforce: boolean; hashes?: { global: string | null } }; snapshot?: { globalPolicy?: { enforce: boolean } } };
+      expect(staleSaveOk.ok).toBe(true);
+      expect(staleSaveOk.policy?.enforce).toBe(false);
+      expect(staleSaveOk.policy?.hashes?.global).toBe("h-new");
+      expect(staleSaveOk.snapshot?.globalPolicy?.enforce).toBe(false);
+      expect(stalePosts).toHaveLength(1);
+      // Case B: BOTH post-save snapshot and config show fail -> omits policy, strips stale globalPolicy, does NOT post stale snapshot!
+      staleSaveMode = "reload_fail";
+      stalePosts.length = 0;
+      const staleSaveDegraded = (await staleHandlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "global",
+        expectHash: "h-new",
+        patch: { enforce: false },
+      })) as { ok: boolean; policy?: unknown; snapshot?: { dataStale?: boolean; globalPolicy?: unknown } };
+      expect(staleSaveDegraded.ok).toBe(true);
+      expect(staleSaveDegraded.policy).toBeUndefined();
+      expect(staleSaveDegraded.snapshot?.dataStale).toBe(true);
+      expect(staleSaveDegraded.snapshot?.globalPolicy).toBeUndefined();
+      expect(stalePosts).toHaveLength(0);
     } finally {
       await clearSyncTerminals({ close: false });
       activateSyncTerminals();

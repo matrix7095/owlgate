@@ -15719,27 +15719,37 @@ function buildRemoteModelsProbeCommand(isWindows, nonce) {
 }
 async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}) {
   if (environment && hostCtx.hostApi) {
+    if (syncTransportDeactivated) return { models: [] };
+    const startEpoch = syncTerminalEpoch;
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, environment, hostCtx.envId, 1e4, {
       runtimeId: hostCtx.runtimeId ?? null
     });
+    if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) return { models: [] };
     if (viaHost.ok) {
       const attemptProbe = async (reuse) => {
         const nonce = randomBytes(4).toString("hex");
         const rawCmd = buildRemoteModelsProbeCommand(viaHost.wt.isWindows, nonce);
         const hostCmd = viaHost.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
         if (!hostCmd) return null;
-        const res = await enqueueEnvCommand(
-          environment,
-          () => runPairedTerminalViaHostApi(hostCtx.hostApi, environment, viaHost.wt, "[owlgate \xB7 sync]", hostCmd, {
+        const res = await enqueueEnvCommand(environment, () => {
+          if (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) {
+            return Promise.resolve({
+              ok: false,
+              fallback: false,
+              error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u63A2\u6D4B\u6A21\u578B\u3002",
+              metrics: { mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: 0, spawns: 0 }
+            });
+          }
+          return runPairedTerminalViaHostApi(hostCtx.hostApi, environment, viaHost.wt, "[owlgate \xB7 sync]", hostCmd, {
             timeoutMs: 6e4,
             pollIntervalMs: 200,
-            startEpoch: syncTerminalEpoch,
+            startEpoch,
             isReadOnly: true,
             reuse,
             isDone: (lines) => isMarkedCommandDone(lines, nonce)
-          })
-        );
-        if (!res.ok) return null;
+          });
+        });
+        if (!res.ok) return !res.fallback && (syncTransportDeactivated || syncTerminalEpoch !== startEpoch) ? { aborted: true } : null;
         const ext = extractMarkedCliJson(res.lines, { nonce, truncated: res.truncated });
         if (!ext.ok) {
           if (!ext.cliMissing) closeSyncTerminalForEnv(environment);
@@ -15765,13 +15775,16 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
         }
       };
       const first = await attemptProbe(true);
+      if (first && "aborted" in first && first.aborted) return { models: [] };
       if (first && "result" in first && first.result) return first.result;
       if (first && "retryBroken" in first && first.retryBroken) {
         const second = await attemptProbe(true);
+        if (second && "aborted" in second && second.aborted) return { models: [] };
         if (second && "result" in second && second.result) return second.result;
       }
     }
   }
+  if (syncTransportDeactivated) return { models: [] };
   const envArgs = environment ? ["--environment", environment] : [];
   let targetAgents = FALLBACK_GATE_AGENTS;
   const warnings = [];
@@ -16162,6 +16175,10 @@ function isHostApiUnsupportedError(err) {
   const detail = extractExecErrorDetail(err).toLowerCase();
   return /not_permitted|method_not_found|unsupported|unknown method|invalid_params|capability|permission|not supported|unavailable/.test(detail);
 }
+function isPermanentHostApiMethodUnsupportedError(err) {
+  const detail = extractExecErrorDetail(err).toLowerCase();
+  return /not_permitted|method_not_found|unsupported|unknown method|capability|permission|not supported/.test(detail);
+}
 function isConfirmedHostApiHandleGoneError(err) {
   if (!err || typeof err !== "object") return false;
   const e = err;
@@ -16240,7 +16257,6 @@ async function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command,
         invalidateHostApiWorkspaceCache();
         hostApiSyncTerminals.delete(envName);
         closeTerm(cached.terminalId);
-        if (sent == null) hostApiSendTextUnsupported.add(hostApi);
         mode = "recreate";
       } else {
         invalidateHostApiWorkspaceCache();
@@ -16259,7 +16275,7 @@ async function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command,
       hostApiSyncTerminals.delete(envName);
       if (isConfirmedHostApiHandleGoneError(err)) {
         mode = "recreate";
-      } else if (isHostApiUnsupportedError(err)) {
+      } else if (isPermanentHostApiMethodUnsupportedError(err)) {
         hostApiSendTextUnsupported.add(hostApi);
         closeTerm(cached.terminalId);
         mode = "recreate";
@@ -16338,7 +16354,6 @@ async function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command,
         } else if (sent && typeof sent === "object" && sent.accepted === false || opts.isReadOnly) {
           invalidateHostApiWorkspaceCache();
           closeTerm(created.terminalId);
-          if (sent == null) hostApiSendTextUnsupported.add(hostApi);
           needOneShotFallback = true;
         } else {
           invalidateHostApiWorkspaceCache();
@@ -16354,7 +16369,7 @@ async function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command,
         stageMs += Date.now() - tSend;
         invalidateHostApiWorkspaceCache();
         closeTerm(created.terminalId);
-        if (isHostApiUnsupportedError(err)) {
+        if (isPermanentHostApiMethodUnsupportedError(err)) {
           hostApiSendTextUnsupported.add(hostApi);
           needOneShotFallback = true;
         } else if (isConfirmedHostApiHandleGoneError(err)) {
@@ -20057,16 +20072,56 @@ function createPluginWorker(deps = {}) {
       return { targetHost, parsed, scope, repoRoot };
     };
     const finishConfigMutation = async (ctx, res, okMsg, failMsg) => {
-      if (!res.ok) {
-        if (!res.conflict) return { ok: false, error: res.error ?? failMsg };
-        const snapshot2 = await buildSnapshotForHost({ hostId: ctx.targetHost, ...ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}, force: true });
-        const reloadedPolicy = ctx.scope === "global" ? snapshot2.globalPolicy ?? (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null)).policy : ctx.repoRoot ? snapshot2.policy : (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot)).policy;
-        return { ok: false, conflict: true, error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6", policy: reloadedPolicy, snapshot: snapshot2 };
-      }
+      if (!res.ok && !res.conflict) return { ok: false, error: res.error ?? failMsg };
       const snapshot = await buildSnapshotForHost({ hostId: ctx.targetHost, ...ctx.repoRoot ? { repoRoot: ctx.repoRoot } : {}, force: true });
-      const latestPolicy = ctx.scope === "global" ? snapshot.globalPolicy ?? (await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null)).policy : snapshot.policy;
-      orca.panels.post("v1.snapshot.updated", snapshot);
-      return { ok: true, message: okMsg, policy: latestPolicy, snapshot };
+      const snapshotFresh = !snapshot.dataStale && !snapshot.cliMissing;
+      let resolvedPolicy;
+      let effectiveSnapshot = snapshot;
+      if (snapshotFresh) {
+        if (ctx.scope === "global") {
+          if (snapshot.globalPolicy) {
+            resolvedPolicy = snapshot.globalPolicy;
+          } else {
+            const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "global", null);
+            if (reloaded.ok && reloaded.policy.source !== "error") {
+              resolvedPolicy = reloaded.policy;
+              effectiveSnapshot = { ...snapshot, globalPolicy: reloaded.policy };
+            }
+          }
+        } else if (ctx.repoRoot && snapshot.repoRoot === ctx.repoRoot) {
+          resolvedPolicy = snapshot.policy;
+        } else {
+          const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+          if (reloaded.ok && reloaded.policy.source !== "error") resolvedPolicy = reloaded.policy;
+        }
+      } else {
+        const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+        if (reloaded.ok && reloaded.policy.source !== "error") {
+          resolvedPolicy = reloaded.policy;
+          effectiveSnapshot = ctx.scope === "global" ? { ...snapshot, globalPolicy: reloaded.policy } : ctx.repoRoot && snapshot.repoRoot === ctx.repoRoot ? { ...snapshot, policy: reloaded.policy } : snapshot;
+        } else if (snapshot.globalPolicy) {
+          const { globalPolicy: _staleGlobal, ...withoutStaleGlobal } = snapshot;
+          effectiveSnapshot = withoutStaleGlobal;
+        }
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          conflict: true,
+          error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6",
+          ...resolvedPolicy ? { policy: resolvedPolicy } : {},
+          snapshot: effectiveSnapshot
+        };
+      }
+      if (snapshotFresh || resolvedPolicy) {
+        orca.panels.post("v1.snapshot.updated", effectiveSnapshot);
+      }
+      return {
+        ok: true,
+        message: okMsg,
+        ...resolvedPolicy ? { policy: resolvedPolicy } : {},
+        snapshot: effectiveSnapshot
+      };
     };
     orca.panels.handle("v1.config.show", async (req) => {
       const ctx = await resolveConfigContext(req);

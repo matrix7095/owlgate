@@ -2410,4 +2410,111 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("avoids duplicate diagnostics.list on cached System-tab host switches, refreshes cold-hydrated models on Review tab return, and preserves saved draft when post-save snapshot is stale", async () => {
+    const basePol = {
+      source: "global" as const,
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      hashes: { global: "h-1", repo: null },
+      review: {
+        reviewer_family: "prefer_cross" as const,
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    };
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false, platform: "darwin" },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false, platform: "linux" },
+    ];
+    const mkSnap = (hostId: string, repoRoot: string, pol = basePol): V1PanelSnapshot => ({
+      hostId,
+      hosts,
+      repos: [{ path: repoRoot, name: "repo" }],
+      repoRoot,
+      pluginVersion: "1.7.1",
+      cliVersion: "1.7.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: pol,
+      globalPolicy: pol,
+      refreshedAt: "2026-12-08T10:00:00Z",
+    });
+    const diagCalls: string[] = [];
+    const liveModelCalls: string[] = [];
+    const h = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-loc", repoRoot: "/loc" }),
+      "v1.snapshot": (p) => {
+        const req = (p ?? {}) as { hostId?: string };
+        return req.hostId === "env:Gcp" ? mkSnap("env:Gcp", "/gcp") : mkSnap("local", "/loc");
+      },
+      "diagnostics.list": (p) => {
+        const hostId = String((p as { hostId?: string } | undefined)?.hostId ?? "local");
+        diagCalls.push(hostId);
+        return { hostId, entries: [{ at: "2026-12-08T10:00:00Z", level: "info", event: "ping", hostId, detail: "ok" }], reportText: `log:${hostId}` };
+      },
+      "v1.models.list": (p) => {
+        const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+        const hostId = req.hostId ?? "local";
+        if (req.cachedOnly) {
+          return { ok: true, hostId, models: [{ id: "codex/old-model", agent: "codex", model: "old-model", family: "openai", efforts: ["high"] }], cached: true };
+        }
+        liveModelCalls.push(hostId);
+        return { ok: true, hostId, models: [{ id: "codex/fresh-model", agent: "codex", model: "fresh-model", family: "openai", efforts: ["high"] }] };
+      },
+      "v1.config.save": () => ({
+        ok: true,
+        message: "保存成功",
+        // Post-save snapshot failed -> stale pre-save snapshot without fresh policy
+        snapshot: { ...mkSnap("env:Gcp", "/gcp", basePol), dataStale: true, hostError: "snapshot timeout", globalPolicy: undefined },
+      }),
+    });
+    const flush = async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    };
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    // Open Settings -> switch to System tab -> switch to env:Gcp (first visit populates cachedDiagByHost)
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "settings")[0]!.props["onPress"] as () => void)();
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    await flush();
+
+    // Switch local -> env:Gcp again while System tab is open & cachedDiagByHost["env:Gcp"] is warm -> ONLY 1 diagnostics.list for env:Gcp!
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("local");
+    await flush();
+    diagCalls.length = 0;
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    await flush();
+    expect(diagCalls).toEqual(["env:Gcp"]);
+
+    // Returning to Review tab on env:Gcp when models were never live-fetched triggers loadModels(false)
+    liveModelCalls.length = 0;
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "审查")[0]!.props["onPress"] as () => void)();
+    await flush();
+    expect(liveModelCalls).toEqual(["env:Gcp"]);
+
+    // Edit enforce -> false and Save when worker returns stale snapshot without fresh policy -> draft MUST NOT revert back to true!
+    (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+    await flush();
+    const afterSaveSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    expect(afterSaveSwitch.props["checked"]).toBe(false);
+  });
 });
