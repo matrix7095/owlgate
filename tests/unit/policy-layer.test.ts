@@ -1100,4 +1100,119 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("preserves project L2 rules, avoids leaking global settings on first repo edit, resolves ref manifest, surfaces check-push global warnings, and returns null for empty env", async () => {
+    // F6: empty env without home/config base skips global layer instead of returning relative path
+    expect(resolveGlobalPolicyPath({}, "linux")).toBeNull();
+    expect(resolveGlobalPolicyPath({}, "win32")).toBeNull();
+    expect(resolveGlobalPolicyPath({ HOME: "relative/home" }, "linux")).toBeNull();
+
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-b2-regressions-"));
+    const globalPath = join(dir, "global.yaml");
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, "policy"), { recursive: true });
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+
+      // F1: ordinary repo (package.json name != "owlgate") keeps its own policy/l2-rules.yaml
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "example-app" }), "utf8");
+      writeFileSync(
+        join(repo, "policy", "l2-rules.yaml"),
+        "version: 1\npath_globs:\n  - id: L2-CUSTOM\n    pattern: \"secret/**\"\n    reason: \"custom\"\ncommand_patterns: []\nchange_types: []\n",
+        "utf8",
+      );
+      const l2 = loadBundledL2Rules(repo);
+      expect(l2.path_globs.some((r) => r.id === "L2-CUSTOM")).toBe(true);
+
+      // F2: first repo config set writes a minimal overlay without copying unrelated global settings
+      writeFileSync(globalPath, "review:\n  max_rounds: 9\n", "utf8");
+      const setRes = await runCli(
+        ["config", "set", "review.timeout_minutes", "25", "--repo-root", repo, "--json"],
+        { cwd: repo, env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath } },
+      );
+      expect(setRes.exitCode).toBe(0);
+      const writtenRepo = readFileSync(join(repo, ".owlgate", "policy.yaml"), "utf8");
+      expect(writtenRepo).toContain("timeout_minutes: 25");
+      expect(writtenRepo).not.toContain("max_rounds: 9");
+      writeFileSync(globalPath, "review:\n  max_rounds: 12\n", "utf8");
+      const afterGlobalChange = loadPolicy(repo, { globalPolicyPath: globalPath });
+      expect(afterGlobalChange.ok).toBe(true);
+      if (afterGlobalChange.ok) {
+        expect(afterGlobalChange.policy.review?.max_rounds).toBe(12);
+        expect(afterGlobalChange.fieldSources["review.max_rounds"]).toBe("global");
+        expect(afterGlobalChange.policy.review?.timeout_minutes).toBe(25);
+        expect(afterGlobalChange.fieldSources["review.timeout_minutes"]).toBe("repo");
+        // F5: hashes are computed from parsed bytes directly on loadPolicy
+        expect(afterGlobalChange.hashes.global).toMatch(/^[0-9a-f]{64}$/);
+        expect(afterGlobalChange.hashes.repo).toMatch(/^[0-9a-f]{64}$/);
+      }
+
+      // F3: historical commit resolution checks package.json at that ref (not working directory)
+      rmSync(join(repo, ".owlgate"), { recursive: true, force: true });
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "owlgate" }), "utf8");
+      writeFileSync(
+        join(repo, "policy", "default.yaml"),
+        [
+          "version: 1",
+          "enforce: true",
+          "cross_family: { reviewer: require_cross, oracle: require_cross }",
+          "roles:",
+          "  oracle: [{ agent: claude, model: claude-opus-5-5, effort: xhigh }]",
+          "  reviewer: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
+          "rules:",
+          "  - when: { risk: L2 }",
+          "    then: { action: human }",
+          "  - default:",
+          "    then: { action: review }",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "owlgate dev default"], { cwd: repo, stdio: "ignore" });
+      const owlgateSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "renamed-pkg" }), "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "rename pkg"], { cwd: repo, stdio: "ignore" });
+      const renamedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const atOld = resolvePolicyForRef(repo, owlgateSha, { globalPolicyPath: join(dir, "missing.yaml") });
+      expect(atOld.ok).toBe(true);
+      if (atOld.ok) expect(atOld.policy.cross_family?.reviewer).toBe("require_cross");
+      const pkgDiff = resolvePolicyDiffForRange(repo, owlgateSha, renamedSha, undefined, {
+        globalPolicyPath: join(dir, "missing.yaml"),
+      });
+      expect(pkgDiff).toBeDefined();
+      expect(
+        detectPolicyRelaxation(pkgDiff!, glob).some((r) =>
+          r.includes("cross_family.reviewer weakened"),
+        ),
+      ).toBe(true);
+
+      // F4: rejected check-push surfaces malformed global policy warning in JSON details & plainText
+      execFileSync("git", ["checkout", "-b", "feat/check-push-warn"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(join(repo, "x.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "change"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(globalPath, "enforce: not_a_bool\n", "utf8");
+      const pushRes = await runCli(["check-push", "--repo-root", repo, "--json"], {
+        cwd: repo,
+        v1DbPath: ":memory:",
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(pushRes.exitCode).toBe(1);
+      const detailsWarnings = (pushRes.output.error?.details as { warnings?: string[] } | undefined)?.warnings ?? [];
+      expect(detailsWarnings.some((w) => w.includes(globalPath))).toBe(true);
+      const pushPlain = await runCli(["check-push", "--repo-root", repo], {
+        cwd: repo,
+        v1DbPath: ":memory:",
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
+      });
+      expect(pushPlain.exitCode).toBe(1);
+      expect(pushPlain.plainText ?? "").toContain(globalPath);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

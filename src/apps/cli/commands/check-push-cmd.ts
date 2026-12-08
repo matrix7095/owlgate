@@ -129,12 +129,13 @@ export function handleCheckPush(
         'owlgate review --skip --reason "<原因>"',
         {
           ...(gate.headSha ? { headSha: gate.headSha } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
           elapsedMs: gate.elapsedMs,
         },
       );
       return {
         ...err,
-        plainText: `${msg}\n`,
+        plainText: `${[...warnings, msg].join("\n")}\n`,
       };
     }
     lastGate = gate;

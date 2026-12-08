@@ -69,13 +69,17 @@ function mergePolicyPatch(
     }
     if (
       patch["review"]["reviewer_family"] !== undefined &&
-      isPlainObject(next["cross_family"]) &&
       !(isPlainObject(patch["cross_family"]) && patch["cross_family"]["reviewer"] !== undefined)
     ) {
-      next["cross_family"] = { ...next["cross_family"], reviewer: patch["review"]["reviewer_family"] };
+      const existingCf = isPlainObject(next["cross_family"]) ? next["cross_family"] : {};
+      next["cross_family"] = { ...existingCf, reviewer: patch["review"]["reviewer_family"] };
       delete existingReview["reviewer_family"];
     }
-    next["review"] = existingReview;
+    if (Object.keys(existingReview).length > 0) {
+      next["review"] = existingReview;
+    } else {
+      delete next["review"];
+    }
   }
   return next;
 }
@@ -150,7 +154,7 @@ export async function handleConfig(
       }
       const baseObj = existsSync(policyPath)
         ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-        : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+        : { version: 1 };
 
       const nextObj = mergePolicyPatch(baseObj, patchObj);
       const validated = validateOwlGatePolicyOverlay(nextObj);
@@ -204,7 +208,7 @@ export async function handleConfig(
     }
     const baseObj = existsSync(policyPath)
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+      : { version: 1 };
 
     const parsedVal = parseScalar(rawVal);
     const nextObj = structuredClone(baseObj);

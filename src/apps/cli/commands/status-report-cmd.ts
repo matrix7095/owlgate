@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
-import { computePolicyFileHash, loadPolicy, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
+import { loadPolicy } from "../../../adapters/fs/policy.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
@@ -129,8 +129,6 @@ export function handleV1Status(
       const targetRoot = resolvedRepoRoot ?? allCases[0]?.worktreePath ?? null;
       if (targetRoot) {
         const loaded = loadPolicy(targetRoot, ctx.env ? { env: ctx.env } : undefined);
-        const globalPath = resolveGlobalPolicyPath(ctx.env);
-        const repoPath = loaded.ok ? loaded.layers.repo : undefined;
         policyPayload = loaded.ok
           ? {
               ok: true,
@@ -138,10 +136,7 @@ export function handleV1Status(
               path: loaded.path,
               layers: loaded.layers,
               fieldSources: loaded.fieldSources,
-              hashes: {
-                global: computePolicyFileHash(globalPath),
-                repo: repoPath ? computePolicyFileHash(repoPath) : null,
-              },
+              hashes: loaded.hashes,
               ...(loaded.warnings.length > 0 ? { warnings: loaded.warnings } : {}),
               policy: loaded.policy,
             }

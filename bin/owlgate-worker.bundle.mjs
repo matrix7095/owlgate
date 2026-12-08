@@ -232,8 +232,8 @@ var require_constants = __commonJS({
       /**
        * Create GLOB_CHARS
        */
-      globChars(win32) {
-        return win32 === true ? WINDOWS_CHARS : POSIX_CHARS;
+      globChars(win322) {
+        return win322 === true ? WINDOWS_CHARS : POSIX_CHARS;
       }
     };
   }
@@ -1163,9 +1163,9 @@ var require_parse = __commonJS({
                 const idx = prev.value.lastIndexOf("[");
                 const pre = prev.value.slice(0, idx);
                 const rest2 = prev.value.slice(idx + 2);
-                const posix = POSIX_REGEX_SOURCE[rest2];
-                if (posix) {
-                  prev.value = pre + posix;
+                const posix2 = POSIX_REGEX_SOURCE[rest2];
+                if (posix2) {
+                  prev.value = pre + posix2;
                   state.backtrack = true;
                   advance();
                   if (!bos.output && tokens.indexOf(prev) === 1) {
@@ -1682,7 +1682,7 @@ var require_picomatch = __commonJS({
         throw new TypeError("Expected pattern to be a non-empty string");
       }
       const opts = options || {};
-      const posix = opts.windows;
+      const posix2 = opts.windows;
       const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
       const state = regex.state;
       delete regex.state;
@@ -1692,8 +1692,8 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
       }
       const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix });
-        const result = { glob, state, regex, posix, input, output, match, isMatch };
+        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
+        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
         if (typeof opts.onResult === "function") {
           opts.onResult(result);
         }
@@ -1718,7 +1718,7 @@ var require_picomatch = __commonJS({
       }
       return matcher;
     };
-    picomatch2.test = (input, regex, options, { glob, posix } = {}) => {
+    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
       if (typeof input !== "string") {
         throw new TypeError("Expected input to be a string");
       }
@@ -1726,7 +1726,7 @@ var require_picomatch = __commonJS({
         return { isMatch: false, output: "" };
       }
       const opts = options || {};
-      const format = opts.format || (posix ? utils.toPosixSlashes : null);
+      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
       let match = input === glob;
       let output = match && format ? format(input) : input;
       if (match === false) {
@@ -1735,16 +1735,16 @@ var require_picomatch = __commonJS({
       }
       if (match === false || opts.capture === true) {
         if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch2.matchBase(input, regex, options, posix);
+          match = picomatch2.matchBase(input, regex, options, posix2);
         } else {
           match = regex.exec(output);
         }
       }
       return { isMatch: Boolean(match), match, output };
     };
-    picomatch2.matchBase = (input, glob, options, posix = options && options.windows) => {
+    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
       const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix }));
+      return regex.test(utils.basename(input, { windows: posix2 }));
     };
     picomatch2.isMatch = (str, patterns, options) => picomatch2(patterns, options)(str);
     picomatch2.parse = (pattern, options) => {
@@ -9912,7 +9912,7 @@ var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash } from "node:crypto";
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join3, posix, win32 } from "node:path";
 
 // src/contracts/validators.generated.mjs
 var __getOwnPropNames2 = Object.getOwnPropertyNames;
@@ -13194,14 +13194,16 @@ function resolveGlobalPolicyPath(env, platform = process.platform) {
   if (override) return override;
   if (platform === "win32") {
     const appData = active["APPDATA"]?.trim();
-    if (appData) return join3(appData, "owlgate", "policy.yaml");
+    if (appData && win32.isAbsolute(appData)) return win32.join(appData, "owlgate", "policy.yaml");
     const home2 = active["USERPROFILE"]?.trim() || (env === void 0 ? homedir2() : "");
-    return join3(home2, "AppData", "Roaming", "owlgate", "policy.yaml");
+    if (!home2 || !win32.isAbsolute(home2)) return null;
+    return win32.join(home2, "AppData", "Roaming", "owlgate", "policy.yaml");
   }
   const xdg = active["XDG_CONFIG_HOME"]?.trim();
-  if (xdg) return join3(xdg, "owlgate", "policy.yaml");
+  if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, "owlgate", "policy.yaml");
   const home = active["HOME"]?.trim() || (env === void 0 ? homedir2() : "");
-  return join3(home, ".config", "owlgate", "policy.yaml");
+  if (!home || !posix.isAbsolute(home)) return null;
+  return posix.join(home, ".config", "owlgate", "policy.yaml");
 }
 function isOwlgateDevCheckout(repoRoot) {
   const pkgPath = join3(repoRoot, "package.json");
@@ -13237,16 +13239,20 @@ function parseYamlRaw(raw, filePath, source) {
   }
 }
 function readYaml(filePath, source) {
-  let raw;
+  let buf;
   try {
-    raw = readFileSync2(filePath, "utf8");
+    buf = readFileSync2(filePath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
   }
-  return parseYamlRaw(raw, filePath, source);
+  const sha256 = createHash("sha256").update(buf).digest("hex");
+  const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
+  if (!parsed.ok) return parsed;
+  return { ok: true, parsed: parsed.parsed, sha256 };
 }
 function parsePolicyOverlayRaw(raw, filePath, source) {
+  const sha256 = createHash("sha256").update(raw, "utf8").digest("hex");
   const y = parseYamlRaw(raw, filePath, source);
   if (!y.ok) return y;
   const checked = validateOwlGatePolicyOverlay2(y.parsed);
@@ -13254,7 +13260,7 @@ function parsePolicyOverlayRaw(raw, filePath, source) {
     const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
     return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
   }
-  return { ok: true, overlay: checked.value };
+  return { ok: true, overlay: checked.value, sha256 };
 }
 function parsePolicyOverlayFile(filePath, source) {
   const y = readYaml(filePath, source);
@@ -13264,7 +13270,7 @@ function parsePolicyOverlayFile(filePath, source) {
     const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
     return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
   }
-  return { ok: true, overlay: checked.value };
+  return { ok: true, overlay: checked.value, sha256: y.sha256 };
 }
 function applyLayer(acc, fieldSources, warnings, layer, source, layerPath) {
   if (layer.enforce !== void 0) {
@@ -13363,12 +13369,15 @@ function loadPolicy(repoRoot, options) {
   const warnings = [];
   const globalRelaxations = [];
   let layers = {};
+  let globalHash = null;
+  let repoHash = null;
   let topSource = "default";
   let topPath = defaultPath;
   const globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
   if (globalPath && existsSync2(globalPath)) {
     const gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
+    globalHash = gParsed.sha256;
     applyLayer(acc, fieldSources, warnings, gParsed.overlay, "global", globalPath);
     const afterGlobal = validateOwlGatePolicy2(acc);
     if (!afterGlobal.ok) {
@@ -13398,6 +13407,7 @@ function loadPolicy(repoRoot, options) {
         "repo"
       );
       if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
       applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", options.repoPolicyOverride.path);
       layers = { ...layers, repo: options.repoPolicyOverride.path };
       topSource = "repo";
@@ -13408,6 +13418,7 @@ function loadPolicy(repoRoot, options) {
     if (existsSync2(repoPolicyPath)) {
       const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
       if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
       applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
       layers = { ...layers, repo: repoPolicyPath };
       topSource = "repo";
@@ -13419,7 +13430,17 @@ function loadPolicy(repoRoot, options) {
     const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
     return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
   }
-  return { ok: true, source: topSource, path: topPath, policy: finalChecked.value, layers, fieldSources, warnings, globalRelaxations };
+  return {
+    ok: true,
+    source: topSource,
+    path: topPath,
+    policy: finalChecked.value,
+    layers,
+    hashes: { global: globalHash, repo: repoHash },
+    fieldSources,
+    warnings,
+    globalRelaxations
+  };
 }
 function resolvePolicyForHook(repoRoot, options) {
   const res = loadPolicy(repoRoot, options);
@@ -13470,10 +13491,8 @@ function resolvePolicyForHook(repoRoot, options) {
   };
 }
 function loadBundledL2Rules(repoRoot) {
-  if (isOwlgateDevCheckout(repoRoot)) {
-    const repoRules = join3(repoRoot, "policy", "l2-rules.yaml");
-    if (existsSync2(repoRules)) return loadL2RulesFromYaml(repoRules);
-  }
+  const repoRules = join3(repoRoot, "policy", "l2-rules.yaml");
+  if (existsSync2(repoRules)) return loadL2RulesFromYaml(repoRules);
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   return packaged ? loadL2RulesFromYaml(packaged) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 }
@@ -13965,6 +13984,15 @@ function readPackagedDefaultOverride() {
   if (!packaged || !existsSync5(packaged)) return null;
   return { raw: readFileSync4(packaged, "utf8"), path: packaged };
 }
+function isOwlgateDevCheckoutAtRef(repoRoot, ref) {
+  const pkgEntry = readGitFileAtRef(repoRoot, ref, "package.json");
+  if (pkgEntry.status !== "found") return false;
+  try {
+    return JSON.parse(pkgEntry.raw).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
 function resolvePolicyForRef(repoRoot, ref, options) {
   let repoPolicyOverride = null;
   let defaultPolicyOverride;
@@ -13979,23 +14007,21 @@ function resolvePolicyForRef(repoRoot, ref, options) {
         path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`
       };
     }
-    if (isOwlgateDevCheckout(repoRoot)) {
-      const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
+    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
+    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
       if (defEntry.status === "broken") {
         return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}` };
       }
-      if (defEntry.status === "found") {
-        defaultPolicyOverride = {
-          raw: defEntry.raw,
-          path: `${ref.slice(0, 7)}:policy/default.yaml`
-        };
-      } else {
-        const packaged = readPackagedDefaultOverride();
-        if (!packaged) {
-          return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
-        }
-        defaultPolicyOverride = packaged;
+      defaultPolicyOverride = {
+        raw: defEntry.raw,
+        path: `${ref.slice(0, 7)}:policy/default.yaml`
+      };
+    } else {
+      const packaged = readPackagedDefaultOverride();
+      if (!packaged) {
+        return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
       }
+      defaultPolicyOverride = packaged;
     }
   } else {
     const packaged = readPackagedDefaultOverride();
@@ -14054,9 +14080,9 @@ function resolveRefPolicyAndL2Keys(repoRoot, ref) {
     const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
     return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
   };
-  const isDev = isOwlgateDevCheckout(repoRoot);
   const repoKey = keyFor(POLICY_REL_PATH) ?? "none";
-  const defaultKey = isDev ? keyFor("policy/default.yaml") ?? "packaged:policy" : "packaged:policy";
+  const rawDefaultKey = keyFor("policy/default.yaml");
+  const defaultKey = rawDefaultKey !== null && isOwlgateDevCheckoutAtRef(repoRoot, ref) ? rawDefaultKey : "packaged:policy";
   const policyKey = `${repoKey}|${defaultKey}`;
   const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
   return { policyKey, l2Key };
@@ -14600,6 +14626,7 @@ function evaluateLocalReviewGate(input) {
             });
             if (carry && carry.passedCase.lastReviewedSha) {
               const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+              const baseBody = `owlgate: \u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 ${carry.passedCase.caseId} (${fromSha7}) \u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\uFF1B\u5982\u8FDC\u7AEF\u5F00\u542F\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u8FD0\u884C \`owlgate review\` \u5373\u53EF\u79D2\u7EA7\u540C\u6B65 owlgate/review \u72B6\u6001\u3002`;
               return {
                 decision: "allow",
                 reason: "clean_sync_carry_forward",
@@ -14607,7 +14634,8 @@ function evaluateLocalReviewGate(input) {
                 carriedForwardFrom: carry.passedCase.caseId,
                 carriedForwardFromSha: carry.passedCase.lastReviewedSha,
                 notifyTitle: `owlgate: \u6CBF\u7528 ${fromSha7} \u7684\u5BA1\u67E5\u901A\u8FC7\u8BB0\u5F55`,
-                notifyBody: `owlgate: \u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 ${carry.passedCase.caseId} (${fromSha7}) \u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\uFF1B\u5982\u8FDC\u7AEF\u5F00\u542F\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u8FD0\u884C \`owlgate review\` \u5373\u53EF\u79D2\u7EA7\u540C\u6B65 owlgate/review \u72B6\u6001\u3002`,
+                notifyBody: globalNotice ? `${baseBody}
+${globalNotice.notifyBody}` : baseBody,
                 elapsedMs: elapsed()
               };
             }
@@ -14620,12 +14648,15 @@ function evaluateLocalReviewGate(input) {
     if (effectivePolicy.enforce === false && !baseUnverified) {
       ensurePolicyDiffChecked();
       if (!gateRelaxed) {
+        const baseBody = enforceFromGlobalPath ? `${formatReviewDenyMessage(headSha)}\uFF08\u6765\u6E90\uFF1A\u5168\u5C40\u7B56\u7565 ${enforceFromGlobalPath}\uFF09` : formatReviewDenyMessage(headSha);
+        const includeGlobalNotice = globalNotice && (!enforceFromGlobalPath || !globalNotice.notifyBody.includes(enforceFromGlobalPath));
         return {
           decision: "allow",
           reason: "enforce_disabled",
           headSha,
           notifyTitle: enforceFromGlobalPath ? "owlgate: \u63D0\u9192\uFF08\u5168\u5C40 enforce=false \u672A\u62E6\u622A\uFF09" : "owlgate: \u63D0\u9192\uFF08enforce=false \u672A\u62E6\u622A\uFF09",
-          notifyBody: enforceFromGlobalPath ? `${formatReviewDenyMessage(headSha)}\uFF08\u6765\u6E90\uFF1A\u5168\u5C40\u7B56\u7565 ${enforceFromGlobalPath}\uFF09` : formatReviewDenyMessage(headSha),
+          notifyBody: globalNotice && includeGlobalNotice ? `${baseBody}
+${globalNotice.notifyBody}` : baseBody,
           elapsedMs: elapsed()
         };
       }
@@ -16543,7 +16574,7 @@ function saveLocalPolicyPatch(repoPath, patch) {
     const policyPath = join8(repoRoot, POLICY_REL_PATH);
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
-    const baseObj = existsSync9(policyPath) ? (0, import_yaml3.parse)(readFileSync6(policyPath, "utf8")) ?? {} : structuredClone(loaded.policy);
+    const baseObj = existsSync9(policyPath) ? (0, import_yaml3.parse)(readFileSync6(policyPath, "utf8")) ?? {} : { version: 1 };
     const nextObj = structuredClone(baseObj);
     if (typeof patch.enforce === "boolean") {
       nextObj["enforce"] = patch.enforce;
@@ -16573,13 +16604,17 @@ function saveLocalPolicyPatch(repoPath, patch) {
       for (const [k, v] of Object.entries(patch.review)) {
         if (v !== void 0) prevReview[k] = v;
       }
-      const existingCf = nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"]) ? { ...nextObj["cross_family"] } : null;
-      if (existingCf && patch.review.reviewer_family !== void 0) {
+      if (patch.review.reviewer_family !== void 0) {
+        const existingCf = nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"]) ? { ...nextObj["cross_family"] } : {};
         existingCf["reviewer"] = patch.review.reviewer_family;
         nextObj["cross_family"] = existingCf;
         delete prevReview["reviewer_family"];
       }
-      nextObj["review"] = prevReview;
+      if (Object.keys(prevReview).length > 0) {
+        nextObj["review"] = prevReview;
+      } else {
+        delete nextObj["review"];
+      }
     }
     const validated = validateOwlGatePolicyOverlay2(nextObj);
     if (!validated.ok) {
@@ -17027,6 +17062,15 @@ async function readGitFileAtRefAsync(repoRoot, ref, relPath) {
   }
   return null;
 }
+async function isOwlgateDevCheckoutAtRefAsync(repoRoot, ref) {
+  const raw = await readGitFileAtRefAsync(repoRoot, ref, "package.json");
+  if (raw === null) return false;
+  try {
+    return JSON.parse(raw).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
 async function resolvePolicyAtRefAsync(repoRoot, ref) {
   let repoPolicyOverride = null;
   let defaultPolicyOverride;
@@ -17037,19 +17081,19 @@ async function resolvePolicyAtRefAsync(repoRoot, ref) {
     return raw !== null ? { raw, path: packaged } : null;
   };
   if (ref) {
-    const repoRaw = await readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH);
+    const [repoRaw, defRaw] = await Promise.all([
+      readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH),
+      readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml")
+    ]);
     if (repoRaw !== null) {
       repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
     }
-    if (isOwlgateDevCheckout(repoRoot)) {
-      const defRaw = await readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml");
-      if (defRaw !== null) {
-        defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
-      } else {
-        const packaged = await readPackaged();
-        if (!packaged) return null;
-        defaultPolicyOverride = packaged;
-      }
+    if (defRaw !== null && await isOwlgateDevCheckoutAtRefAsync(repoRoot, ref)) {
+      defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
+    } else {
+      const packaged = await readPackaged();
+      if (!packaged) return null;
+      defaultPolicyOverride = packaged;
     }
   } else {
     const packaged = await readPackaged();

@@ -8,7 +8,6 @@ import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
 import {
-  isOwlgateDevCheckout,
   loadBundledL2Rules,
   loadPolicy,
   POLICY_REL_PATH,
@@ -574,7 +573,7 @@ export function saveLocalPolicyPatch(
 
     const baseObj = existsSync(policyPath)
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
-      : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+      : { version: 1 };
     const nextObj = structuredClone(baseObj);
 
     if (typeof patch.enforce === "boolean") {
@@ -611,16 +610,20 @@ export function saveLocalPolicyPatch(
       for (const [k, v] of Object.entries(patch.review)) {
         if (v !== undefined) prevReview[k] = v;
       }
-      const existingCf =
-        nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
-          ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
-          : null;
-      if (existingCf && patch.review.reviewer_family !== undefined) {
+      if (patch.review.reviewer_family !== undefined) {
+        const existingCf =
+          nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
+            ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
+            : {};
         existingCf["reviewer"] = patch.review.reviewer_family;
         nextObj["cross_family"] = existingCf;
         delete prevReview["reviewer_family"];
       }
-      nextObj["review"] = prevReview;
+      if (Object.keys(prevReview).length > 0) {
+        nextObj["review"] = prevReview;
+      } else {
+        delete nextObj["review"];
+      }
     }
 
     const validated = validateOwlGatePolicyOverlay(nextObj);
@@ -1182,6 +1185,16 @@ async function readGitFileAtRefAsync(repoRoot: string, ref: string, relPath: str
   return null;
 }
 
+async function isOwlgateDevCheckoutAtRefAsync(repoRoot: string, ref: string): Promise<boolean> {
+  const raw = await readGitFileAtRefAsync(repoRoot, ref, "package.json");
+  if (raw === null) return false;
+  try {
+    return (JSON.parse(raw) as { name?: unknown }).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+
 async function resolvePolicyAtRefAsync(
   repoRoot: string,
   ref: string | null,
@@ -1195,19 +1208,19 @@ async function resolvePolicyAtRefAsync(
     return raw !== null ? { raw, path: packaged } : null;
   };
   if (ref) {
-    const repoRaw = await readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH);
+    const [repoRaw, defRaw] = await Promise.all([
+      readGitFileAtRefAsync(repoRoot, ref, POLICY_REL_PATH),
+      readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml"),
+    ]);
     if (repoRaw !== null) {
       repoPolicyOverride = { raw: repoRaw, path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}` };
     }
-    if (isOwlgateDevCheckout(repoRoot)) {
-      const defRaw = await readGitFileAtRefAsync(repoRoot, ref, "policy/default.yaml");
-      if (defRaw !== null) {
-        defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
-      } else {
-        const packaged = await readPackaged();
-        if (!packaged) return null;
-        defaultPolicyOverride = packaged;
-      }
+    if (defRaw !== null && (await isOwlgateDevCheckoutAtRefAsync(repoRoot, ref))) {
+      defaultPolicyOverride = { raw: defRaw, path: `${ref.slice(0, 7)}:policy/default.yaml` };
+    } else {
+      const packaged = await readPackaged();
+      if (!packaged) return null;
+      defaultPolicyOverride = packaged;
     }
   } else {
     const packaged = await readPackaged();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
   validateOwlGatePolicy,
@@ -45,6 +45,7 @@ export type PolicyLoadResult =
       readonly path: string;
       readonly policy: OwlGatePolicy;
       readonly layers: PolicyLayers;
+      readonly hashes: { readonly global: string | null; readonly repo: string | null };
       readonly fieldSources: Readonly<Record<string, PolicyLayerSource>>;
       readonly warnings: readonly string[];
       readonly globalRelaxations: readonly string[];
@@ -87,24 +88,27 @@ export const REVIEW_SCALAR_KEYS = [
 export function resolveGlobalPolicyPath(
   env?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-): string {
+): string | null {
   const active = env ?? process.env;
   const override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
   if (override) return override;
   if (platform === "win32") {
     const appData = active["APPDATA"]?.trim();
-    if (appData) return join(appData, "owlgate", "policy.yaml");
+    if (appData && win32.isAbsolute(appData)) return win32.join(appData, "owlgate", "policy.yaml");
     const home = active["USERPROFILE"]?.trim() || (env === undefined ? homedir() : "");
-    return join(home, "AppData", "Roaming", "owlgate", "policy.yaml");
+    if (!home || !win32.isAbsolute(home)) return null;
+    return win32.join(home, "AppData", "Roaming", "owlgate", "policy.yaml");
   }
   const xdg = active["XDG_CONFIG_HOME"]?.trim();
-  if (xdg) return join(xdg, "owlgate", "policy.yaml");
+  if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, "owlgate", "policy.yaml");
   const home = active["HOME"]?.trim() || (env === undefined ? homedir() : "");
-  return join(home, ".config", "owlgate", "policy.yaml");
+  if (!home || !posix.isAbsolute(home)) return null;
+  return posix.join(home, ".config", "owlgate", "policy.yaml");
 }
 
-export function computePolicyFileHash(filePath: string): string | null {
-  return existsSync(filePath) ? createHash("sha256").update(readFileSync(filePath)).digest("hex") : null;
+export function computePolicyFileHash(filePath: string | null): string | null {
+  if (!filePath || !existsSync(filePath)) return null;
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
 
 export function isOwlgateDevCheckout(repoRoot: string): boolean {
@@ -156,22 +160,30 @@ function parseYamlRaw(
 function readYaml(
   filePath: string,
   source: PolicyLayerSource,
-): { readonly ok: true; readonly parsed: unknown } | { readonly ok: false; readonly err: Extract<PolicyLoadResult, { ok: false }> } {
-  let raw: string;
+):
+  | { readonly ok: true; readonly parsed: unknown; readonly sha256: string }
+  | { readonly ok: false; readonly err: Extract<PolicyLoadResult, { ok: false }> } {
+  let buf: Buffer;
   try {
-    raw = readFileSync(filePath, "utf8");
+    buf = readFileSync(filePath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
   }
-  return parseYamlRaw(raw, filePath, source);
+  const sha256 = createHash("sha256").update(buf).digest("hex");
+  const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
+  if (!parsed.ok) return parsed;
+  return { ok: true, parsed: parsed.parsed, sha256 };
 }
 
 export function parsePolicyOverlayRaw(
   raw: string,
   filePath: string,
   source: "global" | "repo",
-): { readonly ok: true; readonly overlay: OwlGatePolicyOverlay } | { readonly ok: false; readonly err: Extract<PolicyLoadResult, { ok: false }> } {
+):
+  | { readonly ok: true; readonly overlay: OwlGatePolicyOverlay; readonly sha256: string }
+  | { readonly ok: false; readonly err: Extract<PolicyLoadResult, { ok: false }> } {
+  const sha256 = createHash("sha256").update(raw, "utf8").digest("hex");
   const y = parseYamlRaw(raw, filePath, source);
   if (!y.ok) return y;
   const checked = validateOwlGatePolicyOverlay(y.parsed);
@@ -179,13 +191,15 @@ export function parsePolicyOverlayRaw(
     const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
     return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
   }
-  return { ok: true, overlay: checked.value };
+  return { ok: true, overlay: checked.value, sha256 };
 }
 
 export function parsePolicyOverlayFile(
   filePath: string,
   source: "global" | "repo",
-): { readonly ok: true; readonly overlay: OwlGatePolicyOverlay } | { readonly ok: false; readonly err: Extract<PolicyLoadResult, { ok: false }> } {
+):
+  | { readonly ok: true; readonly overlay: OwlGatePolicyOverlay; readonly sha256: string }
+  | { readonly ok: false; readonly err: Extract<PolicyLoadResult, { ok: false }> } {
   const y = readYaml(filePath, source);
   if (!y.ok) return y;
   const checked = validateOwlGatePolicyOverlay(y.parsed);
@@ -193,7 +207,7 @@ export function parsePolicyOverlayFile(
     const summary = checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
     return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${summary}`, checked.issues) };
   }
-  return { ok: true, overlay: checked.value };
+  return { ok: true, overlay: checked.value, sha256: y.sha256 };
 }
 
 function applyLayer(
@@ -303,6 +317,8 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   const warnings: string[] = [];
   const globalRelaxations: string[] = [];
   let layers: PolicyLayers = {};
+  let globalHash: string | null = null;
+  let repoHash: string | null = null;
   let topSource: PolicyLayerSource = "default";
   let topPath = defaultPath;
 
@@ -315,6 +331,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   if (globalPath && existsSync(globalPath)) {
     const gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
+    globalHash = gParsed.sha256;
     applyLayer(acc, fieldSources, warnings, gParsed.overlay, "global", globalPath);
     const afterGlobal = validateOwlGatePolicy(acc);
     if (!afterGlobal.ok) {
@@ -345,6 +362,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
         "repo",
       );
       if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
       applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", options.repoPolicyOverride.path);
       layers = { ...layers, repo: options.repoPolicyOverride.path };
       topSource = "repo";
@@ -355,6 +373,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     if (existsSync(repoPolicyPath)) {
       const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
       if (!rParsed.ok) return rParsed.err;
+      repoHash = rParsed.sha256;
       applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
       layers = { ...layers, repo: repoPolicyPath };
       topSource = "repo";
@@ -367,7 +386,17 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
     return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
   }
-  return { ok: true, source: topSource, path: topPath, policy: finalChecked.value, layers, fieldSources, warnings, globalRelaxations };
+  return {
+    ok: true,
+    source: topSource,
+    path: topPath,
+    policy: finalChecked.value,
+    layers,
+    hashes: { global: globalHash, repo: repoHash },
+    fieldSources,
+    warnings,
+    globalRelaxations,
+  };
 }
 
 export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptions): HookPolicyResolution {
@@ -420,10 +449,8 @@ export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptio
 }
 
 export function loadBundledL2Rules(repoRoot: string): L2RuleSet {
-  if (isOwlgateDevCheckout(repoRoot)) {
-    const repoRules = join(repoRoot, "policy", "l2-rules.yaml");
-    if (existsSync(repoRules)) return loadL2RulesFromYaml(repoRules);
-  }
+  const repoRules = join(repoRoot, "policy", "l2-rules.yaml");
+  if (existsSync(repoRules)) return loadL2RulesFromYaml(repoRules);
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   return packaged ? loadL2RulesFromYaml(packaged) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 }

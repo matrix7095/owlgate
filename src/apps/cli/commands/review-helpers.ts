@@ -3,7 +3,6 @@ import { join } from "node:path";
 import type { OwlGatePolicy } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import {
-  isOwlgateDevCheckout,
   POLICY_REL_PATH,
   resolvePolicyForHook,
   type HookPolicyResolution,
@@ -378,6 +377,16 @@ function readPackagedDefaultOverride(): PolicyLayerRawOverride | null {
   return { raw: readFileSync(packaged, "utf8"), path: packaged };
 }
 
+function isOwlgateDevCheckoutAtRef(repoRoot: string, ref: string): boolean {
+  const pkgEntry = readGitFileAtRef(repoRoot, ref, "package.json");
+  if (pkgEntry.status !== "found") return false;
+  try {
+    return (JSON.parse(pkgEntry.raw) as { name?: unknown }).name === "owlgate";
+  } catch {
+    return false;
+  }
+}
+
 export function resolvePolicyForRef(
   repoRoot: string,
   ref: string | null,
@@ -404,23 +413,21 @@ export function resolvePolicyForRef(
       };
     }
 
-    if (isOwlgateDevCheckout(repoRoot)) {
-      const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
+    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
+    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
       if (defEntry.status === "broken") {
         return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}` };
       }
-      if (defEntry.status === "found") {
-        defaultPolicyOverride = {
-          raw: defEntry.raw,
-          path: `${ref.slice(0, 7)}:policy/default.yaml`,
-        };
-      } else {
-        const packaged = readPackagedDefaultOverride();
-        if (!packaged) {
-          return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
-        }
-        defaultPolicyOverride = packaged;
+      defaultPolicyOverride = {
+        raw: defEntry.raw,
+        path: `${ref.slice(0, 7)}:policy/default.yaml`,
+      };
+    } else {
+      const packaged = readPackagedDefaultOverride();
+      if (!packaged) {
+        return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
       }
+      defaultPolicyOverride = packaged;
     }
   } else {
     const packaged = readPackagedDefaultOverride();
@@ -489,9 +496,12 @@ function resolveRefPolicyAndL2Keys(
     const resolved = resolveGitTreeBlob(repoRoot, ref, rel);
     return resolved.status === "found" ? resolved.blobSha : `broken:${rel}`;
   };
-  const isDev = isOwlgateDevCheckout(repoRoot);
   const repoKey = keyFor(POLICY_REL_PATH) ?? "none";
-  const defaultKey = isDev ? (keyFor("policy/default.yaml") ?? "packaged:policy") : "packaged:policy";
+  const rawDefaultKey = keyFor("policy/default.yaml");
+  const defaultKey =
+    rawDefaultKey !== null && isOwlgateDevCheckoutAtRef(repoRoot, ref)
+      ? rawDefaultKey
+      : "packaged:policy";
   const policyKey = `${repoKey}|${defaultKey}`;
   const l2Key = keyFor("policy/l2-rules.yaml") ?? "packaged:l2";
   return { policyKey, l2Key };

@@ -351,6 +351,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             });
             if (carry && carry.passedCase.lastReviewedSha) {
               const fromSha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
+              const baseBody = `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${fromSha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`;
               return {
                 decision: "allow",
                 reason: "clean_sync_carry_forward",
@@ -358,7 +359,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
                 carriedForwardFrom: carry.passedCase.caseId,
                 carriedForwardFromSha: carry.passedCase.lastReviewedSha,
                 notifyTitle: `owlgate: 沿用 ${fromSha7} 的审查通过记录`,
-                notifyBody: `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${fromSha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`,
+                notifyBody: globalNotice ? `${baseBody}\n${globalNotice.notifyBody}` : baseBody,
                 elapsedMs: elapsed(),
               };
             }
@@ -372,6 +373,11 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     if (effectivePolicy.enforce === false && !baseUnverified) {
       ensurePolicyDiffChecked();
       if (!gateRelaxed) {
+        const baseBody = enforceFromGlobalPath
+          ? `${formatReviewDenyMessage(headSha)}（来源：全局策略 ${enforceFromGlobalPath}）`
+          : formatReviewDenyMessage(headSha);
+        const includeGlobalNotice =
+          globalNotice && (!enforceFromGlobalPath || !globalNotice.notifyBody.includes(enforceFromGlobalPath));
         return {
           decision: "allow",
           reason: "enforce_disabled",
@@ -379,9 +385,10 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           notifyTitle: enforceFromGlobalPath
             ? "owlgate: 提醒（全局 enforce=false 未拦截）"
             : "owlgate: 提醒（enforce=false 未拦截）",
-          notifyBody: enforceFromGlobalPath
-            ? `${formatReviewDenyMessage(headSha)}（来源：全局策略 ${enforceFromGlobalPath}）`
-            : formatReviewDenyMessage(headSha),
+          notifyBody:
+            globalNotice && includeGlobalNotice
+              ? `${baseBody}\n${globalNotice.notifyBody}`
+              : baseBody,
           elapsedMs: elapsed(),
         };
       }
