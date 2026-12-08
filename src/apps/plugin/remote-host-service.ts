@@ -9,9 +9,12 @@ import {
 import {
   compareSemver,
   installCliOnPairedEnv,
-  listPairedEnvReposAsync,
+  isNestedWorktreePath,
+  listPairedEnvReposWithMetaAsync,
   normalizeVersion,
+  normRepoPathKey,
   PLUGIN_VERSION,
+  reconcileActiveRepoIntoProjects,
   runCliOnPairedEnv,
   type HostApiBridge,
   type PairedEnvWorktreeEntry,
@@ -209,7 +212,17 @@ function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   const layers = parsePolicyLayers(obj["layers"]);
   const fieldSources = parseFieldSources(obj["fieldSources"]);
   const hashes = parseLayerHashes(obj["hashes"]);
-  if (obj["ok"] === false) return { ...emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误"), ...(layers ? { layers } : {}), ...(hashes ? { hashes } : {}) };
+  if (obj["ok"] === false) {
+    const errRepoLayer =
+      layers?.repo ??
+      (obj["source"] === "repo" && asStr(obj["path"]) ? asStr(obj["path"])! : undefined);
+    const errLayers = errRepoLayer ? { ...(layers ?? {}), repo: errRepoLayer } : layers;
+    return {
+      ...emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误"),
+      ...(errLayers ? { layers: errLayers } : {}),
+      ...(hashes ? { hashes } : {}),
+    };
+  }
   const source: "repo" | "global" | "default" = obj["source"] === "repo" ? "repo" : obj["source"] === "global" ? "global" : "default";
   return parsePolicyObjectCompat(obj["policy"], source, path, { ...(layers ? { layers } : {}), ...(fieldSources ? { fieldSources } : {}), ...(hashes ? { hashes } : {}) });
 }
@@ -241,32 +254,54 @@ function parseGlobalPolicyPayload(raw: unknown): PolicySummaryView | null {
 
 const isPolicyConflict = (res: RemoteCliResult): boolean => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
 
+const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
+const remoteRootProbeCache = new Map<string, { readonly valid: boolean; readonly atMs: number }>();
+
+export function clearRemoteRootProbeCache(): void {
+  remoteRootProbeCache.clear();
+}
+
 export async function buildPairedEnvSnapshot(
   envName: string,
   options: {
     readonly hostId: string;
     readonly hosts: readonly HostOptionView[];
     readonly repoRoot?: string | null;
+    readonly activeWorkspaceRepo?: string | null;
     readonly knownCliVersion?: string | null;
     readonly ops?: RemoteHostOps;
   },
 ): Promise<V1PanelSnapshot> {
   const runRemote = defaultRunRemote(options.ops);
-  const listRepos =
-    options.ops?.listRepos ??
-    ((e) =>
-      listPairedEnvReposAsync(e, undefined, undefined, {
-        ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
-        ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
-        ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {}),
-        ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
-      }));
+  const listReposMeta = options.ops?.listRepos
+    ? async (e: string) => ({
+        repos: await options.ops!.listRepos!(e),
+        hiddenPaths: [] as readonly string[],
+        ambiguousNames: [] as readonly string[],
+        fromWorkspaceFallback: false,
+      })
+    : (e: string) =>
+        listPairedEnvReposWithMetaAsync(e, undefined, undefined, {
+          ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
+          ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
+          ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(e) } : {}),
+          ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
+        });
 
-  const repos = await listRepos(envName).catch((err) => {
+  const repoDiscovery = await listReposMeta(envName).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
-    return [] as readonly RepoOptionView[];
+    return {
+      repos: [] as readonly RepoOptionView[],
+      hiddenPaths: [] as readonly string[],
+      ambiguousNames: [] as readonly string[],
+      fromWorkspaceFallback: false,
+    };
   });
-  const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
+  const repos = repoDiscovery.repos;
+  const hiddenPathsRaw = repoDiscovery.hiddenPaths;
+  const hiddenPathsSet = new Set<string>(hiddenPathsRaw.map((p) => normRepoPathKey(p)).filter(Boolean));
+  const ambiguousNamesSet = new Set<string>(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
+  const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
 
   const statusArgs = [
     "status",
@@ -303,6 +338,7 @@ export async function buildPairedEnvSnapshot(
       hostId: options.hostId,
       hosts: updatedHosts,
       repos,
+      ...(hiddenPathsRaw.length > 0 ? { hiddenRepoPaths: hiddenPathsRaw } : {}),
       repoRoot: targetRepo,
       pluginVersion: PLUGIN_VERSION,
       cliVersion,
@@ -414,25 +450,169 @@ export async function buildPairedEnvSnapshot(
       ? { ...h, reachable: true, stale: false, errorMessage: null }
       : h,
   );
-  const baseRepos =
-    effectiveRepo && !repos.some((r) => r.path === effectiveRepo)
-      ? [{ path: effectiveRepo, name: basename(effectiveRepo.replace(/[\\/]+$/, "")) || effectiveRepo }, ...repos]
-      : repos;
   const activeRepoOverride =
     policy?.layers !== undefined
       ? Boolean(policy.layers.repo)
       : policy?.source === "repo"
         ? true
         : undefined;
-  const effectiveRepos =
-    effectiveRepo && activeRepoOverride !== undefined
-      ? baseRepos.map((r) => (r.path === effectiveRepo ? { ...r, hasOverride: activeRepoOverride } : r))
-      : baseRepos;
+  const activePolicyRepoPath =
+    policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null);
+  const normActivePolicy = activePolicyRepoPath ? normRepoPathKey(activePolicyRepoPath) : "";
+  const activeInheritsHidden =
+    Boolean(effectiveRepo && normActivePolicy) &&
+    Array.from(hiddenPathsSet).some(
+      (h) => normActivePolicy === normRepoPathKey(`${h}/.owlgate/policy.yaml`),
+    );
+  const effectiveHiddenPaths = new Set<string>(hiddenPathsSet);
+  const effectiveHiddenRawPaths = [...hiddenPathsRaw];
+  const markHiddenPath = (rawPath: string) => {
+    const normP = normRepoPathKey(rawPath);
+    if (!normP || effectiveHiddenPaths.has(normP)) return;
+    effectiveHiddenPaths.add(normP);
+    effectiveHiddenRawPaths.push(rawPath);
+  };
+  const isStrictSubdirOf = (childPath: string, parentPath: string): boolean => {
+    const normChild = normRepoPathKey(childPath);
+    const normParent = normRepoPathKey(parentPath);
+    return (
+      Boolean(normChild && normParent) &&
+      normChild !== normParent &&
+      (normChild.startsWith(`${normParent}/`) || normChild.startsWith(`${normParent}\\`))
+    );
+  };
+  const remoteReportedRepoRoot = "repoRoot" in data ? asStr(data["repoRoot"]) : undefined;
+  const activeIsNonGitOrNestedSubdir = (() => {
+    if (!effectiveRepo || !("repoRoot" in data)) return false;
+    if (data["repoRoot"] === null) return true;
+    if (!remoteReportedRepoRoot) return false;
+    return isStrictSubdirOf(effectiveRepo, remoteReportedRepoRoot);
+  })();
+  if (effectiveRepo && (activeInheritsHidden || activeIsNonGitOrNestedSubdir)) {
+    markHiddenPath(effectiveRepo);
+  }
+  // When project.list was unavailable and discovery fell back to workspace.list, confirm non-active
+  // candidates are exact Git repository roots (cached per host+path) so non-Git or nested folders
+  // cannot be offered for writes while avoiding repeated per-snapshot round trips.
+  if (repoDiscovery.fromWorkspaceFallback && !isLegacyV0Cli && repos.length > 0) {
+    const normTarget = targetRepo ? normRepoPathKey(targetRepo) : "";
+    const nowMs = Date.now();
+    for (const r of repos) {
+      const normR = normRepoPathKey(r.path);
+      if (effectiveHiddenPaths.has(normR)) continue;
+      if (normTarget && normR === normTarget) {
+        if (activeIsNonGitOrNestedSubdir) {
+          markHiddenPath(r.path);
+          remoteRootProbeCache.set(`${options.hostId}\0${normR}`, { valid: false, atMs: nowMs });
+        } else if ("repoRoot" in data) {
+          remoteRootProbeCache.set(`${options.hostId}\0${normR}`, { valid: true, atMs: nowMs });
+        }
+        continue;
+      }
+      const cacheKey = `${options.hostId}\0${normR}`;
+      const cached = remoteRootProbeCache.get(cacheKey);
+      if (cached && nowMs - cached.atMs < REMOTE_ROOT_PROBE_TTL_MS) {
+        if (!cached.valid) markHiddenPath(r.path);
+        continue;
+      }
+      const probe = await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(
+        () => null,
+      );
+      if (!probe || probe.output === null) continue;
+      if (!probe.ok || probe.output.ok === false) {
+        markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
+        continue;
+      }
+      const reportedRepoRoot = asStr(probe.output.data?.["repoRoot"]);
+      if (reportedRepoRoot) {
+        const valid = !isStrictSubdirOf(r.path, reportedRepoRoot);
+        if (!valid) markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid, atMs: nowMs });
+        continue;
+      }
+      const reportedPath = asStr(probe.output.data?.["path"]);
+      const policyRoot = reportedPath ? reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "") : "";
+      const isLegacySubdir =
+        Boolean(policyRoot) &&
+        isStrictSubdirOf(r.path, policyRoot) &&
+        !isNestedWorktreePath(r.path) &&
+        !/[\\/]\.worktrees[\\/]/i.test(r.path);
+      if (isLegacySubdir) {
+        markHiddenPath(r.path);
+        remoteRootProbeCache.set(cacheKey, { valid: false, atMs: nowMs });
+      } else {
+        remoteRootProbeCache.set(cacheKey, { valid: true, atMs: nowMs });
+      }
+    }
+  }
+
+  const reconcileRepo = options.activeWorkspaceRepo ?? effectiveRepo;
+  let reconcilePolicyRepoPath = activePolicyRepoPath;
+  let reconcileRepoOverride = activeRepoOverride;
+  const reconcileAlreadyPrimary = Boolean(
+    reconcileRepo && repos.some((r) => normRepoPathKey(r.path) === normRepoPathKey(reconcileRepo)),
+  );
+  if (
+    reconcileRepo &&
+    !isLegacyV0Cli &&
+    (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))
+  ) {
+    if (reconcileAlreadyPrimary) {
+      reconcilePolicyRepoPath = null;
+      reconcileRepoOverride = undefined;
+    } else {
+      const activePolRes = await loadRemoteScopedPolicy(envName, "repo", reconcileRepo, options.ops).catch(() => null);
+      if (activePolRes?.ok && activePolRes.policy.source !== "error") {
+        reconcilePolicyRepoPath =
+          activePolRes.policy.layers?.repo ??
+          (activePolRes.policy.source === "repo" ? activePolRes.policy.path : null);
+        reconcileRepoOverride =
+          activePolRes.policy.layers !== undefined
+            ? Boolean(activePolRes.policy.layers.repo)
+            : activePolRes.policy.source === "repo"
+              ? true
+              : undefined;
+        if (
+          reconcilePolicyRepoPath &&
+          Array.from(effectiveHiddenPaths).some(
+            (h) => normRepoPathKey(reconcilePolicyRepoPath!) === normRepoPathKey(`${h}/.owlgate/policy.yaml`),
+          )
+        ) {
+          markHiddenPath(reconcileRepo);
+        }
+      } else {
+        reconcilePolicyRepoPath = null;
+        reconcileRepoOverride = undefined;
+      }
+    }
+  }
+
+  let effectiveRepos = reconcileActiveRepoIntoProjects(repos, reconcileRepo, {
+    activePolicyRepoPath: reconcilePolicyRepoPath,
+    activeRepoOverride: reconcileRepoOverride,
+    hiddenPaths: effectiveHiddenPaths,
+    ambiguousNames: ambiguousNamesSet,
+  });
+  if (
+    effectiveRepo &&
+    activeRepoOverride !== undefined &&
+    reconcileRepo &&
+    normRepoPathKey(effectiveRepo) !== normRepoPathKey(reconcileRepo)
+  ) {
+    const normEff = normRepoPathKey(effectiveRepo);
+    effectiveRepos = effectiveRepos.map((r) =>
+      normRepoPathKey(r.path) === normEff && r.hasOverride === undefined
+        ? { ...r, hasOverride: activeRepoOverride }
+        : r,
+    );
+  }
 
   return {
     hostId: options.hostId,
     hosts: updatedHosts,
     repos: effectiveRepos,
+    ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo,
     pluginVersion: PLUGIN_VERSION,
     cliVersion,
@@ -516,11 +696,35 @@ export interface RemoteConfigMutationResult {
   readonly policy?: unknown;
 }
 
+const REMOTE_TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
+
+async function verifyRemoteExpectedRepoPath(
+  envName: string,
+  repoRoot: string | null,
+  expectPath: string | undefined,
+  ops: RemoteHostOps,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly conflict: true; readonly error: string }> {
+  if (!repoRoot || !expectPath?.trim()) return { ok: true };
+  const probe = await defaultRunRemote(ops)(envName, ["config", "path", "--scope", "repo", "--repo-root", repoRoot]).catch(() => null);
+  if (!probe || !probe.ok || !probe.output?.data) return { ok: true };
+  const actualPath = asStr(probe.output.data["path"]);
+  if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectPath)) {
+    return { ok: false, conflict: true, error: REMOTE_TARGET_CONFLICT_MESSAGE };
+  }
+  return { ok: true };
+}
+
 async function runRemoteConfigMutation(envName: string, args: readonly string[], failMsg: string, ops: RemoteHostOps): Promise<RemoteConfigMutationResult> {
   const res = await defaultRunRemote(ops)(envName, args);
   if (!res.ok) {
     return isPolicyConflict(res)
-      ? { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取" }
+      ? {
+          ok: false,
+          conflict: true,
+          error: res.error?.includes("Policy target changed")
+            ? REMOTE_TARGET_CONFLICT_MESSAGE
+            : "文件已被其他地方修改，已重新读取",
+        }
       : { ok: false, error: res.error ?? failMsg };
   }
   const d = res.output?.data;
@@ -536,17 +740,29 @@ async function runRemoteConfigMutation(envName: string, args: readonly string[],
   };
 }
 
-export function saveRemotePolicyPatch(envName: string, repoRoot: string | null, patch: PolicySavePatch, ops: RemoteHostOps = {}, scopeOpts: { readonly scope?: PolicyScope; readonly expectHash?: string } = {}) {
+export async function saveRemotePolicyPatch(envName: string, repoRoot: string | null, patch: PolicySavePatch, ops: RemoteHostOps = {}, scopeOpts: { readonly scope?: PolicyScope; readonly expectHash?: string; readonly expectPath?: string } = {}): Promise<RemoteConfigMutationResult> {
   const scope = scopeOpts.scope ?? "repo";
-  return runRemoteConfigMutation(envName, ["config", "set", ...(scopeOpts.scope ? ["--scope", scope] : []), ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(scopeOpts.expectHash ? ["--expect-hash", scopeOpts.expectHash] : []), "--patch", JSON.stringify(patch)], `远端 ${envName} 保存策略失败`, ops);
+  if (scope === "repo" && scopeOpts.expectPath) {
+    const check = await verifyRemoteExpectedRepoPath(envName, repoRoot, scopeOpts.expectPath, ops);
+    if (!check.ok) return check;
+  }
+  return runRemoteConfigMutation(envName, ["config", "set", ...(scopeOpts.scope ? ["--scope", scope] : []), ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(scopeOpts.expectHash ? ["--expect-hash", scopeOpts.expectHash] : []), ...(scope === "repo" && scopeOpts.expectPath ? ["--expect-path", scopeOpts.expectPath] : []), "--patch", JSON.stringify(patch)], `远端 ${envName} 保存策略失败`, ops);
 }
 
-export function unsetRemotePolicyKeys(envName: string, scope: PolicyScope, repoRoot: string | null, keys: readonly string[], expectHash: string | undefined, ops: RemoteHostOps = {}) {
-  return runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(expectHash ? ["--expect-hash", expectHash] : []), ...keys], `远端 ${envName} 恢复继承失败`, ops);
+export async function unsetRemotePolicyKeys(envName: string, scope: PolicyScope, repoRoot: string | null, keys: readonly string[], expectHash: string | undefined, ops: RemoteHostOps = {}, expectPath?: string): Promise<RemoteConfigMutationResult> {
+  if (scope === "repo" && expectPath) {
+    const check = await verifyRemoteExpectedRepoPath(envName, repoRoot, expectPath, ops);
+    if (!check.ok) return check;
+  }
+  return runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(expectHash ? ["--expect-hash", expectHash] : []), ...(scope === "repo" && expectPath ? ["--expect-path", expectPath] : []), ...keys], `远端 ${envName} 恢复继承失败`, ops);
 }
 
-export function promoteRemotePolicyKeys(envName: string, repoRoot: string, keys: readonly string[], expectHashes: { readonly repo?: string; readonly global?: string }, ops: RemoteHostOps = {}) {
-  return runRemoteConfigMutation(envName, ["config", "promote", "--repo-root", repoRoot, ...(expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : []), ...(expectHashes.global ? ["--expect-global-hash", expectHashes.global] : []), ...keys], `远端 ${envName} 设为全局默认失败`, ops);
+export async function promoteRemotePolicyKeys(envName: string, repoRoot: string, keys: readonly string[], expectHashes: { readonly repo?: string; readonly global?: string; readonly repoPath?: string }, ops: RemoteHostOps = {}): Promise<RemoteConfigMutationResult> {
+  if (expectHashes.repoPath) {
+    const check = await verifyRemoteExpectedRepoPath(envName, repoRoot, expectHashes.repoPath, ops);
+    if (!check.ok) return check;
+  }
+  return runRemoteConfigMutation(envName, ["config", "promote", "--repo-root", repoRoot, ...(expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : []), ...(expectHashes.global ? ["--expect-global-hash", expectHashes.global] : []), ...(expectHashes.repoPath ? ["--expect-repo-path", expectHashes.repoPath] : []), ...keys], `远端 ${envName} 设为全局默认失败`, ops);
 }
 
 export async function runRemotePolicyTest(

@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
   computePolicyFileHash,
   loadPolicy,
   parsePolicyOverlayFile,
-  POLICY_REL_PATH,
+  resolveEffectiveRepoPolicyPath,
   resolveGlobalPolicyPath,
 } from "../../../adapters/fs/policy.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
@@ -58,7 +58,7 @@ export function handleV1Status(
         );
       }
     } catch {
-      resolvedRepoRoot = requestedRepoRoot ?? null;
+      resolvedRepoRoot = null;
       repoFilter = null;
     }
 
@@ -150,25 +150,25 @@ export function handleV1Status(
     let policyPayload: Record<string, unknown> | undefined;
     let globalPolicyPayload: Record<string, unknown> | undefined;
     if (includePolicy) {
-      const targetRoot = resolvedRepoRoot ?? allCases[0]?.worktreePath ?? null;
-      if (targetRoot) {
-        const loaded = loadPolicy(targetRoot, ctx.env ? { env: ctx.env } : undefined);
-        policyPayload = loaded.ok
-          ? {
-              ok: true,
-              source: loaded.source,
-              path: loaded.path,
-              layers: loaded.layers,
-              fieldSources: loaded.fieldSources,
-              hashes: loaded.hashes,
-              ...(loaded.warnings.length > 0 ? { warnings: loaded.warnings } : {}),
-              policy: loaded.policy,
-            }
-          : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
-      }
+      const targetRoot = resolvedRepoRoot ?? (!requestedRepoRoot ? (allCases[0]?.worktreePath ?? null) : null);
+      const loaded = targetRoot
+        ? loadPolicy(targetRoot, ctx.env ? { env: ctx.env } : undefined)
+        : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });
+      policyPayload = loaded.ok
+        ? {
+            ok: true,
+            source: loaded.source,
+            path: loaded.path,
+            layers: loaded.layers,
+            fieldSources: loaded.fieldSources,
+            hashes: loaded.hashes,
+            ...(loaded.warnings.length > 0 ? { warnings: loaded.warnings } : {}),
+            policy: loaded.policy,
+          }
+        : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
       const globalPolicyPath = resolveGlobalPolicyPath(ctx.env);
       if (globalPolicyPath) {
-        const repoPolicyPath = targetRoot ? join(targetRoot, POLICY_REL_PATH) : null;
+        const repoPolicyPath = targetRoot ? resolveEffectiveRepoPolicyPath(targetRoot) : null;
         const repoHash = computePolicyFileHash(repoPolicyPath);
         const exists = existsSync(globalPolicyPath);
         if (!exists) {

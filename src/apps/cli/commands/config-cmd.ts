@@ -1,12 +1,11 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
 import { stringify as stringifyYaml } from "yaml";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
   computePolicyFileHash,
   loadPolicy,
   parsePolicyOverlayFile,
-  POLICY_REL_PATH,
+  resolveEffectiveRepoPolicyPath,
   resolveGlobalPolicyPath,
 } from "../../../adapters/fs/policy.js";
 import {
@@ -75,10 +74,41 @@ export async function handleConfig(
   ctx: CliRuntimeContext,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const sub = args.positionals[1] ?? "show";
-  const repoRootHint = stringFlag(args.flags, "repo-root") ?? ctx.cwd;
+  const explicitRepoRoot = stringFlag(args.flags, "repo-root");
+  const repoRootHint = explicitRepoRoot ?? ctx.cwd;
   const globalPolicyPath = resolveGlobalPolicyPath(ctx.env);
   const loadOpts = ctx.env ? { env: ctx.env } : undefined;
-  const resolveRequiredRepoRoot = (): string => resolveRepoRoot(repoRootHint);
+  const resolveRequiredRepoRoot = (): string => {
+    const resolved = resolveRepoRoot(repoRootHint);
+    if (explicitRepoRoot) {
+      let realHint = explicitRepoRoot;
+      let realResolved = resolved;
+      try {
+        realHint = realpathSync.native(explicitRepoRoot);
+        realResolved = realpathSync.native(resolved);
+      } catch {
+      }
+      const same =
+        process.platform === "win32"
+          ? realHint.replace(/\//g, "\\").toLowerCase() === realResolved.replace(/\//g, "\\").toLowerCase()
+          : realHint === realResolved;
+      if (!same) {
+        throw new Error(
+          `Path "${explicitRepoRoot}" is inside Git repository "${resolved}", not a repository root.`,
+        );
+      }
+    }
+    return resolved;
+  };
+  const tryResolveRequiredRepoRoot = (): { readonly ok: true; readonly root: string } | { readonly ok: false; readonly err: ReturnType<typeof errorOutput> } => {
+    try {
+      return { ok: true, root: resolveRequiredRepoRoot() };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const code = msg.includes("not a repository root") ? "NOT_A_GIT_ROOT" : "NOT_A_GIT_REPO";
+      return { ok: false, err: errorOutput("config", code, msg, 2) };
+    }
+  };
 
   if (sub === "path") {
     const scopeFlag = readOptionalValueFlag(args.flags, "scope");
@@ -90,9 +120,20 @@ export async function handleConfig(
     if (scope === "global" && !globalPolicyPath) {
       return errorOutput("config", "POLICY_CONFIG_ERROR", "Unable to resolve global policy path (no HOME, XDG_CONFIG_HOME, APPDATA, or OWLGATE_GLOBAL_POLICY_PATH set).", 2);
     }
+    let repoRootForPath: string | null = null;
+    if (scope === "repo") {
+      const rr = tryResolveRequiredRepoRoot();
+      if (!rr.ok) return rr.err;
+      repoRootForPath = rr.root;
+    }
     const targetPath =
-      scope === "global" ? globalPolicyPath! : join(resolveRequiredRepoRoot(), POLICY_REL_PATH);
-    const res = okOutput("config", { scope, path: targetPath, exists: existsSync(targetPath) });
+      scope === "global" ? globalPolicyPath! : resolveEffectiveRepoPolicyPath(repoRootForPath!);
+    const res = okOutput("config", {
+      scope,
+      path: targetPath,
+      exists: existsSync(targetPath),
+      ...(repoRootForPath ? { repoRoot: repoRootForPath } : {}),
+    });
     return { ...res, plainText: `${targetPath}\n` };
   }
 
@@ -103,8 +144,15 @@ export async function handleConfig(
     if (scope !== "effective" && scope !== "global" && scope !== "repo") {
       return errorOutput("config", "INVALID_SCOPE", `Invalid --scope "${scope}". Expected: effective | global | repo.`, 2);
     }
-    const resolvedRepoRoot = scope === "repo" ? resolveRequiredRepoRoot() : tryResolveRepoRoot(repoRootHint);
-    const repoPolicyPath = resolvedRepoRoot ? join(resolvedRepoRoot, POLICY_REL_PATH) : null;
+    let resolvedRepoRoot: string | null = null;
+    if (scope === "repo") {
+      const rr = tryResolveRequiredRepoRoot();
+      if (!rr.ok) return rr.err;
+      resolvedRepoRoot = rr.root;
+    } else {
+      resolvedRepoRoot = tryResolveRepoRoot(repoRootHint);
+    }
+    const repoPolicyPath = resolvedRepoRoot ? resolveEffectiveRepoPolicyPath(resolvedRepoRoot) : null;
 
     if (scope === "global" || scope === "repo") {
       if (scope === "global" && !globalPolicyPath) {
@@ -205,8 +253,16 @@ export async function handleConfig(
     }
     const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
     if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
-    const repoRoot = scope === "repo" ? resolveRequiredRepoRoot() : null;
+    const expectPathFlag = readOptionalValueFlag(args.flags, "expect-path");
+    if (!expectPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectPathFlag.error, 2);
+    let repoRoot: string | null = null;
+    if (scope === "repo") {
+      const rr = tryResolveRequiredRepoRoot();
+      if (!rr.ok) return rr.err;
+      repoRoot = rr.root;
+    }
     const expectHash = expectHashFlag.value;
+    const expectPath = expectPathFlag.value;
     const patchRaw = stringFlag(args.flags, "patch");
     if (patchRaw !== undefined) {
       let patchObj: unknown;
@@ -223,6 +279,7 @@ export async function handleConfig(
         scope,
         patch: patchObj,
         ...(expectHash !== undefined ? { expectHash } : {}),
+        ...(expectPath !== undefined ? { expectPath } : {}),
         ...(ctx.env ? { env: ctx.env } : {}),
       });
       if (!written.ok) return errorOutput("config", written.code, written.error, 2);
@@ -242,6 +299,7 @@ export async function handleConfig(
       key,
       value: parsedVal,
       ...(expectHash !== undefined ? { expectHash } : {}),
+      ...(expectPath !== undefined ? { expectPath } : {}),
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     if (!written.ok) return errorOutput("config", written.code, written.error, 2);
@@ -263,17 +321,26 @@ export async function handleConfig(
     }
     const expectHashFlag = readOptionalValueFlag(args.flags, "expect-hash");
     if (!expectHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectHashFlag.error, 2);
+    const expectPathFlag = readOptionalValueFlag(args.flags, "expect-path");
+    if (!expectPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectPathFlag.error, 2);
     const keys = args.positionals.slice(2).map((k) => k.trim()).filter(Boolean);
     if (keys.length === 0) {
       return errorOutput("config", "INVALID_USAGE", "Usage: owlgate config unset --scope repo|global [--expect-hash <sha256|absent>] <key...>", 2);
     }
-    const repoRoot = scope === "repo" ? resolveRequiredRepoRoot() : null;
+    let repoRoot: string | null = null;
+    if (scope === "repo") {
+      const rr = tryResolveRequiredRepoRoot();
+      if (!rr.ok) return rr.err;
+      repoRoot = rr.root;
+    }
     const expectHash = expectHashFlag.value;
+    const expectPath = expectPathFlag.value;
     const written = unsetPolicyKeys({
       repoRoot,
       scope,
       keys,
       ...(expectHash !== undefined ? { expectHash } : {}),
+      ...(expectPath !== undefined ? { expectPath } : {}),
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     if (!written.ok) return errorOutput("config", written.code, written.error, 2);
@@ -292,14 +359,22 @@ export async function handleConfig(
     if (!expectRepoHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectRepoHashFlag.error, 2);
     const expectGlobalHashFlag = readOptionalValueFlag(args.flags, "expect-global-hash");
     if (!expectGlobalHashFlag.ok) return errorOutput("config", "INVALID_USAGE", expectGlobalHashFlag.error, 2);
-    const repoRoot = resolveRequiredRepoRoot();
+    const expectRepoPathFlag = readOptionalValueFlag(args.flags, "expect-repo-path");
+    if (!expectRepoPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectRepoPathFlag.error, 2);
+    const expectPathFlag = readOptionalValueFlag(args.flags, "expect-path");
+    if (!expectPathFlag.ok) return errorOutput("config", "INVALID_USAGE", expectPathFlag.error, 2);
+    const rrProm = tryResolveRequiredRepoRoot();
+    if (!rrProm.ok) return rrProm.err;
+    const repoRoot = rrProm.root;
     const expectRepoHash = expectRepoHashFlag.value ?? expectHashFlag.value;
     const expectGlobalHash = expectGlobalHashFlag.value;
+    const expectRepoPath = expectRepoPathFlag.value ?? expectPathFlag.value;
     const promoted = promotePolicyKeys({
       repoRoot,
       keys,
       ...(expectRepoHash !== undefined ? { expectRepoHash } : {}),
       ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}),
+      ...(expectRepoPath !== undefined ? { expectRepoPath } : {}),
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     if (!promoted.ok) return errorOutput("config", promoted.code, promoted.error, 2);

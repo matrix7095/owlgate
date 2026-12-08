@@ -5,11 +5,13 @@ import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import {
   EMBEDDED_DEFAULT_POLICY_PATH,
   getEmbeddedDefaultPolicyRaw,
+  loadPolicy,
   POLICY_REL_PATH,
   resolvePolicyForHook,
   type HookPolicyResolution,
   type LoadPolicyOptions,
   type PolicyLayerRawOverride,
+  type PolicyLoadResult,
 } from "../../../adapters/fs/policy.js";
 import {
   getMergeBase,
@@ -392,24 +394,27 @@ function isOwlgateDevCheckoutAtRef(repoRoot: string, ref: string): boolean {
   }
 }
 
-export function resolvePolicyForRef(
+function resolveRefPolicyOverrides(
   repoRoot: string,
   ref: string | null,
-  options?: LoadPolicyOptions,
 ):
   | {
       readonly ok: true;
-      readonly policy: OwlGatePolicy;
-      readonly hook: Extract<HookPolicyResolution, { passThrough: false }>;
+      readonly repoPolicyOverride: PolicyLayerRawOverride | null;
+      readonly defaultPolicyOverride?: PolicyLayerRawOverride;
     }
-  | { readonly ok: false; readonly error: string } {
+  | { readonly ok: false; readonly path: string; readonly error: string } {
   let repoPolicyOverride: PolicyLayerRawOverride | null = null;
   let defaultPolicyOverride: PolicyLayerRawOverride | undefined;
 
   if (ref) {
     const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
     if (repoEntry.status === "broken") {
-      return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}` };
+      return {
+        ok: false,
+        path: `${ref.slice(0, 7)}:${POLICY_REL_PATH}`,
+        error: `Invalid policy at ${ref.slice(0, 7)}: ${repoEntry.reason}`,
+      };
     }
     if (repoEntry.status === "found") {
       repoPolicyOverride = {
@@ -421,7 +426,11 @@ export function resolvePolicyForRef(
     const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
     if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
       if (defEntry.status === "broken") {
-        return { ok: false, error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}` };
+        return {
+          ok: false,
+          path: `${ref.slice(0, 7)}:policy/default.yaml`,
+          error: `Invalid policy at ${ref.slice(0, 7)}: ${defEntry.reason}`,
+        };
       }
       defaultPolicyOverride = {
         raw: defEntry.raw,
@@ -430,7 +439,11 @@ export function resolvePolicyForRef(
     } else {
       const packaged = readPackagedDefaultOverride();
       if (!packaged) {
-        return { ok: false, error: `Unable to load default policy for commit ${ref.slice(0, 7)}` };
+        return {
+          ok: false,
+          path: "policy/default.yaml",
+          error: `Unable to load default policy for commit ${ref.slice(0, 7)}`,
+        };
       }
       defaultPolicyOverride = packaged;
     }
@@ -439,10 +452,55 @@ export function resolvePolicyForRef(
     if (packaged) defaultPolicyOverride = packaged;
   }
 
+  return {
+    ok: true,
+    repoPolicyOverride,
+    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
+  };
+}
+
+export function loadPolicyForRef(
+  repoRoot: string,
+  ref: string | null,
+  options?: LoadPolicyOptions,
+): PolicyLoadResult {
+  const resolved = resolveRefPolicyOverrides(repoRoot, ref);
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      source: "repo",
+      path: resolved.path,
+      error: resolved.error,
+      issues: [],
+    };
+  }
+  return loadPolicy(repoRoot, {
+    ...options,
+    ...(resolved.defaultPolicyOverride ? { defaultPolicyOverride: resolved.defaultPolicyOverride } : {}),
+    repoPolicyOverride: resolved.repoPolicyOverride,
+  });
+}
+
+export function resolvePolicyForRef(
+  repoRoot: string,
+  ref: string | null,
+  options?: LoadPolicyOptions,
+):
+  | {
+      readonly ok: true;
+      readonly policy: OwlGatePolicy;
+      readonly hook: Extract<HookPolicyResolution, { passThrough: false }>;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const resolved = resolveRefPolicyOverrides(repoRoot, ref);
+  if (!resolved.ok) {
+    return { ok: false, error: resolved.error };
+  }
+
   const hookRes = resolvePolicyForHook(repoRoot, {
     ...options,
-    ...(defaultPolicyOverride ? { defaultPolicyOverride } : {}),
-    repoPolicyOverride,
+    ...(resolved.defaultPolicyOverride ? { defaultPolicyOverride: resolved.defaultPolicyOverride } : {}),
+    repoPolicyOverride: resolved.repoPolicyOverride,
   });
   if (hookRes.passThrough) {
     return { ok: false, error: hookRes.notifyBody };

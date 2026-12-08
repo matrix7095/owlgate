@@ -96,7 +96,7 @@ const SAMPLE_POLICY: PolicySummaryView = {
       then: "review effort=xhigh",
       title: "涉及关键路径",
       subtitle: "src/kernel/** · schemas/**",
-      actionLabel: "深度审查 · 超高",
+      actionLabel: "深度审查 · xhigh",
       actionTone: "accent",
     },
     {
@@ -104,7 +104,7 @@ const SAMPLE_POLICY: PolicySummaryView = {
       when: "lines >800",
       then: "review effort=xhigh",
       title: "单次改动超过 800 行",
-      actionLabel: "深度审查 · 超高",
+      actionLabel: "深度审查 · xhigh",
       actionTone: "accent",
     },
     {
@@ -130,7 +130,7 @@ const REPO_OVERRIDE_POLICY: PolicySummaryView = {
 const EMPTY_SNAPSHOT: V1PanelSnapshot = {
   hostId: "local",
   hosts: SAMPLE_HOSTS,
-  repos: [{ path: "/repo", name: "owlgate / main", hasOverride: true }, { path: "/other", name: "docs / main", hasOverride: false }],
+  repos: [{ path: "/repo", name: "owlgate", hasOverride: true }, { path: "/other", name: "docs", hasOverride: false }],
   repoRoot: "/repo",
   pluginVersion: "1.1.0",
   cliVersion: "1.1.0",
@@ -273,8 +273,8 @@ const REMOTE_HOST_SNAPSHOT: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT,
   hostId: "env:Gcp",
   repos: [
-    { path: "/home/dev/owlgate", name: "owlgate / main" },
-    { path: "/home/dev/matrix-memory", name: "matrix-memory / main" },
+    { path: "/home/dev/owlgate", name: "owlgate" },
+    { path: "/home/dev/matrix-memory", name: "matrix-memory" },
   ],
   repoRoot: "/home/dev/owlgate",
   cliVersion: "1.0.1",
@@ -403,68 +403,68 @@ const baseRequests = (snap: V1PanelSnapshot) => ({
 
 export default defineCheck({
   reviewer_empty: {
-    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local" },
+    storage: { panelTab: "reviewer", activeHost: "local" },
     requests: baseRequests(EMPTY_SNAPSHOT),
   },
   reviewer_data: {
-    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local" },
+    storage: { panelTab: "reviewer", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   oracle_empty: {
-    storage: { panelTab: "oracle", settingsOpen: false, activeHost: "local" },
+    storage: { panelTab: "oracle", activeHost: "local" },
     requests: baseRequests(EMPTY_SNAPSHOT),
   },
   oracle_data: {
-    storage: { panelTab: "oracle", settingsOpen: false, activeHost: "local" },
+    storage: { panelTab: "oracle", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   settings_models: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "models", activeHost: "local" },
+    storage: { panelTab: "settings", settingsTab: "review", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   settings_policy: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "policy", activeHost: "local" },
+    storage: { panelTab: "settings", settingsTab: "review", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   settings_system: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "system", activeHost: "local" },
+    storage: { panelTab: "settings", settingsTab: "system", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   settings_global_scope: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "review", settingsScope: "__global__", activeHost: "local" },
+    storage: { panelTab: "settings", settingsTab: "review", settingsScope: "__global__", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   settings_repo_override: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "review", settingsScope: "/repo", activeHost: "local" },
+    storage: { panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" },
     requests: {
       ...baseRequests({ ...POPULATED_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
       "v1.config.show": { ok: true, scope: "repo", policy: REPO_OVERRIDE_POLICY },
     },
   },
   settings_remote_host: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "review", settingsScope: "/home/dev/owlgate", activeHost: "env:Gcp" },
+    storage: { panelTab: "settings", settingsTab: "review", settingsScope: "/home/dev/owlgate", activeHost: "env:Gcp" },
     requests: {
       ...baseRequests({ ...REMOTE_HOST_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
       "v1.config.show": { ok: true, scope: "repo", policy: REPO_OVERRIDE_POLICY },
     },
   },
   remote_host: {
-    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "models", activeHost: "env:Gcp" },
+    storage: { panelTab: "settings", settingsTab: "review", activeHost: "env:Gcp" },
     requests: baseRequests(REMOTE_HOST_SNAPSHOT),
   },
   cli_missing: {
-    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "env:WinNas" },
+    storage: { panelTab: "reviewer", activeHost: "env:WinNas" },
     requests: baseRequests(CLI_MISSING_SNAPSHOT),
   },
   jump_missing: {
-    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local" },
+    storage: { panelTab: "reviewer", activeHost: "local" },
     requests: {
       ...baseRequests(POPULATED_SNAPSHOT),
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
     },
   },
   follow_workspace: {
-    storage: { panelTab: "reviewer", settingsOpen: false, activeHost: "local", followWorkspace: true },
+    storage: { panelTab: "reviewer", activeHost: "local", followWorkspace: true },
     requests: {
       ...baseRequests(POPULATED_SNAPSHOT),
       "v1.workspaceHost": {
