@@ -12613,7 +12613,7 @@ var WIN_SHIM_MARKER = "rem owlgate-plugin-shim";
 var SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 var LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
 var LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"([^"]+)"\s+%\*$/i;
-var ORCA_PLUGINS_DIR_RE = /[\\/](?:\.config[\\/])?orca[\\/]plugins[\\/]/i;
+var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*[\\/]bin[\\/]owlgate\.mjs$/i;
 var BUNDLED_CLI_REQUIRED_FILES = [
   "bin/owlgate.mjs",
   "bin/owlgate.bundle.mjs",
@@ -13254,7 +13254,7 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   'const LEGACY_WIN_LOCAL_RE = /^"([A-Za-z]:[\\\\/][^"%*?]+)"\\s+"([A-Za-z]:[\\\\/][^"%*?]+[\\\\/]bin[\\\\/]owlgate\\.mjs)"\\s+%\\*$/i;',
   'const LEGACY_WIN_REMOTE_RE = /^node\\s+"([^"]+)"\\s+%\\*$/i;',
   'const LEGACY_POSIX_REMOTE_RE = /^exec\\s+"[^"]+"\\s+"([^"]+)"\\s+"\\$@"$/;',
-  "const ORCA_PLUGINS_RE = /[\\\\/](?:\\.config[\\\\/])?orca[\\\\/]plugins[\\\\/]/i;",
+  "const ORCA_PLUGINS_RE = /[\\\\/](?:appdata[\\\\/](?:roaming|local)|\\.config|library[\\\\/]application support)[\\\\/]orca[\\\\/]plugins[\\\\/][^\\\\/]*owlgate[^\\\\/]*[\\\\/]bin[\\\\/]owlgate\\.mjs$/i;",
   'const normWin = (p) => p.replace(/[\\\\/]+/g, "\\\\").replace(/\\\\$/, "").toLowerCase();',
   "const hasMarkerLine = (text, marker, ci) => text.split(/\\r?\\n/).some((l) => (ci ? l.trim().toLowerCase() : l.trim()) === (ci ? marker.toLowerCase() : marker));",
   "const isLegacyWinShim = (text, expectedRemoteEntry) => {",
@@ -13280,6 +13280,7 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "let restoreFailed = false;",
   "let lockAcquired = false;",
   "let shimTmp = null;",
+  "let shimBakPath = null;",
   "const rollback = () => {",
   "  for (let i = swapped.length - 1; i >= 0; i -= 1) {",
   "    const step = swapped[i];",
@@ -13310,9 +13311,28 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   '    if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) throw new Error("Install root is not a directory");',
   '  } catch (e) { if (!e || e.code !== "ENOENT") throw e; }',
   "  fs.mkdirSync(installRoot, { recursive: true });",
-  '  if (fs.existsSync(lockFile)) throw new Error("Another OwlGate install is already in progress");',
-  '  fs.writeFileSync(lockFile, String(process.pid), { encoding: "utf8", flag: "wx" });',
-  "  lockAcquired = true;",
+  "  if (fs.existsSync(lockFile)) {",
+  "    let stale = false;",
+  "    try {",
+  '      const rawPid = fs.readFileSync(lockFile, "utf8").trim();',
+  "      const lp = Number.parseInt(rawPid, 10);",
+  "      if (!rawPid || !Number.isFinite(lp) || lp <= 0) { stale = true; }",
+  '      else { try { process.kill(lp, 0); } catch (ke) { if (ke && ke.code === "ESRCH") stale = true; } }',
+  "      if (!stale) {",
+  "        const lst = fs.lstatSync(lockFile);",
+  '        if (lst && typeof lst.mtimeMs === "number" && Date.now() - lst.mtimeMs > 10 * 60_000) stale = true;',
+  "      }",
+  "    } catch { stale = true; }",
+  "    if (stale) { try { fs.rmSync(lockFile, { force: true }); } catch {} }",
+  '    else throw new Error("Another OwlGate install is already in progress");',
+  "  }",
+  "  try {",
+  '    fs.writeFileSync(lockFile, String(process.pid), { encoding: "utf8", flag: "wx" });',
+  "    lockAcquired = true;",
+  "  } catch (le) {",
+  '    if (!le || le.code !== "EEXIST") { try { fs.rmSync(lockFile, { force: true }); } catch {} }',
+  "    throw le;",
+  "  }",
   "  for (const sub of topDirs) {",
   "    const dstDir = path.join(installRoot, sub);",
   "    try {",
@@ -13359,17 +13379,17 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   '  const bundle = path.join(installRoot, "bin", "owlgate.bundle.mjs");',
   "  const stageAndSwapShim = (shim, desired, mode) => {",
   '    shimTmp = path.join(path.dirname(shim), ".owlgate-shim-" + suffix);',
-  '    const shimBak = path.join(backup, "shim-backup");',
+  '    const shimBak = path.join(path.dirname(shim), ".owlgate-shim-bak-" + suffix);',
   '    if (mode !== undefined) { fs.writeFileSync(shimTmp, desired, { encoding: "utf8", mode }); fs.chmodSync(shimTmp, mode); }',
   '    else { fs.writeFileSync(shimTmp, desired, "utf8"); }',
   "    let hadPrev = false;",
-  "    if (fs.existsSync(shim)) { fs.renameSync(shim, shimBak); hadPrev = true; }",
+  "    if (fs.existsSync(shim)) { fs.renameSync(shim, shimBak); hadPrev = true; shimBakPath = shimBak; }",
   "    try {",
   "      fs.renameSync(shimTmp, shim);",
   "      shimTmp = null;",
   "      swapped.push({ dst: shim, bak: shimBak, hadPrev });",
   "    } catch (err) {",
-  "      if (hadPrev) { try { fs.renameSync(shimBak, shim); } catch { restoreFailed = true; } }",
+  "      if (hadPrev) { try { fs.renameSync(shimBak, shim); shimBakPath = null; } catch { restoreFailed = true; } }",
   "      throw err;",
   "    }",
   "  };",
@@ -13405,7 +13425,10 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "} catch (err) {",
   "  if (!committed) rollback();",
   "  if (shimTmp) { try { fs.rmSync(shimTmp, { force: true }); } catch {} }",
-  "  if (!restoreFailed) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch {} }",
+  "  if (!restoreFailed) {",
+  "    try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}",
+  "    if (shimBakPath) { try { fs.rmSync(shimBakPath, { force: true }); } catch {} }",
+  "  }",
   "  try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
   "  releaseLock();",
   '  const msg = (err && err.message ? err.message : String(err)) + (restoreFailed ? " (backup retained at " + backup + ")" : "");',
@@ -13413,6 +13436,7 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   "  process.exit(1);",
   "}",
   "try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}",
+  "if (shimBakPath) { try { fs.rmSync(shimBakPath, { force: true }); } catch {} }",
   "try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
   "releaseLock();",
   'process.stdout.write("\\n@@OG" + "-INSTALL-OK" + (shimPreserved ? " SHIM-PRESERVED" : "") + "\\n");',
@@ -13485,13 +13509,18 @@ async function installCliOnPairedEnv(envName, opts = {}) {
     return { ok: false, message: packed.error };
   }
   const { payload } = packed;
+  const timeoutMs = opts.timeoutMs ?? 85e3;
+  const deadline = Date.now() + timeoutMs;
+  const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
   const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
   if (!wt) return { ok: false, message: `\u4E3B\u673A ${envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u3002` };
-  const timeoutMs = opts.timeoutMs ?? 95e3;
-  const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   let handle = "";
   try {
+    const createBudget = deadline - Date.now();
+    if (createBudget <= 0) {
+      return { ok: false, message: `${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002` };
+    }
     const created = await runOrcaJsonAsync(
       orcaBin,
       [
@@ -13508,7 +13537,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
         "--command",
         buildCliInstallCommand(wt.isWindows, payload.sha256)
       ],
-      12e3
+      Math.min(12e3, createBudget)
     );
     handle = created?.result?.terminal?.handle ?? "";
   } catch (err) {
@@ -13522,7 +13551,6 @@ async function installCliOnPairedEnv(envName, opts = {}) {
     envWorktreeCache.delete(envName);
     return { ok: false, message: `\u4E3B\u673A ${envName} \u672A\u8FD4\u56DE\u7EC8\u7AEF\u53E5\u67C4\u3002` };
   }
-  const deadline = Date.now() + timeoutMs;
   const accumulated = [];
   let cursor = null;
   let rewound = false;
@@ -15172,6 +15200,15 @@ function createPluginWorker(deps = {}) {
         detail: `v${PLUGIN_VERSION}: ${res.message}`
       });
       if (!res.ok) return { ok: false, error: res.message };
+      if (Date.now() - startedAt >= 85e3) {
+        void buildSnapshotForHost({
+          hostId: targetHost,
+          ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},
+          force: true
+        }).then((snapshot2) => orca.panels.post("v1.snapshot.updated", snapshot2)).catch(() => {
+        });
+        return { ok: true, message: res.message };
+      }
       const snapshot = await buildSnapshotForHost({
         hostId: targetHost,
         ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {},

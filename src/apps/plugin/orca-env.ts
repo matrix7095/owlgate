@@ -253,7 +253,8 @@ const WIN_SHIM_MARKER = "rem owlgate-plugin-shim";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
 const LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"([^"]+)"\s+%\*$/i;
-const ORCA_PLUGINS_DIR_RE = /[\\/](?:\.config[\\/])?orca[\\/]plugins[\\/]/i;
+const ORCA_PLUGINS_DIR_RE =
+  /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*[\\/]bin[\\/]owlgate\.mjs$/i;
 const BUNDLED_CLI_REQUIRED_FILES = [
   "bin/owlgate.mjs",
   "bin/owlgate.bundle.mjs",
@@ -1127,7 +1128,7 @@ const REMOTE_BUNDLED_INSTALLER_JS = [
   'const LEGACY_WIN_LOCAL_RE = /^"([A-Za-z]:[\\\\/][^"%*?]+)"\\s+"([A-Za-z]:[\\\\/][^"%*?]+[\\\\/]bin[\\\\/]owlgate\\.mjs)"\\s+%\\*$/i;',
   'const LEGACY_WIN_REMOTE_RE = /^node\\s+"([^"]+)"\\s+%\\*$/i;',
   'const LEGACY_POSIX_REMOTE_RE = /^exec\\s+"[^"]+"\\s+"([^"]+)"\\s+"\\$@"$/;',
-  'const ORCA_PLUGINS_RE = /[\\\\/](?:\\.config[\\\\/])?orca[\\\\/]plugins[\\\\/]/i;',
+  'const ORCA_PLUGINS_RE = /[\\\\/](?:appdata[\\\\/](?:roaming|local)|\\.config|library[\\\\/]application support)[\\\\/]orca[\\\\/]plugins[\\\\/][^\\\\/]*owlgate[^\\\\/]*[\\\\/]bin[\\\\/]owlgate\\.mjs$/i;',
   'const normWin = (p) => p.replace(/[\\\\/]+/g, "\\\\").replace(/\\\\$/, "").toLowerCase();',
   "const hasMarkerLine = (text, marker, ci) => text.split(/\\r?\\n/).some((l) => (ci ? l.trim().toLowerCase() : l.trim()) === (ci ? marker.toLowerCase() : marker));",
   "const isLegacyWinShim = (text, expectedRemoteEntry) => {",
@@ -1153,6 +1154,7 @@ const REMOTE_BUNDLED_INSTALLER_JS = [
   "let restoreFailed = false;",
   "let lockAcquired = false;",
   "let shimTmp = null;",
+  "let shimBakPath = null;",
   "const rollback = () => {",
   "  for (let i = swapped.length - 1; i >= 0; i -= 1) {",
   "    const step = swapped[i];",
@@ -1183,9 +1185,28 @@ const REMOTE_BUNDLED_INSTALLER_JS = [
   '    if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) throw new Error("Install root is not a directory");',
   '  } catch (e) { if (!e || e.code !== "ENOENT") throw e; }',
   "  fs.mkdirSync(installRoot, { recursive: true });",
-  '  if (fs.existsSync(lockFile)) throw new Error("Another OwlGate install is already in progress");',
-  '  fs.writeFileSync(lockFile, String(process.pid), { encoding: "utf8", flag: "wx" });',
-  "  lockAcquired = true;",
+  "  if (fs.existsSync(lockFile)) {",
+  "    let stale = false;",
+  "    try {",
+  '      const rawPid = fs.readFileSync(lockFile, "utf8").trim();',
+  "      const lp = Number.parseInt(rawPid, 10);",
+  "      if (!rawPid || !Number.isFinite(lp) || lp <= 0) { stale = true; }",
+  '      else { try { process.kill(lp, 0); } catch (ke) { if (ke && ke.code === "ESRCH") stale = true; } }',
+  "      if (!stale) {",
+  "        const lst = fs.lstatSync(lockFile);",
+  "        if (lst && typeof lst.mtimeMs === \"number\" && Date.now() - lst.mtimeMs > 10 * 60_000) stale = true;",
+  "      }",
+  "    } catch { stale = true; }",
+  "    if (stale) { try { fs.rmSync(lockFile, { force: true }); } catch {} }",
+  '    else throw new Error("Another OwlGate install is already in progress");',
+  "  }",
+  "  try {",
+  '    fs.writeFileSync(lockFile, String(process.pid), { encoding: "utf8", flag: "wx" });',
+  "    lockAcquired = true;",
+  "  } catch (le) {",
+  '    if (!le || le.code !== "EEXIST") { try { fs.rmSync(lockFile, { force: true }); } catch {} }',
+  "    throw le;",
+  "  }",
   "  for (const sub of topDirs) {",
   "    const dstDir = path.join(installRoot, sub);",
   "    try {",
@@ -1232,17 +1253,17 @@ const REMOTE_BUNDLED_INSTALLER_JS = [
   "  const bundle = path.join(installRoot, \"bin\", \"owlgate.bundle.mjs\");",
   "  const stageAndSwapShim = (shim, desired, mode) => {",
   '    shimTmp = path.join(path.dirname(shim), ".owlgate-shim-" + suffix);',
-  '    const shimBak = path.join(backup, "shim-backup");',
+  '    const shimBak = path.join(path.dirname(shim), ".owlgate-shim-bak-" + suffix);',
   "    if (mode !== undefined) { fs.writeFileSync(shimTmp, desired, { encoding: \"utf8\", mode }); fs.chmodSync(shimTmp, mode); }",
   '    else { fs.writeFileSync(shimTmp, desired, "utf8"); }',
   "    let hadPrev = false;",
-  "    if (fs.existsSync(shim)) { fs.renameSync(shim, shimBak); hadPrev = true; }",
+  "    if (fs.existsSync(shim)) { fs.renameSync(shim, shimBak); hadPrev = true; shimBakPath = shimBak; }",
   "    try {",
   "      fs.renameSync(shimTmp, shim);",
   "      shimTmp = null;",
   "      swapped.push({ dst: shim, bak: shimBak, hadPrev });",
   "    } catch (err) {",
-  "      if (hadPrev) { try { fs.renameSync(shimBak, shim); } catch { restoreFailed = true; } }",
+  "      if (hadPrev) { try { fs.renameSync(shimBak, shim); shimBakPath = null; } catch { restoreFailed = true; } }",
   "      throw err;",
   "    }",
   "  };",
@@ -1278,7 +1299,10 @@ const REMOTE_BUNDLED_INSTALLER_JS = [
   "} catch (err) {",
   "  if (!committed) rollback();",
   "  if (shimTmp) { try { fs.rmSync(shimTmp, { force: true }); } catch {} }",
-  "  if (!restoreFailed) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch {} }",
+  "  if (!restoreFailed) {",
+  "    try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}",
+  "    if (shimBakPath) { try { fs.rmSync(shimBakPath, { force: true }); } catch {} }",
+  "  }",
   "  try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
   "  releaseLock();",
   '  const msg = (err && err.message ? err.message : String(err)) + (restoreFailed ? " (backup retained at " + backup + ")" : "");',
@@ -1286,6 +1310,7 @@ const REMOTE_BUNDLED_INSTALLER_JS = [
   "  process.exit(1);",
   "}",
   "try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}",
+  "if (shimBakPath) { try { fs.rmSync(shimBakPath, { force: true }); } catch {} }",
   "try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}",
   "releaseLock();",
   'process.stdout.write("\\n@@OG" + "-INSTALL-OK" + (shimPreserved ? " SHIM-PRESERVED" : "") + "\\n");',
@@ -1389,14 +1414,19 @@ export async function installCliOnPairedEnv(
     return { ok: false, message: packed.error };
   }
   const { payload } = packed;
+  const timeoutMs = opts.timeoutMs ?? 85_000;
+  const deadline = Date.now() + timeoutMs;
+  const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
   const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName);
   if (!wt) return { ok: false, message: `主机 ${envName} 上未找到可用工作区。` };
 
-  const timeoutMs = opts.timeoutMs ?? 95_000;
-  const chunkSize = Math.max(256, opts.chunkSize ?? DEFAULT_INSTALL_CHUNK_SIZE);
   let handle = "";
   try {
+    const createBudget = deadline - Date.now();
+    if (createBudget <= 0) {
+      return { ok: false, message: `${envName} 安装超时，请检查配对主机连通性。` };
+    }
     const created = (await runOrcaJsonAsync(
       orcaBin,
       [
@@ -1413,7 +1443,7 @@ export async function installCliOnPairedEnv(
         "--command",
         buildCliInstallCommand(wt.isWindows, payload.sha256),
       ],
-      12_000,
+      Math.min(12_000, createBudget),
     )) as { readonly result?: { readonly terminal?: { readonly handle?: string } } };
     handle = created?.result?.terminal?.handle ?? "";
   } catch (err) {
@@ -1428,7 +1458,6 @@ export async function installCliOnPairedEnv(
     return { ok: false, message: `主机 ${envName} 未返回终端句柄。` };
   }
 
-  const deadline = Date.now() + timeoutMs;
   const accumulated: string[] = [];
   let cursor: number | null = null;
   let rewound = false;

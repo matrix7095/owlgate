@@ -608,6 +608,18 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         detail: `v${PLUGIN_VERSION}: ${res.message}`,
       });
       if (!res.ok) return { ok: false, error: res.message };
+      // If install took most of the 120s panel RPC budget, return the committed install result
+      // immediately and push the refreshed snapshot asynchronously so the panel never times out.
+      if (Date.now() - startedAt >= 85_000) {
+        void buildSnapshotForHost({
+          hostId: targetHost,
+          ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}),
+          force: true,
+        })
+          .then((snapshot) => orca.panels.post("v1.snapshot.updated", snapshot))
+          .catch(() => {});
+        return { ok: true, message: res.message };
+      }
       const snapshot = await buildSnapshotForHost({
         hostId: targetHost,
         ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}),
