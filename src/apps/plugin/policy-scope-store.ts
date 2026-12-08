@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -144,12 +145,40 @@ type LocalMutationResult =
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
 
 const CONFLICT_MESSAGE = "文件已被其他地方修改，已重新读取";
+const TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
 
 function mapWriteResult(res: ReturnType<typeof applyPolicyPatch>): LocalMutationResult {
   if (res.ok) return { ok: true, path: res.path };
   return res.code === "POLICY_CONFLICT"
-    ? { ok: false, conflict: true, error: CONFLICT_MESSAGE }
+    ? {
+        ok: false,
+        conflict: true,
+        error: res.error.startsWith("Policy target changed") ? TARGET_CONFLICT_MESSAGE : CONFLICT_MESSAGE,
+      }
     : { ok: false, error: res.error };
+}
+
+function resolveExactGitRepoRoot(dirPath: string): { readonly ok: true; readonly root: string } | { readonly ok: false; readonly error: string } {
+  try {
+    const resolved = resolveRepoRoot(dirPath);
+    let realHint = dirPath;
+    let realResolved = resolved;
+    try {
+      realHint = realpathSync.native(dirPath);
+      realResolved = realpathSync.native(resolved);
+    } catch {
+    }
+    const same =
+      process.platform === "win32"
+        ? realHint.replace(/\//g, "\\").toLowerCase() === realResolved.replace(/\//g, "\\").toLowerCase()
+        : realHint === realResolved;
+    if (!same) {
+      return { ok: false, error: `所选目录 ${dirPath} 位于 Git 仓库 ${resolved} 内部，不是独立的仓库根目录。` };
+    }
+    return { ok: true, root: resolved };
+  } catch {
+    return { ok: false, error: `所选目录 ${dirPath} 不是 Git 仓库根目录，无法写入仓库级策略。` };
+  }
 }
 
 export function saveLocalScopedPolicyPatch(opts: {
@@ -157,16 +186,23 @@ export function saveLocalScopedPolicyPatch(opts: {
   readonly repoRoot: string | null;
   readonly patch: PolicySavePatch;
   readonly expectHash?: string;
+  readonly expectPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }): LocalMutationResult {
-  const repoRoot = opts.scope === "repo" && opts.repoRoot ? resolveRepoRoot(opts.repoRoot) : null;
+  let repoRoot: string | null = null;
+  if (opts.scope === "repo" && opts.repoRoot) {
+    const rr = resolveExactGitRepoRoot(opts.repoRoot);
+    if (!rr.ok) return { ok: false, error: rr.error };
+    repoRoot = rr.root;
+  }
   return mapWriteResult(
     applyPolicyPatch({
       scope: opts.scope,
       repoRoot,
       patch: opts.patch as Record<string, unknown>,
       ...(opts.expectHash !== undefined ? { expectHash: opts.expectHash } : {}),
+      ...(opts.scope === "repo" && opts.expectPath !== undefined ? { expectPath: opts.expectPath } : {}),
       ...(opts.env ? { env: opts.env } : {}),
       ...(opts.platform ? { platform: opts.platform } : {}),
     }),
@@ -178,16 +214,23 @@ export function unsetLocalPolicyKeys(opts: {
   readonly repoRoot: string | null;
   readonly keys: readonly string[];
   readonly expectHash?: string;
+  readonly expectPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }): LocalMutationResult {
-  const repoRoot = opts.scope === "repo" && opts.repoRoot ? resolveRepoRoot(opts.repoRoot) : null;
+  let repoRoot: string | null = null;
+  if (opts.scope === "repo" && opts.repoRoot) {
+    const rr = resolveExactGitRepoRoot(opts.repoRoot);
+    if (!rr.ok) return { ok: false, error: rr.error };
+    repoRoot = rr.root;
+  }
   return mapWriteResult(
     unsetPolicyKeys({
       scope: opts.scope,
       repoRoot,
       keys: opts.keys,
       ...(opts.expectHash !== undefined ? { expectHash: opts.expectHash } : {}),
+      ...(opts.scope === "repo" && opts.expectPath !== undefined ? { expectPath: opts.expectPath } : {}),
       ...(opts.env ? { env: opts.env } : {}),
       ...(opts.platform ? { platform: opts.platform } : {}),
     }),
@@ -199,21 +242,29 @@ export function promoteLocalPolicyKeys(opts: {
   readonly keys: readonly string[];
   readonly expectRepoHash?: string;
   readonly expectGlobalHash?: string;
+  readonly expectRepoPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }):
   | { readonly ok: true; readonly globalPath: string; readonly repoPath: string }
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string } {
+  const rr = resolveExactGitRepoRoot(opts.repoRoot);
+  if (!rr.ok) return { ok: false, error: rr.error };
   const res = promotePolicyKeys({
-    repoRoot: resolveRepoRoot(opts.repoRoot),
+    repoRoot: rr.root,
     keys: opts.keys,
     ...(opts.expectRepoHash !== undefined ? { expectRepoHash: opts.expectRepoHash } : {}),
     ...(opts.expectGlobalHash !== undefined ? { expectGlobalHash: opts.expectGlobalHash } : {}),
+    ...(opts.expectRepoPath !== undefined ? { expectRepoPath: opts.expectRepoPath } : {}),
     ...(opts.env ? { env: opts.env } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
   });
   if (res.ok) return { ok: true, globalPath: res.globalPath, repoPath: res.repoPath };
   return res.code === "POLICY_CONFLICT"
-    ? { ok: false, conflict: true, error: CONFLICT_MESSAGE }
+    ? {
+        ok: false,
+        conflict: true,
+        error: res.error.startsWith("Policy target changed") ? TARGET_CONFLICT_MESSAGE : CONFLICT_MESSAGE,
+      }
     : { ok: false, error: res.error };
 }

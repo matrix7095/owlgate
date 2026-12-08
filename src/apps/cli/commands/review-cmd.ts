@@ -9,7 +9,7 @@ import {
 } from "../../../adapters/forge/status-port.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
-import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
+import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
 import {
   isCommitAncestor,
   parseRepoSlugFromUrl,
@@ -49,6 +49,7 @@ import { findCleanSyncPassedCase } from "../../shared/clean-sync.js";
 import {
   collectRangeChangedFiles,
   isWorktreeTampered,
+  loadPolicyForRef,
   loadReviewerPromptTemplate,
   pollWorkerUntilDone,
   resolveAuthor,
@@ -431,7 +432,7 @@ export async function handleReview(
       );
     }
 
-    const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
+    const loadedPolicy = loadPolicyForRef(repoRoot, headSha, ctx.env ? { env: ctx.env } : undefined);
     if (!loadedPolicy.ok) {
       return failReview("POLICY_CONFIG_ERROR", loadedPolicy.error, 2, {
         path: loadedPolicy.path,

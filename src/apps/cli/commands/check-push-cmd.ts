@@ -12,6 +12,7 @@ import {
   installPrePushHook,
   resolveDefaultBranch,
   resolveGitDir,
+  resolvePrimaryRepoRoot,
   resolveRepoRoot,
   runGit,
 } from "../../../adapters/git/index.js";
@@ -176,13 +177,24 @@ export async function handleV1Init(
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const defaultBranch = resolveDefaultBranch(repoRoot);
-  const policyPath = join(repoRoot, POLICY_REL_PATH);
+  const ownPolicyPath = join(repoRoot, POLICY_REL_PATH);
+  const primaryRoot = resolvePrimaryRepoRoot(repoRoot);
+  const primaryPolicyPath = primaryRoot ? join(primaryRoot, POLICY_REL_PATH) : null;
+  let policyPath = ownPolicyPath;
   let policyCreated = false;
+  const warnings: string[] = [];
 
-  if (!existsSync(policyPath)) {
-    mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
-    writeFileSync(policyPath, buildMinimalRepoOverlayTemplate(), "utf8");
-    policyCreated = true;
+  if (!existsSync(ownPolicyPath)) {
+    if (primaryPolicyPath && existsSync(primaryPolicyPath)) {
+      policyPath = primaryPolicyPath;
+      warnings.push(
+        `已在主仓检测到策略文件 ${primaryPolicyPath}，当前工作树自动继承；如需本分支独立覆盖，请手动创建 ${ownPolicyPath}。`,
+      );
+    } else {
+      mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
+      writeFileSync(ownPolicyPath, buildMinimalRepoOverlayTemplate(), "utf8");
+      policyCreated = true;
+    }
   }
 
   const hook = installPrePushHook(repoRoot);
@@ -191,7 +203,6 @@ export async function handleV1Init(
     : await resolveRepoForgePort(repoRoot);
   const reqStatus = await forgeRes.forge.requireStatus(defaultBranch, OWLGATE_REVIEW_CONTEXT);
 
-  const warnings: string[] = [];
   if (!reqStatus.configured && reqStatus.manualSteps.length > 0) {
     warnings.push(...reqStatus.manualSteps);
   }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { join, posix, resolve, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
   validateOwlGatePolicy,
@@ -12,6 +12,7 @@ import {
 } from "../../contracts/index.js";
 import { resolveCrossFamilyConfig } from "../../kernel/policy.js";
 import { detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../../kernel/risk.js";
+import { resolvePrimaryRepoRoot } from "../git/index.js";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "./l2-rules.js";
 import { resolvePackagedAsset } from "./package-asset.js";
 
@@ -19,6 +20,36 @@ declare const __OWLGATE_EMBEDDED_DEFAULT_POLICY__: string | undefined;
 
 export const POLICY_REL_PATH = ".owlgate/policy.yaml";
 export const EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
+
+function sameFsPath(a: string, b: string): boolean {
+  const canon = (p: string): string => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  const ra = canon(a);
+  const rb = canon(b);
+  return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+/**
+ * Resolve the effective checkout root for working-tree repository policy operations:
+ * own `<repoRoot>/.owlgate/policy.yaml` always wins; otherwise a linked git worktree
+ * with a confirmed primary checkout targets `<primary>` so project Settings and CLI
+ * repo-scoped reads/writes share one canonical file.
+ */
+export function resolveEffectiveRepoPolicyRoot(repoRoot: string): string {
+  if (existsSync(join(repoRoot, POLICY_REL_PATH))) return repoRoot;
+  const primary = resolvePrimaryRepoRoot(repoRoot);
+  if (primary) return primary;
+  return repoRoot;
+}
+
+export function resolveEffectiveRepoPolicyPath(repoRoot: string): string {
+  return join(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
+}
 
 export function getEmbeddedDefaultPolicyRaw(): string | null {
   return typeof __OWLGATE_EMBEDDED_DEFAULT_POLICY__ === "string"
@@ -58,6 +89,7 @@ export type PolicyLoadResult =
       readonly fieldSources: Readonly<Record<string, PolicyLayerSource>>;
       readonly warnings: readonly string[];
       readonly globalRelaxations: readonly string[];
+      readonly inheritedRepoRelaxations?: readonly string[];
     }
   | {
       readonly ok: false;
@@ -65,6 +97,7 @@ export type PolicyLoadResult =
       readonly path: string;
       readonly error: string;
       readonly issues: readonly PolicyFieldIssue[];
+      readonly inheritedFromPrimary?: boolean;
     };
 
 export type HookPolicyResolution =
@@ -76,7 +109,9 @@ export type HookPolicyResolution =
       readonly layers: PolicyLayers;
       readonly fieldSources: Readonly<Record<string, PolicyLayerSource>>;
       readonly globalRelaxations: readonly string[];
+      readonly inheritedRepoRelaxations?: readonly string[];
       readonly globalWarning?: PolicyGlobalWarning;
+      readonly inheritedRepoWarning?: PolicyGlobalWarning;
     }
   | {
       readonly passThrough: true;
@@ -391,6 +426,14 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     topPath = globalPath;
   }
 
+  let inheritedRepoRelaxations: string[] = [];
+  let policyBeforeRepo: OwlGatePolicy = base;
+  if (topSource === "global") {
+    const checkedBeforeRepo = validateOwlGatePolicy(acc);
+    if (checkedBeforeRepo.ok) policyBeforeRepo = structuredClone(checkedBeforeRepo.value);
+  }
+
+  let inheritedFromPrimary = false;
   if (options?.repoPolicyOverride !== undefined) {
     if (options.repoPolicyOverride !== null) {
       const rParsed = parsePolicyOverlayRaw(
@@ -406,22 +449,41 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
       topPath = options.repoPolicyOverride.path;
     }
   } else {
-    const repoPolicyPath = join(repoRoot, POLICY_REL_PATH);
+    const effectiveRepoRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
+    const repoPolicyPath = join(effectiveRepoRoot, POLICY_REL_PATH);
+    const isInheritedPrimary = !sameFsPath(effectiveRepoRoot, repoRoot);
     if (existsSync(repoPolicyPath)) {
       const rParsed = parsePolicyOverlayFile(repoPolicyPath, "repo");
-      if (!rParsed.ok) return rParsed.err;
+      if (!rParsed.ok) {
+        return { ...rParsed.err, ...(isInheritedPrimary ? { inheritedFromPrimary: true } : {}) };
+      }
       repoHash = rParsed.sha256;
       applyLayer(acc, fieldSources, warnings, rParsed.overlay, "repo", repoPolicyPath);
       layers = { ...layers, repo: repoPolicyPath };
       topSource = "repo";
       topPath = repoPolicyPath;
+      if (isInheritedPrimary) {
+        inheritedFromPrimary = true;
+        warnings.push(`当前工作树继承了主仓策略文件：${repoPolicyPath}`);
+      }
     }
   }
 
   const finalChecked = validateOwlGatePolicy(acc);
   if (!finalChecked.ok) {
     const summary = finalChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-    return failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
+    const err = failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${summary}`, finalChecked.issues);
+    return topSource === "repo" && inheritedFromPrimary ? { ...err, inheritedFromPrimary: true } : err;
+  }
+  if (inheritedFromPrimary) {
+    const rel = detectPolicyRelaxation(
+      { previous: policyBeforeRepo, next: finalChecked.value },
+      new PicomatchGlobMatcher(),
+    );
+    if (rel.length > 0) {
+      inheritedRepoRelaxations = [...rel];
+      warnings.push(`主仓策略 ${topPath} 放宽了默认门禁：${rel.join("；")}`);
+    }
   }
   return {
     ok: true,
@@ -433,40 +495,50 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     fieldSources,
     warnings,
     globalRelaxations,
+    ...(inheritedRepoRelaxations.length > 0 ? { inheritedRepoRelaxations } : {}),
   };
 }
 
 export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptions): HookPolicyResolution {
+  const mkGlobalWarning = (err: Extract<PolicyLoadResult, { ok: false }>): PolicyGlobalWarning => ({
+    path: err.path,
+    notifyTitle: "owlgate: 全局策略有误（已忽略全局层并继续拦截）",
+    notifyBody: `${err.error}。请修复 ${err.path} 后运行 \`owlgate config show\` 验证。`,
+    issues: err.issues,
+  });
+  const mkInheritedRepoWarning = (err: Extract<PolicyLoadResult, { ok: false }>): PolicyGlobalWarning => ({
+    path: err.path,
+    notifyTitle: "owlgate: 主仓策略有误（已忽略主仓层并继续拦截）",
+    notifyBody: `${err.error}。请修复 ${err.path} 后运行 \`owlgate config show\` 验证。`,
+    issues: err.issues,
+  });
+  const toHookOk = (
+    okRes: Extract<PolicyLoadResult, { ok: true }>,
+    extra: { readonly globalWarning?: PolicyGlobalWarning; readonly inheritedRepoWarning?: PolicyGlobalWarning } = {},
+  ): Extract<HookPolicyResolution, { passThrough: false }> => ({
+    passThrough: false,
+    source: okRes.source,
+    path: okRes.path,
+    policy: okRes.policy,
+    layers: okRes.layers,
+    fieldSources: okRes.fieldSources,
+    globalRelaxations: okRes.globalRelaxations,
+    ...(okRes.inheritedRepoRelaxations ? { inheritedRepoRelaxations: okRes.inheritedRepoRelaxations } : {}),
+    ...(extra.globalWarning ? { globalWarning: extra.globalWarning } : {}),
+    ...(extra.inheritedRepoWarning ? { inheritedRepoWarning: extra.inheritedRepoWarning } : {}),
+  });
+
   const res = loadPolicy(repoRoot, options);
-  if (res.ok) {
-    return {
-      passThrough: false,
-      source: res.source,
-      path: res.path,
-      policy: res.policy,
-      layers: res.layers,
-      fieldSources: res.fieldSources,
-      globalRelaxations: res.globalRelaxations,
-    };
-  }
+  if (res.ok) return toHookOk(res);
+
   if (res.source === "global") {
+    const globalWarning = mkGlobalWarning(res);
     const fb = loadPolicy(repoRoot, { ...options, ignoreGlobal: true });
-    if (fb.ok) {
-      return {
-        passThrough: false,
-        source: fb.source,
-        path: fb.path,
-        policy: fb.policy,
-        layers: fb.layers,
-        fieldSources: fb.fieldSources,
-        globalRelaxations: fb.globalRelaxations,
-        globalWarning: {
-          path: res.path,
-          notifyTitle: "owlgate: 全局策略有误（已忽略全局层并继续拦截）",
-          notifyBody: `${res.error}。请修复 ${res.path} 后运行 \`owlgate config show\` 验证。`,
-          issues: res.issues,
-        },
-      };
+    if (fb.ok) return toHookOk(fb, { globalWarning });
+    if (fb.inheritedFromPrimary) {
+      const inheritedRepoWarning = mkInheritedRepoWarning(fb);
+      const defOnly = loadPolicy(repoRoot, { ...options, ignoreGlobal: true, repoPolicyOverride: null });
+      if (defOnly.ok) return toHookOk(defOnly, { globalWarning, inheritedRepoWarning });
     }
     return {
       passThrough: true,
@@ -476,6 +548,18 @@ export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptio
       issues: fb.issues,
     };
   }
+
+  if (res.inheritedFromPrimary) {
+    const inheritedRepoWarning = mkInheritedRepoWarning(res);
+    const fb = loadPolicy(repoRoot, { ...options, repoPolicyOverride: null });
+    if (fb.ok) return toHookOk(fb, { inheritedRepoWarning });
+    if (fb.source === "global") {
+      const globalWarning = mkGlobalWarning(fb);
+      const defOnly = loadPolicy(repoRoot, { ...options, ignoreGlobal: true, repoPolicyOverride: null });
+      if (defOnly.ok) return toHookOk(defOnly, { globalWarning, inheritedRepoWarning });
+    }
+  }
+
   return {
     passThrough: true,
     path: res.path,

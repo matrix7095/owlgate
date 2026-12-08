@@ -212,9 +212,7 @@ test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", asyn
     await p.select({ type: "Tabs", label: "OwlGate 视图" }, "oracle");
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "oracle errors");
-    const gearBtn = p.find({ type: "IconButton", label: "设置" });
-    assert.ok(gearBtn);
-    await p.press(gearBtn);
+    await p.select({ type: "Tabs", label: "OwlGate 视图" }, "settings");
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "settings review errors");
     assert.deepEqual(p.warnings, [], "settings review warnings");
