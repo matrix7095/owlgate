@@ -258,11 +258,16 @@ type GitTreeBlobResult =
   | { readonly status: "broken"; readonly reason: string };
 
 function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): GitTreeBlobResult {
-  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const parts = relPath
+    .replace(/^\/+/, "")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => ({ seg, fromSymlink: false }));
   const prefix: string[] = [];
   let hops = 0;
   while (parts.length > 0) {
-    const seg = parts.shift()!;
+    const item = parts.shift()!;
+    const { seg, fromSymlink } = item;
     if (seg === ".") continue;
     if (seg === "..") {
       if (prefix.length === 0) {
@@ -276,12 +281,12 @@ function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): Git
     try {
       line = runGitRaw(repoRoot, ["ls-tree", ref, "--", candidate]).trim();
     } catch {
-      return hops > 0
+      return fromSymlink
         ? { status: "broken", reason: `Broken symlink target ${candidate}` }
         : { status: "absent" };
     }
     if (!line) {
-      return hops > 0
+      return fromSymlink
         ? { status: "broken", reason: `Broken symlink target ${candidate}` }
         : { status: "absent" };
     }
@@ -302,20 +307,25 @@ function resolveGitTreeBlob(repoRoot: string, ref: string, relPath: string): Git
       if (!linkTarget || linkTarget.startsWith("/")) {
         return { status: "broken", reason: `Absolute or empty symlink at ${candidate}` };
       }
-      const linkParts = linkTarget.split("/").filter(Boolean);
+      const linkParts = linkTarget
+        .split("/")
+        .filter(Boolean)
+        .map((s) => ({ seg: s, fromSymlink: true }));
       parts.unshift(...linkParts);
       continue;
     }
     if (parts.length > 0) {
       if (kind !== "tree") {
-        return hops > 0
+        return fromSymlink
           ? { status: "broken", reason: `Expected directory at ${candidate}` }
           : { status: "absent" };
       }
       prefix.push(seg);
     } else {
       if (kind !== "blob") {
-        return { status: "broken", reason: `Expected blob at ${candidate}` };
+        return fromSymlink
+          ? { status: "broken", reason: `Expected blob at ${candidate}` }
+          : { status: "absent" };
       }
       return { status: "found", blobSha: sha };
     }

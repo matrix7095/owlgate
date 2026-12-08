@@ -12505,11 +12505,12 @@ function collectRangeChangedFiles(repoRoot, baseSha, headSha) {
   return out;
 }
 function resolveGitTreeBlob(repoRoot, ref, relPath) {
-  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean);
+  const parts = relPath.replace(/^\/+/, "").split("/").filter(Boolean).map((seg) => ({ seg, fromSymlink: false }));
   const prefix = [];
   let hops = 0;
   while (parts.length > 0) {
-    const seg = parts.shift();
+    const item = parts.shift();
+    const { seg, fromSymlink } = item;
     if (seg === ".") continue;
     if (seg === "..") {
       if (prefix.length === 0) {
@@ -12523,10 +12524,10 @@ function resolveGitTreeBlob(repoRoot, ref, relPath) {
     try {
       line = runGitRaw(repoRoot, ["ls-tree", ref, "--", candidate]).trim();
     } catch {
-      return hops > 0 ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
+      return fromSymlink ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
     }
     if (!line) {
-      return hops > 0 ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
+      return fromSymlink ? { status: "broken", reason: `Broken symlink target ${candidate}` } : { status: "absent" };
     }
     const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t/.exec(line);
     if (!m) return { status: "broken", reason: `Unreadable tree entry at ${candidate}` };
@@ -12545,18 +12546,18 @@ function resolveGitTreeBlob(repoRoot, ref, relPath) {
       if (!linkTarget || linkTarget.startsWith("/")) {
         return { status: "broken", reason: `Absolute or empty symlink at ${candidate}` };
       }
-      const linkParts = linkTarget.split("/").filter(Boolean);
+      const linkParts = linkTarget.split("/").filter(Boolean).map((s) => ({ seg: s, fromSymlink: true }));
       parts.unshift(...linkParts);
       continue;
     }
     if (parts.length > 0) {
       if (kind !== "tree") {
-        return hops > 0 ? { status: "broken", reason: `Expected directory at ${candidate}` } : { status: "absent" };
+        return fromSymlink ? { status: "broken", reason: `Expected directory at ${candidate}` } : { status: "absent" };
       }
       prefix.push(seg);
     } else {
       if (kind !== "blob") {
-        return { status: "broken", reason: `Expected blob at ${candidate}` };
+        return fromSymlink ? { status: "broken", reason: `Expected blob at ${candidate}` } : { status: "absent" };
       }
       return { status: "found", blobSha: sha };
     }
