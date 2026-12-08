@@ -167,7 +167,7 @@ function canonicalRuleSignature(rule: PolicyRule): string {
 
 function isSkipRuleCovered(prev: PolicyRule, next: PolicyRule, glob?: GlobMatcher): boolean {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
-  if ("default" in prev && "default" in next) return true;
+  if ("default" in prev) return true;
   if (!("when" in prev) || !("when" in next)) return false;
   if (prev.when.event !== undefined && prev.when.event !== next.when.event) return false;
   if (prev.when.risk !== undefined && prev.when.risk !== next.when.risk) return false;

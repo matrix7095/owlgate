@@ -297,6 +297,24 @@ export function resolvePolicyDiffForRange(
   targetRef: string | null,
   workingCopyPolicy?: OwlGatePolicy,
 ): PolicyRelaxationInput | undefined {
+  if (baseSha && targetRef !== null) {
+    try {
+      const touched = runGitRaw(repoRoot, [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        baseSha,
+        targetRef,
+        "--",
+        POLICY_REL_PATH,
+        "policy/default.yaml",
+        "policy/l2-rules.yaml",
+      ]).trim();
+      if (touched.length === 0) return undefined;
+    } catch {
+      // Fall through to explicit blob comparison.
+    }
+  }
   const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
   if (!prevRaw) return undefined;
   if (targetRef !== null) {
@@ -319,7 +337,8 @@ export function resolvePolicyDiffForRange(
   const nextL2 = existsSync(workingL2Path)
     ? readFileSync(workingL2Path, "utf8")
     : readL2RulesRawAtRef(repoRoot, null);
-  const l2Changed = prevL2 !== nextL2;
+  const normEol = (s: string | null): string | null => (s === null ? null : s.replace(/\r\n/g, "\n"));
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
 }
 

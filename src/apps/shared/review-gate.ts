@@ -189,6 +189,17 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     if (diffBaseTree) {
       const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
+      const loadPackagedOrEmptyL2 = (): L2RuleSet => {
+        const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+        if (packagedL2 && existsSync(packagedL2)) {
+          try {
+            return loadL2RulesFromYaml(packagedL2);
+          } catch {
+            // Fall back to empty set while gateRelaxed forces L2.
+          }
+        }
+        return { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+      };
       let l2Rules: L2RuleSet;
       if (input.targetHeadSha) {
         let rawL2: string | null = null;
@@ -202,19 +213,18 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
           } catch {
             gateRelaxed = true;
-            const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
-            l2Rules = packagedL2 && existsSync(packagedL2)
-              ? loadL2RulesFromYaml(packagedL2)
-              : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+            l2Rules = loadPackagedOrEmptyL2();
           }
         } else {
-          const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
-          l2Rules = packagedL2 && existsSync(packagedL2)
-            ? loadL2RulesFromYaml(packagedL2)
-            : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+          l2Rules = loadPackagedOrEmptyL2();
         }
       } else {
-        l2Rules = loadBundledL2Rules(repoRoot);
+        try {
+          l2Rules = loadBundledL2Rules(repoRoot);
+        } catch {
+          gateRelaxed = true;
+          l2Rules = loadPackagedOrEmptyL2();
+        }
       }
       const changedPaths = changedFiles.map((f) => f.path);
       const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);

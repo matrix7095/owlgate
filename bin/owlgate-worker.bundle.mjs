@@ -9855,6 +9855,14 @@ var PicomatchGlobMatcher = class {
     return isMatch(path);
   }
 };
+var VALID_RISK_CHANGE_TYPES = /* @__PURE__ */ new Set([
+  "schema_change",
+  "data_deletion",
+  "external_send",
+  "secret_file",
+  "gate_relaxation",
+  "regular"
+]);
 function parseL2RulesYaml(raw, sourceLabel) {
   const parsed = (0, import_yaml.parse)(raw);
   if (typeof parsed !== "object" || parsed === null || parsed.version !== 1) {
@@ -9877,7 +9885,7 @@ function parseL2RulesYaml(raw, sourceLabel) {
     new RegExp(entry.regex, "i");
   }
   for (const entry of rules.change_types) {
-    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || entry.type.trim().length === 0 || typeof entry.reason !== "string") {
+    if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || entry.id.trim().length === 0 || typeof entry.type !== "string" || !VALID_RISK_CHANGE_TYPES.has(entry.type) || typeof entry.reason !== "string") {
       throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
     }
   }
@@ -12243,7 +12251,7 @@ function canonicalRuleSignature(rule) {
 }
 function isSkipRuleCovered(prev, next, glob) {
   if (prev.then.action !== "skip" || next.then.action !== "skip") return false;
-  if ("default" in prev && "default" in next) return true;
+  if ("default" in prev) return true;
   if (!("when" in prev) || !("when" in next)) return false;
   if (prev.when.event !== void 0 && prev.when.event !== next.when.event) return false;
   if (prev.when.risk !== void 0 && prev.when.risk !== next.when.risk) return false;
@@ -12541,6 +12549,23 @@ function readL2RulesRawAtRef(repoRoot, ref) {
   return packaged && existsSync5(packaged) ? readFileSync4(packaged, "utf8") : null;
 }
 function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPolicy) {
+  if (baseSha && targetRef !== null) {
+    try {
+      const touched = runGitRaw(repoRoot, [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        baseSha,
+        targetRef,
+        "--",
+        POLICY_REL_PATH,
+        "policy/default.yaml",
+        "policy/l2-rules.yaml"
+      ]).trim();
+      if (touched.length === 0) return void 0;
+    } catch {
+    }
+  }
   const prevRaw = readPolicyRawAtRef(repoRoot, baseSha);
   if (!prevRaw) return void 0;
   if (targetRef !== null) {
@@ -12559,7 +12584,8 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   const workingL2Path = join6(repoRoot, "policy", "l2-rules.yaml");
   const nextL2 = existsSync5(workingL2Path) ? readFileSync4(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
-  const l2Changed = prevL2 !== nextL2;
+  const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
 }
 
@@ -12684,6 +12710,16 @@ function evaluateLocalReviewGate(input) {
     if (diffBaseTree) {
       const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
       const glob = new PicomatchGlobMatcher();
+      const loadPackagedOrEmptyL2 = () => {
+        const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
+        if (packagedL2 && existsSync6(packagedL2)) {
+          try {
+            return loadL2RulesFromYaml(packagedL2);
+          } catch {
+          }
+        }
+        return { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+      };
       let l2Rules;
       if (input.targetHeadSha) {
         let rawL2 = null;
@@ -12697,15 +12733,18 @@ function evaluateLocalReviewGate(input) {
             l2Rules = parseL2RulesYaml(rawL2, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`);
           } catch {
             gateRelaxed = true;
-            const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
-            l2Rules = packagedL2 && existsSync6(packagedL2) ? loadL2RulesFromYaml(packagedL2) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+            l2Rules = loadPackagedOrEmptyL2();
           }
         } else {
-          const packagedL2 = resolvePackagedAsset("policy", "l2-rules.yaml");
-          l2Rules = packagedL2 && existsSync6(packagedL2) ? loadL2RulesFromYaml(packagedL2) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+          l2Rules = loadPackagedOrEmptyL2();
         }
       } else {
-        l2Rules = loadBundledL2Rules(repoRoot);
+        try {
+          l2Rules = loadBundledL2Rules(repoRoot);
+        } catch {
+          gateRelaxed = true;
+          l2Rules = loadPackagedOrEmptyL2();
+        }
       }
       const changedPaths = changedFiles.map((f) => f.path);
       const policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha);
@@ -15148,7 +15187,8 @@ async function resolvePolicyDiffAsync(repoRoot, baseRef, targetRef, workingCopyP
   const previous = parse(prevRaw);
   if (!previous) return void 0;
   const nextL2 = await readFile(join8(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null) ?? await readL2RulesRawAtRefAsync(repoRoot, null);
-  const l2Changed = prevL2 !== nextL2;
+  const normEol = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return { previous, next: workingCopyPolicy, ...l2Changed ? { l2RulesRemovedOrWeakened: true } : {} };
 }
 async function runV1PolicyTest(repoPath, deps = {}) {

@@ -10,6 +10,15 @@ export class PicomatchGlobMatcher implements GlobMatcher {
   }
 }
 
+const VALID_RISK_CHANGE_TYPES = new Set([
+  "schema_change",
+  "data_deletion",
+  "external_send",
+  "secret_file",
+  "gate_relaxation",
+  "regular",
+]);
+
 export function parseL2RulesYaml(raw: string, sourceLabel: string): L2RuleSet {
   const parsed = parseYaml(raw) as unknown;
   if (
@@ -62,7 +71,7 @@ export function parseL2RulesYaml(raw: string, sourceLabel: string): L2RuleSet {
       typeof entry.id !== "string" ||
       entry.id.trim().length === 0 ||
       typeof entry.type !== "string" ||
-      entry.type.trim().length === 0 ||
+      !VALID_RISK_CHANGE_TYPES.has(entry.type) ||
       typeof entry.reason !== "string"
     ) {
       throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);

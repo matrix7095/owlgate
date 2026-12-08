@@ -1184,7 +1184,8 @@ async function resolvePolicyDiffAsync(
   const nextL2 =
     (await readFile(join(repoRoot, "policy", "l2-rules.yaml"), "utf8").catch(() => null)) ??
     (await readL2RulesRawAtRefAsync(repoRoot, null));
-  const l2Changed = prevL2 !== nextL2;
+  const normEol = (s: string | null): string | null => (s === null ? null : s.replace(/\r\n/g, "\n"));
+  const l2Changed = normEol(prevL2) !== normEol(nextL2);
   return { previous, next: workingCopyPolicy, ...(l2Changed ? { l2RulesRemovedOrWeakened: true } : {}) };
 }
 
