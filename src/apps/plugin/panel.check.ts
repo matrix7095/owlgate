@@ -1,12 +1,58 @@
 // Render scenarios for `orca plugin check` and `orca plugin shot --scenario` (run with `npm run plugin:check`).
 import { defineCheck } from "orca/testing";
-import type { PolicySummaryView, V1PanelSnapshot } from "./v1-panel-service.js";
+import type {
+  HostOptionView,
+  ModelOptionView,
+  PolicySummaryView,
+  V1PanelSnapshot,
+} from "./v1-panel-service.js";
+
+const SAMPLE_HOSTS: readonly HostOptionView[] = [
+  { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+  { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+  { hostId: "env:WinNas", label: "WinNas", kind: "environment", reachable: true, stale: false },
+];
+
+const SAMPLE_MODELS: readonly ModelOptionView[] = [
+  {
+    id: "claude/claude-opus-5-5",
+    agent: "claude",
+    model: "claude-opus-5-5",
+    family: "claude",
+    label: "Claude Opus 5.5",
+    efforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "codex/gpt-6.2-astra",
+    agent: "codex",
+    model: "gpt-6.2-astra",
+    family: "openai",
+    label: "GPT-6.2 Astra",
+    efforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "antigravity/gemini-3.5-pro",
+    agent: "antigravity",
+    model: "gemini-3.5-pro",
+    family: "gemini",
+    label: "Gemini 3.5 Pro",
+    efforts: ["low", "medium", "high"],
+  },
+];
 
 const SAMPLE_POLICY: PolicySummaryView = {
   source: "default",
   path: "/repo/policy/default.yaml",
   enforce: true,
   reviewerFamily: "prefer_cross",
+  review: {
+    reviewer_family: "prefer_cross",
+    arbitrate_after: 3,
+    max_rounds: 6,
+    rotate_after_rounds: 3,
+    rotate_after_tokens: 400_000,
+    timeout_minutes: 30,
+  },
   oracleCandidates: [
     { agent: "claude", model: "claude-opus-5-5", effort: "xhigh" },
     { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" },
@@ -25,7 +71,16 @@ const SAMPLE_POLICY: PolicySummaryView = {
 };
 
 const EMPTY_SNAPSHOT: V1PanelSnapshot = {
+  hostId: "local",
+  hosts: SAMPLE_HOSTS,
+  repos: [{ path: "/repo", name: "owlgate" }],
   repoRoot: "/repo",
+  pluginVersion: "1.0.1",
+  cliVersion: "1.0.1",
+  cliMissing: false,
+  cliUpdateAvailable: false,
+  presence: "online",
+  paused: false,
   reviewers: [],
   oracles: [],
   policy: SAMPLE_POLICY,
@@ -33,7 +88,7 @@ const EMPTY_SNAPSHOT: V1PanelSnapshot = {
 };
 
 const POPULATED_SNAPSHOT: V1PanelSnapshot = {
-  repoRoot: "/repo",
+  ...EMPTY_SNAPSHOT,
   reviewers: [
     {
       caseId: "rev-001",
@@ -129,12 +184,40 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
       updatedAt: "2026-12-07T09:48:00.000Z",
     },
   ],
-  policy: SAMPLE_POLICY,
-  refreshedAt: "2026-12-07T09:50:30.000Z",
+};
+
+const REMOTE_HOST_SNAPSHOT: V1PanelSnapshot = {
+  ...POPULATED_SNAPSHOT,
+  hostId: "env:Gcp",
+  repos: [
+    { path: "/home/dev/owlgate", name: "owlgate" },
+    { path: "/home/dev/matrix-memory", name: "matrix-memory" },
+  ],
+  repoRoot: "/home/dev/owlgate",
+  cliVersion: "1.0.0",
+  cliUpdateAvailable: true,
+  presence: "resting",
+};
+
+const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
+  ...EMPTY_SNAPSHOT,
+  hostId: "env:WinNas",
+  cliVersion: null,
+  cliMissing: true,
+  hostError: "远端主机 WinNas 尚未安装 owlgate CLI。",
 };
 
 const baseRequests = (snap: V1PanelSnapshot) => ({
   "v1.snapshot": snap,
+  "v1.models.list": {
+    ok: true,
+    hostId: snap.hostId,
+    models: SAMPLE_MODELS,
+  },
+  "v1.config.save": { ok: true, message: "策略配置已保存", snapshot: snap },
+  "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
+  "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
+  "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
   "v1.jump": { ok: true, mode: "focused" },
   "v1.policyTest": {
     ok: true,
@@ -151,27 +234,39 @@ const baseRequests = (snap: V1PanelSnapshot) => ({
 
 export default defineCheck({
   reviewer_empty: {
-    storage: { panelTab: "reviewer" },
+    storage: { panelTab: "reviewer", activeHost: "local" },
     requests: baseRequests(EMPTY_SNAPSHOT),
   },
   reviewer_data: {
-    storage: { panelTab: "reviewer" },
+    storage: { panelTab: "reviewer", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   oracle_empty: {
-    storage: { panelTab: "oracle" },
+    storage: { panelTab: "oracle", activeHost: "local" },
     requests: baseRequests(EMPTY_SNAPSHOT),
   },
   oracle_data: {
-    storage: { panelTab: "oracle" },
+    storage: { panelTab: "oracle", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
   policy_data: {
-    storage: { panelTab: "policy" },
+    storage: { panelTab: "policy", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
   },
+  config_data: {
+    storage: { panelTab: "config", activeHost: "local" },
+    requests: baseRequests(POPULATED_SNAPSHOT),
+  },
+  remote_host: {
+    storage: { panelTab: "config", activeHost: "env:Gcp" },
+    requests: baseRequests(REMOTE_HOST_SNAPSHOT),
+  },
+  cli_missing: {
+    storage: { panelTab: "reviewer", activeHost: "env:WinNas" },
+    requests: baseRequests(CLI_MISSING_SNAPSHOT),
+  },
   jump_missing: {
-    storage: { panelTab: "reviewer" },
+    storage: { panelTab: "reviewer", activeHost: "local" },
     requests: {
       ...baseRequests(POPULATED_SNAPSHOT),
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },

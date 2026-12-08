@@ -146,6 +146,46 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       );
       expect(cfgBad.exitCode).toBe(2);
       expect(cfgBad.output.error?.code).toBe("INVALID_POLICY_VALUE");
+
+      const patchPayload = JSON.stringify({
+        enforce: true,
+        roles: {
+          oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+          reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        },
+        review: {
+          reviewer_family: "require_cross",
+          arbitrate_after: 2,
+          max_rounds: 5,
+          rotate_after_rounds: 2,
+          rotate_after_tokens: 250000,
+        },
+      });
+      const cfgPatch = await runCli(
+        ["config", "set", "--repo-root", dir, "--patch", patchPayload, "--json"],
+        { cwd: tmpdir() },
+      );
+      expect(cfgPatch.exitCode).toBe(0);
+      const patchedYaml = readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8");
+      expect(patchedYaml).toContain("reviewer_family: require_cross");
+      expect(patchedYaml).toContain("arbitrate_after: 2");
+      expect(patchedYaml).toContain("rotate_after_tokens: 250000");
+
+      const cfgBadPatch = await runCli(
+        ["config", "set", "--patch", "{bad-json", "--json"],
+        { cwd: dir },
+      );
+      expect(cfgBadPatch.exitCode).toBe(2);
+      expect(cfgBadPatch.output.error?.code).toBe("INVALID_PATCH_JSON");
+
+      const stFull = await runCli(
+        ["status", "--all", "--include-policy", "--repo-root", dir, "--json"],
+        { cwd: tmpdir(), v1DbPath: dbPath },
+      );
+      expect(stFull.exitCode).toBe(0);
+      expect(typeof stFull.output.data?.["cliVersion"]).toBe("string");
+      expect((stFull.output.data?.["policy"] as { ok?: boolean; source?: string })?.ok).toBe(true);
+      expect((stFull.output.data?.["policy"] as { source?: string })?.source).toBe("repo");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

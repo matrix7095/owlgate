@@ -113,7 +113,7 @@ export async function dispatchCli(
         res = await handleV1Dispute(parsed, ctx);
         break;
       case "status":
-        res = handleV1Status(parsed, ctx);
+        res = handleV1Status(parsed, ctx, CLI_VERSION);
         break;
       case "report":
         res = handleV1Report(parsed, ctx);

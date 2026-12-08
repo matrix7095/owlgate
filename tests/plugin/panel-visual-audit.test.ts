@@ -68,6 +68,9 @@ describe("Orca plugin visual & UX contracts", () => {
         "oracle_empty",
         "oracle_data",
         "policy_data",
+        "config_data",
+        "remote_host",
+        "cli_missing",
         "jump_missing",
       ]),
     );
@@ -98,7 +101,19 @@ import { mount, mockHost } from "orca/testing";
 import * as panel from "./panel.tsx";
 
 const snap = {
+  hostId: "local",
+  hosts: [
+    { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+    { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+  ],
+  repos: [{ path: "/repo", name: "owlgate" }],
   repoRoot: "/repo",
+  pluginVersion: "1.0.1",
+  cliVersion: "1.0.1",
+  cliMissing: false,
+  cliUpdateAvailable: false,
+  presence: "online",
+  paused: false,
   reviewers: [
     {
       caseId: "rev-1", repo: "matrix7095/owlgate", branch: "feat/v1", worktreePath: "/repo",
@@ -119,6 +134,10 @@ const snap = {
   ],
   policy: {
     source: "default", path: "/repo/policy/default.yaml", enforce: true, reviewerFamily: "prefer_cross",
+    review: {
+      reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6,
+      rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30,
+    },
     oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
     reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
     rules: [{ index: 0, when: "default", then: "review" }],
@@ -126,11 +145,23 @@ const snap = {
   refreshedAt: "2026-12-07T09:50:30.000Z",
 };
 
-test("all 3 v1 tabs pass Orca runtime layout validation", async () => {
+test("all 4 v1 tabs pass Orca runtime layout validation", async () => {
   const host = mockHost({
     capabilities: ["storage:own"],
     requests: {
       "v1.snapshot": snap,
+      "v1.models.list": {
+        ok: true,
+        hostId: "local",
+        models: [
+          { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", efforts: ["low", "medium", "high", "xhigh"] },
+          { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["low", "medium", "high", "xhigh"] },
+        ],
+      },
+      "v1.config.save": { ok: true, message: "策略配置已保存", snapshot: snap },
+      "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
+      "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
+      "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
       "v1.policyTest": { ok: true, action: "review", ruleIndex: 0, reason: "default", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
     },
@@ -149,6 +180,10 @@ test("all 3 v1 tabs pass Orca runtime layout validation", async () => {
     assert.ok(runBtn);
     await p.press(runBtn);
     assert.deepEqual(p.errors, [], "policy test errors");
+    await p.select({ type: "Tabs", label: "OwlGate 视图" }, "config");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(p.errors, [], "config errors");
+    assert.deepEqual(p.warnings, [], "config warnings");
   } finally {
     await p.unmount();
   }

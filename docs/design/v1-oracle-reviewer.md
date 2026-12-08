@@ -389,13 +389,14 @@ ReviewState = {
 
 ## 12. 插件面板
 
-三个页签，不渲染对话内容。
+四个页签，不渲染对话内容，顶部支持服务器切换（`local` 与 Orca 已配对远程环境 `env:<name>`），底部展示插件/CLI 版本、一键 CLI 安装/升级及托管/暂停快捷开关。
 
-| 页签 | 每行内容 | 点击 |
+| 页签 | 内容 | 交互 |
 |---|---|---|
-| Reviewer | 分支、当前结论、轮数、是否仲裁过、模型、`totalTokens` | 跳到审查会话 |
-| Oracle | 问题标题、类型（方案、决策、仲裁）、结论、模型、`totalTokens` | 跳到 Oracle 会话 |
-| 策略 | 候选表、规则列表、「用当前改动试跑」按钮（调用 `policy test`） | — |
+| Reviewer | 分支、当前结论、轮数、是否仲裁过、模型、`totalTokens` | 点击跳到审查会话 |
+| Oracle | 问题标题、类型（方案、决策、仲裁）、结论、模型、`totalTokens` | 点击跳到 Oracle 会话 |
+| 策略 | 候选表预览、规则列表、「用当前改动试跑」按钮（调用 `policy test`） | 试跑策略或跳转编辑 |
+| 配置 | 仓库工作区切换、托管模式（`online`/`resting`）、暂停派发、Oracle/Reviewer 实时模型选择器（按主机拉取 `orca agent models`，支持切换模型、调整 effort、增删与调序）、`enforce` 开关、`reviewer_family` 与循环阈值编辑 | 直接写回目标主机的 `.owlgate/policy.yaml` 或 `owlgate.v1.sqlite` |
 
 跳转逻辑：
 

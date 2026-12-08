@@ -88,12 +88,16 @@ function loadV1PanelHarness(requests: Record<string, (payload?: unknown) => unkn
     Callout: "Callout",
     EmptyState: "EmptyState",
     Heading: "Heading",
+    IconButton: "IconButton",
+    Input: "Input",
     List: "List",
     ListItem: "ListItem",
     Row: "Row",
+    Select: "Select",
     Separator: "Separator",
     Spinner: "Spinner",
     Stack: "Stack",
+    Switch: "Switch",
     Tab: "Tab",
     Tabs: "Tabs",
     Text: "Text",
@@ -570,26 +574,121 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
   });
 });
 
-describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test button, jump error)", () => {
-  it("renders empty states, populated 3 tabs, policy test callout, and missing-session jump notice", async () => {
+describe("Phase 6+: V1 4-tab panel rendering (host switching, model picker, config editing, policy test, jump error)", () => {
+  it("renders empty states, populated tabs, host switching, model picker, config save, policy test, and missing-session jump notice", async () => {
+    const basePolicy = {
+      source: "default" as const,
+      path: "/repo/policy/default.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross" as const,
+      review: {
+        reviewer_family: "prefer_cross" as const,
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [{ index: 0, when: "default", then: "review" }],
+    };
+
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+    ];
+
     let currentSnap: V1PanelSnapshot = {
+      hostId: "local",
+      hosts,
+      repos: [{ path: "/repo", name: "owlgate" }],
       repoRoot: "/repo",
+      pluginVersion: "1.0.1",
+      cliVersion: "1.0.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
       reviewers: [],
       oracles: [],
-      policy: {
-        source: "default",
-        path: "/repo/policy/default.yaml",
-        enforce: true,
-        reviewerFamily: "prefer_cross",
-        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
-        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
-        rules: [{ index: 0, when: "default", then: "review" }],
-      },
+      policy: basePolicy,
       refreshedAt: "2026-12-07T09:50:30Z",
     };
 
+    const savedPayloads: unknown[] = [];
+    const presenceCalls: unknown[] = [];
+    const pauseCalls: unknown[] = [];
+    const installCalls: unknown[] = [];
+    const snapshotRequests: unknown[] = [];
+
     const { Panel, setup } = loadV1PanelHarness({
-      "v1.snapshot": () => currentSnap,
+      "v1.snapshot": (payload) => {
+        snapshotRequests.push(payload);
+        const req = (payload ?? {}) as { hostId?: string };
+        if (req.hostId === "env:Gcp") {
+          return {
+            ...currentSnap,
+            hostId: "env:Gcp",
+            repoRoot: "/remote/owlgate",
+            repos: [{ path: "/remote/owlgate", name: "owlgate" }],
+            cliVersion: "1.0.0",
+            cliUpdateAvailable: true,
+            presence: "resting",
+          };
+        }
+        return currentSnap;
+      },
+      "v1.models.list": (payload) => ({
+        ok: true,
+        hostId: ((payload as { hostId?: string })?.hostId) ?? "local",
+        models: [
+          {
+            id: "claude/claude-opus-5-5",
+            agent: "claude",
+            model: "claude-opus-5-5",
+            family: "claude",
+            label: "Claude Opus 5.5",
+            efforts: ["low", "medium", "high", "xhigh"],
+          },
+          {
+            id: "codex/gpt-6.2-astra",
+            agent: "codex",
+            model: "gpt-6.2-astra",
+            family: "openai",
+            label: "GPT-6.2 Astra",
+            efforts: ["low", "medium", "high", "xhigh"],
+          },
+          {
+            id: "antigravity/gemini-3.5-pro",
+            agent: "antigravity",
+            model: "gemini-3.5-pro",
+            family: "gemini",
+            label: "Gemini 3.5 Pro",
+            efforts: ["low", "medium", "high"],
+          },
+        ],
+      }),
+      "v1.config.save": (payload) => {
+        savedPayloads.push(payload);
+        return { ok: true, message: "策略配置已保存", snapshot: currentSnap };
+      },
+      "v1.presence.set": (payload) => {
+        presenceCalls.push(payload);
+        const mode = (payload as { mode: "online" | "resting" }).mode;
+        currentSnap = { ...currentSnap, presence: mode };
+        return { ok: true, message: "已切换托管模式", snapshot: currentSnap };
+      },
+      "v1.pause.set": (payload) => {
+        pauseCalls.push(payload);
+        const paused = (payload as { paused: boolean }).paused;
+        currentSnap = { ...currentSnap, paused };
+        return { ok: true, message: "已切换暂停状态", snapshot: currentSnap };
+      },
+      "v1.installCli": (payload) => {
+        installCalls.push(payload);
+        return { ok: true, message: "CLI 已更新" };
+      },
       "v1.jump": () => ({ ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE }),
       "v1.policyTest": () => ({
         ok: true,
@@ -604,16 +703,19 @@ describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test butto
       }),
     });
 
-    // Render empty states across all 3 tabs
+    // Render empty states across all 4 tabs
     setup({ subscriptions: [] });
+    await Promise.resolve();
     await Promise.resolve();
     const emptyTree = Panel();
     const emptyText = collectText(emptyTree);
     expect(emptyText).toContain("暂无 Reviewer 记录");
     expect(emptyText).toContain("暂无 Oracle 记录");
     expect(emptyText).toContain("用当前改动试跑");
+    expect(emptyText).toContain("工作区与运行状态");
+    expect(emptyText).toContain("模型候选表");
 
-    // Populate Reviewer & Oracle data
+    // Populate Reviewer & Oracle data and press refresh IconButton
     currentSnap = {
       ...currentSnap,
       reviewers: [
@@ -659,7 +761,10 @@ describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test butto
       ],
     };
 
-    const refreshBtn = findNodes(emptyTree, (n) => n.type === "Button" && collectText(n).includes("刷新"))[0];
+    const refreshBtn = findNodes(
+      emptyTree,
+      (n) => n.type === "IconButton" && n.props["label"] === "刷新",
+    )[0];
     expect(refreshBtn).toBeDefined();
     await (refreshBtn!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
@@ -693,8 +798,7 @@ describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test butto
     expect(revItem).toBeDefined();
     await (revItem!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
-    const afterJumpText = collectText(Panel());
-    expect(afterJumpText).toContain(SESSION_MISSING_MESSAGE);
+    expect(collectText(Panel())).toContain(SESSION_MISSING_MESSAGE);
 
     // Click "用当前改动试跑" button -> Callout renders policy test result
     const testBtn = findNodes(populatedTree, (n) => n.type === "Button" && collectText(n).includes("用当前改动试跑"))[0];
@@ -704,5 +808,78 @@ describe("Phase 6: V1 3-tab panel rendering (empty, populated, policy test butto
     const afterPolicyText = collectText(Panel());
     expect(afterPolicyText).toContain("codex/gpt-6.2-astra");
     expect(afterPolicyText).toContain("跨家族");
+
+    // Interactive model picker & config edits: open Oracle candidate 1, switch model & effort, toggle enforce, save
+    const oracleCandItem = findNodes(
+      Panel(),
+      (n) => n.type === "ListItem" && collectText(n).includes("claude/claude-opus-5-5") && collectText(n).includes("切换"),
+    )[0];
+    expect(oracleCandItem).toBeDefined();
+    (oracleCandItem!.props["onPress"] as () => void)();
+    const pickerTree = Panel();
+    expect(collectText(pickerTree)).toContain("Claude Opus 5.5");
+
+    const effortSel = findNodes(
+      pickerTree,
+      (n) => n.type === "Select" && String(n.props["label"]).includes("Oracle 候选模型 候选 1 思考强度"),
+    )[0];
+    expect(effortSel).toBeDefined();
+    (effortSel!.props["onChange"] as (v: string) => void)("high");
+
+    const enforceSwitch = findNodes(
+      Panel(),
+      (n) => n.type === "Switch" && String(n.props["label"]).includes("enforce"),
+    )[0];
+    expect(enforceSwitch).toBeDefined();
+    (enforceSwitch!.props["onChange"] as (checked: boolean) => void)(false);
+
+    const familySel = findNodes(
+      Panel(),
+      (n) => n.type === "Select" && n.props["label"] === "Reviewer 家族策略",
+    )[0];
+    expect(familySel).toBeDefined();
+    (familySel!.props["onChange"] as (v: string) => void)("require_cross");
+
+    const saveBtn = findNodes(
+      Panel(),
+      (n) => n.type === "Button" && collectText(n).includes("保存配置"),
+    )[0];
+    expect(saveBtn).toBeDefined();
+    await (saveBtn!.props["onPress"] as () => Promise<void>)();
+    await Promise.resolve();
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]).toEqual(
+      expect.objectContaining({
+        hostId: "local",
+        repoRoot: "/repo",
+        patch: expect.objectContaining({
+          enforce: false,
+          review: expect.objectContaining({ reviewer_family: "require_cross" }),
+        }),
+      }),
+    );
+
+    // Presence & Pause switches call v1.presence.set and v1.pause.set
+    const presenceSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "托管模式")[0];
+    await (presenceSel!.props["onChange"] as (v: string) => Promise<void>)("resting");
+    expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", mode: "resting" }));
+
+    const pauseSwitch = findNodes(Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("暂停新派发"))[0];
+    await (pauseSwitch!.props["onChange"] as (checked: boolean) => Promise<void>)(true);
+    expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
+
+    // Host switching to paired environment env:Gcp shows CLI update button & triggers v1.installCli
+    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0];
+    expect(hostSel).toBeDefined();
+    await (hostSel!.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(snapshotRequests.some((r) => (r as { hostId?: string })?.hostId === "env:Gcp")).toBe(true);
+    const remoteTree = Panel();
+    expect(collectText(remoteTree)).toContain("升级 v1.0.1");
+    const upgradeBtn = findNodes(remoteTree, (n) => n.type === "Button" && collectText(n).includes("升级 v1.0.1"))[0];
+    expect(upgradeBtn).toBeDefined();
+    await (upgradeBtn!.props["onPress"] as () => Promise<void>)();
+    expect(installCalls[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp", versionTag: "v1.0.1" }));
   });
 });

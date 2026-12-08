@@ -138,6 +138,7 @@ declare module "orca" {
     readonly padding?: OrcaGap;
     readonly grow?: boolean;
     readonly minWidth?: number | string;
+    readonly maxWidth?: number | string;
     readonly maxHeight?: number | string;
     readonly minHeight?: number | string;
     readonly scroll?: "x" | "y" | "both";
@@ -221,6 +222,49 @@ declare module "orca" {
     readonly orientation?: "horizontal" | "vertical";
   }
 
+  export interface IconButtonProps extends OrcaCommonProps {
+    readonly icon: string;
+    readonly label: string;
+    readonly tooltip?: string;
+    readonly variant?: "solid" | "outline" | "ghost";
+    readonly tone?: OrcaTone;
+    readonly size?: "xs" | "sm" | "md";
+    readonly disabled?: boolean;
+    readonly onPress?: OrcaPress;
+  }
+
+  export interface SelectOption {
+    readonly value: string;
+    readonly label: string;
+  }
+
+  export interface SelectProps extends OrcaCommonProps {
+    readonly label: string;
+    readonly labelHidden?: boolean;
+    readonly value?: string;
+    readonly placeholder?: string;
+    readonly options: readonly SelectOption[];
+    readonly disabled?: boolean;
+    readonly onChange?: (value: string) => void;
+  }
+
+  export interface SwitchProps extends OrcaCommonProps {
+    readonly label: string;
+    readonly checked?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (checked: boolean) => void;
+  }
+
+  export interface InputProps extends OrcaCommonProps {
+    readonly label: string;
+    readonly labelHidden?: boolean;
+    readonly type?: "text" | "search" | "number" | "password";
+    readonly value?: string;
+    readonly placeholder?: string;
+    readonly disabled?: boolean;
+    readonly onChange?: (value: string) => void;
+  }
+
   export function Stack(props: StackProps): unknown;
   export function Row(props: RowProps): unknown;
   export function Box(props: BoxProps): unknown;
@@ -230,11 +274,11 @@ declare module "orca" {
   export function Code(props: Record<string, unknown>): unknown;
   export function Badge(props: BadgeProps): unknown;
   export function Button(props: ButtonProps): unknown;
-  export function IconButton(props: Record<string, unknown>): unknown;
+  export function IconButton(props: IconButtonProps): unknown;
   export function Image(props: Record<string, unknown>): unknown;
-  export function Input(props: Record<string, unknown>): unknown;
-  export function Switch(props: Record<string, unknown>): unknown;
-  export function Select(props: Record<string, unknown>): unknown;
+  export function Input(props: InputProps): unknown;
+  export function Switch(props: SwitchProps): unknown;
+  export function Select(props: SelectProps): unknown;
   export function Slider(props: Record<string, unknown>): unknown;
   export function Tabs(props: TabsProps): unknown;
   export function Tab(props: TabProps): unknown;

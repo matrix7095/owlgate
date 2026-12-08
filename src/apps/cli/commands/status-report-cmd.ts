@@ -1,8 +1,10 @@
+import { basename } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
+import { loadPolicy } from "../../../adapters/fs/policy.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
 function latestRound(rounds: readonly RoundRecord[]): RoundRecord | null {
@@ -13,36 +15,76 @@ function isSameFamilyReason(reason: string | null | undefined): boolean {
   return Boolean(reason && reason.includes("同家族"));
 }
 
+function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
+  if (last?.result) {
+    try {
+      const parsed = JSON.parse(last.result) as { result?: string; option_id?: string };
+      if (parsed.result === "DECIDE" && parsed.option_id) {
+        return `DECIDE ${parsed.option_id}`;
+      }
+      if (parsed.result) return parsed.result;
+    } catch {
+    }
+  }
+  return c.status.toUpperCase();
+}
+
 export function handleV1Status(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
+  cliVersion?: string,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
+    const includeAll = boolFlag(args.flags, "all");
+    const includePolicy = boolFlag(args.flags, "include-policy");
+    const requestedRepoRoot = stringFlag(args.flags, "repo-root");
+    let resolvedRepoRoot: string | null = null;
     let repoFilter: string | null = null;
     try {
-      const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-      repoFilter = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
+      resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
+      if (!includeAll) {
+        repoFilter = parseRepoSlugFromUrl(
+          resolveOriginUrl(resolvedRepoRoot),
+          resolvePrimaryRepoName(resolvedRepoRoot),
+        );
+      }
     } catch {
+      resolvedRepoRoot = requestedRepoRoot ?? null;
       repoFilter = null;
     }
 
     const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
+    const arbitratedReviewIds = new Set(
+      allCases
+        .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
+        .map((c) => c.planPath!),
+    );
     const reviewers = allCases
       .filter((c) => c.role === "reviewer")
       .map((c) => {
         const rounds = store.listRounds(c.caseId);
         const last = latestRound(rounds);
         const findings = store.listFindings(c.caseId);
+        const reason = last?.reason ?? "";
+        const sameFamily = isSameFamilyReason(reason);
+        const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
         return {
           caseId: c.caseId,
           repo: c.repo,
           branch: c.branch,
+          worktreePath: c.worktreePath,
           status: c.status,
           round: c.round,
+          arbitrated: arbitratedReviewIds.has(c.caseId),
           lastReviewedSha: c.lastReviewedSha,
+          agent: last?.agent ?? null,
           model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
-          sameFamily: isSameFamilyReason(last?.reason),
+          sameFamily,
+          userSkipped,
+          sessionId: last?.sessionId ?? null,
+          terminalHandle: last?.terminalHandle ?? null,
+          startedAt: last?.startedAt ?? c.createdAt,
           openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
           updatedAt: c.updatedAt,
         };
@@ -53,20 +95,44 @@ export function handleV1Status(
       .map((c) => {
         const rounds = store.listRounds(c.caseId);
         const last = latestRound(rounds);
+        const title =
+          c.kind === "plan" && c.planPath
+            ? basename(c.planPath)
+            : c.kind === "arbitrate" && c.planPath
+              ? `仲裁 ${c.planPath}`
+              : last?.reason || c.caseId;
         return {
           caseId: c.caseId,
           repo: c.repo,
           kind: c.kind,
+          title,
+          conclusion: oracleConclusion(c, last),
           branch: c.branch,
+          worktreePath: c.worktreePath,
           status: c.status,
           planPath: c.planPath,
+          agent: last?.agent ?? null,
           model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+          sessionId: last?.sessionId ?? null,
+          terminalHandle: last?.terminalHandle ?? null,
+          startedAt: last?.startedAt ?? c.createdAt,
           updatedAt: c.updatedAt,
         };
       });
 
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
     const paused = store.getSetting("paused") === "1";
+
+    let policyPayload: Record<string, unknown> | undefined;
+    if (includePolicy) {
+      const targetRoot = resolvedRepoRoot ?? allCases[0]?.worktreePath ?? null;
+      if (targetRoot) {
+        const loaded = loadPolicy(targetRoot);
+        policyPayload = loaded.ok
+          ? { ok: true, source: loaded.source, path: loaded.path, policy: loaded.policy }
+          : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
+      }
+    }
 
     const lines: string[] = [
       `OwlGate status (${repoFilter ?? "all repos"}) | presence=${presence} | paused=${paused}`,
@@ -88,11 +154,14 @@ export function handleV1Status(
     ];
 
     const res = okOutput("status", {
+      ...(cliVersion ? { cliVersion } : {}),
       repo: repoFilter,
+      repoRoot: resolvedRepoRoot,
       presence,
       paused,
       reviewers,
       oracles,
+      ...(policyPayload ? { policy: policyPayload } : {}),
     });
     return { ...res, plainText: `${lines.join("\n")}\n` };
   } finally {

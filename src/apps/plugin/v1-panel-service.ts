@@ -1,12 +1,16 @@
-import { basename } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { loadBundledL2Rules, loadPolicy } from "../../adapters/fs/policy.js";
+import { loadBundledL2Rules, loadPolicy, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { discoverOrcaModelCatalog, listOrcaWorktreeAgents } from "../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
 import {
+  DEFAULT_REVIEW_CONFIG,
   decide,
   inferAuthorFamily,
   resolveReviewConfig,
@@ -14,6 +18,64 @@ import {
 import { assessRisk } from "../../kernel/risk.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import { collectChangedFileStats } from "../cli/commands/policy-cmd.js";
+import { PLUGIN_VERSION, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
+
+export type { ModelOptionView, RepoOptionView };
+
+export interface HostOptionView {
+  readonly hostId: string;
+  readonly label: string;
+  readonly kind: "local" | "environment";
+  readonly reachable: boolean;
+  readonly stale: boolean;
+  readonly errorMessage?: string | null;
+}
+
+export interface PolicyReviewConfigView {
+  readonly reviewer_family: "prefer_cross" | "require_cross" | "any";
+  readonly arbitrate_after: number;
+  readonly max_rounds: number;
+  readonly rotate_after_rounds: number;
+  readonly rotate_after_tokens: number;
+  readonly timeout_minutes: number;
+}
+
+export interface PolicySavePatch {
+  readonly enforce?: boolean;
+  readonly roles?: {
+    readonly oracle?: readonly {
+      readonly agent: string;
+      readonly model: string;
+      readonly effort?: "low" | "medium" | "high" | "xhigh";
+    }[];
+    readonly reviewer?: readonly {
+      readonly agent: string;
+      readonly model: string;
+      readonly effort?: "low" | "medium" | "high" | "xhigh";
+    }[];
+  };
+  readonly review?: {
+    readonly reviewer_family?: "prefer_cross" | "require_cross" | "any";
+    readonly arbitrate_after?: number;
+    readonly max_rounds?: number;
+    readonly rotate_after_rounds?: number;
+    readonly rotate_after_tokens?: number;
+  };
+}
+
+export interface V1ModelsListResponse {
+  readonly ok: boolean;
+  readonly hostId: string;
+  readonly models: readonly ModelOptionView[];
+  readonly error?: string;
+}
+
+export interface V1ActionResult {
+  readonly ok: boolean;
+  readonly message?: string;
+  readonly error?: string;
+  readonly snapshot?: V1PanelSnapshot;
+}
 
 export interface OrcaSessionSummary {
   readonly sessionId: string;
@@ -72,7 +134,8 @@ export interface PolicySummaryView {
   readonly path: string;
   readonly error?: string;
   readonly enforce: boolean;
-  readonly reviewerFamily: string;
+  readonly reviewerFamily: "prefer_cross" | "require_cross" | "any";
+  readonly review: PolicyReviewConfigView;
   readonly oracleCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
   readonly reviewerCandidates: readonly { readonly agent: string; readonly model: string; readonly effort: string }[];
   readonly rules: readonly { readonly index: number; readonly when: string; readonly then: string }[];
@@ -92,7 +155,17 @@ export interface PolicyTestView {
 }
 
 export interface V1PanelSnapshot {
+  readonly hostId: string;
+  readonly hosts: readonly HostOptionView[];
+  readonly repos: readonly RepoOptionView[];
   readonly repoRoot: string | null;
+  readonly pluginVersion: string;
+  readonly cliVersion: string | null;
+  readonly cliMissing: boolean;
+  readonly cliUpdateAvailable: boolean;
+  readonly presence: "online" | "resting";
+  readonly paused: boolean;
+  readonly hostError?: string | null;
   readonly reviewers: readonly ReviewerRowView[];
   readonly oracles: readonly OracleRowView[];
   readonly policy: PolicySummaryView;
@@ -169,23 +242,59 @@ async function listOrcaSessionsSafe(orca: OrcaWorkerApi): Promise<readonly OrcaS
   }
 }
 
-async function listWorkspacePathsByIdSafe(
-  orca: OrcaWorkerApi,
-): Promise<ReadonlyMap<string, string>> {
-  const map = new Map<string, string>();
+interface LocalWorkspacesScan {
+  readonly pathsById: ReadonlyMap<string, string>;
+  readonly repos: readonly RepoOptionView[];
+}
+
+async function listLocalWorkspacesSafe(orca: OrcaWorkerApi): Promise<LocalWorkspacesScan> {
+  const pathsById = new Map<string, string>();
+  const rawRepos: Array<{ readonly path: string; readonly baseName: string; readonly branch: string }> = [];
+  const seenPaths = new Set<string>();
   try {
     const listed = (await orca.host.call("workspace.list", {})) as {
-      readonly workspaces?: readonly { readonly id?: string; readonly path?: string }[];
+      readonly workspaces?: readonly {
+        readonly id?: string;
+        readonly path?: string;
+        readonly name?: string;
+        readonly project?: string | null;
+        readonly branch?: string | null;
+        readonly hostId?: string | null;
+      }[];
     } | null;
     for (const w of listed?.workspaces ?? []) {
-      if (w?.id && w.path) {
-        const norm = normalizeWorktreePath(w.path);
-        if (norm) map.set(w.id, norm);
-      }
+      if (!w?.path) continue;
+      const norm = normalizeWorktreePath(w.path);
+      if (w.id && norm) pathsById.set(w.id, norm);
+      const isLocal = !w.hostId || w.hostId === "local";
+      if (!isLocal || seenPaths.has(w.path)) continue;
+      seenPaths.add(w.path);
+      const fallbackName = basename(w.path.replace(/[\\/]+$/, "")) || w.path;
+      const project = w.project?.trim() ?? "";
+      const wtName = w.name?.trim() || fallbackName;
+      const baseName =
+        project && wtName && project.toLowerCase() !== wtName.toLowerCase()
+          ? `${project} / ${wtName}`
+          : project || wtName;
+      rawRepos.push({ path: w.path, baseName, branch: w.branch?.trim() ?? "" });
     }
   } catch {
   }
-  return map;
+  const counts = new Map<string, number>();
+  for (const r of rawRepos) counts.set(r.baseName, (counts.get(r.baseName) ?? 0) + 1);
+  const repos: RepoOptionView[] = rawRepos.map((r) => {
+    if ((counts.get(r.baseName) ?? 0) <= 1) return { path: r.path, name: r.baseName };
+    const leaf = basename(r.path.replace(/[\\/]+$/, "")) || r.path;
+    const suffix = r.branch || leaf;
+    return { path: r.path, name: suffix ? `${r.baseName} (${suffix})` : r.baseName };
+  });
+  return { pathsById, repos };
+}
+
+async function listWorkspacePathsByIdSafe(
+  orca: OrcaWorkerApi,
+): Promise<ReadonlyMap<string, string>> {
+  return (await listLocalWorkspacesSafe(orca)).pathsById;
 }
 
 function matchOrcaSession(
@@ -251,53 +360,133 @@ function formatRuleThen(rule: Record<string, unknown>): string {
   return parts.join(" ");
 }
 
-function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
-  if (!repoRoot) {
-    return {
-      source: "default",
-      path: "policy/default.yaml",
-      enforce: true,
-      reviewerFamily: "prefer_cross",
-      oracleCandidates: [],
-      reviewerCandidates: [],
-      rules: [],
-    };
-  }
-  const loaded = loadPolicy(repoRoot);
-  if (!loaded.ok) {
-    return {
-      source: "error",
-      path: loaded.path,
-      error: loaded.error,
-      enforce: true,
-      reviewerFamily: "prefer_cross",
-      oracleCandidates: [],
-      reviewerCandidates: [],
-      rules: [],
-    };
-  }
-  const cfg = resolveReviewConfig(loaded.policy);
+export function policyObjectToSummaryView(
+  policy: OwlGatePolicy,
+  source: "repo" | "default",
+  path: string,
+): PolicySummaryView {
+  const cfg = resolveReviewConfig(policy);
   return {
-    source: loaded.source,
-    path: loaded.path,
-    enforce: loaded.policy.enforce ?? true,
+    source,
+    path,
+    enforce: policy.enforce ?? true,
     reviewerFamily: cfg.reviewer_family,
-    oracleCandidates: loaded.policy.roles.oracle.map((c) => ({
+    review: {
+      reviewer_family: cfg.reviewer_family,
+      arbitrate_after: cfg.arbitrate_after,
+      max_rounds: cfg.max_rounds,
+      rotate_after_rounds: cfg.rotate_after_rounds,
+      rotate_after_tokens: cfg.rotate_after_tokens,
+      timeout_minutes: cfg.timeout_minutes,
+    },
+    oracleCandidates: policy.roles.oracle.map((c) => ({
       agent: c.agent,
       model: c.model,
       effort: c.effort ?? "xhigh",
     })),
-    reviewerCandidates: loaded.policy.roles.reviewer.map((c) => ({
+    reviewerCandidates: policy.roles.reviewer.map((c) => ({
       agent: c.agent,
       model: c.model,
       effort: c.effort ?? "high",
     })),
-    rules: loaded.policy.rules.map((r, index) => ({
+    rules: policy.rules.map((r, index) => ({
       index,
       when: formatRuleWhen(r as unknown as Record<string, unknown>),
       then: formatRuleThen(r as unknown as Record<string, unknown>),
     })),
   };
+}
+
+export function emptyPolicySummary(
+  source: "default" | "error",
+  path: string,
+  error?: string,
+): PolicySummaryView {
+  return {
+    source,
+    path,
+    ...(error ? { error } : {}),
+    enforce: true,
+    reviewerFamily: DEFAULT_REVIEW_CONFIG.reviewer_family,
+    review: { ...DEFAULT_REVIEW_CONFIG },
+    oracleCandidates: [],
+    reviewerCandidates: [],
+    rules: [],
+  };
+}
+
+function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
+  if (!repoRoot) {
+    return emptyPolicySummary("default", "policy/default.yaml");
+  }
+  const loaded = loadPolicy(repoRoot);
+  if (!loaded.ok) {
+    return emptyPolicySummary("error", loaded.path, loaded.error);
+  }
+  return policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path);
+}
+
+export function saveLocalPolicyPatch(
+  repoPath: string,
+  patch: PolicySavePatch,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
+  try {
+    const repoRoot = resolveRepoRoot(repoPath);
+    const policyPath = join(repoRoot, POLICY_REL_PATH);
+    const loaded = loadPolicy(repoRoot);
+    if (!loaded.ok) return { ok: false, error: loaded.error };
+
+    const baseObj = existsSync(policyPath)
+      ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
+      : (structuredClone(loaded.policy) as unknown as Record<string, unknown>);
+    const nextObj = structuredClone(baseObj);
+
+    if (typeof patch.enforce === "boolean") {
+      nextObj["enforce"] = patch.enforce;
+    }
+    if (patch.roles) {
+      const prevRoles =
+        nextObj["roles"] && typeof nextObj["roles"] === "object" && !Array.isArray(nextObj["roles"])
+          ? { ...(nextObj["roles"] as Record<string, unknown>) }
+          : {};
+      if (patch.roles.oracle) {
+        prevRoles["oracle"] = patch.roles.oracle.map((c) => ({
+          agent: c.agent,
+          model: c.model,
+          ...(c.effort ? { effort: c.effort } : {}),
+        }));
+      }
+      if (patch.roles.reviewer) {
+        prevRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
+          agent: c.agent,
+          model: c.model,
+          ...(c.effort ? { effort: c.effort } : {}),
+        }));
+      }
+      nextObj["roles"] = prevRoles;
+    }
+    if (patch.review) {
+      const prevReview =
+        nextObj["review"] && typeof nextObj["review"] === "object" && !Array.isArray(nextObj["review"])
+          ? { ...(nextObj["review"] as Record<string, unknown>) }
+          : {};
+      for (const [k, v] of Object.entries(patch.review)) {
+        if (v !== undefined) prevReview[k] = v;
+      }
+      nextObj["review"] = prevReview;
+    }
+
+    const validated = validateOwlGatePolicy(nextObj);
+    if (!validated.ok) {
+      const detail = validated.issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+      return { ok: false, error: `策略配置无效：${detail}` };
+    }
+    mkdirSync(dirname(policyPath), { recursive: true });
+    writeFileSync(policyPath, stringifyYaml(nextObj), "utf8");
+    return { ok: true, path: policyPath };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 function reviewerVerdictLabel(c: CaseRecord, lastRound: RoundRecord | null): {
@@ -336,12 +525,19 @@ function oracleConclusionLabel(c: CaseRecord, lastRound: RoundRecord | null): st
 
 export async function buildV1PanelSnapshot(
   orca: OrcaWorkerApi,
-  options: { readonly repoRoot?: string | null; readonly v1DbPath?: string } = {},
+  options: {
+    readonly repoRoot?: string | null;
+    readonly v1DbPath?: string;
+    readonly hosts?: readonly HostOptionView[];
+    readonly repos?: readonly RepoOptionView[];
+  } = {},
 ): Promise<V1PanelSnapshot> {
   const sessions = await listOrcaSessionsSafe(orca);
   const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
   try {
     const allCases = store.listCases({ limit: 100 });
+    const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
+    const paused = store.getSetting("paused") === "1";
     const arbitratedReviewIds = new Set(
       allCases
         .filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath)
@@ -351,13 +547,16 @@ export async function buildV1PanelSnapshot(
       const rounds = store.listRounds(c.caseId);
       return { c, lastRound: rounds[rounds.length - 1] ?? null };
     });
-    const needsWorkspaceMap = casesWithLastRound.some(({ lastRound }) => {
-      const sid = lastRound?.sessionId;
-      return !sid || !sessions.some((s) => s.sessionId === sid);
-    });
-    const workspacePathsById = needsWorkspaceMap
-      ? await listWorkspacePathsByIdSafe(orca)
-      : new Map<string, string>();
+    const needsWorkspaceMap =
+      options.repos === undefined ||
+      casesWithLastRound.some(({ lastRound }) => {
+        const sid = lastRound?.sessionId;
+        return !sid || !sessions.some((s) => s.sessionId === sid);
+      });
+    const wsScan = needsWorkspaceMap
+      ? await listLocalWorkspacesSafe(orca)
+      : { pathsById: new Map<string, string>(), repos: [] };
+    const workspacePathsById = wsScan.pathsById;
 
     const reviewers: ReviewerRowView[] = [];
     const oracles: OracleRowView[] = [];
@@ -430,9 +629,28 @@ export async function buildV1PanelSnapshot(
       }
     }
 
-    const repoRoot = options.repoRoot ?? allCases[0]?.worktreePath ?? null;
+    const baseRepos = options.repos ?? wsScan.repos;
+    const repoRoot = options.repoRoot ?? baseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const repos: RepoOptionView[] =
+      repoRoot && !baseRepos.some((r) => r.path === repoRoot)
+        ? [{ path: repoRoot, name: basename(repoRoot.replace(/[\\/]+$/, "")) || repoRoot }, ...baseRepos]
+        : [...baseRepos];
+    const hosts: readonly HostOptionView[] =
+      options.hosts && options.hosts.length > 0
+        ? options.hosts
+        : [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }];
+
     return {
+      hostId: "local",
+      hosts,
+      repos,
       repoRoot,
+      pluginVersion: PLUGIN_VERSION,
+      cliVersion: PLUGIN_VERSION,
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence,
+      paused,
       reviewers,
       oracles,
       policy: buildPolicySummary(repoRoot),

@@ -233,8 +233,9 @@ async function evaluatePolicyForRepo(
   event: PolicyEvent,
   ctx: CliRuntimeContext,
   commandName: string,
+  repoRootOverride?: string,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const repoRoot = resolveRepoRoot(ctx.cwd);
+  const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd);
   const loaded = loadPolicy(repoRoot);
   if (!loaded.ok) {
     return errorOutput(commandName, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, {
@@ -317,7 +318,7 @@ export async function handlePolicy(
     );
   }
 
-  return evaluatePolicyForRepo(event, ctx, "policy test");
+  return evaluatePolicyForRepo(event, ctx, "policy test", stringFlag(args.flags, "repo-root"));
 }
 
 function extractPolicyTestPayload(stdinText: string): Record<string, unknown> | null {
@@ -408,7 +409,7 @@ export async function handleWhy(
     );
   }
 
-  const evaluated = await evaluatePolicyForRepo(event, ctx, "why");
+  const evaluated = await evaluatePolicyForRepo(event, ctx, "why", stringFlag(args.flags, "repo-root"));
   if (evaluated.exitCode !== 0 || !evaluated.output.data) {
     return evaluated;
   }
