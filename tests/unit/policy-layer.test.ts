@@ -29,7 +29,7 @@ import {
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
-import { policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
+import { policyObjectToSummaryView, saveLocalPolicyPatch } from "../../src/apps/plugin/v1-panel-service.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
 const glob = new PicomatchGlobMatcher();
@@ -1211,6 +1211,46 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       });
       expect(pushPlain.exitCode).toBe(1);
       expect(pushPlain.plainText ?? "").toContain(globalPath);
+
+      // F2 (panel): saving a full-form panel patch only writes changed fields, preserving global inheritance
+      const panelRepo = join(dir, "panel-repo");
+      mkdirSync(panelRepo, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: panelRepo, stdio: "ignore" });
+      writeFileSync(globalPath, "review:\n  max_rounds: 9\n", "utf8");
+      const prevGlobalEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPath;
+      try {
+        const initLoaded = loadPolicy(panelRepo);
+        expect(initLoaded.ok).toBe(true);
+        if (initLoaded.ok) {
+          const summary = policyObjectToSummaryView(initLoaded.policy, initLoaded.source, initLoaded.path);
+          const saveRes = saveLocalPolicyPatch(panelRepo, {
+            enforce: summary.enforce,
+            roles: {
+              oracle: initLoaded.policy.roles.oracle,
+              reviewer: initLoaded.policy.roles.reviewer,
+            },
+            review: { ...summary.review, rotate_after_rounds: 4 },
+          });
+          expect(saveRes.ok).toBe(true);
+          const panelWritten = readFileSync(join(panelRepo, ".owlgate", "policy.yaml"), "utf8");
+          expect(panelWritten).toContain("rotate_after_rounds: 4");
+          expect(panelWritten).not.toContain("max_rounds: 9");
+          expect(panelWritten).not.toContain("roles:");
+          writeFileSync(globalPath, "review:\n  max_rounds: 12\n", "utf8");
+          const afterPanelGlobal = loadPolicy(panelRepo);
+          expect(afterPanelGlobal.ok).toBe(true);
+          if (afterPanelGlobal.ok) {
+            expect(afterPanelGlobal.policy.review?.max_rounds).toBe(12);
+            expect(afterPanelGlobal.fieldSources["review.max_rounds"]).toBe("global");
+            expect(afterPanelGlobal.policy.review?.rotate_after_rounds).toBe(4);
+            expect(afterPanelGlobal.fieldSources["review.rotate_after_rounds"]).toBe("repo");
+          }
+        }
+      } finally {
+        if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+        else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

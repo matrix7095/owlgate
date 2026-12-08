@@ -575,8 +575,25 @@ export function saveLocalPolicyPatch(
       ? ((parseYaml(readFileSync(policyPath, "utf8")) as Record<string, unknown>) ?? {})
       : { version: 1 };
     const nextObj = structuredClone(baseObj);
+    const currentReview = resolveReviewConfig(loaded.policy);
+    const currentEnforce = loaded.policy.enforce ?? true;
+    const sameCandidates = (
+      a: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
+      b: readonly { readonly agent: string; readonly model: string; readonly effort?: string; readonly enabled?: boolean }[],
+      defaultEffort: string,
+    ): boolean =>
+      a.length === b.length &&
+      a.every((x, i) => {
+        const y = b[i]!;
+        return (
+          x.agent === y.agent &&
+          x.model === y.model &&
+          (x.effort ?? defaultEffort) === (y.effort ?? defaultEffort) &&
+          (x.enabled !== false) === (y.enabled !== false)
+        );
+      });
 
-    if (typeof patch.enforce === "boolean") {
+    if (typeof patch.enforce === "boolean" && (baseObj["enforce"] !== undefined || patch.enforce !== currentEnforce)) {
       nextObj["enforce"] = patch.enforce;
     }
     if (patch.roles) {
@@ -584,7 +601,11 @@ export function saveLocalPolicyPatch(
         nextObj["roles"] && typeof nextObj["roles"] === "object" && !Array.isArray(nextObj["roles"])
           ? { ...(nextObj["roles"] as Record<string, unknown>) }
           : {};
-      if (patch.roles.oracle) {
+      if (
+        patch.roles.oracle &&
+        (prevRoles["oracle"] !== undefined ||
+          !sameCandidates(patch.roles.oracle, loaded.policy.roles.oracle, "xhigh"))
+      ) {
         prevRoles["oracle"] = patch.roles.oracle.map((c) => ({
           agent: c.agent,
           model: c.model,
@@ -592,7 +613,11 @@ export function saveLocalPolicyPatch(
           ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      if (patch.roles.reviewer) {
+      if (
+        patch.roles.reviewer &&
+        (prevRoles["reviewer"] !== undefined ||
+          !sameCandidates(patch.roles.reviewer, loaded.policy.roles.reviewer, "high"))
+      ) {
         prevRoles["reviewer"] = patch.roles.reviewer.map((c) => ({
           agent: c.agent,
           model: c.model,
@@ -600,23 +625,37 @@ export function saveLocalPolicyPatch(
           ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
         }));
       }
-      nextObj["roles"] = prevRoles;
+      if (Object.keys(prevRoles).length > 0) {
+        nextObj["roles"] = prevRoles;
+      } else {
+        delete nextObj["roles"];
+      }
     }
     if (patch.review) {
       const prevReview =
         nextObj["review"] && typeof nextObj["review"] === "object" && !Array.isArray(nextObj["review"])
           ? { ...(nextObj["review"] as Record<string, unknown>) }
           : {};
+      const existingCf =
+        nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
+          ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
+          : null;
       for (const [k, v] of Object.entries(patch.review)) {
-        if (v !== undefined) prevReview[k] = v;
+        if (v === undefined || k === "reviewer_family") continue;
+        const currentVal = (currentReview as unknown as Record<string, unknown>)[k];
+        if (prevReview[k] !== undefined || v !== currentVal) {
+          prevReview[k] = v;
+        }
       }
-      if (patch.review.reviewer_family !== undefined) {
-        const existingCf =
-          nextObj["cross_family"] && typeof nextObj["cross_family"] === "object" && !Array.isArray(nextObj["cross_family"])
-            ? { ...(nextObj["cross_family"] as Record<string, unknown>) }
-            : {};
-        existingCf["reviewer"] = patch.review.reviewer_family;
-        nextObj["cross_family"] = existingCf;
+      if (
+        patch.review.reviewer_family !== undefined &&
+        ((existingCf && existingCf["reviewer"] !== undefined) ||
+          prevReview["reviewer_family"] !== undefined ||
+          patch.review.reviewer_family !== currentReview.reviewer_family)
+      ) {
+        const nextCf = existingCf ?? {};
+        nextCf["reviewer"] = patch.review.reviewer_family;
+        nextObj["cross_family"] = nextCf;
         delete prevReview["reviewer_family"];
       }
       if (Object.keys(prevReview).length > 0) {
