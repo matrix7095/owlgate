@@ -1,8 +1,10 @@
 import { basename } from "node:path";
-import type {
-  GuidanceAgentState,
-  GuidanceAgentStatus,
-  GuidanceStatusPayload,
+import {
+  parseCodexTrustReceipt,
+  type CodexTrustReceipt,
+  type GuidanceAgentState,
+  type GuidanceAgentStatus,
+  type GuidanceStatusPayload,
 } from "../../kernel/guidance.js";
 import {
   compareSemver,
@@ -576,6 +578,7 @@ const VALID_GUIDANCE_STATES = new Set<GuidanceAgentState>([
   "not_installed",
   "partial",
   "needs_trust",
+  "disabled_by_user",
   "unsupported",
 ]);
 
@@ -596,6 +599,7 @@ function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusP
             path: typeof p["path"] === "string" ? p["path"] : "",
             installed: p["installed"] === true,
             ...(typeof p["trusted"] === "boolean" ? { trusted: p["trusted"] } : {}),
+            ...(p["disabled"] === true ? { disabled: true } : {}),
           }))
           .filter((p) => p.path.length > 0)
       : [];
@@ -650,6 +654,7 @@ export async function runRemoteGuidanceAction(
   readonly ok: boolean;
   readonly status?: GuidanceStatusPayload;
   readonly warnings?: readonly string[];
+  readonly codexTrust?: CodexTrustReceipt;
   readonly error?: string;
 }> {
   const runRemote = defaultRunRemote(ops);
@@ -662,9 +667,11 @@ export async function runRemoteGuidanceAction(
   const warnings = Array.isArray(res.output.warnings)
     ? res.output.warnings.filter((w): w is string => typeof w === "string")
     : [];
+  const codexTrust = parseCodexTrustReceipt(res.output.data["codexTrust"]);
   return {
     ok: true,
     ...(parsed ? { status: parsed } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(codexTrust ? { codexTrust } : {}),
   };
 }

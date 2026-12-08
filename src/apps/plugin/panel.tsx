@@ -2352,6 +2352,8 @@ export default function Panel() {
                         return { tone: "success", label: "已生效" };
                       case "needs_trust":
                         return { tone: "warning", label: "待确认信任" };
+                      case "disabled_by_user":
+                        return { tone: "neutral", label: "已被禁用" };
                       case "partial":
                         return { tone: "warning", label: "部分生效" };
                       case "paused_by_switch":
@@ -2481,7 +2483,7 @@ export default function Panel() {
                                           >
                                             {ag.state === "partial" ? "补齐" : "安装"}
                                           </Button>
-                                        ) : ag.supported && (ag.state === "active" || ag.state === "needs_trust" || ag.state === "paused_by_switch") ? (
+                                        ) : ag.supported && (ag.state === "active" || ag.state === "needs_trust" || ag.state === "disabled_by_user" || ag.state === "paused_by_switch") ? (
                                           <Button
                                             size="xs"
                                             variant="ghost"

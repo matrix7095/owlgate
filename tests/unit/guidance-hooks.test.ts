@@ -8,10 +8,12 @@ import {
   installClientGuidanceHooks,
   uninstallClientGuidanceHooks,
 } from "../../src/adapters/fs/client-hooks.js";
+import { canonicalCodexHooksJsonPath, hashCodexHookIdentity } from "../../src/adapters/fs/codex-hook-trust.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import {
-  areCodexSlotsTrusted,
+  codexHookIdentity,
+  codexSlotsTrust,
   buildGuidanceHookCommand,
   CODEX_INERT_CMD_POSIX,
   formatHookRemindOutput,
@@ -23,7 +25,7 @@ import {
   mergeClaudeSettingsHooks,
   mergeCodexHooks,
   OWLGATE_GUIDANCE_HOOK_KEY,
-  parseCodexTrustedHookKeys,
+  parseCodexHookTrustState,
   removeAntigravityHooks,
   removeClaudeSettingsHooks,
   removeCodexHooks,
@@ -31,7 +33,7 @@ import {
 } from "../../src/kernel/guidance.js";
 
 describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () => {
-  it("merges and removes Antigravity hooks alongside existing orca-status without clobbering", () => {
+  it("merges and removes Antigravity hooks alongside existing orca-status without clobbering", async () => {
     const existing = {
       "orca-status": {
         SessionStart: [{ type: "command", command: "/home/dev/.orca/agent-hooks/antigravity.sh", timeout: 5 }],
@@ -54,7 +56,7 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
     expect(removeAntigravityHooks(removed.next).changed).toBe(false);
   });
 
-  it("merges and removes Claude SessionStart and UserPromptSubmit hooks idempotently", () => {
+  it("merges and removes Claude SessionStart and UserPromptSubmit hooks idempotently", async () => {
     const existing = {
       hooks: {
         SessionStart: [
@@ -74,7 +76,7 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
     expect(hooks["UserPromptSubmit"]).toBeUndefined();
   });
 
-  it("preserves Codex positional trust keys on non-trailing uninstall and reuses inert slots on reinstall", () => {
+  it("preserves Codex positional trust keys on non-trailing uninstall and reuses inert slots on reinstall", async () => {
     // 1. Pre-existing user hook at group 0
     const initial = {
       hooks: {
@@ -91,7 +93,7 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
     const installed = mergeCodexHooks(initial, "linux");
     const info1 = inspectCodexHooks(installed);
     expect(info1.installed).toBe(true);
-    expect(info1.slots).toEqual([
+    expect(info1.slots).toMatchObject([
       { eventKey: "SessionStart", trustEvent: "session_start", groupIdx: 1, hookIdx: 0 },
       { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", groupIdx: 1, hookIdx: 0 },
     ]);
@@ -137,58 +139,58 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
     expect(ssAfterReuse[2]!.hooks[0]!.command).toBe("echo user-after");
   });
 
-  it("parses Codex config.toml [hooks.state] trust entries accurately including Windows paths and enabled=false", () => {
+  it("parses Codex config.toml [hooks.state] trust entries and requires the exact trusted_hash", async () => {
     const toml = `
 model = "gpt-6"
 
 [hooks.state."/home/dev/.codex/hooks.json:session_start:1:0"]
 enabled = true
-trusted_hash = "abc"
+trusted_hash = "sha256:good"
 
 [hooks.state."/home/dev/.codex/hooks.json:user_prompt_submit:1:0"]
-enabled = false
+"enabled" = false
+trusted_hash = "sha256:good2"
 
 [hooks.state."C:\\\\Users\\\\dev\\\\.codex\\\\hooks.json:session_start:0:0"]
-enabled = true
+trusted_hash = "sha256:win"
 
 [other.section]
 enabled = true
 `;
-    const trustedSet = parseCodexTrustedHookKeys(toml);
-    expect(trustedSet.has("/home/dev/.codex/hooks.json:session_start:1:0")).toBe(true);
-    expect(trustedSet.has("/home/dev/.codex/hooks.json:user_prompt_submit:1:0")).toBe(false);
-    expect(trustedSet.has("C:\\Users\\dev\\.codex\\hooks.json:session_start:0:0")).toBe(true);
+    const state = parseCodexHookTrustState(toml);
+    expect(state.get("/home/dev/.codex/hooks.json:session_start:1:0")).toEqual({ enabled: true, trustedHash: "sha256:good" });
+    expect(state.get("/home/dev/.codex/hooks.json:user_prompt_submit:1:0")).toEqual({ enabled: false, trustedHash: "sha256:good2" });
+    expect(state.get("C:\\Users\\dev\\.codex\\hooks.json:session_start:0:0")).toEqual({ trustedHash: "sha256:win" });
 
-    expect(
-      areCodexSlotsTrusted(
-        "/home/dev/.codex/hooks.json",
-        [
-          { eventKey: "SessionStart", trustEvent: "session_start", groupIdx: 1, hookIdx: 0 },
-          { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", groupIdx: 1, hookIdx: 0 },
-        ],
-        trustedSet,
-      ),
-    ).toBe(false);
-
-    expect(
-      areCodexSlotsTrusted(
-        "/home/dev/.codex/hooks.json",
-        [{ eventKey: "SessionStart", trustEvent: "session_start", groupIdx: 1, hookIdx: 0 }],
-        trustedSet,
-      ),
-    ).toBe(true);
-
-    // Windows forward/backslash normalization check
-    expect(
-      areCodexSlotsTrusted(
-        "C:/Users/dev/.codex/hooks.json",
-        [{ eventKey: "SessionStart", trustEvent: "session_start", groupIdx: 0, hookIdx: 0 }],
-        trustedSet,
-      ),
-    ).toBe(true);
+    const ss = { eventKey: "SessionStart", trustEvent: "session_start", groupIdx: 1, hookIdx: 0, identity: "ss" } as const;
+    const ups = { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", groupIdx: 1, hookIdx: 0, identity: "ups" } as const;
+    const hashOf = (id: string) => (id === "ss" ? "sha256:good" : id === "ups" ? "sha256:good2" : "sha256:other");
+    expect(codexSlotsTrust("/home/dev/.codex/hooks.json", [ss], state, hashOf)).toBe("trusted");
+    // Explicit enabled = false wins over a matching hash.
+    expect(codexSlotsTrust("/home/dev/.codex/hooks.json", [ss, ups], state, hashOf)).toBe("disabled");
+    // Stale / missing hash is not trusted.
+    expect(codexSlotsTrust("/home/dev/.codex/hooks.json", [ss], state, () => "sha256:stale")).toBe("untrusted");
+    expect(codexSlotsTrust("/home/dev/.codex/hooks.json", [{ ...ss, groupIdx: 9 }], state, hashOf)).toBe("untrusted");
   });
 
-  it("summarizes all 6 guidance agent states accurately", () => {
+  it("computes the Codex trust identity exactly as Codex/Orca hash it", async () => {
+    // Fixture: Orca's own SessionStart handler and the trusted_hash Codex 0.174.0 stored for it.
+    const handler = {
+      type: "command",
+      command: "owlgate remind --client codex --event session_start",
+      timeout: 5,
+      statusMessage: "OwlGate guidance",
+    };
+    const identity = codexHookIdentity("session_start", {}, handler);
+    expect(identity).toBe(
+      '{"event_name":"session_start","hooks":[{"async":false,"command":"owlgate remind --client codex --event session_start","statusMessage":"OwlGate guidance","timeout":5,"type":"command"}]}',
+    );
+    // matcher only counts for session_start
+    expect(codexHookIdentity("session_start", { matcher: "x" }, handler)).toContain('"matcher":"x"');
+    expect(codexHookIdentity("user_prompt_submit", { matcher: "x" }, handler)).not.toContain("matcher");
+  });
+
+  it("summarizes all 6 guidance agent states accurately", async () => {
     expect(
       summarizeAgentGuidanceStatus({
         id: "cursor",
@@ -247,7 +249,7 @@ enabled = true
     ).toBe("active");
   });
 
-  it("detects OwlGate spec prompts and formats raw client hook payloads", () => {
+  it("detects OwlGate spec prompts and formats raw client hook payloads", async () => {
     expect(isOwlgateSpecPrompt("# OwlGate Reviewer\n请只读审查本分支")).toBe(true);
     expect(isOwlgateSpecPrompt("# OwlGate Oracle\n请评审本方案")).toBe(true);
     expect(isOwlgateSpecPrompt("conclusion_path: ~/.local/state/owlgate/cases/rev-1/round-1/conclusion.json")).toBe(true);
@@ -324,7 +326,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(st0.agents.find((a) => a.id === "opencode")?.state).toBe("unsupported");
 
       // Install all
-      const inst = handleGuidance(
+      const inst = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env },
         opts,
@@ -336,17 +338,28 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       // Codex has no config.toml trust entry yet -> needs_trust
       expect(st1.agents.find((a) => a.id === "codex")?.state).toBe("needs_trust");
 
-      // Trust Codex hooks in config.toml -> active
-      const codexHooksPath = join(codexDir, "hooks.json");
+      // enabled = true alone (no trusted_hash) is not trust -> still needs_trust
+      const codexHooksPath = canonicalCodexHooksJsonPath(join(codexDir, "hooks.json"));
       writeFileSync(
         join(codexDir, "config.toml"),
         `[hooks.state."${codexHooksPath}:session_start:0:0"]\nenabled = true\n\n[hooks.state."${codexHooksPath}:user_prompt_submit:0:0"]\nenabled = true\n`,
         "utf8",
       );
+      expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "codex")?.state).toBe("needs_trust");
+
+      // Trust Codex hooks with the hash Codex computes -> active
+      const slots = inspectCodexHooks(JSON.parse(readFileSync(join(codexDir, "hooks.json"), "utf8"))).slots;
+      writeFileSync(
+        join(codexDir, "config.toml"),
+        slots
+          .map((sl) => `[hooks.state."${codexHooksPath}:${sl.trustEvent}:${sl.groupIdx}:${sl.hookIdx}"]\ntrusted_hash = "${hashCodexHookIdentity(sl.identity)}"\n`)
+          .join("\n"),
+        "utf8",
+      );
       expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "codex")?.state).toBe("active");
 
       // Off -> paused_by_switch
-      const offRes = handleGuidance(
+      const offRes = await handleGuidance(
         { positionals: ["guidance", "off"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env },
         opts,
@@ -356,7 +369,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "claude")?.state).toBe("paused_by_switch");
 
       // On -> active again
-      const onRes = handleGuidance(
+      const onRes = await handleGuidance(
         { positionals: ["guidance", "on"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env },
         opts,
@@ -394,7 +407,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
     }
   });
 
-  it("F1 regression: preserves group metadata, sibling handlers, and exact Codex indices on Claude/Codex install, repair, and uninstall", () => {
+  it("F1 regression: preserves group metadata, sibling handlers, and exact Codex indices on Claude/Codex install, repair, and uninstall", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-guidance-f1-"));
     try {
       const homeDir = join(tmp, "home");
@@ -454,7 +467,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       };
 
       // Reinstall / repair through shared handleGuidance path (used by CLI & panel worker)
-      const repairRes = handleGuidance(
+      const repairRes = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env: opts.env },
         opts,
@@ -500,7 +513,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(codexAfterInstall.hooks["UserPromptSubmit"]![1]!.hooks[0]!.command).toBe("echo following-prompt-group");
 
       // Uninstall Codex -> MUST replace only OwlGate handler with inert slot, preserving sibling indices & group 1
-      const uninstRes = handleGuidance(
+      const uninstRes = await handleGuidance(
         { positionals: ["guidance", "uninstall"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env: opts.env },
         opts,
@@ -546,13 +559,13 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
     }
   });
 
-  it("F3 regression: unqualified bulk install only touches detected supported agents and never creates absent client dirs", () => {
+  it("F3 regression: unqualified bulk install only touches detected supported agents and never creates absent client dirs", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-guidance-f3-"));
     try {
       // Case 1: Unsupported-only inventory (e.g. only OpenCode installed)
       const home1 = join(tmp, "home-unsupported-only");
       mkdirSync(home1, { recursive: true });
-      const res1 = handleGuidance(
+      const res1 = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db1.sqlite"), env: { HOME: home1 } },
         {
@@ -570,7 +583,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       // Case 2: Empty inventory and no pre-existing client configs
       const home2 = join(tmp, "home-empty");
       mkdirSync(home2, { recursive: true });
-      const res2 = handleGuidance(
+      const res2 = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db2.sqlite"), env: { HOME: home2 } },
         {
@@ -589,7 +602,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       const home3 = join(tmp, "home-mixed");
       mkdirSync(join(home3, ".claude"), { recursive: true });
       writeFileSync(join(home3, ".claude", "settings.json"), "{}\n", "utf8");
-      const res3 = handleGuidance(
+      const res3 = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db3.sqlite"), env: { HOME: home3 } },
         {
@@ -607,7 +620,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(existsSync(join(home3, ".gemini"))).toBe(false);
 
       // Explicit --agent targeting remains separate and installs the requested client
-      const resExplicit = handleGuidance(
+      const resExplicit = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db3.sqlite"), env: { HOME: home3 } },
         {

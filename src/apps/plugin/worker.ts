@@ -9,6 +9,7 @@ import type {
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { parseCliArgs } from "../cli/args.js";
 import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
+import { guidanceActionMessage, parseCodexTrustReceipt } from "../../kernel/guidance.js";
 import {
   DiagnosticRingBuffer,
   formatDiagnosticReport,
@@ -1206,7 +1207,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (parsed.kind === "local") {
         try {
           const argv = ["guidance", action, ...(agent ? ["--agent", agent] : [])];
-          const res = handleGuidance(parseCliArgs(argv), {
+          const res = await handleGuidance(parseCliArgs(argv), {
             cwd: process.cwd(),
             ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
           });
@@ -1221,11 +1222,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
           });
           const warnings = res.output.warnings ?? [];
+          const data = res.output.data as Record<string, unknown> | undefined;
           return {
             ok: true,
             hostId: targetHost,
             status,
-            message: warnings.length > 0 ? `${okLabels[action]}（${warnings[0]}）` : okLabels[action],
+            message: guidanceActionMessage(okLabels[action], parseCodexTrustReceipt(data?.["codexTrust"]), warnings),
             ...(warnings.length > 0 ? { warnings } : {}),
           };
         } catch (err) {
@@ -1246,7 +1248,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         ok: true,
         hostId: targetHost,
         ...(remote.status ? { status: remote.status } : {}),
-        message: warnings.length > 0 ? `${okLabels[action]}（${warnings[0]}）` : okLabels[action],
+        message: guidanceActionMessage(okLabels[action], remote.codexTrust ?? null, warnings),
         ...(warnings.length > 0 ? { warnings } : {}),
       };
     });
