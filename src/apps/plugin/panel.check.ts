@@ -53,6 +53,9 @@ const SAMPLE_POLICY: PolicySummaryView = {
   path: "/repo/policy/default.yaml",
   enforce: true,
   reviewerFamily: "prefer_cross",
+  crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+  fieldSources: { enforce: "global", "cross_family.reviewer": "global", "cross_family.oracle": "global", "roles.reviewer": "global", "roles.oracle": "global", "review.max_rounds": "global" },
+  hashes: { global: "sha-global-1", repo: null },
   review: {
     reviewer_family: "prefer_cross",
     arbitrate_after: 3,
@@ -115,10 +118,19 @@ const SAMPLE_POLICY: PolicySummaryView = {
   ],
 };
 
+const REPO_OVERRIDE_POLICY: PolicySummaryView = {
+  ...SAMPLE_POLICY,
+  source: "repo",
+  path: "/repo/.owlgate/policy.yaml",
+  layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/repo/.owlgate/policy.yaml" },
+  fieldSources: { enforce: "repo", "cross_family.reviewer": "repo", "cross_family.oracle": "global", "roles.reviewer": "repo", "roles.oracle": "global", "review.max_rounds": "repo" },
+  hashes: { global: "sha-global-1", repo: "sha-repo-1" },
+};
+
 const EMPTY_SNAPSHOT: V1PanelSnapshot = {
   hostId: "local",
   hosts: SAMPLE_HOSTS,
-  repos: [{ path: "/repo", name: "owlgate / main" }],
+  repos: [{ path: "/repo", name: "owlgate / main", hasOverride: true }, { path: "/other", name: "docs / main", hasOverride: false }],
   repoRoot: "/repo",
   pluginVersion: "1.1.0",
   cliVersion: "1.1.0",
@@ -266,7 +278,11 @@ const baseRequests = (snap: V1PanelSnapshot) => ({
     hostId: snap.hostId,
     models: SAMPLE_MODELS,
   },
-  "v1.config.save": { ok: true, message: "策略配置已保存", snapshot: snap },
+  "v1.config.show": { ok: true, scope: "global", policy: snap.policy },
+  "v1.config.save": { ok: true, message: "策略配置已保存", policy: snap.policy, snapshot: snap },
+  "v1.config.unset": { ok: true, message: "已恢复继承全局设置", policy: snap.policy, snapshot: snap },
+  "v1.config.promote": { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: snap.policy, snapshot: snap },
+  "v1.ping": { ok: true, roundTripMs: 120 },
   "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
   "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
   "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
@@ -347,6 +363,24 @@ export default defineCheck({
   settings_system: {
     storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "system", activeHost: "local" },
     requests: baseRequests(POPULATED_SNAPSHOT),
+  },
+  settings_global_scope: {
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "review", settingsScope: "__global__", activeHost: "local" },
+    requests: baseRequests(POPULATED_SNAPSHOT),
+  },
+  settings_repo_override: {
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "review", settingsScope: "/repo", activeHost: "local" },
+    requests: {
+      ...baseRequests({ ...POPULATED_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
+      "v1.config.show": { ok: true, scope: "repo", policy: REPO_OVERRIDE_POLICY },
+    },
+  },
+  settings_remote_host: {
+    storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "review", settingsScope: "/home/dev/owlgate", activeHost: "env:Gcp" },
+    requests: {
+      ...baseRequests({ ...REMOTE_HOST_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
+      "v1.config.show": { ok: true, scope: "repo", policy: REPO_OVERRIDE_POLICY },
+    },
   },
   remote_host: {
     storage: { panelTab: "reviewer", settingsOpen: true, settingsTab: "models", activeHost: "env:Gcp" },

@@ -1,5 +1,4 @@
 import { basename } from "node:path";
-import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
 import {
   compareSemver,
   installCliOnPairedEnv,
@@ -7,15 +6,17 @@ import {
   normalizeVersion,
   PLUGIN_VERSION,
   runCliOnPairedEnv,
+  type HostApiBridge,
   type RemoteCliResult,
   type RemoteExecDiag,
   type RepoOptionView,
 } from "./orca-env.js";
+import { mergeScopedPolicyOverlays, parsePolicyObjectCompat, type PolicyScope } from "./policy-scope-store.js";
 import {
   emptyPolicySummary,
-  policyObjectToSummaryView,
   type HostOptionView,
   type OracleRowView,
+  type PolicyFieldSource,
   type PolicySavePatch,
   type PolicySummaryView,
   type PolicyTestView,
@@ -29,11 +30,23 @@ export interface RemoteHostOps {
   readonly installCli?: (
     envName: string,
   ) => Promise<{ readonly ok: boolean; readonly message: string }>;
+  readonly hostApi?: HostApiBridge;
+  readonly resolveEnvId?: (envName: string) => string | null;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
+  readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
 }
 
 function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: readonly string[]) => Promise<RemoteCliResult> {
-  return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}));
+  return (
+    ops?.runRemote ??
+    ((e, a) =>
+      runCliOnPairedEnv(e, a, {
+        ...(ops?.hostApi ? { hostApi: ops.hostApi } : {}),
+        ...(ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {}),
+        ...(ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
+        ...(ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.transport", `env:${e}`, detail) } : {}),
+      }))
+  );
 }
 
 function asStr(v: unknown): string | null {
@@ -124,18 +137,41 @@ function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
   };
 }
 
+function parsePolicyLayers(raw: unknown): { readonly global?: string | null; readonly repo?: string | null } | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const global = typeof o["global"] === "string" ? o["global"] : o["global"] === null ? null : undefined;
+  const repo = typeof o["repo"] === "string" ? o["repo"] : o["repo"] === null ? null : undefined;
+  if (global === undefined && repo === undefined) return undefined;
+  return { ...(global !== undefined ? { global } : {}), ...(repo !== undefined ? { repo } : {}) };
+}
+
+function parseFieldSources(raw: unknown): Readonly<Record<string, PolicyFieldSource>> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, PolicyFieldSource> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (v === "default" || v === "global" || v === "repo") out[k] = v;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseLayerHashes(raw: unknown): { readonly global: string | null; readonly repo: string | null } | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  return { global: typeof o["global"] === "string" ? o["global"] : null, repo: typeof o["repo"] === "string" ? o["repo"] : null };
+}
+
 function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const path = asStr(obj["path"]) ?? ".owlgate/policy.yaml";
-  if (obj["ok"] === false) {
-    return emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误");
-  }
-  const checked = validateOwlGatePolicy(obj["policy"]);
-  if (!checked.ok) return null;
-  const source: "repo" | "default" = obj["source"] === "repo" ? "repo" : "default";
-  return policyObjectToSummaryView(checked.value as OwlGatePolicy, source, path);
+  const layers = parsePolicyLayers(obj["layers"]);
+  const fieldSources = parseFieldSources(obj["fieldSources"]);
+  const hashes = parseLayerHashes(obj["hashes"]);
+  if (obj["ok"] === false) return { ...emptyPolicySummary("error", path, asStr(obj["error"]) ?? "策略配置错误"), ...(layers ? { layers } : {}), ...(hashes ? { hashes } : {}) };
+  const source: "repo" | "global" | "default" = obj["source"] === "repo" ? "repo" : obj["source"] === "global" ? "global" : "default";
+  return parsePolicyObjectCompat(obj["policy"], source, path, { ...(layers ? { layers } : {}), ...(fieldSources ? { fieldSources } : {}), ...(hashes ? { hashes } : {}) });
 }
+
+const isPolicyConflict = (res: RemoteCliResult): boolean => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
 
 export async function buildPairedEnvSnapshot(
   envName: string,
@@ -143,13 +179,23 @@ export async function buildPairedEnvSnapshot(
     readonly hostId: string;
     readonly hosts: readonly HostOptionView[];
     readonly repoRoot?: string | null;
+    readonly knownCliVersion?: string | null;
     readonly ops?: RemoteHostOps;
   },
 ): Promise<V1PanelSnapshot> {
   const runRemote = defaultRunRemote(options.ops);
-  const listRepos = options.ops?.listRepos ?? ((e) => listPairedEnvReposAsync(e));
+  const listRepos =
+    options.ops?.listRepos ??
+    ((e) =>
+      listPairedEnvReposAsync(e, undefined, undefined, {
+        ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
+        ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(e) } : {}),
+      }));
 
-  const repos = await listRepos(envName).catch(() => [] as readonly RepoOptionView[]);
+  const repos = await listRepos(envName).catch((err) => {
+    options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [] as readonly RepoOptionView[];
+  });
   const targetRepo = options.repoRoot ?? repos[0]?.path ?? null;
 
   const statusArgs = [
@@ -163,9 +209,13 @@ export async function buildPairedEnvSnapshot(
 
   if (!statusRes.ok || !statusRes.output?.data) {
     const cliMissing = Boolean(statusRes.cliMissing);
-    let cliVersion: string | null = null;
-    if (!cliMissing) {
-      const verRes = await runRemote(envName, ["version"]).catch(() => null);
+    let cliVersion: string | null = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
+    // Only probe `version` when the remote CLI actually answered with a structured CLI error (not a transport/timeout failure).
+    if (!cliMissing && !cliVersion && statusRes.output !== null) {
+      const verRes = await runRemote(envName, ["version"]).catch((err) => {
+        options.ops?.onDiag?.("warn", "remote.version", options.hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      });
       if (verRes?.ok && verRes.output?.data) {
         cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
       }
@@ -216,12 +266,15 @@ export async function buildPairedEnvSnapshot(
 
   const presence = data["presence"] === "resting" ? "resting" : "online";
   const paused = data["paused"] === true;
-  let cliVersion = normalizeVersion(asStr(data["cliVersion"]));
+  let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
   let policy = parsePolicyPayload(data["policy"]);
 
   // Backwards-compatible fallback when remote host still runs v1.0.x CLI (without cliVersion/policy in status)
   if (!cliVersion) {
-    const verRes = await runRemote(envName, ["version"]).catch(() => null);
+    const verRes = await runRemote(envName, ["version"]).catch((err) => {
+      options.ops?.onDiag?.("warn", "remote.version", options.hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
     if (verRes?.ok && verRes.output?.data) {
       cliVersion = normalizeVersion(asStr(verRes.output.data["version"]));
     }
@@ -232,9 +285,10 @@ export async function buildPairedEnvSnapshot(
   const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
   const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
   if (!isLegacyV0Cli && !policy && effectiveRepo) {
-    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch(
-      () => null,
-    );
+    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
+      options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
     if (cfgRes?.ok && cfgRes.output?.data) {
       policy = parsePolicyPayload({ ok: true, ...cfgRes.output.data });
     } else if (cfgRes && !cfgRes.ok && cfgRes.error) {
@@ -247,10 +301,20 @@ export async function buildPairedEnvSnapshot(
       ? { ...h, reachable: true, stale: false, errorMessage: null }
       : h,
   );
-  const effectiveRepos =
+  const baseRepos =
     effectiveRepo && !repos.some((r) => r.path === effectiveRepo)
       ? [{ path: effectiveRepo, name: basename(effectiveRepo.replace(/[\\/]+$/, "")) || effectiveRepo }, ...repos]
       : repos;
+  const activeRepoOverride =
+    policy?.layers !== undefined
+      ? Boolean(policy.layers.repo)
+      : policy?.source === "repo"
+        ? true
+        : undefined;
+  const effectiveRepos =
+    effectiveRepo && activeRepoOverride !== undefined
+      ? baseRepos.map((r) => (r.path === effectiveRepo ? { ...r, hasOverride: activeRepoOverride } : r))
+      : baseRepos;
 
   return {
     hostId: options.hostId,
@@ -277,25 +341,71 @@ export async function buildPairedEnvSnapshot(
   };
 }
 
-export async function saveRemotePolicyPatch(
-  envName: string,
-  repoRoot: string,
+export const ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
+export const LAYERED_POLICY_MIN_CLI_VERSION = "1.5.0";
+
+export function toLegacyPolicyPatch(
   patch: PolicySavePatch,
-  ops: RemoteHostOps = {},
-): Promise<{ readonly ok: boolean; readonly error?: string }> {
-  const runRemote = defaultRunRemote(ops);
-  const res = await runRemote(envName, [
-    "config",
-    "set",
-    "--repo-root",
-    repoRoot,
-    "--patch",
-    JSON.stringify(patch),
-  ]);
-  if (!res.ok) {
-    return { ok: false, error: res.error ?? `远端 ${envName} 保存策略失败` };
+  envName: string,
+  cliVersion: string,
+): { readonly ok: true; readonly patch: PolicySavePatch } | { readonly ok: false; readonly error: string } {
+  if (patch.cross_family?.oracle !== undefined) {
+    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持 Oracle 跨家族策略，请在「系统」页升级 CLI 至 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+。` };
   }
-  return { ok: true };
+  const hasDisabled = [...(patch.roles?.oracle ?? []), ...(patch.roles?.reviewer ?? [])].some((c) => c.enabled === false);
+  if (hasDisabled) {
+    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持停用候选模型，请在「系统」页升级 CLI 至 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+。` };
+  }
+  const nextReview = patch.cross_family?.reviewer
+    ? { ...(patch.review ?? {}), reviewer_family: patch.cross_family.reviewer }
+    : patch.review;
+  const legacyPatch: PolicySavePatch = {
+    ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+    ...(patch.roles ? {
+      roles: {
+        ...(patch.roles.oracle ? { oracle: patch.roles.oracle.map(({ enabled: _e, ...c }) => c) } : {}),
+        ...(patch.roles.reviewer ? { reviewer: patch.roles.reviewer.map(({ enabled: _e, ...c }) => c) } : {}),
+      },
+    } : {}),
+    ...(nextReview ? { review: nextReview } : {}),
+  };
+  return { ok: true, patch: legacyPatch };
+}
+
+export async function loadRemoteScopedPolicy(envName: string, scope: PolicyScope, repoRoot: string | null, ops: RemoteHostOps = {}): Promise<{ readonly ok: boolean; readonly policy: PolicySummaryView; readonly error?: string }> {
+  const args = scope === "global" ? ["config", "show", "--scope", "global"] : ["config", "show", "--scope", "effective", ...(repoRoot ? ["--repo-root", repoRoot] : [])];
+  const res = await defaultRunRemote(ops)(envName, args);
+  if (!res.ok || !res.output?.data) { const err = res.error ?? `远端 ${envName} 读取策略失败`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
+  const d = res.output.data;
+  if (scope === "global") {
+    if (d["scope"] !== "global") {
+      const err = `远端 ${envName} CLI 版本过旧，不支持全局默认策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。`;
+      return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
+    }
+    const globalPath = asStr(d["path"]) ?? "~/.config/owlgate/policy.yaml";
+    const layerObj = d["layer"] && typeof d["layer"] === "object" && !Array.isArray(d["layer"]) ? (d["layer"] as Record<string, unknown>) : {};
+    return { ok: true, policy: mergeScopedPolicyOverlays(layerObj, {}, { globalPath, repoPath: null, globalExists: d["exists"] === true, repoExists: false, hashes: parseLayerHashes(d["hashes"]) ?? { global: asStr(d["hash"]), repo: null } }) };
+  }
+  const parsed = parsePolicyPayload({ ok: true, ...d });
+  return parsed ? { ok: true, policy: parsed } : { ok: false, policy: emptyPolicySummary("error", "", `远端 ${envName} 返回的策略格式无法解析`), error: `远端 ${envName} 返回的策略格式无法解析` };
+}
+
+async function runRemoteConfigMutation(envName: string, args: readonly string[], failMsg: string, ops: RemoteHostOps): Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }> {
+  const res = await defaultRunRemote(ops)(envName, args);
+  return res.ok ? { ok: true } : isPolicyConflict(res) ? { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取" } : { ok: false, error: res.error ?? failMsg };
+}
+
+export function saveRemotePolicyPatch(envName: string, repoRoot: string | null, patch: PolicySavePatch, ops: RemoteHostOps = {}, scopeOpts: { readonly scope?: PolicyScope; readonly expectHash?: string } = {}) {
+  const scope = scopeOpts.scope ?? "repo";
+  return runRemoteConfigMutation(envName, ["config", "set", ...(scopeOpts.scope ? ["--scope", scope] : []), ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(scopeOpts.expectHash ? ["--expect-hash", scopeOpts.expectHash] : []), "--patch", JSON.stringify(patch)], `远端 ${envName} 保存策略失败`, ops);
+}
+
+export function unsetRemotePolicyKeys(envName: string, scope: PolicyScope, repoRoot: string | null, keys: readonly string[], expectHash: string | undefined, ops: RemoteHostOps = {}) {
+  return runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...(scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : []), ...(expectHash ? ["--expect-hash", expectHash] : []), ...keys], `远端 ${envName} 恢复继承失败`, ops);
+}
+
+export function promoteRemotePolicyKeys(envName: string, repoRoot: string, keys: readonly string[], expectHashes: { readonly repo?: string; readonly global?: string }, ops: RemoteHostOps = {}) {
+  return runRemoteConfigMutation(envName, ["config", "promote", "--repo-root", repoRoot, ...(expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : []), ...(expectHashes.global ? ["--expect-global-hash", expectHashes.global] : []), ...keys], `远端 ${envName} 设为全局默认失败`, ops);
 }
 
 export async function runRemotePolicyTest(

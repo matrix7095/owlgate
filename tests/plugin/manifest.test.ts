@@ -54,6 +54,8 @@ describe("Orca plugin manifest v2 validation (v1)", () => {
       "workspace:write",
       "agent:read",
       "agent:launch",
+      "terminal:send",
+      "terminal:read",
       "history:read",
       "storage:own",
       "notifications:show",

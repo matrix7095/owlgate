@@ -149,3 +149,80 @@ export function formatDiagnosticReport(meta: {
   });
   return [...header, ...(lines.length > 0 ? lines : ["(no events recorded)"]), ""].join("\n");
 }
+
+export type RemoteTransportKind = "host_api" | "in_process" | "orca_subprocess";
+
+export interface RemoteTimingSample {
+  readonly durationMs: number;
+  readonly spawns: number | null;
+  readonly ok: boolean;
+  readonly atMs: number;
+  readonly error?: string;
+  readonly transport?: RemoteTransportKind;
+}
+
+export interface HostTimingSnapshot {
+  readonly lastRoundTripMs: number | null;
+  readonly medianRoundTripMs: number | null;
+  readonly lastOkAt: number | null;
+  readonly lastError: string | null;
+  readonly spawnsPerCall: number | null;
+  readonly platform?: string | null;
+  readonly transport?: RemoteTransportKind;
+}
+
+export function computeMedianMs(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? Math.round(s[m]!) : Math.round((s[m - 1]! + s[m]!) / 2);
+}
+
+export class HostTimingTracker {
+  private readonly maxPerHost: number;
+  private readonly byHost = new Map<
+    string,
+    { samples: number[]; lastRoundTripMs: number | null; lastOkAt: number | null; lastError: string | null; spawnsPerCall: number | null; lastTransport?: RemoteTransportKind }
+  >();
+
+  constructor(maxPerHost = 20) {
+    this.maxPerHost = Math.max(1, maxPerHost);
+  }
+
+  record(hostId: string, sample: RemoteTimingSample): void {
+    let e = this.byHost.get(hostId);
+    if (!e) {
+      e = { samples: [], lastRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null };
+      this.byHost.set(hostId, e);
+    }
+    const dur = Math.max(0, Math.round(sample.durationMs));
+    if (sample.transport) e.lastTransport = sample.transport;
+    if (sample.ok) {
+      e.samples.push(dur);
+      if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
+      e.lastRoundTripMs = dur;
+      e.lastOkAt = sample.atMs;
+      e.lastError = null;
+      if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
+    } else {
+      e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "连接失败";
+    }
+  }
+
+  snapshot(
+    hostId: string,
+    meta: { readonly platform?: string | null; readonly transport?: RemoteTransportKind } = {},
+  ): HostTimingSnapshot {
+    const e = this.byHost.get(hostId);
+    const transport = e?.lastTransport ?? meta.transport;
+    return {
+      lastRoundTripMs: e?.lastRoundTripMs ?? null,
+      medianRoundTripMs: e ? computeMedianMs(e.samples) : null,
+      lastOkAt: e?.lastOkAt ?? null,
+      lastError: e?.lastError ?? null,
+      spawnsPerCall: e?.spawnsPerCall ?? null,
+      platform: meta.platform ?? null,
+      ...(transport ? { transport } : {}),
+    };
+  }
+}
