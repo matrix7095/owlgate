@@ -2814,5 +2814,31 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const scopeSel5After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     expect(scopeSel5After.props["value"]).toBe("/repos/team/api");
     expect(collectText(h.Panel())).toContain("api/.owlgate/policy.yaml");
+
+    // 6. F12: Saved Windows UNC child scope resets to __global__ when snapshot marks that UNC child hidden
+    const snapUncVisible: V1PanelSnapshot = {
+      ...snapPrimaryBound,
+      repos: [{ path: "\\\\FS\\Worktrees\\Team\\Fix", name: "Fix" }],
+      repoRoot: "\\\\FS\\Worktrees\\Team\\Fix",
+      policy: mkPol("\\\\fs\\projects\\team\\.owlgate\\policy.yaml"),
+    };
+    currentSnap = snapUncVisible;
+    h.emit("v1.snapshot.updated", snapUncVisible);
+    await flush();
+    const scopeSel6Init = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    (scopeSel6Init.props["onChange"] as (v: string) => void)("\\\\FS\\Worktrees\\Team\\Fix");
+    await flush();
+    const snapUncHidden: V1PanelSnapshot = {
+      ...snapPrimaryBound,
+      repos: [],
+      hiddenRepoPaths: ["\\\\fs\\projects\\team", "\\\\fs\\worktrees\\team\\fix"],
+      repoRoot: "\\\\fs\\worktrees\\team\\fix",
+    };
+    currentSnap = snapUncHidden;
+    h.emit("v1.snapshot.updated", snapUncHidden);
+    await flush();
+    const scopeSel6After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
+    expect((scopeSel6After.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__"]);
+    expect(scopeSel6After.props["value"]).toBe("__global__");
   });
 });

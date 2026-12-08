@@ -3525,6 +3525,50 @@ if (args[0] === "worktree" && args[1] === "list") {
     ]);
     expect(nestedVisibleSnap.hiddenRepoPaths).toEqual(["/repos/team"]);
 
+    // F12: Windows UNC hidden root \\fs\projects\team with opaque child inheriting \\fs\projects\team\.owlgate\policy.yaml
+    clearOrcaEnvCaches();
+    const uncHiddenApi: HostApiBridge = {
+      has: (m) => m === "project.list" || m === "workspace.list",
+      call: async (method) => {
+        if (method === "project.list") {
+          return {
+            projects: [
+              { id: "unc:/fs/projects/team", name: "team", kind: "git", hostId: "runtime:rt-win", path: "\\\\fs\\projects\\team", hidden: true },
+            ],
+          };
+        }
+        if (method === "workspace.list") {
+          return {
+            workspaces: [{ id: "ws-unc-child", hostId: "runtime:rt-win", path: "\\\\fs\\worktrees\\team\\fix" }],
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const uncHiddenSnap = await buildPairedEnvSnapshot("WinBox", {
+      hostId: "env:WinBox",
+      hosts: [{ hostId: "env:WinBox", label: "WinBox", kind: "environment" as const, reachable: true, stale: false }],
+      repoRoot: "\\\\fs\\worktrees\\team\\fix",
+      ops: {
+        hostApi: uncHiddenApi,
+        resolveRuntimeId: () => "rt-win",
+        runRemote: async () =>
+          mkStatusRes({
+            ...okPolicyData,
+            source: "repo",
+            path: "\\\\fs\\projects\\team\\.owlgate\\policy.yaml",
+            layers: {
+              global: "C:\\Users\\dev\\AppData\\Roaming\\owlgate\\policy.yaml",
+              repo: "\\\\fs\\projects\\team\\.owlgate\\policy.yaml",
+            },
+          }),
+      },
+    });
+    expect(uncHiddenSnap.repos).toEqual([]);
+    expect(uncHiddenSnap.hiddenRepoPaths).toEqual(
+      expect.arrayContaining(["\\\\fs\\projects\\team", "\\\\fs\\worktrees\\team\\fix"]),
+    );
+
     // F5 local Windows path normalization: C:\Repos\Secret (hidden) vs active c:/repos/secret
     const winDir = mkdtempSync(join(tmpdir(), "owlgate-f5-win-"));
     try {

@@ -16709,7 +16709,8 @@ function pathSegments(p) {
 }
 function normRepoPathKey(p) {
   const trimmed = p.replace(/[\\/]+$/, "");
-  return /^[A-Za-z]:[\\/]/.test(trimmed) ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+  const isWin = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+  return isWin ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
 }
 function disambiguateRepoNames(items) {
   const counts = /* @__PURE__ */ new Map();

@@ -938,7 +938,8 @@ function pathSegments(p: string): string[] {
 
 export function normRepoPathKey(p: string): string {
   const trimmed = p.replace(/[\\/]+$/, "");
-  return /^[A-Za-z]:[\\/]/.test(trimmed) ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+  const isWin = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+  return isWin ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
 }
 
 function disambiguateRepoNames(items: readonly RepoOptionView[]): RepoOptionView[] {

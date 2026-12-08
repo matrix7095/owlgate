@@ -582,7 +582,8 @@ function abbreviateHomePath(p: string): string {
 
 function normalizeScopePath(p: string): string {
   const trimmed = p.replace(/[\\/]+$/, "");
-  return /^[A-Za-z]:[\\/]/.test(trimmed) ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
+  const isWin = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+  return isWin ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
 }
 
 function canonicalizeScopeKey(
@@ -605,7 +606,7 @@ function canonicalizeScopeKey(
 
 function formatRepoPolicyFilePath(scopeRoot: string, layerRepoPath: string | null | undefined): string {
   if (layerRepoPath && layerRepoPath.trim()) return abbreviateHomePath(layerRepoPath);
-  const sep = /^[A-Za-z]:[\\/]/.test(scopeRoot) ? "\\" : "/";
+  const sep = /^[A-Za-z]:[\\/]/.test(scopeRoot) || scopeRoot.startsWith("\\\\") ? "\\" : "/";
   const base = scopeRoot.replace(/[\\/]+$/, "");
   return abbreviateHomePath(`${base}${sep}.owlgate${sep}policy.yaml`);
 }
