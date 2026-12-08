@@ -1,0 +1,613 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  buildWorkerStartArgs,
+  classifyReceipt,
+  deriveRetryRequestUUID,
+  isRecoverableStartUnknown,
+} from "../../src/adapters/orca-cli/receipt.js";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
+import type { ReviewerConclusion } from "../../src/contracts/index.js";
+import {
+  stepReviewLoop,
+  type ReviewLoopConfig,
+  type ReviewState,
+} from "../../src/kernel/review-loop.js";
+import {
+  buildReviewerSpec,
+  validateReviewerConclusionSemantics,
+} from "../../src/kernel/roles.js";
+import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
+
+const LOOP_CFG: ReviewLoopConfig = {
+  arbitrateAfter: 3,
+  maxRounds: 6,
+  rotateAfterRounds: 3,
+  rotateAfterTokens: 400_000,
+};
+
+const SHA1 = "1111111111111111111111111111111111111111";
+const SHA2 = "2222222222222222222222222222222222222222";
+
+function baseState(overrides: Partial<ReviewState> = {}): ReviewState {
+  return {
+    caseId: "rev-001",
+    repo: "matrix7095/owlgate",
+    branch: "feat/test",
+    worktreePath: "/repo",
+    round: 0,
+    lastReviewedSha: null,
+    lastVerdict: null,
+    openFindings: [],
+    reviewer: null,
+    arbitrations: 0,
+    ...overrides,
+  };
+}
+
+function makeConclusion(
+  verdict: "PASS" | "BLOCK",
+  headSha: string,
+  severity: "blocker" | "major" | "minor" = verdict === "BLOCK" ? "blocker" : "minor",
+): ReviewerConclusion {
+  return {
+    verdict,
+    head_sha: headSha,
+    summary: verdict === "PASS" ? "Looks good" : "Found blocker bug",
+    findings:
+      verdict === "BLOCK" || severity !== "minor"
+        ? [
+            {
+              id: "F1",
+              severity,
+              file: "src/app.ts",
+              line: 10,
+              claim: "Null dereference",
+              evidence: "Line 10 reads x.y without checking x",
+              repro: "node -e 'process.exit(1)'",
+              prior_id: null,
+            },
+          ]
+        : [],
+    resolved_prior_ids: [],
+  };
+}
+
+describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () => {
+  it("covers first round, session reuse, rotation by rounds/tokens, arbitrate_after, arbitration pass/upheld, max_rounds, tamper, and retry", () => {
+    // 1. First round -> dispatch_new
+    const r1 = stepReviewLoop(
+      baseState(),
+      { type: "start_round", headSha: SHA1, reviewerAlive: false, totalTokens: null },
+      LOOP_CFG,
+    );
+    expect(r1.action.kind).toBe("dispatch_new");
+    expect(r1.nextState.round).toBe(1);
+
+    // 2. Round 1 BLOCK -> block (keep terminal open)
+    const reviewerRef = {
+      agent: "codex",
+      model: "gpt-6.2-astra",
+      family: "openai",
+      terminalHandle: "term_rev_1",
+      sessionId: "sess_1",
+      dispatchId: "ctx_1",
+    };
+    const r1Block = stepReviewLoop(
+      r1.nextState,
+      { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA1), reviewer: reviewerRef },
+      LOOP_CFG,
+    );
+    expect(r1Block.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: false });
+
+    // 3. Round 2 with alive reviewer & tokens under limit -> dispatch_reuse
+    const r2 = stepReviewLoop(
+      r1Block.nextState,
+      { type: "start_round", headSha: SHA2, reviewerAlive: true, totalTokens: 120_000 },
+      LOOP_CFG,
+    );
+    expect(r2.action).toEqual(
+      expect.objectContaining({ kind: "dispatch_reuse", round: 2, terminalHandle: "term_rev_1" }),
+    );
+
+    // 4. Rotation by tokens >= rotateAfterTokens -> dispatch_new & close old terminal
+    const rotTokens = stepReviewLoop(
+      r1Block.nextState,
+      { type: "start_round", headSha: SHA2, reviewerAlive: true, totalTokens: 400_000 },
+      LOOP_CFG,
+    );
+    expect(rotTokens.action).toEqual(
+      expect.objectContaining({ kind: "dispatch_new", closePreviousTerminal: "term_rev_1" }),
+    );
+
+    // 5. Rotation by rounds >= rotateAfterRounds -> dispatch_new
+    const rotRounds = stepReviewLoop(
+      { ...r1Block.nextState, round: 3 },
+      { type: "start_round", headSha: SHA2, reviewerAlive: true, totalTokens: 50_000 },
+      LOOP_CFG,
+    );
+    expect(rotRounds.action).toEqual(
+      expect.objectContaining({ kind: "dispatch_new", round: 4, closePreviousTerminal: "term_rev_1" }),
+    );
+
+    // 6. Reaching arbitrate_after (round 3 BLOCK) -> trigger_arbitration
+    const r3Arb = stepReviewLoop(
+      { ...r1Block.nextState, round: 3 },
+      { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
+      LOOP_CFG,
+    );
+    expect(r3Arb.action.kind).toBe("trigger_arbitration");
+
+    // 7. Arbitration overruling all open findings -> pass_by_arbitration (exit 0)
+    const arbPass = stepReviewLoop(
+      r3Arb.nextState,
+      {
+        type: "arbitration_ruled",
+        rulings: [{ findingId: "F1", ruling: "overruled", reason: "False positive" }],
+      },
+      LOOP_CFG,
+    );
+    expect(arbPass.action).toEqual({
+      kind: "pass_by_arbitration",
+      exitCode: 0,
+      closeTerminal: true,
+    });
+    expect(arbPass.nextState.lastVerdict).toBe("PASS");
+
+    // 8. Second arbitration still upheld -> escalate_human (exit 3)
+    const arb1Upheld = stepReviewLoop(
+      r3Arb.nextState,
+      {
+        type: "arbitration_ruled",
+        rulings: [{ findingId: "F1", ruling: "upheld", reason: "Real bug" }],
+      },
+      LOOP_CFG,
+    );
+    expect(arb1Upheld.action.kind).toBe("block");
+    const arb2Upheld = stepReviewLoop(
+      arb1Upheld.nextState,
+      {
+        type: "arbitration_ruled",
+        rulings: [{ findingId: "F1", ruling: "upheld", reason: "Still broken" }],
+      },
+      LOOP_CFG,
+    );
+    expect(arb2Upheld.action).toEqual(
+      expect.objectContaining({ kind: "escalate_human", exitCode: 3, closeTerminal: true }),
+    );
+
+    // 9. Reaching max_rounds -> escalate_human (exit 3)
+    const r6Max = stepReviewLoop(
+      { ...r1Block.nextState, round: 6 },
+      { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
+      LOOP_CFG,
+    );
+    expect(r6Max.action).toEqual(
+      expect.objectContaining({ kind: "escalate_human", exitCode: 3, closeTerminal: true }),
+    );
+
+    // 10. Post-review tamper -> tampered (exit 5)
+    const tampered = stepReviewLoop(r1.nextState, { type: "tampered" }, LOOP_CFG);
+    expect(tampered.action).toEqual(
+      expect.objectContaining({ kind: "tampered", exitCode: 5, closeTerminal: true }),
+    );
+
+    // 11. Invalid conclusion retries once, then escalates to human
+    const retry1 = stepReviewLoop(
+      r1.nextState,
+      { type: "conclusion_invalid", retryCount: 0, errors: ["missing"] },
+      LOOP_CFG,
+    );
+    expect(retry1.action.kind).toBe("retry_same_round");
+    const retry2 = stepReviewLoop(
+      r1.nextState,
+      { type: "conclusion_invalid", retryCount: 1, errors: ["still invalid"] },
+      LOOP_CFG,
+    );
+    expect(retry2.action).toEqual(
+      expect.objectContaining({ kind: "escalate_human", exitCode: 3, closeTerminal: true }),
+    );
+  });
+});
+
+describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => {
+  it("rejects BLOCK with only minor/major findings, PASS with blocker, and head_sha mismatch", () => {
+    const validPass = validateReviewerConclusionSemantics(makeConclusion("PASS", SHA1), SHA1);
+    expect(validPass.ok).toBe(true);
+
+    const validMajorPass = validateReviewerConclusionSemantics(
+      makeConclusion("PASS", SHA1, "major"),
+      SHA1,
+    );
+    expect(validMajorPass.ok).toBe(true);
+
+    const minorOnlyBlock = validateReviewerConclusionSemantics(
+      makeConclusion("BLOCK", SHA1, "minor"),
+      SHA1,
+    );
+    expect(minorOnlyBlock.ok).toBe(false);
+    if (!minorOnlyBlock.ok) {
+      expect(minorOnlyBlock.errors.join(" ")).toContain("blocker");
+    }
+
+    const blockerPass = validateReviewerConclusionSemantics(
+      makeConclusion("PASS", SHA1, "blocker"),
+      SHA1,
+    );
+    expect(blockerPass.ok).toBe(false);
+
+    const wrongSha = validateReviewerConclusionSemantics(makeConclusion("PASS", SHA2), SHA1);
+    expect(wrongSha.ok).toBe(false);
+    if (!wrongSha.ok) {
+      expect(wrongSha.errors.join(" ")).toContain("head_sha mismatch");
+    }
+
+    const spec = buildReviewerSpec({
+      template: "# Template",
+      caseId: "rev-1",
+      round: 2,
+      baseSha: SHA1,
+      headSha: SHA2,
+      changedFiles: ["src/a.ts"],
+      conclusionPath: "/tmp/c.json",
+      priorFindings: [{ id: "F1", severity: "blocker", file: "src/a.ts", line: 5, claim: "bug" }],
+      incrementalDiff: "+fixed\n",
+    });
+    expect(spec).toContain("Prior Round Open Findings");
+    expect(spec).toContain("/tmp/c.json");
+  });
+});
+
+describe("Phase 3: Ported Orca receipt classification & retry UUID (orca-cli/receipt.ts)", () => {
+  it("classifies ready, failed, and unknown receipts and detects recoverable start_unknown", () => {
+    const readyStdout = JSON.stringify({
+      ok: true,
+      result: {
+        state: "ready",
+        runId: "run_1",
+        taskId: "task_1",
+        dispatchId: "ctx_1",
+        terminal: "term_1",
+        recoveredFrom: "start_unknown",
+      },
+    });
+    const ready = classifyReceipt({ exitCode: 0, stdout: readyStdout });
+    expect(ready.status).toBe("ready");
+    expect(ready.notes).toContain("recovered_from_start_unknown");
+
+    const failedErr = classifyReceipt({
+      exitCode: 1,
+      stdout: JSON.stringify({ ok: false, error: { code: "no_active_sender_terminal" } }),
+    });
+    expect(failedErr.status).toBe("failed");
+
+    const failedStage = classifyReceipt({
+      exitCode: 1,
+      stdout: JSON.stringify({ ok: false, result: { state: "failed", failedStage: "agent_readiness" } }),
+    });
+    expect(failedStage.status).toBe("failed");
+
+    const startUnknownStdout = JSON.stringify({
+      ok: true,
+      result: {
+        state: "start_unknown",
+        runId: "run_1",
+        taskId: "task_1",
+        dispatchId: "ctx_1",
+        terminal: "term_1",
+      },
+    });
+    const unk = classifyReceipt({ exitCode: 0, stdout: startUnknownStdout });
+    expect(unk.status).toBe("unknown");
+    const rec = isRecoverableStartUnknown({
+      timedOut: false,
+      classification: unk,
+      receipt: unk.receipt,
+      process: { exit_code: 0, timed_out: false, signal: null },
+    });
+    expect(rec).toEqual({
+      runId: "run_1",
+      taskId: "task_1",
+      dispatchId: "ctx_1",
+      terminal: "term_1",
+      state: "start_unknown",
+    });
+
+    const nonRec = isRecoverableStartUnknown({
+      timedOut: false,
+      classification: unk,
+      receipt: {
+        ok: true,
+        result: {
+          state: "start_unknown",
+          runId: "run_1",
+          taskId: "task_1",
+          dispatchId: "ctx_1",
+          terminal: "orca_session_id:abc",
+        },
+      },
+      process: { exit_code: 0, timed_out: false, signal: null },
+    });
+    expect(nonRec).toBeNull();
+  });
+
+  it("derives deterministic UUIDv4-shape retry IDs and builds fresh vs reuse worker-start args", () => {
+    const u1 = deriveRetryRequestUUID("rev-1:1");
+    const u2 = deriveRetryRequestUUID("rev-1:1");
+    const u3 = deriveRetryRequestUUID("rev-1:2");
+    expect(u1).toBe(u2);
+    expect(u1).not.toBe(u3);
+    expect(u1).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(() => deriveRetryRequestUUID("")).toThrow();
+
+    const freshArgs = buildWorkerStartArgs({
+      specPath: "/tmp/spec.md",
+      agent: "claude",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      worktree: "current",
+      keepOpen: true,
+    });
+    expect(freshArgs).toContain("--worktree");
+    expect(freshArgs).toContain("--model");
+    expect(freshArgs).toContain("--keep-open");
+
+    const reuseArgs = buildWorkerStartArgs({
+      specPath: "/tmp/spec2.md",
+      agent: "claude",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      terminal: "term_123",
+      keepOpen: true,
+    });
+    expect(reuseArgs).toContain("--terminal");
+    expect(reuseArgs).toContain("term_123");
+    expect(reuseArgs).not.toContain("--worktree");
+    expect(reuseArgs).not.toContain("--model");
+    expect(reuseArgs).not.toContain("--effort");
+  });
+});
+
+describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
+  it("persists cases, rounds, findings, and settings in WAL mode", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-v1-store-"));
+    const dbPath = join(dir, "owlgate.v1.sqlite");
+    const store = new SqliteV1Store(dbPath);
+    try {
+      const mode = store.db.prepare("PRAGMA journal_mode;").get() as { journal_mode?: string };
+      expect(mode.journal_mode?.toLowerCase()).toBe("wal");
+
+      store.upsertCase({
+        caseId: "rev-abc",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "feat/x",
+        worktreePath: "/wt",
+        status: "block",
+        round: 1,
+        baseSha: SHA1,
+        lastReviewedSha: SHA2,
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-07T00:00:00Z",
+        updatedAt: "2026-12-07T00:01:00Z",
+      });
+      store.upsertRound({
+        caseId: "rev-abc",
+        round: 1,
+        headSha: SHA2,
+        trigger: "manual",
+        ruleIndex: 2,
+        reason: "matched kernel",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "xhigh",
+        family: "openai",
+        orcaRunId: "run_1",
+        orcaTaskId: "task_1",
+        orcaDispatchId: "ctx_1",
+        terminalHandle: "term_1",
+        sessionId: "sess_1",
+        result: '{"verdict":"BLOCK"}',
+        startedAt: "2026-12-07T00:00:00Z",
+        endedAt: "2026-12-07T00:01:00Z",
+      });
+      store.upsertFinding({
+        caseId: "rev-abc",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 1,
+        severity: "blocker",
+        file: "src/x.ts",
+        line: 42,
+        claim: "broken",
+        status: "open",
+        dispute: null,
+        rulingReason: null,
+      });
+      store.setSetting("presence", "resting");
+
+      expect(store.getCase("rev-abc")?.status).toBe("block");
+      expect(store.listRounds("rev-abc")).toHaveLength(1);
+      expect(store.listFindings("rev-abc", "open")).toHaveLength(1);
+      expect(store.getSetting("presence")).toBe("resting");
+      expect(store.findByShaOrCaseId(SHA2.slice(0, 8))?.caseRecord.caseId).toBe("rev-abc");
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
+  function initRepo(): { dir: string; baseSha: string; headSha: string } {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-review-e2e-"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(join(dir, "app.ts"), "export const x = 1;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    execFileSync("git", ["checkout", "-b", "feat/bug"], { cwd: dir, stdio: "ignore" });
+    writeFileSync(join(dir, "app.ts"), "export const x = null!.toString();\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["commit", "-m", "introduce bug"], { cwd: dir, stdio: "ignore" });
+    const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    return { dir, baseSha, headSha };
+  }
+
+  function extractConclusionPath(specPath: string): string {
+    const text = readFileSync(specPath, "utf8");
+    const m = /conclusion_path:\s*`([^`]+)`/.exec(text);
+    if (!m?.[1]) throw new Error("conclusion_path not found in spec");
+    return m[1];
+  }
+
+  it("handles BLOCK -> round 2 terminal reuse PASS -> close tab, why/status lookup, tamper exit 5, retry-once, and --skip", async () => {
+    const { dir, headSha: sha1 } = initRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-review-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    try {
+      const startCalls: OrcaWorkerStartRequest[] = [];
+      const closedTerminals: string[] = [];
+      let nextMode: "block" | "pass" | "tamper" | "invalid_once" = "block";
+      let invalidAttempts = 0;
+
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude" },
+        ],
+        listModels: async (agent) =>
+          agent === "codex"
+            ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }]
+            : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+        listAgents: async () => [{ agent: "claude", state: "working", paneKey: "t:l", orcaSessionId: "orca-sess-1" }],
+        showTerminal: async (handle) =>
+          closedTerminals.includes(handle)
+            ? null
+            : { handle, tabId: "t", leafId: "l", paneKey: "t:l", status: "running" },
+        closeTerminal: async (handle) => {
+          closedTerminals.push(handle);
+          return { ok: true, handle };
+        },
+        workerStart: async (req) => {
+          startCalls.push(req);
+          const conclusionPath = extractConclusionPath(req.specPath);
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+          if (nextMode === "block") {
+            writeFileSync(conclusionPath, JSON.stringify(makeConclusion("BLOCK", curHead)), "utf8");
+          } else if (nextMode === "pass") {
+            const pass = { ...makeConclusion("PASS", curHead), resolved_prior_ids: ["F1"] };
+            writeFileSync(conclusionPath, JSON.stringify(pass), "utf8");
+          } else if (nextMode === "invalid_once") {
+            invalidAttempts += 1;
+            if (invalidAttempts === 1) {
+              writeFileSync(conclusionPath, JSON.stringify(makeConclusion("BLOCK", curHead, "minor")), "utf8");
+            } else {
+              writeFileSync(conclusionPath, JSON.stringify(makeConclusion("PASS", curHead)), "utf8");
+            }
+          }
+          return {
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: req.runId ?? "run_e2e",
+            taskId: `task_${startCalls.length}`,
+            dispatchId: `ctx_${startCalls.length}`,
+            terminal: req.terminal ?? "term_review_1",
+            state: "ready",
+            keptOpen: true,
+            notes: ["ready"],
+          };
+        },
+        workerRead: async (req) => {
+          if (nextMode === "tamper") {
+            writeFileSync(join(dir, "tamper.txt"), "dirty\n", "utf8");
+          }
+          return {
+            ok: true,
+            dispatchId: req.dispatchId,
+            workerState: "succeeded",
+            dispatchState: "completed",
+            activity: "done",
+            outcome: "succeeded",
+            attention: [],
+          };
+        },
+      };
+
+      const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca };
+
+      // 1. Round 1 BLOCK -> exit 1, last line is --skip, terminal stays open
+      const r1 = await runCli(["review"], ctx);
+      expect(r1.exitCode).toBe(1);
+      const r1Lines = formatCliStdout(r1).trim().split("\n");
+      expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<原因>"');
+      expect(closedTerminals).toEqual([]);
+      expect(startCalls[0]?.terminal).toBeUndefined();
+
+      // 2. Fix bug, commit, Round 2 PASS -> reuses term_review_1, closes tab
+      writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix bug"], { cwd: dir, stdio: "ignore" });
+      const sha2 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      nextMode = "pass";
+
+      const r2 = await runCli(["review"], ctx);
+      expect(r2.exitCode).toBe(0);
+      expect(startCalls[1]?.terminal).toBe("term_review_1");
+      expect(closedTerminals).toContain("term_review_1");
+
+      // Check `why <sha>` reads stored decision from owlgate.v1.sqlite
+      const whyRes = await runCli(["why", sha2.slice(0, 8), "--json"], ctx);
+      expect(whyRes.exitCode).toBe(0);
+      expect(whyRes.output.data).toEqual(
+        expect.objectContaining({ source: "store", status: "pass", model: "gpt-6.2-astra" }),
+      );
+
+      // 3. Retry once on invalid conclusion (minor-only BLOCK -> retries -> PASS)
+      writeFileSync(join(dir, "app.ts"), "export const x = 'retry';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "retry test"], { cwd: dir, stdio: "ignore" });
+      nextMode = "invalid_once";
+      const rRetry = await runCli(["review", "--json"], ctx);
+      expect(rRetry.exitCode).toBe(0);
+      expect(invalidAttempts).toBe(2);
+
+      // 4. Tamper during review -> exit 5, last line is --skip, stored as tampered
+      nextMode = "tamper";
+      const rTamper = await runCli(["review"], ctx);
+      expect(rTamper.exitCode).toBe(5);
+      const tamperLines = formatCliStdout(rTamper).trim().split("\n");
+      expect(tamperLines[tamperLines.length - 1]).toBe('owlgate review --skip --reason "<原因>"');
+      rmSync(join(dir, "tamper.txt"), { force: true });
+
+      // 5. --skip without --reason -> exit 2 + --skip last line; with --reason -> exit 0 + skipped in DB
+      const badSkip = await runCli(["review", "--skip"], ctx);
+      expect(badSkip.exitCode).toBe(2);
+      expect(formatCliStdout(badSkip).trim().split("\n").at(-1)).toBe(
+        'owlgate review --skip --reason "<原因>"',
+      );
+
+      const okSkip = await runCli(["review", "--skip", "--reason", "test"], ctx);
+      expect(okSkip.exitCode).toBe(0);
+      const verifyStore = new SqliteV1Store(dbPath);
+      try {
+        const latest = verifyStore.findLatestCase({ role: "reviewer", kind: "review" });
+        expect(latest?.status).toBe("skipped");
+      } finally {
+        verifyStore.close();
+      }
+      expect(sha1).not.toBe(sha2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});

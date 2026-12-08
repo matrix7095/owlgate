@@ -107,33 +107,147 @@ declare module "orca" {
     request<Res = unknown>(method: string, payload?: unknown, opts?: { readonly timeoutMs?: number }): Promise<Res>;
     on(event: string, cb: (payload: unknown) => void): Disposable;
   };
-  export function Stack(props: Record<string, unknown>): unknown;
-  export function Row(props: Record<string, unknown>): unknown;
-  export function Box(props: Record<string, unknown>): unknown;
+  export type OrcaGap = "none" | "xs" | "sm" | "md" | "lg";
+  export type OrcaTone = "neutral" | "accent" | "success" | "warning" | "danger";
+  export type OrcaAlign = "start" | "center" | "end" | "stretch" | "baseline";
+  export type OrcaJustify = "start" | "center" | "end" | "between" | "around";
+  export type OrcaRadius = "none" | "xs" | "sm" | "md" | "lg";
+  export type OrcaPress = () => void | Promise<void>;
+
+  export interface OrcaCommonProps {
+    readonly key?: string | number;
+    readonly testId?: string;
+    readonly children?: unknown;
+  }
+
+  export interface StackProps extends OrcaCommonProps {
+    readonly gap?: OrcaGap;
+    readonly align?: "start" | "center" | "end" | "stretch";
+  }
+
+  export interface RowProps extends OrcaCommonProps {
+    readonly gap?: OrcaGap;
+    readonly align?: OrcaAlign;
+    readonly justify?: OrcaJustify;
+    readonly wrap?: boolean;
+  }
+
+  export interface BoxProps extends OrcaCommonProps {
+    readonly direction?: "row" | "column";
+    readonly gap?: OrcaGap;
+    readonly padding?: OrcaGap;
+    readonly grow?: boolean;
+    readonly minWidth?: number | string;
+    readonly maxHeight?: number | string;
+    readonly minHeight?: number | string;
+    readonly scroll?: "x" | "y" | "both";
+    readonly border?: boolean | OrcaTone;
+    readonly radius?: OrcaRadius;
+    readonly background?: "card" | "muted" | "transparent";
+  }
+
+  export interface HeadingProps extends OrcaCommonProps {
+    readonly level?: 1 | 2 | 3;
+  }
+
+  export interface TextProps extends OrcaCommonProps {
+    readonly size?: "xs" | "sm" | "md" | "lg";
+    readonly weight?: "regular" | "medium" | "semibold" | "bold";
+    readonly tone?: OrcaTone;
+    readonly muted?: boolean;
+    readonly truncate?: boolean;
+  }
+
+  export interface BadgeProps extends OrcaCommonProps {
+    readonly tone?: OrcaTone;
+  }
+
+  export interface ButtonProps extends OrcaCommonProps {
+    readonly variant?: "solid" | "outline" | "ghost";
+    readonly tone?: OrcaTone;
+    readonly size?: "xs" | "sm" | "md";
+    readonly icon?: string;
+    readonly disabled?: boolean;
+    readonly tooltip?: string;
+    readonly onPress?: OrcaPress;
+  }
+
+  export interface TabsProps extends OrcaCommonProps {
+    readonly value?: string;
+    readonly defaultValue?: string;
+    readonly label?: string;
+    readonly onChange?: (value: string) => void;
+  }
+
+  export interface TabProps extends OrcaCommonProps {
+    readonly value: string;
+    readonly label: string;
+    readonly icon?: string;
+    readonly disabled?: boolean;
+  }
+
+  export interface CalloutProps extends OrcaCommonProps {
+    readonly tone?: OrcaTone;
+    readonly title?: string;
+  }
+
+  export interface ListProps extends OrcaCommonProps {
+    readonly label?: string;
+  }
+
+  export interface ListItemProps extends OrcaCommonProps {
+    readonly title?: string;
+    readonly description?: string;
+    readonly icon?: string;
+    readonly current?: boolean;
+    readonly disabled?: boolean;
+    readonly onPress?: OrcaPress;
+  }
+
+  export interface EmptyStateProps extends OrcaCommonProps {
+    readonly title: string;
+    readonly description?: string;
+    readonly icon?: string;
+  }
+
+  export interface SpinnerProps extends OrcaCommonProps {
+    readonly label?: string;
+    readonly labelHidden?: boolean;
+    readonly size?: "xs" | "sm" | "md";
+  }
+
+  export interface SeparatorProps {
+    readonly key?: string | number;
+    readonly orientation?: "horizontal" | "vertical";
+  }
+
+  export function Stack(props: StackProps): unknown;
+  export function Row(props: RowProps): unknown;
+  export function Box(props: BoxProps): unknown;
   export function Grid(props: Record<string, unknown>): unknown;
-  export function Heading(props: Record<string, unknown>): unknown;
-  export function Text(props: Record<string, unknown>): unknown;
+  export function Heading(props: HeadingProps): unknown;
+  export function Text(props: TextProps): unknown;
   export function Code(props: Record<string, unknown>): unknown;
-  export function Badge(props: Record<string, unknown>): unknown;
-  export function Button(props: Record<string, unknown>): unknown;
+  export function Badge(props: BadgeProps): unknown;
+  export function Button(props: ButtonProps): unknown;
   export function IconButton(props: Record<string, unknown>): unknown;
   export function Image(props: Record<string, unknown>): unknown;
   export function Input(props: Record<string, unknown>): unknown;
   export function Switch(props: Record<string, unknown>): unknown;
   export function Select(props: Record<string, unknown>): unknown;
   export function Slider(props: Record<string, unknown>): unknown;
-  export function Tabs(props: Record<string, unknown>): unknown;
-  export function Tab(props: Record<string, unknown>): unknown;
+  export function Tabs(props: TabsProps): unknown;
+  export function Tab(props: TabProps): unknown;
   export function Card(props: Record<string, unknown>): unknown;
-  export function Callout(props: Record<string, unknown>): unknown;
+  export function Callout(props: CalloutProps): unknown;
   export function CodeView(props: Record<string, unknown>): unknown;
   export function Collapsible(props: Record<string, unknown>): unknown;
   export function KeyValue(props: Record<string, unknown>): unknown;
-  export function List(props: Record<string, unknown>): unknown;
-  export function ListItem(props: Record<string, unknown>): unknown;
-  export function EmptyState(props: Record<string, unknown>): unknown;
-  export function Spinner(props: Record<string, unknown>): unknown;
-  export function Separator(props: Record<string, unknown>): unknown;
+  export function List(props: ListProps): unknown;
+  export function ListItem(props: ListItemProps): unknown;
+  export function EmptyState(props: EmptyStateProps): unknown;
+  export function Spinner(props: SpinnerProps): unknown;
+  export function Separator(props: SeparatorProps): unknown;
   export const files: {
     saveAs(options: {
       readonly suggestedName?: string;
@@ -144,5 +258,13 @@ declare module "orca" {
 }
 
 declare module "orca/testing" {
-  export function defineCheck<S extends Record<string, { readonly requests?: Record<string, unknown> }>>(scenarios: S): S;
+  export function defineCheck<
+    S extends Record<
+      string,
+      {
+        readonly storage?: Record<string, unknown>;
+        readonly requests?: Record<string, unknown>;
+      }
+    >,
+  >(scenarios: S): S;
 }

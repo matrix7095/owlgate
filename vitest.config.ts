@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
-    exclude: ["tests/forge-live/**", "tests/evals/**", "tests/meta/fixtures/**"],
+    exclude: ["tests/forge-live/**", "tests/meta/fixtures/**"],
     testTimeout: 15_000,
   },
 });

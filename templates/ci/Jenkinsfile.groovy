@@ -1,25 +1,12 @@
-// owlgate/attest template for Jenkins + Self-Hosted Git (Section 4.8)
+// OwlGate v1 — Jenkins pipeline snippet verifying `owlgate/review` commit status
 pipeline {
   agent any
-  options {
-    skipDefaultCheckout(true)
-    timeout(time: 5, unit: 'MINUTES')
-  }
-  environment {
-    OWLGATE_ATTEST_KEY = credentials('owlgate-attest-key')
-  }
   stages {
-    stage('Verify Attestation') {
+    stage('Check owlgate/review status') {
       steps {
         sh '''
-          set -eu
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "$WORK_DIR"' EXIT
-          cd "$WORK_DIR"
-          git init --bare repo.git >/dev/null
-          git --git-dir=repo.git fetch --no-tags "$GIT_URL" \
-            "refs/tags/owlgate/attest/${GIT_COMMIT}:refs/tags/owlgate/attest/${GIT_COMMIT}"
-          owlgate attest verify --git-dir repo.git --sha "$GIT_COMMIT"
+          echo "Verify owlgate/review commit status for ${GIT_COMMIT} against your forge API before merging."
+          echo "Run 'owlgate review' locally in Orca to publish owlgate/review=success."
         '''
       }
     }

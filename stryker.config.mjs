@@ -2,9 +2,9 @@ export default {
   packageManager: "npm",
   testRunner: "vitest",
   mutate: [
-    "src/kernel/settle.ts",
-    "src/kernel/classify.ts",
-    "src/kernel/attestation.ts",
+    "src/kernel/policy.ts",
+    "src/kernel/risk.ts",
+    "src/kernel/review-loop.ts",
   ],
   thresholds: {
     high: 90,

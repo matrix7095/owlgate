@@ -35,23 +35,49 @@ export function defaultFetch(): FetchLike {
 export function resolveForgeToken(remoteUrl: string | null): string | null {
   const envToken = process.env["OWLGATE_FORGE_TOKEN"]?.trim();
   if (envToken) return envToken;
-  if (!remoteUrl) return null;
-  try {
-    const parsed = new URL(remoteUrl);
-    const input = `protocol=${parsed.protocol.replace(":", "")}\nhost=${parsed.host}\n\n`;
-    const out = execFileSync("git", ["credential", "fill"], {
-      input,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "ignore"],
-      timeout: 3000,
-    });
-    for (const line of out.split("\n")) {
-      if (line.startsWith("password=")) {
-        const val = line.slice("password=".length).trim();
-        if (val) return val;
-      }
+  const originBase = extractOriginBase(remoteUrl);
+  let host: string | null = null;
+  let protocol = "https";
+  if (originBase) {
+    try {
+      const parsed = new URL(originBase);
+      host = parsed.host.toLowerCase();
+      protocol = parsed.protocol.replace(":", "");
+    } catch {
     }
-  } catch {
+  }
+  if (host === "github.com") {
+    const ghEnv = process.env["GH_TOKEN"]?.trim() || process.env["GITHUB_TOKEN"]?.trim();
+    if (ghEnv) return ghEnv;
+  }
+  if (host) {
+    try {
+      const input = `protocol=${protocol}\nhost=${host}\n\n`;
+      const out = execFileSync("git", ["credential", "fill"], {
+        input,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "ignore"],
+        timeout: 3000,
+      });
+      for (const line of out.split("\n")) {
+        if (line.startsWith("password=")) {
+          const val = line.slice("password=".length).trim();
+          if (val) return val;
+        }
+      }
+    } catch {
+    }
+  }
+  if (host === "github.com") {
+    try {
+      const ghToken = execFileSync("gh", ["auth", "token"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 3000,
+      }).trim();
+      if (ghToken) return ghToken;
+    } catch {
+    }
   }
   return null;
 }

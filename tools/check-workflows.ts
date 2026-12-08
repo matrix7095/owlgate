@@ -8,6 +8,7 @@ const PINNED_SHA_USES_RE = /^[^@\s]+@[0-9a-f]{40}$/;
 const NPM_RUN_SEGMENT_RE = /\bnpm\s+(?:run|run-script)\s+([^\n;&|)`]+)/g;
 const NPM_VALUE_FLAGS = new Set(["-w", "--workspace", "--prefix", "-C", "--loglevel"]);
 const NODE_TOOLS_RE = /\bnode(?:\s+--[A-Za-z0-9-]+(?:\s+[A-Za-z0-9._-]+)?)*\s+(tools\/[A-Za-z0-9._/-]+\.[cm]?[jt]s)\b/g;
+const WORKFLOW_TEST_PATH_RE = /\b(tests\/[A-Za-z0-9._/-]+\.test\.[cm]?[jt]sx?)\b/g;
 
 function extractNpmRunScriptName(argSegment: string): string | null {
   const tokens = argSegment.trim().split(/\s+/).filter(Boolean);
@@ -59,6 +60,12 @@ function checkScriptReferences(
     const relPath = m[1];
     if (relPath && !existsSync(join(repoRoot, relPath))) {
       errors.push(`${location}: referenced tool script "${relPath}" does not exist.`);
+    }
+  }
+  for (const m of text.matchAll(WORKFLOW_TEST_PATH_RE)) {
+    const relPath = m[1];
+    if (relPath && !existsSync(join(repoRoot, relPath))) {
+      errors.push(`${location}: referenced test file "${relPath}" does not exist.`);
     }
   }
   if (checkRunInjection && UNTRUSTED_RUN_EXPR_RE.test(text)) {

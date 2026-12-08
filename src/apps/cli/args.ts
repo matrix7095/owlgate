@@ -1,5 +1,5 @@
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
-import { PROTOCOL_VERSION } from "../../kernel/ports.js";
+import { PROTOCOL_VERSION } from "../../kernel/index.js";
 
 export interface ParsedArgs {
   readonly positionals: readonly string[];
@@ -48,24 +48,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
 export function stringFlag(flags: ReadonlyMap<string, string | boolean>, name: string): string | undefined {
   const val = flags.get(name);
   return typeof val === "string" ? val : undefined;
-}
-
-const INJECTION_FLAGS = ["verdict-file", "reviewer-session", "nonce"] as const;
-
-export function rejectInjectionFlags(
-  command: string,
-  args: ParsedArgs,
-  allowVerdictInjection: boolean | undefined,
-): { readonly exitCode: number; readonly output: CliOutput } | null {
-  if (allowVerdictInjection) return null;
-  const used = INJECTION_FLAGS.filter((f) => args.flags.has(f));
-  if (used.length === 0) return null;
-  return errorOutput(
-    command,
-    "TEST_ONLY_FLAG",
-    `--${used.join(", --")} is only available to in-process tests; verdicts must come from a dispatched worker.`,
-    1,
-  );
 }
 
 export function boolFlag(flags: ReadonlyMap<string, string | boolean>, name: string): boolean {

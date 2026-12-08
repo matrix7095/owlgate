@@ -1,64 +1,72 @@
-# Getting Started
-
-`owlgate` is designed for zero-configuration onboarding (`< 60 s` to your first verified run, G1).
+# Getting Started (OwlGate v1)
 
 ## Prerequisites
 
-- **Node.js `>= 24.0.0`** (Orca bundles Node `24.x` with native `node:sqlite` WAL support).
-- **Git `>= 2.30`**.
-- **Optional**: Orca `>= 1.4.290` for the right-sidebar cockpit plugin and multi-host synchronization; headless CLI mode works without Orca.
+- **Node.js >= 24.0.0** (uses built-in `node:sqlite`)
+- **Orca >= 1.4.292** with at least one installed coding agent (`claude`, `codex`, `opencode`, or `antigravity`)
+- Run `owlgate review` and `owlgate oracle` from **inside an Orca terminal** (`ORCA_TERMINAL_HANDLE` set)
 
 ## 1. Initialize a Repository
 
-```sh
-cd /path/to/your-repo
-owlgate init --json
+```bash
+owlgate init
 ```
 
-`init` automatically:
-1. Detects installed agents & models from Orca (or degrades safely in single-vendor / headless setups with a warning).
-2. Reads your system timezone and enables the `balanced-overnight` preset (`23:00–09:00`).
-3. Detects default branch, dependency setup command (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync`), and preflight test commands.
-4. Initializes `~/.local/state/owlgate/ledger.v1.sqlite` (WAL mode) and generates a `0600` per-repository HMAC signing key under `~/.config/owlgate/keys/`.
-5. Installs a 1-line POSIX `pre-push` hook (or appends to `lefthook.yml`) and adds `.owlgate/` to `.git/info/exclude`.
-6. Detects your forge (`github`, `gitlab`, `gitea`, or `generic-git`) and prints a `forge protect --dry-run` preview.
+`owlgate init` performs three actions:
+1. Generates `.owlgate/policy.yaml` from the bundled `policy/default.yaml` (unless it already exists).
+2. Installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`.
+3. Attempts to configure `owlgate/review` as a required status check on the default branch (printing manual steps if the current token lacks branch-protection permissions).
 
-## 1b. Choose Review Models (user-wide)
+## 2. Check Health
 
-Model chains and the overnight window are user-wide settings in `~/.config/owlgate/settings.json`; they apply to every repo on the host and win over `.owlgate/config.json`. Set them in the cockpit `模型` tab, or from the CLI:
-
-```sh
-owlgate config set --roles-json '{"reviewer":{"agent":"codex","model":"gpt-5.5","effort":"xhigh","crossFamily":true,"fallbacks":[{"agent":"claude","model":"claude-opus-5-5","effort":"high"}]}}'
+```bash
+owlgate doctor
 ```
 
-Each role tries its chain in order (primary, then `fallbacks`). With `crossFamily: true`, entries whose model family differs from the author are tried first, keeping their order. A role with no chain falls back to automatic catalog selection. The gate `preset` is not user-wide: it stays in each repo's `.owlgate/config.json`. A `models.externalRouterCommand` in `settings.json` runs for every repo on the host.
+Verifies:
+- Orca CLI version (`>= 1.4.292`) and `ORCA_TERMINAL_HANDLE`
+- Policy validity (`.owlgate/policy.yaml` or bundled default)
+- Installed agents & available models matching `roles.oracle` and `roles.reviewer`
+- Forge type, token availability, and soft-only notice for `generic-git`
+- Local `pre-push` hook status
+- Legacy `~/.local/state/owlgate/ledger.v1.sqlite` cleanup reminder (if present)
 
-## 2. Check Environment Health
+## 3. Preview Policy Without Dispatching
 
-```sh
-owlgate doctor --json
+```bash
+owlgate policy test
+owlgate policy test --json | owlgate why
 ```
 
-Verify Node version, Orca compatibility, key file permissions (`0600`), actively probed defense tier (`server` / `receive` / `detect`), and `afk-autopilot` unlock progress.
+Shows which rule matched, whether L2 escalated to `human`, and which agent/model/family would be picked — without launching any Orca worker or writing any commit status.
 
-## 3. Run Your First Gate Review
+## 4. Run a Code Review
 
-```sh
-git checkout -b feat/my-change
-# ... make edits and commit ...
-owlgate submit --json
+Commit your changes so `git status --porcelain` is empty, then run:
+
+```bash
+owlgate review
 ```
 
-- Identical `git patch-id --stable` after a clean rebase reuses the prior verdict (`intensity: "reuse"`).
-- Changes that hit an L2 rule stop with `L2_REQUIRES_HUMAN`; after user review and explicit authorization, sign with `owlgate attest --manual --sha <sha> --reason <text>` (`--sha` defaults to `HEAD`, and `submit --pr` prints the PR commit to use; works non-interactively outside `OWLGATE_ACTIVE=1` gate workers). The stop is listed by `owlgate status` as an escalated run.
-- Plain `.md`/`.txt`/`.rst` changes run preflight only (`intensity: "skip_preflight_only"`). Agent instruction files (`prompts/`, `skills/`, `.github/`, `CLAUDE.md`, `AGENTS.md`, `SKILL.md`, ...) are always reviewed.
-- Blocking P0/P1 findings with `repro` are empirically re-run on both `base` and `head` inside `.owlgate/pool/{a,b}` (`INV-15`). A finding that cannot be verified (timeout, environment error, flaky head runs, or missing evidence) escalates to a human; it never turns into an approval.
-- On `APPROVED` or `WAIVE_AND_MERGE`, a signed annotated tag `refs/tags/owlgate/attest/<head_sha>` is written and verified on push.
+- **PASS (exit `0`)**: Publishes `owlgate/review = success`, records the round in `owlgate.v1.sqlite`, and closes the review tab (keeping the session in Orca history).
+- **BLOCK (exit `1`)**: Publishes `owlgate/review = failure` and keeps the review tab open. Fix the issues, commit, and re-run `owlgate review` — Round 2 reuses the same Reviewer terminal via `--terminal`.
+- **Tampered (exit `5`)**: If files or `HEAD` changed while Reviewer was running, the round is voided.
+- **Auto-Arbitration**: When consecutive `BLOCK` rounds reach `review.arbitrate_after`, OwlGate automatically invokes **Oracle** to rule `upheld` or `overruled` on each finding. If all findings are `overruled`, `owlgate/review` flips to `success`.
+- **Skip / Escape Hatch**: Every non-zero exit ends with:
+  ```bash
+  owlgate review --skip --reason "<reason>"
+  ```
+  Running it records `skipped` in `owlgate.v1.sqlite` and publishes `owlgate/review = success` with description `用户跳过：<reason>`.
 
-## 4. Enable Server-Side Enforcement
+## 5. Pre-Coding Plan Review & Config Tweaks
 
-```sh
-owlgate forge protect --dry-run --json
+```bash
+# Review a design plan before coding
+owlgate oracle plan docs/design/my-feature.md
+
+# Temporarily switch to warn-only mode
+owlgate config set enforce false
+
+# Enforce strict cross-family reviewers
+owlgate config set review.reviewer_family require_cross
 ```
-
-Follow the platform-specific instructions in [docs/guide/forges.md](forges.md) to configure branch protection or `pre-receive`.

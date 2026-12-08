@@ -1,0 +1,198 @@
+import type { CliOutput } from "../../../contracts/index.js";
+import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
+import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import type { CliRuntimeContext } from "../context.js";
+
+function latestRound(rounds: readonly RoundRecord[]): RoundRecord | null {
+  return rounds.length > 0 ? (rounds[rounds.length - 1] ?? null) : null;
+}
+
+function isSameFamilyReason(reason: string | null | undefined): boolean {
+  return Boolean(reason && reason.includes("同家族"));
+}
+
+export function handleV1Status(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+  try {
+    let repoFilter: string | null = null;
+    try {
+      const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+      repoFilter = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
+    } catch {
+      repoFilter = null;
+    }
+
+    const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
+    const reviewers = allCases
+      .filter((c) => c.role === "reviewer")
+      .map((c) => {
+        const rounds = store.listRounds(c.caseId);
+        const last = latestRound(rounds);
+        const findings = store.listFindings(c.caseId);
+        return {
+          caseId: c.caseId,
+          repo: c.repo,
+          branch: c.branch,
+          status: c.status,
+          round: c.round,
+          lastReviewedSha: c.lastReviewedSha,
+          model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+          sameFamily: isSameFamilyReason(last?.reason),
+          openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
+          updatedAt: c.updatedAt,
+        };
+      });
+
+    const oracles = allCases
+      .filter((c) => c.role === "oracle")
+      .map((c) => {
+        const rounds = store.listRounds(c.caseId);
+        const last = latestRound(rounds);
+        return {
+          caseId: c.caseId,
+          repo: c.repo,
+          kind: c.kind,
+          branch: c.branch,
+          status: c.status,
+          planPath: c.planPath,
+          model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+          updatedAt: c.updatedAt,
+        };
+      });
+
+    const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
+    const paused = store.getSetting("paused") === "1";
+
+    const lines: string[] = [
+      `OwlGate status (${repoFilter ?? "all repos"}) | presence=${presence} | paused=${paused}`,
+      "",
+      `Reviewer (${reviewers.length}):`,
+      ...(reviewers.length === 0
+        ? ["  (none)"]
+        : reviewers.map(
+            (r) =>
+              `  - ${r.branch ?? "-"} [${r.status}${r.sameFamily ? ", 同家族" : ""}] r${r.round} ${r.model ?? "-"} (${r.caseId})`,
+          )),
+      "",
+      `Oracle (${oracles.length}):`,
+      ...(oracles.length === 0
+        ? ["  (none)"]
+        : oracles.map(
+            (o) => `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.status} ${o.model ?? "-"} (${o.caseId})`,
+          )),
+    ];
+
+    const res = okOutput("status", {
+      repo: repoFilter,
+      presence,
+      paused,
+      reviewers,
+      oracles,
+    });
+    return { ...res, plainText: `${lines.join("\n")}\n` };
+  } finally {
+    store.close();
+  }
+}
+
+export function handleV1Report(
+  args: ParsedArgs,
+  ctx: CliRuntimeContext,
+): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+  const sinceRaw = stringFlag(args.flags, "since");
+  const sinceMs = sinceRaw ? Date.parse(sinceRaw) : Date.now() - 24 * 60 * 60 * 1000;
+  if (sinceRaw && Number.isNaN(sinceMs)) {
+    return errorOutput("report", "INVALID_SINCE", `Invalid --since ISO timestamp: "${sinceRaw}".`, 2);
+  }
+  const sinceIso = new Date(sinceMs).toISOString();
+
+  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+  try {
+    const cases: readonly CaseRecord[] = store
+      .listCases({ limit: 500 })
+      .filter((c) => Date.parse(c.updatedAt) >= sinceMs);
+
+    const reviews = cases.filter((c) => c.role === "reviewer");
+    const oracles = cases.filter((c) => c.role === "oracle");
+
+    const passed = reviews.filter((c) => c.status === "pass");
+    const blocked = reviews.filter((c) => c.status === "block");
+    const skipped = reviews.filter((c) => c.status === "skipped");
+    const humanNeeded = cases.filter((c) => c.status === "human");
+    const tampered = reviews.filter((c) => c.status === "tampered");
+
+    const sameFamilyCases: string[] = [];
+    const skipDetails: Array<{ readonly caseId: string; readonly branch: string | null; readonly reason: string }> = [];
+    for (const c of reviews) {
+      const rounds = store.listRounds(c.caseId);
+      const last = latestRound(rounds);
+      if (isSameFamilyReason(last?.reason)) sameFamilyCases.push(c.caseId);
+      if (c.status === "skipped") {
+        skipDetails.push({
+          caseId: c.caseId,
+          branch: c.branch,
+          reason: last?.reason ?? "用户跳过",
+        });
+      }
+    }
+
+    const oracleSummary = oracles.map((c) => {
+      const last = latestRound(store.listRounds(c.caseId));
+      return {
+        caseId: c.caseId,
+        kind: c.kind,
+        status: c.status,
+        target: c.planPath ?? c.branch ?? c.caseId,
+        model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
+        updatedAt: c.updatedAt,
+      };
+    });
+
+    const summary = {
+      since: sinceIso,
+      totalCases: cases.length,
+      reviews: {
+        total: reviews.length,
+        passed: passed.length,
+        blocked: blocked.length,
+        skipped: skipped.length,
+        tampered: tampered.length,
+        sameFamilyFallbacks: sameFamilyCases.length,
+      },
+      oracles: {
+        total: oracles.length,
+        plans: oracles.filter((c) => c.kind === "plan").length,
+        decisions: oracles.filter((c) => c.kind === "decide").length,
+        arbitrations: oracles.filter((c) => c.kind === "arbitrate").length,
+      },
+      humanNeeded: humanNeeded.map((c) => ({
+        caseId: c.caseId,
+        role: c.role,
+        kind: c.kind,
+        branch: c.branch,
+        updatedAt: c.updatedAt,
+      })),
+      skips: skipDetails,
+      oracleItems: oracleSummary,
+    };
+
+    const lines = [
+      `OwlGate 简报（自 ${sinceIso}）`,
+      `- Reviewer: 共 ${reviews.length} 次（PASS ${passed.length} / BLOCK ${blocked.length} / 跳过 ${skipped.length} / 篡改 ${tampered.length} / 同家族降级 ${sameFamilyCases.length}）`,
+      `- Oracle: 共 ${oracles.length} 次（方案 ${summary.oracles.plans} / 决策 ${summary.oracles.decisions} / 仲裁 ${summary.oracles.arbitrations}）`,
+      `- 需人工介入: ${humanNeeded.length} 项`,
+      ...skipDetails.map((s) => `  · 跳过 ${s.branch ?? s.caseId}: ${s.reason}`),
+      ...humanNeeded.map((h) => `  · 待人处理 [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
+    ];
+
+    const res = okOutput("report", summary);
+    return { ...res, plainText: `${lines.join("\n")}\n` };
+  } finally {
+    store.close();
+  }
+}

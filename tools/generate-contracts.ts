@@ -181,11 +181,19 @@ export async function buildContractArtifacts(
     "  const rawErrors: readonly RawValidationError[] = validator.errors ?? [];",
     "  return {",
     "    ok: false,",
-    "    issues: rawErrors.map((err) => ({",
-    '      path: err.instancePath || "/",',
-    "      keyword: err.keyword,",
-    '      message: err.message ?? "validation failed",',
-    "    })),",
+    "    issues: rawErrors.map((err) => {",
+    '      const extraProp =',
+    '        typeof err.params["additionalProperty"] === "string"',
+    '          ? ` (additionalProperty: "${err.params["additionalProperty"]}")`',
+    '          : typeof err.params["missingProperty"] === "string"',
+    '            ? ` (missingProperty: "${err.params["missingProperty"]}")`',
+    '            : "";',
+    "      return {",
+    '        path: err.instancePath || "/",',
+    "        keyword: err.keyword,",
+    '        message: `${err.message ?? "validation failed"}${extraProp}`,',
+    "      };",
+    "    }),",
     "  };",
     "}",
     "",
@@ -201,10 +209,7 @@ export async function buildContractArtifacts(
   const schemaDigest = createHash("sha256")
     .update(entries.map((e) => `${e.file}:${JSON.stringify(e.schema)}`).join("\n"))
     .digest("hex");
-  const verdictEntry = entries.find((e) => e.file === "verdict.schema.json");
-  const verdictSchemaJson = verdictEntry ? JSON.stringify(verdictEntry.schema, null, 2) : "{}";
   indexLines.push(`export const CONTRACTS_SCHEMA_DIGEST = "${schemaDigest}";`);
-  indexLines.push(`export const VERDICT_SCHEMA_JSON = ${JSON.stringify(verdictSchemaJson)};`);
   const indexSource = `${indexLines.join("\n")}\n`;
 
   const files = new Map<string, string>([

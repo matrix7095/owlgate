@@ -1,4 +1,3 @@
-import type { OwlGateConfig } from "../../contracts/index.js";
 import {
   defaultFetch,
   extractOriginBase,
@@ -16,7 +15,7 @@ export interface ForgeDetectionResult {
 }
 
 export async function detectForge(input: {
-  readonly configuredType?: OwlGateConfig["forge"]["type"];
+  readonly configuredType?: "auto" | DetectedForgeType;
   readonly configuredBaseUrl?: string;
   readonly remoteUrl: string | null;
   readonly fetchFn?: FetchLike;
@@ -90,7 +89,7 @@ export async function detectForge(input: {
   };
 }
 
-export function apiBaseFor(type: DetectedForgeType, baseUrl: string | null): string | null {
+function apiBaseFor(type: DetectedForgeType, baseUrl: string | null): string | null {
   if (!baseUrl) return null;
   const clean = trimTrailingSlash(baseUrl);
   if (type === "github") {

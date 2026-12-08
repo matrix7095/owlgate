@@ -1,37 +1,24 @@
-# owlgate/attest template for Gitea / Forgejo Actions (Section 4.8)
-name: owlgate/attest
+# OwlGate v1 — Gitea Actions commit status check (`owlgate/review`)
+name: OwlGate Review Status Check
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    branches: [main]
 
 jobs:
-  attest:
-    name: owlgate/attest
+  check-owlgate-review:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify signed attestation tag
+      - name: Verify owlgate/review commit status is success
         env:
-          OWLGATE_ATTEST_KEY: ${{ secrets.OWLGATE_ATTEST_KEY }}
-          OWLGATE_ATTEST_KEY_PREV: ${{ secrets.OWLGATE_ATTEST_KEY_PREV }}
-          OWLGATE_BIN_URL: ${{ vars.OWLGATE_BIN_URL }}
-          OWLGATE_BIN_SHA256: ${{ vars.OWLGATE_BIN_SHA256 }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.sha }}
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
         run: |
-          set -eu
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "$WORK_DIR"' EXIT
-          cd "$WORK_DIR"
-          git init --bare repo.git >/dev/null
-          git --git-dir=repo.git fetch --no-tags "$REPO_URL" \
-            "refs/tags/owlgate/attest/${PR_HEAD_SHA}:refs/tags/owlgate/attest/${PR_HEAD_SHA}"
-          if [ -n "${OWLGATE_BIN_URL:-}" ]; then
-            curl -fsSL "$OWLGATE_BIN_URL" -o owlgate.mjs
-            if [ -n "${OWLGATE_BIN_SHA256:-}" ]; then
-              printf '%s  owlgate.mjs\n' "$OWLGATE_BIN_SHA256" | sha256sum -c -
-            fi
-            node owlgate.mjs attest verify --git-dir repo.git --sha "$PR_HEAD_SHA"
-          else
-            owlgate attest verify --git-dir repo.git --sha "$PR_HEAD_SHA"
-          fi
+          RESP=$(curl -fsSL -H "Authorization: token ${GITEA_TOKEN}" \
+            "${API_URL}/repos/${REPO}/commits/${HEAD_SHA}/statuses")
+          echo "${RESP}" | grep -q '"context":"owlgate/review"' && echo "${RESP}" | grep -q '"status":"success"' || {
+            echo "Commit ${HEAD_SHA} does not have owlgate/review=success. Run 'owlgate review' locally."
+            exit 1
+          }

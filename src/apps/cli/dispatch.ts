@@ -1,82 +1,77 @@
 import type { CliOutput } from "../../contracts/index.js";
-import { encodeFrame } from "../../adapters/frame/codec.js";
-import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/ports.js";
+import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/index.js";
 import { errorOutput, okOutput, parseCliArgs } from "./args.js";
-import { handleAttest, handleAudit, handleVerifyPush } from "./commands/attest-push.js";
+import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
 import {
-  handleDecision,
-  handleDismiss,
-  handleDispute,
-  handlePlanReview,
-  handleShow,
-  handleStatus,
-  handleSubmit,
-} from "./commands/gates.js";
-import {
-  handleDoctor,
-  handleForge,
-  handleInit,
-  handleKey,
-  handleSelf,
-  type CliRuntimeContext,
-} from "./commands/init-doctor.js";
-import {
-  handleInsights,
-  handleKetchup,
-  handleMerge,
-  handlePauseResume,
-  handlePresence,
-  handleTrail,
-} from "./commands/merge-ops.js";
+  handleOracle,
+  handleV1Dispute,
+  handleV1PauseResume,
+  handleV1Presence,
+} from "./commands/oracle-cmd.js";
+import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
+import { handleReview } from "./commands/review-cmd.js";
+import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
+import type { CliRuntimeContext } from "./context.js";
 
 export const CLI_VERSION = "0.5.0";
 
 export const CLI_COMMANDS: Readonly<
   Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
 > = {
-  init: { stability: "stable", summary: "Zero-config repository initialization" },
-  doctor: { stability: "stable", summary: "Self-check environment, keys, hooks, and defense tier" },
-  submit: { stability: "stable", summary: "Start release-qa gate (or --pr <n> maintainer review)" },
-  "plan-review": { stability: "stable", summary: "Run read-only pre-coding plan review" },
-  decision: { stability: "stable", summary: "Request Oracle L1 proxy decision or human escalation" },
-  dispute: { stability: "experimental", summary: "Dispute a QA finding and invoke arbitration" },
-  status: { stability: "stable", summary: "List gate runs and current status" },
-  show: { stability: "stable", summary: "Inspect run verdict (--open opens .owlgate view)" },
-  dismiss: { stability: "stable", summary: "Dismiss an escalated run from pending decisions" },
-  "verify-push": { stability: "stable", summary: "pre-push hook verification entrypoint" },
-  attest: { stability: "stable", summary: "Push, verify, GC, or manually issue attestations" },
-  merge: { stability: "stable", summary: "Rebase-aware conditional merge with read-back check" },
-  audit: { stability: "stable", summary: "Audit default branch commits for valid attestations" },
-  ketchup: { stability: "stable", summary: "Generate overnight morning briefing" },
-  trail: { stability: "stable", summary: "Export decision trail as TSV" },
-  insights: { stability: "experimental", summary: "Summarize recurring rejections and ranked fixes" },
-  presence: { stability: "stable", summary: "Override online/resting presence state" },
-  pause: { stability: "stable", summary: "Pause new dispatches" },
-  resume: { stability: "stable", summary: "Resume paused gate runs" },
-  key: { stability: "stable", summary: "Export, import, or rotate repository attestation keys" },
-  forge: { stability: "stable", summary: "Configure forge branch protection and CI checks" },
-  config: { stability: "stable", summary: "Inspect or update repository policy, model, and hook settings" },
-  self: { stability: "stable", summary: "Pin or rollback owlgate version" },
+  init: { stability: "stable", summary: "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check" },
+  doctor: { stability: "stable", summary: "Check Orca version, available models, candidate chains, forge permissions, and hooks" },
+  review: { stability: "stable", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)" },
+  oracle: { stability: "stable", summary: "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)" },
+  dispute: { stability: "stable", summary: "Dispute a Reviewer finding and escalate to Oracle arbitration" },
+  policy: { stability: "stable", summary: "Dry-run policy engine against current diff (`policy test`)" },
+  why: { stability: "stable", summary: "Explain which policy rule matched and why a model was chosen" },
+  status: { stability: "stable", summary: "List branch review statuses and recent Oracle cases" },
+  report: { stability: "stable", summary: "Generate morning/period summary for Orca automation (`--since <iso>`)" },
+  presence: { stability: "stable", summary: "Get or set online/resting presence state (`online` | `resting`)" },
+  pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
+  resume: { stability: "stable", summary: "Resume paused dispatches" },
+  "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
+  config: { stability: "stable", summary: "Inspect or update `.owlgate/policy.yaml` (`show` | `set` | `path`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
+};
+
+/**
+ * §11 removed v0 commands: must report "未知命令" with the v1 replacement command (no aliases kept).
+ */
+export const REMOVED_COMMAND_HINTS: Readonly<Record<string, string>> = {
+  submit: "owlgate review",
+  "plan-review": "owlgate oracle plan <file>",
+  decision: "owlgate oracle decide <file>",
+  show: "owlgate why <sha|case_id>",
+  dismiss: 'owlgate review --skip --reason "<原因>"',
+  "verify-push": "owlgate check-push --stdin",
+  attest: "owlgate review",
+  merge: "请在代码平台（GitHub/GitLab/Gitea）直接合并 PR（v1 不接管合并）",
+  audit: "owlgate status",
+  ketchup: "owlgate report --since <iso>",
+  trail: "owlgate report --since <iso>",
+  insights: "owlgate report --since <iso>",
+  key: "owlgate init（v1 已取消本地签名密钥，改用平台 owlgate/review 必需状态检查）",
+  forge: "owlgate init",
+  self: "npm update -g owlgate",
 };
 
 export interface CliExecutionResult {
   readonly exitCode: number;
   readonly output: CliOutput;
-  readonly framed: boolean;
+  readonly plainText?: string;
 }
 
 export async function dispatchCli(
   argv: readonly string[],
   ctx: CliRuntimeContext,
-  allowVerdictInjection: boolean,
 ): Promise<CliExecutionResult> {
   const parsed = parseCliArgs(argv);
   const command = parsed.positionals[0] ?? "help";
 
   try {
-    let res: { readonly exitCode: number; readonly output: CliOutput };
+    let res: { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string };
     switch (command) {
       case "version":
       case "--version":
@@ -86,7 +81,6 @@ export async function dispatchCli(
           protocolVersion: PROTOCOL_VERSION,
           protocolRange: PROTOCOL_RANGE,
           nodeVersion: process.version,
-          features: ["serve"],
         });
         break;
       case "help":
@@ -95,86 +89,89 @@ export async function dispatchCli(
         res = okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
         break;
       case "init":
-        res = await handleInit(parsed, ctx);
+        res = await handleV1Init(parsed, ctx);
         break;
       case "doctor":
-        res = await handleDoctor(parsed, ctx);
-        break;
-      case "forge":
-        res = await handleForge(parsed, ctx);
+        res = await handleV1Doctor(parsed, ctx);
         break;
       case "config":
-        res = await handleConfig(parsed, ctx, CLI_VERSION);
+        res = await handleConfig(parsed, ctx);
         break;
-      case "key":
-        res = handleKey(parsed, ctx);
+      case "policy":
+        res = await handlePolicy(parsed, ctx);
         break;
-      case "self":
-        res = handleSelf(parsed);
+      case "why":
+        res = await handleWhy(parsed, ctx);
         break;
-      case "verify-push":
-        res = handleVerifyPush(parsed, ctx);
+      case "review":
+        res = await handleReview(parsed, ctx);
         break;
-      case "attest":
-        res = handleAttest(parsed, ctx);
-        break;
-      case "audit":
-        res = handleAudit(parsed, ctx);
-        break;
-      case "submit":
-        res = await handleSubmit(parsed, ctx, allowVerdictInjection);
-        break;
-      case "plan-review":
-        res = await handlePlanReview(parsed, ctx, allowVerdictInjection);
-        break;
-      case "decision":
-        res = await handleDecision(parsed, ctx, allowVerdictInjection);
+      case "oracle":
+        res = await handleOracle(parsed, ctx);
         break;
       case "dispute":
-        res = await handleDispute(parsed, ctx, allowVerdictInjection);
+        res = await handleV1Dispute(parsed, ctx);
         break;
       case "status":
-        res = handleStatus(ctx);
+        res = handleV1Status(parsed, ctx);
         break;
-      case "show":
-        res = handleShow(parsed, ctx);
+      case "report":
+        res = handleV1Report(parsed, ctx);
         break;
-      case "dismiss":
-        res = handleDismiss(parsed, ctx);
-        break;
-      case "merge":
-        res = await handleMerge(parsed, ctx);
-        break;
-      case "ketchup":
-        res = await handleKetchup(parsed, ctx);
-        break;
-      case "trail":
-        res = handleTrail(parsed, ctx);
-        break;
-      case "insights":
-        res = handleInsights(parsed, ctx);
+      case "check-push":
+        res = handleCheckPush(parsed, ctx);
         break;
       case "presence":
-        res = handlePresence(parsed, ctx);
+        res = handleV1Presence(parsed, ctx);
         break;
       case "pause":
-        res = handlePauseResume("pause", ctx);
+        res = handleV1PauseResume("pause", ctx);
         break;
       case "resume":
-        res = handlePauseResume("resume", ctx);
+        res = handleV1PauseResume("resume", ctx);
         break;
-      default:
-        res = errorOutput(command || "unknown", "UNKNOWN_COMMAND", `Unknown command "${command}".`, 1, "owlgate help --json");
+      default: {
+        const replacement = REMOVED_COMMAND_HINTS[command];
+        if (replacement) {
+          const msg = `未知命令 "${command}"（已在 v1 移除）。请改用：${replacement}`;
+          const errRes = errorOutput(command, "UNKNOWN_COMMAND", msg, 1, replacement);
+          res = { ...errRes, plainText: `${msg}\n` };
+        } else {
+          const msg = `未知命令 "${command}"。`;
+          const errRes = errorOutput(command || "unknown", "UNKNOWN_COMMAND", msg, 1, "owlgate help --json");
+          res = { ...errRes, plainText: `${msg} 请运行 \`owlgate help\` 查看 v1 命令列表。\n` };
+        }
         break;
+      }
     }
-    return { ...res, framed: parsed.framed };
+    return {
+      exitCode: res.exitCode,
+      output: res.output,
+      ...(!parsed.json && res.plainText ? { plainText: res.plainText } : {}),
+    };
   } catch (err) {
-    const res = errorOutput(command || "unknown", "COMMAND_ERROR", err instanceof Error ? err.message : String(err), 1);
-    return { ...res, framed: parsed.framed };
+    const msg = err instanceof Error ? err.message : String(err);
+    const isReview = command === "review";
+    const res = errorOutput(
+      command || "unknown",
+      "COMMAND_ERROR",
+      msg,
+      isReview ? 10 : 1,
+      isReview ? 'owlgate review --skip --reason "<原因>"' : undefined,
+    );
+    return {
+      exitCode: res.exitCode,
+      output: res.output,
+      ...(isReview && !parsed.json
+        ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<原因>"\n` }
+        : {}),
+    };
   }
 }
 
 export function formatCliStdout(result: CliExecutionResult): string {
-  const json = JSON.stringify(result.output);
-  return result.framed ? encodeFrame(json) : `${json}\n`;
+  if (result.plainText !== undefined) {
+    return result.plainText;
+  }
+  return `${JSON.stringify(result.output)}\n`;
 }

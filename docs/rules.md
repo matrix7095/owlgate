@@ -1,24 +1,22 @@
 # Rules & Enforcers Table
 
-Per Section 6.11 (P13/P14), every project rule carries its fix layer (1 = Architecture, 2 = Types, 3 = Lint/CI Check, 4 = Tests, 5 = Documentation/Judgment) and its concrete machine enforcer.
+Every project rule carries its fix layer (1 = Architecture, 2 = Types, 3 = Lint/CI Check, 4 = Tests, 5 = Documentation/Judgment) and its concrete machine enforcer.
 `npm run check:rules` verifies every non-`无` enforcer exists, and rejects `无` outside Layer 5.
 
 | ID | Layer | Rule | Enforcer |
 |---|---|---|---|
-| `R-01` | 1 | Layering dependencies only point downward (`apps -> adapters/extensions -> kernel -> contracts`) | `tests/arch/layering.test.ts, tools/arch-check.ts` |
-| `R-02` | 1 | Pure kernel forbids `node:*`, `Date.now`, `new Date()`, `Math.random`, `process.env` | `tests/arch/layering.test.ts, tools/arch-check.ts` |
+| `R-01` | 1 | Layering dependencies only point downward (`apps -> adapters -> kernel -> ports -> contracts`) | `tests/arch/layering.test.ts, tools/arch-check.ts` |
+| `R-02` | 1 | Pure kernel forbids `node:*`, `Date.now`, `new Date()`, `Math.random`, `process.env`; ports forbid `node:*` and external packages | `tests/arch/layering.test.ts, tools/arch-check.ts` |
 | `R-03` | 2 | TypeScript strict nullability, indexed access, and exact optional properties | `tsconfig:strict, tsconfig:noUncheckedIndexedAccess, tsconfig:exactOptionalPropertyTypes` |
 | `R-04` | 2 | Discriminated unions use exhaustive `assertNever` | `src/kernel/assert-never.ts, npm:typecheck` |
 | `R-05` | 3 | Generated contracts in `src/contracts/` match `contracts/schemas/*.json` with zero runtime package imports | `tools/generate-contracts.ts, npm:contracts:check` |
-| `R-06` | 3 | Every invariant ID in `docs/invariants.md` maps 1:1 to `tests/invariants/INV-xx.test.ts` | `tools/check-invariants.ts, npm:check:invariants` |
+| `R-06` | 3 | Every active (non-retired) invariant ID in `docs/invariants.md` maps 1:1 to `tests/invariants/INV-xx.test.ts` | `tools/check-invariants.ts, npm:check:invariants` |
 | `R-07` | 3 | Runtime dependencies <= 3, exact version pinned, zero install scripts, all deps documented | `tools/check-deps.ts, npm:check:deps` |
 | `R-08` | 3 | Inline exceptions require expiry date, GitHub approver, and obey monotonic ratchet | `tools/check-exceptions.ts, npm:check:exceptions` |
 | `R-09` | 3 | Breaking JSON Schema changes require a `major` changeset | `tools/check-schema-compat.ts, npm:check:schema-compat` |
-| `R-10` | 3 | TLA+ models declare `@covers` + `@verified-commit` and pair with intentionally broken negative variants | `tools/check-tla.ts, npm:check:tla` |
 | `R-11` | 3 | ADR-triggering PRs include a `docs/adr/*.md` file and user-visible changes include a changeset | `tools/check-pr-governance.ts, npm:check:pr-governance` |
 | `R-12` | 4 | Every L2 rule in `policy/l2-rules.yaml` has both positive and negative test fixtures | `tests/policy/l2/l2-rules.test.ts` |
-| `R-13` | 4 | Every seam implementation (`GateHandler`, `ModelProvider`, `ForgeAdapter`) passes conformance tests | `tests/conformance/seams.test.ts` |
-| `R-14` | 4 | Released SQLite ledger fixtures migrate forward without event loss (`INV-08`, `INV-10`) and obey expand-contract `min_writer` | `tests/migration/migration.test.ts` |
+| `R-13` | 4 | Every `ForgePort` adapter passes HTTP status conformance tests | `tests/conformance/forge-replay.test.ts` |
 | `R-15` | 4 | Every new guard ships with a failing negative-sample test proving the guard catches violations | `tests/meta/guards-must-fail.test.ts` |
-| `R-16` | 5 | Architectural trade-offs, seam additions, and threat-model judgments are documented in ADRs | `无` |
+| `R-16` | 5 | Architectural trade-offs, port boundary changes, and threat-model judgments are documented in ADRs | `无` |
 | `R-17` | 3 | GitHub workflows pin 40-hex action SHAs, reference existing npm/tool scripts, and avoid `run:` event interpolation | `tools/check-workflows.ts, npm:check:workflows` |

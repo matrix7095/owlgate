@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../../src/adapters/fs/l2-rules.js";
-import { classifyRisk, type ChangeType } from "../../../src/kernel/classify.js";
+import { assessRisk, type RiskChangeType } from "../../../src/kernel/risk.js";
 
 describe("L2 deterministic policy rules: positive & negative examples for every rule (3.2)", () => {
   const rules = loadL2RulesFromYaml(join(process.cwd(), "policy", "l2-rules.yaml"));
@@ -35,7 +35,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
     },
   };
 
-  const changeTypeCases: Record<string, { positive: ChangeType; negative: ChangeType }> = {
+  const changeTypeCases: Record<string, { positive: RiskChangeType; negative: RiskChangeType }> = {
     "L2-TYPE-SCHEMA": { positive: "schema_change", negative: "regular" },
     "L2-TYPE-DATA-DELETE": { positive: "data_deletion", negative: "regular" },
     "L2-TYPE-EXTERNAL-SEND": { positive: "external_send", negative: "regular" },
@@ -47,7 +47,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
     for (const rule of rules.path_globs) {
       const sample = pathCases[rule.id];
       expect(sample, `Missing test case for ${rule.id}`).toBeDefined();
-      const pos = classifyRisk(
+      const pos = assessRisk(
         { changedPaths: [sample!.positive], commands: [], changeTypes: [] },
         rules,
         glob,
@@ -55,7 +55,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
       expect(pos.tier).toBe("L2");
       expect(pos.matchedRuleIds).toContain(rule.id);
 
-      const neg = classifyRisk(
+      const neg = assessRisk(
         { changedPaths: [sample!.negative], commands: [], changeTypes: [] },
         rules,
         glob,
@@ -68,7 +68,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
     for (const rule of rules.command_patterns) {
       const sample = commandCases[rule.id];
       expect(sample, `Missing test case for ${rule.id}`).toBeDefined();
-      const pos = classifyRisk(
+      const pos = assessRisk(
         { changedPaths: [], commands: [sample!.positive], changeTypes: [] },
         rules,
         glob,
@@ -76,7 +76,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
       expect(pos.tier).toBe("L2");
       expect(pos.matchedRuleIds).toContain(rule.id);
 
-      const neg = classifyRisk(
+      const neg = assessRisk(
         { changedPaths: [], commands: [sample!.negative], changeTypes: [] },
         rules,
         glob,
@@ -89,7 +89,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
     for (const rule of rules.change_types) {
       const sample = changeTypeCases[rule.id];
       expect(sample, `Missing test case for ${rule.id}`).toBeDefined();
-      const pos = classifyRisk(
+      const pos = assessRisk(
         { changedPaths: [], commands: [], changeTypes: [sample!.positive] },
         rules,
         glob,
@@ -97,7 +97,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
       expect(pos.tier).toBe("L2");
       expect(pos.matchedRuleIds).toContain(rule.id);
 
-      const neg = classifyRisk(
+      const neg = assessRisk(
         { changedPaths: [], commands: [], changeTypes: [sample!.negative] },
         rules,
         glob,

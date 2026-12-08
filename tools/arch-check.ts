@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 
-export type ArchLayer = "contracts" | "kernel" | "extensions" | "adapters" | "apps";
+export type ArchLayer = "contracts" | "ports" | "kernel" | "adapters" | "apps";
 
 export interface ArchViolation {
   readonly rule: "layering" | "kernel-purity";
@@ -26,36 +26,11 @@ export interface ArchReport {
 
 const ALLOWED_DOWNWARD_LAYERS: Readonly<Record<ArchLayer, ReadonlySet<ArchLayer>>> = {
   contracts: new Set(["contracts"]),
-  kernel: new Set(["contracts", "kernel"]),
-  extensions: new Set(["contracts", "kernel", "extensions"]),
-  adapters: new Set(["contracts", "kernel", "adapters"]),
-  apps: new Set(["contracts", "kernel", "extensions", "adapters", "apps"]),
+  ports: new Set(["contracts", "ports"]),
+  kernel: new Set(["contracts", "ports", "kernel"]),
+  adapters: new Set(["contracts", "ports", "kernel", "adapters"]),
+  apps: new Set(["contracts", "ports", "kernel", "adapters", "apps"]),
 };
-
-const NODE_BUILTINS = new Set([
-  "assert",
-  "buffer",
-  "child_process",
-  "crypto",
-  "dns",
-  "events",
-  "fs",
-  "http",
-  "https",
-  "net",
-  "os",
-  "path",
-  "perf_hooks",
-  "process",
-  "readline",
-  "sqlite",
-  "stream",
-  "timers",
-  "tls",
-  "url",
-  "util",
-  "worker_threads",
-]);
 
 const MAX_SOFT_LINES = 400;
 
@@ -78,20 +53,14 @@ function classifyLayer(relFromSrc: string): ArchLayer | null {
   const top = normalized.split("/")[0];
   if (
     top === "contracts" ||
+    top === "ports" ||
     top === "kernel" ||
-    top === "extensions" ||
     top === "adapters" ||
     top === "apps"
   ) {
     return top;
   }
   return null;
-}
-
-function isNodeSpecifier(spec: string): boolean {
-  if (spec.startsWith("node:")) return true;
-  const root = spec.split("/")[0] ?? "";
-  return NODE_BUILTINS.has(root);
 }
 
 export function analyzeArchitecture(srcRoot: string): ArchReport {
@@ -165,7 +134,14 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
           rule: "kernel-purity",
           file: `src/${relFromSrc}`,
           line,
-          message: `Pure kernel must not import external or Node module "${spec}". Inject via src/kernel/ports.ts.`,
+          message: `Pure kernel must not import external or Node module "${spec}". Inject via src/ports/.`,
+        });
+      } else if (layer === "ports") {
+        violations.push({
+          rule: "layering",
+          file: `src/${relFromSrc}`,
+          line,
+          message: `Ports layer must not import external or Node module "${spec}". Keep src/ports/ pure interfaces.`,
         });
       } else if (layer === "contracts") {
         violations.push({
@@ -173,13 +149,6 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
           file: `src/${relFromSrc}`,
           line,
           message: `Contracts layer must not import external package "${spec}".`,
-        });
-      } else if (layer === "extensions" && isNodeSpecifier(spec)) {
-        violations.push({
-          rule: "layering",
-          file: `src/${relFromSrc}`,
-          line,
-          message: `Extensions layer must not import Node I/O module "${spec}".`,
         });
       }
     };
@@ -198,24 +167,24 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
           const arg = node.arguments[0];
           if (arg && ts.isStringLiteral(arg)) {
             checkImportSpecifier(arg.text, node);
-          } else if (layer === "kernel") {
+          } else if (layer === "kernel" || layer === "ports") {
             violations.push({
-              rule: "kernel-purity",
+              rule: layer === "kernel" ? "kernel-purity" : "layering",
               file: `src/${relFromSrc}`,
               line: lineOf(node),
-              message: "Dynamic import() is forbidden in kernel/.",
+              message: `Dynamic import() is forbidden in ${layer}/.`,
             });
           }
         } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
           const arg = node.arguments[0];
           if (arg && ts.isStringLiteral(arg)) {
             checkImportSpecifier(arg.text, node);
-          } else if (layer === "kernel") {
+          } else if (layer === "kernel" || layer === "ports") {
             violations.push({
-              rule: "kernel-purity",
+              rule: layer === "kernel" ? "kernel-purity" : "layering",
               file: `src/${relFromSrc}`,
               line: lineOf(node),
-              message: "require() is forbidden in kernel/.",
+              message: `require() is forbidden in ${layer}/.`,
             });
           }
         }

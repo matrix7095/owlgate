@@ -1,78 +1,180 @@
 // Render scenarios for `orca plugin check` and `orca plugin shot --scenario` (run with `npm run plugin:check`).
 import { defineCheck } from "orca/testing";
-import type { CockpitSnapshot, ModelOptionView } from "./protocol.js";
-import { buildStaleSnapshot } from "./snapshot.js";
+import type { PolicySummaryView, V1PanelSnapshot } from "./v1-panel-service.js";
 
-const local = { hostId: "local", label: "本地", reachable: true, stale: false, lastSuccessIso: "2026-12-07T09:50:30.000Z", errorMessage: null };
-const sampleModels: readonly ModelOptionView[] = [
-  { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2-Astra", efforts: ["low", "medium", "high", "xhigh"] },
-  { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "anthropic", label: "Opus 5.5", efforts: ["low", "medium", "high"] },
-  { id: "antigravity/gemini-4-neon", agent: "antigravity", model: "gemini-4-neon", family: "google", label: "Gemini 4 Neon" },
-  { id: "opencode/deepseek-r1", agent: "opencode", model: "deepseek-r1", family: "deepseek", label: "DeepSeek R1" },
-];
+const SAMPLE_POLICY: PolicySummaryView = {
+  source: "default",
+  path: "/repo/policy/default.yaml",
+  enforce: true,
+  reviewerFamily: "prefer_cross",
+  oracleCandidates: [
+    { agent: "claude", model: "claude-opus-5-5", effort: "xhigh" },
+    { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" },
+  ],
+  reviewerCandidates: [
+    { agent: "codex", model: "gpt-6.2-astra", effort: "high" },
+    { agent: "claude", model: "claude-opus-5-5", effort: "high" },
+  ],
+  rules: [
+    { index: 0, when: "risk=L2", then: "human" },
+    { index: 1, when: 'paths=["docs/**","**/*.md",".changeset/**"] (only)', then: "skip" },
+    { index: 2, when: 'paths=["src/kernel/**","schemas/**"]', then: "review effort=xhigh" },
+    { index: 3, when: "lines >800", then: "review effort=xhigh" },
+    { index: 4, when: "default", then: "review" },
+  ],
+};
 
-function snap(overrides: Partial<CockpitSnapshot> = {}): CockpitSnapshot {
-  return {
-    ...buildStaleSnapshot({
-      hostId: "local", hosts: [local], repos: [{ path: "/repo", name: "matrix7095/owlgate" }], selectedRepo: "/repo", protocolNotice: "",
-      cliMissing: false, cliVersion: "0.3.0", pluginVersion: "0.3.0", localCliPath: null, discoverySummary: "", refreshedAt: "2026-12-07T09:50:30.000Z",
-    }),
-    repoInitialized: true,
-    configLoaded: true,
-    protocolCompatible: true,
-    protocolNotice: null,
-    overnightWindow: { enabled: true, start: "23:00", end: "09:00", timezone: "Asia/Shanghai", progressPct: 0 },
-    roleChains: {
-      reviewer: { crossFamily: true, chain: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] },
-      oracle: { crossFamily: true, chain: [{ agent: "claude", model: "claude-opus-5-5", effort: "high" }] },
+const EMPTY_SNAPSHOT: V1PanelSnapshot = {
+  repoRoot: "/repo",
+  reviewers: [],
+  oracles: [],
+  policy: SAMPLE_POLICY,
+  refreshedAt: "2026-12-07T09:50:30.000Z",
+};
+
+const POPULATED_SNAPSHOT: V1PanelSnapshot = {
+  repoRoot: "/repo",
+  reviewers: [
+    {
+      caseId: "rev-001",
+      repo: "matrix7095/owlgate",
+      branch: "feat/v1-oracle-reviewer",
+      worktreePath: "/repo",
+      status: "pass",
+      verdictLabel: "PASS",
+      round: 2,
+      arbitrated: false,
+      sameFamily: false,
+      userSkipped: false,
+      modelLabel: "codex/gpt-6.2-astra",
+      agent: "codex",
+      totalTokens: 18_420,
+      running: false,
+      sessionId: "sess-rev-1",
+      terminalHandle: "term-rev-1",
+      startedAt: "2026-12-07T09:30:00.000Z",
+      updatedAt: "2026-12-07T09:35:00.000Z",
     },
-    availableModels: sampleModels,
-    ...overrides,
-  };
-}
+    {
+      caseId: "rev-002",
+      repo: "matrix7095/owlgate",
+      branch: "fix/auth-flow",
+      worktreePath: "/repo",
+      status: "block",
+      verdictLabel: "BLOCK",
+      round: 3,
+      arbitrated: true,
+      sameFamily: true,
+      userSkipped: false,
+      modelLabel: "claude/claude-opus-5-5",
+      agent: "claude",
+      totalTokens: 42_100,
+      running: true,
+      sessionId: "sess-rev-2",
+      terminalHandle: "term-rev-2",
+      startedAt: "2026-12-07T09:40:00.000Z",
+      updatedAt: "2026-12-07T09:45:00.000Z",
+    },
+  ],
+  oracles: [
+    {
+      caseId: "plan-001",
+      title: "v1-oracle-reviewer.md",
+      kind: "plan",
+      kindLabel: "方案",
+      conclusion: "APPROVE",
+      status: "approve",
+      worktreePath: "/repo",
+      modelLabel: "claude/claude-opus-5-5",
+      agent: "claude",
+      totalTokens: 25_600,
+      running: false,
+      sessionId: "sess-ora-1",
+      terminalHandle: "term-ora-1",
+      startedAt: "2026-12-07T09:00:00.000Z",
+      updatedAt: "2026-12-07T09:05:00.000Z",
+    },
+    {
+      caseId: "dec-001",
+      title: "Select WAL checkpoint strategy",
+      kind: "decide",
+      kindLabel: "决策",
+      conclusion: "DECIDE opt_1000",
+      status: "decided",
+      worktreePath: "/repo",
+      modelLabel: "claude/claude-opus-5-5",
+      agent: "claude",
+      totalTokens: 11_200,
+      running: false,
+      sessionId: "sess-ora-2",
+      terminalHandle: "term-ora-2",
+      startedAt: "2026-12-07T09:10:00.000Z",
+      updatedAt: "2026-12-07T09:12:00.000Z",
+    },
+    {
+      caseId: "arb-001",
+      title: "仲裁 rev-002",
+      kind: "arbitrate",
+      kindLabel: "仲裁",
+      conclusion: "RULED",
+      status: "decided",
+      worktreePath: "/repo",
+      modelLabel: "claude/claude-opus-5-5",
+      agent: "claude",
+      totalTokens: 19_800,
+      running: false,
+      sessionId: "sess-ora-3",
+      terminalHandle: "term-ora-3",
+      startedAt: "2026-12-07T09:46:00.000Z",
+      updatedAt: "2026-12-07T09:48:00.000Z",
+    },
+  ],
+  policy: SAMPLE_POLICY,
+  refreshedAt: "2026-12-07T09:50:30.000Z",
+};
 
-const requests = (s: CockpitSnapshot) => ({
-  "workspace.host": { hostId: s.hostId, workspaceId: null },
-  "snapshot.cached": { snapshot: s, hosts: s.hosts, models: sampleModels },
-  "snapshot.get": s,
-  "models.list": { ok: true, models: sampleModels, source: "orca" },
-  "diagnostics.list": { entries: [], reportText: "" },
+const baseRequests = (snap: V1PanelSnapshot) => ({
+  "v1.snapshot": snap,
+  "v1.jump": { ok: true, mode: "focused" },
+  "v1.policyTest": {
+    ok: true,
+    action: "review",
+    ruleIndex: 2,
+    reason: '命中规则 #2（paths=["src/kernel/**","schemas/**"]）',
+    agent: "codex",
+    model: "gpt-6.2-astra",
+    effort: "xhigh",
+    family: "openai",
+    crossFamily: true,
+  },
 });
 
-const richRuns = [
-  { runId: "r-41", repo: "matrix7095/owlgate", branch: "feat/panel-ux", gate: "release-qa", decision: "APPROVED", status: "completed", model: "gpt-6.2-astra", tokens: 18200, durationMs: 84000, updatedAt: "2026-12-07T09:42:08.000Z" },
-  { runId: "r-40", repo: "local/angelfish", repoDisplay: "owlgate", branch: "fix/auth", gate: "release-qa", decision: "REJECTED", status: "completed", model: "claude-opus-5-5", findings: 2, tokens: 24500, durationMs: 112000, updatedAt: "2026-12-07T08:15:44.000Z" },
-];
-
 export default defineCheck({
-  idle: { requests: requests(snap()) },
-  needs_you: {
-    requests: requests(snap({
-      firstRoundPassRate7d: 0.86,
-      ketchupBanner: { mergedPrs: 4, delegatedDecisions: 2, pendingEscalations: 1 },
-      pendingEscalations: [{ id: "r-42", repo: "matrix7095/owlgate", tier: "L2", summary: "Needs human decision (release-qa)", runId: "r-42", orchestrationTaskId: null, branch: "feat/x", headSha: "abcdef12", gate: "release-qa", updatedAt: "2026-12-07T09:49:12.000Z", workspaceId: "ws-1", terminalId: "term-1" }],
-      activeRuns: [{ runId: "r-43", role: "Reviewer", gateLabel: "release-qa R1", agentModel: "auto", crossVendor: true, elapsedSec: 95, terminalId: null, workspaceId: null, repo: "matrix7095/owlgate", branch: "feat/x" }],
-      recentRuns: richRuns,
-    })),
+  reviewer_empty: {
+    storage: { panelTab: "reviewer" },
+    requests: baseRequests(EMPTY_SNAPSHOT),
   },
-  history: {
-    storage: { panelTab: "history" },
-    requests: requests(snap({ recentRuns: richRuns })),
+  reviewer_data: {
+    storage: { panelTab: "reviewer" },
+    requests: baseRequests(POPULATED_SNAPSHOT),
   },
-  resting_scheduled: {
-    requests: requests(snap({
-      presenceMode: "resting",
-      presenceSource: "overnight_window",
-      presenceExpiresAt: null,
-      recentRuns: richRuns,
-    })),
+  oracle_empty: {
+    storage: { panelTab: "oracle" },
+    requests: baseRequests(EMPTY_SNAPSHOT),
   },
-  resting_manual: {
-    requests: requests(snap({
-      presenceMode: "resting",
-      presenceSource: "manual_override",
-      presenceExpiresAt: "2026-12-07T17:50:30.000Z",
-      recentRuns: richRuns,
-    })),
+  oracle_data: {
+    storage: { panelTab: "oracle" },
+    requests: baseRequests(POPULATED_SNAPSHOT),
+  },
+  policy_data: {
+    storage: { panelTab: "policy" },
+    requests: baseRequests(POPULATED_SNAPSHOT),
+  },
+  jump_missing: {
+    storage: { panelTab: "reviewer" },
+    requests: {
+      ...baseRequests(POPULATED_SNAPSHOT),
+      "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
+    },
   },
 });

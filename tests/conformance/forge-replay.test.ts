@@ -1,162 +1,164 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  createForgeAdapter,
-  detectForge,
+  GenericGitForgePort,
+  GiteaForgePort,
+  GitHubForgePort,
+  GitLabForgePort,
+  OWLGATE_REVIEW_CONTEXT,
   type FetchLike,
 } from "../../src/adapters/forge/index.js";
-import {
-  discoverOrcaModelCatalog,
-  mergeWorktreeBadgeComment,
-} from "../../src/adapters/orca-cli/index.js";
 
-const TRANSCRIPTS = JSON.parse(
-  readFileSync(
-    join(process.cwd(), "tests", "fixtures", "forge-transcripts", "replay-transcripts.json"),
-    "utf8",
-  ),
-) as Record<string, Record<string, unknown>>;
-
-function makeReplayFetch(routes: Record<string, { status: number; body: unknown }>): FetchLike {
-  return async (url) => {
-    for (const [pattern, response] of Object.entries(routes)) {
-      if (url.includes(pattern)) {
-        return {
-          ok: response.status >= 200 && response.status < 300,
-          status: response.status,
-          json: async () => response.body,
-          text: async () => JSON.stringify(response.body),
-        };
-      }
-    }
-    return {
-      ok: false,
-      status: 404,
-      json: async () => ({ message: "not found" }),
-      text: async () => "not found",
-    };
+function makeFakeFetch(
+  handler: (url: string, init?: RequestInit) => { status: number; body: unknown },
+): {
+  readonly calls: Array<{ readonly url: string; readonly method: string; readonly body?: unknown }>;
+  readonly fetchFn: FetchLike;
+} {
+  const calls: Array<{ readonly url: string; readonly method: string; readonly body?: unknown }> = [];
+  const fetchFn: FetchLike = async (url, init) => {
+    const method = init?.method ?? "GET";
+    const parsedBody =
+      typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : undefined;
+    calls.push({ url, method, ...(parsedBody !== undefined ? { body: parsedBody } : {}) });
+    const res = handler(url, init);
+    return new Response(JSON.stringify(res.body), {
+      status: res.status,
+      headers: { "content-type": "application/json" },
+    });
   };
+  return { calls, fetchFn };
 }
 
-describe("Forge HTTP Transcript Replay & Orca Transcript Replay (6.5)", () => {
-  it("detects GitHub, GitLab (subpath), Gitea/Forgejo, GHES, and generic-git accurately", async () => {
-    const gh = await detectForge({ remoteUrl: "https://github.com/matrix7095/owlgate.git" });
-    expect(gh.type).toBe("github");
+describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
+  const sha = "1234567890abcdef1234567890abcdef12345678";
 
-    const glSubpath = await detectForge({
-      remoteUrl: "https://git.corp/gitlab/team/app.git",
-      fetchFn: makeReplayFetch({
-        "https://git.corp/gitlab/api/v4/version": {
+  it("GitHubForgePort writes & reads commit statuses via /statuses/{sha} (never check-runs)", async () => {
+    const { calls, fetchFn } = makeFakeFetch((url, init) => {
+      if (init?.method === "POST" && url.endsWith(`/statuses/${sha}`)) {
+        return { status: 201, body: { state: "success", context: OWLGATE_REVIEW_CONTEXT } };
+      }
+      if (url.endsWith(`/commits/${sha}/status`)) {
+        return {
           status: 200,
-          body: TRANSCRIPTS["gitlab"]!["versionResponse"],
-        },
-      }),
-    });
-    expect(glSubpath.type).toBe("gitlab");
-    expect(glSubpath.apiBaseUrl).toBe("https://git.corp/gitlab/api/v4");
-
-    const gitea = await detectForge({
-      remoteUrl: "https://forge.internal/org/repo.git",
-      fetchFn: makeReplayFetch({
-        "https://forge.internal/api/v1/version": {
+          body: {
+            statuses: [
+              { context: OWLGATE_REVIEW_CONTEXT, state: "success", description: "PASS (rev-1)" },
+            ],
+          },
+        };
+      }
+      if (url.endsWith("/pulls/42")) {
+        return {
           status: 200,
-          body: TRANSCRIPTS["gitea"]!["versionResponse"],
-        },
-      }),
+          body: { number: 42, base: { ref: "main" }, head: { ref: "feat/x", sha }, html_url: "https://github.com/o/r/pull/42" },
+        };
+      }
+      return { status: 404, body: { message: "not found" } };
     });
-    expect(gitea.type).toBe("gitea");
 
-    const ghes = await detectForge({
-      remoteUrl: "https://github.corp/org/repo.git",
-      fetchFn: makeReplayFetch({
-        "https://github.corp/api/v3/meta": {
-          status: 200,
-          body: TRANSCRIPTS["ghes"]!["metaResponse"],
-        },
-      }),
+    const gh = new GitHubForgePort({
+      apiBaseUrl: "https://api.github.com",
+      repo: "o/r",
+      token: "ghp_test",
+      fetchFn,
     });
-    expect(ghes.type).toBe("github");
-    expect(ghes.apiBaseUrl).toBe("https://github.corp/api/v3");
+    expect(gh.kind).toBe("github");
+    const setRes = await gh.setCommitStatus({
+      sha,
+      context: OWLGATE_REVIEW_CONTEXT,
+      state: "success",
+      description: "PASS (rev-1)",
+    });
+    expect(setRes.ok).toBe(true);
+    expect(calls[0]?.url).toBe(`https://api.github.com/repos/o/r/statuses/${sha}`);
+    expect(calls[0]?.url).not.toContain("check-runs");
 
-    const bare = await detectForge({
-      remoteUrl: "ssh://git@bare.internal/srv/repo.git",
-      fetchFn: makeReplayFetch({}),
-    });
-    expect(bare.type).toBe("generic-git");
+    const got = await gh.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT);
+    expect(got?.state).toBe("success");
+
+    const pr = await gh.getPullRequest("42");
+    expect(pr?.baseBranch).toBe("main");
   });
 
-  it("replays GitHub, GitLab, and Gitea PR read, conditional merge, and issue creation", async () => {
-    const ghAdapter = createForgeAdapter({
-      type: "github",
-      repoSlug: "org/repo",
-      baseUrl: "https://github.com",
-      token: "t1",
-      fetchFn: makeReplayFetch({
-        "/repos/org/repo/pulls/42/merge": { status: 200, body: TRANSCRIPTS["github"]!["mergeResponse"] },
-        "/repos/org/repo/pulls/42": { status: 200, body: TRANSCRIPTS["github"]!["pullRequest"] },
-        "/repos/org/repo/issues": { status: 201, body: TRANSCRIPTS["github"]!["issueResponse"] },
-      }),
+  it("GitLabForgePort writes & reads commit statuses via /projects/:id/statuses/:sha", async () => {
+    const { calls, fetchFn } = makeFakeFetch((url, init) => {
+      if (init?.method === "POST" && url.includes(`/statuses/${sha}`)) {
+        return { status: 201, body: { status: "success", name: OWLGATE_REVIEW_CONTEXT } };
+      }
+      if (url.includes(`/repository/commits/${sha}/statuses`)) {
+        return {
+          status: 200,
+          body: [{ name: OWLGATE_REVIEW_CONTEXT, status: "failed", description: "BLOCK" }],
+        };
+      }
+      return { status: 404, body: {} };
     });
-    const pr = await ghAdapter.getPullRequest("42");
-    expect(pr?.merged).toBe(true);
-    expect(
-      (await ghAdapter.mergePullRequest({ prRef: "42", expectedHeadSha: "a".repeat(40), strategy: "squash" }))
-        .submitted,
-    ).toBe(true);
-    expect(
-      (await ghAdapter.createFollowUpIssue({ title: "Follow up", body: "x", dedupeKey: "k1" })).url,
-    ).toContain("/issues/99");
 
-    const glAdapter = createForgeAdapter({
-      type: "gitlab",
-      repoSlug: "org/repo",
-      baseUrl: "https://gitlab.corp",
-      token: "t2",
-      fetchFn: makeReplayFetch({
-        "/merge_requests/17/merge": { status: 200, body: { state: "merged" } },
-        "/merge_requests/17": { status: 200, body: TRANSCRIPTS["gitlab"]!["mergeRequest"] },
-        "/issues": { status: 201, body: TRANSCRIPTS["gitlab"]!["issueResponse"] },
-      }),
+    const gl = new GitLabForgePort({
+      apiBaseUrl: "https://gitlab.example.com/api/v4",
+      repo: "grp/app",
+      token: "glpat_test",
+      fetchFn,
     });
-    expect((await glAdapter.getPullRequest("17"))?.merged).toBe(true);
+    expect(gl.kind).toBe("gitlab");
+    const setRes = await gl.setCommitStatus({
+      sha,
+      context: OWLGATE_REVIEW_CONTEXT,
+      state: "failure",
+      description: "BLOCK",
+    });
+    expect(setRes.ok).toBe(true);
+    expect(calls[0]?.url).toBe(`https://gitlab.example.com/api/v4/projects/grp%2Fapp/statuses/${sha}`);
 
-    const giteaAdapter = createForgeAdapter({
-      type: "gitea",
-      repoSlug: "org/repo",
-      baseUrl: "https://git.corp",
-      token: "t3",
-      fetchFn: makeReplayFetch({
-        "/repos/org/repo/pulls/7/merge": { status: 200, body: {} },
-        "/repos/org/repo/pulls/7": { status: 200, body: TRANSCRIPTS["gitea"]!["pullRequest"] },
-        "/repos/org/repo/issues": { status: 201, body: TRANSCRIPTS["gitea"]!["issueResponse"] },
-      }),
-    });
-    expect((await giteaAdapter.getPullRequest("7"))?.merged).toBe(true);
+    const got = await gl.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT);
+    expect(got?.state).toBe("failure");
   });
 
-  it("replays recorded real orca 1.4.290 CLI transcripts and preserves worktree comments", () => {
-    const installedRaw = readFileSync(
-      join(process.cwd(), "tests", "fixtures", "orca-transcripts", "agent-installed-1.4.290.json"),
-      "utf8",
-    );
-    const modelsRaw = readFileSync(
-      join(process.cwd(), "tests", "fixtures", "orca-transcripts", "agent-models-claude-1.4.290.json"),
-      "utf8",
-    );
-    const catalog = discoverOrcaModelCatalog(undefined, (args) => {
-      if (args.includes("installed")) return installedRaw;
-      if (args.includes("models") && args.includes("claude")) return modelsRaw;
-      return null;
+  it("GiteaForgePort writes & reads commit statuses via /repos/:owner/:repo/statuses/:sha", async () => {
+    const { calls, fetchFn } = makeFakeFetch((url, init) => {
+      if (init?.method === "POST" && url.endsWith(`/statuses/${sha}`)) {
+        return { status: 201, body: { status: "success", context: OWLGATE_REVIEW_CONTEXT } };
+      }
+      if (url.endsWith(`/commits/${sha}/status`)) {
+        return {
+          status: 200,
+          body: { statuses: [{ context: OWLGATE_REVIEW_CONTEXT, status: "pending", description: "running" }] },
+        };
+      }
+      return { status: 404, body: {} };
     });
-    expect(catalog.length).toBe(3);
-    expect(catalog.every((c) => c.family === "claude")).toBe(true);
 
-    expect(mergeWorktreeBadgeComment("working on auth refactor", "🛡 QA R2")).toBe(
-      "[owlgate: 🛡 QA R2] working on auth refactor",
-    );
-    expect(mergeWorktreeBadgeComment("[owlgate: 🛡 QA R1] my custom note", "✅ Ready")).toBe(
-      "[owlgate: ✅ Ready] my custom note",
-    );
+    const gt = new GiteaForgePort({
+      apiBaseUrl: "https://git.local/api/v1",
+      repo: "team/svc",
+      token: "gt_test",
+      fetchFn,
+    });
+    expect(gt.kind).toBe("gitea");
+    const setRes = await gt.setCommitStatus({
+      sha,
+      context: OWLGATE_REVIEW_CONTEXT,
+      state: "pending",
+      description: "running",
+    });
+    expect(setRes.ok).toBe(true);
+    expect(calls[0]?.url).toBe(`https://git.local/api/v1/repos/team/svc/statuses/${sha}`);
+
+    const got = await gt.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT);
+    expect(got?.state).toBe("pending");
+  });
+
+  it("GenericGitForgePort reports unsupported cleanly without network calls", async () => {
+    const gen = new GenericGitForgePort();
+    expect(gen.kind).toBe("generic-git");
+    const setRes = await gen.setCommitStatus({
+      sha,
+      context: OWLGATE_REVIEW_CONTEXT,
+      state: "success",
+      description: "PASS",
+    });
+    expect(setRes.ok).toBe(false);
+    expect(await gen.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT)).toBeNull();
+    expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).configured).toBe(false);
   });
 });

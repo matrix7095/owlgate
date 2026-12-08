@@ -1,27 +1,43 @@
-# CLI & Plugin Wire Protocol
+# OwlGate v1 Protocol, Schemas & Storage
 
-## Version Handshake (Section 6.3)
+## JSON Schemas (`contracts/schemas/`)
 
-On startup (and before remote host sync), the Orca plugin invokes:
+All runtime types and standalone zero-dependency validators in `src/contracts/` are generated from `contracts/schemas/*.schema.json` via `npm run contracts:generate` and verified by `npm run contracts:check`:
 
-```sh
-owlgate version --json
-```
+| Schema | Purpose |
+|---|---|
+| `cli-output.schema.json` | Envelope for all `--json` CLI responses (`schema_version`, `ok`, `command`, `protocol_version`, `data`, `error`, `warnings`) |
+| `policy.schema.json` | Validation schema for `policy/default.yaml` and `.owlgate/policy.yaml` |
+| `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
+| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
-The CLI returns `protocolVersion` (integer, currently `1`) and `protocolRange` (`">=1 <2"`).
-If the plugin's expected protocol version falls outside `protocolRange`, the panel displays an upgrade notice instead of guessing fields.
+## Unified CLI Exit Codes
 
-## Remote Terminal Framing (`--frame`, Section 3.6)
+| Exit Code | Meaning |
+|---|---|
+| `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
+| `1` | `BLOCK` or `REVISE` (or unknown/removed command) |
+| `2` | Precondition failure (dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
+| `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN`) |
+| `4` | No available model matched candidate chain |
+| `5` | Post-review worktree or `HEAD` tamper detected (round voided) |
+| `10` | Internal / Orca dispatch failure |
 
-Remote hosts are queried via Orca's `terminal.create` / `terminal.read` / `terminal.close` API using `--json --frame`:
+## SQLite Store (`~/.local/state/owlgate/owlgate.v1.sqlite`)
 
-```text
-@@OG-BEGIN <frame_id> <sha256_hex>
-<64-char base64 lines...>
-@@OG-END <frame_id>
-```
+Opened in WAL mode via Node's built-in `node:sqlite`. Legacy `ledger.v1.sqlite` is neither read nor migrated.
 
-- `frame_id`: `8..64` chars matching `[A-Za-z0-9_-]`.
-- `sha256_hex`: lowercase SHA-256 of the raw UTF-8 JSON bytes prior to base64 encoding.
-- Decoder strips ANSI escape sequences, ignores surrounding shell output, extracts lines between `@@OG-BEGIN` and `@@OG-END`, base64-decodes, and verifies SHA-256 before JSON parsing.
-- Single frame limit: `<= 2000` terminal lines (~96 KiB raw payload). Larger responses return `next_cursor` for deterministic pagination.
+Tables:
+- **`cases`**: `(case_id PK, role, kind, repo, branch, worktree_path, status, round, base_sha, last_reviewed_sha, plan_path, plan_hash, created_at, updated_at)`
+- **`rounds`**: `(case_id, round) PK`, head SHA, trigger, matched `rule_index`, `reason`, `agent/model/effort/family`, Orca IDs (`orca_run_id`, `orca_task_id`, `orca_dispatch_id`, `terminal_handle`, `session_id`), raw conclusion JSON, timestamps
+- **`findings`**: `(case_id, finding_id) PK`, `first_round`, `last_round`, `severity`, `file`, `line`, `claim`, `status` (`open|resolved|overruled|upheld`), `dispute`, `ruling_reason`
+- **`settings`**: `(key PK, value)` for `presence` and `paused`
+
+Conversation transcripts and token counts are **not** stored in SQLite; the plugin panel reads `totalTokens` on demand from Orca's `agent.listSessions`.
+
+## Plugin Panel RPCs (`src/apps/plugin/worker.ts`)
+
+- `v1.snapshot`: returns `{ repoRoot, reviewers, oracles, policy, refreshedAt }`
+- `v1.jump`: jumps to running terminal (`terminal.focus`), resumes ended session (`agent.resume({ workspaceId, agent, sessionId })` + `terminal.focus`), or opens worktree (`workspace.open({ workspaceId })` + notification `"会话已不在 Orca 历史中"`)
+- `v1.policyTest`: runs `decide()` against the active workspace diff
+- Push event `v1.snapshot.updated`: emitted on `agent.status.changed` and `workspace.changed`

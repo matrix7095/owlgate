@@ -1,9 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
-import type { ModelCatalogEntry } from "../../kernel/seams.js";
+import type { OrcaModelInfo, OrcaWorktreeAgent } from "../../ports/orca.js";
+
+export type ModelCatalogEntry = OrcaModelInfo;
 
 export const MIN_ORCA_VERSION = "1.4.290";
 
@@ -60,7 +62,7 @@ export interface OrcaExecFn {
   (args: readonly string[]): string | null;
 }
 
-export function defaultOrcaExec(args: readonly string[]): string | null {
+function defaultOrcaExec(args: readonly string[]): string | null {
   const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 10_000 });
   if (res.status !== 0 || !res.stdout) return null;
   return res.stdout.trim();
@@ -132,53 +134,61 @@ export function discoverOrcaModelCatalog(
   return catalog;
 }
 
-export function mergeWorktreeBadgeComment(existingComment: string, badge: string): string {
-  const stripped = existingComment.replace(/^\[owlgate:[^\]]*\]\s*/u, "").trim();
-  const prefix = `[owlgate: ${badge}]`;
-  return stripped.length > 0 ? `${prefix} ${stripped}` : prefix;
-}
-
-export function updateWorktreeBadge(
-  worktreeSelector: string,
-  existingComment: string,
-  badge: string,
-): boolean {
-  const nextComment = mergeWorktreeBadgeComment(existingComment, badge);
+export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent[] {
+  let parsed: {
+    ok?: boolean;
+    result?: {
+      agents?: Array<{
+        agent?: unknown;
+        model?: unknown;
+        state?: unknown;
+        paneKey?: unknown;
+        title?: unknown;
+        orcaSessionId?: unknown;
+        sessionId?: unknown;
+      }>;
+    };
+  };
   try {
-    execFileSync(resolveOrcaCliBin(), ["worktree", "set", "--worktree", worktreeSelector, "--comment", nextComment], {
-      stdio: "ignore",
-      timeout: 5_000,
+    parsed = JSON.parse(jsonRaw) as typeof parsed;
+  } catch {
+    return [];
+  }
+  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+  const out: OrcaWorktreeAgent[] = [];
+  for (const a of parsed.result.agents) {
+    if (typeof a.agent !== "string" || !a.agent.trim()) continue;
+    out.push({
+      agent: a.agent,
+      ...(typeof a.model === "string" ? { model: a.model } : {}),
+      ...(typeof a.state === "string" ? { state: a.state } : {}),
+      ...(typeof a.paneKey === "string" ? { paneKey: a.paneKey } : {}),
+      ...(typeof a.title === "string" ? { title: a.title } : {}),
+      ...(typeof a.orcaSessionId === "string" ? { orcaSessionId: a.orcaSessionId } : {}),
+      ...(typeof a.sessionId === "string" ? { sessionId: a.sessionId } : {}),
     });
-    return true;
-  } catch {
-    return false;
   }
+  return out;
 }
 
-export function createOrcaTerminalWorker(input: {
-  readonly worktreeSelector: string;
-  readonly title: string;
-  readonly command: string;
-}): { readonly ok: boolean; readonly terminalId: string | null } {
-  try {
-    const out = execFileSync(
-      resolveOrcaCliBin(),
-      [
-        "terminal",
-        "create",
-        "--worktree",
-        input.worktreeSelector,
-        "--title",
-        input.title,
-        "--command",
-        input.command,
-        "--json",
-      ],
-      { encoding: "utf8", timeout: 10_000 },
-    );
-    const parsed = JSON.parse(out) as { ok?: boolean; result?: { id?: string } };
-    return { ok: Boolean(parsed.ok), terminalId: parsed.result?.id ?? null };
-  } catch {
-    return { ok: false, terminalId: null };
-  }
+export function listOrcaWorktreeAgents(
+  worktree = "current",
+  execFn: OrcaExecFn = defaultOrcaExec,
+): readonly OrcaWorktreeAgent[] {
+  const raw = execFn(["agent", "list", "--worktree", worktree, "--json"]);
+  if (!raw) return [];
+  return parseWorktreeAgents(raw);
 }
+
+export { OrcaCliPort, type OrcaCliPortOptions } from "./port.js";
+export {
+  buildWorkerReadArgs,
+  buildWorkerStartArgs,
+  classifyReceipt,
+  deriveRetryRequestUUID,
+  isRecoverableStartUnknown,
+  type ClassifiedReceipt,
+  type RawProcessOutcome,
+  type RecoverableStartUnknown,
+  type StartOutcomeLike,
+} from "./receipt.js";

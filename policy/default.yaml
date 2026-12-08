@@ -1,0 +1,29 @@
+version: 1
+enforce: true
+
+roles:
+  oracle:
+    - { agent: claude, model: claude-opus-5-5, effort: xhigh }
+    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }
+  reviewer:
+    - { agent: codex, model: gpt-6.2-astra, effort: high }
+    - { agent: claude, model: claude-opus-5-5, effort: high }
+
+review:
+  reviewer_family: prefer_cross
+  arbitrate_after: 3
+  max_rounds: 6
+  rotate_after_rounds: 3
+  rotate_after_tokens: 400000
+
+rules:
+  - when: { risk: L2 }
+    then: { action: human }
+  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }
+    then: { action: skip }
+  - when: { paths: ["src/kernel/**", "schemas/**"] }
+    then: { action: review, effort: xhigh }
+  - when: { lines_changed: ">800" }
+    then: { action: review, effort: xhigh }
+  - default:
+    then: { action: review }
