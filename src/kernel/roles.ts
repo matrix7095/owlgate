@@ -61,6 +61,7 @@ export interface ReviewerSpecInput {
   readonly baseSha: string;
   readonly headSha: string;
   readonly lastReviewedSha?: string | null;
+  readonly incrementalScope?: boolean;
   readonly changedFiles: readonly string[];
   readonly incrementalChangedFiles?: readonly string[];
   readonly conclusionPath: string;
@@ -103,6 +104,14 @@ export interface CleanSyncCheckResult {
   readonly sourceFileCount: number;
 }
 
+export interface MergeTreeCleanSyncInput {
+  readonly prevRaw: readonly RawDiffEntry[];
+  readonly currRaw: readonly RawDiffEntry[];
+  readonly upstreamRaw: readonly RawDiffEntry[];
+  readonly conflictedPaths: readonly string[];
+  readonly postMergeDiffRaw: readonly RawDiffEntry[];
+}
+
 export interface LineRange {
   readonly start: number;
   readonly end: number;
@@ -111,6 +120,7 @@ export interface LineRange {
 export interface ConvergenceFreezeInput {
   readonly round: number;
   readonly lastReviewedSha: string | null;
+  readonly incrementalScope?: boolean;
   readonly sameReviewedSha: boolean;
   readonly incrementalDiff: string | null;
   readonly incrementalChangedFiles?: readonly string[];
@@ -322,6 +332,51 @@ export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncC
   return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
 }
 
+export function evaluateMergeTreeCleanSync(input: MergeTreeCleanSyncInput): CleanSyncCheckResult {
+  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+
+  const prev = partitionRawEntries(input.prevRaw);
+  const curr = partitionRawEntries(input.currRaw);
+  const postMerge = partitionRawEntries(input.postMergeDiffRaw);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const sc = curr.source.size;
+
+  if (sc === 0 || prev.source.size === 0) {
+    return { ok: false, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
+  }
+
+  for (const rawPath of input.conflictedPaths) {
+    const p = normalizeComparePath(rawPath);
+    if (p && !isGeneratedArtifactPath(p)) {
+      return { ok: false, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
+    }
+  }
+
+  for (const [p] of postMerge.source) {
+    return { ok: false, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  }
+
+  for (const [p] of postMerge.gen) {
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
+    }
+  }
+
+  for (const [label, left, right] of [
+    ["unexpected_generated_change", curr.gen, prev.gen],
+    ["unexpected_generated_removal", prev.gen, curr.gen],
+  ] as const) {
+    for (const [p, entry] of left) {
+      const other = right.get(p);
+      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) {
+        return { ok: false, reason: `${label}:${p}`, sourceFileCount: sc };
+      }
+    }
+  }
+
+  return { ok: true, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
+}
+
 export function filterAlreadyOverruledFindings(
   conclusion: ReviewerConclusion,
   overruledIds: ReadonlySet<string>,
@@ -475,7 +530,7 @@ export function enforceRoundConvergenceFreeze(
   conclusion: ReviewerConclusion,
   input: ConvergenceFreezeInput,
 ): ConvergenceFreezeResult {
-  if (input.round < 2 || !input.lastReviewedSha || conclusion.findings.length === 0) {
+  if ((!input.incrementalScope && input.round < 2) || !input.lastReviewedSha || conclusion.findings.length === 0) {
     return { conclusion, downgraded: [], rekeyedIds: [] };
   }
 
@@ -589,6 +644,8 @@ export function filterGeneratedUnifiedDiff(rawDiff: string): string {
 
 export function buildReviewerSpec(input: ReviewerSpecInput): string {
   const isReReview = input.round >= 2 && Boolean(input.lastReviewedSha);
+  const isIncrementalFollowUp = !isReReview && input.incrementalScope === true && Boolean(input.lastReviewedSha);
+  const useIncrementalScope = isReReview || isIncrementalFollowUp;
   const lines = appendSpecMetaHeader(input.template, "## Review Task Metadata", [
     `- case_id: \`${input.caseId}\``,
     `- round: \`${input.round}\``,
@@ -599,7 +656,7 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     ...(input.approvedPlanPath ? [`- approved_plan_path: \`${input.approvedPlanPath}\``] : []),
   ]);
 
-  if (!isReReview && input.planAdvisoryWatchpoints && input.planAdvisoryWatchpoints.length > 0) {
+  if (!useIncrementalScope && input.planAdvisoryWatchpoints && input.planAdvisoryWatchpoints.length > 0) {
     lines.push(
       "",
       "## Plan Advisory Watchpoints (Non-Binding)",
@@ -611,16 +668,27 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     }
   }
 
-  if (isReReview) {
-    lines.push(
-      "",
-      `## Re-Review Mode (Round ${input.round} — Strict Checklist)`,
-      "- Verify ONLY the listed prior open/upheld blockers against their `acceptance_criteria` and the incremental diff below.",
-      "- Do NOT re-scan `base_sha..head_sha` or untouched files/hunks.",
-      "- Do NOT promote prior `major`/`minor` findings to `blocker` unless the incremental diff materially worsened them (in which case report them under a NEW finding ID anchored at the incremental line).",
-      "- If the incremental diff introduces a real regression (including breaking an untouched caller), anchor `file`/`line` at the incremental-diff line that introduced it and cite affected callers in `evidence` and `acceptance_criteria`.",
-      "- Out-of-scope new blockers and promoted prior non-blockers are automatically downgraded to `major` by OwlGate.",
-    );
+  if (useIncrementalScope) {
+    if (isReReview) {
+      lines.push(
+        "",
+        `## Re-Review Mode (Round ${input.round} — Strict Checklist)`,
+        "- Verify ONLY the listed prior open/upheld blockers against their `acceptance_criteria` and the incremental diff below.",
+        "- Do NOT re-scan `base_sha..head_sha` or untouched files/hunks.",
+        "- Do NOT promote prior `major`/`minor` findings to `blocker` unless the incremental diff materially worsened them (in which case report them under a NEW finding ID anchored at the incremental line).",
+        "- If the incremental diff introduces a real regression (including breaking an untouched caller), anchor `file`/`line` at the incremental-diff line that introduced it and cite affected callers in `evidence` and `acceptance_criteria`.",
+        "- Out-of-scope new blockers and promoted prior non-blockers are automatically downgraded to `major` by OwlGate.",
+      );
+    } else {
+      lines.push(
+        "",
+        `## Incremental Follow-Up Review (Since \`${input.lastReviewedSha!.slice(0, 7)}\`)`,
+        "- This branch already passed review at `last_reviewed_sha`; review EVERY incremental hunk below in full because these new changes or conflict resolutions have not been reviewed yet.",
+        "- Report every genuine blocker introduced by the incremental changes (including breaking an untouched caller: anchor `file`/`line` at the incremental-diff line that introduced it and cite affected callers in `evidence` and `acceptance_criteria`).",
+        "- Do NOT re-scan untouched files or unchanged hunks from `base_sha..last_reviewed_sha` that already passed review.",
+        "- Out-of-scope blockers targeting untouched files or lines outside the incremental hunks are automatically downgraded to `major` by OwlGate.",
+      );
+    }
     if (input.reservedFindingIds && input.reservedFindingIds.length > 0) {
       lines.push(
         "",
@@ -675,7 +743,7 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     );
   }
 
-  if (!isReReview && input.initialDiff?.trim()) {
+  if (!useIncrementalScope && input.initialDiff?.trim()) {
     const filtered = filterGeneratedUnifiedDiff(input.initialDiff);
     const title = `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`;
     lines.push(

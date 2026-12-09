@@ -40,11 +40,13 @@ import {
   resolveReviewConfig,
 } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
+import { filterGeneratedUnifiedDiff } from "../../../kernel/roles.js";
 import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import {
   closeCaseLastTerminal,
@@ -452,7 +454,9 @@ export async function runOracleArbitration(input: {
   let diffExcerpt: string | null = null;
   if (reviewCase.baseSha && reviewCase.lastReviewedSha) {
     try {
-      diffExcerpt = runGitRaw(input.repoRoot, ["diff", reviewCase.baseSha, reviewCase.lastReviewedSha]);
+      diffExcerpt = filterGeneratedUnifiedDiff(
+        runGitRaw(input.repoRoot, ["diff", reviewCase.baseSha, reviewCase.lastReviewedSha]),
+      );
     } catch {
     }
   }
@@ -683,6 +687,46 @@ export async function handleOracle(
       if (!target) return errorOutput("oracle plan", "MISSING_PLAN_FILE", "Usage: owlgate oracle plan <file>", 2);
       const planAbs = resolve(ctx.cwd, target);
       if (!existsSync(planAbs)) return errorOutput("oracle plan", "PLAN_NOT_FOUND", `Plan file not found: ${planAbs}`, 2);
+
+      const planContent = readFileSync(planAbs, "utf8");
+      const planHash = createHash("sha256").update(planContent).digest("hex");
+      const authorNote = stringFlag(args.flags, "note")?.trim() || null;
+      const forcePlan = boolFlag(args.flags, "force");
+      const normPlanPath = normalizeWorktreePath(planAbs);
+      const worktreePath = normalizeWorktreePath(repoRoot);
+      let headSha: string | null = null;
+      try {
+        headSha = runGit(repoRoot, ["rev-parse", "HEAD"]);
+      } catch {
+      }
+      const matchesPlanPath = (c: CaseRecord): boolean =>
+        c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlanPath;
+      const latestPlan =
+        store.listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 }).find(matchesPlanPath) ??
+        store
+          .listCases({ role: "oracle", kind: "plan", repo, worktreePath, limit: 20 })
+          .find((c) => matchesPlanPath(c) && isRenamedWorktreeLineage(repoRoot, c, headSha)) ??
+        null;
+
+      if (store.getSetting("paused") === "1") {
+        return errorOutput("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
+      }
+      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash) {
+        const payload = okOutput("oracle plan", {
+          caseId: latestPlan.caseId,
+          round: latestPlan.round,
+          result: "APPROVE",
+          alreadyApproved: true,
+          planPath: planAbs,
+          planHash,
+        });
+        return {
+          exitCode: 0,
+          output: payload.output,
+          plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)\n`,
+        };
+      }
+
       const prep = await prepareOracleDispatch({
         command: "oracle plan",
         store,
@@ -696,15 +740,7 @@ export async function handleOracle(
       if (!prep.ok) return prep.result;
       const { policy, pick, oracleMode } = prep;
 
-      const planContent = readFileSync(planAbs, "utf8");
-      const planHash = createHash("sha256").update(planContent).digest("hex");
-      const authorNote = stringFlag(args.flags, "note")?.trim() || null;
       const planMaxRounds = resolveOracleConfig(policy).plan_max_rounds;
-      const normPlanPath = normalizeWorktreePath(planAbs);
-      const latestPlan =
-        store
-          .listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 })
-          .find((c) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlanPath) ?? null;
       const latestMs = latestPlan ? Date.parse(latestPlan.updatedAt) : Number.NaN;
       const candReuse =
         latestPlan &&
@@ -735,11 +771,6 @@ export async function handleOracle(
       const caseId = reusableCase?.caseId ?? `plan-${randomUUID().slice(0, 8)}`;
       const round = reusableCase ? reusableCase.round + 1 : 1;
       const now = new Date().toISOString();
-      let headSha: string | null = null;
-      try {
-        headSha = runGit(repoRoot, ["rev-parse", "HEAD"]);
-      } catch {
-      }
       const allPrior = reusableCase ? store.listFindings(caseId) : [];
       const priorOpenBlockers = allPrior
         .filter((f) => f.status === "open" && f.severity === "blocker")

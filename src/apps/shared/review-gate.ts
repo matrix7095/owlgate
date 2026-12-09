@@ -296,6 +296,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             store: st1,
             repo,
             branch,
+            worktreePath: normalizeWorktreePath(repoRoot),
             baseSha: carryBase.baseSha,
             headSha,
             riskTier: carryRiskTier,
