@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -1187,8 +1187,8 @@ describe("OpenCode interim guidance plugin", () => {
         .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
       expect(case1Calls).toHaveLength(4);
       for (const c of case1Calls) {
-        expect(c.cwd).toBe(trustedSpaceBin);
-        expect(c.cwd).not.toBe(workspaceDir);
+        expect(realpathSync(c.cwd)).toBe(realpathSync(trustedSpaceBin));
+        expect(realpathSync(c.cwd)).not.toBe(realpathSync(workspaceDir));
         const joined = c.args.join(" ");
         expect(joined).not.toContain(rogueWorkspaceCmd);
         if (prevPlatformDesc?.value !== "win32") {
@@ -1247,7 +1247,7 @@ describe("OpenCode interim guidance plugin", () => {
         .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
       expect(case2Calls).toHaveLength(4);
       for (const c of case2Calls) {
-        expect(c.cwd).toBe(managedShimDir);
+        expect(realpathSync(c.cwd)).toBe(realpathSync(managedShimDir));
         expect(c.args.join(" ")).not.toContain(rogueWorkspaceCmd);
         if (prevPlatformDesc?.value !== "win32") {
           expect(c.args[3]).toContain(`""${managedShimCmd}" remind --client opencode --event `);
@@ -1316,7 +1316,7 @@ describe("OpenCode interim guidance plugin", () => {
         .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
       expect(case3Calls).toHaveLength(4);
       for (const c of case3Calls) {
-        expect(c.cwd).toBe(trustedSpaceBin);
+        expect(realpathSync(c.cwd)).toBe(realpathSync(trustedSpaceBin));
         expect(c.args.join(" ")).not.toContain(repoLocalCmd);
         if (prevPlatformDesc?.value !== "win32") {
           expect(c.args[3]).toContain(`""${trustedSpaceCmd}" remind --client opencode --event `);
@@ -1388,7 +1388,7 @@ describe("OpenCode interim guidance plugin", () => {
         .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
       expect(case4Calls).toHaveLength(4);
       for (const c of case4Calls) {
-        expect(c.cwd).toBe(npmBinDir);
+        expect(realpathSync(c.cwd)).toBe(realpathSync(npmBinDir));
         expect(c.args.join(" ")).not.toContain(repoLocalCmd);
         if (prevPlatformDesc?.value !== "win32") {
           expect(c.args[3]).toContain(`""${npmOwlgateCmd}" remind --client opencode --event `);
