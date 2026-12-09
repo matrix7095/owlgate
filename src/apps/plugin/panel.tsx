@@ -598,6 +598,45 @@ function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): Polic
   };
 }
 
+function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): PolicySavePatch {
+  const out: Record<string, unknown> = {};
+  if (failed.enforce !== undefined && supersededBy.enforce === undefined) out["enforce"] = failed.enforce;
+  if (failed.cross_family) {
+    const cf: Record<string, unknown> = {};
+    if (
+      failed.cross_family.reviewer !== undefined &&
+      supersededBy.cross_family?.reviewer === undefined &&
+      supersededBy.review?.reviewer_family === undefined
+    ) {
+      cf["reviewer"] = failed.cross_family.reviewer;
+    }
+    if (failed.cross_family.oracle !== undefined && supersededBy.cross_family?.oracle === undefined) {
+      cf["oracle"] = failed.cross_family.oracle;
+    }
+    if (Object.keys(cf).length > 0) out["cross_family"] = cf;
+  }
+  if (failed.roles) {
+    const roles: Record<string, unknown> = {};
+    if (failed.roles.oracle !== undefined && supersededBy.roles?.oracle === undefined) roles["oracle"] = failed.roles.oracle;
+    if (failed.roles.reviewer !== undefined && supersededBy.roles?.reviewer === undefined) {
+      roles["reviewer"] = failed.roles.reviewer;
+    }
+    if (Object.keys(roles).length > 0) out["roles"] = roles;
+  }
+  if (failed.review) {
+    const rev: Record<string, unknown> = {};
+    const supRev = supersededBy.review as Record<string, unknown> | undefined;
+    for (const [k, v] of Object.entries(failed.review)) {
+      if (v === undefined) continue;
+      if (supRev?.[k] !== undefined) continue;
+      if (k === "reviewer_family" && supersededBy.cross_family?.reviewer !== undefined) continue;
+      rev[k] = v;
+    }
+    if (Object.keys(rev).length > 0) out["review"] = rev;
+  }
+  return out as PolicySavePatch;
+}
+
 function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: string): DraftState {
   const toDraft = (list: readonly PolicyCandidateView[], fallback: Effort): CandidateDraft[] =>
     list.map((c) => ({
@@ -622,20 +661,17 @@ function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: 
   };
 }
 
-function rebaseDraftAfterUnset(
+function rebaseDirtyDraftOntoPolicy(
   curDraft: DraftState,
   nextPol: PolicySummaryView,
-  unsetKeys: readonly string[],
   hostId: string,
   scopeKey: string,
 ): DraftState {
   const oldPol = curDraft.baseline?.policy;
   const oldBaseDraft = oldPol ? buildDraftFromPolicy(oldPol, scopeKey, hostId) : null;
   const nextBaseDraft = buildDraftFromPolicy(nextPol, scopeKey, hostId);
-  const keySet = new Set(unsetKeys);
-  const takeNextIfUnedited = <K extends keyof DraftState>(key: string, field: K): DraftState[K] => {
-    if (!keySet.has(key)) return curDraft[field];
-    if (!oldBaseDraft) return nextBaseDraft[field];
+  const keepIfUserEdited = <K extends keyof DraftState>(field: K): DraftState[K] => {
+    if (!oldBaseDraft) return curDraft[field];
     if (field === "oracle" || field === "reviewer") {
       return sameCandidates(
         curDraft[field] as readonly CandidateDraft[],
@@ -651,15 +687,15 @@ function rebaseDraftAfterUnset(
     dirty: true,
     scope: scopeKey,
     baseline: { hostId, scopeKey, policy: nextPol },
-    enforce: takeNextIfUnedited("enforce", "enforce"),
-    reviewerFamily: takeNextIfUnedited("cross_family.reviewer", "reviewerFamily"),
-    oracleFamily: takeNextIfUnedited("cross_family.oracle", "oracleFamily"),
-    arbitrateAfter: takeNextIfUnedited("review.arbitrate_after", "arbitrateAfter"),
-    maxRounds: takeNextIfUnedited("review.max_rounds", "maxRounds"),
-    rotateRounds: takeNextIfUnedited("review.rotate_after_rounds", "rotateRounds"),
-    rotateTokens: takeNextIfUnedited("review.rotate_after_tokens", "rotateTokens"),
-    oracle: takeNextIfUnedited("roles.oracle", "oracle"),
-    reviewer: takeNextIfUnedited("roles.reviewer", "reviewer"),
+    enforce: keepIfUserEdited("enforce"),
+    reviewerFamily: keepIfUserEdited("reviewerFamily"),
+    oracleFamily: keepIfUserEdited("oracleFamily"),
+    arbitrateAfter: keepIfUserEdited("arbitrateAfter"),
+    maxRounds: keepIfUserEdited("maxRounds"),
+    rotateRounds: keepIfUserEdited("rotateRounds"),
+    rotateTokens: keepIfUserEdited("rotateTokens"),
+    oracle: keepIfUserEdited("oracle"),
+    reviewer: keepIfUserEdited("reviewer"),
   };
 }
 
@@ -2309,7 +2345,11 @@ export default function Panel() {
           if (nextPol) {
             rememberScopedPolicy(actionHost, resolvedScope, nextPol);
             set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: nextPol });
-            if (!preserveDirty) syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
+            if (preserveDirty) {
+              set(draftAtom, rebaseDirtyDraftOntoPolicy(curDraft, nextPol, actionHost, resolvedScope));
+            } else {
+              syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
+            }
           } else if (!preserveDirty) {
             set(scopedPolicyAtom, null);
             void loadScopedPolicy(resolvedScope, { skipCache: true });
@@ -2326,10 +2366,7 @@ export default function Panel() {
           if (nextPol) {
             set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol });
             if (preserveDirty) {
-              const unsetKeys = Array.isArray(payload["keys"])
-                ? payload["keys"].filter((k): k is string => typeof k === "string")
-                : [];
-              set(draftAtom, rebaseDraftAfterUnset(curDraft, nextPol, unsetKeys, actionHost, actionScope));
+              set(draftAtom, rebaseDirtyDraftOntoPolicy(curDraft, nextPol, actionHost, actionScope));
             } else {
               syncDraftFromPolicy(nextPol, actionScope, actionHost);
             }
@@ -2550,14 +2587,9 @@ export default function Panel() {
           const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeRaw());
           set(pendingScopeAtom, null);
           if (lastConflict.conflictKind !== "target_path") {
-            let combinedPatch = lastConflict.patch;
+            let combinedPatch: PolicySavePatch = {};
             for (const f of ordered) {
-              if (!f.ok && f.seq !== lastConflict.seq) {
-                combinedPatch =
-                  f.seq < lastConflict.seq
-                    ? mergePatchForPanel(f.patch, combinedPatch)
-                    : mergePatchForPanel(combinedPatch, f.patch);
-              }
+              if (!f.ok) combinedPatch = mergePatchForPanel(combinedPatch, f.patch);
             }
             set(conflictRetryAtom, { hostId: actionHost, scopeKey: resolvedScope, patch: combinedPatch });
           } else {
@@ -2620,19 +2652,25 @@ export default function Panel() {
         const curScopeNow = curScopeRaw();
         const curDraft = read(draftAtom);
         const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeNow);
+        let recoveredUnpersisted = false;
         if (sameScope && lastConfirmed.policy) {
           set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: lastConfirmed.policy });
           const failedBeforeConfirmed = ordinaryFails.filter((e) => e.seq < lastConfirmed.seq);
-          if (hasNewDirtyDraft) {
-            set(draftAtom, {
-              ...curDraft,
-              baseline: { hostId: actionHost, scopeKey: curScopeNow, policy: lastConfirmed.policy },
-            });
-          } else if (failedBeforeConfirmed.length > 0) {
-            let unpersistedPatch: PolicySavePatch = {};
-            for (const f of failedBeforeConfirmed) {
-              unpersistedPatch = mergePatchForPanel(unpersistedPatch, f.patch);
+          let unpersistedPatch: PolicySavePatch = {};
+          for (const f of failedBeforeConfirmed) {
+            let laterConfirmedPatch: PolicySavePatch = {};
+            for (const c of confirmed) {
+              if (c.seq > f.seq) laterConfirmedPatch = mergePatchForPanel(laterConfirmedPatch, c.patch);
             }
+            const remaining = subtractPatch(f.patch, laterConfirmedPatch);
+            if (Object.keys(remaining).length > 0) {
+              unpersistedPatch = mergePatchForPanel(unpersistedPatch, remaining);
+            }
+          }
+          recoveredUnpersisted = Object.keys(unpersistedPatch).length > 0;
+          if (hasNewDirtyDraft) {
+            set(draftAtom, rebaseDirtyDraftOntoPolicy(curDraft, lastConfirmed.policy, actionHost, curScopeNow));
+          } else if (recoveredUnpersisted) {
             const recoveredPol = applyPatchOptimistically(lastConfirmed.policy, unpersistedPatch, layerScope);
             set(draftAtom, {
               ...buildDraftFromPolicy(recoveredPol, resolvedScope, actionHost),
@@ -2645,10 +2683,9 @@ export default function Panel() {
         } else if (actionIsGlobal && isSettingsTabActive() && curScopeNow !== GLOBAL_SCOPE) {
           void loadScopedPolicy(curScopeNow, { silent: true, preserveDirty: true, skipCache: true });
         }
-        const msg =
-          ordinaryFails.some((e) => e.seq < lastConfirmed.seq)
-            ? `部分配置保存失败（${failedSummary}），未保存的改动已保留在草稿中`
-            : failedSummary;
+        const msg = recoveredUnpersisted
+          ? `部分配置保存失败（${failedSummary}），未保存的改动已保留在草稿中`
+          : failedSummary;
         set(noticeAtom, { tone: "danger", text: msg });
         return;
       }
@@ -4037,18 +4074,20 @@ export default function Panel() {
                   const baseForRetry = livePol ?? activePol;
                   if (!baseForRetry) return;
                   if (isDirty) {
-                    const retryCheck = validateConfigDraft(baseForRetry);
-                    if (!retryCheck.ok) {
-                      set(noticeAtom, { tone: "warning", text: retryCheck.reason });
+                    const laterBase = draft.baseline?.policy ?? baseForRetry;
+                    const laterCheck = validateConfigDraft(laterBase);
+                    if (!laterCheck.ok) {
+                      set(noticeAtom, { tone: "warning", text: laterCheck.reason });
                       return;
                     }
-                    if (!retryCheck.hasChanges) {
+                    const combinedPatch = mergePatchForPanel(conflictRetry.patch, laterCheck.patch);
+                    if (Object.keys(combinedPatch).length === 0) {
                       set(conflictRetryAtom, null);
                       syncDraftFromPolicy(baseForRetry, scopeKey, hostId);
                       set(noticeAtom, { tone: "success", text: "配置已与最新内容一致" });
                       return;
                     }
-                    runOptimisticConfigSave(retryCheck.patch, baseForRetry, "配置已覆盖保存");
+                    runOptimisticConfigSave(combinedPatch, baseForRetry, "配置已覆盖保存");
                     return;
                   }
                   runOptimisticConfigSave(conflictRetry.patch, baseForRetry, "配置已覆盖保存");
