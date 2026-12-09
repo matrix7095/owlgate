@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { checkPluginZeroNodeModulesDeps } from "../../tools/check-plugin-deps.js";
 
 function copyTrackedRepoFilesWithoutNodeModules(repoRoot: string, destDir: string): void {
-  const tracked = execFileSync("git", ["ls-files", "-z"], {
+  const tracked = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
     cwd: repoRoot,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,

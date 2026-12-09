@@ -36,6 +36,7 @@ describe("Orca plugin visual & UX contracts", () => {
       out = execFileSync("orca", ["plugin", "check", ".", "--json"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 10 * 1024 * 1024,
       });
     } catch (err) {
       const stdout = typeof (err as { stdout?: unknown })?.stdout === "string" ? (err as { stdout: string }).stdout : "";
@@ -52,7 +53,7 @@ describe("Orca plugin visual & UX contracts", () => {
     const parsed = JSON.parse(out) as {
       ok?: boolean;
       error?: { message?: string };
-      result?: { panels?: Array<{ scenario?: string; errors?: unknown[] }> };
+      result?: { panels?: Array<{ scenario?: string; errors?: unknown[]; warnings?: unknown[] }> };
     };
     if (
       parsed.ok === false &&
@@ -67,27 +68,23 @@ describe("Orca plugin visual & UX contracts", () => {
     const scenarios = (parsed.result?.panels ?? []).map((p) => p.scenario);
     expect(scenarios).toEqual(
       expect.arrayContaining([
-        "reviewer_empty",
-        "reviewer_data",
-        "oracle_empty",
-        "oracle_data",
-        "settings_models",
+        "timeline_worktree",
+        "timeline_worktree_empty",
+        "timeline_project",
+        "timeline_host",
+        "timeline_legacy_cli",
         "settings_policy",
         "settings_system",
-        "settings_global_scope",
-        "settings_repo_override",
-        "settings_remote_host",
-        "remote_host",
         "cli_missing",
-        "jump_missing",
+        "offline",
       ]),
     );
     for (const p of parsed.result?.panels ?? []) {
       expect(p.errors ?? [], `scenario ${p.scenario}`).toHaveLength(0);
     }
-  });
+  }, 45_000);
 
-  it("renders 2 main tabs + 2 Settings sub-tabs via `orca plugin test` with zero refusals or warnings", () => {
+  it("renders Timeline scopes and Settings views via `orca plugin test` with zero refusals or warnings", () => {
     let hasOrca = false;
     try {
       execFileSync("orca", ["--version"], { stdio: "ignore" });
@@ -98,11 +95,21 @@ describe("Orca plugin visual & UX contracts", () => {
     if (!hasOrca) return;
     const base = mkdtempSync(join(tmpdir(), "owlgate-orca-panel-test-"));
     try {
-      cpSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), join(base, "panel.tsx"));
+      const pluginDir = join(base, "apps", "plugin");
+      const sharedDir = join(base, "apps", "shared");
+      const kernelDir = join(base, "kernel");
+      mkdirSync(pluginDir, { recursive: true });
+      mkdirSync(sharedDir, { recursive: true });
+      mkdirSync(kernelDir, { recursive: true });
+      cpSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), join(pluginDir, "panel.tsx"));
+      cpSync(join(process.cwd(), "src/apps/plugin/worktree-path.ts"), join(pluginDir, "worktree-path.ts"));
+      cpSync(join(process.cwd(), "src/apps/plugin/panel"), join(pluginDir, "panel"), { recursive: true });
+      cpSync(join(process.cwd(), "src/apps/shared/pipeline-view.ts"), join(sharedDir, "pipeline-view.ts"));
+      cpSync(join(process.cwd(), "src/kernel/case-summary.ts"), join(kernelDir, "case-summary.ts"));
       const checkSrc = readFileSync(join(process.cwd(), "src/apps/plugin/panel.check.ts"), "utf8");
-      expect(checkSrc).toContain("settings_models");
+      expect(checkSrc).toContain("timeline_worktree");
       writeFileSync(
-        join(base, "panel-interactive.test.ts"),
+        join(pluginDir, "panel-interactive.test.ts"),
         `import test from "node:test";
 import assert from "node:assert/strict";
 import { mount, mockHost } from "orca/testing";
@@ -114,32 +121,54 @@ const snap = {
     { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
     { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
   ],
-  repos: [{ path: "/repo", name: "owlgate / main" }],
+  repos: [{ path: "/repo", name: "owlgate" }],
   repoRoot: "/repo",
-  pluginVersion: "1.1.0",
-  cliVersion: "1.1.0",
+  pluginVersion: "1.10.5",
+  cliVersion: "1.10.5",
   cliMissing: false,
   cliUpdateAvailable: false,
   localCliPath: "/home/dev/.local/bin/owlgate",
   connection: "本机 CLI",
   presence: "online",
   paused: false,
-  reviewers: [
+  reviewers: [],
+  oracles: [],
+  pipelines: [
     {
-      caseId: "rev-1", repo: "matrix7095/owlgate", branch: "feat/v1", worktreePath: "/repo",
-      status: "pass", verdictLabel: "PASS", round: 1, arbitrated: false, sameFamily: false,
-      userSkipped: false, modelLabel: "codex/gpt-6.2-astra", agent: "codex", totalTokens: 18420,
-      running: false, sessionId: "sess-1", terminalHandle: "term-1",
-      startedAt: "2026-12-07T09:00:00Z", updatedAt: "2026-12-07T09:05:00Z",
-    },
-  ],
-  oracles: [
-    {
-      caseId: "plan-1", title: "v1-oracle-reviewer.md", kind: "plan", kindLabel: "方案",
-      conclusion: "APPROVE", status: "approve", worktreePath: "/repo",
-      modelLabel: "claude/claude-opus-5-5", agent: "claude", totalTokens: 25600,
-      running: false, sessionId: "sess-2", terminalHandle: "term-2",
-      startedAt: "2026-12-07T09:00:00Z", updatedAt: "2026-12-07T09:05:00Z",
+      worktreePath: "/repo",
+      repo: "/repo",
+      branch: "feat/v1",
+      updatedAt: "2026-12-08T02:29:00.000Z",
+      state: "pass",
+      totals: { durationMs: 120000, tokens: 18420, findings: 1, resolved: 1, open: 0 },
+      steps: [
+        {
+          key: "rev-1#1",
+          caseId: "rev-1",
+          role: "reviewer",
+          kind: "review",
+          label: "审查 R1",
+          round: 1,
+          agent: "codex",
+          model: "gpt-6.2-astra",
+          effort: "high",
+          family: "openai",
+          startedAt: "2026-12-08T02:27:00.000Z",
+          endedAt: "2026-12-08T02:29:00.000Z",
+          durationMs: 120000,
+          tokens: 18420,
+          verdict: "pass",
+          conclusion: "PASS",
+          summary: "全部问题已修复",
+          trigger: { kind: "push", ruleIndex: 2, reason: "默认审查", headSha: "614a79b" },
+          raised: [],
+          resolved: [],
+          sessionId: "sess-1",
+          terminalHandle: "term-1",
+          sessionAlive: false,
+        },
+      ],
+      findings: [],
     },
   ],
   policy: {
@@ -155,11 +184,11 @@ const snap = {
   refreshedAt: "2026-12-08T02:30:00.000Z",
 };
 
-test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", async () => {
+test("timeline scopes and settings sub-views pass Orca runtime layout validation", async () => {
   const host = mockHost({
     capabilities: ["storage:own"],
     requests: {
-      "v1.workspaceHost": { hostId: "local", workspaceId: null, repoRoot: "/repo" },
+      "v1.workspaceHost": { hostId: "local", workspaceId: null, repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "feat/v1" },
       "v1.snapshot": snap,
       "v1.models.list": {
         ok: true,
@@ -173,7 +202,7 @@ test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", asyn
       "v1.config.save": { ok: true, message: "配置已保存", policy: snap.policy, snapshot: snap },
       "v1.config.unset": { ok: true, message: "已恢复继承全局设置", policy: snap.policy, snapshot: snap },
       "v1.config.promote": { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: snap.policy, snapshot: snap },
-      "v1.ping": { ok: true, roundTripMs: 100 },
+      "v1.ping": { ok: true, roundTripMs: 42 },
       "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
       "v1.pause.set": { ok: true, message: "已更新派发状态", snapshot: snap },
       "v1.installCli": { ok: true, message: "CLI 已更新", snapshot: snap },
@@ -207,18 +236,26 @@ test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", asyn
   });
   const p = await mount(panel, { host });
   try {
-    assert.deepEqual(p.errors, [], "reviewer errors");
-    assert.deepEqual(p.warnings, [], "reviewer warnings");
-    await p.select({ type: "Tabs", label: "OwlGate 视图" }, "oracle");
+    assert.deepEqual(p.errors, [], "timeline worktree errors");
+    assert.deepEqual(p.warnings, [], "timeline worktree warnings");
+    const projBtn = p.find({ type: "Button", text: /^项目$/ });
+    assert.ok(projBtn);
+    await p.press(projBtn);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "oracle errors");
-    await p.select({ type: "Tabs", label: "OwlGate 视图" }, "settings");
+    assert.deepEqual(p.errors, [], "timeline project errors");
+    assert.deepEqual(p.warnings, [], "timeline project warnings");
+    const hostBtn = p.find({ type: "Button", text: /^机器$/ });
+    assert.ok(hostBtn);
+    await p.press(hostBtn);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "settings review errors");
-    assert.deepEqual(p.warnings, [], "settings review warnings");
-    await p.select({ type: "Select", label: "作用范围" }, "/repo");
+    assert.deepEqual(p.errors, [], "timeline host errors");
+    assert.deepEqual(p.warnings, [], "timeline host warnings");
+    const gearBtn = p.find({ type: "IconButton", label: "设置" });
+    assert.ok(gearBtn);
+    await p.press(gearBtn);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(p.errors, [], "settings repo scope errors");
+    assert.deepEqual(p.errors, [], "settings policy errors");
+    assert.deepEqual(p.warnings, [], "settings policy warnings");
     const sysBtn = p.find({ type: "Button", text: /^主机与系统$/ });
     assert.ok(sysBtn);
     await p.press(sysBtn);

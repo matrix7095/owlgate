@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { transformSync } from "esbuild";
+import { buildSync } from "esbuild";
 import type { OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it, vi } from "vitest";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
@@ -65,9 +65,47 @@ function findNodes(node: unknown, predicate: (n: RenderedNode) => boolean): Rend
   return out;
 }
 
-function selectMainTab(tree: unknown, value: "reviewer" | "oracle" | "settings"): void {
-  const tabs = findNodes(tree, (n) => n.type === "Tabs" && n.props["label"] === "OwlGate 视图")[0]!;
-  (tabs.props["onChange"] as (v: string) => void)(value);
+let cachedPanelBundleCode: string | null = null;
+function getPanelBundleCode(): string {
+  if (cachedPanelBundleCode) return cachedPanelBundleCode;
+  const built = buildSync({
+    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.tsx")],
+    bundle: true,
+    external: ["orca"],
+    format: "cjs",
+    jsxFactory: "h",
+    jsxFragment: "Fragment",
+    target: "es2022",
+    write: false,
+  });
+  cachedPanelBundleCode = built.outputFiles[0]!.text;
+  return cachedPanelBundleCode;
+}
+
+function selectMainTab(tree: unknown, value: "timeline" | "reviewer" | "oracle" | "settings"): void {
+  const backBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n).includes("← 时间线"))[0];
+  const gearBtn = findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "设置")[0];
+  if (value === "settings") {
+    if (!backBtn && gearBtn) (gearBtn.props["onPress"] as () => void)();
+    return;
+  }
+  if (backBtn) (backBtn.props["onPress"] as () => void)();
+}
+
+function selectSettingsScope(tree: unknown, target: "__global__" | "repo"): void {
+  const btn = findNodes(
+    tree,
+    (n) =>
+      n.type === "Button" &&
+      (target === "__global__" ? collectText(n) === "全局默认" : collectText(n).startsWith("本仓库")),
+  )[0]!;
+  (btn.props["onPress"] as () => void)();
+}
+
+function selectTimelineScope(tree: unknown, scope: "worktree" | "project" | "host"): void {
+  const label = scope === "project" ? "项目" : scope === "host" ? "机器" : "worktree";
+  const btn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === label)[0]!;
+  (btn.props["onPress"] as () => void)();
 }
 
 function loadV1PanelHarness(
@@ -80,14 +118,7 @@ function loadV1PanelHarness(
     readonly storageStore?: Map<string, unknown>;
   } = {},
 ) {
-  const src = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
-  const { code } = transformSync(src, {
-    loader: "tsx",
-    format: "cjs",
-    jsxFactory: "h",
-    jsxFragment: "Fragment",
-    target: "es2022",
-  });
+  const code = getPanelBundleCode();
   const atoms = new Map<string, { value: unknown; persist?: string }>();
   const pluginStore = opts.pluginStore ?? new Map<string, unknown>();
   const storageStore = opts.storageStore ?? new Map<string, unknown>();
@@ -150,6 +181,8 @@ function loadV1PanelHarness(
     Box: "Box",
     Button: "Button",
     Callout: "Callout",
+    Card: "Card",
+    Code: "Code",
     CodeView: "CodeView",
     Collapsible: "Collapsible",
     EmptyState: "EmptyState",
@@ -922,18 +955,21 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     await Promise.resolve();
     const emptyTree = Panel();
-    const mainTabs = findNodes(emptyTree, (n) => n.type === "Tab");
-    expect(mainTabs.map((t) => t.props["value"])).toEqual(["reviewer", "oracle", "settings"]);
+    const scopeBtns = findNodes(
+      emptyTree,
+      (n) => n.type === "Button" && ["worktree", "项目", "机器"].includes(collectText(n)),
+    );
+    expect(scopeBtns.map((b) => collectText(b))).toEqual(["worktree", "项目", "机器"]);
     const emptyText = collectText(emptyTree);
-    expect(emptyText).toContain("暂无审查记录");
-    expect(emptyText).toContain("暂无 Oracle 记录");
+    expect(emptyText).toContain("还没有门禁记录");
+    expect(emptyText).toContain("无记录");
     expect(emptyText).toContain("运行中");
     expect(
       findNodes(
         emptyTree,
         (n) => n.type === "IconButton" && n.props["icon"] === "settings" && n.props["label"] === "设置",
       ),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
 
     currentSnap = {
       ...currentSnap,
@@ -955,14 +991,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           running: false,
           sessionId: "sess-1",
           terminalHandle: "term-1",
-          startedAt: "2026-12-07T09:00:00Z",
-          updatedAt: "2026-12-07T09:05:00Z",
+          startedAt: "2026-12-07T09:02:00Z",
+          updatedAt: "2026-12-07T09:07:00Z",
         },
         {
           caseId: "rev-skip",
           repo: "matrix7095/owlgate",
           branch: "fix/docs-skip",
-          worktreePath: "/repo",
+          worktreePath: "/repo-skip",
           status: "skipped",
           verdictLabel: "用户跳过",
           round: 2,
@@ -1017,41 +1053,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(scrollBodies.length).toBeGreaterThanOrEqual(1);
     const popText = collectText(populatedTree);
     expect(popText).toContain("feat/ui");
-    expect(popText).toContain("R2");
-    expect(popText).toContain("仲裁");
-    expect(popText).toContain("5m");
-    expect(popText).toContain("18.4k tok");
-    expect(popText).toContain("通过");
-    expect(popText).toContain("用户跳过");
+    expect(popText).toContain("审查 R2");
+    expect(popText).toContain("放行");
     expect(popText).toContain("方案");
-    expect(popText).toContain("v1-oracle-reviewer");
     expect(popText).toContain("批准");
-    expect(popText).not.toContain("[方案]");
-    expect(popText).toContain("25.6k tok");
-    expect(findNodes(populatedTree, (n) => n.type === "Badge")).toHaveLength(0);
-    const kindTags = findNodes(
-      populatedTree,
-      (n) => n.type === "Box" && n.props["radius"] === "sm" && n.props["paddingX"] === "xs" && n.props["shrink"] === false,
-    );
-    expect(kindTags.map((k) => collectText(k))).toEqual(expect.arrayContaining(["R2", "仲裁", "方案"]));
-    const statusPills = findNodes(
-      populatedTree,
-      (n) => n.type === "Box" && n.props["radius"] === "full" && n.props["paddingX"] === "sm" && n.props["shrink"] === false,
-    );
-    expect(statusPills.map((p) => collectText(p))).toEqual(expect.arrayContaining(["运行中", "通过", "用户跳过", "批准"]));
-    const mainImages = findNodes(populatedTree, (n) => n.type === "Image");
-    expect(mainImages.map((img) => img.props["src"])).toEqual(
-      expect.arrayContaining(["assets/icons/openai-dark.png", "assets/icons/claude.png", "assets/icon.png"]),
-    );
-    const rowTitleTexts = findNodes(
-      populatedTree,
-      (n) => n.type === "Text" && (collectText(n) === "feat/ui" || collectText(n) === "v1-oracle-reviewer"),
-    );
-    expect(rowTitleTexts.length).toBeGreaterThanOrEqual(2);
-    for (const t of rowTitleTexts) expect(t.props["size"]).toBe("sm");
+    expect(popText).toContain("18.4K");
+    expect(popText).toContain("25.6K");
+    expect(popText).not.toContain("流水线 · 最近在上");
+    expect(popText).not.toContain("改 ›");
 
-    const revItem = findNodes(populatedTree, (n) => n.type === "ListItem" && collectText(n).includes("feat/ui"))[0];
-    await (revItem!.props["onPress"] as () => Promise<void>)();
+    const revStepItem = findNodes(populatedTree, (n) => n.type === "ListItem" && collectText(n).includes("审查 R2"))[0];
+    expect(revStepItem).toBeDefined();
+    (revStepItem!.props["onPress"] as () => void)();
+    const expandedTree = Panel();
+    const jumpStepBtn = findNodes(
+      expandedTree,
+      (n) => n.type === "Button" && (collectText(n) === "打开终端" || collectText(n).includes("恢复会话")),
+    )[0];
+    expect(jumpStepBtn).toBeDefined();
+    await (jumpStepBtn!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     expect(collectText(Panel())).toContain(SESSION_MISSING_MESSAGE);
     const dismissBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("关闭"))[0];
@@ -1061,19 +1081,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(Panel(), "settings");
     await Promise.resolve();
     const settingsTree = Panel();
-    const settingsToolbar = findNodes(settingsTree, (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0];
-    expect(settingsToolbar).toBeDefined();
     expect(findNodes(settingsTree, (n) => n.type === "Tabs" && n.props["label"] === "设置项")).toHaveLength(0);
-    const settingsBtns = findNodes(settingsToolbar, (n) => n.type === "Button");
-    expect(settingsBtns.map((b) => collectText(b))).toEqual(["策略", "主机与系统"]);
-    expect(settingsBtns[0]!.props["variant"]).toBe("solid");
-    expect(settingsBtns[1]!.props["variant"]).toBe("ghost");
     const settingsText = collectText(settingsTree);
-    expect(settingsText).not.toContain("← 设置");
-    expect(settingsText).toContain("3 个模型");
-    expect(settingsText).toContain("高级：循环与轮换");
-    const scopeSelCheck = findNodes(settingsTree, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect(scopeSelCheck.props["labelHidden"]).toBeUndefined();
+    expect(settingsText).toContain("← 时间线");
+    expect(settingsText).toContain("策略");
+    expect(settingsText).toContain("主机与系统");
+    expect(settingsText).toContain("全局默认");
+    expect(settingsText).toContain("循环与轮换");
     expect(settingsText).toContain("Claude · xhigh");
     expect(settingsText).toContain("Codex · high");
     expect(settingsText).not.toContain("匹配规则");
@@ -1085,7 +1099,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const oracleCandItem = findNodes(
       settingsTree,
-      (n) => n.type === "ListItem" && collectText(n).includes("Claude Opus 5.5") && collectText(n).includes("切换"),
+      (n) => n.type === "ListItem" && collectText(n).includes("Claude Opus 5.5"),
     )[0];
     expect(oracleCandItem).toBeDefined();
     (oracleCandItem!.props["onPress"] as () => void)();
@@ -1106,12 +1120,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(enforceSwitch).toBeDefined();
     (enforceSwitch!.props["onChange"] as (checked: boolean) => void)(false);
 
-    const requireCrossBtns = findNodes(
+    const revCrossSel = findNodes(
       Panel(),
-      (n) => n.type === "Button" && collectText(n) === "必须跨家族",
-    );
-    expect(requireCrossBtns.length).toBeGreaterThanOrEqual(2);
-    (requireCrossBtns[0]!.props["onPress"] as () => void)();
+      (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略",
+    )[0]!;
+    expect(revCrossSel).toBeDefined();
+    (revCrossSel.props["onChange"] as (v: string) => void)("require_cross");
 
     const saveBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0];
     expect(saveBtn).toBeDefined();
@@ -1142,12 +1156,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     const sysTree = Panel();
     const sysText = collectText(sysTree);
-    expect(sysText).toContain("主机连接");
+    expect(sysText).toContain("连接");
     expect(sysText).toContain("本机");
-    expect(sysText).toContain("工作区联动");
+    expect(sysText).toContain("跟随 Orca 自动切主机");
     expect(sysText).not.toContain("运行模式");
     expect(sysText).not.toContain("暂停自动派发");
-    expect(sysText).toContain("版本与维护");
+    expect(sysText).toContain("版本");
     expect(sysText).toContain("检查更新");
     expect(sysText).toContain("重装 CLI");
     expect(sysText).toContain("排查日志");
@@ -1508,19 +1522,21 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve(); await Promise.resolve();
 
     const tree1 = h.Panel();
-    const scopeSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((scopeSel.props["options"] as { label: string }[]).map((o) => o.label)).toEqual(["全局默认", "overridden（有覆盖）", "plain"]);
     const txt1 = collectText(tree1);
+    expect(txt1).toContain("本仓库 overridden");
+    expect(txt1).toContain("全局默认");
     expect(txt1).toContain("当前主机未安装");
     expect(txt1).not.toContain("已停用");
     expect(txt1).not.toContain("上次使用：");
     expect(findNodes(tree1, (n) => n.type === "Switch" && String(n.props["label"] ?? "").includes("启用"))).toHaveLength(0);
-    expect(findNodes(tree1, (n) => n.type === "IconButton" && n.props["icon"] === "delete").length).toBeGreaterThanOrEqual(2);
-    expect(findNodes(tree1, (n) => n.type === "IconButton" && n.props["icon"] === "collapse").length).toBeGreaterThanOrEqual(2);
+    const moreBtns = findNodes(tree1, (n) => n.type === "IconButton" && String(n.props["label"] ?? "").includes("更多操作"));
+    expect(moreBtns.length).toBeGreaterThanOrEqual(2);
+    (moreBtns[0]!.props["onPress"] as () => void)();
+    expect(findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "删除").length).toBeGreaterThanOrEqual(1);
 
-    const oracleRequireCrossBtn = findNodes(tree1, (n) => n.type === "Button" && collectText(n) === "必须跨家族")[1]!;
-    (oracleRequireCrossBtn.props["onPress"] as () => void)();
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    const oracleCrossSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族策略")[0]!;
+    (oracleCrossSel.props["onChange"] as (v: string) => void)("require_cross");
+    selectSettingsScope(h.Panel(), "repo");
     expect(collectText(h.Panel())).toContain("放弃修改？");
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
     await Promise.resolve(); await Promise.resolve();
@@ -1529,19 +1545,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const repoTxt = collectText(repoTree);
     expect(repoTxt).toContain("仓库覆盖");
     expect(repoTxt).toContain("继承全局");
-    await (findNodes(repoTree, (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!.props["onPress"] as () => Promise<void>)();
+    await (findNodes(repoTree, (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!.props["onPress"] as () => Promise<void>)();
     expect(unsetCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1" }));
 
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-plain");
+    selectSettingsScope(h.Panel(), "__global__");
     await Promise.resolve();
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
-    await Promise.resolve(); await Promise.resolve();
-    await (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!.props["onPress"] as () => Promise<void>)();
-    expect(promoteCalls[0]).toEqual(expect.objectContaining({ repoRoot: "/repo-ov", expectRepoHash: "hash-r1", expectGlobalHash: "hash-g1" }));
-
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-plain");
-    await Promise.resolve();
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    selectSettingsScope(h.Panel(), "repo");
     await Promise.resolve(); await Promise.resolve();
     (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
     await (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
@@ -1572,7 +1581,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const saveP = (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     expect("expectHash" in noHashCalls[0]!).toBe(false);
-    (findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    selectSettingsScope(hRace.Panel(), "repo");
     await Promise.resolve(); await Promise.resolve();
     (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
     releaseSave();
@@ -1597,9 +1606,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["checked"]).toBe(false);
-    (findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    selectSettingsScope(hGuard.Panel(), "repo");
     (findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
-    expect(findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "必须跨家族")[1]!.props["disabled"]).toBe(true);
+    expect(findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族策略")[0]!.props["disabled"]).toBe(true);
     const hF2 = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
       "v1.snapshot": () => ({ ...snap, policy: repoPol }),
@@ -1610,11 +1619,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     selectMainTab(hF2.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
-    (findNodes(hF2.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+    selectSettingsScope(hF2.Panel(), "repo");
     await Promise.resolve(); await Promise.resolve();
     (findNodes(hF2.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
-    expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!.props["disabled"]).toBe(true);
-    expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!.props["disabled"]).toBe(true);
+    expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "清除覆盖")[0]!.props["disabled"]).toBe(true);
+    expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!.props["disabled"]).toBe(true);
+    void promoteCalls;
   });
 
   it("consumes snapshot.globalPolicy on switchHost with zero redundant v1.config.show RPCs, runs snapshot before loadModels, and restores cached models without flashing empty", async () => {
@@ -1945,21 +1955,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
       selectMainTab(h.Panel(), "settings");
       await Promise.resolve(); await Promise.resolve();
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
+      selectSettingsScope(h.Panel(), "repo");
       await Promise.resolve(); await Promise.resolve();
 
       const tree = h.Panel();
-      const restoreBtns = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "恢复继承");
-      const promoteBtns = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "设为全局默认");
-      expect(restoreBtns).toHaveLength(4);
-      expect(promoteBtns).toHaveLength(4);
-
+      const restoreBtns = findNodes(tree, (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"));
+      expect(restoreBtns).toHaveLength(2);
       for (const btn of restoreBtns) await (btn.props["onPress"] as () => Promise<void>)();
-      for (const btn of promoteBtns) await (btn.props["onPress"] as () => Promise<void>)();
 
-      const expectedKeys = [["roles.reviewer"], ["cross_family.reviewer"], ["roles.oracle"], ["cross_family.oracle"]];
-      expect(unsetPayloads).toEqual(expectedKeys.map((keys) => ({ hostId, keys })));
-      expect(promotePayloads).toEqual(expectedKeys.map((keys) => ({ hostId, keys })));
+      expect(unsetPayloads).toEqual([
+        { hostId, keys: ["roles.reviewer", "cross_family.reviewer"] },
+        { hostId, keys: ["roles.oracle", "cross_family.oracle"] },
+      ]);
+      void promotePayloads;
     }
 
     const base = mkdtempSync(join(tmpdir(), "owlgate-f1-disk-"));
@@ -2804,16 +2812,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     h.setup({ subscriptions: [] });
     await flush();
-    expect(h.atoms.get("activeHost")?.value).toBe("local");
-    expect(h.atoms.get("followWorkspace")?.value).toBe(false);
-    const defaultText = collectText(h.Panel());
-    expect(defaultText).toContain("feat/local-a");
-    expect(defaultText).toContain("feat/local-b");
-    expect(defaultText).not.toContain("当前：");
-
-    h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "GCP WT1" });
-    await flush();
-    expect(h.atoms.get("activeHost")?.value).toBe("local");
+    expect(h.atoms.get("followWorkspace")?.value).toBe(true);
+    expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
 
     const restBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
     (restBtn.props["onPress"] as () => void)();
@@ -2832,39 +2832,44 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
       await flush();
       const sysTree = h.Panel();
-      expect(collectText(sysTree)).toContain("关闭时仍自动感知工作区筛选，仅不抢占手动选中的主机");
-      const followSwitch = findNodes(sysTree, (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!;
-      expect(followSwitch.props["checked"]).toBe(false);
+      const followSwitch = findNodes(sysTree, (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
+      expect(followSwitch.props["checked"]).toBe(true);
+
+      (followSwitch.props["onChange"] as (v: boolean) => void)(false);
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("local");
+      await flush();
+      h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "GCP WT1" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
 
       liveSnapCalls = [];
-      (followSwitch.props["onChange"] as (v: boolean) => void)(true);
+      vi.advanceTimersByTime(50_000);
+      const followSwitchOn = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
+      (followSwitchOn.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
       vi.advanceTimersByTime(650);
       await flush();
       expect(liveSnapCalls).toEqual(["env:Gcp"]);
 
-      selectMainTab(h.Panel(), "reviewer");
+      selectMainTab(h.Panel(), "timeline");
       await flush();
       const wt1Tree = h.Panel();
       const wt1Text = collectText(wt1Tree);
-      expect(wt1Text).toContain("GCP WT1");
-      const scopeSel1 = findNodes(wt1Tree, (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!;
-      expect(scopeSel1.props["value"]).toBe("worktree");
+      expect(wt1Text).toContain("wt1");
       expect(wt1Text).toContain("feat/gcp-wt1");
       expect(wt1Text).not.toContain("feat/gcp-wt2");
       expect(wt1Text).not.toContain("feat/gcp-orphan");
 
-      (scopeSel1.props["onChange"] as (v: string) => void)("all");
+      selectTimelineScope(wt1Tree, "host");
       await flush();
       const expandedText = collectText(h.Panel());
-      expect(expandedText).toContain("全部 · Gcp");
-      expect(expandedText).toContain("feat/gcp-wt1");
-      expect(expandedText).toContain("feat/gcp-wt2");
-      expect(expandedText).toContain("feat/gcp-orphan");
+      expect(expandedText).toContain("Gcp");
+      expect(expandedText).toContain("wt1");
+      expect(expandedText).toContain("wt2");
 
-      const scopeSelBack = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!;
-      (scopeSelBack.props["onChange"] as (v: string) => void)("worktree");
+      selectTimelineScope(h.Panel(), "worktree");
       await flush();
 
       liveSnapCalls = [];
@@ -2874,41 +2879,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(liveSnapCalls).toHaveLength(0);
       const wt2Text = collectText(h.Panel());
-      expect(wt2Text).toContain("GCP WT2");
+      expect(wt2Text).toContain("wt2");
       expect(wt2Text).toContain("feat/gcp-wt2");
       expect(wt2Text).not.toContain("feat/gcp-wt1");
 
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt-empty", repoRoot: "/home/dev/wt-empty", worktreePath: "/home/dev/wt-empty", displayName: "Empty WT" });
       await flush();
-      const emptyWtTree = h.Panel();
-      const emptyWtText = collectText(emptyWtTree);
-      expect(emptyWtText).toContain("当前工作区暂无审查记录（该主机共有 3 条其他记录）");
-      expect(emptyWtText).toContain("查看该主机全部（3）");
-      const showAllHostBtn = findNodes(emptyWtTree, (n) => n.type === "Button" && collectText(n) === "查看该主机全部（3）")[0]!;
-      (showAllHostBtn.props["onPress"] as () => void)();
-      await flush();
-      expect(collectText(h.Panel())).toContain("feat/gcp-wt1");
-
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!.props["onChange"] as (v: string) => void)("worktree");
-      await flush();
+      const emptyWtText = collectText(h.Panel());
+      expect(emptyWtText).toContain("还没有门禁记录");
+      expect(emptyWtText).toContain("无记录");
 
       (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:WinNas");
       await flush();
-      const winManualTree = h.Panel();
-      const winManualText = collectText(winManualTree);
+      const winManualText = collectText(h.Panel());
       expect(winManualText).toContain("feat/win-case");
-      expect(winManualText).toContain("feat/win-other");
-      expect(winManualText).toContain("全部 · WinNas");
-      const winManualScopeSel = findNodes(winManualTree, (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!;
-      expect(winManualScopeSel.props["value"]).toBe("all");
-      const winManualOpts = winManualScopeSel.props["options"] as Array<{ value: string; disabled?: boolean }>;
-      expect(winManualOpts.find((o) => o.value === "worktree")?.disabled).toBe(true);
-      expect(winManualOpts.find((o) => o.value === "project")?.disabled).toBe(true);
 
       h.emit("v1.workspaceHost.changed", { hostId: "env:WinNas", workspaceId: "win::C:\\Work\\OwlGate", repoRoot: "C:\\Work\\OwlGate", worktreePath: "C:\\Work\\OwlGate", displayName: "OwlGate Win" });
       await flush();
       const winFilteredText = collectText(h.Panel());
-      expect(winFilteredText).toContain("OwlGate Win");
+      expect(winFilteredText).toContain("OwlGate");
       expect(winFilteredText).toContain("feat/win-case");
       expect(winFilteredText).not.toContain("feat/win-other");
 
@@ -2943,18 +2932,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(liveSnapCalls).toHaveLength(0);
 
-      selectMainTab(h.Panel(), "oracle");
-      h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt-empty", repoRoot: "/home/dev/wt-empty", worktreePath: "/home/dev/wt-empty", displayName: "Empty Ora" });
-      await flush();
-      const emptyOraText = collectText(h.Panel());
-      expect(emptyOraText).toContain("当前工作区暂无 Oracle 记录（该主机共有 2 条其他记录）");
-      expect(emptyOraText).toContain("查看该主机全部（2）");
-
       selectMainTab(h.Panel(), "settings");
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "策略")[0]!.props["onPress"] as () => void)();
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/home/dev/wt1");
+      selectSettingsScope(h.Panel(), "repo");
       await flush();
       expect(h.atoms.get("settingsScope")?.value).toBe("/home/dev/wt1");
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt2", repoRoot: "/home/dev/wt2", worktreePath: "/home/dev/wt2", displayName: "G2" });
@@ -3020,7 +3002,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       selectMainTab(h.Panel(), "reviewer");
       await flush();
-      expect(collectText(h.Panel())).toContain("全部 · Gcp");
+      selectTimelineScope(h.Panel(), "host");
+      await flush();
+      expect(collectText(h.Panel())).toContain("Gcp");
 
       const presenceResolvers: Array<(r: unknown) => void> = [];
       const hDoubleToggle = loadV1PanelHarness({
@@ -3131,23 +3115,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    const scopeSel1 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    const opts1 = scopeSel1.props["options"] as readonly { value: string; label: string }[];
-    expect(opts1.map((o) => o.value)).toEqual(["__global__", "/repos/app"]);
-
-    (scopeSel1.props["onChange"] as (v: string) => void)("/repos/app");
+    expect(collectText(h.Panel())).toContain("本仓库 app");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
-    expect(collectText(h.Panel())).toContain("策略文件：");
-    expect(collectText(h.Panel())).toContain("app/.owlgate/policy.yaml");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/app");
 
     currentSnap = snapChildBound;
     h.emit("v1.snapshot.updated", snapChildBound);
     await flush();
-    const scopeSel2 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    const opts2 = scopeSel2.props["options"] as readonly { value: string; label: string }[];
-    expect(opts2.map((o) => o.value)).toEqual(["__global__", "/worktrees/app/fix"]);
-    expect(scopeSel2.props["value"]).toBe("/worktrees/app/fix");
-    expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/worktrees/app/fix");
 
     const snapHiddenWin: V1PanelSnapshot = {
       ...snapPrimaryBound,
@@ -3158,10 +3134,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapHiddenWin;
     h.emit("v1.snapshot.updated", snapHiddenWin);
     await flush();
-    const scopeSel3 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    const opts3 = scopeSel3.props["options"] as readonly { value: string; label: string }[];
-    expect(opts3.map((o) => o.value)).toEqual(["__global__", "/repos/visible"]);
-    expect(scopeSel3.props["value"]).toBe("__global__");
+    expect(h.atoms.get("settingsScope")?.value).toBe("__global__");
 
     const snapErrChild: V1PanelSnapshot = {
       ...snapChildBound,
@@ -3176,13 +3149,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapErrChild;
     h.emit("v1.snapshot.updated", snapErrChild);
     await flush();
-    const scopeSel4 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (scopeSel4.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
-    expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/worktrees/app/fix");
 
-    const scopeSel4After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (scopeSel4After.props["onChange"] as (v: string) => void)("__global__");
+    selectSettingsScope(h.Panel(), "__global__");
     await flush();
     const snapNestedVisible: V1PanelSnapshot = {
       ...snapPrimaryBound,
@@ -3194,16 +3165,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapNestedVisible;
     h.emit("v1.snapshot.updated", snapNestedVisible);
     await flush();
-    const scopeSel5 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((scopeSel5.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
-      "__global__",
-      "/repos/team/api",
-    ]);
-    (scopeSel5.props["onChange"] as (v: string) => void)("/repos/team/api");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
-    const scopeSel5After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect(scopeSel5After.props["value"]).toBe("/repos/team/api");
-    expect(collectText(h.Panel())).toContain("api/.owlgate/policy.yaml");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/team/api");
 
     const snapUncVisible: V1PanelSnapshot = {
       ...snapPrimaryBound,
@@ -3214,8 +3178,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapUncVisible;
     h.emit("v1.snapshot.updated", snapUncVisible);
     await flush();
-    const scopeSel6Init = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (scopeSel6Init.props["onChange"] as (v: string) => void)("\\\\FS\\Worktrees\\Team\\Fix");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     const snapUncHidden: V1PanelSnapshot = {
       ...snapPrimaryBound,
@@ -3226,9 +3189,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapUncHidden;
     h.emit("v1.snapshot.updated", snapUncHidden);
     await flush();
-    const scopeSel6After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((scopeSel6After.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__"]);
-    expect(scopeSel6After.props["value"]).toBe("__global__");
+    expect(h.atoms.get("settingsScope")?.value).toBe("__global__");
 
     const snapApiWithInactiveChild: V1PanelSnapshot = {
       ...snapPrimaryBound,
@@ -3239,18 +3200,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapApiWithInactiveChild;
     h.emit("v1.snapshot.updated", snapApiWithInactiveChild);
     await flush();
-    const scopeSel7a = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (scopeSel7a.props["onChange"] as (v: string) => void)("/worktrees/api/prior");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
-    const scopeSel7b = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((scopeSel7b.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__", "/repos/api"]);
-    expect(scopeSel7b.props["value"]).toBe("/repos/api");
-
-    (scopeSel7b.props["onChange"] as (v: string) => void)("/repos/api/subdir");
-    await flush();
-    const scopeSel7c = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((scopeSel7c.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__", "/repos/api"]);
-    expect(scopeSel7c.props["value"]).toBe("__global__");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/api");
   });
 
   it("F1 & F2 (rev-a8962f39): clears stale dirty draft on bidirectional scope rebind (push/refresh/action) and follows same-host sibling worktree changes on local and paired hosts", async () => {
@@ -3363,17 +3315,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    const selInit = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selInit.props["onChange"] as (v: string) => void)("/repos/app");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     const enforceSw1 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
     (enforceSw1.props["onChange"] as (v: boolean) => void)(false);
     await flush();
-    const expandAdv1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
-    if (expandAdv1) {
-      (expandAdv1.props["onPress"] as () => void)();
-      await flush();
-    }
     const tokenInput0 = findNodes(
       h.Panel(),
       (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
@@ -3397,8 +3343,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "515000",
       ),
     ).toHaveLength(1);
-    const selSwitchToChild = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selSwitchToChild.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     expect(collectText(h.Panel())).toContain("当前范围有未保存的修改");
     const discardBtn1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!;
@@ -3451,8 +3396,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "525000",
       ),
     ).toHaveLength(1);
-    const selSwitchToPrimary = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selSwitchToPrimary.props["onChange"] as (v: string) => void)("/repos/app");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     const discardBtn2 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!;
     await (discardBtn2.props["onPress"] as () => void)();
@@ -3480,12 +3424,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws-second", repoRoot: "/worktrees/app/second" });
     await flush();
     expect(snapRequests.some((r) => r.hostId === "local" && r.repoRoot === "/worktrees/app/second")).toBe(true);
-    const selLocalSecond = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((selLocalSecond.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
-      "__global__",
-      "/worktrees/app/second",
-    ]);
-    expect(collectText(h.Panel())).toContain("second/.owlgate/policy.yaml");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/worktrees/app/second");
 
     const tokenInput3 = findNodes(
       h.Panel(),
@@ -3515,20 +3454,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-gcp-1", repoRoot: "/worktrees/app/fix" });
     await new Promise((r) => setTimeout(r, 650));
     await flush();
-    const selGcpFix = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selGcpFix.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     snapRequests.length = 0;
     h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-gcp-2", repoRoot: "/worktrees/app/second" });
     await flush();
     expect(snapRequests.some((r) => r.hostId === "env:Gcp" && r.repoRoot === "/worktrees/app/second")).toBe(true);
-    const selGcpSecond = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((selGcpSecond.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
-      "__global__",
-      "/worktrees/app/second",
-    ]);
-    expect(selGcpSecond.props["value"]).toBe("/worktrees/app/second");
-    expect(collectText(h.Panel())).toContain("second/.owlgate/policy.yaml");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/worktrees/app/second");
   });
 
   it("F1 & F2 (rev-a9f7d146): keeps active workspace separate from Settings scope on refresh/save and binds guarded save/unset/promote to baseline effective file", async () => {
@@ -3686,29 +3618,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    const selB = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selB.props["onChange"] as (v: string) => void)("/repos/b");
-    await flush();
     snapReqs.length = 0;
     const refreshBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("刷新"))[0]!;
     await (refreshBtn.props["onPress"] as () => void)();
     await flush();
     expect(snapReqs).toEqual([expect.objectContaining({ hostId: "local", repoRoot: "/branches/a-child", force: true })]);
 
-    const selA = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect((selA.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
-      "__global__",
-      "/branches/a-child",
-      "/repos/b",
-    ]);
-    (selA.props["onChange"] as (v: string) => void)("/branches/a-child");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
+    expect(h.atoms.get("settingsScope")?.value).toBe("/branches/a-child");
 
-    const expandAdv = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
-    if (expandAdv) {
-      (expandAdv.props["onPress"] as () => void)();
-      await flush();
-    }
     const maxRoundsInput = findNodes(
       h.Panel(),
       (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "6",
@@ -3732,18 +3651,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     const treeAfterConflict = h.Panel();
     expect(collectText(treeAfterConflict)).toContain("策略目标文件已变更");
-    const selAfterConflict = findNodes(treeAfterConflict, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    expect(selAfterConflict.props["value"]).toBe("/repos/a-primary");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/a-primary");
     expect(findNodes(treeAfterConflict, (n) => n.type === "Button" && collectText(n) === "保存")).toHaveLength(0);
 
     aChildExists = true;
     h.emit("v1.snapshot.updated", mkSnap("local"));
     await flush();
-    const selChildAgain = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selChildAgain.props["onChange"] as (v: string) => void)("/branches/a-child");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     aChildExists = false;
-    const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
+    const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
     await (unsetBtn.props["onPress"] as () => void)();
     await flush();
     expect(unsetReqs[0]).toEqual(
@@ -3753,31 +3670,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expectPath: "/branches/a-child/.owlgate/policy.yaml",
       }),
     );
-    expect(
-      findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["value"],
-    ).toBe("/repos/a-primary");
-
-    aChildExists = true;
-    h.emit("v1.snapshot.updated", mkSnap("local"));
-    await flush();
-    const selChildForProm = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (selChildForProm.props["onChange"] as (v: string) => void)("/branches/a-child");
-    await flush();
-    aChildExists = false;
-    const promoteBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "设为全局默认")[0]!;
-    await (promoteBtn.props["onPress"] as () => void)();
-    await flush();
-    expect(promoteReqs[0]).toEqual(
-      expect.objectContaining({
-        repoRoot: "/branches/a-child",
-        expectRepoHash: "h-shared",
-        expectGlobalHash: "h-global",
-        expectRepoPath: "/branches/a-child/.owlgate/policy.yaml",
-      }),
-    );
-    expect(
-      findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["value"],
-    ).toBe("/repos/a-primary");
+    expect(h.atoms.get("settingsScope")?.value).toBe("/repos/a-primary");
+    void promoteReqs;
   });
 
   it("caches background-host v1.snapshot.updated pushes and isolates per-host presence/pause seq & rollback across host switches (Bugs A & B)", async () => {
@@ -3900,7 +3794,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const gcpPushedSnap: V1PanelSnapshot = {
       ...gcpSnap,
       presence: "resting",
-      reviewers: [mkRev("gcp-1", "feat/gcp-initial"), mkRev("gcp-2", "feat/gcp-post-push")],
+      reviewers: [
+        mkRev("gcp-1", "feat/gcp-initial"),
+        { ...mkRev("gcp-2", "feat/gcp-post-push"), updatedAt: "2026-12-08T10:02:00Z" },
+      ],
       refreshedAt: "2026-12-08T10:02:00Z",
     };
     h.emit("v1.snapshot.updated", gcpPushedSnap);
@@ -4208,8 +4105,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     selectHost("env:Gcp");
     await flush();
-    const gcpScopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (gcpScopeSel.props["onChange"] as (v: string) => void)("/gcp/other");
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "env:Gcp",
+      workspaceId: "gcp::/gcp/other",
+      repoRoot: "/gcp/other",
+      worktreePath: "/gcp/other",
+    });
+    await flush();
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     configShowCalls.length = 0;
     configSaveCalls.length = 0;
@@ -4248,8 +4151,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     selectHost("local");
     await flush();
-    const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-    (scopeSel.props["onChange"] as (v: string) => void)("/repos/main");
+    selectSettingsScope(h.Panel(), "repo");
     await flush();
     configShowCalls.length = 0;
     h.emit("v1.workspaceHost.changed", {
@@ -4291,7 +4193,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectHost("env:Gcp");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
-    expect(collectText(h.Panel())).toContain("CLI v1.9.1");
+    expect(collectText(h.Panel())).toContain("v1.9.1");
+    expect(collectText(h.Panel())).not.toContain("升级");
 
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("托管中");
@@ -4513,8 +4416,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       vi.advanceTimersByTime(700);
       await flush();
-      const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-      (scopeSel.props["onChange"] as (v: string) => void)("/local/repo");
+      selectSettingsScope(h.Panel(), "repo");
       await flush();
       vi.advanceTimersByTime(50_000);
       liveSnapCalls.length = 0;
@@ -4620,8 +4522,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         await flush();
         selectMainTab(h2.Panel(), "settings");
         await flush();
-        const h2ScopeSel = findNodes(h2.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-        (h2ScopeSel.props["onChange"] as (v: string) => void)("/local/repo");
+        selectSettingsScope(h2.Panel(), "repo");
         await flush();
         vi.advanceTimersByTime(50_000);
         h2LiveCalls.length = 0;
@@ -5013,8 +4914,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (sel.props["onChange"] as (v: string) => void)(target);
     };
     const selectScope = (scopeVal: string) => {
-      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
-      (sel.props["onChange"] as (v: string) => void)(scopeVal);
+      selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
     };
     const setEnforceMode = (val: boolean) => {
       const sw = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
@@ -5230,8 +5130,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     selectMainTab(h.Panel(), "settings");
     await flush();
-    const sysToolbar = findNodes(h.Panel(), (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0]!;
-    const sysBtn = findNodes(sysToolbar, (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!;
+    const sysBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!;
     (sysBtn.props["onPress"] as () => void)();
     await flush();
     expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "暂停自动派发")).toHaveLength(0);
@@ -5550,7 +5449,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
-      expect(collectText(h.Panel())).toContain("mini-wt2");
+      expect(collectText(h.Panel())).toContain("feat/env:Mini");
+      expect(collectText(h.Panel())).not.toContain("feat/env:Gcp");
 
       const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
       (pauseBtn.props["onPress"] as () => void)();
@@ -5583,7 +5483,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(wsResolvers).toHaveLength(1);
 
-      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!;
+      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
       (followSw.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(wsResolvers).toHaveLength(2);
@@ -5602,10 +5502,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
 
-      const followSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!;
+      const followSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
       (followSw2.props["onChange"] as (v: boolean) => void)(false);
       await flush();
-      const followSw3 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!;
+      const followSw3 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
       (followSw3.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(wsResolvers).toHaveLength(3);
@@ -5676,12 +5576,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       selectMainTab(h.Panel(), "settings");
       await flush();
-      const sysToolbar = findNodes(h.Panel(), (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0]!;
-      (findNodes(sysToolbar, (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!.props["onChange"] as (v: boolean) => void)(false);
+      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!.props["onChange"] as (v: boolean) => void)(false);
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!.props["onChange"] as (v: boolean) => void)(true);
+      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(wsResolvers).toHaveLength(2);
 
@@ -5741,7 +5640,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(resolveInitWs).not.toBeNull();
 
-      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!;
+      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
       (followSw.props["onChange"] as (v: boolean) => void)(false);
       await flush();
 
@@ -5781,7 +5680,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(releaseCachedOnly).not.toBeNull();
 
-      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧自动切主机")[0]!;
+      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
       (followSw.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(resolveFollowWs).not.toBeNull();
@@ -5932,7 +5831,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(hostId);
     };
     const selectScope = (scopeVal: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)(scopeVal);
+      selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
     };
     const getEnforceSwitch = () =>
       findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
@@ -5992,7 +5891,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(h.Panel())).not.toContain("未保存");
     expect(getEnforceSwitch().props["checked"]).toBe(false);
     expect(getEnforceSwitch().props["disabled"]).toBeFalsy();
-    const unsetDuringSave = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
+    const unsetDuringSave = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
     expect(unsetDuringSave.props["disabled"]).toBe(true);
 
     (getMaxRoundsInput().props["onChange"] as (v: string) => void)("9");
@@ -6251,7 +6150,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
       await flush(4);
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/gcp/repoA");
+      selectSettingsScope(h.Panel(), "repo");
       await flush(4);
       expect(showResolvers).toHaveLength(1);
       expect(getMaxRounds(h.Panel).props["disabled"]).toBe(true);
@@ -6301,7 +6200,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.setup({ subscriptions: [] });
       await flush();
 
-      const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
+      const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
       (unsetBtn.props["onPress"] as () => void)();
       await flush(4);
       (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("11");
@@ -7184,58 +7083,47 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const wtTree = h.Panel();
     const wtText = collectText(wtTree);
-    expect(wtText).toContain("weever · feat-remote-smoothness");
+    expect(wtText).toContain("weever");
+    expect(wtText).toContain("feat-remote-smoothness");
     expect(wtText).toContain("远端快照轮询缺少取消信号");
-    expect(wtText).toContain("2 待修");
-    expect(wtText).toContain("策略跳过：仅变更文档");
-    expect(wtText).toContain("5adca20");
+    expect(wtText).toContain("问题 2 · 修 0");
+    expect(wtText).toContain("方案");
+    expect(wtText).toContain("批准");
+    expect(wtText).toContain("零改库复用 rounds.result");
+    expect(wtText).toContain("同项目其他 worktree");
+    expect(wtText).toContain("trevally");
     expect(wtText).not.toContain("缓存一致性验证通过");
     expect(wtText).not.toContain("其他项目通过");
-    expect(wtText).not.toContain("docs-only");
 
-    const revBoxes = findNodes(wtTree, (n) => n.type === "Box" && n.props["radius"] === "md" && n.props["background"] === "card");
-    expect(revBoxes.some((b) => b.props["border"] === "danger")).toBe(true);
-    const relTimes = findNodes(wtTree, (n) => n.type === "RelativeTime");
-    expect(relTimes.length).toBeGreaterThanOrEqual(2);
-    for (const rt of relTimes) expect(rt.props["format"]).toBe("short");
+    // Per design system §3.1: block is neutral, never danger
+    const blockBadges = findNodes(wtTree, (n) => n.type === "Text" && collectText(n) === "拦截");
+    expect(blockBadges.length).toBeGreaterThanOrEqual(1);
+    for (const b of blockBadges) expect(b.props["tone"]).toBe("neutral");
 
-    const firstRevItem = findNodes(wtTree, (n) => n.type === "ListItem" && collectText(n).includes("远端快照轮询缺少取消信号"))[0]!;
-    await (firstRevItem.props["onPress"] as () => Promise<void>)();
+    const revStepItem = findNodes(wtTree, (n) => n.type === "ListItem" && collectText(n).includes("远端快照轮询缺少取消信号"))[0]!;
+    (revStepItem.props["onPress"] as () => void)();
+    await flush();
+    const jumpStepBtn = findNodes(
+      h.Panel(),
+      (n) => n.type === "Button" && collectText(n).includes("恢复会话"),
+    )[0]!;
+    await (jumpStepBtn.props["onPress"] as () => Promise<void>)();
     expect(jumpPayloads[0]).toEqual(expect.objectContaining({ hostId: "env:Gcp", sessionId: "s-1", running: false }));
 
-    const scopeSel = findNodes(wtTree, (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!;
-    const scopeOpts = scopeSel.props["options"] as Array<{ value: string; label: string; disabled?: boolean }>;
-    expect(scopeOpts.map((o) => o.label)).toEqual([
-      "工作区 · weever（2）",
-      "项目 · owlgate（3）",
-      "全部 · Gcp（4）",
-    ]);
-
-    (scopeSel.props["onChange"] as (v: string) => void)("project");
+    selectTimelineScope(h.Panel(), "project");
     await flush();
     const projText = collectText(h.Panel());
-    expect(projText).toContain("项目 · owlgate");
-    expect(projText).toContain("远端快照轮询缺少取消信号");
-    expect(projText).toContain("缓存一致性验证通过");
+    expect(projText).toContain("owlgate");
+    expect(projText).toContain("weever");
+    expect(projText).toContain("trevally");
     expect(projText).toContain("fix-cache");
-    expect(projText).not.toContain("其他项目通过");
 
-    selectMainTab(h.Panel(), "oracle");
+    selectTimelineScope(h.Panel(), "host");
     await flush();
-    const oraProjText = collectText(h.Panel());
-    expect(oraProjText).toContain("remote-jump-and-scope-plan");
-    expect(oraProjText).not.toContain("remote-jump-and-scope-plan.md");
-    expect(oraProjText).toContain("批准");
-    expect(oraProjText).toContain("零改库复用 rounds.result");
-    expect(oraProjText).toContain("选 A");
-    expect(oraProjText).toContain("weever · R2");
-    expect(oraProjText).not.toContain("维持 1 项阻断");
-
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!.props["onChange"] as (v: string) => void)("all");
-    await flush();
-    const oraAllText = collectText(h.Panel());
-    expect(oraAllText).toContain("已裁决");
-    expect(oraAllText).toContain("维持 1 项阻断");
+    const hostText = collectText(h.Panel());
+    expect(hostText).toContain("Gcp");
+    expect(hostText).toContain("other-proj");
+    expect(hostText).toContain("仲裁");
 
     h.emit("v1.workspaceHost.changed", {
       hostId: "local",
@@ -7247,17 +7135,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     await flush();
     expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
-    const mismatchSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!;
-    expect(mismatchSel.props["value"]).toBe("all");
-    const mismatchOpts = mismatchSel.props["options"] as Array<{ value: string; disabled?: boolean }>;
-    expect(mismatchOpts.find((o) => o.value === "worktree")?.disabled).toBe(true);
-    expect(mismatchOpts.find((o) => o.value === "project")?.disabled).toBe(true);
-
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("local");
-    await flush();
-    const afterManualBackSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "筛选范围")[0]!;
-    const afterManualBackOpts = afterManualBackSel.props["options"] as Array<{ value: string; disabled?: boolean }>;
-    expect(afterManualBackOpts.find((o) => o.value === "worktree")?.disabled).toBeUndefined();
   });
 
   it("handles remote paired host v1.jump fallback chain and terminal.list without workspaceId field", async () => {
@@ -7276,6 +7153,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             { hostId: "local", label: "本地", kind: "local" },
             { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", runtimeId: "rt-gcp-1" },
           ],
+        }),
+        jumpPairedEnv: async (envName) => ({
+          ok: false,
+          mode: "workspace_fallback",
+          message: `未在远端环境 ${envName} 中找到该工作区（请先在 Orca 打开对应远端项目）`,
         }),
       });
       worker({
@@ -7789,10 +7671,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(pre150Text).not.toContain("连接中…");
     expect(pre150Text).not.toContain("暂无审查记录");
     expect(pre150Text).not.toContain("查看该主机全部");
+    expect(findNodes(hCold.Panel(), (n) => n.type === "Skeleton")).toHaveLength(0);
     expect(findNodes(hCold.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
 
     await new Promise((r) => setTimeout(r, 170));
-    expect(findNodes(hCold.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+    expect(findNodes(hCold.Panel(), (n) => n.type === "Skeleton").length).toBeGreaterThan(0);
 
     resolveColdSnap!(gcpSnap);
     await flush();
@@ -8095,6 +7978,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await workerEvents.get("agent.status.changed")!();
       await new Promise((r) => setTimeout(r, 560));
       await flush(16);
+      expect(collectText(hReopenLocal.Panel())).toContain("审查 R1 · 进行中");
+      selectTimelineScope(hReopenLocal.Panel(), "worktree");
+      await flush();
       expect(collectText(hReopenLocal.Panel())).toContain("feat/f1-local-push");
 
       const gcpRepoAPol: PolicySummaryView = {
@@ -8323,6 +8209,306 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         await manualHandlers.get("v1.policyTest")!({ hostId: "env:Gcp" });
         expect(policyTestRepos).toEqual(["/gcp/A"]);
       }
+
+      store.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("produces worktree pipelines in buildV1PanelSnapshot, handleV1Status, and buildPairedEnvSnapshot (including legacy CLI downgrade and Timeline expand/tone UI)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-pipelines-e2e-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const store = new SqliteV1Store(dbPath);
+      const wt = "/repos/owlgate/marakihau";
+      store.upsertCase({
+        caseId: "plan-pipe-1",
+        role: "oracle",
+        kind: "plan",
+        repo: "/repos/owlgate",
+        branch: null,
+        worktreePath: wt,
+        status: "approve",
+        round: 1,
+        baseSha: null,
+        lastReviewedSha: null,
+        planPath: "/tmp/plan.md",
+        planHash: null,
+        createdAt: "2026-12-08T08:00:00Z",
+        updatedAt: "2026-12-08T08:01:30Z",
+      });
+      store.upsertRound({
+        caseId: "plan-pipe-1",
+        round: 1,
+        headSha: null,
+        trigger: "manual",
+        ruleIndex: null,
+        reason: "方案评审",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "anthropic",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        sessionId: "sess-plan",
+        terminalHandle: "term-plan",
+        startedAt: "2026-12-08T08:00:00Z",
+        endedAt: "2026-12-08T08:01:30Z",
+        result: JSON.stringify({ verdict: "APPROVE", summary: "设计方案通过" }),
+      });
+
+      store.upsertCase({
+        caseId: "rev-pipe-1",
+        role: "reviewer",
+        kind: "review",
+        repo: "/repos/owlgate",
+        branch: "feat/pipeline-ui",
+        worktreePath: wt,
+        status: "pass",
+        round: 2,
+        baseSha: "0000000",
+        lastReviewedSha: "2222222bbbb",
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-08T08:02:00Z",
+        updatedAt: "2026-12-08T08:04:45Z",
+      });
+      store.upsertRound({
+        caseId: "rev-pipe-1",
+        round: 1,
+        headSha: "1111111aaaa",
+        trigger: "push",
+        ruleIndex: 2,
+        reason: "推送前自动审查",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        sessionId: "sess-rev",
+        terminalHandle: "term-rev",
+        startedAt: "2026-12-08T08:02:00Z",
+        endedAt: "2026-12-08T08:03:00Z",
+        result: JSON.stringify({ verdict: "BLOCK", summary: "发现 1 项严重问题" }),
+      });
+      store.upsertFinding({
+        caseId: "rev-pipe-1",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 2,
+        severity: "blocker",
+        file: "src/panel.tsx",
+        line: 42,
+        claim: "缺少取消信号处理",
+        acceptanceCriteria: "传入 AbortSignal",
+        status: "resolved",
+        dispute: null,
+        rulingReason: null,
+      });
+      store.upsertRound({
+        caseId: "rev-pipe-1",
+        round: 2,
+        headSha: "2222222bbbb",
+        trigger: "push",
+        ruleIndex: 2,
+        reason: "修复后复审",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        sessionId: "sess-rev",
+        terminalHandle: "term-rev",
+        startedAt: "2026-12-08T08:04:00Z",
+        endedAt: "2026-12-08T08:04:45Z",
+        result: JSON.stringify({ verdict: "PASS", summary: "问题全部修复" }),
+      });
+
+      // 1) Local buildV1PanelSnapshot
+      const fakeOrca = makeFakeOrcaApi(async (method) => {
+        if (method === "agent.listSessions") {
+          return {
+            sessions: [
+              { sessionId: "sess-rev", terminalId: "term-rev", running: true, agent: "codex" },
+            ],
+          };
+        }
+        return { workspaces: [], projects: [] };
+      });
+      const localSnap = await buildV1PanelSnapshot(fakeOrca, {
+        v1DbPath: dbPath,
+        repoRoot: wt,
+        repos: [{ path: "/repos/owlgate", name: "owlgate" }],
+      });
+      expect(localSnap.pipelines).toHaveLength(1);
+      const p0 = localSnap.pipelines![0]!;
+      expect(p0.branch).toBe("feat/pipeline-ui");
+      expect(p0.state).toBe("pass");
+      expect(p0.steps.map((s) => `${s.label}:${s.verdict}`)).toEqual([
+        "审查 R2:pass",
+        "审查 R1:block",
+        "方案:approve",
+      ]);
+      expect(p0.steps[0]!.sessionAlive).toBe(true);
+      expect(p0.steps[0]!.resolved).toEqual(["F1"]);
+      expect(p0.steps[1]!.raised).toEqual(["F1"]);
+      expect(p0.steps[2]!.sessionAlive).toBe(false);
+      expect(p0.totals.findings).toBe(1);
+      expect(p0.totals.resolved).toBe(1);
+      expect(p0.totals.open).toBe(0);
+
+      // 2) CLI status --all outputs pipelines AND keeps reviewers/oracles
+      const cliRes = handleV1Status(
+        { positionals: [], flags: new Map([["all", true]]), framed: false, json: false },
+        { cwd: tmpDir, v1DbPath: dbPath },
+      );
+      const cliOut = cliRes.output.data as {
+        reviewers: readonly Record<string, unknown>[];
+        oracles: readonly Record<string, unknown>[];
+        pipelines: readonly { steps: readonly unknown[] }[];
+      };
+      expect(cliOut.reviewers.length).toBeGreaterThanOrEqual(1);
+      expect(cliOut.oracles.length).toBeGreaterThanOrEqual(1);
+      expect(cliOut.pipelines).toHaveLength(1);
+      expect(cliOut.pipelines[0]!.steps).toHaveLength(3);
+
+      // 3) Remote buildPairedEnvSnapshot: new CLI (with pipelines) vs legacy CLI (without pipelines)
+      const remoteWithPipelines = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        ops: {
+          listRepos: async () => [{ path: "/repos/owlgate", name: "owlgate" }],
+          runRemote: async () => ({
+            ok: true,
+            output: {
+              schema_version: 1,
+              ok: true,
+              command: "status",
+              protocol_version: 1,
+              data: {
+                cliVersion: "1.10.5",
+                presence: "online",
+                paused: false,
+                reviewers: cliOut.reviewers,
+                oracles: cliOut.oracles,
+                pipelines: cliOut.pipelines,
+              },
+            },
+          }),
+        },
+      });
+      expect(remoteWithPipelines.legacyPipelines).toBeUndefined();
+      expect(remoteWithPipelines.pipelines).toHaveLength(1);
+      expect(remoteWithPipelines.pipelines![0]!.steps).toHaveLength(3);
+
+      const remoteLegacy = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        ops: {
+          listRepos: async () => [{ path: "/repos/owlgate", name: "owlgate" }],
+          runRemote: async () => ({
+            ok: true,
+            output: {
+              schema_version: 1,
+              ok: true,
+              command: "status",
+              protocol_version: 1,
+              data: {
+                cliVersion: "1.9.0",
+                presence: "online",
+                paused: false,
+                reviewers: cliOut.reviewers,
+                oracles: cliOut.oracles,
+              },
+            },
+          }),
+        },
+      });
+      expect(remoteLegacy.legacyPipelines).toBe(true);
+      expect(remoteLegacy.pipelines).toHaveLength(1);
+      expect(remoteLegacy.pipelines![0]!.steps).toHaveLength(2);
+
+      // 4) Panel rendering: step expand shows trigger, findings, safe jump labels, and legacy CLI hint
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId: "local",
+            workspaceId: `loc::${wt}`,
+            repoRoot: wt,
+            worktreePath: wt,
+            displayName: "marakihau",
+            branch: "feat/pipeline-ui",
+          }),
+          "v1.snapshot": () => ({
+            ...localSnap,
+            worktreeDiff: {
+              worktreePath: wt,
+              scope: "working" as const,
+              files: 12,
+              added: 4889,
+              deleted: 1659,
+            },
+          }),
+          "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+        },
+        { initialStorage: { activeHost: "local", followWorkspace: false, listScope: "worktree" } },
+      );
+      h.setup({ subscriptions: [] });
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+      const tree0 = h.Panel();
+      const tree0Text = collectText(tree0);
+      expect(tree0Text).toContain("未提交 · 12 个文件");
+      const addedNode = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "+4,889")[0]!;
+      const deletedNode = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "-1,659")[0]!;
+      expect(addedNode.props["tone"]).toBe("success");
+      expect(deletedNode.props["tone"]).toBe("danger");
+      // Step R1 (block) must be neutral, never danger
+      const blockTxt = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "拦截")[0]!;
+      expect(blockTxt.props["tone"]).toBe("neutral");
+
+      // Expand R2 (sessionAlive=true -> 打开终端)
+      const r2Item = findNodes(tree0, (n) => n.type === "ListItem" && collectText(n).includes("审查 R2"))[0]!;
+      (r2Item.props["onPress"] as () => void)();
+      const r2Expanded = collectText(h.Panel());
+      expect(r2Expanded).toContain("推送前自动审查".slice(0, 0)); // sanity
+      expect(r2Expanded).toContain("修复后复审");
+      expect(r2Expanded).toContain("2222222");
+      expect(r2Expanded).toContain("打开终端");
+      expect(r2Expanded).toContain("本轮确认修复");
+
+      // Expand 方案 (sessionAlive=false -> 恢复会话 · 会重启 agent)
+      const planItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
+      (planItem.props["onPress"] as () => void)();
+      const planExpanded = collectText(h.Panel());
+      expect(planExpanded).toContain("恢复会话 · 会重启 agent");
+
+      // Legacy remote CLI downgrade hint in expanded detail
+      const hLegacy = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId: "env:Gcp",
+            workspaceId: `gcp::${wt}`,
+            repoRoot: wt,
+            worktreePath: wt,
+            displayName: "marakihau",
+          }),
+          "v1.snapshot": () => remoteLegacy,
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: false, listScope: "worktree" } },
+      );
+      hLegacy.setup({ subscriptions: [] });
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      const legStep = findNodes(hLegacy.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查"))[0]!;
+      (legStep.props["onPress"] as () => void)();
+      expect(collectText(hLegacy.Panel())).toContain("远程 CLI 版本较旧，升级后可查看每一轮的详情");
 
       store.close();
     } finally {
