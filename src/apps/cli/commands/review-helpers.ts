@@ -109,9 +109,7 @@ export const collectRangeChangedFiles = (
   headSha: string,
 ): readonly ChangedFileStat[] => parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]));
 
-export function loadPromptTemplate(repoRoot: string, fileName: string, fallback: string): string {
-  const local = join(repoRoot, "prompts", fileName);
-  if (existsSync(local)) return readFileSync(local, "utf8");
+export function loadPromptTemplate(_repoRoot: string, fileName: string, fallback: string): string {
   const packaged = resolvePackagedAsset("prompts", fileName);
   return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : fallback;
 }
@@ -127,6 +125,8 @@ export const loadReviewerPromptTemplate = (repoRoot: string): string =>
       "Inspect base..head without modifying repository files, write JSON conclusion, then send worker_done.",
   );
 
+const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop"]);
+
 export function resolveOrcaPort(
   ctx: CliRuntimeContext,
   repoRoot: string,
@@ -138,6 +138,9 @@ export function resolveOrcaPort(
     get(target, prop, receiver) {
       if (typeof prop === "string" && typeof partial[prop] === "function") {
         return (partial[prop] as (...a: unknown[]) => unknown).bind(partial);
+      }
+      if (typeof prop === "string" && FAKE_OPTIONAL_ORCA_METHODS.has(prop)) {
+        return undefined;
       }
       const val = Reflect.get(target, prop, receiver);
       return typeof val === "function" ? val.bind(target) : val;
@@ -190,22 +193,176 @@ export const countDecidedArbitrations = (store: SqliteV1Store, repo: string, rev
     .listCases({ role: "oracle", kind: "arbitrate", repo })
     .filter((c) => c.planPath === reviewCaseId && c.status === "decided").length;
 
+const RELEASED_STATES = new Set(["released", "already_released", "release_pending"]);
+const MAX_INBOX_DRAIN_BATCHES = 10;
+
+function uniqueNonEmptyIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function collectTerminalDispatchIds(
+  store: SqliteV1Store,
+  caseId: string,
+  terminalHandle: string,
+  extraDispatchIds: readonly string[] = [],
+): readonly string[] {
+  const fromRounds = store
+    .listRounds(caseId)
+    .filter((r) => r.terminalHandle === terminalHandle && r.orcaDispatchId)
+    .map((r) => r.orcaDispatchId!);
+  return uniqueNonEmptyIds([...fromRounds, ...extraDispatchIds]);
+}
+
+export async function teardownWorker(
+  orca: OrcaPort,
+  input: {
+    readonly dispatchIds: readonly string[];
+    readonly terminalHandle: string;
+    readonly settled: boolean;
+  },
+): Promise<void> {
+  const ids = uniqueNonEmptyIds(input.dispatchIds);
+  const releaseSettled = async (): Promise<boolean> => {
+    if (!orca.workerRelease || ids.length === 0) return false;
+    for (const dispatchId of ids) {
+      const res = await orca.workerRelease({ dispatchId }).catch(() => null);
+      if (res?.ok && res.state && RELEASED_STATES.has(res.state)) return true;
+    }
+    return false;
+  };
+
+  if (input.settled) {
+    if (await releaseSettled()) return;
+    await orca.closeTerminal(input.terminalHandle, { tab: true }).catch(() => {});
+    return;
+  }
+
+  const latestDispatchId = ids[ids.length - 1];
+  if (orca.workerStop && latestDispatchId) {
+    const stop = await orca.workerStop({ dispatchId: latestDispatchId }).catch(() => null);
+    if (stop?.processAction === "closed_agent_terminal") return;
+    if (stop?.alreadySettled === true && (await releaseSettled())) return;
+  } else if (!orca.workerStop && (await releaseSettled())) {
+    return;
+  }
+  await orca.closeTerminal(input.terminalHandle, { tab: true }).catch(() => {});
+}
+
 export async function closeCaseLastTerminal(store: SqliteV1Store, orca: OrcaPort, caseId: string): Promise<void> {
   const rounds = store.listRounds(caseId);
   const handle = rounds[rounds.length - 1]?.terminalHandle ?? null;
-  if (handle) await orca.closeTerminal(handle, { tab: true }).catch(() => {});
+  if (!handle) return;
+  const dispatchIds = collectTerminalDispatchIds(store, caseId, handle);
+  await teardownWorker(orca, { dispatchIds, terminalHandle: handle, settled: false });
+}
+
+export async function waitForTerminalTurnIdle(
+  orca: OrcaPort,
+  input: {
+    readonly terminalHandle: string;
+    readonly maxWaitMs: number;
+    readonly pollIntervalMs: number;
+    readonly repoRoot: string;
+    readonly headSha: string | null;
+    readonly checkTamper: boolean;
+  },
+): Promise<"idle" | "tampered"> {
+  const info = await orca.showTerminal(input.terminalHandle).catch(() => null);
+  if (!info || info.status === "closed" || !info.paneKey) return "idle";
+  const worktree = info.worktreeId ?? "current";
+  const deadline = Date.now() + Math.max(0, input.maxWaitMs);
+  const stepMs = Math.max(1, Math.min(input.pollIntervalMs, 500));
+  while (true) {
+    if (input.checkTamper && input.headSha && isWorktreeTampered(input.repoRoot, input.headSha)) {
+      return "tampered";
+    }
+    const agents = await orca.listAgents(worktree).catch(() => []);
+    const matched = agents.find((a) => a.paneKey === info.paneKey);
+    if (!matched || matched.state !== "working") return "idle";
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return "idle";
+    await new Promise<void>((r) => setTimeout(r, Math.min(stepMs, remaining)));
+  }
+}
+
+export async function drainOwnedRunInbox(
+  orca: OrcaPort,
+  input: {
+    readonly runId: string | undefined;
+    readonly fromTerminal: string | undefined;
+    readonly ownedDispatchIds: ReadonlySet<string>;
+    readonly allowQuestion?: boolean;
+    readonly repeekDelayMs?: number;
+    readonly onForeignConsumed?: (messageIds: readonly string[], runId: string) => void;
+  },
+): Promise<number> {
+  if (!orca.checkMessages || !input.runId || !input.fromTerminal || input.ownedDispatchIds.size === 0) {
+    return 0;
+  }
+  const runId = input.runId;
+  const terminal = input.fromTerminal;
+  const isOwned = (m: { readonly type: string; readonly dispatchId?: string }): boolean =>
+    Boolean(m.dispatchId && input.ownedDispatchIds.has(m.dispatchId)) &&
+    (input.allowQuestion === true || m.type !== "question");
+
+  const drainPass = async (): Promise<number> => {
+    let consumedCount = 0;
+    for (let batch = 0; batch < MAX_INBOX_DRAIN_BATCHES; batch += 1) {
+      const peek = await orca.checkMessages!({ runId, terminal, peek: true });
+      if (!peek.ok || peek.messages.length === 0) break;
+      if (!peek.messages.every(isOwned)) break;
+      const consumed = await orca.checkMessages!({ runId, terminal, peek: false });
+      if (!consumed.ok) break;
+      const foreignIds = consumed.messages.filter((m) => !isOwned(m)).map((m) => m.id);
+      if (foreignIds.length > 0) {
+        if (input.onForeignConsumed) {
+          input.onForeignConsumed(foreignIds, runId);
+        } else {
+          process.stderr.write(
+            `[owlgate] consumed non-owlgate orchestration message(s) (${foreignIds.join(", ")}) from run ${runId}; inspect with: orca orchestration inbox --terminal run:${runId} --full\n`,
+          );
+        }
+      }
+      consumedCount += consumed.messages.length;
+      if (consumed.messages.length === 0) break;
+    }
+    return consumedCount;
+  };
+
+  try {
+    const first = await drainPass();
+    if (first === 0 && input.repeekDelayMs && input.repeekDelayMs > 0) {
+      await new Promise<void>((r) => setTimeout(r, input.repeekDelayMs));
+      return await drainPass();
+    }
+    return first;
+  } catch {
+    return 0;
+  }
 }
 
 export type WorkerPick = Pick<ModelPick, "agent" | "model" | "effort" | "family">;
-type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord };
+type SessionBase = {
+  readonly terminalHandle: string;
+  readonly roundRecord: RoundRecord;
+  readonly dispatchId: string;
+  readonly ownedDispatchIds: readonly string[];
+  readonly runId: string | undefined;
+};
 
 export type WorkerSessionResult<TConclusion> =
   | (SessionBase & {
       readonly ok: true;
       readonly conclusion: TConclusion;
       readonly sessionId: string | null;
-      readonly dispatchId: string;
-      readonly runId: string | undefined;
     })
   | {
       readonly ok: false;
@@ -214,12 +371,10 @@ export type WorkerSessionResult<TConclusion> =
       readonly notes: readonly string[];
     }
   | (SessionBase & { readonly ok: false; readonly kind: "tampered" })
-  | (SessionBase & { readonly ok: false; readonly kind: "timeout"; readonly dispatchId: string })
+  | (SessionBase & { readonly ok: false; readonly kind: "timeout" })
   | (SessionBase & {
       readonly ok: false;
       readonly kind: "question";
-      readonly dispatchId: string;
-      readonly runId: string | undefined;
       readonly questionBody: string;
     })
   | (SessionBase & { readonly ok: false; readonly kind: "invalid"; readonly errors: readonly string[] });
@@ -266,6 +421,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   let sessionId = input.initialSessionId ?? null;
   let retryCount = 0;
   let retryErrors: readonly string[] | undefined;
+  const ownedDispatchIds: string[] = [];
 
   while (true) {
     if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
@@ -286,6 +442,13 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     });
     const accepted = startRes.status === "ready" || startRes.recoverableStartUnknown;
     if (!accepted || !startRes.dispatchId || !startRes.terminal) {
+      if (ownedDispatchIds.length > 0) {
+        await drainOwnedRunInbox(input.orca, {
+          runId: activeRunId,
+          fromTerminal: input.fromTerminal,
+          ownedDispatchIds: new Set(ownedDispatchIds),
+        });
+      }
       return {
         ok: false,
         kind: "dispatch_failed",
@@ -297,6 +460,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     activeTerminal = startRes.terminal;
     activeRunId = startRes.runId ?? activeRunId;
     const dispatchId = startRes.dispatchId;
+    if (!ownedDispatchIds.includes(dispatchId)) ownedDispatchIds.push(dispatchId);
     sessionId = (await resolveSessionIdForTerminal(input.orca, activeTerminal)) ?? sessionId;
     const roundRecord: RoundRecord = {
       caseId: input.caseId,
@@ -332,7 +496,13 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       timeoutMs: Math.round(input.timeoutMinutes * 60_000),
       pollIntervalMs: input.pollIntervalMs,
     });
-    const base = { terminalHandle: activeTerminal, roundRecord };
+    const base: SessionBase = {
+      terminalHandle: activeTerminal,
+      roundRecord,
+      dispatchId,
+      ownedDispatchIds: [...ownedDispatchIds],
+      runId: activeRunId,
+    };
     if (
       input.checkTamper &&
       input.headSha &&
@@ -340,9 +510,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     ) {
       return { ok: false, kind: "tampered", ...base };
     }
-    if (poll.kind === "timeout") return { ok: false, kind: "timeout", dispatchId, ...base };
+    if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
     if (poll.kind === "question") {
-      return { ok: false, kind: "question", dispatchId, runId: activeRunId, questionBody: poll.questionBody ?? "", ...base };
+      return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
     }
 
     let parsed: unknown = null;
@@ -359,13 +529,34 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       parseErrors.length === 0 ? input.validateConclusion(parsed) : ({ ok: false, errors: parseErrors } as const);
     if (!validated.ok) {
       if (input.canRetryInvalid(retryCount, validated.errors)) {
+        const settleStatus = await waitForTerminalTurnIdle(input.orca, {
+          terminalHandle: activeTerminal,
+          maxWaitMs: Math.min(15_000, Math.max(input.pollIntervalMs * 8, 20)),
+          pollIntervalMs: input.pollIntervalMs,
+          repoRoot: input.repoRoot,
+          headSha: input.headSha,
+          checkTamper: input.checkTamper,
+        });
+        if (settleStatus === "tampered") {
+          return { ok: false, kind: "tampered", ...base };
+        }
         retryCount += 1;
         retryErrors = validated.errors;
         continue;
       }
+      await drainOwnedRunInbox(input.orca, {
+        runId: activeRunId,
+        fromTerminal: input.fromTerminal,
+        ownedDispatchIds: new Set(ownedDispatchIds),
+      });
       return { ok: false, kind: "invalid", errors: validated.errors, ...base };
     }
-    return { ok: true, conclusion: validated.conclusion, sessionId, dispatchId, runId: activeRunId, ...base };
+    await drainOwnedRunInbox(input.orca, {
+      runId: activeRunId,
+      fromTerminal: input.fromTerminal,
+      ownedDispatchIds: new Set(ownedDispatchIds),
+    });
+    return { ok: true, conclusion: validated.conclusion, sessionId, ...base };
   }
 }
 

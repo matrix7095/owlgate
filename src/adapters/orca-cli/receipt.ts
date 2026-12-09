@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import type {
+  OrcaCheckMessagesRequest,
   OrcaReceiptStatus,
   OrcaWorkerReadRequest,
+  OrcaWorkerReleaseRequest,
   OrcaWorkerStartRequest,
+  OrcaWorkerStopRequest,
 } from "../../ports/orca.js";
 
 const REQUIRED_IDS = ["runId", "taskId", "dispatchId"] as const;
@@ -176,4 +179,35 @@ export const buildWorkerReadArgs = (req: OrcaWorkerReadRequest): string[] => [
   ...(req.source ? ["--source", req.source] : []),
   ...(req.cursor !== undefined ? ["--cursor", String(req.cursor)] : []),
   ...(req.limit !== undefined ? ["--limit", String(req.limit)] : []),
+];
+
+export const buildCheckMessagesArgs = (req: OrcaCheckMessagesRequest): string[] => [
+  "orchestration",
+  "check",
+  ...(req.environment ? ["--environment", req.environment] : []),
+  ...(req.peek ? ["--peek"] : []),
+  "--run",
+  req.runId,
+  ...(req.terminal ? ["--terminal", req.terminal] : []),
+  "--json",
+];
+
+export const buildWorkerReleaseArgs = (req: OrcaWorkerReleaseRequest): string[] => [
+  "orchestration",
+  "worker-release",
+  "--environment",
+  req.environment ?? "local",
+  "--dispatch",
+  req.dispatchId,
+  "--json",
+];
+
+export const buildWorkerStopArgs = (req: OrcaWorkerStopRequest): string[] => [
+  "orchestration",
+  "worker-stop",
+  "--environment",
+  req.environment ?? "local",
+  "--dispatch",
+  req.dispatchId,
+  "--json",
 ];

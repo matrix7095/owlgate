@@ -2,6 +2,8 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import type {
   OrcaAgentInfo,
+  OrcaCheckMessagesRequest,
+  OrcaCheckMessagesResult,
   OrcaCloseTerminalResult,
   OrcaInboxMessage,
   OrcaModelInfo,
@@ -13,8 +15,12 @@ import type {
   OrcaTerminalInfo,
   OrcaWorkerReadRequest,
   OrcaWorkerReadResult,
+  OrcaWorkerReleaseRequest,
+  OrcaWorkerReleaseResult,
   OrcaWorkerStartRequest,
   OrcaWorkerStartResult,
+  OrcaWorkerStopRequest,
+  OrcaWorkerStopResult,
   OrcaWorktreeAgent,
 } from "../../ports/orca.js";
 import {
@@ -24,8 +30,11 @@ import {
   resolveOrcaCliBin,
 } from "./index.js";
 import {
+  buildCheckMessagesArgs,
   buildWorkerReadArgs,
+  buildWorkerReleaseArgs,
   buildWorkerStartArgs,
+  buildWorkerStopArgs,
   classifyReceipt,
   isRecoverableStartUnknown,
 } from "./receipt.js";
@@ -39,6 +48,64 @@ interface ExecOutcome {
   readonly exitCode: number | string | null;
   readonly signal: NodeJS.Signals | null;
   readonly timedOut: boolean;
+}
+
+interface RawOrcaMessagePayload {
+  options?: unknown[];
+  taskId?: string;
+  dispatchId?: string;
+}
+
+interface RawOrcaMessage {
+  id?: string;
+  type?: string;
+  from_handle?: string;
+  subject?: string;
+  body?: string;
+  delivered_at?: string | null;
+  payload?: string | RawOrcaMessagePayload | null;
+}
+
+function parseRawPayload(payload: RawOrcaMessage["payload"]): RawOrcaMessagePayload | undefined {
+  if (!payload) return undefined;
+  if (typeof payload === "string") {
+    try {
+      const parsed: unknown = JSON.parse(payload);
+      return parsed && typeof parsed === "object" ? (parsed as RawOrcaMessagePayload) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return typeof payload === "object" ? payload : undefined;
+}
+
+export function parseOrcaInboxMessages(rawMessages: unknown): readonly OrcaInboxMessage[] {
+  if (!Array.isArray(rawMessages)) return [];
+  const out: OrcaInboxMessage[] = [];
+  for (const item of rawMessages) {
+    if (!item || typeof item !== "object") continue;
+    const m = item as RawOrcaMessage;
+    if (!m.id || !m.type) continue;
+    const payload = parseRawPayload(m.payload);
+    const options = Array.isArray(payload?.options)
+      ? payload.options.filter((o): o is string => typeof o === "string")
+      : undefined;
+    const taskId = typeof payload?.taskId === "string" && payload.taskId.trim() ? payload.taskId.trim() : undefined;
+    const dispatchId =
+      typeof payload?.dispatchId === "string" && payload.dispatchId.trim() ? payload.dispatchId.trim() : undefined;
+    out.push({
+      id: m.id,
+      type: m.type,
+      ...(m.from_handle ? { fromHandle: m.from_handle } : {}),
+      ...(m.subject ? { subject: m.subject } : {}),
+      body: typeof m.body === "string" ? m.body : "",
+      ...(options ? { options } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(dispatchId ? { dispatchId } : {}),
+      ...(m.delivered_at !== undefined ? { deliveredAt: m.delivered_at } : {}),
+    });
+  }
+  return out;
 }
 
 export interface OrcaCliPortOptions {
@@ -306,37 +373,116 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async readInbox(terminal: string): Promise<readonly OrcaInboxMessage[]> {
-    const r = await this.runJsonOk<{
-      messages?: Array<{
-        id?: string;
-        type?: string;
-        from_handle?: string;
-        subject?: string;
-        body?: string;
-        delivered_at?: string | null;
-        payload?: { options?: unknown[]; taskId?: string; dispatchId?: string };
-      }>;
-    }>(["orchestration", "inbox", "--terminal", terminal, "--full", "--json"]);
-    if (!Array.isArray(r?.messages)) return [];
-    const out: OrcaInboxMessage[] = [];
-    for (const m of r.messages) {
-      if (!m.id || !m.type) continue;
-      const options = Array.isArray(m.payload?.options)
-        ? m.payload.options.filter((o): o is string => typeof o === "string")
-        : undefined;
-      out.push({
-        id: m.id,
-        type: m.type,
-        ...(m.from_handle ? { fromHandle: m.from_handle } : {}),
-        ...(m.subject ? { subject: m.subject } : {}),
-        body: typeof m.body === "string" ? m.body : "",
-        ...(options ? { options } : {}),
-        ...(m.payload?.taskId ? { taskId: m.payload.taskId } : {}),
-        ...(m.payload?.dispatchId ? { dispatchId: m.payload.dispatchId } : {}),
-        ...(m.delivered_at !== undefined ? { deliveredAt: m.delivered_at } : {}),
-      });
+    const r = await this.runJsonOk<{ messages?: unknown[] }>([
+      "orchestration",
+      "inbox",
+      "--terminal",
+      terminal,
+      "--full",
+      "--json",
+    ]);
+    return parseOrcaInboxMessages(r?.messages);
+  }
+
+  async checkMessages(req: OrcaCheckMessagesRequest): Promise<OrcaCheckMessagesResult> {
+    const res = await this.run(buildCheckMessagesArgs(req), { timeoutMs: 20_000 });
+    if (!res.stdout.trim()) {
+      return {
+        ok: false,
+        messages: [],
+        errorMessage: res.stderr.trim() || `check exited with ${String(res.exitCode)}`,
+      };
     }
-    return out;
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as {
+        ok?: boolean;
+        error?: { message?: string };
+        result?: { deliveryId?: string; messages?: unknown[] };
+      };
+      if (!parsed.ok || !parsed.result) {
+        return {
+          ok: false,
+          messages: [],
+          errorMessage: parsed.error?.message ?? "check returned ok=false",
+        };
+      }
+      return {
+        ok: true,
+        ...(typeof parsed.result.deliveryId === "string" ? { deliveryId: parsed.result.deliveryId } : {}),
+        messages: parseOrcaInboxMessages(parsed.result.messages),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        messages: [],
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async workerRelease(req: OrcaWorkerReleaseRequest): Promise<OrcaWorkerReleaseResult> {
+    const res = await this.run(buildWorkerReleaseArgs(req), { timeoutMs: 20_000 });
+    if (!res.stdout.trim()) {
+      return {
+        ok: false,
+        dispatchId: req.dispatchId,
+        errorMessage: res.stderr.trim() || `worker-release exited with ${String(res.exitCode)}`,
+      };
+    }
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as {
+        ok?: boolean;
+        error?: { message?: string };
+        result?: { state?: string; processAction?: string };
+      };
+      return {
+        ok: Boolean(parsed.ok),
+        dispatchId: req.dispatchId,
+        ...(typeof parsed.result?.state === "string" ? { state: parsed.result.state } : {}),
+        ...(typeof parsed.result?.processAction === "string" ? { processAction: parsed.result.processAction } : {}),
+        ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        dispatchId: req.dispatchId,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async workerStop(req: OrcaWorkerStopRequest): Promise<OrcaWorkerStopResult> {
+    const res = await this.run(buildWorkerStopArgs(req), { timeoutMs: 20_000 });
+    if (!res.stdout.trim()) {
+      return {
+        ok: false,
+        dispatchId: req.dispatchId,
+        errorMessage: res.stderr.trim() || `worker-stop exited with ${String(res.exitCode)}`,
+      };
+    }
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as {
+        ok?: boolean;
+        error?: { message?: string };
+        result?: { state?: string; alreadySettled?: boolean; processAction?: string };
+      };
+      return {
+        ok: Boolean(parsed.ok),
+        dispatchId: req.dispatchId,
+        ...(typeof parsed.result?.state === "string" ? { state: parsed.result.state } : {}),
+        ...(typeof parsed.result?.alreadySettled === "boolean"
+          ? { alreadySettled: parsed.result.alreadySettled }
+          : {}),
+        ...(typeof parsed.result?.processAction === "string" ? { processAction: parsed.result.processAction } : {}),
+        ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        dispatchId: req.dispatchId,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async replyMessage(req: OrcaReplyMessageRequest): Promise<OrcaReplyMessageResult> {

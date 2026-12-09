@@ -49,12 +49,14 @@ import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import {
   closeCaseLastTerminal,
   countDecidedArbitrations,
+  drainOwnedRunInbox,
   hashPromptTemplate,
   listAvailableModels,
   loadPromptTemplate,
   resolveAuthor,
   resolveOrcaPort,
   runWorkerSessionLoop,
+  teardownWorker,
   type WorkerPick,
 } from "./review-helpers.js";
 
@@ -270,7 +272,21 @@ async function dispatchOracleSession(input: {
     }[session.kind];
     persistFailureCase(failMap.status, endIso);
     input.store.upsertRound({ ...session.roundRecord, endedAt: endIso });
-    await input.orca.closeTerminal(session.terminalHandle, { tab: true }).catch(() => {});
+    const settled = session.kind === "invalid";
+    await teardownWorker(input.orca, {
+      dispatchIds: session.ownedDispatchIds,
+      terminalHandle: session.terminalHandle,
+      settled,
+    });
+    if (!settled) {
+      await drainOwnedRunInbox(input.orca, {
+        runId: session.runId,
+        fromTerminal: input.fromTerminal,
+        ownedDispatchIds: new Set(session.ownedDispatchIds),
+        allowQuestion: session.kind === "question",
+        repeekDelayMs: Math.min(300, Math.max(input.pollIntervalMs, 10)),
+      });
+    }
     return { ok: false, exitCode: failMap.exitCode, code: failMap.code, message: failMap.message };
   }
 
@@ -280,7 +296,11 @@ async function dispatchOracleSession(input: {
     endedAt: endIso,
   };
   input.store.upsertRound(completedRound);
-  await input.orca.closeTerminal(session.terminalHandle, { tab: true }).catch(() => {});
+  await teardownWorker(input.orca, {
+    dispatchIds: session.ownedDispatchIds,
+    terminalHandle: session.terminalHandle,
+    settled: true,
+  });
   return {
     ok: true,
     conclusion: session.conclusion,
