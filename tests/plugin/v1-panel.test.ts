@@ -8792,11 +8792,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
   it("F4: scopes expanded raised/resolved findings and arbitration rulings strictly by case ownership locally and after remote mapping", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4-scope-"));
+    let store: SqliteV1Store | null = null;
     try {
       const dbPath = join(tmpDir, "v1.sqlite");
-      const wt = join(tmpDir, "wt-shared");
-      mkdirSync(wt, { recursive: true });
-      const store = new SqliteV1Store(dbPath);
+      const wtRaw = join(tmpDir, "wt-shared");
+      mkdirSync(wtRaw, { recursive: true });
+      const wt = realpathSync(wtRaw);
+      store = new SqliteV1Store(dbPath);
 
       store.upsertCase({
         caseId: "plan-same-wt",
@@ -9212,7 +9214,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
 
       store.close();
+      store = null;
     } finally {
+      store?.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -9510,11 +9514,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
   it("F12: worktree, project, and machine scope summaries surface human escalation even after a prior plan revision", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f12-human-"));
+    let store: SqliteV1Store | null = null;
     try {
       const dbPath = join(tmpDir, "v1.sqlite");
-      const wt = join(tmpDir, "wt-f12");
-      mkdirSync(wt, { recursive: true });
-      const store = new SqliteV1Store(dbPath);
+      const wtRaw = join(tmpDir, "wt-f12");
+      mkdirSync(wtRaw, { recursive: true });
+      const wt = realpathSync(wtRaw);
+      store = new SqliteV1Store(dbPath);
       store.upsertCase({
         caseId: "rev-f12",
         role: "reviewer",
@@ -9650,7 +9656,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
 
       store.close();
+      store = null;
     } finally {
+      store?.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
