@@ -7468,6 +7468,62 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
       }
 
+      // F1d: Paired & local with 2 terminals where one has agent title ("Codex") and target has task title ("worker-task_123")
+      for (const sessionId of ["session-B", null] as const) {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const orca = makeFakeOrcaApi(async (method, params) => {
+          calls.push({ method, ...(params ? { params } : {}) });
+          if (method === "terminal.list") {
+            return { terminals: [{ id: "A", title: "Codex" }, { id: "B", title: "worker-task_123" }] };
+          }
+          if (method === "agent.resume") {
+            return { started: false, terminalId: "B" };
+          }
+          return { focused: true };
+        });
+        const res = await jumpToV1Session(
+          orca,
+          { sessionId, worktreePath: "/repo", agent: "codex", running: true },
+          { hostId: "env:box", workspaceIdHint: "ws" },
+        );
+        expect(calls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "A")).toBe(false);
+        if (sessionId) {
+          expect(calls.some((c) => c.method === "agent.resume" && c.params?.["sessionId"] === "session-B")).toBe(true);
+          expect(calls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "B")).toBe(true);
+          expect(res).toEqual({ ok: true, mode: "focused" });
+        } else {
+          expect(calls.some((c) => c.method === "terminal.focus")).toBe(false);
+          expect(calls.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "ws")).toBe(true);
+          expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
+        }
+      }
+
+      {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const orca = makeFakeOrcaApi(async (method, params) => {
+          calls.push({ method, ...(params ? { params } : {}) });
+          if (method === "agent.listSessions") {
+            return {
+              sessions: [{ sessionId: "session-B", agent: "codex", workspaceId: "ws-local", running: true }],
+            };
+          }
+          if (method === "terminal.list") {
+            return { terminals: [{ id: "A", title: "Codex" }, { id: "B", title: "worker-task_123" }] };
+          }
+          return { focused: true };
+        });
+        const res = await jumpToV1Session(orca, {
+          sessionId: "session-B",
+          terminalHandle: null,
+          worktreePath: "/repo",
+          agent: "codex",
+          running: true,
+        });
+        expect(calls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "A")).toBe(false);
+        expect(calls.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "ws-local")).toBe(true);
+        expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
+      }
+
       // F3: ssh:box listed BEFORE runtime:rt-1 for same /srv/app must NOT hijack paired env:box in v1.jump, v1.workspaceHost, or workspace.changed
       {
         const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();

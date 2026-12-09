@@ -1012,13 +1012,19 @@ async function findRunningTerminalIdSafe(
       );
       if (bySession.length === 1) return bySession[0]!.id;
     }
-    if (targetAgent) {
-      const byAgent = matching.filter((t) => t.agent === targetAgent || t.title.includes(targetAgent));
-      if (byAgent.length === 1) return byAgent[0]!.id;
-      if (byAgent.length > 1) return null;
-      if (opts.requireAgentMatch) return null;
+    if (matching.length === 1) {
+      const only = matching[0]!;
+      if (targetAgent) {
+        if (only.agent === targetAgent || only.title.includes(targetAgent)) return only.id;
+        return !opts.requireAgentMatch && only.agent === "" ? only.id : null;
+      }
+      return only.id;
     }
-    return matching.length === 1 ? matching[0]!.id : null;
+    if (targetAgent && matching.every((t) => t.agent !== "")) {
+      const byAgent = matching.filter((t) => t.agent === targetAgent);
+      if (byAgent.length === 1) return byAgent[0]!.id;
+    }
+    return null;
   } catch {
     return null;
   }
