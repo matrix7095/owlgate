@@ -102,7 +102,6 @@ export interface StorePort {
 
   getSetting(key: string): string | null;
   setSetting(key: string, value: string): void;
-  deleteSetting(key: string): void;
 
   close(): void;
 }

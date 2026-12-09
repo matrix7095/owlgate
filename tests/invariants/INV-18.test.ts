@@ -43,21 +43,6 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     expect(res2.tier).toBe("L2");
     expect(res2.autoDecisionAllowed).toBe(false);
 
-    const { cross_family: _omit, ...legacyBase } = loaded.policy;
-    const resLegacy = assessRisk(
-      {
-        changedPaths: [".owlgate/policy.yaml"],
-        policyDiff: {
-          previous: { ...legacyBase, review: { ...loaded.policy.review, reviewer_family: "require_cross" } },
-          next: { ...legacyBase, review: { ...loaded.policy.review, reviewer_family: "any" } },
-        },
-        modelProposedTier: "L0",
-      },
-      rules,
-      glob,
-    );
-    expect(resLegacy.tier).toBe("L2");
-
     const resOracle = assessRisk(
       {
         changedPaths: [".owlgate/policy.yaml"],

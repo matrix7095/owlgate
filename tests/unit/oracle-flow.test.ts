@@ -391,7 +391,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         ],
         resolved_prior_ids: [],
       },
-      { kind: "plan", requireStructuredFindings: true },
+      { kind: "plan" },
     );
     expect(reviseNoBlocker.ok).toBe(false);
 
@@ -411,19 +411,19 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         ],
         resolved_prior_ids: [],
       },
-      { kind: "plan", requireStructuredFindings: true },
+      { kind: "plan" },
     );
     expect(approveWithBlocker.ok).toBe(false);
 
     const legacyRevise = validateOracleConclusionSemantics(
       { kind: "plan", result: "REVISE", points: ["Fix this"] },
-      { kind: "plan", requireStructuredFindings: true },
+      { kind: "plan" },
     );
     expect(legacyRevise.ok).toBe(false);
 
     const legacyApprove = validateOracleConclusionSemantics(
       { kind: "plan", result: "APPROVE", points: ["Looks good"] },
-      { kind: "plan", requireStructuredFindings: true },
+      { kind: "plan" },
     );
     expect(legacyApprove.ok).toBe(true);
 
@@ -455,7 +455,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     );
     const hydratedValid = validateOracleConclusionSemantics(hydrated, {
       kind: "plan",
-      requireStructuredFindings: true,
     });
     expect(hydratedValid.ok).toBe(true);
 
@@ -957,7 +956,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         ],
         resolved_prior_ids: [],
       },
-      { kind: "plan", requireStructuredFindings: true },
+      { kind: "plan" },
     );
     expect(dupCheck.ok).toBe(false);
     if (!dupCheck.ok) {

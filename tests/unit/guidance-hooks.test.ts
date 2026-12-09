@@ -29,7 +29,7 @@ import {
   isOwlgateSpecPrompt,
   mergeAntigravityHooks,
   mergeClaudeSettingsHooks,
-  mergeCodexHooks,
+  mergeCodexHooksWithSlots,
   OWLGATE_GUIDANCE_HOOK_KEY,
   OWLGATE_OPENCODE_PLUGIN_FILENAME,
   OWLGATE_OPENCODE_PLUGIN_MARKER,
@@ -94,7 +94,7 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
       },
     };
 
-    const installed = mergeCodexHooks(initial, "linux");
+    const installed = mergeCodexHooksWithSlots(initial, "linux").next;
     const info1 = inspectCodexHooks(installed);
     expect(info1.installed).toBe(true);
     expect(info1.slots).toMatchObject([
@@ -108,7 +108,7 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
     expect((trailingRemoved.next["hooks"] as Record<string, unknown[]>)["SessionStart"]).toHaveLength(1);
     expect((trailingRemoved.next["hooks"] as Record<string, unknown[]>)["UserPromptSubmit"]).toHaveLength(1);
 
-    const reinstalled = mergeCodexHooks(trailingRemoved.next, "linux");
+    const reinstalled = mergeCodexHooksWithSlots(trailingRemoved.next, "linux").next;
     const withLaterUserHook = {
       hooks: {
         SessionStart: [
@@ -132,7 +132,7 @@ describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () =>
     expect(ssGroups[1]!.hooks[0]!.command).toBe(CODEX_INERT_CMD_POSIX);
     expect(ssGroups[2]!.hooks[0]!.command).toBe("echo user-after");
 
-    const reused = mergeCodexHooks(nonTrailingRemoved.next, "linux");
+    const reused = mergeCodexHooksWithSlots(nonTrailingRemoved.next, "linux").next;
     const ssAfterReuse = (reused["hooks"] as Record<string, Array<{ hooks: Array<{ command: string }> }>>)["SessionStart"]!;
     expect(ssAfterReuse).toHaveLength(3);
     expect(ssAfterReuse[1]!.hooks[0]!.command).toBe(buildGuidanceHookCommand("codex", "session_start", "linux"));
@@ -363,7 +363,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(st0.agents.find((a) => a.id === "cursor")?.state).toBe("unsupported");
 
       const inst = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env },
         opts,
       );
@@ -394,7 +394,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "codex")?.state).toBe("active");
 
       const offRes = await handleGuidance(
-        { positionals: ["guidance", "off"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "off"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env },
         opts,
       );
@@ -403,7 +403,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "claude")?.state).toBe("paused_by_switch");
 
       const onRes = await handleGuidance(
-        { positionals: ["guidance", "on"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "on"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env },
         opts,
       );
@@ -494,7 +494,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       };
 
       const repairRes = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env: opts.env },
         opts,
       );
@@ -537,7 +537,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(codexAfterInstall.hooks["UserPromptSubmit"]![1]!.hooks[0]!.command).toBe("echo following-prompt-group");
 
       const uninstRes = await handleGuidance(
-        { positionals: ["guidance", "uninstall"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
+        { positionals: ["guidance", "uninstall"], flags: new Map([["agent", "codex"]]), json: false },
         { cwd: tmp, v1DbPath: opts.v1DbPath, env: opts.env },
         opts,
       );
@@ -587,7 +587,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       const home1 = join(tmp, "home-unsupported-only");
       mkdirSync(home1, { recursive: true });
       const res1 = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db1.sqlite"), env: { HOME: home1 } },
         {
           homeDir: home1,
@@ -605,7 +605,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       const home2 = join(tmp, "home-empty");
       mkdirSync(home2, { recursive: true });
       const res2 = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db2.sqlite"), env: { HOME: home2 } },
         {
           homeDir: home2,
@@ -624,7 +624,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       mkdirSync(join(home3, ".claude"), { recursive: true });
       writeFileSync(join(home3, ".claude", "settings.json"), "{}\n", "utf8");
       const res3 = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db3.sqlite"), env: { HOME: home3 } },
         {
           homeDir: home3,
@@ -642,7 +642,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(existsSync(join(home3, ".config", "opencode"))).toBe(false);
 
       const resExplicit = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), json: false },
         { cwd: tmp, v1DbPath: join(tmp, "db3.sqlite"), env: { HOME: home3 } },
         {
           homeDir: home3,
@@ -659,7 +659,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       writeFileSync(claudeFallbackPath, JSON.stringify({ model: "opus" }, null, 2), "utf8");
       const dbFallback = join(tmp, "db-fallback.sqlite");
       const bulkInst = await handleGuidance(
-        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "install"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: dbFallback, env: { HOME: homeFallback } },
         { homeDir: homeFallback, platform: "linux", installedAgents: [] },
       );
@@ -668,7 +668,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(readFileSync(claudeFallbackPath, "utf8")).toContain("owlgate remind");
 
       const bulkUninst = await handleGuidance(
-        { positionals: ["guidance", "uninstall"], flags: new Map(), framed: false, json: false },
+        { positionals: ["guidance", "uninstall"], flags: new Map(), json: false },
         { cwd: tmp, v1DbPath: dbFallback, env: { HOME: homeFallback } },
         { homeDir: homeFallback, platform: "linux", installedAgents: [] },
       );

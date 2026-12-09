@@ -15,7 +15,7 @@ OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签�
 | 角色 | 职责 | 选模型策略 | 会话方式 |
 |---|---|---|---|
 | **Oracle** | 编码前方案评审（`oracle plan`）、离线 L1 决策（`oracle decide`）、争议与连阻仲裁（`oracle arbitrate`） | `roles.oracle` 候选表第一个可用模型（默认 `xhigh`，不排除同家族） | 一问一会话 |
-| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `review.reviewer_family` 控制跨家族策略 | 同分支通过 `--terminal` 复用，达轮数/token 上限后轮换，`PASS` 后自动关 tab |
+| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer` 控制跨家族策略 | 同分支通过 `--terminal` 复用，达轮数/token 上限后轮换，`PASS` 后自动关 tab |
 
 ## 快速开始
 
@@ -52,7 +52,7 @@ owlgate why HEAD
 | 命令 | 说明 |
 |---|---|
 | `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
-| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE`、可用模型、候选表、平台权限、钩子与旧台账清理提示 |
+| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE`、可用模型、候选表、平台权限与钩子 |
 | `owlgate review [--pr <n>] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
 | `owlgate review --skip --reason <text>` | 显式放行当前 HEAD（写 `success` 且描述含「用户跳过」，决策表记 `skipped`） |
 | `owlgate oracle plan <file>` | 编码前方案评审（`APPROVE` / `REVISE`），记录方案哈希并在审查时附给 Reviewer |
@@ -72,10 +72,6 @@ owlgate why HEAD
 ### 统一退出码
 
 `0` 成功 · `1` BLOCK 或 REVISE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
-
-### 已移除的 v0 命令
-
-旧命令（`submit`、`plan-review`、`decision`、`show`、`dismiss`、`verify-push`、`attest`、`merge`、`audit`、`ketchup`、`trail`、`insights`、`key`、`forge`、`self`）均已移除，不再保留别名；调用时直接报「未知命令」并提示对应 v1 新命令。
 
 ## Orca 插件面板
 

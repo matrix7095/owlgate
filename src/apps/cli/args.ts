@@ -1,106 +1,43 @@
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { PROTOCOL_VERSION } from "../../kernel/index.js";
 
-export interface ParsedArgs {
-  readonly positionals: readonly string[];
-  readonly flags: ReadonlyMap<string, string | boolean>;
-  readonly framed: boolean;
-  readonly json: boolean;
-}
-
+export interface ParsedArgs { readonly positionals: readonly string[]; readonly flags: ReadonlyMap<string, string | boolean>; readonly json: boolean; }
 const BOOLEAN_FLAGS = new Set(["stdin", "compact", "all", "include-policy", "check", "force"]);
 
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
-  const positionals: string[] = [];
-  const flags = new Map<string, string | boolean>();
-  let framed = false;
+  const positionals: string[] = [], flags = new Map<string, string | boolean>();
   let json = false;
-
   for (let i = 0; i < argv.length; i++) {
-    const token = argv[i]!;
-    if (token === "--frame") {
-      framed = true;
-      continue;
+    const t = argv[i]!;
+    if (t === "--json") { json = true; continue; }
+    if (!t.startsWith("--")) { positionals.push(t); continue; }
+    const eq = t.indexOf("=");
+    if (eq !== -1) flags.set(t.slice(2, eq), t.slice(eq + 1));
+    else {
+      const k = t.slice(2), next = argv[i + 1];
+      if (!BOOLEAN_FLAGS.has(k) && next !== undefined && !next.startsWith("--")) { flags.set(k, next); i += 1; }
+      else flags.set(k, true);
     }
-    if (token === "--json") {
-      json = true;
-      continue;
-    }
-    if (token.startsWith("--")) {
-      const eq = token.indexOf("=");
-      if (eq !== -1) {
-        flags.set(token.slice(2, eq), token.slice(eq + 1));
-      } else {
-        const key = token.slice(2);
-        const next = argv[i + 1];
-        if (!BOOLEAN_FLAGS.has(key) && next !== undefined && !next.startsWith("--")) {
-          flags.set(key, next);
-          i += 1;
-        } else {
-          flags.set(key, true);
-        }
-      }
-      continue;
-    }
-    positionals.push(token);
   }
-  return { positionals, flags, framed, json };
+  return { positionals, flags, json };
 }
 
-export function stringFlag(flags: ReadonlyMap<string, string | boolean>, name: string): string | undefined {
-  const val = flags.get(name);
-  return typeof val === "string" ? val : undefined;
-}
+export const stringFlag = (flags: ReadonlyMap<string, string | boolean>, name: string): string | undefined =>
+  typeof flags.get(name) === "string" ? (flags.get(name) as string) : undefined;
+export const boolFlag = (flags: ReadonlyMap<string, string | boolean>, name: string): boolean =>
+  flags.get(name) === true || flags.get(name) === "true";
 
-export function boolFlag(flags: ReadonlyMap<string, string | boolean>, name: string): boolean {
-  return flags.get(name) === true || flags.get(name) === "true";
-}
-
-export function okOutput(
-  command: string,
-  data: Record<string, unknown>,
-  warnings?: readonly string[],
-  nextCursor?: string,
-): { readonly exitCode: number; readonly output: CliOutput } {
-  const payload: CliOutput = {
-    schema_version: 1,
-    ok: true,
-    command,
-    protocol_version: PROTOCOL_VERSION,
-    data,
-    ...(warnings && warnings.length > 0 ? { warnings: [...warnings] } : {}),
-    ...(nextCursor ? { next_cursor: nextCursor } : {}),
-  };
+function checkedOutput(payload: CliOutput, exitCode: number, label: string): { readonly exitCode: number; readonly output: CliOutput } {
   const checked = validateCliOutput(payload);
-  if (!checked.ok) {
-    throw new Error(`Invalid CLI output: ${checked.issues.map((i) => i.message).join("; ")}`);
-  }
-  return { exitCode: 0, output: checked.value };
-}
-
-export function errorOutput(
-  command: string,
-  code: string,
-  message: string,
-  exitCode = 1,
-  nextCommand?: string,
-  details?: Record<string, unknown>,
-): { readonly exitCode: number; readonly output: CliOutput } {
-  const payload: CliOutput = {
-    schema_version: 1,
-    ok: false,
-    command,
-    protocol_version: PROTOCOL_VERSION,
-    error: {
-      code,
-      message,
-      ...(nextCommand ? { next_command: nextCommand } : {}),
-      ...(details ? { details } : {}),
-    },
-  };
-  const checked = validateCliOutput(payload);
-  if (!checked.ok) {
-    throw new Error(`Invalid CLI error output: ${checked.issues.map((i) => i.message).join("; ")}`);
-  }
+  if (!checked.ok) throw new Error(`Invalid CLI ${label}: ${checked.issues.map((i) => i.message).join("; ")}`);
   return { exitCode, output: checked.value };
 }
+
+export const okOutput = (command: string, data: Record<string, unknown>, warnings?: readonly string[]) =>
+  checkedOutput({ schema_version: 1, ok: true, command, protocol_version: PROTOCOL_VERSION, data, ...(warnings?.length ? { warnings: [...warnings] } : {}) }, 0, "output");
+
+export const errorOutput = (command: string, code: string, message: string, exitCode = 1, nextCommand?: string, details?: Record<string, unknown>) =>
+  checkedOutput({
+    schema_version: 1, ok: false, command, protocol_version: PROTOCOL_VERSION,
+    error: { code, message, ...(nextCommand ? { next_command: nextCommand } : {}), ...(details ? { details } : {}) },
+  }, exitCode, "error output");

@@ -62,7 +62,6 @@ export interface OwlGatePolicyOverlay {
     reviewer?: OverlayRoleCandidate[];
   };
   review?: {
-    reviewer_family?: "prefer_cross" | "require_cross" | "any";
     arbitrate_after?: number;
     max_rounds?: number;
     rotate_after_rounds?: number;
@@ -122,7 +121,6 @@ export interface OwlGatePolicy {
     reviewer: RoleCandidate[];
   };
   review?: {
-    reviewer_family?: "prefer_cross" | "require_cross" | "any";
     arbitrate_after?: number;
     max_rounds?: number;
     rotate_after_rounds?: number;

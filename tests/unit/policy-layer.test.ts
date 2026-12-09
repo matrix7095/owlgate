@@ -16,12 +16,12 @@ import { applyPolicyPatch, promotePolicyKeys, unsetPolicyKeys } from "../../src/
 import { resolvePrimaryRepoRoot, resolveRepoRoot } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
-import { resolvePolicyDiffForRange, resolvePolicyForRef } from "../../src/apps/cli/commands/review-helpers.js";
+import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
+import { resolvePolicyDiffForRange, resolvePolicyForRef, resolvePreviewPolicyDiff } from "../../src/apps/cli/commands/review-helpers.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   decide,
-  decideArbitration,
   evaluateLinesChanged,
   inferAuthorFamily,
   isGeneratedArtifactPath,
@@ -34,7 +34,7 @@ import {
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
-import { buildV1PanelSnapshot, policyObjectToSummaryView, saveLocalPolicyPatch } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildV1PanelSnapshot, policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
 import { saveLocalScopedPolicyPatch } from "../../src/apps/plugin/policy-scope-store.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
@@ -53,8 +53,11 @@ const BASE_POLICY: OwlGatePolicy = {
       { agent: "claude", model: "claude-opus-5-5", effort: "high" },
     ],
   },
+  cross_family: {
+    reviewer: "prefer_cross",
+    oracle: "prefer_cross",
+  },
   review: {
-    reviewer_family: "prefer_cross",
     arbitrate_after: 3,
     max_rounds: 6,
     rotate_after_rounds: 3,
@@ -464,10 +467,10 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
     }
   });
 
-  it("handles reviewer_family: require_cross and any", () => {
+  it("handles cross_family.reviewer: require_cross and any", () => {
     const requireCrossPolicy: OwlGatePolicy = {
       ...BASE_POLICY,
-      review: { ...BASE_POLICY.review, reviewer_family: "require_cross" },
+      cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
     };
     const blocked = decide(
       requireCrossPolicy,
@@ -486,7 +489,7 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
 
     const anyPolicy: OwlGatePolicy = {
       ...BASE_POLICY,
-      review: { ...BASE_POLICY.review, reviewer_family: "any" },
+      cross_family: { reviewer: "any", oracle: "prefer_cross" },
     };
     const anyRes = decide(
       anyPolicy,
@@ -553,8 +556,6 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
       family: "claude",
       crossFamily: null,
     });
-    const arb = decideArbitration(BASE_POLICY, BOTH_AVAILABLE, "reached arbitrate_after");
-    expect(arb.action).toBe("arbitrate");
 
     expect(shouldReuseSession(BASE_POLICY, null)).toBe(false);
     expect(
@@ -630,8 +631,8 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
           "roles:",
           "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
           "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
-          "review:",
-          "  reviewer_family: invalid_mode",
+          "cross_family:",
+          "  reviewer: invalid_mode",
           "rules:",
           "  - default:",
           "    then: { action: review }",
@@ -644,13 +645,13 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       if (!loaded.ok) {
         expect(loaded.path).toBe(badPath);
         expect(loaded.error).toContain(badPath);
-        expect(loaded.error).toContain("/review/reviewer_family");
+        expect(loaded.error).toContain("/cross_family/reviewer");
       }
 
       const hookRes = resolvePolicyForHook(repo);
       expect(hookRes.passThrough).toBe(true);
       if (hookRes.passThrough) {
-        expect(hookRes.notifyBody).toContain("/review/reviewer_family");
+        expect(hookRes.notifyBody).toContain("/cross_family/reviewer");
       }
     } finally {
       rmSync(repo, { recursive: true, force: true });
@@ -747,7 +748,6 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
       ...BASE_POLICY,
       roles: { ...BASE_POLICY.roles, oracle: [...BASE_POLICY.roles.oracle, { agent: "gemini", model: "gemini-3-pro", effort: "xhigh" }] },
       cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
-      review: { ...BASE_POLICY.review, reviewer_family: "any" },
     };
     expect(resolveCrossFamilyConfig(policy3).reviewer).toBe("require_cross");
     expect(pickOracleModel(policy3, threeFamilies, { authorFamily: "claude", avoidFamily: "openai" })).toEqual(expect.objectContaining({ agent: "gemini", crossFamily: true }));
@@ -758,11 +758,9 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
 
     const strictOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "require_cross" } };
     expect(pickOracleModel(strictOracle, onlyClaude, { authorFamily: "claude" })).toBeNull();
-    expect(decideArbitration(strictOracle, onlyClaude, "arb", { authorFamily: "claude" })).toEqual(expect.objectContaining({ action: "no_model", role: "oracle" }));
 
     const anyOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "any" } };
     expect(pickOracleModel(anyOracle, BOTH_AVAILABLE, { authorFamily: "claude" })).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
-    expect(decideArbitration(anyOracle, BOTH_AVAILABLE, "arb", { authorFamily: "claude" }).reason).not.toContain("无可用跨家族模型");
   });
 
   it("skips disabled candidates (including then.model pins), rotates session on model change, preserves enabled in panel summary, and attributes L2 accurately", () => {
@@ -887,7 +885,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       writeFileSync(
         globalPath,
-        "review:\n  reviewer_family: require_cross\n  max_rounds: 9\ncross_family:\n  oracle: any\n",
+        "review:\n  max_rounds: 9\ncross_family:\n  reviewer: require_cross\n  oracle: any\n",
         "utf8",
       );
       const globalOnly = loadPolicy(repo, { globalPolicyPath: globalPath });
@@ -906,7 +904,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         join(repo, ".owlgate", "policy.yaml"),
         [
           "cross_family: { reviewer: prefer_cross }",
-          "review: { reviewer_family: any, max_rounds: 4 }",
+          "review: { max_rounds: 4 }",
           "roles:",
           "  oracle: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
         ].join("\n"),
@@ -919,14 +917,12 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         expect(merged.layers.global).toBe(globalPath);
         expect(merged.layers.repo).toBe(join(repo, ".owlgate", "policy.yaml"));
         expect(merged.policy.cross_family).toEqual({ reviewer: "prefer_cross", oracle: "any" });
-        expect(merged.policy.review?.reviewer_family).toBeUndefined();
         expect(merged.policy.review?.max_rounds).toBe(4);
         expect(merged.policy.roles.oracle).toEqual([{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }]);
         expect(merged.fieldSources["cross_family.reviewer"]).toBe("repo");
         expect(merged.fieldSources["cross_family.oracle"]).toBe("global");
         expect(merged.fieldSources["roles.oracle"]).toBe("repo");
         expect(merged.fieldSources["roles.reviewer"]).toBe("default");
-        expect(merged.warnings.some((w) => w.includes("review.reviewer_family"))).toBe(true);
       }
 
       mkdirSync(join(repo, "policy"), { recursive: true });
@@ -1202,14 +1198,10 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         const initLoaded = loadPolicy(panelRepo);
         expect(initLoaded.ok).toBe(true);
         if (initLoaded.ok) {
-          const summary = policyObjectToSummaryView(initLoaded.policy, initLoaded.source, initLoaded.path);
-          const saveRes = saveLocalPolicyPatch(panelRepo, {
-            enforce: summary.enforce,
-            roles: {
-              oracle: initLoaded.policy.roles.oracle,
-              reviewer: initLoaded.policy.roles.reviewer,
-            },
-            review: { ...summary.review, rotate_after_rounds: 4 },
+          const saveRes = saveLocalScopedPolicyPatch({
+            scope: "repo",
+            repoRoot: panelRepo,
+            patch: { review: { rotate_after_rounds: 4 } },
           });
           expect(saveRes.ok).toBe(true);
           const panelWritten = readFileSync(join(panelRepo, ".owlgate", "policy.yaml"), "utf8");
@@ -1245,18 +1237,8 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         "cross_family:\n  reviewer: require_cross\nreview:\n  reviewer_family: any\n",
         "utf8",
       );
-      const showJson = await runCli(["config", "show", "--repo-root", panelRepo, "--json"], {
-        cwd: panelRepo,
-        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
-      });
-      expect(showJson.exitCode).toBe(0);
-      expect(showJson.output.warnings?.some((w) => w.includes("review.reviewer_family"))).toBe(true);
-      const showPlain = await runCli(["config", "show", "--repo-root", panelRepo], {
-        cwd: panelRepo,
-        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
-      });
-      expect(showPlain.exitCode).toBe(0);
-      expect(showPlain.plainText ?? "").toContain("review.reviewer_family");
+      const badGlobal = loadPolicy(panelRepo, { globalPolicyPath: globalPath });
+      expect(badGlobal.ok).toBe(false);
 
       const standaloneBin = join(dir, "standalone-bin", "owlgate.mjs");
       mkdirSync(join(dir, "standalone-bin"), { recursive: true });
@@ -2094,6 +2076,157 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       expect(readFileSync(primaryPolicy, "utf8")).toBe(identicalYaml);
       expect(existsSync(globalPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rev-9d6941dc F1: retired review.reviewer_family fails closed across check-push (with/without stdin) and Orca push/PR hooks until migrated", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-retired-gate-"));
+    try {
+      const repo = join(dir, "repo");
+      mkdirSync(join(repo, ".owlgate"), { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const a = 1;\n", "utf8");
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: true\nreview:\n  reviewer_family: require_cross\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "v1.11 policy"], { cwd: repo, stdio: "ignore" });
+      const v111Sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const dbPath = join(dir, "v1.sqlite");
+      const env = { OWLGATE_GLOBAL_POLICY_PATH: join(dir, "absent-global.yaml"), OWLGATE_V1_DB_PATH: dbPath };
+
+      const pushNoStdin = await runCli(["check-push", "--json"], { cwd: repo, env, v1DbPath: dbPath });
+      expect(pushNoStdin.exitCode).toBe(1);
+      expect(pushNoStdin.output.error?.code).toBe("POLICY_CONFIG_ERROR");
+      expect(pushNoStdin.output.error?.message).toContain("review.reviewer_family");
+
+      const pushStdin = await runCli(["check-push", "--stdin", "--json"], {
+        cwd: repo,
+        env,
+        v1DbPath: dbPath,
+        stdinText: `refs/heads/main ${v111Sha} refs/heads/main 0000000000000000000000000000000000000000\n`,
+      });
+      expect(pushStdin.exitCode).toBe(1);
+      expect(pushStdin.output.error?.code).toBe("POLICY_CONFIG_ERROR");
+      expect(pushStdin.output.error?.message).toContain("cross_family.reviewer");
+
+      const prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = env.OWLGATE_GLOBAL_POLICY_PATH;
+      try {
+        const pushHook = evaluateToolBeforeHook({ tool: "bash", command: "git push origin main", input: { cwd: repo } }, { repoRoot: repo, v1DbPath: dbPath });
+        expect(pushHook?.deny).toContain("review.reviewer_family");
+        const prHook = evaluateToolBeforeHook({ tool: "bash", command: "gh pr create --fill", input: { cwd: repo } }, { repoRoot: repo, v1DbPath: dbPath });
+        expect(prHook?.deny).toContain("review.reviewer_family");
+      } finally {
+        if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+        else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
+      }
+
+      // Migrate to cross_family.reviewer -> restores normal review gate (unreviewed -> UNREVIEWED_HEAD, reviewed -> allow)
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: true\ncross_family:\n  reviewer: require_cross\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "migrate policy"], { cwd: repo, stdio: "ignore" });
+      const migratedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const afterMigrateUnreviewed = await runCli(["check-push", "--stdin", "--json"], {
+        cwd: repo,
+        env,
+        v1DbPath: dbPath,
+        stdinText: `refs/heads/main ${migratedSha} refs/heads/main ${v111Sha}\n`,
+      });
+      expect(afterMigrateUnreviewed.exitCode).toBe(1);
+      expect(afterMigrateUnreviewed.output.error?.code).toBe("UNREVIEWED_HEAD");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rev-9d6941dc F2: preserves historical v1.11 base comparison across migration (flags weakened enforce/cross_family as L2, allows equivalent migration)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-v111-diff-"));
+    try {
+      const repo = join(dir, "repo");
+      mkdirSync(join(repo, ".owlgate"), { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: true\nreview:\n  reviewer_family: require_cross\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "v1.11 base"], { cwd: repo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const env = { OWLGATE_GLOBAL_POLICY_PATH: join(dir, "absent-global.yaml") };
+      const l2Rules = loadBundledL2Rules(repo);
+
+      // 1) Working-copy preview: migrating while relaxing cross_family.reviewer (require_cross -> any) must be flagged as L2
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: true\ncross_family:\n  reviewer: any\n",
+        "utf8",
+      );
+      const loadedWeakWorking = loadPolicy(repo, { env });
+      expect(loadedWeakWorking.ok).toBe(true);
+      if (loadedWeakWorking.ok) {
+        const previewDiff = resolvePreviewPolicyDiff(repo, loadedWeakWorking.policy, { env });
+        expect(previewDiff).toBeDefined();
+        const risk = assessRisk({ changedPaths: [".owlgate/policy.yaml"], policyDiff: previewDiff! }, l2Rules, glob);
+        expect(risk.tier).toBe("L2");
+        expect(risk.reasons.some((r) => r.includes("cross_family.reviewer"))).toBe(true);
+      }
+
+      // 2) Committed relaxation (enforce: false + reviewer: any) must be flagged as L2 and deny check-push
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: false\ncross_family:\n  reviewer: any\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "migrate with sneaky relaxation"], { cwd: repo, stdio: "ignore" });
+      const relaxedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const committedDiff = resolvePolicyDiffForRange(repo, baseSha, relaxedSha, undefined, { env });
+      expect(committedDiff).toBeDefined();
+      const relaxations = detectPolicyRelaxation(committedDiff!, glob);
+      expect(relaxations.some((r) => r.includes("enforce disabled"))).toBe(true);
+      expect(relaxations.some((r) => r.includes("cross_family.reviewer"))).toBe(true);
+
+      const gate = evaluateLocalReviewGate({
+        repoRoot: repo,
+        event: "push",
+        targetHeadSha: relaxedSha,
+        targetBaseSha: baseSha,
+        v1DbPath: join(dir, "v1.sqlite"),
+        env,
+      });
+      expect(gate.decision).toBe("deny");
+
+      // 3) Equivalent migration (review.reviewer_family: require_cross -> cross_family.reviewer: require_cross) must NOT trigger relaxation
+      execFileSync("git", ["checkout", "-b", "feat/clean-migrate", baseSha], { cwd: repo, stdio: "ignore" });
+      writeFileSync(
+        join(repo, ".owlgate", "policy.yaml"),
+        "version: 1\nenforce: true\ncross_family:\n  reviewer: require_cross\n",
+        "utf8",
+      );
+      execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "clean equivalent migration"], { cwd: repo, stdio: "ignore" });
+      const cleanSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const eqDiff = resolvePolicyDiffForRange(repo, baseSha, cleanSha, undefined, { env });
+      expect(eqDiff).toBeDefined();
+      expect(detectPolicyRelaxation(eqDiff!, glob)).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -5,44 +5,22 @@ import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { REMOVED_COMMAND_HINTS, runCli, runCliMain } from "../../src/apps/cli/index.js";
+import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 
-const ALL_15_REMOVED_COMMANDS = [
-  "submit",
-  "plan-review",
-  "decision",
-  "show",
-  "dismiss",
-  "verify-push",
-  "attest",
-  "merge",
-  "audit",
-  "ketchup",
-  "trail",
-  "insights",
-  "key",
-  "forge",
-  "self",
-] as const;
-
-describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () => {
-  it("rejects all 15 removed v0 commands with 未知命令 and exact v1 replacement hint (no aliases)", async () => {
+describe("CLI unknown commands, status/report/config", () => {
+  it("rejects unknown commands with exit code 1 and UNKNOWN_COMMAND", async () => {
     expect(typeof runCliMain).toBe("function");
-    expect(Object.keys(REMOVED_COMMAND_HINTS).sort()).toEqual([...ALL_15_REMOVED_COMMANDS].sort());
 
-    for (const cmd of ALL_15_REMOVED_COMMANDS) {
+    for (const cmd of ["submit", "unknown-cmd"]) {
       const resJson = await runCli([cmd, "--json"]);
       expect(resJson.exitCode, `command "${cmd}" should exit 1`).toBe(1);
       expect(resJson.output.ok).toBe(false);
       expect(resJson.output.error?.code).toBe("UNKNOWN_COMMAND");
       expect(resJson.output.error?.message).toContain("未知命令");
-      expect(resJson.output.error?.message).toContain(REMOVED_COMMAND_HINTS[cmd]!);
-      expect(resJson.output.error?.next_command).toBe(REMOVED_COMMAND_HINTS[cmd]);
 
       const resPlain = await runCli([cmd]);
       expect(resPlain.exitCode).toBe(1);
       expect(resPlain.plainText).toContain("未知命令");
-      expect(resPlain.plainText).toContain(REMOVED_COMMAND_HINTS[cmd]!);
     }
   });
 
@@ -158,8 +136,10 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
         },
+        cross_family: {
+          reviewer: "require_cross",
+        },
         review: {
-          reviewer_family: "require_cross",
           arbitrate_after: 2,
           max_rounds: 5,
           rotate_after_rounds: 2,

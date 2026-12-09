@@ -31,9 +31,7 @@ export function getEmbeddedPackagedAssets(): Readonly<Record<string, string>> {
   const assets: Record<string, string> = {};
   for (const rel of PACKAGED_ASSET_REL_PATHS) {
     const abs = join(PACKAGE_ROOT, ...rel.split("/"));
-    if (existsSync(abs)) {
-      assets[rel] = readFileSync(abs, "utf8");
-    }
+    if (existsSync(abs)) assets[rel] = readFileSync(abs, "utf8");
   }
   return assets;
 }

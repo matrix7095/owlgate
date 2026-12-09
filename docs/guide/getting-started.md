@@ -29,7 +29,6 @@ Verifies:
 - Installed agents & available models matching `roles.oracle` and `roles.reviewer`
 - Forge type, token availability, and soft-only notice for `generic-git`
 - Local `pre-push` hook status
-- Legacy `~/.local/state/owlgate/ledger.v1.sqlite` cleanup reminder (if present)
 
 ## 3. Preview Policy Without Dispatching
 
