@@ -8234,6 +8234,96 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         ).toBe("/gcp/A");
       }
 
+      for (const cacheSource of ["panel-host-cache", "worker-cached-only"] as const) {
+        const policyTestRepos: string[] = [];
+        const activeHostSetPayloads: Array<{ hostId?: string; repoRoot?: string | null }> = [];
+        const manualWorkerStorage = new Map<string, unknown>([
+          ["activeHost", "env:Gcp"],
+          ["snapshotCache:v1", { "env:Gcp": exactSnapA }],
+        ]);
+        const manualHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+        let manualLiveRemoteCalls = 0;
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", platform: "linux" },
+            ],
+          }),
+          remoteOps: {
+            runRemote: async (_env, args) => {
+              if (args[0] === "policy" && args[1] === "test") {
+                const idx = args.indexOf("--repo-root");
+                if (idx >= 0 && args[idx + 1]) policyTestRepos.push(args[idx + 1]!);
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "policy",
+                    protocol_version: 1,
+                    data: { action: "review", reason: "ok" },
+                  },
+                };
+              }
+              manualLiveRemoteCalls += 1;
+              return { ok: false, output: null, error: `unexpected live call ${args.join(" ")}` };
+            },
+            listRepos: async () => [{ path: "/gcp/A", name: "repoA" }, { path: "/gcp/B", name: "repoB" }],
+          },
+        })({
+          log: () => {},
+          host: { call: async () => null },
+          panels: {
+            handle: (m, fn) => { manualHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+            post: () => {},
+          },
+          hooks: { on: () => {} },
+          storage: {
+            get: async (k) => manualWorkerStorage.get(k),
+            set: async (k, v) => { manualWorkerStorage.set(k, v); },
+          },
+        });
+        await flush(12);
+        await manualHandlers.get("v1.activeHost.set")!({ hostId: "env:Gcp", repoRoot: "/gcp/B" });
+
+        const manualPluginStore = new Map<string, unknown>(
+          cacheSource === "panel-host-cache"
+            ? [
+                ["panel.snapshot", exactSnapA],
+                ["panel.hostCache", { "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() } }],
+              ]
+            : [],
+        );
+        const manualStorageStore = new Map<string, unknown>([
+          ["activeHost", "env:Gcp"],
+          ["followWorkspace", false],
+          ["panelTab", "settings"],
+          ["settingsTab", "system"],
+        ]);
+        const hManual = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }),
+            "v1.activeHost.set": (p) => {
+              activeHostSetPayloads.push((p ?? {}) as { hostId?: string; repoRoot?: string | null });
+              return manualHandlers.get("v1.activeHost.set")!(p);
+            },
+            "v1.snapshot": (p) => manualHandlers.get("v1.snapshot")!(p),
+            "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+            "diagnostics.list": () => ({ entries: [], reportText: "" }),
+          },
+          { pluginStore: manualPluginStore, storageStore: manualStorageStore },
+        );
+        hManual.setup({ subscriptions: [] });
+        await flush(16);
+
+        expect(manualLiveRemoteCalls).toBe(0);
+        expect(activeHostSetPayloads).toContainEqual({ hostId: "env:Gcp", repoRoot: "/gcp/A" });
+        await manualHandlers.get("v1.policyTest")!({ hostId: "env:Gcp" });
+        expect(policyTestRepos).toEqual(["/gcp/A"]);
+      }
+
       store.close();
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });

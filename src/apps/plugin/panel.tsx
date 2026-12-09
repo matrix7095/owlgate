@@ -2304,7 +2304,7 @@ async function initPanel(): Promise<void> {
         cachedAgeMs >= 0 &&
         cachedAgeMs < SNAPSHOT_FRESHNESS_TTL_MS;
       if (isFresh) {
-        syncWorkerActiveHost(initHost, initRepoRoot);
+        syncWorkerActiveHost(initHost, initRepoRoot ?? (read(selectedRepoAtom) || displaySnap.repoRoot || null));
         if (isSettingsTabActive()) {
           hydrateScopeFromCache(initHost, curScopeRaw(), displaySnap, { preserveDirty: true });
           hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), initHost, false);
