@@ -854,7 +854,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       checkTamper: true,
       timeoutMinutes,
       pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
-      retrySeedPrefix: `${caseId}:${round}`,
+      retrySeedPrefix: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
       initialTerminal: isReuse ? startStep.action.terminalHandle : null,
       initialRunId: isReuse ? (lastRound?.orcaRunId ?? undefined) : undefined,
       initialSessionId: isReuse ? (lastRound?.sessionId ?? null) : null,

@@ -2485,4 +2485,199 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("allocates a fresh retryRequestId when retrying a restored blocked round after dispatch_failed or timeout with retry-request caching", async () => {
+    for (const failMode of ["dispatch_failed", "timeout"] as const) {
+      const dir = mkdtempSync(join(tmpdir(), `owlgate-retry-id-${failMode}-`));
+      const stateDir = mkdtempSync(join(tmpdir(), `owlgate-retry-id-${failMode}-state-`));
+      const dbPath = join(stateDir, "owlgate.v1.sqlite");
+
+      try {
+        execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+        execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+        writeFileSync(join(dir, "app.ts"), "export const v = 1;\n", "utf8");
+        execFileSync("git", ["add", "."], { cwd: dir });
+        execFileSync("git", ["commit", "-m", "base"], { cwd: dir, stdio: "ignore" });
+        const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+        execFileSync("git", ["checkout", "-b", `feat/retry-${failMode}`], { cwd: dir, stdio: "ignore" });
+        writeFileSync(join(dir, "app.ts"), "export const v = 2;\n", "utf8");
+        execFileSync("git", ["add", "."], { cwd: dir });
+        execFileSync("git", ["commit", "-m", "initial change"], { cwd: dir, stdio: "ignore" });
+
+        const cachedByRequestId = new Map<string, Awaited<ReturnType<NonNullable<OrcaPort["workerStart"]>>>>();
+        const requestIds: string[] = [];
+        const stoppedDispatches: string[] = [];
+        let phase: "r1_block" | "r2_fail" | "r2_pass" = "r1_block";
+
+        const fakeOrca: Partial<OrcaPort> = {
+          listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
+          listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+          listAgents: async () => [{ agent: "claude", model: "claude-opus-5-5", state: "working", paneKey: "p1" }],
+          showTerminal: async (handle) => ({ handle, status: "open", paneKey: "p1" }),
+          closeTerminal: async (handle) => ({ ok: true, handle }),
+          workerStop: async (req) => {
+            stoppedDispatches.push(req.dispatchId);
+            return { ok: true, dispatchId: req.dispatchId, processAction: "closed_agent_terminal" };
+          },
+          workerRead: async (req) => {
+            if (req.dispatchId.startsWith("d_timeout_")) {
+              return {
+                ok: true,
+                dispatchId: req.dispatchId,
+                outcome: "running",
+                workerState: "running",
+                attention: [],
+              };
+            }
+            return {
+              ok: true,
+              dispatchId: req.dispatchId,
+              outcome: "succeeded",
+              workerState: "succeeded",
+              attention: [],
+            };
+          },
+          workerStart: async (req: OrcaWorkerStartRequest) => {
+            const reqKey = req.retryRequestId ?? "";
+            expect(reqKey.length).toBeGreaterThan(0);
+            requestIds.push(reqKey);
+            const cached = cachedByRequestId.get(reqKey);
+            if (cached) return cached;
+
+            const spec = readFileSync(req.specPath, "utf8");
+            const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+            const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+            let receipt: Awaited<ReturnType<NonNullable<OrcaPort["workerStart"]>>>;
+            if (phase === "r1_block") {
+              writeFileSync(
+                conclusionPath,
+                JSON.stringify({
+                  verdict: "BLOCK",
+                  head_sha: curHead,
+                  summary: "Fix v to 3",
+                  findings: [
+                    {
+                      id: "F1",
+                      severity: "blocker",
+                      file: "app.ts",
+                      line: 1,
+                      claim: "v must equal 3",
+                      evidence: "Got 2",
+                      repro: null,
+                      acceptance_criteria: "Set v = 3 in app.ts.",
+                      prior_id: null,
+                    },
+                  ],
+                  resolved_prior_ids: [],
+                }),
+                "utf8",
+              );
+              receipt = {
+                status: "ready",
+                recoverableStartUnknown: false,
+                runId: "run_retry_id",
+                taskId: "t_r1",
+                dispatchId: "d_r1",
+                terminal: "term_r1",
+                notes: [],
+              };
+            } else if (phase === "r2_fail" && failMode === "dispatch_failed") {
+              receipt = {
+                status: "failed",
+                recoverableStartUnknown: false,
+                notes: ["recorded startup failure"],
+                errorMessage: "recorded startup failure",
+              };
+            } else if (phase === "r2_fail" && failMode === "timeout") {
+              receipt = {
+                status: "ready",
+                recoverableStartUnknown: false,
+                runId: "run_retry_id",
+                taskId: "t_r2_timeout",
+                dispatchId: "d_timeout_r2",
+                terminal: "term_r1",
+                notes: [],
+              };
+            } else {
+              writeFileSync(
+                conclusionPath,
+                JSON.stringify({
+                  verdict: "PASS",
+                  head_sha: curHead,
+                  summary: "F1 resolved cleanly",
+                  findings: [],
+                  resolved_prior_ids: ["F1"],
+                }),
+                "utf8",
+              );
+              receipt = {
+                status: "ready",
+                recoverableStartUnknown: false,
+                runId: "run_retry_id",
+                taskId: "t_r2_ok",
+                dispatchId: "d_r2_ok",
+                terminal: "term_r1",
+                notes: [],
+              };
+            }
+            cachedByRequestId.set(reqKey, receipt);
+            return receipt;
+          },
+        };
+
+        const ctx = {
+          cwd: dir,
+          v1DbPath: dbPath,
+          stateDir,
+          pollIntervalMs: 1,
+          orca: fakeOrca,
+          env: { ...process.env, OWLGATE_ACTIVE: undefined, ORCA_TERMINAL_HANDLE: "term_author" },
+        };
+
+        const r1 = await runCli(["review", "--json"], ctx);
+        expect(r1.exitCode).toBe(1);
+        const caseId = String(r1.output.data?.["caseId"]);
+
+        writeFileSync(join(dir, "app.ts"), "export const v = 3;\n", "utf8");
+        execFileSync("git", ["add", "app.ts"], { cwd: dir });
+        execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
+
+        phase = "r2_fail";
+        const r2FailArgs =
+          failMode === "timeout" ? ["review", "--timeout", "0.0005", "--json"] : ["review", "--json"];
+        const r2Fail = await runCli(r2FailArgs, ctx);
+        expect(r2Fail.exitCode).toBe(10);
+        expect(r2Fail.output.error?.code).toBe(failMode === "timeout" ? "REVIEW_TIMEOUT" : "ORCA_DISPATCH_FAILED");
+        if (failMode === "timeout") {
+          expect(stoppedDispatches).toEqual(["d_timeout_r2"]);
+        }
+
+        const midStore = new SqliteV1Store(dbPath);
+        try {
+          const restored = midStore.getCase(caseId);
+          expect(restored?.status).toBe("block");
+          expect(restored?.round).toBe(1);
+          expect(restored?.baseSha).toBe(baseSha);
+          expect(midStore.listFindings(caseId, "open").map((f) => f.findingId)).toEqual(["F1"]);
+        } finally {
+          midStore.close();
+        }
+
+        phase = "r2_pass";
+        const r2Ok = await runCli(["review", "--json"], ctx);
+        expect(r2Ok.exitCode).toBe(0);
+        expect(r2Ok.output.data?.["caseId"]).toBe(caseId);
+        expect(r2Ok.output.data?.["round"]).toBe(2);
+        expect(r2Ok.output.data?.["verdict"]).toBe("PASS");
+        expect(requestIds.length).toBe(3);
+        expect(new Set(requestIds).size).toBe(3);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
 });
