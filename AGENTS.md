@@ -17,6 +17,8 @@ Before editing source code for any non-trivial change (new features, multi-file 
 
 ## After a panel or UI change
 
+Every panel view and component must follow `docs/design/panel-design-system.md`; check its acceptance list before you call the change done.
+
 Look at the panel as Orca draws it before you call the change done:
 
 1. Load the branch as a development plugin in a desktop Orca (`orca plugin dev load <dir>`). A headless `orca serve` cannot draw panels.
