@@ -38,7 +38,7 @@ function countFileLines(filePath: string): number {
     if (buf.length === 0) return 0;
     let count = 1;
     for (let i = 0; i < buf.length; i++) {
-      if (buf[i] === 0) return 0; // binary
+      if (buf[i] === 0) return 0;
       if (buf[i] === 0x0a) count += 1;
     }
     return buf[buf.length - 1] === 0x0a ? count - 1 : count;

@@ -105,10 +105,6 @@ function loadPackagedOrEmptyL2(): L2RuleSet {
   return { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 }
 
-/**
- * Local-only (<500ms, zero network calls, zero Orca CLI spawns) review gate check.
- * Shared by plugin `agent.tool.before` hook and `owlgate check-push --stdin`.
- */
 export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResult {
   const t0 = performance.now();
   const elapsed = () => Math.round((performance.now() - t0) * 100) / 100;

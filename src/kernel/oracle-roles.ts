@@ -121,8 +121,6 @@ const PLAN_DOWNGRADE_REASON_TEXT: Readonly<Record<PlanConvergenceDowngradeReason
   untouched_section: "section untouched in plan diff",
 };
 
-// Shared pure helpers reused by src/kernel/roles.ts
-
 export function formatFindingLoc(file: string | null, line: number | null): string {
   return file ? (line ? `${file}:${line}` : file) : "general";
 }
@@ -340,8 +338,6 @@ export function appendJsonFormatSection(
     ...(rulesLine ? ["", rulesLine] : []),
   );
 }
-
-// Oracle-specific public API
 
 export const hydratePriorPlanBlockerAcceptanceCriteria: (
   raw: unknown,

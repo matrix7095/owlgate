@@ -21,7 +21,6 @@ export function isRunningCaseFresh(
   return ageMs >= -60_000 && ageMs <= maxAgeMs;
 }
 
-/** INV-07 / INV-20: Prevent recursive gate/skip/config initiation inside an active OwlGate worker. */
 export function canInitiateGate(
   env: Readonly<Record<string, string | undefined>>,
   opts?: GateInitiationOptions,

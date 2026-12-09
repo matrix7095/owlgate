@@ -69,7 +69,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         onNotify: (title: string, body: string) => notifications.push({ title, body }),
       };
 
-      // 1. Safe commands pass
       expect(
         evaluateToolBeforeHook({ tool: "Bash", input: { command: "git status" } }, hookOpts),
       ).toBeUndefined();
@@ -77,7 +76,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         evaluateToolBeforeHook({ tool: "Bash", input: { command: "echo git push" } }, hookOpts),
       ).toBeUndefined();
 
-      // 2. Unreviewed HEAD denied for git push / gh pr create / gh pr merge (with --skip hint)
       for (const cmd of [
         "git push",
         "git push --force origin x",
@@ -92,7 +90,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         expect(elapsed).toBeLessThan(500);
       }
 
-      // 3. Record PASS for current HEAD -> hook allows; latency < 500ms
       const store = new SqliteV1Store(dbPath);
       store.upsertCase({
         caseId: "rev-pass1",
@@ -122,7 +119,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         evaluateToolBeforeHook({ tool: "Bash", input: { command: "git push origin feat/check" } }, hookOpts),
       ).toBeUndefined();
 
-      // 4. HEAD changes -> hook denies again
       writeFileSync(join(dir, "app.ts"), "export const v = 3;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "new commit"], { cwd: dir, stdio: "ignore" });
@@ -133,7 +129,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
       );
       expect(afterChange?.deny).toContain(newHead.slice(0, 7));
 
-      // 5. enforce: false -> allows & notifies
       mkdirSync(join(dir, ".owlgate"), { recursive: true });
       writeFileSync(
         join(dir, ".owlgate", "policy.yaml"),
@@ -156,7 +151,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
       expect(notifications).toHaveLength(1);
       expect(notifications[0]?.title).toContain("enforce=false");
 
-      // 6. Invalid policy.yaml -> allows & notifies to fix config
       writeFileSync(join(dir, ".owlgate", "policy.yaml"), "version: 999\n", "utf8");
       notifications.length = 0;
       expect(
@@ -330,7 +324,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
     };
 
     try {
-      // 1. `owlgate init` generates .owlgate/policy.yaml and installs pre-push -> check-push --stdin
       const initRes = await runCli(["init", "--json"], { cwd: dir, forge: fakeForge });
       expect(initRes.exitCode).toBe(0);
       expect(existsSync(join(dir, ".owlgate", "policy.yaml"))).toBe(true);
@@ -338,7 +331,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       expect(hookContent).toContain("owlgate check-push --stdin");
       expect(initRes.output.warnings?.[0]).toContain("owlgate/review");
 
-      // 2. `owlgate check-push --stdin` denies unreviewed HEAD
       const stdinLine = `refs/heads/feat/check ${headSha} refs/heads/feat/check 0000000000000000000000000000000000000000\n`;
       const denyPush = await runCli(["check-push", "--stdin", "--json"], {
         cwd: dir,
@@ -348,7 +340,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       expect(denyPush.exitCode).toBe(1);
       expect(denyPush.output.error?.message).toContain("owlgate review --skip --reason");
 
-      // 3. `owlgate review --skip --reason ok` writes commit status success + allows check-push
       const skipRes = await runCli(["review", "--skip", "--reason", "phase4-unit", "--json"], {
         cwd: dir,
         v1DbPath: dbPath,
@@ -370,7 +361,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       expect(allowPush.exitCode).toBe(0);
       expect(allowPush.output.data?.["allowed"]).toBe(true);
 
-      // 4. `owlgate doctor` reports generic-git soft-only and legacy ledger hint
       const legacyLedger = join(stateDir, "ledger.v1.sqlite");
       writeFileSync(legacyLedger, "legacy", "utf8");
       const docRes = await runCli(["doctor", "--json"], {

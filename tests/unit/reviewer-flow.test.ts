@@ -92,7 +92,6 @@ function makeConclusion(
 
 describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () => {
   it("covers first round, session reuse, rotation by rounds/tokens, arbitrate_after, arbitration pass/upheld, max_rounds, tamper, and retry", () => {
-    // 1. First round -> dispatch_new
     const r1 = stepReviewLoop(
       baseState(),
       { type: "start_round", headSha: SHA1, reviewerAlive: false, totalTokens: null },
@@ -101,7 +100,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
     expect(r1.action.kind).toBe("dispatch_new");
     expect(r1.nextState.round).toBe(1);
 
-    // 2. Round 1 BLOCK -> block (keep terminal open)
     const reviewerRef = {
       agent: "codex",
       model: "gpt-6.2-astra",
@@ -117,7 +115,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
     );
     expect(r1Block.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: false });
 
-    // 3. Round 2 with alive reviewer & tokens under limit -> dispatch_reuse
     const r2 = stepReviewLoop(
       r1Block.nextState,
       { type: "start_round", headSha: SHA2, reviewerAlive: true, totalTokens: 120_000 },
@@ -127,7 +124,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       expect.objectContaining({ kind: "dispatch_reuse", round: 2, terminalHandle: "term_rev_1" }),
     );
 
-    // 4. Rotation by tokens >= rotateAfterTokens -> dispatch_new & close old terminal
     const rotTokens = stepReviewLoop(
       r1Block.nextState,
       { type: "start_round", headSha: SHA2, reviewerAlive: true, totalTokens: 400_000 },
@@ -137,7 +133,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       expect.objectContaining({ kind: "dispatch_new", closePreviousTerminal: "term_rev_1" }),
     );
 
-    // 5. Rotation by rounds >= rotateAfterRounds -> dispatch_new
     const rotRounds = stepReviewLoop(
       { ...r1Block.nextState, round: 3 },
       { type: "start_round", headSha: SHA2, reviewerAlive: true, totalTokens: 50_000 },
@@ -147,7 +142,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       expect.objectContaining({ kind: "dispatch_new", round: 4, closePreviousTerminal: "term_rev_1" }),
     );
 
-    // 6. Reaching arbitrate_after (round 3 BLOCK) -> trigger_arbitration
     const r3Arb = stepReviewLoop(
       { ...r1Block.nextState, round: 3 },
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
@@ -155,7 +149,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
     );
     expect(r3Arb.action.kind).toBe("trigger_arbitration");
 
-    // 7. Arbitration overruling all open findings -> pass_by_arbitration (exit 0)
     const arbPass = stepReviewLoop(
       r3Arb.nextState,
       {
@@ -171,7 +164,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
     });
     expect(arbPass.nextState.lastVerdict).toBe("PASS");
 
-    // 8. Second arbitration still upheld -> escalate_human (exit 3)
     const arb1Upheld = stepReviewLoop(
       r3Arb.nextState,
       {
@@ -193,7 +185,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       expect.objectContaining({ kind: "escalate_human", exitCode: 3, closeTerminal: true }),
     );
 
-    // 9. Reaching max_rounds -> escalate_human (exit 3)
     const r6Max = stepReviewLoop(
       { ...r1Block.nextState, round: 6 },
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
@@ -203,13 +194,11 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       expect.objectContaining({ kind: "escalate_human", exitCode: 3, closeTerminal: true }),
     );
 
-    // 10. Post-review tamper -> tampered (exit 5)
     const tampered = stepReviewLoop(r1.nextState, { type: "tampered" }, LOOP_CFG);
     expect(tampered.action).toEqual(
       expect.objectContaining({ kind: "tampered", exitCode: 5, closeTerminal: true }),
     );
 
-    // 11. Invalid conclusion retries once, then escalates to human
     const retry1 = stepReviewLoop(
       r1.nextState,
       { type: "conclusion_invalid", retryCount: 0, errors: ["missing"] },
@@ -236,7 +225,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       dispatchId: "ctx_2",
     };
 
-    // After 1st arbitration upheld a finding (arbitrations=1), round 4 BLOCK allows a normal fix round
     const afterArb1Round4 = stepReviewLoop(
       baseState({ round: 4, arbitrations: 1 }),
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
@@ -246,7 +234,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
     expect(shouldAutoArbitrateRound(4, 1, LOOP_CFG)).toBe(false);
     expect(shouldAutoArbitrateRound(5, 1, LOOP_CFG)).toBe(true);
 
-    // Round 5 BLOCK (with arbitrateAfter=3, maxRounds=6, arbitrations=1) triggers 2nd auto-arbitration
     const afterArb1Round5 = stepReviewLoop(
       baseState({ round: 5, arbitrations: 1 }),
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
@@ -254,7 +241,6 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
     );
     expect(afterArb1Round5.action.kind).toBe("trigger_arbitration");
 
-    // Arbitration overruling all blockers passes even when major/minor findings remain open/upheld
     const withMajorAndBlocker = baseState({
       round: 3,
       openFindings: [
@@ -311,7 +297,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       expect(wrongSha.errors.join(" ")).toContain("head_sha mismatch");
     }
 
-    // Blocker without acceptance_criteria is rejected; major/minor without it is accepted
     const blockerMissingCriteria = validateReviewerConclusionSemantics(
       {
         verdict: "BLOCK",
@@ -436,7 +421,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(spec).toContain("Omitted generated artifact diff(s): bin/owlgate-worker.bundle.mjs");
     expect(spec).toContain("/tmp/c.json");
 
-    // Truncated source diff includes exact incremental git diff range (F8)
     const truncatedSpec = buildReviewerSpec({
       template: "# Template",
       caseId: "rev-1",
@@ -450,7 +434,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     });
     expect(truncatedSpec).toContain(`git diff ${SHA1}..${SHA2}`);
 
-    // Generated-only diff is preserved rather than emptied
     const bundleOnlyDiff = [
       "diff --git a/bin/owlgate.bundle.mjs b/bin/owlgate.bundle.mjs",
       "--- a/bin/owlgate.bundle.mjs",
@@ -472,7 +455,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       },
     ];
 
-    // Exact re-emission of overruled ID is stripped and flips BLOCK -> PASS if no prior/new blockers remain
     const filteredPass = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -498,7 +480,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(filteredPass.conclusion.findings).toEqual([]);
     expect(validateReviewerConclusionSemantics(filteredPass.conclusion, SHA2).ok).toBe(true);
 
-    // Fresh finding ID referencing an overruled area via prior_id is NEVER discarded (F2)
     const newRegressionKept = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -523,7 +504,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(newRegressionKept.conclusion.verdict).toBe("BLOCK");
     expect(newRegressionKept.conclusion.findings.map((f) => f.id)).toEqual(["F21"]);
 
-    // Unresolved prior blocker keeps BLOCK AND remains valid semantically with F1 included (F3 & F5)
     const stillBlockedByUpheld = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -548,7 +528,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(stillBlockedByUpheld.conclusion.findings.map((f) => f.id)).toEqual(["F1"]);
     expect(validateReviewerConclusionSemantics(stillBlockedByUpheld.conclusion, SHA2).ok).toBe(true);
 
-    // Repeating an upheld blocker at a lower severity (major) still cannot lower BLOCK -> PASS (F9)
     const downgradedUpheld = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -585,7 +564,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(downgradedUpheld.conclusion.findings[0]?.severity).toBe("blocker");
     expect(validateReviewerConclusionSemantics(downgradedUpheld.conclusion, SHA2).ok).toBe(true);
 
-    // Repeating an upheld blocker as major alongside ANOTHER blocker still restores blocker severity (F9)
     const downgradedAlongsideOtherBlocker = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -621,7 +599,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
       downgradedAlongsideOtherBlocker.conclusion.findings.find((f) => f.id === "F1")?.severity,
     ).toBe("blocker");
 
-    // Same-SHA retry strips a renamed unchanged duplicate of an overruled finding (F11)
     const overruledById = new Map([
       [
         "F2",
@@ -659,7 +636,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(sameShaRenamedDup.ignoredOverruledIds).toEqual(["F2"]);
     expect(sameShaRenamedDup.conclusion.verdict).toBe("PASS");
 
-    // Unrelated new blocker assigned a colliding ID ("F2") on a different file is NOT discarded (F1)
     const collidingIdNewBug = filterAlreadyOverruledFindings(
       {
         ...makeConclusion("BLOCK", SHA2, "blocker"),
@@ -685,7 +661,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(collidingIdNewBug.conclusion.verdict).toBe("BLOCK");
     expect(collidingIdNewBug.conclusion.findings[0]?.file).toBe("src/completely-different.ts");
 
-    // Round 2+ convergence freeze: parse ranges, downgrade promoted non-blockers & out-of-scope new blockers
     const incDiff = [
       "diff --git a/src/a.ts b/src/a.ts",
       "--- a/src/a.ts",
@@ -769,7 +744,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(frozenPass.conclusion.findings.every((f) => f.severity === "major")).toBe(true);
     expect(validateReviewerConclusionSemantics(frozenPass.conclusion, SHA2).ok).toBe(true);
 
-    // Promoted prior non-blocker INSIDE an incremental hunk (fix commit materially worsened it) stays blocker and is re-keyed
     const worsenedMinorDiff = [
       "diff --git a/src/a.ts b/src/a.ts",
       "--- a/src/a.ts",
@@ -824,7 +798,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(worsenedInHunkKept.conclusion.findings[0]?.id).toBe("F2-r2");
     expect(worsenedInHunkKept.conclusion.findings[0]?.severity).toBe("blocker");
 
-    // Same promoted prior non-blocker OUTSIDE incremental hunks (line 200) is downgraded as promoted_non_blocker
     const promotedOutsideDowngraded = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -862,7 +835,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     ]);
     expect(promotedOutsideDowngraded.conclusion.verdict).toBe("PASS");
 
-    // Guard: round >= 2 without lastReviewedSha returns conclusion unchanged (never downgrades as no_incremental_diff)
     const missingLastShaUnchanged = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -896,7 +868,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(missingLastShaUnchanged.downgraded).toEqual([]);
     expect(missingLastShaUnchanged.conclusion.verdict).toBe("BLOCK");
 
-    // ID collision: brand-new R2 regression inside an incremental hunk reusing prior non-blocker ID on a DIFFERENT file is re-keyed, NEVER downgraded
     const idCollisionDiff = [
       "diff --git a/src/new-fix.ts b/src/new-fix.ts",
       "--- a/src/new-fix.ts",
@@ -941,7 +912,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(idCollisionKept.conclusion.verdict).toBe("BLOCK");
     expect(idCollisionKept.conclusion.findings[0]?.id).toBe("F2-r2");
 
-    // Same-file ID collision: prior minor F2 at src/a.ts:50, new blocker F2 at src/a.ts:11 inside incremental hunk -> re-keyed F2-r2, stays blocker, verdict BLOCK
     const sameFileCollisionDiff = [
       "diff --git a/src/a.ts b/src/a.ts",
       "--- a/src/a.ts",
@@ -987,7 +957,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(sameFileCollisionKept.conclusion.findings[0]?.id).toBe("F2-r2");
     expect(sameFileCollisionKept.conclusion.findings[0]?.severity).toBe("blocker");
 
-    // Path normalization: `./` prefix and worktree-absolute paths resolve cleanly; unresolvable absolute paths fail closed
     expect(resolveFindingPathForDiff("./src/a.ts", "/wt/repo")).toEqual({
       status: "relative",
       path: "src/a.ts",
@@ -1073,7 +1042,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
         .map((f) => f.id),
     ).toEqual(["F30", "F31", "F32"]);
 
-    // Hydrating missing acceptance_criteria for re-emitted active prior blockers avoids wasted retry
     const hydrated = hydratePriorBlockerAcceptanceCriteria(
       {
         verdict: "BLOCK",
@@ -1102,7 +1070,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     );
     expect(validateReviewerConclusionSemantics(hydrated, SHA2).ok).toBe(true);
 
-    // Fail-closed diff parsing: unparseable diff with non-empty incrementalChangedFiles skips location downgrades
     const unparseableDiffKept = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -1137,7 +1104,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(unparseableDiffKept.downgraded).toEqual([]);
     expect(unparseableDiffKept.conclusion.verdict).toBe("BLOCK");
 
-    // Changed file missing from parsed ranges (cross-checked via collectRangeChangedFiles -z) is treated as touched
     const missingFromParsedKept = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -1172,7 +1138,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(missingFromParsedKept.downgraded).toEqual([]);
     expect(missingFromParsedKept.conclusion.verdict).toBe("BLOCK");
 
-    // File-less blocker (e.g., global build/typecheck failure) is preserved when incremental diff is non-empty
     const filelessBlockerKept = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -1207,7 +1172,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(filelessBlockerKept.downgraded).toEqual([]);
     expect(filelessBlockerKept.conclusion.verdict).toBe("BLOCK");
 
-    // Genuine new blocker INSIDE incremental hunk is preserved as BLOCK
     const inHunkKept = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -1242,7 +1206,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(inHunkKept.downgraded).toEqual([]);
     expect(inHunkKept.conclusion.verdict).toBe("BLOCK");
 
-    // Downgrading an out-of-scope blocker NEVER hides an unresolved prior blocker
     const keepsUnresolvedPrior = enforceRoundConvergenceFreeze(
       {
         verdict: "BLOCK",
@@ -1278,7 +1241,6 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(keepsUnresolvedPrior.conclusion.findings.some((f) => f.id === "F1" && f.severity === "blocker")).toBe(true);
     expect(validateReviewerConclusionSemantics(keepsUnresolvedPrior.conclusion, SHA2).ok).toBe(true);
 
-    // Layered display separates blockers (with acceptance_criteria) from non-blocking notes
     const formatted = formatFindingsForDisplay([
       {
         id: "F1",
@@ -1504,7 +1466,6 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
     const dbPath = join(dir, "legacy.sqlite");
     const legacy = new SqliteV1Store(dbPath);
     try {
-      // Simulate an older DB schema without the new columns
       legacy.db.exec("DROP TABLE findings; DROP TABLE rounds;");
       legacy.db.exec(`
         CREATE TABLE rounds (
@@ -1711,7 +1672,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca };
 
-      // 1. Round 1 BLOCK -> exit 1, last line is --skip, terminal stays open
       const r1 = await runCli(["review"], ctx);
       expect(r1.exitCode).toBe(1);
       const r1Lines = formatCliStdout(r1).trim().split("\n");
@@ -1719,7 +1679,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(closedTerminals).toEqual([]);
       expect(startCalls[0]?.terminal).toBeUndefined();
 
-      // 2. Fix bug, commit, Round 2 PASS -> reuses term_review_1, closes tab
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "fix bug"], { cwd: dir, stdio: "ignore" });
@@ -1731,14 +1690,12 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(startCalls[1]?.terminal).toBe("term_review_1");
       expect(closedTerminals).toContain("term_review_1");
 
-      // Check `why <sha>` reads stored decision from owlgate.v1.sqlite
       const whyRes = await runCli(["why", sha2.slice(0, 8), "--json"], ctx);
       expect(whyRes.exitCode).toBe(0);
       expect(whyRes.output.data).toEqual(
         expect.objectContaining({ source: "store", status: "pass", model: "gpt-6.2-astra" }),
       );
 
-      // 3. Retry once on invalid conclusion (minor-only BLOCK -> retries -> PASS)
       writeFileSync(join(dir, "app.ts"), "export const x = 'retry';\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "retry test"], { cwd: dir, stdio: "ignore" });
@@ -1747,7 +1704,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(rRetry.exitCode).toBe(0);
       expect(invalidAttempts).toBe(2);
 
-      // 4. Tamper during review -> exit 5, last line is --skip, stored as tampered
       nextMode = "tamper";
       const rTamper = await runCli(["review", "--force"], ctx);
       expect(rTamper.exitCode).toBe(5);
@@ -1755,7 +1711,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(tamperLines[tamperLines.length - 1]).toBe('owlgate review --skip --reason "<原因>"');
       rmSync(join(dir, "tamper.txt"), { force: true });
 
-      // 5. --skip without --reason -> exit 2 + --skip last line; with --reason -> exit 0 + skipped in DB
       const badSkip = await runCli(["review", "--skip"], ctx);
       expect(badSkip.exitCode).toBe(2);
       expect(formatCliStdout(badSkip).trim().split("\n").at(-1)).toBe(
@@ -1854,7 +1809,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
                 "utf8",
               );
             } else if (reviewCall === 2) {
-              // Reviewer confirms F1 fixed, but stubbornly re-raises already-overruled F3
               writeFileSync(
                 conclusionPath,
                 JSON.stringify({
@@ -1922,20 +1876,16 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca };
 
-      // 1. Round 1 BLOCK (F1 blocker, F2 major, F3 blocker)
       const r1 = await runCli(["review", "--json"], ctx);
       expect(r1.exitCode).toBe(1);
       const caseId = String(r1.output.data?.["caseId"]);
 
-      // 2. Oracle arbitration only receives blockers (F1, F3) — NOT major F2
       const arbRes = await runCli(["oracle", "arbitrate", caseId, "--json"], ctx);
       expect(arbRes.exitCode).toBe(1);
       expect(arbSpecs[0]).toContain("[F1]");
       expect(arbSpecs[0]).toContain("[F3]");
       expect(arbSpecs[0]).not.toContain("[F2]");
 
-      // 3. Author fixes F1 and runs Round 2: spec carries F1 (upheld) and F3 (overruled);
-      //    re-raised overruled F3 is ignored and Round 2 passes directly!
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
@@ -1966,7 +1916,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         checkStore.close();
       }
 
-      // 4. Subsequent follow-up commit starts a new case on the same branch and inherits F3 overruled context
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed-again';\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "follow-up"], { cwd: dir, stdio: "ignore" });
@@ -1975,13 +1924,12 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(reviewSpecs[2]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
       expect(reviewSpecs[2]).toContain("Speculative disk full nit");
 
-      // 5. Retargeting --base starts a fresh Round 1 review and does NOT import old-base overruled rulings (F4)
       reviewCall = 0;
       const rBlocked = await runCli(["review", "--force", "--json"], ctx);
       expect(rBlocked.exitCode).toBe(1);
       const blockedCaseId = String(rBlocked.output.data?.["caseId"]);
       const newBaseSha = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: dir, encoding: "utf8" }).trim();
-      reviewCall = 2; // next review returns PASS
+      reviewCall = 2;
       const rRetargeted = await runCli(["review", "--base", newBaseSha, "--json"], ctx);
       expect(rRetargeted.exitCode).toBe(0);
       expect(String(rRetargeted.output.data?.["caseId"])).not.toBe(blockedCaseId);
@@ -1989,7 +1937,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("Speculative disk full nit");
       expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("The following findings were already arbitrated");
 
-      // 6. Ordinary follow-up commits on a local default branch preserve the blocked case and original base (F10)
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "app.ts"), "export const x = 'main-bug';\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
@@ -2010,7 +1957,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(rMain2.output.data?.["round"]).toBe(2);
       expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${mainOriginalBase}\``);
 
-      // 7. Feature branch merging updated local main uses the new merge-base, not the stale old base (F12)
       execFileSync("git", ["checkout", "-b", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "feature.ts"), "export const f = 1;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
@@ -2035,13 +1981,10 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${updatedMainSha}\``);
       expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("`upstream.ts`");
 
-      // 8. Superseded blocked case cannot be arbitrated after a newer case replaced it (F2)
       const staleArb = await runCli(["oracle", "arbitrate", featCaseId, "--json"], ctx);
       expect(staleArb.exitCode).toBe(2);
       expect(staleArb.output.error?.message).toContain("superseded");
 
-      // 9. Clean merge of unrelated upstream commit carries forward PASS in check-push and review,
-      //    while rejecting pre-push status writes until commit is pushed (INV-16)
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "other.ts"), "export const other = 42;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
@@ -2050,7 +1993,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
       const mergedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
-      // check-push allows locally without calling forge before remote has mergedSha
       const pushedShas = new Set<string>();
       const strictForge = {
         kind: "github" as const,
@@ -2072,7 +2014,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(checkPushCarry.exitCode).toBe(0);
       expect(checkPushCarry.output.data?.["reason"]).toBe("clean_sync_carry_forward");
 
-      // After push lands on remote, `owlgate review` carries forward PASS in <1s without invoking Reviewer
       pushedShas.add(mergedSha);
       const specsBeforeCarry = reviewSpecs.length;
       const reviewCarry = await runCli(["review", "--json"], { ...ctx, forge: strictForge });
@@ -2081,7 +2022,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect((reviewCarry.output.data?.["forgeStatus"] as { written?: boolean })?.written).toBe(true);
       expect(reviewSpecs.length).toBe(specsBeforeCarry);
 
-      // `--force` bypasses carry-forward and invokes Reviewer
       reviewCall = 2;
       const reviewForced = await runCli(["review", "--force", "--json"], { ...ctx, forge: strictForge });
       expect(reviewForced.exitCode).toBe(0);
@@ -2168,7 +2108,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
               "utf8",
             );
           } else {
-            // R2 resolves F1, tries to promote untouched F2 to blocker AND flags untouched.ts as new F9
             writeFileSync(
               conclusionPath,
               JSON.stringify({
@@ -2232,10 +2171,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(r1Out).toContain("Blockers (must fix");
       expect(r1Out).toContain("acceptance_criteria: Set a = 3 in app.ts and add unit test.");
       expect(r1Out).toContain("Non-blocking notes (major/minor — DO NOT modify");
-      // R1 spec inlined the small source diff
       expect(seenSpecs[0]).toContain("+export const a = 2;");
 
-      // Fix ONLY app.ts (untouched.ts is NOT modified in R2)
       writeFileSync(join(dir, "app.ts"), "export const a = 3;\n", "utf8");
       execFileSync("git", ["add", "app.ts"], { cwd: dir });
       execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
@@ -2243,7 +2180,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const r2 = await runCli(["review", "--json"], ctx);
       expect(r2.exitCode).toBe(0);
       expect(r2.output.data?.["verdict"]).toBe("PASS");
-      // R2 spec used strict checklist mode: no untouched.ts, includes acceptance_criteria, lists reserved IDs, omits prior minor F2 from open blockers
       expect(seenSpecs[1]).toContain("Re-Review Mode (Round 2 — Strict Checklist)");
       expect(seenSpecs[1]).toContain("Reserved Finding IDs (Do Not Reuse for New Findings)");
       expect(seenSpecs[1]).toContain("`F2`");
@@ -2251,7 +2187,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(seenSpecs[1]).not.toContain("`untouched.ts`");
       expect(seenSpecs[1]).not.toContain("[F2]");
 
-      // Structured convergence_downgrades telemetry persisted on the round result
       const freezeStore = new SqliteV1Store(dbPath);
       try {
         const caseId = String(r2.output.data?.["caseId"]);

@@ -1,4 +1,3 @@
-// OwlGate v1 — Jenkins pipeline snippet verifying `owlgate/review` commit status
 pipeline {
   agent any
   stages {

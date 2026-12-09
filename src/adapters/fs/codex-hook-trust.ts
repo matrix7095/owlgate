@@ -44,11 +44,9 @@ export interface LauncherResolveInput {
   readonly platform: NodeJS.Platform;
   readonly execPath: string;
   readonly electron: boolean;
-  /** File of the OwlGate code that is running (`import.meta.url` path). */
   readonly moduleFile: string;
   readonly homeDir: string;
   readonly orcaUserDataDir: string;
-  /** Caller PATH: git for the reminder is resolved from it, outside every checkout. */
   readonly pathEnv: string | undefined;
 }
 
@@ -56,11 +54,6 @@ export type LauncherResolveResult =
   | { readonly ok: true; readonly launcher: GuidanceHookLauncher }
   | { readonly ok: false; readonly reason: string };
 
-/**
- * Pin a Codex hook to the interpreter and OwlGate entry of an installation fit for user-wide trust:
- * an installed Orca plugin, the managed `~/.local/share/owlgate` install, or a global npm install.
- * Checkouts, dev plugins, project-local installs and Windows are refused (manual `/hooks` remains).
- */
 export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherResolveResult {
   const no = (reason: string): LauncherResolveResult => ({ ok: false, reason });
   if (input.platform === "win32") return no("Windows 暂不支持自动信任");
@@ -275,11 +268,6 @@ async function listHooks(session: CodexRpcSession, cwd: string): Promise<ListedH
   return out;
 }
 
-/**
- * Ask Codex to trust exactly the slots this install wrote. Codex computes, writes and verifies the
- * `[hooks.state]` entries itself (`hooks/list` + `config/batchWrite`), as Orca does; OwlGate never
- * edits config.toml. Only slots whose Codex hash equals the hash of what OwlGate wrote are touched.
- */
 export async function grantCodexHookTrust(input: {
   readonly hooksJsonPath: string;
   readonly codexHome: string;

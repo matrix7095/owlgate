@@ -999,8 +999,6 @@ async function switchHost(
   const activeHost = curHost();
   const curSnap = read(snapshotAtom);
 
-  // Cross-host auto-follow while any unsaved Settings draft exists (including when viewing Reviewer or Oracle):
-  // preserve dirty draft, host, scope, edit baseline, activeWorktreeAtom, and any pending refresh on activeHost!
   if (opts.auto && target !== activeHost && read(draftAtom).dirty) {
     set(noticeAtom, {
       tone: "warning",
@@ -1031,7 +1029,6 @@ async function switchHost(
     }
   }
 
-  // Same-host switch: 0 status requests on list tabs (unless a debounced host refresh is still pending); on Settings repo scope, update scope or reconcile linked-worktree sibling.
   if (target === activeHost && curSnap?.hostId === target) {
     const hasPendingRefresh = Boolean(
       prevPendingRefresh && prevPendingRefresh.hostId === target && prevPendingRefresh.switchSeq === hostSwitchSeq,
@@ -1182,8 +1179,6 @@ async function switchHost(
   );
   set(guidanceStateAtom, { hostId: target, loading: false, status: null, error: null });
 
-  // Fast path: panel already holds a fresh live snapshot within Freshness TTL -> 0 remote requests!
-  // On main view or global Settings scope, `status --all` already holds all worktrees & globalPolicy for the host.
   const panelCachedEntry = panelSnapshotCacheByHost.get(target);
   const repoPolicyMustMatch = Boolean(inSettings && nextScope !== GLOBAL_SCOPE && opts.repoRoot);
   const panelCacheFresh = Boolean(
@@ -1547,7 +1542,6 @@ async function initPanel(): Promise<void> {
   hydrateSettingsAfterLiveSnap(curHost(), liveSnap);
 }
 
-// Shared internal UI primitives (zero external runtime deps)
 const Grow = (p: { readonly children?: unknown }) => <Box grow minWidth={0}>{p.children}</Box>;
 const NoShrink = (p: { readonly children?: unknown }) => <Box shrink={false}>{p.children}</Box>;
 const HRow = (p: { readonly wrap?: boolean; readonly children?: unknown }) => (
@@ -1910,7 +1904,7 @@ export default function Panel() {
             method === "v1.config.save" &&
             payload["patch"] &&
             typeof payload["patch"] === "object" &&
-            !res.error?.includes("策略目标文件已变更")
+            res.conflictKind !== "target_path"
           ) {
             set(conflictRetryAtom, {
               hostId: actionHost,

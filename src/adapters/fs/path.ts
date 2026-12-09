@@ -1,13 +1,5 @@
 import { realpathSync } from "node:fs";
 
-/**
- * Pure string path normalization shared across OSes for `worktree_path` storage & matching:
- * - Converts `\` to `/`
- * - Strips Windows extended-length prefixes (`\\?\` and `\\?\UNC\`)
- * - Collapses redundant `/` (preserving leading `//` for UNC paths)
- * - Normalizes Windows drive letters to uppercase (`c:/...` -> `C:/...`)
- * - Strips trailing `/` except for root paths (`/`, `C:/`, `//`)
- */
 export function normalizePathFormat(input: string): string {
   if (!input) return "";
   let p = input.replace(/\\/g, "/");

@@ -48,9 +48,7 @@ export interface ClientHooksOptions {
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
   readonly agentInstalled?: boolean;
-  /** Test seam: where the running OwlGate lives (defaults to this process). */
   readonly launcherInput?: LauncherResolveInput;
-  /** Test seam: Codex app-server session factory. */
   readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>;
 }
 
@@ -58,17 +56,23 @@ export interface ClientHooksMutationResult {
   readonly updatedPaths: readonly string[];
   readonly preservedInertSlots: number;
   readonly warnings: readonly string[];
-  /** Codex install only: what still has to be trusted (see {@link trustInstalledCodexHooks}). */
   readonly codexPending?: CodexTrustPending;
 }
 
-export interface CodexTrustPending {
-  readonly hooksJsonPath: string;
-  readonly codexHome: string;
-  readonly slots: readonly CodexHookSlot[];
-  /** Set when the hook could not be pinned to a verified installation: trust is not attempted. */
-  readonly launcherReason?: string;
-}
+export type CodexTrustPending =
+  | {
+      readonly trustable: true;
+      readonly hooksJsonPath: string;
+      readonly codexHome: string;
+      readonly slots: readonly CodexHookSlot[];
+    }
+  | {
+      readonly trustable: false;
+      readonly hooksJsonPath: string;
+      readonly codexHome: string;
+      readonly slots: readonly CodexHookSlot[];
+      readonly skipReason: string;
+    };
 
 const resolveEnv = (opts?: ClientHooksOptions) => opts?.env ?? process.env;
 const resolveHome = (opts?: ClientHooksOptions): string => {
@@ -260,7 +264,6 @@ export function inspectClientGuidanceHooks(
 
 const PINNED_LAUNCHER_RE = /'(\/[^']+)' '(\/[^']+)' remind --client /;
 
-/** A hook pinned to an interpreter/entry that no longer exist (e.g. after an upgrade) needs reinstall. */
 function pinnedLauncherPresent(hooksDoc: Record<string, unknown>): boolean {
   const hooks = hooksDoc["hooks"];
   if (!hooks || typeof hooks !== "object") return true;
@@ -324,25 +327,29 @@ export function installClientGuidanceHooks(
     updatedPaths,
     preservedInertSlots: 0,
     warnings,
-    codexPending: {
-      hooksJsonPath: codex.hooksJsonPath,
-      codexHome: dirname(codex.hooksJsonPath),
-      slots: merged.slots,
-      ...(resolved.ok ? {} : { launcherReason: resolved.reason }),
-    },
+    codexPending: resolved.ok
+      ? {
+          trustable: true,
+          hooksJsonPath: codex.hooksJsonPath,
+          codexHome: dirname(codex.hooksJsonPath),
+          slots: merged.slots,
+        }
+      : {
+          trustable: false,
+          hooksJsonPath: codex.hooksJsonPath,
+          codexHome: dirname(codex.hooksJsonPath),
+          slots: merged.slots,
+          skipReason: resolved.reason,
+        },
   };
 }
 
-/**
- * Second half of a Codex install: have Codex trust exactly the slots the install wrote, the way
- * Orca does, so the hooks run without a manual `/hooks` step.
- */
 export async function trustInstalledCodexHooks(
   pending: CodexTrustPending,
   opts?: ClientHooksOptions,
 ): Promise<CodexTrustReceipt> {
   const none = { confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
-  if (pending.launcherReason) return { state: "skipped", reason: pending.launcherReason, ...none };
+  if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, ...none };
   const openSession =
     opts?.openCodexSession ??
     (async (codexHome: string) => {

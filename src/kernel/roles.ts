@@ -411,11 +411,6 @@ export function filterAlreadyOverruledFindings(
   };
 }
 
-/**
- * shortcut: the fixed +-15-line hunk margin heuristic may downgrade an in-function
- * regression located >15 lines from an incremental hunk in a long function; tracked via
- * structured `convergence_downgrades` telemetry on each round.
- */
 export function parseUnifiedDiffChangedRanges(
   rawDiff: string,
   marginLines = 15,

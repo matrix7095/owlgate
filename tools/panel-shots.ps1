@@ -1,10 +1,3 @@
-# Visual check for the OwlGate panel on a Windows desktop running Orca.
-# Run in an interactive desktop session so Orca's window can be minimized before --act / --theme captures.
-#
-#   powershell -File tools\panel-shots.ps1 -Plugin local.owlgate -Out $env:TEMP\og-shots
-#   powershell -File tools\panel-shots.ps1 -Mode scenario -Views 'reviewer_empty,reviewer_data,oracle_empty,oracle_data,settings_models,settings_policy,settings_system,remote_host,cli_missing'
-#
-# Captures all core views across dark/light themes and 360/480px widths, then restores Orca's window.
 param(
   [string]$Plugin = 'local.owlgate',
   [ValidateSet('live', 'scenario')][string]$Mode = 'live',

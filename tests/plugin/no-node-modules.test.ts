@@ -15,7 +15,6 @@ function copyTrackedRepoFilesWithoutNodeModules(repoRoot: string, destDir: strin
     .split("\0")
     .filter(Boolean);
 
-  // Include untracked freshly-built bundles under bin/ if not yet staged
   const extras = ["bin/owlgate-worker.bundle.mjs", "bin/owlgate.bundle.mjs"];
   const relFiles = new Set([...tracked, ...extras]);
 
@@ -53,14 +52,11 @@ describe("Orca plugin zero-node_modules install guard", () => {
     try {
       copyTrackedRepoFilesWithoutNodeModules(process.cwd(), isolatedPluginDir);
 
-      // Verify the isolated plugin directory truly has no node_modules anywhere inside it
       expect(existsSync(join(isolatedPluginDir, "node_modules"))).toBe(false);
 
-      // Verify static scan passes inside the isolated checkout too
       const staticRes = checkPluginZeroNodeModulesDeps(isolatedPluginDir);
       expect(staticRes.ok).toBe(true);
 
-      // Create a minimal git repo without .owlgate/policy.yaml so the worker MUST load packaged policy/default.yaml & policy/l2-rules.yaml
       execFileSync("git", ["init", "-b", "main"], { cwd: sampleRepoDir, stdio: "ignore" });
       execFileSync("git", ["config", "user.name", "OwlGate Test"], { cwd: sampleRepoDir, stdio: "ignore" });
       execFileSync("git", ["config", "user.email", "test@owlgate.local"], { cwd: sampleRepoDir, stdio: "ignore" });

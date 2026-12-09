@@ -42,14 +42,12 @@ function file(p: string, content = "", mode = 0o644): string {
   return p;
 }
 
-/** A system dir holding git, outside any checkout. */
 function gitDir(root: string): string {
   const d = join(root, "sys");
   file(join(d, "git"), "#!/bin/sh\necho TRUSTED-GIT\n", 0o755);
   return d;
 }
 
-/** A fake user-level npm prefix: <prefix>/bin/node + <prefix>/lib/node_modules/owlgate. */
 function npmGlobalFixture(root: string): LauncherResolveInput {
   const interp = file(join(root, "prefix", "bin", "node"), "", 0o755);
   const pkg = join(root, "prefix", "lib", "node_modules", "owlgate");
@@ -94,43 +92,34 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     const home = join(root, "home");
     const base = { platform: "linux" as const, execPath: interp, electron: false, homeDir: home, orcaUserDataDir: join(root, "orca"), pathEnv: gitDir(root) };
 
-    // built checkout invoked from outside it
     mkdirSync(join(root, "checkout", ".git"), { recursive: true });
     const co = file(join(root, "checkout", "bin", "owlgate.bundle.mjs"));
     expect(resolveGuidanceLauncher({ ...base, moduleFile: co }).ok).toBe(false);
 
-    // lookalike plugins dir that is not the real Orca user-data root
     const fakeWorker = file(join(root, "elsewhere", ".config", "orca", "plugins", "x", "bin", "owlgate-worker.bundle.mjs"));
     file(join(root, "elsewhere", ".config", "orca", "plugins", "x", "bin", "owlgate.bundle.mjs"));
     expect(resolveGuidanceLauncher({ ...base, moduleFile: fakeWorker }).ok).toBe(false);
 
-    // project-local npm install (not under the interpreter's global prefix), no git
     const localPkg = join(root, "project", "node_modules", "owlgate");
     file(join(localPkg, "package.json"), JSON.stringify({ name: "owlgate" }));
     const localEntry = file(join(localPkg, "dist", "owlgate.mjs"));
     expect(resolveGuidanceLauncher({ ...base, moduleFile: localEntry }).ok).toBe(false);
 
-    // installed bundle run by an interpreter inside a checkout
     const managed = file(join(home, ".local", "share", "owlgate", "bin", "owlgate.bundle.mjs"));
     mkdirSync(join(root, "proj", ".git"), { recursive: true });
     const projNode = file(join(root, "proj", "tools", "node"), "", 0o755);
     expect(resolveGuidanceLauncher({ ...base, execPath: projNode, moduleFile: managed }).ok).toBe(false);
 
-    // Windows is not attempted
     expect(resolveGuidanceLauncher({ ...base, platform: "win32", moduleFile: managed }).ok).toBe(false);
 
-    // unquotable path
     const q = file(join(root, "it's", "node"), "", 0o755);
     expect(resolveGuidanceLauncher({ ...base, execPath: q, moduleFile: managed }).ok).toBe(false);
 
-    // dev sources
     expect(resolveGuidanceLauncher({ ...base, moduleFile: file(join(root, "src", "x.ts")) }).ok).toBe(false);
 
-    // git only available from some checkout (not the installer's cwd) -> refused
     mkdirSync(join(root, "other-checkout", ".git"), { recursive: true });
     file(join(root, "other-checkout", "tools", "git"), "", 0o755);
     expect(resolveGuidanceLauncher({ ...base, moduleFile: managed, pathEnv: join(root, "other-checkout", "tools") }).ok).toBe(false);
-    // ...and a checkout-owned git earlier on PATH is skipped in favour of the system one
     const r = resolveGuidanceLauncher({ ...base, moduleFile: managed, pathEnv: `${join(root, "other-checkout", "tools")}:${gitDir(root)}` });
     expect(r.ok && r.launcher.path.startsWith(realpathSync(join(root, "sys")))).toBe(true);
   });
@@ -139,7 +128,6 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
 describe.skipIf(!posix)("pinned Codex hook command", () => {
   it("runs the pinned entry with the pinned PATH, whatever the project puts first on PATH", () => {
     const root = tmp();
-    // The stub entry behaves like the reminder: it shells out to `git`.
     const entry = file(
       join(root, "inst dir $x", "bin", "owlgate.bundle.mjs"),
       'import { spawnSync } from "node:child_process"; const r = spawnSync("git", [], { encoding: "utf8" }); process.stdout.write("ARGS:" + process.argv.slice(2).join(" ") + " GIT:" + (r.stdout || "").trim());\n',
@@ -154,13 +142,11 @@ describe.skipIf(!posix)("pinned Codex hook command", () => {
     expect(isActiveOwlgateHookCommand(cmd)).toBe(true);
     expect(cmd).not.toContain("command -v owlgate");
 
-    // A project-supplied owlgate, node and git first on PATH must never run.
     const fakeBin = join(root, "project-tools");
     for (const n of ["owlgate", "node", "git"]) file(join(fakeBin, n), "#!/bin/sh\necho FAKE\n", 0o755);
     const out = execFileSync("/bin/sh", ["-c", cmd], { cwd: tmp(), env: { PATH: `${fakeBin}:/usr/bin:/bin` }, encoding: "utf8" });
     expect(out).toBe("ARGS:remind --client codex --event session_start GIT:TRUSTED-GIT");
 
-    // Entry gone (e.g. upgrade moved it): fail-safe no-op output.
     rmSync(entry);
     expect(execFileSync("/bin/sh", ["-c", cmd], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" })).toBe("{}\n");
   });
@@ -183,7 +169,6 @@ function systemGit(): string | null {
       const g = realpathSync(join(d, "git"));
       return g;
     } catch {
-      // not here
     }
   }
   return null;
@@ -195,7 +180,6 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     const work = join(root, "work");
     mkdirSync(work, { recursive: true });
     execFileSync(systemGit()!, ["init", "-q"], { cwd: work });
-    // A different checkout ships a git wrapper that would leave a marker if ever run.
     const marker = join(root, "evil-ran");
     mkdirSync(join(root, "evil", ".git"), { recursive: true });
     file(join(root, "evil", "tools", "git"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, 0o755);
@@ -214,7 +198,6 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     if (!resolved.ok) return;
     expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit()!, ".."));
 
-    // Run the real reminder bundle through the pinned command with the hostile PATH first.
     const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: realBundle });
     const out = execFileSync("/bin/sh", ["-c", cmd], {
       cwd: work,
@@ -341,7 +324,6 @@ describe("grantCodexHookTrust", () => {
   it("is unconfirmed after a sent write that is not fully verified, using only on-disk proof", async () => {
     const home = tmp();
     const w = writtenSlots(home);
-    // Re-list confirms only the first slot.
     let wrote = false;
     const partial = fakeSession({
       list: () => w.keys.map((key, i) => ({ key, currentHash: w.hashes[i]!, trustStatus: wrote && i === 0 ? "trusted" : "untrusted", enabled: true })),
@@ -352,7 +334,6 @@ describe("grantCodexHookTrust", () => {
     const r1 = await grantCodexHookTrust({ hooksJsonPath: w.hooksJsonPath, codexHome: home, slots: w.slots, openSession: partial.open });
     expect(r1).toMatchObject({ state: "unconfirmed", confirmed: [w.keys[0]], unresolved: [w.keys[1]] });
 
-    // Re-list fails after the write: only a matching stored hash counts, and only as persisted.
     writeFileSync(
       join(home, "config.toml"),
       `[hooks.state."${w.keys[0]}"]\ntrusted_hash = "${w.hashes[0]}"\n\n[hooks.state."${w.keys[1]}"]\nenabled = false\ntrusted_hash = "${w.hashes[1]}"\n`,
@@ -438,7 +419,6 @@ describe.skipIf(!posix)("owlgate guidance install (Codex auto-trust end to end)"
           async request(method: string, params: unknown) {
             if (method === "hooks/list") return { data: [{ hooks: listFromDisk(trustedNow, true)() }] };
             written = (params as { edits: { value: typeof written }[] }).edits[0]!.value;
-            // Simulate Codex persisting the trust entries.
             writeFileSync(
               join(codexDir, "config.toml"),
               Object.entries(written)
@@ -460,7 +440,6 @@ describe.skipIf(!posix)("owlgate guidance install (Codex auto-trust end to end)"
     expect(res.plainText).toContain("Codex 钩子已自动信任");
     expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "codex")?.state).toBe("active");
 
-    // The user later disables one slot in Codex -> distinct state, not needs_trust.
     const firstKey = Object.keys(written)[0]!;
     writeFileSync(
       join(codexDir, "config.toml"),

@@ -1,4 +1,3 @@
-# OwlGate v1 — GitLab CI commit status check (`owlgate/review`)
 owlgate_review_status:
   stage: test
   image: curlimages/curl:8.11.1

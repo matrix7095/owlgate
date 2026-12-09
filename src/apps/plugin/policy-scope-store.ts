@@ -8,6 +8,7 @@ import { DEFAULT_REVIEW_CONFIG, resolveCrossFamilyConfig } from "../../kernel/po
 import {
   emptyPolicySummary,
   policyObjectToSummaryView,
+  type PolicyConflictKind,
   type PolicyFieldSource,
   type PolicySavePatch,
   type PolicySummaryView,
@@ -127,18 +128,17 @@ export function loadLocalScopedPolicy(
 
 type LocalMutationResult =
   | { readonly ok: true; readonly path: string; readonly hash?: string }
-  | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
+  | { readonly ok: false; readonly conflict?: boolean; readonly conflictKind?: PolicyConflictKind; readonly error: string };
 
 function mapWriteError(res: { readonly code: string; readonly error: string }) {
-  return res.code === "POLICY_CONFLICT"
-    ? {
-        ok: false as const,
-        conflict: true,
-        error: res.error.startsWith("Policy target changed")
-          ? "策略目标文件已变更，已重新读取当前有效策略"
-          : "文件已被其他地方修改，已重新读取",
-      }
-    : { ok: false as const, error: res.error };
+  if (res.code !== "POLICY_CONFLICT") return { ok: false as const, error: res.error };
+  const isTargetChanged = res.error.startsWith("Policy target changed");
+  return {
+    ok: false as const,
+    conflict: true,
+    conflictKind: (isTargetChanged ? "target_path" : "content_hash") as PolicyConflictKind,
+    error: isTargetChanged ? "策略目标文件已变更，已重新读取当前有效策略" : "文件已被其他地方修改，已重新读取",
+  };
 }
 
 function resolveExactGitRepoRoot(

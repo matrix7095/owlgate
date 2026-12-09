@@ -111,11 +111,6 @@ export function readRemindDbState(dbPath: string, query: RemindDbQuery): RemindD
   }
 }
 
-/**
- * Read-only check for INV-07: true only when `terminalHandle` belongs to a fresh
- * `'running'` round within `maxAgeMs`. Stale/crashed cases return `false` so kept-open
- * terminals are never permanently blocked.
- */
 export function isActiveWorkerTerminalInDb(
   dbPath: string,
   terminalHandle: string | null | undefined,

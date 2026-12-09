@@ -883,117 +883,100 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           }
         }
 
-        // Step 1: Exact workspaceId match in workspace.list (local or Host API paired workspace)
-        if (workspaceHostById.has(wsId)) {
-          const rawHost = workspaceHostById.get(wsId)!;
+        const buildWorkspaceHostResponse = (
+          hostId: string,
+          repoRoot: string | null,
+          worktreePath: string | null,
+        ): V1WorkspaceHostResponse =>
+          recordResolved({
+            hostId,
+            workspaceId: wsId,
+            repoRoot,
+            ...(worktreePath ? { worktreePath } : {}),
+            ...(displayName ? { displayName } : {}),
+          });
+
+        let hostEntriesCache: readonly OrcaCliHostEntry[] | undefined = opts.preloadedHosts;
+
+        const resolveFromWorkspaceList = (
+          hostEntries: readonly OrcaCliHostEntry[],
+        ): V1WorkspaceHostResponse | null => {
+          const rawHost = workspaceHostById.get(wsId);
+          if (!rawHost) return null;
           const wsPath = workspacePathById.get(wsId) ?? parsedRawPath;
           if (rawHost === "local") {
-            const localWtPath = canonicalizeLocalWorktreePath(wsPath);
-            return recordResolved({
-              hostId: "local",
-              workspaceId: wsId,
-              repoRoot: wsPath,
-              ...(localWtPath ? { worktreePath: localWtPath } : {}),
-              ...(displayName ? { displayName } : {}),
-            });
+            return buildWorkspaceHostResponse("local", wsPath, canonicalizeLocalWorktreePath(wsPath));
           }
-          const hostEntries = opts.preloadedHosts ?? (await loadHostEntries());
           const resolvedHost = canonicalizeWorkspaceHost(rawHost, hostEntries);
-          return recordResolved({
-            hostId: resolvedHost,
-            workspaceId: wsId,
-            repoRoot: wsPath,
-            ...(wsPath ? { worktreePath: wsPath } : {}),
-            ...(displayName ? { displayName } : {}),
-          });
-        }
+          return buildWorkspaceHostResponse(resolvedHost, wsPath, wsPath);
+        };
 
-        // Step 2: Local repoId match from workspace.list
-        if (parsedRepoId && localRepoIdSet.has(parsedRepoId)) {
-          const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath);
-          return recordResolved({
-            hostId: "local",
-            workspaceId: wsId,
-            repoRoot: parsedRawPath,
-            ...(localWtPath ? { worktreePath: localWtPath } : {}),
-            ...(displayName ? { displayName } : {}),
-          });
-        }
+        const resolveFromLocalRepoId = (): V1WorkspaceHostResponse | null => {
+          if (!parsedRepoId || !localRepoIdSet.has(parsedRepoId)) return null;
+          return buildWorkspaceHostResponse("local", parsedRawPath, canonicalizeLocalWorktreePath(parsedRawPath));
+        };
 
-        // Step 3: Exact worktreeId lookup in persisted paired index (< 1 ms)
-        const indexedById = indexByWorktreeId.get(wsId);
-        if (indexedById) {
+        const resolveFromIndexedWorktreeId = (): V1WorkspaceHostResponse | null => {
+          const indexedById = indexByWorktreeId.get(wsId);
+          if (!indexedById) return null;
           const wtPath = parsedRawPath ?? indexPathByWorktreeId.get(wsId) ?? null;
-          return recordResolved({
-            hostId: indexedById,
-            workspaceId: wsId,
-            repoRoot: wtPath,
-            ...(wtPath ? { worktreePath: wtPath } : {}),
-            ...(displayName ? { displayName } : {}),
-          });
-        }
+          return buildWorkspaceHostResponse(indexedById, wtPath, wtPath);
+        };
 
-        // Step 4: Exact repoId UUID lookup in persisted paired index (< 1 ms, recognizes brand-new worktrees)
-        if (parsedRepoId) {
+        const resolveFromIndexedRepoId = (): V1WorkspaceHostResponse | null => {
+          if (!parsedRepoId) return null;
           const indexedByRepo = indexByRepoId.get(parsedRepoId);
-          if (indexedByRepo) {
-            return recordResolved({
-              hostId: indexedByRepo,
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),
-              ...(displayName ? { displayName } : {}),
-            });
-          }
+          if (!indexedByRepo) return null;
+          return buildWorkspaceHostResponse(indexedByRepo, parsedRawPath, parsedRawPath);
+        };
+
+        const resolveFromExplicitRemoteHostPrefix = (
+          explicitHostCandidate: string,
+          hostEntries: readonly OrcaCliHostEntry[],
+        ): V1WorkspaceHostResponse | null => {
+          const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate, hostEntries);
+          if (resolvedHost === "local") return null;
+          return buildWorkspaceHostResponse(resolvedHost, parsedRawPath, parsedRawPath);
+        };
+
+        const resolveFromUniqueNormalizedPath = (): V1WorkspaceHostResponse | null => {
+          if (!normRawPath) return null;
+          const uniqueOwner = indexByPath.get(normRawPath);
+          if (!uniqueOwner) return null;
+          return buildWorkspaceHostResponse(uniqueOwner, parsedRawPath, parsedRawPath);
+        };
+
+        const resolveFromLocalFilesystemIfNotPairedOnly = (): V1WorkspaceHostResponse | null => {
+          if (!parsedRawPath || !existsSyncFn(parsedRawPath)) return null;
+          const pathOwners = normRawPath ? pathOwnersByNorm.get(normRawPath) : undefined;
+          const ownedOnlyByPaired = Boolean(pathOwners && pathOwners.size > 0 && !pathOwners.has("local"));
+          if (ownedOnlyByPaired) return null;
+          const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath) ?? parsedRawPath;
+          return buildWorkspaceHostResponse("local", parsedRawPath, localWtPath);
+        };
+
+        if (workspaceHostById.has(wsId)) {
+          const hostEntries =
+            workspaceHostById.get(wsId) === "local" ? [] : (hostEntriesCache ??= await loadHostEntries());
+          const fromWorkspaceList = resolveFromWorkspaceList(hostEntries);
+          if (fromWorkspaceList) return fromWorkspaceList;
         }
 
-        // Step 5: Explicit remote host prefix in workspaceId (`host|wsId` or `host::path`),
-        // before path-based fallback so a colliding local path never overrides an explicit remote host.
+        const fromFastIndex =
+          resolveFromLocalRepoId() ?? resolveFromIndexedWorktreeId() ?? resolveFromIndexedRepoId();
+        if (fromFastIndex) return fromFastIndex;
+
         const explicitHostCandidate =
           (wsId.includes("|") ? wsId.slice(0, wsId.indexOf("|")).trim() : null) || parsedRepoId;
         if (explicitHostCandidate) {
-          const hostEntries = opts.preloadedHosts ?? (await loadHostEntries());
-          const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate, hostEntries);
-          if (resolvedHost !== "local") {
-            return recordResolved({
-              hostId: resolvedHost,
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),
-              ...(displayName ? { displayName } : {}),
-            });
-          }
+          const hostEntries = hostEntriesCache ??= await loadHostEntries();
+          const fromExplicitHost = resolveFromExplicitRemoteHostPrefix(explicitHostCandidate, hostEntries);
+          if (fromExplicitHost) return fromExplicitHost;
         }
 
-        // Step 6: Unique normalized path lookup (never misattributes colliding local/Mini paths)
-        if (normRawPath) {
-          const uniqueOwner = indexByPath.get(normRawPath);
-          if (uniqueOwner) {
-            return recordResolved({
-              hostId: uniqueOwner,
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),
-              ...(displayName ? { displayName } : {}),
-            });
-          }
-        }
-
-        // Step 7: Local filesystem guard; never misclassify remote paths as local
-        if (parsedRawPath && existsSyncFn(parsedRawPath)) {
-          const pathOwners = normRawPath ? pathOwnersByNorm.get(normRawPath) : undefined;
-          const ownedOnlyByPaired = Boolean(pathOwners && pathOwners.size > 0 && !pathOwners.has("local"));
-          if (!ownedOnlyByPaired) {
-            const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath) ?? parsedRawPath;
-            return recordResolved({
-              hostId: "local",
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              worktreePath: localWtPath,
-              ...(displayName ? { displayName } : {}),
-            });
-          }
-        }
+        const fromPathFallback =
+          resolveFromUniqueNormalizedPath() ?? resolveFromLocalFilesystemIfNotPairedOnly();
+        if (fromPathFallback) return fromPathFallback;
 
         if (!opts.skipUnresolvedRefresh) {
           scheduleUnresolvedIndexRefresh(wsId, displayName);
@@ -1544,6 +1527,37 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       };
     };
 
+    const buildRepoMutationSnapshot = (
+      targetHost: string,
+      baseSnap: V1PanelSnapshot,
+      targetRepoRoot: string | null,
+      nextRepoPolicy: PolicySummaryView,
+      opts: { readonly invalidateGlobalPolicy: boolean; readonly nowIso: string },
+    ): V1PanelSnapshot => {
+      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+      const nextSnap = decorateSnapshot(
+        {
+          ...baseWithoutGlobal,
+          ...(targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {}),
+          ...(!opts.invalidateGlobalPolicy && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {}),
+          refreshedAt: opts.nowIso,
+          lastSuccessAt: opts.nowIso,
+          dataStale: false,
+          hostError: null,
+        },
+        true,
+      );
+      if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot) {
+        lastGoodByHostRepo.set(`${targetHost}\0${targetRepoRoot}`, {
+          ...nextSnap,
+          repoRoot: targetRepoRoot,
+          policy: nextRepoPolicy,
+        });
+        lastLiveSuccessAtMsByHostRepo.set(`${targetHost}\0${targetRepoRoot}`, nowFn());
+      }
+      return nextSnap;
+    };
+
     const buildInPlaceUpdatedPolicy = (
       ctx: { readonly targetHost: string; readonly scope: PolicyScope; readonly repoRoot: string | null },
       res: RemoteConfigMutationResult,
@@ -1592,7 +1606,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           },
           true,
         );
-        // Keep baseSnap.repoRoot's freshly merged effective policy, while invalidating all other repos on this host.
         invalidateHostRepoPolicyCaches(ctx.targetHost, baseSnap.repoRoot);
         if (baseSnap.repoRoot) {
           lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${baseSnap.repoRoot}`, nextRepoPolicy);
@@ -1648,28 +1661,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       recordRepoOverride(ctx.targetHost, ctx.repoRoot, parsedRepo);
       if (repoKey) lastScopedPolicyByHostRepo.set(repoKey, parsedRepo);
       if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
-      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
-      const nextSnap = decorateSnapshot(
-        {
-          ...baseWithoutGlobal,
-          ...(ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? { policy: parsedRepo } : {}),
-          // On promote, omit cached globalPolicy so switching to 全局默认 loads the exact promoted global values instead of stale fields with a new hash.
-          ...(mutation.kind !== "promote" && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {}),
-          refreshedAt: nowIso,
-          lastSuccessAt: nowIso,
-          dataStale: false,
-          hostError: null,
-        },
-        true,
-      );
-      if (ctx.repoRoot && baseSnap.repoRoot !== ctx.repoRoot) {
-        lastGoodByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, {
-          ...nextSnap,
-          repoRoot: ctx.repoRoot,
-          policy: parsedRepo,
-        });
-        lastLiveSuccessAtMsByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, nowFn());
-      }
+      const nextSnap = buildRepoMutationSnapshot(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, {
+        invalidateGlobalPolicy: mutation.kind === "promote",
+        nowIso,
+      });
       return { policy: parsedRepo, snapshot: nextSnap };
     };
 
@@ -1684,7 +1679,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         | { readonly kind: "promote"; readonly keys: readonly string[] },
     ): Promise<V1ActionResult> => {
       if (!res.ok && !res.conflict) return { ok: false, error: res.error ?? failMsg };
-      // On paired hosts, avoid serial full `status --all` re-fetch when write response already carries written.hash & policy.
       if (ctx.parsed.kind === "paired" && res.ok && mutation) {
         const baseSnap = lastSnapshotByHost.get(ctx.targetHost) ?? lastGoodSnapshotByHost.get(ctx.targetHost);
         if (baseSnap && !baseSnap.cliMissing) {
@@ -1693,8 +1687,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             orca.panels.post("v1.snapshot.updated", inPlace.snapshot);
             return { ok: true, message: okMsg, policy: inPlace.policy, snapshot: inPlace.snapshot };
           }
-          // When target-repo metadata was unavailable for in-place synthesis (or global mutation lacks fieldSources),
-          // reload only the affected scope instead of falling back to an unrelated repo's metadata.
           const reloadTargetRepo = res.policy ? (ctx.scope === "repo" ? ctx.repoRoot : baseSnap.repoRoot) : null;
           if (reloadTargetRepo) {
             const reloadedRepo = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "repo", reloadTargetRepo);
@@ -1704,27 +1696,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               const nowIso = new Date(nowFn()).toISOString();
               if (ctx.scope === "repo") {
                 if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
-                const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
-                const nextSnap = decorateSnapshot(
-                  {
-                    ...baseWithoutGlobal,
-                    ...(baseSnap.repoRoot === reloadTargetRepo ? { policy: reloadedRepo.policy } : {}),
-                    ...(mutation.kind !== "promote" && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {}),
-                    refreshedAt: nowIso,
-                    lastSuccessAt: nowIso,
-                    dataStale: false,
-                    hostError: null,
-                  },
-                  true,
+                const nextSnap = buildRepoMutationSnapshot(
+                  ctx.targetHost,
+                  baseSnap,
+                  reloadTargetRepo,
+                  reloadedRepo.policy,
+                  { invalidateGlobalPolicy: mutation.kind === "promote", nowIso },
                 );
-                if (baseSnap.repoRoot !== reloadTargetRepo) {
-                  lastGoodByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, {
-                    ...nextSnap,
-                    repoRoot: reloadTargetRepo,
-                    policy: reloadedRepo.policy,
-                  });
-                  lastLiveSuccessAtMsByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, nowFn());
-                }
                 orca.panels.post("v1.snapshot.updated", nextSnap);
                 return { ok: true, message: okMsg, policy: reloadedRepo.policy, snapshot: nextSnap };
               }
@@ -1752,9 +1730,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         }
       }
 
-      // On paired-host content-hash conflict when we already have a snapshot, reload only the affected scope via `config show`.
-      // For target-path conflicts (`策略目标文件已变更`), fall through to full snapshot refresh so `repos` rebinds accurately.
-      if (ctx.parsed.kind === "paired" && res.conflict && !res.error?.includes("策略目标文件已变更")) {
+      if (ctx.parsed.kind === "paired" && res.conflict && res.conflictKind !== "target_path") {
         const baseSnap = lastSnapshotByHost.get(ctx.targetHost) ?? lastGoodSnapshotByHost.get(ctx.targetHost);
         if (baseSnap && !baseSnap.cliMissing) {
           const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
@@ -1770,6 +1746,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             return {
               ok: false,
               conflict: true,
+              ...(res.conflictKind ? { conflictKind: res.conflictKind } : {}),
               error: res.error ?? "文件已被其他地方修改，已重新读取",
               policy: reloaded.policy,
               snapshot: nextSnap,
@@ -1813,6 +1790,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         return {
           ok: false,
           conflict: true,
+          ...(res.conflictKind ? { conflictKind: res.conflictKind } : {}),
           error: res.error ?? "文件已被其他地方修改，已重新读取",
           ...(resolvedPolicy ? { policy: resolvedPolicy } : {}),
           snapshot: effectiveSnapshot,
@@ -1877,8 +1855,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             ? "策略配置已保存到 .owlgate/policy.yaml"
             : `${ctx.parsed.envName} 策略配置已保存`;
       const result = await finishConfigMutation(ctx, saved, okMsg, "保存策略失败", { kind: "save", patch: appliedPatch });
-      // Chain ONLY from the hash/path returned by the write itself; never read from a later snapshot refresh
-      // that may reflect an intervening external editor.
       const resolvedHash = saved.ok && typeof saved.hash === "string" && saved.hash.trim() ? saved.hash : null;
       const resolvedPath = saved.ok && ctx.scope === "repo" ? (saved.repoPath ?? saved.path ?? undefined) : undefined;
       return {

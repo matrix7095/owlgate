@@ -30,6 +30,7 @@ import {
   policyHasRepoOverride,
   type HostOptionView,
   type OracleRowView,
+  type PolicyConflictKind,
   type PolicyFieldSource,
   type PolicySavePatch,
   type PolicySummaryView,
@@ -574,6 +575,7 @@ export async function loadRemoteScopedPolicy(
 export interface RemoteConfigMutationResult {
   readonly ok: boolean;
   readonly conflict?: boolean;
+  readonly conflictKind?: PolicyConflictKind;
   readonly error?: string;
   readonly hash?: string | null;
   readonly globalHash?: string | null;
@@ -596,7 +598,7 @@ async function runRemoteConfigMutation(
     const probe = await defaultRunRemote(ops)(envName, probeArgs).catch(() => null);
     const actualPath = probe?.ok && probe.output?.data ? asStr(probe.output.data["path"]) : null;
     if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectTarget.expectPath)) {
-      return { ok: false, conflict: true, error: REMOTE_TARGET_CONFLICT_MESSAGE };
+      return { ok: false, conflict: true, conflictKind: "target_path", error: REMOTE_TARGET_CONFLICT_MESSAGE };
     }
   }
   const res = await defaultRunRemote(ops)(envName, args);
@@ -613,13 +615,14 @@ async function runRemoteConfigMutation(
       ...(d?.["policy"] && typeof d["policy"] === "object" ? { policy: d["policy"] } : {}),
     };
   }
-  return isPolicyConflict(res)
-    ? {
-        ok: false,
-        conflict: true,
-        error: res.error?.includes("Policy target changed") ? REMOTE_TARGET_CONFLICT_MESSAGE : "文件已被其他地方修改，已重新读取",
-      }
-    : { ok: false, error: res.error ?? failMsg };
+  if (!isPolicyConflict(res)) return { ok: false, error: res.error ?? failMsg };
+  const isTargetChanged = Boolean(res.error?.includes("Policy target changed"));
+  return {
+    ok: false,
+    conflict: true,
+    conflictKind: isTargetChanged ? "target_path" : "content_hash",
+    error: isTargetChanged ? REMOTE_TARGET_CONFLICT_MESSAGE : "文件已被其他地方修改，已重新读取",
+  };
 }
 
 const scopedTargetArgs = (

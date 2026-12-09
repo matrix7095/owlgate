@@ -1,4 +1,3 @@
-# OwlGate v1 — Gitea Actions commit status check (`owlgate/review`)
 name: OwlGate Review Status Check
 
 on:
