@@ -5802,5 +5802,181 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(pausePayloads[1]?.["hostId"]).toBe("env:Mini");
     }
+
+    // Case 4 (rev-62996d38 R2 F1): Unresolved sidebar event supersedes pending initPanel AND syncFollowWorkspaceNow lookups,
+    // prevents any request/action targeting the obsolete host, and resumes follow when the newer workspace resolves!
+    {
+      const wsResolvers: Array<(v: unknown) => void> = [];
+      const snapReqs: Array<{ hostId?: string; repoRoot?: string | null; cachedOnly?: boolean }> = [];
+      const pausePayloads: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => new Promise((r) => { wsResolvers.push(r); }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+            snapReqs.push(req);
+            if (req.cachedOnly) return null;
+            const hid = req.hostId ?? "local";
+            return makeSnap(hid, hid === "env:Mini" ? "/mini/b" : hid === "env:Gcp" ? "/gcp/a" : "/local/wt");
+          },
+          "v1.pause.set": (p) => {
+            pausePayloads.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true };
+          },
+          "v1.diagnostics.list": () => ({ entries: [], reportText: "" }),
+          "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: false, agents: [] } }),
+        },
+        { initialStorage: { activeHost: "local", followWorkspace: true } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+      expect(wsResolvers).toHaveLength(1);
+
+      // Emit unresolved sidebar selection for /mini/b BEFORE startup lookup resolves
+      h.emit("v1.workspaceHost.changed", {
+        hostId: null,
+        workspaceId: "mini-new::/mini/b",
+        repoRoot: "/mini/b",
+        worktreePath: "/mini/b",
+        unresolved: true,
+      });
+      await flush();
+
+      // Old startup lookup resolves with env:Gcp /gcp/a -> MUST be ignored; initPanel still loads local cleanly!
+      wsResolvers[0]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/a", repoRoot: "/gcp/a", worktreePath: "/gcp/a", displayName: "gcp-a" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+      expect(snapReqs.some((r) => r.hostId === "env:Gcp" || r.repoRoot === "/gcp/a")).toBe(false);
+      expect(snapReqs.some((r) => r.hostId === "local" && !r.cachedOnly)).toBe(true);
+
+      // Now test syncFollowWorkspaceNow (disable -> re-enable follow) with unresolved event superseding it
+      selectMainTab(h.Panel(), "settings");
+      await flush();
+      const sysToolbar = findNodes(h.Panel(), (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0]!;
+      (findNodes(sysToolbar, (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!.props["onChange"] as (v: boolean) => void)(false);
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!.props["onChange"] as (v: boolean) => void)(true);
+      await flush();
+      expect(wsResolvers).toHaveLength(2);
+
+      // Emit unresolved event for /mini/b before enable-follow lookup settles
+      h.emit("v1.workspaceHost.changed", {
+        hostId: null,
+        workspaceId: "mini-new::/mini/b",
+        repoRoot: "/mini/b",
+        worktreePath: "/mini/b",
+        unresolved: true,
+      });
+      await flush();
+      wsResolvers[1]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/a", repoRoot: "/gcp/a", worktreePath: "/gcp/a", displayName: "gcp-a" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+      expect(snapReqs.some((r) => r.hostId === "env:Gcp" || r.repoRoot === "/gcp/a")).toBe(false);
+
+      // Deliver resolved event for /mini/b -> follow resumes on env:Mini!
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Mini",
+        workspaceId: "mini-new::/mini/b",
+        repoRoot: "/mini/b",
+        worktreePath: "/mini/b",
+        displayName: "mini-b",
+      });
+      await flush();
+      await new Promise((r) => setTimeout(r, 650));
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      (pauseBtn.props["onPress"] as () => void)();
+      await flush();
+      expect(pausePayloads[0]?.["hostId"]).toBe("env:Mini");
+    }
+
+    // Case 5 (rev-62996d38 R2 F5):
+    // (5a) Startup on local with Settings -> System & follow=true: turning follow OFF before v1.workspaceHost resolves still loads local live snapshot & enables actions!
+    {
+      let resolveInitWs: ((v: unknown) => void) | null = null;
+      const snapReqs: Array<{ hostId?: string; cachedOnly?: boolean }> = [];
+      const pausePayloads: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => new Promise((r) => { resolveInitWs = r; }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+            snapReqs.push(req);
+            if (req.cachedOnly) return null;
+            return makeSnap(req.hostId ?? "local", "/local/wt");
+          },
+          "v1.pause.set": (p) => {
+            pausePayloads.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true };
+          },
+          "v1.diagnostics.list": () => ({ entries: [], reportText: "" }),
+          "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: false, agents: [] } }),
+        },
+        { initialStorage: { activeHost: "local", followWorkspace: true, panelTab: "settings", settingsTab: "system" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+      expect(resolveInitWs).not.toBeNull();
+
+      // Turn follow OFF while startup workspace lookup is pending
+      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
+      (followSw.props["onChange"] as (v: boolean) => void)(false);
+      await flush();
+
+      // Complete obsolete startup lookup with env:Gcp -> ignored, AND local live snapshot loads automatically!
+      resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+      expect(snapReqs.some((r) => r.hostId === "env:Gcp")).toBe(false);
+      expect(snapReqs.some((r) => r.hostId === "local" && !r.cachedOnly)).toBe(true);
+
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      (pauseBtn.props["onPress"] as () => void)();
+      await flush();
+      expect(pausePayloads[0]?.["hostId"]).toBe("local");
+    }
+
+    // (5b) Startup on paired env:Gcp with follow=false: enabling follow during pending cachedOnly read while lookup returns unresolved still completes env:Gcp live snapshot!
+    {
+      let releaseCachedOnly: ((v: V1PanelSnapshot | null) => void) | null = null;
+      let resolveFollowWs: ((v: unknown) => void) | null = null;
+      const snapReqs: Array<{ hostId?: string; cachedOnly?: boolean }> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => new Promise((r) => { resolveFollowWs = r; }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+            snapReqs.push(req);
+            if (req.cachedOnly) {
+              return new Promise<V1PanelSnapshot | null>((r) => { releaseCachedOnly = r; });
+            }
+            return makeSnap(req.hostId ?? "env:Gcp", "/gcp/wt");
+          },
+          "v1.diagnostics.list": () => ({ entries: [], reportText: "" }),
+          "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: false, agents: [] } }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: false, panelTab: "settings", settingsTab: "system" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+      expect(releaseCachedOnly).not.toBeNull();
+
+      // Enable follow during pending startup cachedOnly read
+      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
+      (followSw.props["onChange"] as (v: boolean) => void)(true);
+      await flush();
+      expect(resolveFollowWs).not.toBeNull();
+
+      // Unresolved lookup completes, then cachedOnly completes -> initPanel STILL completes live env:Gcp snapshot!
+      resolveFollowWs!({ hostId: null, workspaceId: "unknown::/remote/x", repoRoot: "/remote/x", unresolved: true });
+      releaseCachedOnly!(null);
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+      expect(snapReqs.some((r) => r.hostId === "env:Gcp" && !r.cachedOnly)).toBe(true);
+      expect(collectText(h.Panel())).toContain("运行中");
+    }
   });
 });
