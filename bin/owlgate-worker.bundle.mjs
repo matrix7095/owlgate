@@ -16569,7 +16569,7 @@ function extractPathFromWorktreeId(wsId) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v1.10.3";
+var DEFAULT_RELEASE_TAG = "v1.10.4";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
