@@ -20708,11 +20708,16 @@ var ACTIVE_HOST_KEY = "activeHost";
 var DIAG_LOGS_KEY = "diagnosticLogs";
 var SNAPSHOT_CACHE_KEY = "snapshotCache:v1";
 var MODEL_CACHE_KEY = "modelCache:v1";
+var SCOPED_POLICY_CACHE_KEY = "scopedPolicyCache:v1";
+var GUIDANCE_CACHE_KEY = "guidanceCache:v1";
 var WORKTREE_HOST_INDEX_KEY = "worktreeHostIndex:v1";
+var GLOBAL_SCOPE_CACHE_KEY = "__global__";
 var PERSISTED_CACHE_MAX_HOSTS = 12;
+var SCOPED_POLICY_MAX_REPOS_PER_HOST = 10;
 var PERSISTED_SNAPSHOT_MAX_ITEMS = 50;
 var DIAG_COPY_MAX_CHARS = 256e3;
 var MODEL_CACHE_TTL_MS = 10 * 6e4;
+var GUIDANCE_CACHE_TTL_MS = 10 * 6e4;
 var FAILURE_COOLDOWN_MS = 6e4;
 var MAX_FAILURE_BACKOFF_MS = 5 * 6e4;
 function mergePolicySavePatch(base, next) {
@@ -20793,8 +20798,10 @@ function createPluginWorker(deps = {}) {
     const lastGoodSnapshotByHost = /* @__PURE__ */ new Map();
     const lastGoodByHostRepo = /* @__PURE__ */ new Map();
     const lastScopedPolicyByHostRepo = /* @__PURE__ */ new Map();
+    const guidanceCacheByHost = /* @__PURE__ */ new Map();
     const inFlightSnapshot = /* @__PURE__ */ new Map();
     const inFlightModels = /* @__PURE__ */ new Map();
+    const inFlightGuidance = /* @__PURE__ */ new Map();
     const hostFetchSeq = /* @__PURE__ */ new Map();
     const hostBackoff = /* @__PURE__ */ new Map();
     const diagBuffer = new DiagnosticRingBuffer(150);
@@ -20806,6 +20813,8 @@ function createPluginWorker(deps = {}) {
     let cacheHydratePromise = null;
     let snapshotPersistChain = Promise.resolve();
     let modelPersistChain = Promise.resolve();
+    let scopedPolicyPersistChain = Promise.resolve();
+    let guidancePersistChain = Promise.resolve();
     let worktreeIndexPersistChain = Promise.resolve();
     let latestRemoteVersion = null;
     let activeHostId = "local";
@@ -20849,6 +20858,52 @@ function createPluginWorker(deps = {}) {
           modelCacheByHost,
           (e) => e.models.length === 0 && (e.error || e.warnings?.length) ? null : e
         )
+      );
+    };
+    const scopedPolicyKey = (hostId, scope, repoRoot) => scope === "global" ? `${hostId}\0${GLOBAL_SCOPE_CACHE_KEY}` : repoRoot ? `${hostId}\0${repoRoot}` : null;
+    const persistScopedPolicyCache = () => {
+      scopedPolicyPersistChain = scopedPolicyPersistChain.then(() => ensureCacheHydrated()).then(async () => {
+        const byHost = /* @__PURE__ */ new Map();
+        for (const [k, entry] of lastScopedPolicyByHostRepo.entries()) {
+          const sep = k.indexOf("\0");
+          if (sep <= 0) continue;
+          const hostId = k.slice(0, sep);
+          const scopePart = k.slice(sep + 1);
+          let bucket = byHost.get(hostId);
+          if (!bucket) {
+            if (byHost.size >= PERSISTED_CACHE_MAX_HOSTS) continue;
+            bucket = { repos: [] };
+            byHost.set(hostId, bucket);
+          }
+          if (scopePart === GLOBAL_SCOPE_CACHE_KEY) bucket.global = entry;
+          else if (scopePart) bucket.repos.push([scopePart, entry]);
+        }
+        const out = {};
+        for (const [hostId, bucket] of byHost.entries()) {
+          bucket.repos.sort((a, b) => b[1].fetchedAtMs - a[1].fetchedAtMs);
+          const repos = {};
+          for (const [repoRoot, entry] of bucket.repos.slice(0, SCOPED_POLICY_MAX_REPOS_PER_HOST)) {
+            repos[repoRoot] = entry;
+          }
+          out[hostId] = {
+            ...bucket.global ? { global: bucket.global } : {},
+            ...Object.keys(repos).length > 0 ? { repos } : {}
+          };
+        }
+        await orca.storage.set(SCOPED_POLICY_CACHE_KEY, out);
+      }).catch(() => {
+      });
+    };
+    const storeScopedPolicyCache = (hostId, scope, repoRoot, policy, persist = true) => {
+      if (!policy || policy.source === "error") return;
+      const key = scopedPolicyKey(hostId, scope, repoRoot);
+      if (!key) return;
+      lastScopedPolicyByHostRepo.set(key, { policy, fetchedAtMs: nowFn() });
+      if (persist) persistScopedPolicyCache();
+    };
+    const persistGuidanceCache = () => {
+      guidancePersistChain = guidancePersistChain.then(
+        () => persistBoundedMap(GUIDANCE_CACHE_KEY, guidanceCacheByHost, (e) => e)
       );
     };
     const rebuildUniquePathIndex = () => {
@@ -20931,10 +20986,12 @@ function createPluginWorker(deps = {}) {
     };
     const ensureCacheHydrated = () => cacheHydratePromise ??= (async () => {
       try {
-        const [storedSnaps, storedModels, storedWtIndex] = await Promise.all([
+        const [storedSnaps, storedModels, storedWtIndex, storedScopedPolicies, storedGuidance] = await Promise.all([
           orca.storage.get(SNAPSHOT_CACHE_KEY).catch(() => null),
           orca.storage.get(MODEL_CACHE_KEY).catch(() => null),
-          orca.storage.get(WORKTREE_HOST_INDEX_KEY).catch(() => null)
+          orca.storage.get(WORKTREE_HOST_INDEX_KEY).catch(() => null),
+          orca.storage.get(SCOPED_POLICY_CACHE_KEY).catch(() => null),
+          orca.storage.get(GUIDANCE_CACHE_KEY).catch(() => null)
         ]);
         if (isObj(storedWtIndex)) {
           const idx = storedWtIndex;
@@ -21002,6 +21059,36 @@ function createPluginWorker(deps = {}) {
               models: raw["models"],
               ...warnings?.length ? { warnings } : {},
               ...error ? { error } : {}
+            });
+          }
+        }
+        if (isObj(storedScopedPolicies)) {
+          const isValidScopedEntry = (v) => isObj(v) && typeof v["fetchedAtMs"] === "number" && isObj(v["policy"]) && typeof v["policy"]["source"] === "string";
+          for (const [hostId, rawHost] of Object.entries(storedScopedPolicies)) {
+            if (!isObj(rawHost)) continue;
+            const hostObj = rawHost;
+            const gKey = `${hostId}\0${GLOBAL_SCOPE_CACHE_KEY}`;
+            if (isValidScopedEntry(hostObj.global) && !lastScopedPolicyByHostRepo.has(gKey)) {
+              lastScopedPolicyByHostRepo.set(gKey, hostObj.global);
+            }
+            if (isObj(hostObj.repos)) {
+              for (const [repoRoot, rawEntry] of Object.entries(hostObj.repos)) {
+                const rKey = `${hostId}\0${repoRoot}`;
+                if (repoRoot && isValidScopedEntry(rawEntry) && !lastScopedPolicyByHostRepo.has(rKey)) {
+                  lastScopedPolicyByHostRepo.set(rKey, rawEntry);
+                }
+              }
+            }
+          }
+        }
+        if (isObj(storedGuidance)) {
+          for (const [hostId, raw] of Object.entries(storedGuidance)) {
+            if (!isObj(raw) || guidanceCacheByHost.has(hostId) || typeof raw["atMs"] !== "number" || !isObj(raw["status"])) {
+              continue;
+            }
+            guidanceCacheByHost.set(hostId, {
+              atMs: raw["atMs"],
+              status: raw["status"]
             });
           }
         }
@@ -21129,6 +21216,16 @@ function createPluginWorker(deps = {}) {
             lastGoodByHostRepo.set(rk, decorated);
             lastLiveSuccessAtMsByHostRepo.set(rk, okAt);
           }
+          let scopedUpdated = false;
+          if (decorated.globalPolicy && decorated.globalPolicy.source !== "error") {
+            storeScopedPolicyCache(decorated.hostId, "global", null, decorated.globalPolicy, false);
+            scopedUpdated = true;
+          }
+          if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !configWriteLanes.get(`${decorated.hostId}\0global\0`)?.inFlight) {
+            storeScopedPolicyCache(decorated.hostId, "repo", decorated.repoRoot, decorated.policy, false);
+            scopedUpdated = true;
+          }
+          if (scopedUpdated) persistScopedPolicyCache();
           persistSnapshotCache();
         }
       }
@@ -21760,17 +21857,21 @@ function createPluginWorker(deps = {}) {
     };
     const invalidateHostRepoPolicyCaches = (hostId, exceptRepoRoot) => {
       const prefix = `${hostId}\0`;
+      const globalKey = `${prefix}${GLOBAL_SCOPE_CACHE_KEY}`;
       for (const k of Array.from(lastGoodByHostRepo.keys())) {
         if (!k.startsWith(prefix)) continue;
         if (exceptRepoRoot && k === `${prefix}${exceptRepoRoot}`) continue;
         lastGoodByHostRepo.delete(k);
         lastLiveSuccessAtMsByHostRepo.delete(k);
       }
+      let deletedScoped = false;
       for (const k of Array.from(lastScopedPolicyByHostRepo.keys())) {
-        if (!k.startsWith(prefix)) continue;
+        if (!k.startsWith(prefix) || k === globalKey) continue;
         if (exceptRepoRoot && k === `${prefix}${exceptRepoRoot}`) continue;
         lastScopedPolicyByHostRepo.delete(k);
+        deletedScoped = true;
       }
+      if (deletedScoped) persistScopedPolicyCache();
     };
     const mergeGlobalIntoRepoPolicy = (repoPol, globalPol) => {
       const prevSources = repoPol.fieldSources;
@@ -21814,10 +21915,13 @@ function createPluginWorker(deps = {}) {
     };
     const buildRepoMutationSnapshot = (targetHost, baseSnap, targetRepoRoot, nextRepoPolicy, opts) => {
       const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+      const promoteCrossRepo = Boolean(
+        opts.invalidateGlobalPolicy && targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot
+      );
       const nextSnap = decorateSnapshot(
         {
           ...baseWithoutGlobal,
-          ...targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {},
+          ...promoteCrossRepo ? { repoRoot: targetRepoRoot, policy: nextRepoPolicy } : targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {},
           ...!opts.invalidateGlobalPolicy && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
           refreshedAt: opts.nowIso,
           lastSuccessAt: opts.nowIso,
@@ -21826,7 +21930,7 @@ function createPluginWorker(deps = {}) {
         },
         true
       );
-      if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot) {
+      if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot && !promoteCrossRepo) {
         lastGoodByHostRepo.set(`${targetHost}\0${targetRepoRoot}`, {
           ...nextSnap,
           repoRoot: targetRepoRoot,
@@ -21875,14 +21979,16 @@ function createPluginWorker(deps = {}) {
           true
         );
         invalidateHostRepoPolicyCaches(ctx.targetHost, baseSnap.repoRoot);
+        storeScopedPolicyCache(ctx.targetHost, "global", null, parsedGlobal, false);
         if (baseSnap.repoRoot) {
-          lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${baseSnap.repoRoot}`, nextRepoPolicy);
+          storeScopedPolicyCache(ctx.targetHost, "repo", baseSnap.repoRoot, nextRepoPolicy, false);
         }
+        persistScopedPolicyCache();
         return { policy: parsedGlobal, snapshot: nextSnap2 };
       }
       const repoKey = ctx.repoRoot ? `${ctx.targetHost}\0${ctx.repoRoot}` : null;
       const prevRepoSnap = ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? baseSnap : repoKey ? lastGoodByHostRepo.get(repoKey) : void 0;
-      const prevPol = prevRepoSnap?.policy ?? (repoKey ? lastScopedPolicyByHostRepo.get(repoKey) : void 0) ?? (!ctx.repoRoot ? baseSnap.policy : void 0);
+      const prevPol = prevRepoSnap?.policy ?? (repoKey ? lastScopedPolicyByHostRepo.get(repoKey)?.policy : void 0) ?? (!ctx.repoRoot ? baseSnap.policy : void 0);
       if (!prevPol) return null;
       const nextGlobalHash = res.globalHash !== void 0 ? nonEmptyHash(res.globalHash) : nonEmptyHash(prevPol?.hashes?.global ?? baseSnap.globalPolicy?.hashes?.global);
       const nextRepoHash = res.repoHash !== void 0 ? nonEmptyHash(res.repoHash) : res.hash !== void 0 ? nonEmptyHash(res.hash) : nonEmptyHash(prevPol?.hashes?.repo);
@@ -21906,8 +22012,12 @@ function createPluginWorker(deps = {}) {
       });
       if (!parsedRepo) return null;
       recordRepoOverride(ctx.targetHost, ctx.repoRoot, parsedRepo);
-      if (repoKey) lastScopedPolicyByHostRepo.set(repoKey, parsedRepo);
-      if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+      if (ctx.repoRoot) storeScopedPolicyCache(ctx.targetHost, "repo", ctx.repoRoot, parsedRepo, false);
+      if (mutation.kind === "promote") {
+        lastScopedPolicyByHostRepo.delete(`${ctx.targetHost}\0${GLOBAL_SCOPE_CACHE_KEY}`);
+        invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+      }
+      persistScopedPolicyCache();
       const nextSnap = buildRepoMutationSnapshot(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, {
         invalidateGlobalPolicy: mutation.kind === "promote",
         nowIso
@@ -21929,10 +22039,14 @@ function createPluginWorker(deps = {}) {
             const reloadedRepo = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, "repo", reloadTargetRepo);
             if (reloadedRepo.ok && reloadedRepo.policy.source !== "error") {
               recordRepoOverride(ctx.targetHost, reloadTargetRepo, reloadedRepo.policy);
-              lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, reloadedRepo.policy);
+              storeScopedPolicyCache(ctx.targetHost, "repo", reloadTargetRepo, reloadedRepo.policy, false);
               const nowIso = new Date(nowFn()).toISOString();
               if (ctx.scope === "repo") {
-                if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+                if (mutation.kind === "promote") {
+                  lastScopedPolicyByHostRepo.delete(`${ctx.targetHost}\0${GLOBAL_SCOPE_CACHE_KEY}`);
+                  invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+                }
+                persistScopedPolicyCache();
                 const nextSnap = buildRepoMutationSnapshot(
                   ctx.targetHost,
                   baseSnap,
@@ -21958,7 +22072,9 @@ function createPluginWorker(deps = {}) {
                   true
                 );
                 invalidateHostRepoPolicyCaches(ctx.targetHost, baseSnap.repoRoot);
-                lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, reloadedRepo.policy);
+                storeScopedPolicyCache(ctx.targetHost, "global", null, reloadedGlobal.policy, false);
+                storeScopedPolicyCache(ctx.targetHost, "repo", reloadTargetRepo, reloadedRepo.policy, false);
+                persistScopedPolicyCache();
                 orca.panels.post("v1.snapshot.updated", nextSnap);
                 return { ok: true, message: okMsg, policy: reloadedGlobal.policy, snapshot: nextSnap };
               }
@@ -22027,6 +22143,19 @@ function createPluginWorker(deps = {}) {
           snapshot: effectiveSnapshot
         };
       }
+      if (ctx.scope === "global" || mutation?.kind === "promote") {
+        invalidateHostRepoPolicyCaches(
+          ctx.targetHost,
+          ctx.scope === "repo" ? ctx.repoRoot : effectiveSnapshot.repoRoot
+        );
+      }
+      if (effectiveSnapshot.globalPolicy && effectiveSnapshot.globalPolicy.source !== "error") {
+        storeScopedPolicyCache(ctx.targetHost, "global", null, effectiveSnapshot.globalPolicy, false);
+      }
+      if (resolvedPolicy && resolvedPolicy.source !== "error") {
+        storeScopedPolicyCache(ctx.targetHost, ctx.scope, ctx.repoRoot, resolvedPolicy, false);
+      }
+      persistScopedPolicyCache();
       if (snapshotFresh || resolvedPolicy) orca.panels.post("v1.snapshot.updated", effectiveSnapshot);
       return { ok: true, message: okMsg, ...resolvedPolicy ? { policy: resolvedPolicy } : {}, snapshot: effectiveSnapshot };
     };
@@ -22075,24 +22204,50 @@ function createPluginWorker(deps = {}) {
         ...saved.conflict ? { conflict: true } : {}
       };
     };
-    on("v1.config.show", async (req) => {
-      const ctx = await resolveConfigContext(req);
-      const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
-      if (ctx.scope === "repo") {
-        recordRepoOverride(ctx.targetHost, ctx.repoRoot, res.policy);
-        if (res.ok && ctx.repoRoot && res.policy.source !== "error") {
-          lastScopedPolicyByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, res.policy);
+    on(
+      "v1.config.show",
+      async (req) => {
+        await ensureCacheHydrated();
+        const ctx = await resolveConfigContext(req);
+        const globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
+        const globalLaneInFlight = Boolean(configWriteLanes.get(globalLaneKey)?.inFlight);
+        const cacheKey = scopedPolicyKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
+        let cachedEntry = cacheKey ? lastScopedPolicyByHostRepo.get(cacheKey) : void 0;
+        if (!cachedEntry && ctx.scope === "global") {
+          const goodSnap = lastGoodSnapshotByHost.get(ctx.targetHost);
+          if (goodSnap?.globalPolicy && goodSnap.globalPolicy.source !== "error") {
+            const parsedAt = Date.parse(goodSnap.lastSuccessAt ?? goodSnap.refreshedAt ?? "");
+            cachedEntry = {
+              policy: goodSnap.globalPolicy,
+              fetchedAtMs: lastLiveSuccessAtMsByHost.get(ctx.targetHost) ?? (Number.isFinite(parsedAt) ? parsedAt : 0)
+            };
+          }
         }
+        if (ctx.scope === "repo" && globalLaneInFlight) cachedEntry = void 0;
+        if (req?.cachedOnly) {
+          return cachedEntry ? { ok: true, scope: ctx.scope, policy: cachedEntry.policy, cached: true } : { ok: false, scope: ctx.scope, policy: emptyPolicySummary("default", ""), cached: false };
+        }
+        if (!globalLaneInFlight && typeof req?.maxAgeMs === "number" && req.maxAgeMs > 0 && cachedEntry && nowFn() - cachedEntry.fetchedAtMs >= 0 && nowFn() - cachedEntry.fetchedAtMs < req.maxAgeMs) {
+          return { ok: true, scope: ctx.scope, policy: cachedEntry.policy, cached: true };
+        }
+        if (ctx.scope === "repo" && globalLaneInFlight) {
+          await waitConfigLaneIdle(globalLaneKey);
+        }
+        const res = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
+        if (ctx.scope === "repo") recordRepoOverride(ctx.targetHost, ctx.repoRoot, res.policy);
+        if (res.ok && res.policy.source !== "error") {
+          storeScopedPolicyCache(ctx.targetHost, ctx.scope, ctx.repoRoot, res.policy);
+        }
+        const h = ctx.scope === "global" ? res.policy.hashes?.global : res.policy.hashes?.repo;
+        if (res.ok && h) getConfigWriteLane(configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot)).latestKnownHash = h;
+        return {
+          ok: res.ok && res.policy.source !== "error",
+          scope: ctx.scope,
+          policy: res.policy,
+          ...res.policy.error ? { error: res.policy.error } : {}
+        };
       }
-      const h = ctx.scope === "global" ? res.policy.hashes?.global : res.policy.hashes?.repo;
-      if (res.ok && h) getConfigWriteLane(configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot)).latestKnownHash = h;
-      return {
-        ok: res.ok && res.policy.source !== "error",
-        scope: ctx.scope,
-        policy: res.policy,
-        ...res.policy.error ? { error: res.policy.error } : {}
-      };
-    });
+    );
     on("v1.config.save", async (req) => {
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u518D\u4FDD\u5B58\u914D\u7F6E\u3002" };
@@ -22106,6 +22261,7 @@ function createPluginWorker(deps = {}) {
         if (a === void 0 || b === void 0) return false;
         return normalizeWorktreePath2(a) === normalizeWorktreePath2(b);
       };
+      if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
       if (lane.inFlight) {
         return new Promise((resolve6) => {
           const tail = lane.pendingSaves[lane.pendingSaves.length - 1];
@@ -22237,8 +22393,12 @@ function createPluginWorker(deps = {}) {
       if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
-      if (kind === "promote") await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]);
-      else await waitConfigLaneIdle(laneKey);
+      if (kind === "promote") {
+        invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+        await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]);
+      } else {
+        await waitConfigLaneIdle(laneKey);
+      }
       const res = await exec(ctx, req.keys);
       const result = await finishConfigMutation(ctx, res, okMsg, failMsg, { kind, keys: req.keys });
       if (res.ok) {
@@ -22443,20 +22603,45 @@ function createPluginWorker(deps = {}) {
         );
       }
     );
-    on("v1.guidance.status", async (req) => {
-      const targetHost = resolveTargetHost(req?.hostId);
-      const parsed = parseHostKey(targetHost);
-      if (parsed.kind === "local") {
-        try {
-          return { ok: true, hostId: targetHost, status: buildGuidanceStatus(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}) };
-        } catch (err) {
-          return { ok: false, hostId: targetHost, error: errText(err, "\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25") };
+    on(
+      "v1.guidance.status",
+      async (req) => {
+        await ensureCacheHydrated();
+        const targetHost = resolveTargetHost(req?.hostId);
+        const parsed = parseHostKey(targetHost);
+        const cached = guidanceCacheByHost.get(targetHost);
+        if (req?.cachedOnly) {
+          return cached ? { ok: true, hostId: targetHost, status: cached.status, cached: true } : { ok: false, hostId: targetHost, cached: false };
         }
+        if (parsed.kind === "local") {
+          try {
+            const status = buildGuidanceStatus(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {});
+            guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status });
+            return { ok: true, hostId: targetHost, status };
+          } catch (err) {
+            return { ok: false, hostId: targetHost, error: errText(err, "\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25") };
+          }
+        }
+        const force = Boolean(req?.force);
+        if (!force && cached && nowFn() - cached.atMs >= 0 && nowFn() - cached.atMs < GUIDANCE_CACHE_TTL_MS) {
+          return { ok: true, hostId: targetHost, status: cached.status, cached: true };
+        }
+        return dedupeInFlight(inFlightGuidance, targetHost, force, async () => {
+          await ensurePairedHostIdentity(parsed);
+          const r = await loadRemoteGuidanceStatus(parsed.envName, effectiveRemoteOps);
+          if (r.ok && r.status) {
+            guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status: r.status });
+            persistGuidanceCache();
+          }
+          return {
+            ok: r.ok,
+            hostId: targetHost,
+            ...r.status ? { status: r.status } : {},
+            ...r.error ? { error: r.error } : {}
+          };
+        });
       }
-      await ensurePairedHostIdentity(parsed);
-      const r = await loadRemoteGuidanceStatus(parsed.envName, effectiveRemoteOps);
-      return { ok: r.ok, hostId: targetHost, ...r.status ? { status: r.status } : {}, ...r.error ? { error: r.error } : {} };
-    });
+    );
     on("v1.guidance.action", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId);
       const action = req?.action;
@@ -22482,10 +22667,12 @@ function createPluginWorker(deps = {}) {
           }
           const warnings2 = res.output.warnings ?? [];
           const data = res.output.data;
+          const status = buildGuidanceStatus(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {});
+          guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status });
           return {
             ok: true,
             hostId: targetHost,
-            status: buildGuidanceStatus(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
+            status,
             message: guidanceActionMessage(okLabel, parseCodexTrustReceipt(data?.["codexTrust"]), warnings2),
             ...warnings2.length > 0 ? { warnings: warnings2 } : {}
           };
@@ -22496,6 +22683,9 @@ function createPluginWorker(deps = {}) {
       await ensurePairedHostIdentity(parsed);
       const r = await runRemoteGuidanceAction(parsed.envName, action, agent, effectiveRemoteOps);
       if (!r.ok) return { ok: false, hostId: targetHost, error: r.error ?? "\u8FDC\u7AEF\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u5931\u8D25" };
+      if (r.status) guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status: r.status });
+      else guidanceCacheByHost.delete(targetHost);
+      persistGuidanceCache();
       const warnings = r.warnings ?? [];
       return {
         ok: true,
