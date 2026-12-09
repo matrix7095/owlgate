@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
@@ -10,7 +10,7 @@ import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
+import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
 import { formatPolicyRuleZh } from "../../src/apps/plugin/policy-format.js";
 import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
 import {
@@ -1570,54 +1570,140 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(winCopied[0]).toContain('call `"$g`" %*');
     expect(winCopied[0]).toContain('$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32');
     expect(winCopied[0]).not.toMatch(/Remove-Item[^}]+owlgate\.cmd/i);
-    // rev-9d6941dc F3: Windows upgrade command must NOT delete owlgate.bundle.mjs for an unmarked launcher (outside `if ($owned)`)
-    expect(winCopied[0]).not.toContain("elseif (Test-Path -LiteralPath $s -PathType Leaf)");
+    // rev-9d6941dc F3/F7: Windows upgrade command moves bundle aside before probing an existing launcher, deletes it only if independent, and restores it if launcher depends on it
+    expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $b -Destination $bk');
+    expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $bk -Destination $b');
 
-    // rev-9d6941dc F3: POSIX upgrade command must preserve owlgate.bundle.mjs when ~/.local/bin/owlgate is an unmarked launcher
+    const runPairedVersionProbe = (isWin: boolean, env: NodeJS.ProcessEnv): string => {
+      const probeCmd = buildPairedEnvCommand(["version"], isWin);
+      const res = isWin
+        ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probeCmd], { env, encoding: "utf8", timeout: 20_000 })
+        : spawnSync("/bin/sh", ["-c", probeCmd], { env, encoding: "utf8", timeout: 20_000 });
+      expect(res.status, res.stderr).toBe(0);
+      const extracted = extractMarkedCliJson(res.stdout.split(/\r?\n/));
+      expect(extracted.ok, res.stdout).toBe(true);
+      if (!extracted.ok) return "";
+      const parsed = JSON.parse(extracted.jsonText) as { ok?: boolean; data?: { version?: string } };
+      expect(parsed.ok).toBe(true);
+      return parsed.data?.version ?? "";
+    };
+
     if (process.platform !== "win32") {
-      const f3Dir = mkdtempSync(join(tmpdir(), "owlgate-f3-upgrade-"));
+      const f3Dir = mkdtempSync(join(tmpdir(), "owlgate-f3-f7-posix-"));
       try {
-        const fakeHome = join(f3Dir, "home");
-        const fakeBin = join(fakeHome, ".local", "bin");
-        const fakeShareBin = join(fakeHome, ".local", "share", "owlgate", "bin");
         const fakeNpmPrefix = join(f3Dir, "npm-global");
         const fakeNpmBin = join(fakeNpmPrefix, "bin");
-        mkdirSync(fakeBin, { recursive: true });
-        mkdirSync(fakeShareBin, { recursive: true });
+        const fakeTools = join(f3Dir, "fake-tools");
         mkdirSync(fakeNpmBin, { recursive: true });
+        mkdirSync(fakeTools, { recursive: true });
 
-        writeFileSync(join(fakeShareBin, "owlgate.bundle.mjs"), "export const ver = '1.11.0';\n", "utf8");
+        // Fake global npm + updated global owlgate (1.1.3)
+        const fakeGlobalCli = join(fakeNpmBin, "owlgate");
         writeFileSync(
-          join(fakeShareBin, "owlgate.mjs"),
-          `#!/usr/bin/env node\nimport { existsSync } from 'node:fs';\nimport { join } from 'node:path';\nif (!existsSync(join(import.meta.dirname, 'owlgate.bundle.mjs'))) { console.error('Missing bundle'); process.exit(1); }\nconsole.log('1.11.0');\n`,
+          fakeGlobalCli,
+          `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--json" ]; then echo '{"ok":true,"data":{"version":"1.1.3"}}'; exit 0; fi; done\necho 1.1.3\n`,
           "utf8",
         );
-        // Unmarked pre-marker launcher calling ~/.local/share/owlgate/bin/owlgate.mjs
-        const unmarkedShim = join(fakeBin, "owlgate");
-        writeFileSync(unmarkedShim, `#!/bin/sh\nexec "${process.execPath}" "$HOME/.local/share/owlgate/bin/owlgate.mjs" "$@"\n`, "utf8");
-        chmodSync(unmarkedShim, 0o755);
-
-        // Fake global npm + installed global owlgate
-        const fakeGlobalCli = join(fakeNpmBin, "owlgate");
-        writeFileSync(fakeGlobalCli, "#!/bin/sh\necho 1.1.3\n", "utf8");
         chmodSync(fakeGlobalCli, 0o755);
-        const fakeNpm = join(f3Dir, "fake-tools", "npm");
-        mkdirSync(join(f3Dir, "fake-tools"), { recursive: true });
+        const fakeNpm = join(fakeTools, "npm");
         writeFileSync(fakeNpm, `#!/bin/sh\nif [ "$1" = "prefix" ]; then echo "${fakeNpmPrefix}"; exit 0; fi\nexit 0\n`, "utf8");
         chmodSync(fakeNpm, 0o755);
 
+        // 1) F3: Unmarked bundle-dependent launcher must keep owlgate.bundle.mjs intact
+        const depHome = join(f3Dir, "home-dep");
+        const depBin = join(depHome, ".local", "bin");
+        const depShareBin = join(depHome, ".local", "share", "owlgate", "bin");
+        mkdirSync(depBin, { recursive: true });
+        mkdirSync(depShareBin, { recursive: true });
+        writeFileSync(join(depShareBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.11.0" } }));\n`, "utf8");
+        writeFileSync(
+          join(depShareBin, "owlgate.mjs"),
+          `#!/usr/bin/env node\nimport { existsSync } from 'node:fs';\nimport { join } from 'node:path';\nif (!existsSync(join(import.meta.dirname, 'owlgate.bundle.mjs'))) { console.error('Missing bundle'); process.exit(1); }\nconsole.log('1.11.0');\n`,
+          "utf8",
+        );
+        const unmarkedShim = join(depBin, "owlgate");
+        writeFileSync(unmarkedShim, `#!/bin/sh\nexec "${process.execPath}" "$HOME/.local/share/owlgate/bin/owlgate.mjs" "$@"\n`, "utf8");
+        chmodSync(unmarkedShim, 0o755);
+
         execFileSync("/bin/sh", ["-c", copied[0]!], {
-          env: { ...process.env, HOME: fakeHome, PATH: `${join(f3Dir, "fake-tools")}:${process.env["PATH"] ?? ""}` },
+          env: { ...process.env, HOME: depHome, PATH: `${fakeTools}:${process.env["PATH"] ?? ""}` },
           encoding: "utf8",
         });
-        expect(existsSync(join(fakeShareBin, "owlgate.bundle.mjs"))).toBe(true);
-        const afterVer = execFileSync(unmarkedShim, ["version"], {
-          env: { ...process.env, HOME: fakeHome },
-          encoding: "utf8",
-        }).trim();
-        expect(afterVer).toBe("1.11.0");
+        expect(existsSync(join(depShareBin, "owlgate.bundle.mjs"))).toBe(true);
+        expect(execFileSync(unmarkedShim, ["version"], { env: { ...process.env, HOME: depHome }, encoding: "utf8" }).trim()).toBe("1.11.0");
+
+        // 2) F7: Prior npm-linked symlink alongside older installed bundle (1.0.0) -> upgrade removes stale bundle so buildPairedEnvCommand reports 1.1.3
+        const linkHome = join(f3Dir, "home-link");
+        const linkBin = join(linkHome, ".local", "bin");
+        const linkShareBin = join(linkHome, ".local", "share", "owlgate", "bin");
+        mkdirSync(linkBin, { recursive: true });
+        mkdirSync(linkShareBin, { recursive: true });
+        writeFileSync(join(linkShareBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
+        symlinkSync(fakeGlobalCli, join(linkBin, "owlgate"));
+
+        const linkEnv = { ...process.env, HOME: linkHome, PATH: `${fakeTools}:${process.env["PATH"] ?? ""}` };
+        expect(runPairedVersionProbe(false, linkEnv)).toBe("1.0.0");
+
+        execFileSync("/bin/sh", ["-c", copied[0]!], { env: linkEnv, encoding: "utf8" });
+        expect(existsSync(join(linkShareBin, "owlgate.bundle.mjs"))).toBe(false);
+        expect(lstatSync(join(linkBin, "owlgate")).isSymbolicLink()).toBe(true);
+        expect(runPairedVersionProbe(false, linkEnv)).toBe("1.1.3");
       } finally {
         rmSync(f3Dir, { recursive: true, force: true });
+      }
+    } else {
+      const f7WinDir = mkdtempSync(join(tmpdir(), "owlgate-f3-f7-win-"));
+      try {
+        const fakeNpmPrefix = join(f7WinDir, "npm-global");
+        const fakeTools = join(f7WinDir, "fake-tools");
+        mkdirSync(fakeNpmPrefix, { recursive: true });
+        mkdirSync(fakeTools, { recursive: true });
+        const fakeGlobalCmd = join(fakeNpmPrefix, "owlgate.cmd");
+        writeFileSync(
+          fakeGlobalCmd,
+          `@echo off\r\n"${process.execPath}" -e "const j=process.argv.includes('--json');console.log(j?JSON.stringify({ok:true,data:{version:'1.1.3'}}):'1.1.3')" %*\r\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(fakeTools, "npm.cmd"),
+          `@echo off\r\nif "%1"=="prefix" (echo ${fakeNpmPrefix}& exit /b 0)\r\nexit /b 0\r\n`,
+          "utf8",
+        );
+
+        // 1) F3 Windows: Unmarked bundle-dependent launcher preserves owlgate.bundle.mjs
+        const depAppData = join(f7WinDir, "appdata-dep");
+        const depOg = join(depAppData, "owlgate");
+        const depBin = join(depOg, "bin");
+        mkdirSync(depBin, { recursive: true });
+        writeFileSync(join(depBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.11.0" } }));\n`, "utf8");
+        writeFileSync(
+          join(depBin, "owlgate.mjs"),
+          `import { existsSync } from 'node:fs'; import { join } from 'node:path'; if (!existsSync(join(import.meta.dirname, 'owlgate.bundle.mjs'))) { process.exit(1); } console.log('1.11.0');\n`,
+          "utf8",
+        );
+        const depLauncher = join(depOg, "owlgate.cmd");
+        writeFileSync(depLauncher, `@echo off\r\n"${process.execPath}" "${join(depBin, "owlgate.mjs")}" %*\r\n`, "utf8");
+        const depEnv = { ...process.env, LOCALAPPDATA: depAppData, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` };
+        const depRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winCopied[0]!], { env: depEnv, encoding: "utf8", timeout: 20_000 });
+        expect(depRun.status, depRun.stderr).toBe(0);
+        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
+
+        // 2) F7 Windows: Independent npm-forwarding launcher alongside older installed bundle (1.0.0) -> removes stale bundle so buildPairedEnvCommand reports 1.1.3
+        const fwdAppData = join(f7WinDir, "appdata-fwd");
+        const fwdOg = join(fwdAppData, "owlgate");
+        const fwdBin = join(fwdOg, "bin");
+        mkdirSync(fwdBin, { recursive: true });
+        writeFileSync(join(fwdBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
+        writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
+        const fwdEnv = { ...process.env, LOCALAPPDATA: fwdAppData, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` };
+        expect(runPairedVersionProbe(true, fwdEnv)).toBe("1.0.0");
+
+        const fwdRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winCopied[0]!], { env: fwdEnv, encoding: "utf8", timeout: 20_000 });
+        expect(fwdRun.status, fwdRun.stderr).toBe(0);
+        expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
+        expect(runPairedVersionProbe(true, fwdEnv)).toBe("1.1.3");
+      } finally {
+        rmSync(f7WinDir, { recursive: true, force: true });
       }
     }
   });
