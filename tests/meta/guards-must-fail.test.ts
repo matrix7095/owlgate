@@ -135,7 +135,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const breaking = diffSchemas("sample.schema.json", prev, next);
     expect(breaking.length).toBe(3);
 
-    // Array union types (e.g. ["string", "null"]) must compare by value, not JS array reference
     const unionSame = diffSchemas(
       "union.schema.json",
       { type: "object", properties: { x: { type: ["string", "null"] } } },
@@ -156,7 +155,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       const changesetDir = join(dir, ".changeset");
       mkdirSync(changesetDir, { recursive: true });
 
-      // Consumed major bump (after `changeset version` removes the major changeset, before the new tag exists)
       expect(
         isBreakingSchemaChangeCovered({
           changesetDir,
@@ -165,7 +163,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         }),
       ).toEqual({ covered: true, reason: "major-version-bump" });
 
-      // Same-major version or minor/patch bump without a major changeset MUST fail
       expect(
         isBreakingSchemaChangeCovered({
           changesetDir,
@@ -195,7 +192,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         }),
       ).toEqual({ covered: false, reason: "uncovered" });
 
-      // Minor changeset alone does not cover breaking changes
       writeFileSync(join(changesetDir, "minor.md"), '---\n"owlgate": minor\n---\n\nMinor change\n', "utf8");
       expect(
         isBreakingSchemaChangeCovered({
@@ -205,7 +201,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         }),
       ).toEqual({ covered: false, reason: "uncovered" });
 
-      // Explicit major changeset covers breaking changes even before version bump
       writeFileSync(join(changesetDir, "major.md"), '---\n"owlgate": major\n---\n\nBreaking change\n', "utf8");
       expect(
         isBreakingSchemaChangeCovered({

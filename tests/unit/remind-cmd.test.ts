@@ -75,7 +75,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         store.close();
       }
 
-      // 1. guidance = '0' -> no-op
       const rOff = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -86,7 +85,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       expect(rOff.exitCode).toBe(0);
       expect(parsePlain(rOff.plainText)).toEqual({});
 
-      // Re-enable guidance and seed live & stale worker rounds
       const store2 = new SqliteV1Store(dbPath);
       try {
         store2.setSetting("guidance", "1");
@@ -167,7 +165,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         store2.close();
       }
 
-      // 2. OWLGATE_ACTIVE=1 -> suppressed
       const rActiveEnv = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -177,7 +174,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rActiveEnv.plainText)).toEqual({});
 
-      // 3. Live worker terminal handle -> suppressed even on compact
       const rLiveTerm = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -187,7 +183,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rLiveTerm.plainText)).toEqual({});
 
-      // 4. Stale worker terminal handle -> NOT suppressed on compact
       const rStaleTerm = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -197,7 +192,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rStaleTerm.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate oracle plan");
 
-      // 5. Startup within 120s of a fresh running case in same worktree -> suppressed
       const rStartupWin = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -207,7 +201,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rStartupWin.plainText)).toEqual({});
 
-      // 6. Compact in same worktree while running case exists -> NEVER suppressed!
       const rCompact = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -217,7 +210,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rCompact.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate review");
 
-      // 7. Spec-prompt marker on turn_start -> suppressed
       writeFileSync(join(repoDir, "src.ts"), "export const a = 2;\n", "utf8");
       const rSpec = await runCli(["remind", "--client", "codex", "--event", "turn_start"], {
         cwd: repoDir,
@@ -232,7 +224,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rSpec.plainText)).toEqual({});
 
-      // 8. Antigravity invocationNum > 0 -> suppressed
       const rAgyLoop = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -262,7 +253,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       const stateDir = join(tmp, "state");
       const nowIso = new Date().toISOString();
 
-      // Seed fresh running case ONLY in repoA
       const store = new SqliteV1Store(dbPath);
       try {
         store.upsertCase({
@@ -285,7 +275,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         store.close();
       }
 
-      // Multi-worktree isolation: startup in wtB is NOT suppressed by repoA's running case
       const rWtBStart = await runCli(["remind", "--client", "codex", "--event", "session_start"], {
         cwd: wtB,
         v1DbPath: dbPath,
@@ -295,7 +284,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rWtBStart.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate oracle plan");
 
-      // Docs-only dirty change in wtB -> policy skips -> NO reminder
       writeFileSync(join(wtB, "README.md"), "# Demo updated\n", "utf8");
       const rDocsOnly = await runCli(["remind", "--client", "claude", "--event", "turn_start"], {
         cwd: wtB,
@@ -306,7 +294,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rDocsOnly.plainText)).toEqual({});
 
-      // Non-exempt dirty source file in wtB -> missing plan reminder (agy emits injectSteps!)
       writeFileSync(join(wtB, "src.ts"), "export const a = 42;\n", "utf8");
       const rMissingPlan = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
         cwd: wtB,
@@ -325,7 +312,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       };
       expect(agyParsed.injectSteps?.[0]?.systemMessage?.systemMessage).toContain("owlgate oracle plan");
 
-      // Second turn_start in same session -> debounced ({})
       const rDebounced = await runCli(["remind", "--client", "agy", "--event", "turn_start"], {
         cwd: wtB,
         v1DbPath: dbPath,
@@ -340,7 +326,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rDebounced.plainText)).toEqual({});
 
-      // Corrupt debounce file -> fail-open recovers and emits reminder again
       const debounceDir = join(stateDir, "remind-state");
       mkdirSync(debounceDir, { recursive: true });
       const { readdirSync } = await import("node:fs");
@@ -363,7 +348,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         "owlgate oracle plan",
       );
 
-      // Record approved plan for feat/work-b -> missing plan reminder disappears
       const storePlan = new SqliteV1Store(dbPath);
       try {
         storePlan.upsertCase({
@@ -394,7 +378,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rAfterPlan.plainText)).toEqual({});
 
-      // Commit changes in wtB (clean tree, unreviewed commit ahead of main) -> emits unreviewed commits reminder
       runGit(wtB, ["add", "."]);
       runGit(wtB, ["commit", "-m", "feat: add work"]);
       const headSha = runGit(wtB, ["rev-parse", "HEAD"]).trim();
@@ -408,7 +391,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rUnreviewed.plainText).hookSpecificOutput?.additionalContext).toContain("owlgate review");
 
-      // After review PASS on headSha -> no reminder
       const storePass = new SqliteV1Store(dbPath);
       try {
         storePass.upsertCase({

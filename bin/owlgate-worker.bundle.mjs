@@ -13950,17 +13950,23 @@ function installClientGuidanceHooks(agentId, opts) {
     updatedPaths,
     preservedInertSlots: 0,
     warnings,
-    codexPending: {
+    codexPending: resolved.ok ? {
+      trustable: true,
+      hooksJsonPath: codex.hooksJsonPath,
+      codexHome: dirname3(codex.hooksJsonPath),
+      slots: merged.slots
+    } : {
+      trustable: false,
       hooksJsonPath: codex.hooksJsonPath,
       codexHome: dirname3(codex.hooksJsonPath),
       slots: merged.slots,
-      ...resolved.ok ? {} : { launcherReason: resolved.reason }
+      skipReason: resolved.reason
     }
   };
 }
 async function trustInstalledCodexHooks(pending, opts) {
   const none = { confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
-  if (pending.launcherReason) return { state: "skipped", reason: pending.launcherReason, ...none };
+  if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, ...none };
   const openSession = opts?.openCodexSession ?? (async (codexHome) => {
     const env = resolveEnv(opts);
     const trustedPath = filterTrustedPath(env["PATH"]);
@@ -19979,11 +19985,14 @@ function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
   };
 }
 function mapWriteError(res) {
-  return res.code === "POLICY_CONFLICT" ? {
+  if (res.code !== "POLICY_CONFLICT") return { ok: false, error: res.error };
+  const isTargetChanged = res.error.startsWith("Policy target changed");
+  return {
     ok: false,
     conflict: true,
-    error: res.error.startsWith("Policy target changed") ? "\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565" : "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6"
-  } : { ok: false, error: res.error };
+    conflictKind: isTargetChanged ? "target_path" : "content_hash",
+    error: isTargetChanged ? "\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565" : "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6"
+  };
 }
 function resolveExactGitRepoRoot(dirPath) {
   try {
@@ -20441,7 +20450,7 @@ async function runRemoteConfigMutation(envName, args, failMsg, ops, expectTarget
     const probe = await defaultRunRemote(ops)(envName, probeArgs).catch(() => null);
     const actualPath = probe?.ok && probe.output?.data ? asStr(probe.output.data["path"]) : null;
     if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectTarget.expectPath)) {
-      return { ok: false, conflict: true, error: REMOTE_TARGET_CONFLICT_MESSAGE };
+      return { ok: false, conflict: true, conflictKind: "target_path", error: REMOTE_TARGET_CONFLICT_MESSAGE };
     }
   }
   const res = await defaultRunRemote(ops)(envName, args);
@@ -20458,11 +20467,14 @@ async function runRemoteConfigMutation(envName, args, failMsg, ops, expectTarget
       ...d?.["policy"] && typeof d["policy"] === "object" ? { policy: d["policy"] } : {}
     };
   }
-  return isPolicyConflict(res) ? {
+  if (!isPolicyConflict(res)) return { ok: false, error: res.error ?? failMsg };
+  const isTargetChanged = Boolean(res.error?.includes("Policy target changed"));
+  return {
     ok: false,
     conflict: true,
-    error: res.error?.includes("Policy target changed") ? REMOTE_TARGET_CONFLICT_MESSAGE : "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6"
-  } : { ok: false, error: res.error ?? failMsg };
+    conflictKind: isTargetChanged ? "target_path" : "content_hash",
+    error: isTargetChanged ? REMOTE_TARGET_CONFLICT_MESSAGE : "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6"
+  };
 }
 var scopedTargetArgs = (scope, repoRoot, expectHash, expectPath) => [
   ...scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : [],
@@ -21204,102 +21216,74 @@ function createPluginWorker(deps = {}) {
             await refreshWorkspaceIndex();
           }
         }
-        if (workspaceHostById.has(wsId)) {
+        const buildWorkspaceHostResponse = (hostId, repoRoot, worktreePath) => recordResolved({
+          hostId,
+          workspaceId: wsId,
+          repoRoot,
+          ...worktreePath ? { worktreePath } : {},
+          ...displayName ? { displayName } : {}
+        });
+        let hostEntriesCache = opts.preloadedHosts;
+        const resolveFromWorkspaceList = (hostEntries) => {
           const rawHost = workspaceHostById.get(wsId);
+          if (!rawHost) return null;
           const wsPath = workspacePathById.get(wsId) ?? parsedRawPath;
           if (rawHost === "local") {
-            const localWtPath = canonicalizeLocalWorktreePath(wsPath);
-            return recordResolved({
-              hostId: "local",
-              workspaceId: wsId,
-              repoRoot: wsPath,
-              ...localWtPath ? { worktreePath: localWtPath } : {},
-              ...displayName ? { displayName } : {}
-            });
+            return buildWorkspaceHostResponse("local", wsPath, canonicalizeLocalWorktreePath(wsPath));
           }
-          const hostEntries = opts.preloadedHosts ?? await loadHostEntries();
           const resolvedHost = canonicalizeWorkspaceHost(rawHost, hostEntries);
-          return recordResolved({
-            hostId: resolvedHost,
-            workspaceId: wsId,
-            repoRoot: wsPath,
-            ...wsPath ? { worktreePath: wsPath } : {},
-            ...displayName ? { displayName } : {}
-          });
-        }
-        if (parsedRepoId && localRepoIdSet.has(parsedRepoId)) {
-          const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath);
-          return recordResolved({
-            hostId: "local",
-            workspaceId: wsId,
-            repoRoot: parsedRawPath,
-            ...localWtPath ? { worktreePath: localWtPath } : {},
-            ...displayName ? { displayName } : {}
-          });
-        }
-        const indexedById = indexByWorktreeId.get(wsId);
-        if (indexedById) {
+          return buildWorkspaceHostResponse(resolvedHost, wsPath, wsPath);
+        };
+        const resolveFromLocalRepoId = () => {
+          if (!parsedRepoId || !localRepoIdSet.has(parsedRepoId)) return null;
+          return buildWorkspaceHostResponse("local", parsedRawPath, canonicalizeLocalWorktreePath(parsedRawPath));
+        };
+        const resolveFromIndexedWorktreeId = () => {
+          const indexedById = indexByWorktreeId.get(wsId);
+          if (!indexedById) return null;
           const wtPath = parsedRawPath ?? indexPathByWorktreeId.get(wsId) ?? null;
-          return recordResolved({
-            hostId: indexedById,
-            workspaceId: wsId,
-            repoRoot: wtPath,
-            ...wtPath ? { worktreePath: wtPath } : {},
-            ...displayName ? { displayName } : {}
-          });
-        }
-        if (parsedRepoId) {
+          return buildWorkspaceHostResponse(indexedById, wtPath, wtPath);
+        };
+        const resolveFromIndexedRepoId = () => {
+          if (!parsedRepoId) return null;
           const indexedByRepo = indexByRepoId.get(parsedRepoId);
-          if (indexedByRepo) {
-            return recordResolved({
-              hostId: indexedByRepo,
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
-              ...displayName ? { displayName } : {}
-            });
-          }
-        }
-        const explicitHostCandidate = (wsId.includes("|") ? wsId.slice(0, wsId.indexOf("|")).trim() : null) || parsedRepoId;
-        if (explicitHostCandidate) {
-          const hostEntries = opts.preloadedHosts ?? await loadHostEntries();
-          const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate, hostEntries);
-          if (resolvedHost !== "local") {
-            return recordResolved({
-              hostId: resolvedHost,
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
-              ...displayName ? { displayName } : {}
-            });
-          }
-        }
-        if (normRawPath) {
+          if (!indexedByRepo) return null;
+          return buildWorkspaceHostResponse(indexedByRepo, parsedRawPath, parsedRawPath);
+        };
+        const resolveFromExplicitRemoteHostPrefix = (explicitHostCandidate2, hostEntries) => {
+          const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate2, hostEntries);
+          if (resolvedHost === "local") return null;
+          return buildWorkspaceHostResponse(resolvedHost, parsedRawPath, parsedRawPath);
+        };
+        const resolveFromUniqueNormalizedPath = () => {
+          if (!normRawPath) return null;
           const uniqueOwner = indexByPath.get(normRawPath);
-          if (uniqueOwner) {
-            return recordResolved({
-              hostId: uniqueOwner,
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              ...parsedRawPath ? { worktreePath: parsedRawPath } : {},
-              ...displayName ? { displayName } : {}
-            });
-          }
-        }
-        if (parsedRawPath && existsSyncFn(parsedRawPath)) {
+          if (!uniqueOwner) return null;
+          return buildWorkspaceHostResponse(uniqueOwner, parsedRawPath, parsedRawPath);
+        };
+        const resolveFromLocalFilesystemIfNotPairedOnly = () => {
+          if (!parsedRawPath || !existsSyncFn(parsedRawPath)) return null;
           const pathOwners = normRawPath ? pathOwnersByNorm.get(normRawPath) : void 0;
           const ownedOnlyByPaired = Boolean(pathOwners && pathOwners.size > 0 && !pathOwners.has("local"));
-          if (!ownedOnlyByPaired) {
-            const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath) ?? parsedRawPath;
-            return recordResolved({
-              hostId: "local",
-              workspaceId: wsId,
-              repoRoot: parsedRawPath,
-              worktreePath: localWtPath,
-              ...displayName ? { displayName } : {}
-            });
-          }
+          if (ownedOnlyByPaired) return null;
+          const localWtPath = canonicalizeLocalWorktreePath(parsedRawPath) ?? parsedRawPath;
+          return buildWorkspaceHostResponse("local", parsedRawPath, localWtPath);
+        };
+        if (workspaceHostById.has(wsId)) {
+          const hostEntries = workspaceHostById.get(wsId) === "local" ? [] : hostEntriesCache ??= await loadHostEntries();
+          const fromWorkspaceList = resolveFromWorkspaceList(hostEntries);
+          if (fromWorkspaceList) return fromWorkspaceList;
         }
+        const fromFastIndex = resolveFromLocalRepoId() ?? resolveFromIndexedWorktreeId() ?? resolveFromIndexedRepoId();
+        if (fromFastIndex) return fromFastIndex;
+        const explicitHostCandidate = (wsId.includes("|") ? wsId.slice(0, wsId.indexOf("|")).trim() : null) || parsedRepoId;
+        if (explicitHostCandidate) {
+          const hostEntries = hostEntriesCache ??= await loadHostEntries();
+          const fromExplicitHost = resolveFromExplicitRemoteHostPrefix(explicitHostCandidate, hostEntries);
+          if (fromExplicitHost) return fromExplicitHost;
+        }
+        const fromPathFallback = resolveFromUniqueNormalizedPath() ?? resolveFromLocalFilesystemIfNotPairedOnly();
+        if (fromPathFallback) return fromPathFallback;
         if (!opts.skipUnresolvedRefresh) {
           scheduleUnresolvedIndexRefresh(wsId, displayName);
         }
@@ -21727,6 +21711,30 @@ function createPluginWorker(deps = {}) {
         rules: isRepoOwned("rules") ? repoPol.rules : globalPol.rules
       };
     };
+    const buildRepoMutationSnapshot = (targetHost, baseSnap, targetRepoRoot, nextRepoPolicy, opts) => {
+      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+      const nextSnap = decorateSnapshot(
+        {
+          ...baseWithoutGlobal,
+          ...targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {},
+          ...!opts.invalidateGlobalPolicy && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
+          refreshedAt: opts.nowIso,
+          lastSuccessAt: opts.nowIso,
+          dataStale: false,
+          hostError: null
+        },
+        true
+      );
+      if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot) {
+        lastGoodByHostRepo.set(`${targetHost}\0${targetRepoRoot}`, {
+          ...nextSnap,
+          repoRoot: targetRepoRoot,
+          policy: nextRepoPolicy
+        });
+        lastLiveSuccessAtMsByHostRepo.set(`${targetHost}\0${targetRepoRoot}`, nowFn());
+      }
+      return nextSnap;
+    };
     const buildInPlaceUpdatedPolicy = (ctx, res, mutation, baseSnap) => {
       if (!res.policy) return null;
       const nowIso = new Date(nowFn()).toISOString();
@@ -21799,28 +21807,10 @@ function createPluginWorker(deps = {}) {
       recordRepoOverride(ctx.targetHost, ctx.repoRoot, parsedRepo);
       if (repoKey) lastScopedPolicyByHostRepo.set(repoKey, parsedRepo);
       if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
-      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
-      const nextSnap = decorateSnapshot(
-        {
-          ...baseWithoutGlobal,
-          ...ctx.repoRoot && baseSnap.repoRoot === ctx.repoRoot ? { policy: parsedRepo } : {},
-          // On promote, omit cached globalPolicy so switching to 全局默认 loads the exact promoted global values instead of stale fields with a new hash.
-          ...mutation.kind !== "promote" && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
-          refreshedAt: nowIso,
-          lastSuccessAt: nowIso,
-          dataStale: false,
-          hostError: null
-        },
-        true
-      );
-      if (ctx.repoRoot && baseSnap.repoRoot !== ctx.repoRoot) {
-        lastGoodByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, {
-          ...nextSnap,
-          repoRoot: ctx.repoRoot,
-          policy: parsedRepo
-        });
-        lastLiveSuccessAtMsByHostRepo.set(`${ctx.targetHost}\0${ctx.repoRoot}`, nowFn());
-      }
+      const nextSnap = buildRepoMutationSnapshot(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, {
+        invalidateGlobalPolicy: mutation.kind === "promote",
+        nowIso
+      });
       return { policy: parsedRepo, snapshot: nextSnap };
     };
     const finishConfigMutation = async (ctx, res, okMsg, failMsg, mutation) => {
@@ -21842,27 +21832,13 @@ function createPluginWorker(deps = {}) {
               const nowIso = new Date(nowFn()).toISOString();
               if (ctx.scope === "repo") {
                 if (mutation.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
-                const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
-                const nextSnap = decorateSnapshot(
-                  {
-                    ...baseWithoutGlobal,
-                    ...baseSnap.repoRoot === reloadTargetRepo ? { policy: reloadedRepo.policy } : {},
-                    ...mutation.kind !== "promote" && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
-                    refreshedAt: nowIso,
-                    lastSuccessAt: nowIso,
-                    dataStale: false,
-                    hostError: null
-                  },
-                  true
+                const nextSnap = buildRepoMutationSnapshot(
+                  ctx.targetHost,
+                  baseSnap,
+                  reloadTargetRepo,
+                  reloadedRepo.policy,
+                  { invalidateGlobalPolicy: mutation.kind === "promote", nowIso }
                 );
-                if (baseSnap.repoRoot !== reloadTargetRepo) {
-                  lastGoodByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, {
-                    ...nextSnap,
-                    repoRoot: reloadTargetRepo,
-                    policy: reloadedRepo.policy
-                  });
-                  lastLiveSuccessAtMsByHostRepo.set(`${ctx.targetHost}\0${reloadTargetRepo}`, nowFn());
-                }
                 orca.panels.post("v1.snapshot.updated", nextSnap);
                 return { ok: true, message: okMsg, policy: reloadedRepo.policy, snapshot: nextSnap };
               }
@@ -21889,7 +21865,7 @@ function createPluginWorker(deps = {}) {
           }
         }
       }
-      if (ctx.parsed.kind === "paired" && res.conflict && !res.error?.includes("\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4")) {
+      if (ctx.parsed.kind === "paired" && res.conflict && res.conflictKind !== "target_path") {
         const baseSnap = lastSnapshotByHost.get(ctx.targetHost) ?? lastGoodSnapshotByHost.get(ctx.targetHost);
         if (baseSnap && !baseSnap.cliMissing) {
           const reloaded = await loadScopedPolicyForHost(ctx.targetHost, ctx.parsed, ctx.scope, ctx.repoRoot);
@@ -21901,6 +21877,7 @@ function createPluginWorker(deps = {}) {
             return {
               ok: false,
               conflict: true,
+              ...res.conflictKind ? { conflictKind: res.conflictKind } : {},
               error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6",
               policy: reloaded.policy,
               snapshot: nextSnap
@@ -21943,6 +21920,7 @@ function createPluginWorker(deps = {}) {
         return {
           ok: false,
           conflict: true,
+          ...res.conflictKind ? { conflictKind: res.conflictKind } : {},
           error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6",
           ...resolvedPolicy ? { policy: resolvedPolicy } : {},
           snapshot: effectiveSnapshot

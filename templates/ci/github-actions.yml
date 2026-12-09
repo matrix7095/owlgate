@@ -1,6 +1,3 @@
-# OwlGate v1 — GitHub Actions commit status check (optional mirror of required status `owlgate/review`)
-# Recommended: configure `owlgate/review` directly as a Required Status Check on your default branch
-# via `owlgate init` or GitHub Branch Protection / Rulesets.
 name: OwlGate Review Status Check
 
 on:

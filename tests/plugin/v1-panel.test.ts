@@ -272,7 +272,7 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
         orcaTaskId: "task_2",
         orcaDispatchId: "ctx_2",
         terminalHandle: "term_ora_1",
-        sessionId: null, // forces S5 fallback match by workspaceId + agent + createdAt
+        sessionId: null,
         result: '{"kind":"arbitrate","result":"RULED"}',
         startedAt: "2026-12-07T09:06:00Z",
         endedAt: "2026-12-07T09:08:00Z",
@@ -370,7 +370,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
       return { ok: true };
     });
 
-    // 1. Running session -> terminal.focus directly
     const rLive = await jumpToV1Session(orca, {
       sessionId: "sess-live",
       terminalHandle: "term-live-9",
@@ -379,7 +378,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
     expect(rLive).toEqual({ ok: true, mode: "focused" });
     expect(calls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "term-live-9")).toBe(true);
 
-    // 2a. Ended session with workspaceId -> strict agent.resume({workspaceId, agent, sessionId}) + terminal.focus
     calls.length = 0;
     const rDone = await jumpToV1Session(orca, {
       sessionId: "sess-done",
@@ -394,7 +392,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
     });
     expect(calls[2]?.params).toEqual({ terminalId: "term-resumed-7" });
 
-    // 2b. Ended session missing workspaceId -> resolves workspaceId via workspace.list, still strict params
     calls.length = 0;
     const rDoneNoWs = await jumpToV1Session(orca, {
       sessionId: "sess-done-no-ws",
@@ -413,7 +410,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
       sessionId: "sess-done-no-ws",
     });
 
-    // 3. Missing session -> resolves workspaceId via workspace.list, calls strict workspace.open({workspaceId}) + notification
     calls.length = 0;
     const rMiss = await jumpToV1Session(orca, {
       sessionId: "sess-gone",
@@ -529,7 +525,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
   });
 
   it("handles v1.jump edge cases: running without terminalHandle (terminal.list or workspace.open) and disabled agent.resume error", async () => {
-    // Case A: running without terminalHandle -> terminal.list finds active terminal -> terminal.focus
     const callsA: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const orcaA = makeFakeOrcaApi(async (method, params) => {
       callsA.push({ method, ...(params ? { params } : {}) });
@@ -570,7 +565,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
       callsA.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "term_live_resolved"),
     ).toBe(true);
 
-    // Case B: running without terminalHandle & terminal.list unavailable -> workspace.open (NOT SESSION_MISSING_MESSAGE)
     const callsB: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const orcaB = makeFakeOrcaApi(async (method, params) => {
       callsB.push({ method, ...(params ? { params } : {}) });
@@ -605,7 +599,6 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
       callsB.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "identity:wt2:local:run-2"),
     ).toBe(true);
 
-    // Case C: ended session with disabled agent -> agent.resume throws -> returns structured error, never throws
     const callsC: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const orcaC = makeFakeOrcaApi(async (method, params) => {
       callsC.push({ method, ...(params ? { params } : {}) });
@@ -889,7 +882,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     });
 
-    // Verify theme-aware PNG brand icons all exist on disk
     const modelIconPath = panelExports["modelIconPath"] as (a: string, m: string, dark: boolean) => string | null;
     for (const [agent, model] of [
       ["claude", "claude-opus-5-5"],
@@ -907,7 +899,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    // 1. Main view has 3 top-level tabs: Reviewer, Oracle, Settings (placed right beside Oracle, NOT bottom-right gear)
     setup({ subscriptions: [] });
     await Promise.resolve();
     await Promise.resolve();
@@ -919,7 +910,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(emptyText).toContain("暂无审查记录");
     expect(emptyText).toContain("暂无 Oracle 记录");
     expect(emptyText).toContain("运行中");
-    // No bottom-right Settings gear button in footer
     expect(
       findNodes(
         emptyTree,
@@ -927,7 +917,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       ),
     ).toHaveLength(0);
 
-    // 2. Populate Reviewer & Oracle records -> verify plain Chinese badges & PNG brand icons
     currentSnap = {
       ...currentSnap,
       reviewers: [
@@ -1000,7 +989,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (refreshBtn!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     const populatedTree = Panel();
-    // Verify pinned footer layout: root height=100%, scrollable middle box, non-shrinking footer with Settings button
     expect(populatedTree.type).toBe("Box");
     expect(populatedTree.props["height"]).toBe("100%");
     expect(populatedTree.props["minHeight"]).toBe(0);
@@ -1022,7 +1010,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(popText).toContain("v1-oracle-reviewer.md");
     expect(popText).not.toContain("[方案]");
     expect(popText).toContain("25.6k tok");
-    // Verify unified StatusPill / KindTag components (zero inconsistent native Badge nodes)
     expect(findNodes(populatedTree, (n) => n.type === "Badge")).toHaveLength(0);
     const kindTags = findNodes(
       populatedTree,
@@ -1034,12 +1021,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (n) => n.type === "Box" && n.props["radius"] === "full" && n.props["paddingX"] === "sm" && n.props["shrink"] === false,
     );
     expect(statusPills.map((p) => collectText(p))).toEqual(expect.arrayContaining(["运行中", "通过", "用户跳过"]));
-    // Verify brand PNG icons rendered on Reviewer & Oracle rows, and OwlGate icon on skipped row
     const mainImages = findNodes(populatedTree, (n) => n.type === "Image");
     expect(mainImages.map((img) => img.props["src"])).toEqual(
       expect.arrayContaining(["assets/icons/openai-dark.png", "assets/icons/claude.png", "assets/icon.png"]),
     );
-    // Verify readable sm title font on list items (matching Orca's native ListItem scale)
     const rowTitleTexts = findNodes(
       populatedTree,
       (n) => n.type === "Text" && (collectText(n) === "feat/ui" || collectText(n) === "v1-oracle-reviewer.md"),
@@ -1047,17 +1032,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(rowTitleTexts.length).toBeGreaterThanOrEqual(2);
     for (const t of rowTitleTexts) expect(t.props["size"]).toBe("sm");
 
-    // 3. Click Reviewer row -> missing session appears in unified top notice bar
     const revItem = findNodes(populatedTree, (n) => n.type === "ListItem" && collectText(n).includes("feat/ui"))[0];
     await (revItem!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     expect(collectText(Panel())).toContain(SESSION_MISSING_MESSAGE);
-    // Dismiss unified notice
     const dismissBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("关闭"))[0];
     expect(dismissBtn).toBeDefined();
     (dismissBtn!.props["onPress"] as () => void)();
 
-    // 4. Switch to Settings tab beside Oracle -> Toolbar with 2 segmented buttons (审查 / 系统), no ← 设置 back button
     selectMainTab(Panel(), "settings");
     await Promise.resolve();
     const settingsTree = Panel();
@@ -1072,22 +1054,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(settingsText).not.toContain("← 设置");
     expect(settingsText).toContain("3 个模型");
     expect(settingsText).toContain("高级：循环控制");
-    // Scope Select uses native stacked label (not labelHidden beside tiny xs text)
     const scopeSelCheck = findNodes(settingsTree, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     expect(scopeSelCheck.props["labelHidden"]).toBeUndefined();
-    // Candidate metadata uses original English effort names (high/xhigh), not Chinese
     expect(settingsText).toContain("Claude · xhigh");
     expect(settingsText).toContain("Codex · high");
-    // No read-only matching rules or dry-run button, no enable-candidate toggle
     expect(settingsText).not.toContain("匹配规则");
     expect(settingsText).not.toContain("试跑当前改动");
     expect(findNodes(settingsTree, (n) => n.type === "Switch" && String(n.props["label"] ?? "").includes("启用"))).toHaveLength(0);
-    // ZERO yellow Callouts inside Review view even when partial model catalog warning existed!
     expect(findNodes(settingsTree, (n) => n.type === "Callout")).toHaveLength(0);
     expect(settingsText).not.toContain("模型目录读取提示");
     expect(settingsText).not.toContain("claude: claude:");
 
-    // 5. Open Oracle candidate 1 picker in Review view -> verify PNG icons & English effort buttons (low/medium/high/xhigh)
     const oracleCandItem = findNodes(
       settingsTree,
       (n) => n.type === "ListItem" && collectText(n).includes("Claude Opus 5.5") && collectText(n).includes("切换"),
@@ -1111,7 +1088,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(enforceSwitch).toBeDefined();
     (enforceSwitch!.props["onChange"] as (checked: boolean) => void)(false);
 
-    // Click first "必须跨家族" button (belongs to Reviewer section)
     const requireCrossBtns = findNodes(
       Panel(),
       (n) => n.type === "Button" && collectText(n) === "必须跨家族",
@@ -1134,7 +1110,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         }),
       }),
     );
-    // Unedited inherited review scalars & roles.reviewer must NOT be included in the save patch
     const sentPatch = (savedPayloads[0] as { patch: Record<string, unknown> }).patch;
     expect((sentPatch["review"] as Record<string, unknown>)?.["max_rounds"]).toBeUndefined();
     expect((sentPatch["roles"] as Record<string, unknown>)?.["reviewer"]).toBeUndefined();
@@ -1143,7 +1118,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (pauseBtn!.props["onPress"] as () => Promise<void>)();
     expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
 
-    // 6. System view inside Settings: 3 clean modules (主机连接, 运行模式, 版本与维护) + 排查日志 & 环境详情; no 作用范围 or read-only 提示词模板
     const sysSegBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!;
     (sysSegBtn.props["onPress"] as () => void)();
     await Promise.resolve();
@@ -1186,7 +1160,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     expect(diagClearCalls).toHaveLength(1);
 
-    // Assert strict Orca 1.4.294 component props across rendered settings tree
     for (const tree of [populatedTree, pickerTree, sysTree]) {
       for (const item of findNodes(tree, (n) => n.type === "ListItem")) {
         expect(item.props["label"]).toBeUndefined();
@@ -1197,7 +1170,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
       for (const btn of findNodes(tree, (n) => n.type === "Button")) {
         expect(["solid", "outline", "ghost", undefined]).toContain(btn.props["variant"]);
-        // Button must only contain text children (never nested JSX elements like Row/Image)
         for (const child of btn.children) {
           expect(typeof child === "string" || typeof child === "number" || child == null).toBe(true);
         }
@@ -1224,7 +1196,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    // 8. Host switching to paired environment env:Gcp shows compact upgrade button targeting bundled pluginVersion (1.1.0) & triggers v1.installCli without arbitrary versionTag
     const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
     await (hostSel.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
     await Promise.resolve();
@@ -1303,29 +1274,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    expect(modelListCalls).toBe(0); // Deferred on main view!
+    expect(modelListCalls).toBe(0);
 
-    // Switch to env:Gcp -> cached snapshot renders immediately while live fetch is pending
     const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
     void (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
-    expect(modelListCalls).toBe(0); // Still deferred!
+    expect(modelListCalls).toBe(0);
 
     const midTree = Panel();
-    expect(findNodes(midTree, (n) => n.type === "Spinner")).toHaveLength(0); // No full-page loading!
+    expect(findNodes(midTree, (n) => n.type === "Spinner")).toHaveLength(0);
     const midText = collectText(midTree);
     expect(midText).toContain("feat/cached-gcp");
     expect(midText).toContain("连接中…");
-    // >1m stale red banner shown at top
     const redCallout = findNodes(midTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")[0];
     expect(redCallout).toBeDefined();
     expect(collectText(redCallout)).toContain("超过 1 分钟未更新");
-    // Write button (upgrade CLI) is disabled while displaying stale cached snapshot
     const upgradeWhileStale = findNodes(midTree, (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI"))[0]!;
     expect(upgradeWhileStale.props["disabled"]).toBe(true);
 
-    // Live snapshot resolves with failure retaining old data -> still shows data + red danger banner
     resolveLiveGcp!({ ...cachedGcpSnap, dataStale: true, hostError: "ssh timeout" });
     await Promise.resolve();
     await Promise.resolve();
@@ -1335,7 +1302,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(errTree)).toContain("未更新 · 最后成功");
     expect(findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")).toHaveLength(1);
 
-    // Never-succeeded host (lastSuccessAt: null) never claims "最后成功"
     const { Panel: NeverPanel, setup: neverSetup } = loadV1PanelHarness(
       {
         "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: null }),
@@ -1349,7 +1315,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(neverText).toContain("未更新 · 尚未连接成功");
     expect(neverText).not.toContain("最后成功");
 
-    // Opening Settings tab triggers deferred loadModels
     selectMainTab(errTree, "settings");
     await Promise.resolve();
     expect(modelListCalls).toBe(1);
@@ -1445,9 +1410,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const hostApiTxt = collectText((await openSys({ ...remoteSnap, connectionStats: { ...remoteSnap.connectionStats!, transport: "host_api", spawnsPerCall: 0 } })).Panel());
     expect(hostApiTxt).toContain("进程内调用（0 进程/次）");
 
-    // Windows paired host upgrade command must verify the installed CLI via `& $g version`,
-    // check `rem owlgate-plugin-shim` before touching %LOCALAPPDATA%\owlgate\owlgate.cmd,
-    // and never unconditionally remove user-owned owlgate.cmd.
     const winCopied: string[] = [];
     const hWin = await openSys(
       { ...remoteSnap, connectionStats: { ...remoteSnap.connectionStats!, platform: "win32" } },
@@ -1511,11 +1473,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
 
-    // Grouped scope options: 全局默认 first, overridden repos next with （有覆盖）, then other repos
     const tree1 = h.Panel();
     const scopeSel = findNodes(tree1, (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     expect((scopeSel.props["options"] as { label: string }[]).map((o) => o.label)).toEqual(["全局默认", "overridden（有覆盖）", "plain"]);
-    // Compact previous-version candidate rows: no #1/enable toggle/上次使用 clutter, inline move-up & delete IconButtons
     const txt1 = collectText(tree1);
     expect(txt1).toContain("当前主机未安装");
     expect(txt1).not.toContain("已停用");
@@ -1524,7 +1484,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(findNodes(tree1, (n) => n.type === "IconButton" && n.props["icon"] === "delete").length).toBeGreaterThanOrEqual(2);
     expect(findNodes(tree1, (n) => n.type === "IconButton" && n.props["icon"] === "collapse").length).toBeGreaterThanOrEqual(2);
 
-    // Dirty scope switch prompts 放弃修改？
     const oracleRequireCrossBtn = findNodes(tree1, (n) => n.type === "Button" && collectText(n) === "必须跨家族")[1]!;
     (oracleRequireCrossBtn.props["onPress"] as () => void)();
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
@@ -1532,7 +1491,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
     await Promise.resolve(); await Promise.resolve();
 
-    // Repo scope shows Field source descriptions + 恢复继承 / 设为全局默认
     const repoTree = h.Panel();
     const repoTxt = collectText(repoTree);
     expect(repoTxt).toContain("仓库覆盖");
@@ -1540,7 +1498,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (findNodes(repoTree, (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!.props["onPress"] as () => Promise<void>)();
     expect(unsetCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1" }));
 
-    // Re-switch to /repo-ov, test promote + changed-only save with POLICY_CONFLICT reload
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-plain");
     await Promise.resolve();
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
@@ -1558,7 +1515,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(saveCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1", patch: { enforce: true } }));
     expect(collectText(h.Panel())).toContain("文件已被其他地方修改，已重新读取");
 
-    // Regression: omit expectHash when policy.hashes is undefined, and guard scope-switch race during in-flight save
     const noHashCalls: Record<string, unknown>[] = [];
     let releaseSave!: () => void;
     const { hashes: _dropHashes, ...polWithoutHashes } = globalPol;
@@ -1582,7 +1538,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const saveP = (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     expect("expectHash" in noHashCalls[0]!).toBe(false);
-    // Switch scope to /repo-ov while global save is still in flight; then change repo enforce=true before global save resolves
     (findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
     (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
     await Promise.resolve(); await Promise.resolve();
@@ -1592,11 +1547,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const afterRaceSwitch = findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
     expect(afterRaceSwitch.props["checked"]).toBe(true);
 
-    // Regressions F1/F2/F3/F9:
-    // F1: switching scope while v1.config.show is still loading locks editors/save;
-    // F2: 设为全局默认 / 恢复继承 are disabled while dirty;
-    // F3: closing & reopening Settings preserves dirty draft in same scope;
-    // F9: partial/failed model catalog shows 模型目录暂不可用 instead of 当前主机未安装此模型
     const hGuard = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
       "v1.snapshot": () => ({ ...snap, policy: repoPol }),
@@ -1608,17 +1558,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(collectText(hGuard.Panel())).toContain("模型目录暂不可用");
-    // F3: edit enforce switch, switch away & return to Settings tab -> dirty draft preserved
     (findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
     selectMainTab(hGuard.Panel(), "reviewer");
     selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["checked"]).toBe(false);
-    // F1: switch to /repo-ov while v1.config.show never resolves -> editors locked
     (findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
     (findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
     expect(findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "必须跨家族")[1]!.props["disabled"]).toBe(true);
-    // F2: on loaded repo scope with override, editing makes 设为全局默认 disabled
     const hF2 = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
       "v1.snapshot": () => ({ ...snap, policy: repoPol }),
@@ -1702,12 +1649,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     h.setup({ subscriptions: [] });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
 
-    // Open Settings -> uses localSnap.globalPolicy directly with 0 v1.config.show calls
     selectMainTab(h.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(configShowCalls).toBe(0);
 
-    // Switch host to env:Gcp while in Settings -> 0 v1.config.show calls, live snapshot runs BEFORE live models, cached models restored immediately!
     callOrder.length = 0;
     const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
     (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
@@ -1718,12 +1663,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const switchEl = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
     expect(switchEl.props["checked"]).toBe(false);
 
-    // System tab shows in-process channel with 0 spawns/call
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
     await Promise.resolve(); await Promise.resolve();
     expect(collectText(h.Panel())).toContain("进程内调用（0 进程/次）");
 
-    // Regression: switching to offline remote host (live snapshot fails/throws) MUST NOT fire doomed v1.config.show or clobber cached globalPolicy
     let offlineConfigShowCalls = 0;
     const hOff = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo" }),
@@ -1748,9 +1691,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     expect(offlineConfigShowCalls).toBe(0);
     const offSwitch = findNodes(hOff.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-    expect(offSwitch.props["checked"]).toBe(false); // cached globalPolicy preserved!
+    expect(offSwitch.props["checked"]).toBe(false);
 
-    // Regression: cold panel startup focused on remote env:Gcp hydrates cached snapshot before live refresh finishes
     let resolveInitLive: ((s: V1PanelSnapshot) => void) | null = null;
     const hInit = loadV1PanelHarness(
       {
@@ -1985,7 +1927,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(promotePayloads).toEqual(expectedKeys.map((keys) => ({ hostId, keys })));
     }
 
-    // End-to-end disk check: restoring roles.reviewer preserves repo require_cross; promoting roles.reviewer leaves global any unchanged
     const base = mkdtempSync(join(tmpdir(), "owlgate-f1-disk-"));
     try {
       const globalPath = join(base, "global-policy.yaml");
@@ -2031,7 +1972,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(afterUnset.fieldSources["roles.reviewer"]).toBe("global");
       }
 
-      // Restore repo fixture and verify promoting roles.reviewer keeps global cross_family.reviewer = any
       writeFileSync(repoPolicyPath, repoYaml, "utf8");
       const promoteRes = promotePolicyKeys({ repoRoot, keys: ["roles.reviewer"], env });
       expect(promoteRes.ok).toBe(true);
@@ -2139,38 +2079,31 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         h.setup({ subscriptions: [] });
         for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-        // Open Settings (global scope with H1, max_rounds=6)
         selectMainTab(h.Panel(), "settings");
         for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-        // Edit ONLY enforce (true -> false)
         (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
 
-        // Concurrent external writer updates disk to H2 with max_rounds=8
         serverPol = polH2;
         if (mode === "push") {
           h.emit("v1.snapshot.updated", makeSnap(hostId, polH2, { includeGlobalPolicy }));
         } else if (mode === "refresh") {
           (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
         } else {
-          // Force refresh without snapshot.globalPolicy triggers loadScopedPolicy(GLOBAL_SCOPE, { preserveDirty: true })
           (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["icon"] === "refresh")[0]!.props["onPress"] as () => void)();
         }
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
-        // Click Save -> MUST send expectHash=H1 and ONLY { enforce: false } (NEVER max_rounds: 6!)
         (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
         expect(savedPayloads).toHaveLength(1);
         expect(savedPayloads[0]?.expectHash).toBe("H1");
         expect(savedPayloads[0]?.patch).toEqual({ enforce: false });
-        // Conflict response reconciled the draft to H2 (max_rounds=8, enforce=true)
         const maxRoundsInput = findNodes(h.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
         expect(maxRoundsInput.props["value"]).toBe("8");
         expect(collectText(h.Panel())).toContain("POLICY_CONFLICT");
 
-        // Now with a CLEAN draft, receiving H3 (max_rounds=10) updates both the draft and expected hash!
         const polH3 = makeGlobalPol("H3", 10, true);
         serverPol = polH3;
         if (mode === "push") {
@@ -2183,7 +2116,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const cleanMaxRounds = findNodes(h.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
         expect(cleanMaxRounds.props["value"]).toBe("10");
 
-        // Editing enforce on the clean H3 draft sends expectHash=H3 and only { enforce: false }
         (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
         (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
@@ -2194,7 +2126,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    // Also verify discarding ("撤销") a dirty H1 draft after H2 arrives reconciles to H2 (max_rounds=8)
     const polH1 = makeGlobalPol("H1", 6, true);
     const polH2 = makeGlobalPol("H2", 8, true);
     const hDiscard = loadV1PanelHarness({
@@ -2330,13 +2261,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         for (let i = 0; i < n; i += 1) await Promise.resolve();
       };
 
-      // 1. Prime host cache (both in-memory and persisted storage) with /A on env:Gcp
       const worker1 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
       await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
       await flushMicrotasks();
       worker1.liveRepoRequests.length = 0;
 
-      // 2. First open in /B while host cache holds /A -> must NOT leak /A's policy, MUST request /B live, and MUST retain /B on repo-specific actions
       let releaseFirstLive: (() => void) | null = null;
       const liveFirstSnapRequests: Array<{ hostId?: string; repoRoot?: string | null; cachedOnly?: boolean }> = [];
       const firstOpenPresencePayloads: Array<Record<string, unknown>> = [];
@@ -2347,7 +2276,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
             liveFirstSnapRequests.push(req);
             if (req.cachedOnly) {
-              // Even if a cache layer returns /A's snapshot, panel MUST ignore it for /B!
               return (await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as V1PanelSnapshot | null;
             }
             await new Promise<void>((r) => { releaseFirstLive = r; });
@@ -2362,19 +2290,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       hFirstOpen.setup({ subscriptions: [] });
       await flushMicrotasks();
-      // While live /B request is pending, /A's cached snapshot MUST NOT have been applied
       expect(findNodes(hFirstOpen.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
       expect(liveFirstSnapRequests.find((r) => !r.cachedOnly)?.repoRoot).toBe("/B");
       releaseFirstLive!();
       await flushMicrotasks();
       expect(worker1.liveRepoRequests[0]).toBe("/B");
-      // Repo-specific action (v1.presence.set) retains /B
       (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
       await flushMicrotasks();
       expect(firstOpenPresencePayloads[0]?.["repoRoot"]).toBe("/B");
 
-      // 3. Worker restart with persisted storage containing /A -> panel startup in /B still requests /B and does NOT supply /A's policy
-      // Re-seed storage with /A as the persisted snapshot for env:Gcp
       const wSeed = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
       await wSeed.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
       await flushMicrotasks();
@@ -2399,7 +2323,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       hRestart.setup({ subscriptions: [] });
       await flushMicrotasks();
-      // Worker cachedOnly for /B rejected persisted /A -> panel stays loading, live call explicitly requests /B
       expect(findNodes(hRestart.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
       expect(restartSnapCalls.find((r) => r.cachedOnly)?.repoRoot).toBe("/B");
       expect(restartSnapCalls.find((r) => !r.cachedOnly)?.repoRoot).toBe("/B");
@@ -2407,7 +2330,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flushMicrotasks();
       expect(workerRestart.liveRepoRequests).toEqual(["/B"]);
 
-      // 4. Cache HIT for /B after worker restart -> displays immediately with 0 Spinner while live /B refresh is pending
       let releaseHitLive: (() => void) | null = null;
       const workerHit = startWorker({
         activeWorkspaceId: "ws-b",
@@ -2423,7 +2345,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       hHit.setup({ subscriptions: [] });
       await flushMicrotasks();
-      // Cache hit for /B hydrated immediately -> NO Spinner!
       expect(findNodes(hHit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(collectText(hHit.Panel())).toContain("连接中…");
       releaseHitLive!();
@@ -2431,7 +2352,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(workerHit.liveRepoRequests).toEqual(["/B"]);
       expect(collectText(hHit.Panel())).toContain("运行中");
 
-      // 5. Workspace-driven host switching (local -> env:Gcp with explicit repoRoot /B while cache holds /A) preserves /B and does NOT leak /A's policy
       const wSeedA2 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
       await wSeedA2.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
       await flushMicrotasks();
@@ -2462,7 +2382,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       switchSnapCalls.length = 0;
       switchWorker.liveRepoRequests.length = 0;
 
-      // Focus shifts to paired workspace /B on env:Gcp (auto-follow debounces background live sync by 600ms)
       hSwitch.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-b", repoRoot: "/B" });
       await flushMicrotasks();
       expect(findNodes(hSwitch.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
@@ -2544,7 +2463,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "v1.config.save": () => ({
         ok: true,
         message: "保存成功",
-        // Post-save snapshot failed -> stale pre-save snapshot without fresh policy
         snapshot: { ...mkSnap("env:Gcp", "/gcp", basePol), dataStale: true, hostError: "snapshot timeout", globalPolicy: undefined },
       }),
     });
@@ -2554,7 +2472,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     h.setup({ subscriptions: [] });
     await flush();
 
-    // Open Settings -> switch to System tab -> switch to env:Gcp (first visit populates cachedDiagByHost)
     selectMainTab(h.Panel(), "settings");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
@@ -2562,7 +2479,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
 
-    // Switch local -> env:Gcp again while System tab is open & cachedDiagByHost["env:Gcp"] is warm -> ONLY 1 diagnostics.list for env:Gcp!
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("local");
     await flush();
     diagCalls.length = 0;
@@ -2570,13 +2486,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(diagCalls).toEqual(["env:Gcp"]);
 
-    // Returning to Review tab on env:Gcp when models were never live-fetched triggers loadModels(false)
     liveModelCalls.length = 0;
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "审查")[0]!.props["onPress"] as () => void)();
     await flush();
     expect(liveModelCalls).toEqual(["env:Gcp"]);
 
-    // Edit enforce -> false and Save when worker returns stale snapshot without fresh policy -> draft MUST NOT revert back to true!
     (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
@@ -2693,25 +2607,21 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(txt).toContain(expected);
     }
 
-    // Toggle global switch -> calls v1.guidance.action { action: "off" }
     const toggle = findNodes(tree, (n) => n.type === "Switch" && String(n.props["label"]) === "启用自动提醒")[0]!;
     await (toggle.props["onChange"] as (v: boolean) => void)(false);
     await flush();
     expect(actionCalls[0]).toEqual(expect.objectContaining({ hostId: "local", action: "off" }));
 
-    // Click "补齐" for Antigravity -> calls v1.guidance.action { action: "install", agent: "antigravity" }
     const repairBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "补齐")[0]!;
     await (repairBtn.props["onPress"] as () => void)();
     await flush();
     expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", agent: "antigravity" }));
 
-    // Click "一键安装" -> calls v1.guidance.action { action: "install" } without agent
     const installAllBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!;
     await (installAllBtn.props["onPress"] as () => void)();
     await flush();
     expect(actionCalls).toContainEqual({ hostId: "local", action: "install" });
 
-    // Switch host to env:Gcp -> clears local state and shows old remote CLI fallback error
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
     const gcpTxt = collectText(h.Panel());
@@ -2832,7 +2742,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
     };
 
-    // 1. Default OFF (followWorkspace = false): ignores v1.workspaceHost on init and v1.workspaceHost.changed, shows full host list
     let liveSnapCalls: string[] = [];
     let presenceFail = false;
     let resolvePresence: ((r: unknown) => void) | null = null;
@@ -2867,23 +2776,20 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(defaultText).toContain("feat/local-b");
     expect(defaultText).not.toContain("当前：");
 
-    // Emitting v1.workspaceHost.changed while OFF does NOT change host or filter list
     h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "GCP WT1" });
     await flush();
     expect(h.atoms.get("activeHost")?.value).toBe("local");
 
-    // Optimistic presence update + rollback on failure
     const restBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
     (restBtn.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("托管中"); // Immediate optimistic update before RPC resolves!
+    expect(collectText(h.Panel())).toContain("托管中");
     presenceFail = true;
     resolvePresence!({ ok: false, error: "remote offline" });
     await flush();
     expect(presenceFail).toBe(true);
-    expect(collectText(h.Panel())).toContain("运行中"); // Rolled back!
+    expect(collectText(h.Panel())).toContain("运行中");
     expect(collectText(h.Panel())).toContain("remote offline");
 
-    // 2. Open Settings -> System, verify "跟随左侧工作区" switch & description, turn it ON
     vi.useFakeTimers();
     try {
       selectMainTab(h.Panel(), "settings");
@@ -2895,7 +2801,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const followSwitch = findNodes(sysTree, (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
       expect(followSwitch.props["checked"]).toBe(false);
 
-      // Toggle ON -> immediately syncs to v1.workspaceHost (env:Gcp, wt1)
       liveSnapCalls = [];
       (followSwitch.props["onChange"] as (v: boolean) => void)(true);
       await flush();
@@ -2904,7 +2809,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(liveSnapCalls).toEqual(["env:Gcp"]);
 
-      // Return to main list -> filtered to GCP WT1 only, with context bar "当前：GCP WT1" + "查看全部（3）"
       selectMainTab(h.Panel(), "reviewer");
       await flush();
       const wt1Tree = h.Panel();
@@ -2913,9 +2817,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(wt1Text).toContain("查看全部（3）");
       expect(wt1Text).toContain("feat/gcp-wt1");
       expect(wt1Text).not.toContain("feat/gcp-wt2");
-      expect(wt1Text).not.toContain("feat/gcp-orphan"); // empty worktreePath excluded from filtered view but counted in (3)!
+      expect(wt1Text).not.toContain("feat/gcp-orphan");
 
-      // Click "查看全部（3）" -> shows all 3 records & toggles button to "仅看当前"
       const expandBtn = findNodes(wt1Tree, (n) => n.type === "Button" && collectText(n) === "查看全部（3）")[0]!;
       (expandBtn.props["onPress"] as () => void)();
       await flush();
@@ -2925,20 +2828,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(expandedText).toContain("feat/gcp-wt2");
       expect(expandedText).toContain("feat/gcp-orphan");
 
-      // Same-host worktree switch (wt1 -> wt2): 0 v1.snapshot calls AND auto-resets "查看全部" back to "仅看当前"!
       liveSnapCalls = [];
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt2", repoRoot: "/home/dev/wt2", worktreePath: "/home/dev/wt2", displayName: "GCP WT2" });
       await flush();
       vi.advanceTimersByTime(700);
       await flush();
-      expect(liveSnapCalls).toHaveLength(0); // 0 remote calls for same-host worktree switch!
+      expect(liveSnapCalls).toHaveLength(0);
       const wt2Text = collectText(h.Panel());
       expect(wt2Text).toContain("当前：GCP WT2");
       expect(wt2Text).toContain("查看全部（3）");
       expect(wt2Text).toContain("feat/gcp-wt2");
       expect(wt2Text).not.toContain("feat/gcp-wt1");
 
-      // Empty worktree on host with other records -> shows empty state CTA "查看该主机全部（3）"
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt-empty", repoRoot: "/home/dev/wt-empty", worktreePath: "/home/dev/wt-empty", displayName: "Empty WT" });
       await flush();
       const emptyWtTree = h.Panel();
@@ -2950,7 +2851,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(collectText(h.Panel())).toContain("feat/gcp-wt1");
 
-      // Manual host dropdown switch shows full list on target host AND does NOT permanently lock auto-follow!
       (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:WinNas");
       await flush();
       const winManualText = collectText(h.Panel());
@@ -2958,7 +2858,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(winManualText).toContain("feat/win-other");
       expect(winManualText).not.toContain("当前：");
 
-      // Next left-sidebar click resumes auto-follow (and tests Windows path case/backslash normalization!)
       h.emit("v1.workspaceHost.changed", { hostId: "env:WinNas", workspaceId: "win::C:\\Work\\OwlGate", repoRoot: "C:\\Work\\OwlGate", worktreePath: "C:\\Work\\OwlGate", displayName: "OwlGate Win" });
       await flush();
       const winFilteredText = collectText(h.Panel());
@@ -2966,8 +2865,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(winFilteredText).toContain("feat/win-case");
       expect(winFilteredText).not.toContain("feat/win-other");
 
-      // 3. Rapid 5 clicks across hosts -> UI follows immediately, background sync debounced (600ms) + 45s Freshness TTL!
-      // Advance > 45s so caches are past Freshness TTL
       vi.advanceTimersByTime(50_000);
       liveSnapCalls = [];
       const rapidSeq = [
@@ -2983,12 +2880,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(h.atoms.get("activeHost")?.value).toBe(ev.hostId);
         vi.advanceTimersByTime(100);
       }
-      expect(liveSnapCalls).toHaveLength(0); // Still debouncing!
+      expect(liveSnapCalls).toHaveLength(0);
       vi.advanceTimersByTime(650);
       await flush();
-      expect(liveSnapCalls).toEqual(["env:Gcp"]); // Only the final host synced!
+      expect(liveSnapCalls).toEqual(["env:Gcp"]);
 
-      // Switching back to env:Gcp (even a DIFFERENT worktree wt1 after wt2!) within 45s TTL -> 0 live requests!
       h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "loc::/Users/lin/repo-a", repoRoot: "/Users/lin/repo-a", worktreePath: "/Users/lin/repo-a", displayName: "A" });
       await flush();
       vi.advanceTimersByTime(650);
@@ -2998,9 +2894,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       vi.advanceTimersByTime(700);
       await flush();
-      expect(liveSnapCalls).toHaveLength(0); // Served fresh within 45s TTL!
+      expect(liveSnapCalls).toHaveLength(0);
 
-      // 4. Oracle tab empty-worktree CTA
       selectMainTab(h.Panel(), "oracle");
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt-empty", repoRoot: "/home/dev/wt-empty", worktreePath: "/home/dev/wt-empty", displayName: "Empty Ora" });
       await flush();
@@ -3008,7 +2903,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(emptyOraText).toContain("当前工作区暂无 Oracle 记录（该主机共有 2 条其他记录）");
       expect(emptyOraText).toContain("查看该主机全部（2）");
 
-      // 5. Settings scope auto-sync on same-host worktree change + dirty draft protection (same-host AND cross-host)
       selectMainTab(h.Panel(), "settings");
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "审查")[0]!.props["onPress"] as () => void)();
@@ -3016,22 +2910,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/home/dev/wt1");
       await flush();
       expect(h.atoms.get("settingsScope")?.value).toBe("/home/dev/wt1");
-      // Clean draft -> auto-syncs to wt2
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt2", repoRoot: "/home/dev/wt2", worktreePath: "/home/dev/wt2", displayName: "G2" });
       await flush();
       expect(h.atoms.get("settingsScope")?.value).toBe("/home/dev/wt2");
-      // Make draft dirty -> neither same-host nor cross-host auto-follow discards edits!
       (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
       await flush();
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "G1" });
       await flush();
-      expect(h.atoms.get("settingsScope")?.value).toBe("/home/dev/wt2"); // Preserved dirty draft!
+      expect(h.atoms.get("settingsScope")?.value).toBe("/home/dev/wt2");
       h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "loc::/Users/lin/repo-a", repoRoot: "/Users/lin/repo-a", worktreePath: "/Users/lin/repo-a", displayName: "A" });
       await flush();
-      expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp"); // Cross-host blocked while dirty!
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
       expect(collectText(h.Panel())).toContain("未保存修改");
 
-      // 6. Conflict retry action button ("用我的修改覆盖") + visible keep-alive timer pause/resume
       const conflictSaves: Array<{ expectHash?: string; patch?: Record<string, unknown> }> = [];
       let keepAliveSnaps = 0;
       const visibleAtom = { value: true };
@@ -3056,18 +2947,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const keepSubs: Array<{ dispose(): void }> = [];
       (hKeep.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: visibleAtom, subscriptions: keepSubs });
       await flush();
-      hKeep.Panel(); // Starts keep-alive timer while visible=true
+      hKeep.Panel();
       const baseKeepSnaps = keepAliveSnaps;
       vi.advanceTimersByTime(61_000);
       await flush();
       expect(keepAliveSnaps).toBe(baseKeepSnaps + 1);
-      // Hide panel -> pauses keep-alive timer
       visibleAtom.value = false;
       hKeep.Panel();
       vi.advanceTimersByTime(125_000);
       await flush();
       expect(keepAliveSnaps).toBe(baseKeepSnaps + 1);
-      // Open Settings, trigger conflict, click "用我的修改覆盖" -> submits patch with latest hash h-2!
       selectMainTab(hKeep.Panel(), "settings");
       await flush();
       (findNodes(hKeep.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
@@ -3082,12 +2971,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(conflictSaves[1]?.patch).toEqual({ enforce: false });
       for (const s of keepSubs) s.dispose();
 
-      // 7. Regression: cross-host dirty-draft guard preserves activeWorktreeAtom (doesn't wipe filter on Settings close)
       selectMainTab(h.Panel(), "reviewer");
       await flush();
-      expect(collectText(h.Panel())).toContain("当前：G1"); // Preserved env:Gcp worktree filter even after blocked cross-host event!
+      expect(collectText(h.Panel())).toContain("当前：G1");
 
-      // 8. Regression: rapid double-toggle optimistic presence rollback restores confirmed server baseline ("online"), NOT uncommitted ("resting")!
       const presenceResolvers: Array<(r: unknown) => void> = [];
       const hDoubleToggle = loadV1PanelHarness({
         "v1.snapshot": () => localSnap,
@@ -3095,20 +2982,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       hDoubleToggle.setup({ subscriptions: [] });
       await flush();
-      // Click 1: online -> resting (optimistic)
       (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
       expect(collectText(hDoubleToggle.Panel())).toContain("托管中");
-      // Click 2 while #1 in flight: resting -> online (optimistic)
       (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
       expect(collectText(hDoubleToggle.Panel())).toContain("运行中");
-      // Both fail -> must stay/roll back to confirmed "online" ("运行中"), NOT uncommitted "resting"!
       presenceResolvers[0]!({ ok: false, error: "err1" });
       presenceResolvers[1]!({ ok: false, error: "err2" });
       await flush();
       expect(collectText(hDoubleToggle.Panel())).toContain("运行中");
       expect(collectText(hDoubleToggle.Panel())).not.toContain("托管中");
 
-      // 9. Regression: cold initPanel with followWorkspace=true + Settings tab + stale repo scope from local syncs scope to focused env:Gcp repo!
       const initConfigShowScopes: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
       const hInitSettings = loadV1PanelHarness(
         {
@@ -3201,18 +3084,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    // 1. Initial child-alias repoRoot canonicalizes to primary /repos/app with 0 duplicate options
     const scopeSel1 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     const opts1 = scopeSel1.props["options"] as readonly { value: string; label: string }[];
     expect(opts1.map((o) => o.value)).toEqual(["__global__", "/repos/app"]);
 
-    // Selecting /repos/app shows explicit 策略文件 line pointing to /repos/app/.owlgate/policy.yaml
     (scopeSel1.props["onChange"] as (v: string) => void)("/repos/app");
     await flush();
     expect(collectText(h.Panel())).toContain("策略文件：");
     expect(collectText(h.Panel())).toContain("app/.owlgate/policy.yaml");
 
-    // 2. Snapshot switches to child-owned override -> persisted /repos/app remaps bidirectionally to /worktrees/app/fix with 0 duplicates
     currentSnap = snapChildBound;
     h.emit("v1.snapshot.updated", snapChildBound);
     await flush();
@@ -3222,7 +3102,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(scopeSel2.props["value"]).toBe("/worktrees/app/fix");
     expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
 
-    // 3. F5: Hidden project (including Windows path normalization) resets persisted settingsScope to __global__ instead of appending it
     const snapHiddenWin: V1PanelSnapshot = {
       ...snapPrimaryBound,
       repos: [{ path: "/repos/visible", name: "visible" }],
@@ -3237,7 +3116,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(opts3.map((o) => o.value)).toEqual(["__global__", "/repos/visible"]);
     expect(scopeSel3.props["value"]).toBe("__global__");
 
-    // 4. F8: Invalid child policy error binds sole option and error path display to the child worktree
     const snapErrChild: V1PanelSnapshot = {
       ...snapChildBound,
       policy: {
@@ -3256,7 +3134,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(collectText(h.Panel())).toContain("fix/.owlgate/policy.yaml");
 
-    // 5. F11: Visible nested git project /repos/team/api inside hidden folder /repos/team retains its repo scope and targets its own file
     const scopeSel4After = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (scopeSel4After.props["onChange"] as (v: string) => void)("__global__");
     await flush();
@@ -3281,7 +3158,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(scopeSel5After.props["value"]).toBe("/repos/team/api");
     expect(collectText(h.Panel())).toContain("api/.owlgate/policy.yaml");
 
-    // 6. F12: Saved Windows UNC child scope resets to __global__ when snapshot marks that UNC child hidden
     const snapUncVisible: V1PanelSnapshot = {
       ...snapPrimaryBound,
       repos: [{ path: "\\\\FS\\Worktrees\\Team\\Fix", name: "Fix" }],
@@ -3307,7 +3183,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect((scopeSel6After.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__"]);
     expect(scopeSel6After.props["value"]).toBe("__global__");
 
-    // 7. F3 & F4 (rev-6eab46d9): Saved inactive child /worktrees/api/prior canonicalizes to /repos/api, and filtered non-Git folder scope resets to __global__
     const snapApiWithInactiveChild: V1PanelSnapshot = {
       ...snapPrimaryBound,
       repos: [{ path: "/repos/api", name: "api", aliasPaths: ["/worktrees/api/prior"] }],
@@ -3317,7 +3192,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapApiWithInactiveChild;
     h.emit("v1.snapshot.updated", snapApiWithInactiveChild);
     await flush();
-    // Simulate persisted scope pointing to inactive child alias -> canonicalizes cleanly to /repos/api with 0 duplicates
     const scopeSel7a = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (scopeSel7a.props["onChange"] as (v: string) => void)("/worktrees/api/prior");
     await flush();
@@ -3325,7 +3199,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect((scopeSel7b.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual(["__global__", "/repos/api"]);
     expect(scopeSel7b.props["value"]).toBe("/repos/api");
 
-    // Filtered non-Git folder /repos/api/subdir resets to __global__ instead of targeting ancestor /repos/api
     (scopeSel7b.props["onChange"] as (v: string) => void)("/repos/api/subdir");
     await flush();
     const scopeSel7c = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
@@ -3443,7 +3316,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    // Select /repos/app (primary, enforce=true, hash=h-primary, tokens=400_000) and make dirty edits (enforce=false, tokens=515000)
     const selInit = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (selInit.props["onChange"] as (v: string) => void)("/repos/app");
     await flush();
@@ -3462,7 +3334,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (tokenInput0.props["onChange"] as (v: string) => void)("515000");
     await flush();
 
-    // F1a (primary -> child via pushed snapshot): dirty draft survives bound to /repos/app (515000 intact!) until user explicitly switches and confirms discard
     const snapChildOwned = mkSnap(
       "local",
       "/worktrees/app/fix",
@@ -3473,14 +3344,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     currentSnap = snapChildOwned;
     h.emit("v1.snapshot.updated", snapChildOwned);
     await flush();
-    // Unsaved draft 515000 is preserved on /repos/app!
     expect(
       findNodes(
         h.Panel(),
         (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "515000",
       ),
     ).toHaveLength(1);
-    // Explicitly select new target /worktrees/app/fix -> triggers discard confirmation prompt -> confirm 放弃修改
     const selSwitchToChild = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (selSwitchToChild.props["onChange"] as (v: string) => void)("/worktrees/app/fix");
     await flush();
@@ -3489,7 +3358,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (discardBtn1.props["onPress"] as () => void)();
     await flush();
 
-    // Token-only edit on /worktrees/app/fix submits ONLY rotate_after_tokens with h-child (NO leaked enforce!)
     const tokenInput1 = findNodes(
       h.Panel(),
       (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
@@ -3508,7 +3376,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // F1b (child -> primary via action-returned snapshot): make enforce+token dirty on child (tokens=525000), then action returns primary (enforce=false, hash=h-primary-2, tokens=400_000)
     const enforceSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
     (enforceSw2.props["onChange"] as (v: boolean) => void)(true);
     await flush();
@@ -3531,14 +3398,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停"))[0]!;
     await (pauseBtn.props["onPress"] as () => void)();
     await flush();
-    // Unsaved draft 525000 survives action-returned snapshot bound to /worktrees/app/fix!
     expect(
       findNodes(
         h.Panel(),
         (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "525000",
       ),
     ).toHaveLength(1);
-    // Explicitly select /repos/app and confirm 放弃修改
     const selSwitchToPrimary = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (selSwitchToPrimary.props["onChange"] as (v: string) => void)("/repos/app");
     await flush();
@@ -3546,7 +3411,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (discardBtn2.props["onPress"] as () => void)();
     await flush();
 
-    // Edit ONLY rotate_after_tokens -> Save submits ONLY rotate_after_tokens with h-primary-2 to /repos/app (NO leaked enforce:true!)
     const tokenInput2 = findNodes(
       h.Panel(),
       (n) => (n.type === "Input" || n.type === "TextInput") && String(n.props["value"]) === "400000",
@@ -3565,7 +3429,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // F2 (local same-host sibling switch): workspaceHost.changed from /worktrees/app/fix -> /worktrees/app/second requests new snapshot, displays second/.owlgate/policy.yaml, and Save targets ONLY second
     snapRequests.length = 0;
     h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws-second", repoRoot: "/worktrees/app/second" });
     await flush();
@@ -3595,7 +3458,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // F2 (paired same-host sibling switch): auto-follow to env:Gcp /worktrees/app/fix, select project scope, then switch to /worktrees/app/second on env:Gcp
     currentSnap = mkSnap(
       "env:Gcp",
       "/worktrees/app/fix",
@@ -3725,6 +3587,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           return {
             ok: false,
             conflict: true,
+            conflictKind: "target_path",
             error: "策略目标文件已变更，已重新读取当前有效策略",
             policy: aPrimaryPol,
             snapshot: mkSnap(req.hostId ?? "local"),
@@ -3743,6 +3606,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           return {
             ok: false,
             conflict: true,
+            conflictKind: "target_path",
             error: "策略目标文件已变更，已重新读取当前有效策略",
             policy: aPrimaryPol,
             snapshot: mkSnap(req.hostId ?? "local"),
@@ -3757,6 +3621,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           return {
             ok: false,
             conflict: true,
+            conflictKind: "target_path",
             error: "策略目标文件已变更，已重新读取当前有效策略",
             policy: aPrimaryPol,
             snapshot: mkSnap(req.hostId ?? "local"),
@@ -3774,7 +3639,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(h.Panel(), "settings");
     await flush();
 
-    // F1: select project B in Settings and trigger manual refresh -> v1.snapshot must NOT send /repos/b as active workspace!
     const selB = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (selB.props["onChange"] as (v: string) => void)("/repos/b");
     await flush();
@@ -3784,7 +3648,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(snapReqs).toEqual([expect.objectContaining({ hostId: "local", repoRoot: "/branches/a-child", force: true })]);
 
-    // Switch back to A -> A still targets /branches/a-child
     const selA = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     expect((selA.props["options"] as readonly { value: string }[]).map((o) => o.value)).toEqual([
       "__global__",
@@ -3794,7 +3657,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (selA.props["onChange"] as (v: string) => void)("/branches/a-child");
     await flush();
 
-    // F2 (dirty child save after branch switch removes child override while primary has identical bytes):
     const expandAdv = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("高级"))[0];
     if (expandAdv) {
       (expandAdv.props["onPress"] as () => void)();
@@ -3807,12 +3669,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (maxRoundsInput.props["onChange"] as (v: string) => void)("9");
     await flush();
 
-    // Remove child override and push rebound snapshot (dirty draft stays pinned to /branches/a-child with child baseline)
     aChildExists = false;
     h.emit("v1.snapshot.updated", mkSnap("local"));
     await flush();
 
-    // Submitting Save sends expectPath=/branches/a-child/.owlgate/policy.yaml -> rejected with conflict, panel rebinds cleanly to /repos/a-primary with fresh baseline (save disabled)
     const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
     await (saveBtn.props["onPress"] as () => void)();
     await flush();
@@ -3829,14 +3689,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(selAfterConflict.props["value"]).toBe("/repos/a-primary");
     expect(findNodes(treeAfterConflict, (n) => n.type === "Button" && collectText(n) === "保存")).toHaveLength(0);
 
-    // F2 (guarded unset & promote send expectPath / expectRepoPath and rebind on conflict):
     aChildExists = true;
     h.emit("v1.snapshot.updated", mkSnap("local"));
     await flush();
     const selChildAgain = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
     (selChildAgain.props["onChange"] as (v: string) => void)("/branches/a-child");
     await flush();
-    // Child disappears before user clicks 恢复继承
     aChildExists = false;
     const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
     await (unsetBtn.props["onPress"] as () => void)();
@@ -3852,7 +3710,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["value"],
     ).toBe("/repos/a-primary");
 
-    // Promote also passes expectRepoPath and rebinds on conflict
     aChildExists = true;
     h.emit("v1.snapshot.updated", mkSnap("local"));
     await flush();
@@ -3989,12 +3846,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(collectText(h.Panel())).toContain("feat/gcp-initial");
 
-    // Switch to local (populates local cache too)
     selectHost("local");
     await flush();
     expect(collectText(h.Panel())).toContain("feat/local-initial");
 
-    // Bug A: while on local, a fresh v1.snapshot.updated push arrives for background host env:Gcp
     const gcpPushedSnap: V1PanelSnapshot = {
       ...gcpSnap,
       presence: "resting",
@@ -4003,15 +3858,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
     h.emit("v1.snapshot.updated", gcpPushedSnap);
     await flush();
-    // Active local view must NOT be clobbered
     expect(collectText(h.Panel())).toContain("feat/local-initial");
     expect(collectText(h.Panel())).not.toContain("feat/gcp-post-push");
 
-    // Stale/error push for background host must NOT overwrite fresh cached snapshot
     h.emit("v1.snapshot.updated", { ...gcpSnap, dataStale: true, hostError: "transient err" });
     await flush();
 
-    // Switch back to env:Gcp within 45s TTL -> 0 live requests AND immediately serves pushed post-mutation snapshot!
     liveSnapCalls.length = 0;
     selectHost("env:Gcp");
     await flush();
@@ -4020,7 +3872,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(gcpAfterPushText).toContain("feat/gcp-post-push");
     expect(gcpAfterPushText).toContain("托管中");
 
-    // Bug B (presence): on env:Gcp (resting), click 托管中 -> optimistic online (in-flight), then switch to local and toggle local presence!
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("运行中");
     selectHost("local");
@@ -4028,7 +3879,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("托管中");
 
-    // Local succeeds while Gcp FAILS in the background!
     presenceDeferredByHost.get("local")!.shift()!({
       ok: true,
       snapshot: { ...localSnap, presence: "resting" },
@@ -4039,18 +3889,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     await flush();
 
-    // Local stays 托管中 with NO Gcp error banner
     expect(collectText(h.Panel())).toContain("托管中");
     expect(collectText(h.Panel())).not.toContain("gcp presence failed");
 
-    // Switch back to env:Gcp within 45s TTL -> env:Gcp cache MUST have rolled back to resting ("托管中")!
     liveSnapCalls.length = 0;
     selectHost("env:Gcp");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
     expect(collectText(h.Panel())).toContain("托管中");
 
-    // Bug B (pause): on env:Gcp (paused=false), click pause -> switch to local -> toggle local pause (succeeds) -> Gcp fails -> switch back to Gcp -> rolled back to paused=false!
     (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))[0]!.props["onPress"] as () => void)();
     expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("恢复派发"))).toHaveLength(1);
     selectHost("local");
@@ -4065,17 +3912,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       error: "gcp pause failed",
     });
     await flush();
-    // Local stays paused
     expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("恢复派发"))).toHaveLength(1);
 
-    // Switch back to env:Gcp -> rolled back to paused=false ("暂停派发")
     liveSnapCalls.length = 0;
     selectHost("env:Gcp");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
     expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))).toHaveLength(1);
 
-    // Background host pause SUCCESS updates cache cleanly while user is on another host
     (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))[0]!.props["onPress"] as () => void)();
     selectHost("local");
     await flush();
@@ -4264,10 +4108,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(h.atoms.get("settingsScope")?.value).toBe("/repos/other");
 
-    // 1. Bug 2a + F1 (rev-c6c4fc08): same-host click on linked worktree of a DIFFERENT project (/worktrees/main/wt1)
-    //    followed immediately by a second linked worktree of that same target project (/worktrees/main/wt2) while #1's
-    //    snapshot is still in flight -> must NOT drop loadScopedPolicy or unlock Settings prematurely; resolves scope
-    //    to /repos/main, loads /repos/main policy, enables editing, and saves with B's resolved root/path/hash!
     configShowCalls.length = 0;
     configSaveCalls.length = 0;
     holdNextLocalMainSnap = true;
@@ -4284,7 +4124,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
     )[0]!;
     expect(lockedWhileFirstInFlight.props["disabled"]).toBe(true);
-    // Click second linked worktree of /repos/main while #1 is still in flight
     h.emit("v1.workspaceHost.changed", {
       hostId: "local",
       workspaceId: "loc::/worktrees/main/wt2",
@@ -4292,7 +4131,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       worktreePath: "/worktrees/main/wt2",
     });
     await flush();
-    // Release superseded #1 snapshot
     heldLocalMainSnapResolvers.shift()!();
     await flush();
     expect(h.atoms.get("settingsScope")?.value).toBe("/repos/main");
@@ -4321,8 +4159,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // 1b. F1 on paired host (env:Gcp): Settings open on /gcp/other -> click linked worktree /gcp/wt-alias belonging to /gcp/app ->
-    //     finishes loading /gcp/app policy, enables editing, and saves with /gcp/app's root, policy path, and hash!
     selectHost("env:Gcp");
     await flush();
     const gcpScopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
@@ -4363,7 +4199,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    // 2. Bug 2b: warm env:Gcp cache, switch back to local /repos/main, then auto-follow to hidden folder on env:Gcp within 45s TTL -> canonicalizes to __global__ with 0 bogus v1.config.show for hidden folder!
     selectHost("local");
     await flush();
     const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
@@ -4381,7 +4216,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(h.atoms.get("settingsScope")?.value).toBe("__global__");
     expect(configShowCalls.some((c) => c.repoRoot === "/gcp/hidden-folder")).toBe(false);
 
-    // 3. Bug 4: start checkUpdate on env:Gcp, switch to local and start save-config -> checkUpdate settles in background -> caches updated env:Gcp snapshot AND does NOT clear local's pendingActionAtom!
     holdNextSave = true;
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
     await flush();
@@ -4396,41 +4230,32 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(collectText(h.Panel())).toContain("保存中…");
 
-    // Settle background env:Gcp checkUpdate with updated cliVersion 1.9.1
     resolveCheckUpdate!({
       ok: true,
       message: "已是最新",
       snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false },
     });
     await flush();
-    // Local's save-config MUST still be pending ("保存中…")!
     expect(collectText(h.Panel())).toContain("保存中…");
     resolveLocalSave!({ ok: true, policy: mkPol(null, false), snapshot: { ...localSnap, globalPolicy: mkPol(null, false) } });
     await flush();
 
-    // Switch back to env:Gcp within 45s TTL -> 0 live snapshot calls and shows updated CLI v1.9.1!
     liveSnapCalls = [];
     selectHost("env:Gcp");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
     expect(collectText(h.Panel())).toContain("CLI v1.9.1");
 
-    // 4. Bug 3: rapid double-toggle presence (#1 online->resting SUCCEEDS + pushes intermediate snapshot, #2 resting->online FAILS) -> no flicker during #2 AND rolls back to confirmed "resting"!
-    // Click #1: online -> resting
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("托管中");
-    // Click #2 while #1 in flight: resting -> online
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("运行中");
-    // Intermediate push from #1 arrives with presence="resting" while #2 ("online") is still in flight -> UI MUST NOT flicker back to "托管中"!
     h.emit("v1.snapshot.updated", { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" });
     await flush();
     expect(collectText(h.Panel())).toContain("运行中");
-    // #1 RPC resolves ok=true (confirmed server state is "resting")
     presenceResolvers[0]!({ ok: true, snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" } });
     await flush();
     expect(collectText(h.Panel())).toContain("运行中");
-    // #2 RPC FAILS -> must roll back to confirmed server state "resting" ("托管中"), NOT stale "online"!
     presenceResolvers[1]!({ ok: false, error: "network blip" });
     await flush();
     expect(collectText(h.Panel())).toContain("托管中");
@@ -4547,7 +4372,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       await flush();
 
-      // 1. Reviewer tab + cached-only paired snapshot: two clicks within 600ms -> 1 live read for final selection (/gcp/wt2), refreshing clears!
       liveSnapCalls.length = 0;
       h.emit("v1.workspaceHost.changed", {
         hostId: "env:Gcp",
@@ -4565,7 +4389,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         worktreePath: "/gcp/wt2",
       });
       await flush();
-      // Still debouncing until 600ms after the second click
       vi.advanceTimersByTime(450);
       await flush();
       expect(liveSnapCalls).toHaveLength(0);
@@ -4574,7 +4397,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(liveSnapCalls).toEqual([{ hostId: "env:Gcp", repoRoot: "/gcp/wt2" }]);
       expect(isRefreshDisabled()).toBe(false);
 
-      // 2. Already-fresh paired host within 45s TTL: two clicks within 600ms -> 0 live reads!
       h.emit("v1.workspaceHost.changed", {
         hostId: "local",
         workspaceId: "loc::/local/repo",
@@ -4603,7 +4425,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(liveSnapCalls).toHaveLength(0);
       expect(isRefreshDisabled()).toBe(false);
 
-      // 3. Oracle tab + expired snapshot (>45s): two clicks within 600ms -> 1 live read for final selection (/gcp/wt2), refreshing clears!
       selectMainTab(h.Panel(), "oracle");
       h.emit("v1.workspaceHost.changed", {
         hostId: "local",
@@ -4612,7 +4433,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         worktreePath: "/local/repo",
       });
       await flush();
-      vi.advanceTimersByTime(50_000); // Expire env:Gcp snapshot past 45s TTL
+      vi.advanceTimersByTime(50_000);
       liveSnapCalls.length = 0;
       h.emit("v1.workspaceHost.changed", {
         hostId: "env:Gcp",
@@ -4634,7 +4455,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(liveSnapCalls).toEqual([{ hostId: "env:Gcp", repoRoot: "/gcp/wt2" }]);
       expect(isRefreshDisabled()).toBe(false);
 
-      // 4. Settings tab open on repo scope + expired snapshot (>45s): two clicks within 600ms -> 1 live read for final selection (/gcp/wt2), scope & policy load cleanly, refreshing clears!
       selectMainTab(h.Panel(), "settings");
       await flush();
       h.emit("v1.workspaceHost.changed", {
@@ -4649,7 +4469,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const scopeSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!;
       (scopeSel.props["onChange"] as (v: string) => void)("/local/repo");
       await flush();
-      vi.advanceTimersByTime(50_000); // Expire env:Gcp snapshot past 45s TTL
+      vi.advanceTimersByTime(50_000);
       liveSnapCalls.length = 0;
       configShowCalls.length = 0;
       h.emit("v1.workspaceHost.changed", {
@@ -4681,10 +4501,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       )[0]!;
       expect(enforceSw.props["disabled"]).toBeFalsy();
 
-      // 5. F2 in-flight cachedOnly race: env:Gcp visited on Reviewer tab (populates panelSnapshotCacheByHost with /gcp/wt1,
-      //    no cached models), return to local, open Settings -> Review tab, expire env:Gcp (>45s). Click 1 (/gcp/wt1)
-      //    applies warmNonStalePanelSnap synchronously and suspends on v1.models.list(cachedOnly). Click 2 (/gcp/wt2) arrives
-      //    BEFORE cachedOnly resolves -> after cachedOnly resolves + 600ms debounce, live read MUST target /gcp/wt2 (NOT /gcp/wt1)!
       const h2LiveCalls: Array<{ hostId?: string; repoRoot?: string | null }> = [];
       const h2ConfigShowCalls: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
       let h2HoldModels = false;
@@ -4925,7 +4741,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(target);
       };
 
-      // 1. Open local panel -> caches fresh local snapshot; even if startup storage.get("activeHost") resolves late with stale "env:Gcp", worker activeHostId must stay "local" and keep pushing!
       h.setup({ subscriptions: [] });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
@@ -4938,14 +4753,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(panelPushCount).toBeGreaterThan(pushesBeforeStartupCheck);
 
-      // 2. Manual switch to paired host env:Gcp -> live snapshot completes, worker activeHostId becomes env:Gcp
       selectHost("env:Gcp");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
       expect(remoteStatusCalls).toBe(1);
       expect(workerStorage.get("activeHost")).toBe("env:Gcp");
 
-      // 3. Manual return to fresh cached local within 45s -> 0 v1.snapshot calls, 0 remote status calls, worker activeHostId syncs to local!
       rpcLog.length = 0;
       selectHost("local");
       await flush();
@@ -4956,7 +4769,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(remoteStatusCalls).toBe(1);
       expect(workerStorage.get("activeHost")).toBe("local");
 
-      // Insert a new local review case and fire agent.status.changed -> reaches panel!
       const nowIso = new Date().toISOString();
       store.upsertCase({
         caseId: "case-f3-manual",
@@ -4978,7 +4790,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(collectText(h.Panel())).toContain("feat/live-after-cached-local");
 
-      // 4. Reverse cached switch via manual dropdown (local -> cached env:Gcp) -> 0 v1.snapshot / 0 remote calls, updates worker host to env:Gcp!
       rpcLog.length = 0;
       selectHost("env:Gcp");
       await flush();
@@ -4990,7 +4801,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(panelPushCount).toBe(pushesBeforeIgnoredEvent);
 
-      // 5. Auto-follow cached return to local (env:Gcp -> cached local) -> 0 v1.snapshot calls, later local agent.status.changed reaches panel!
       rpcLog.length = 0;
       h.emit("v1.workspaceHost.changed", {
         hostId: "local",
@@ -5021,7 +4831,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(collectText(h.Panel())).toContain("feat/live-after-autofollow-local");
 
-      // 6. Reverse cached switch via auto-follow (local -> cached env:Gcp) -> 0 v1.snapshot / 0 remote status calls, updates worker host to env:Gcp!
       rpcLog.length = 0;
       h.emit("v1.workspaceHost.changed", {
         hostId: "env:Gcp",
@@ -5162,7 +4971,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (sw.props["onChange"] as (v: boolean) => void)(val);
     };
 
-    // Case 1: Manually select env:Gcp -> Settings (global scope) -> edit enforce -> switch to Reviewer -> auto local -> auto Gcp -> reopen Settings -> still dirty and saves to env:Gcp global!
     selectHost("env:Gcp");
     await flush();
     switchMainTab("settings");
@@ -5172,7 +4980,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     switchMainTab("reviewer");
     await flush();
 
-    // Auto-follow tries switching to local, then back to env:Gcp while Reviewer is open
     h.emit("v1.workspaceHost.changed", {
       hostId: "local",
       workspaceId: "loc::/Users/lin/local-repo",
@@ -5204,7 +5011,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       patch: { enforce: false },
     });
 
-    // Case 2: Repo scope dirty draft on env:Gcp -> switch to Oracle tab -> auto local -> auto Gcp -> reopen Settings -> saves original repo edit to env:Gcp repo!
     selectScope("/home/dev/gcp-repo");
     await flush();
     setEnforceMode(false);
@@ -5316,21 +5122,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (btn.props["onPress"] as () => void)();
     };
 
-    // Switch to env:Gcp so we can verify both visible state and cached state after switching local -> env:Gcp
     selectHost("env:Gcp");
     await flush();
 
-    // --- Pause out-of-order: #1 (pause=true), #2 (pause=false); resolve #2 FIRST, then late #1, then reject #3 (pause=true) ---
     clickFooterPause();
     clickFooterPause();
     expect(pauseResolvers).toHaveLength(2);
     pauseResolvers[1]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "online") });
     await flush();
-    // Late reply from #1 arrives AFTER #2 settled — MUST NOT seed rollback baseline!
     pauseResolvers[0]!({ ok: true, snapshot: makeHostSnap("env:Gcp", true, "online") });
     await flush();
 
-    // Third write (pause=true) fails -> MUST roll back to false ("暂停派发"), NOT stale true ("恢复派发")!
     clickFooterPause();
     expect(pauseResolvers).toHaveLength(3);
     pauseResolvers[2]!({ ok: false, error: "remote pause failed" });
@@ -5342,17 +5144,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     )[0]!;
     expect(pauseBtnAfterFail.props["label"]).toBe("暂停派发");
 
-    // --- Presence out-of-order: #1 (resting), #2 (online); resolve #2 FIRST, then late #1, then reject #3 (resting) ---
     clickFooterPresence();
     clickFooterPresence();
     expect(presenceResolvers).toHaveLength(2);
     presenceResolvers[1]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "online") });
     await flush();
-    // Late reply from #1 arrives AFTER #2 settled — MUST NOT seed rollback baseline!
     presenceResolvers[0]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "resting") });
     await flush();
 
-    // Third write (resting) fails -> MUST roll back to "online" ("托管"), NOT stale "resting" ("托管中")!
     clickFooterPresence();
     expect(presenceResolvers).toHaveLength(3);
     presenceResolvers[2]!({ ok: false, error: "remote presence failed" });
@@ -5364,7 +5163,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     )[0]!;
     expect(collectText(presenceBtnAfterFail)).toBe("托管");
 
-    // Verify cached snapshot after switching away to local and back to cached env:Gcp within 45s TTL also reflects paused=false & presence=online!
     selectHost("local");
     await flush();
     selectHost("env:Gcp");
@@ -5380,7 +5178,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(cachedPauseBtn.props["label"]).toBe("暂停派发");
     expect(collectText(cachedPresenceBtn)).toBe("托管");
 
-    // Also verify Settings -> System controls sharing handleSetPaused / handleSetPresence show confirmed state and survive out-of-order replies
     selectMainTab(h.Panel(), "settings");
     await flush();
     const sysToolbar = findNodes(h.Panel(), (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0]!;
@@ -5496,13 +5293,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         };
         await flush();
 
-        // 1. Direct v1.workspaceHost query while focused on explicit remote ID at colliding /srv/app
         focusedWsId = remoteWsId;
         const directRes = (await workerHandlers.get("v1.workspaceHost")!({})) as { hostId: string | null; repoRoot: string | null };
         expect(directRes.hostId).toBe("env:Gcp");
         expect(directRes.repoRoot).toBe("/srv/app");
 
-        // 2. v1.snapshot resolver: local falls back to its first repo (NOT misadopting remote /srv/app), while env:Gcp adopts focused /srv/app!
         const localSnap = (await workerHandlers.get("v1.snapshot")!({ hostId: "local" })) as V1PanelSnapshot;
         expect(localSnap.hostId).toBe("local");
         expect(localSnap.repoRoot).toBe("/srv/other-local");
@@ -5510,7 +5305,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(gcpSnap.hostId).toBe("env:Gcp");
         expect(gcpSnap.repoRoot).toBe("/srv/app");
 
-        // 3. Full panel integration: start on local, switch sidebar to explicit remote ID -> workspace.changed emits env:Gcp -> panel switches to env:Gcp and subsequent pause write targets env:Gcp!
         focusedWsId = "local-id::/srv/app";
         const forward = (method: string) => async (payload?: unknown) => {
           const fn = workerHandlers.get(method);
@@ -5536,7 +5330,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         focusedWsId = remoteWsId;
         await workerEvents.get("workspace.changed")!();
         await flush();
-        // Wait past 600ms auto-follow debounce so env:Gcp live snapshot settles
         await new Promise((r) => setTimeout(r, 650));
         await flush();
 
@@ -5544,7 +5337,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(wsChangedEv?.hostId).toBe("env:Gcp");
         expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
 
-        // Trigger a panel write (pause dispatch) and confirm it targets env:Gcp (NOT local SQLite)
         const pauseBtn = findNodes(
           h.Panel(),
           (n) => n.type === "IconButton" && n.props["label"] === "暂停派发",
@@ -5619,7 +5411,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hostError: null,
     });
 
-    // Case 1: Startup initPanel v1.workspaceHost pending -> user manually selects local -> old lookup resolves with env:Gcp -> stays local, action targets local, later genuine sidebar event still works!
     {
       let resolveInitWs: ((v: unknown) => void) | null = null;
       const pausePayloads: Array<Record<string, unknown>> = [];
@@ -5644,25 +5435,21 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(resolveInitWs).not.toBeNull();
 
-      // User manually selects local while startup lookup is still pending
       const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
       (hostSel.props["onChange"] as (v: string) => void)("local");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
 
-      // Delayed startup lookup resolves with env:Gcp -> MUST NOT override local!
       resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
       expect(collectText(h.Panel())).not.toContain("当前：gcp-wt");
 
-      // Subsequent pause action targets local
       const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
       (pauseBtn.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
 
-      // A later genuine sidebar selection STILL works after the manual switch!
       h.emit("v1.workspaceHost.changed", {
         hostId: "env:Gcp",
         workspaceId: "gcp::/gcp/wt",
@@ -5675,7 +5462,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(collectText(h.Panel())).toContain("当前：gcp-wt");
     }
 
-    // Case 2: Startup initPanel v1.workspaceHost pending -> newer workspace.changed delivers env:Mini -> old startup reply (env:Gcp) MUST NOT overwrite env:Mini!
     {
       let resolveInitWs: ((v: unknown) => void) | null = null;
       const pausePayloads: Array<Record<string, unknown>> = [];
@@ -5711,7 +5497,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
 
-      // Delayed startup reply arrives with env:Gcp -> ignored!
       resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
@@ -5723,7 +5508,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(pausePayloads[0]?.["hostId"]).toBe("env:Mini");
     }
 
-    // Case 3: Enabling followWorkspace (syncFollowWorkspaceNow) pending -> manual switch to local OR newer workspace.changed (env:Mini) -> delayed reply ignored!
     {
       const wsResolvers: Array<(v: unknown) => void> = [];
       const pausePayloads: Array<Record<string, unknown>> = [];
@@ -5748,30 +5532,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.setup({ subscriptions: [] });
       await flush();
 
-      // Enable followWorkspace -> triggers syncFollowWorkspaceNow (wsResolvers[0])
       const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
       (followSw.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(wsResolvers).toHaveLength(1);
 
-      // User manually switches to local before syncFollowWorkspaceNow resolves
       const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
       (hostSel.props["onChange"] as (v: string) => void)("local");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
 
-      // Delayed syncFollowWorkspaceNow resolves with env:Gcp -> ignored!
       wsResolvers[0]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
 
-      // Subsequent pause targets local
       const pauseBtn1 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
       (pauseBtn1.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
 
-      // Disable and re-enable followWorkspace -> triggers wsResolvers[1]; newer workspace.changed (env:Mini) arrives before wsResolvers[1]
       const followSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
       (followSw2.props["onChange"] as (v: boolean) => void)(false);
       await flush();
@@ -5792,7 +5571,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
 
-      // Delayed wsResolvers[1] resolves with env:Gcp -> MUST NOT overwrite env:Mini!
       wsResolvers[1]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
@@ -5803,8 +5581,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(pausePayloads[1]?.["hostId"]).toBe("env:Mini");
     }
 
-    // Case 4 (rev-62996d38 R2 F1): Unresolved sidebar event supersedes pending initPanel AND syncFollowWorkspaceNow lookups,
-    // prevents any request/action targeting the obsolete host, and resumes follow when the newer workspace resolves!
     {
       const wsResolvers: Array<(v: unknown) => void> = [];
       const snapReqs: Array<{ hostId?: string; repoRoot?: string | null; cachedOnly?: boolean }> = [];
@@ -5832,7 +5608,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(wsResolvers).toHaveLength(1);
 
-      // Emit unresolved sidebar selection for /mini/b BEFORE startup lookup resolves
       h.emit("v1.workspaceHost.changed", {
         hostId: null,
         workspaceId: "mini-new::/mini/b",
@@ -5842,14 +5617,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       await flush();
 
-      // Old startup lookup resolves with env:Gcp /gcp/a -> MUST be ignored; initPanel still loads local cleanly!
       wsResolvers[0]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/a", repoRoot: "/gcp/a", worktreePath: "/gcp/a", displayName: "gcp-a" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
       expect(snapReqs.some((r) => r.hostId === "env:Gcp" || r.repoRoot === "/gcp/a")).toBe(false);
       expect(snapReqs.some((r) => r.hostId === "local" && !r.cachedOnly)).toBe(true);
 
-      // Now test syncFollowWorkspaceNow (disable -> re-enable follow) with unresolved event superseding it
       selectMainTab(h.Panel(), "settings");
       await flush();
       const sysToolbar = findNodes(h.Panel(), (n) => n.type === "Toolbar" && n.props["label"] === "设置项")[0]!;
@@ -5861,7 +5634,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(wsResolvers).toHaveLength(2);
 
-      // Emit unresolved event for /mini/b before enable-follow lookup settles
       h.emit("v1.workspaceHost.changed", {
         hostId: null,
         workspaceId: "mini-new::/mini/b",
@@ -5875,7 +5647,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(h.atoms.get("activeHost")?.value).toBe("local");
       expect(snapReqs.some((r) => r.hostId === "env:Gcp" || r.repoRoot === "/gcp/a")).toBe(false);
 
-      // Deliver resolved event for /mini/b -> follow resumes on env:Mini!
       h.emit("v1.workspaceHost.changed", {
         hostId: "env:Mini",
         workspaceId: "mini-new::/mini/b",
@@ -5893,8 +5664,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(pausePayloads[0]?.["hostId"]).toBe("env:Mini");
     }
 
-    // Case 5 (rev-62996d38 R2 F5):
-    // (5a) Startup on local with Settings -> System & follow=true: turning follow OFF before v1.workspaceHost resolves still loads local live snapshot & enables actions!
     {
       let resolveInitWs: ((v: unknown) => void) | null = null;
       const snapReqs: Array<{ hostId?: string; cachedOnly?: boolean }> = [];
@@ -5921,12 +5690,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(resolveInitWs).not.toBeNull();
 
-      // Turn follow OFF while startup workspace lookup is pending
       const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
       (followSw.props["onChange"] as (v: boolean) => void)(false);
       await flush();
 
-      // Complete obsolete startup lookup with env:Gcp -> ignored, AND local live snapshot loads automatically!
       resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt" });
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
@@ -5939,7 +5706,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
     }
 
-    // (5b) Startup on paired env:Gcp with follow=false: enabling follow during pending cachedOnly read while lookup returns unresolved still completes env:Gcp live snapshot!
     {
       let releaseCachedOnly: ((v: V1PanelSnapshot | null) => void) | null = null;
       let resolveFollowWs: ((v: unknown) => void) | null = null;
@@ -5964,13 +5730,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(releaseCachedOnly).not.toBeNull();
 
-      // Enable follow during pending startup cachedOnly read
       const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
       (followSw.props["onChange"] as (v: boolean) => void)(true);
       await flush();
       expect(resolveFollowWs).not.toBeNull();
 
-      // Unresolved lookup completes, then cachedOnly completes -> initPanel STILL completes live env:Gcp snapshot!
       resolveFollowWs!({ hostId: null, workspaceId: "unknown::/remote/x", repoRoot: "/remote/x", unresolved: true });
       releaseCachedOnly!(null);
       await flush();

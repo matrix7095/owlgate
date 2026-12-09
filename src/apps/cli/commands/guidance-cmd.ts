@@ -118,7 +118,6 @@ function discoverInstalledAgentsForGuidance(
     return out;
   }
 
-  // Fallback when Orca CLI is temporarily unreachable: detect supported agents by config dirs.
   const fallback: { readonly id: string; readonly name: string }[] = [];
   if (discoverClaudeSettingsPaths(opts).length > 0) {
     fallback.push({ id: "claude", name: DISPLAY_NAMES.claude });

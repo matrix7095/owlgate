@@ -41,9 +41,6 @@ export const CLI_COMMANDS: Readonly<
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
-/**
- * §11 removed v0 commands: must report "未知命令" with the v1 replacement command (no aliases kept).
- */
 export const REMOVED_COMMAND_HINTS: Readonly<Record<string, string>> = {
   submit: "owlgate review",
   "plan-review": "owlgate oracle plan <file>",

@@ -88,7 +88,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         updatedAt: "2026-12-08T00:01:00Z",
       });
 
-      // 1. Upstream edits a non-overlapping section of the SAME file -> clean merge carries forward PASS
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(
         join(dir, "app.py"),
@@ -131,7 +130,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
       });
       expect(okMatch?.passedCase.caseId).toBe("rev-pass-1");
 
-      // 2. L2 risk tier NEVER carries forward
       expect(
         findCleanSyncPassedCase({
           repoRoot: dir,
@@ -146,7 +144,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         }),
       ).toBeNull();
 
-      // 3. Rolling HEAD~1 fallback or explicit --base NEVER carries forward
       expect(
         findCleanSyncPassedCase({
           repoRoot: dir,
@@ -174,7 +171,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         }),
       ).toBeNull();
 
-      // 4. Whitespace-only edit (`rm -rf /tmp` -> `rm -rf / tmp`) MUST be rejected
       writeFileSync(
         join(dir, "app.py"),
         [
@@ -212,7 +208,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         }),
       ).toBeNull();
 
-      // 5. Python indentation-only change MUST be rejected
       execFileSync("git", ["reset", "--hard", mergedHead], { cwd: dir, stdio: "ignore" });
       writeFileSync(
         join(dir, "app.py"),
@@ -251,7 +246,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         }),
       ).toBeNull();
 
-      // 6. Newer `block` case prevents carrying forward from an older `pass`
       execFileSync("git", ["reset", "--hard", mergedHead], { cwd: dir, stdio: "ignore" });
       store.upsertCase({
         caseId: "rev-block-newer",
@@ -283,7 +277,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         }),
       ).toBeNull();
 
-      // 7. Missing/GC'd prevHead object fails closed to `unreviewed_head` (NEVER `error_pass_through`)
       store.upsertCase({
         caseId: "rev-pass-missing-obj",
         role: "reviewer",
@@ -306,7 +299,6 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
       expect(gate.decision).toBe("deny");
       expect(gate.reason).toBe("unreviewed_head");
 
-      // 8. Pure binary blob change MUST be rejected
       const binCheck = canCarryForwardCleanSync({
         prevRaw: [
           {

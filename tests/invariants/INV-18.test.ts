@@ -86,7 +86,6 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     );
     expect(resSkipBroaden.tier).toBe("L2");
 
-    // Removing a preceding review rule exposes previously-reviewed files to a later skip rule -> L2
     const resRemoveGuard = assessRisk(
       {
         changedPaths: [".owlgate/policy.yaml"],
@@ -101,7 +100,6 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     );
     expect(resRemoveGuard.tier).toBe("L2");
 
-    // Tightening lines_changed threshold (<100 -> <50) is NOT a relaxation -> L0
     const resTightenLines = assessRisk(
       {
         changedPaths: [".owlgate/policy.yaml"],

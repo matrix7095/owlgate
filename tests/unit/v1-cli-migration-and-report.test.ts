@@ -216,7 +216,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
           cwd: process.cwd(),
           stdio: ["pipe", "pipe", "pipe"],
         });
-        // Deliberately keep child.stdin open (no .end()) to simulate SSH non-TTY open stdin.
         let stdout = "";
         child.stdout.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => {
@@ -257,7 +256,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       runGit(repo, ["add", "."]);
       runGit(repo, ["commit", "-m", "init"]);
 
-      // Global set via --patch + --expect-hash absent
       const gSet = await runCli(
         [
           "config", "set", "--scope", "global", "--expect-hash", "absent",
@@ -268,7 +266,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       );
       expect(gSet.exitCode).toBe(0);
 
-      // Fresh `owlgate init` writes minimal overlay and inherits global values
       const initRes = await runCli(["init", "--json"], {
         cwd: repo,
         env,
@@ -289,7 +286,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       expect((showEff.output.data?.["fieldSources"] as Record<string, string>)["review.max_rounds"]).toBe("global");
       expect((showEff.output.data?.["policy"] as { review?: { max_rounds?: number } }).review?.max_rounds).toBe(9);
 
-      // Repo set with wrong --expect-hash -> POLICY_CONFLICT; valid hash succeeds + writes .bak
       const conflict = await runCli(
         ["config", "set", "--scope", "repo", "--expect-hash", "badhash", "review.max_rounds", "4", "--json"],
         { cwd: repo, env },
@@ -304,7 +300,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       expect(rSet.exitCode).toBe(0);
       expect(existsSync(join(repo, ".owlgate", "policy.yaml.bak"))).toBe(true);
 
-      // Promote review.max_rounds -> global becomes 4, repo removes it, merged stays 4
       const prom = await runCli(["config", "promote", "--repo-root", repo, "review.max_rounds", "--json"], {
         cwd: tmpdir(),
         env,
@@ -315,7 +310,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       const showRepo = await runCli(["config", "show", "--scope", "repo", "--json"], { cwd: repo, env });
       expect((showRepo.output.data?.["layer"] as { review?: { max_rounds?: number } }).review?.max_rounds).toBeUndefined();
 
-      // Redundant repo key warning + unset restores inheritance
       await runCli(["config", "set", "--scope", "repo", "review.max_rounds", "4", "--json"], { cwd: repo, env });
       const showRedundant = await runCli(["config", "show", "--json"], { cwd: repo, env });
       expect(showRedundant.output.data?.["redundantRepoKeys"]).toContain("review.max_rounds");
@@ -324,7 +318,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       const afterUnset = await runCli(["config", "show", "--json"], { cwd: repo, env });
       expect((afterUnset.output.data?.["fieldSources"] as Record<string, string>)["review.max_rounds"]).toBe("global");
 
-      // OWLGATE_ACTIVE=1 blocks config mutations
       const blocked = await runCli(["config", "set", "enforce", "false", "--json"], {
         cwd: repo,
         env: { ...env, OWLGATE_ACTIVE: "1" },
@@ -332,7 +325,6 @@ describe("Phase 7: §11 removed v0 command hints, v1 status/report/config", () =
       expect(blocked.exitCode).toBe(2);
       expect(blocked.output.error?.code).toBe("RECURSIVE_GATE_BLOCKED");
 
-      // Regression #4: --scope global commands succeed outside any git repo
       const nonGit = mkdtempSync(join(tmpdir(), "owlgate-nongit-"));
       try {
         expect((await runCli(["config", "path", "--scope", "global", "--json"], { cwd: nonGit, env })).exitCode).toBe(0);

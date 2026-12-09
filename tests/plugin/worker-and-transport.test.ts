@@ -170,7 +170,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       createPluginWorker({ v1DbPath: dbPath })(fake.api);
       await Promise.resolve();
 
-      // 1. Hook denies unreviewed git push and includes --skip hint
       const hookFn = fake.hooks.get("agent.tool.before")!;
       const denied = hookFn({
         tool: "Bash",
@@ -180,7 +179,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(denied?.deny).toContain("owlgate review");
       expect(denied?.deny).toContain("--skip");
 
-      // 2. Once HEAD is recorded as pass in v1 store, hook allows git push
       const store = new SqliteV1Store(dbPath);
       try {
         store.upsertCase({
@@ -209,7 +207,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       });
       expect(allowed).toBeUndefined();
 
-      // 3. v1.snapshot returns reviewer row and policy summary
       const snap = (await fake.handlers.get("v1.snapshot")!({})) as {
         repoRoot: string | null;
         reviewers: readonly { caseId: string }[];
@@ -217,7 +214,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(snap.repoRoot).toBe(dir);
       expect(snap.reviewers[0]?.caseId).toBe("rev-ok");
 
-      // 4. workspace.changed pushes v1.snapshot.updated
       await fake.events.get("workspace.changed")?.({});
       expect(fake.posted.some((p) => p.event === "v1.snapshot.updated")).toBe(true);
     } finally {
@@ -342,7 +338,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       })(fake.api);
       await Promise.resolve();
 
-      // 1. Local config save writes .owlgate/policy.yaml directly
       const saveLocal = (await fake.handlers.get("v1.config.save")!({
         hostId: "local",
         repoRoot: dir,
@@ -358,7 +353,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(written).toContain("reviewer: any");
       expect(written).not.toContain("reviewer_family:");
 
-      // 2. Local presence & pause persist into SQLite settings
       await fake.handlers.get("v1.presence.set")!({ hostId: "local", mode: "resting" });
       await fake.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       const localSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: dir })) as {
@@ -370,14 +364,12 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(localSnap.paused).toBe(true);
       expect(localSnap.hosts.map((h) => h.hostId)).toEqual(["local", "env:Gcp"]);
 
-      // 3. Model catalog caches per host and bypasses cache on force=true
       await fake.handlers.get("v1.models.list")!({ hostId: "local" });
       await fake.handlers.get("v1.models.list")!({ hostId: "local" });
       expect(modelFetchCount).toBe(1);
       await fake.handlers.get("v1.models.list")!({ hostId: "local", force: true });
       expect(modelFetchCount).toBe(2);
 
-      // 4. Remote host env:Gcp snapshot, config save, policy test, and 1-click CLI install
       const gcpSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp" })) as {
         hostId: string;
         cliVersion: string;
@@ -406,7 +398,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(gcpPolicyTest.ok).toBe(true);
       expect(gcpPolicyTest.action).toBe("review");
 
-      // Arbitrary versionTag overrides in request payload must be ignored; always syncs bundled plugin version
       const gcpInstall = (await fake.handlers.get("v1.installCli")!({
         hostId: "env:Gcp",
         versionTag: "v9.9.9-untrusted",
@@ -470,7 +461,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
     expect(winCmd).toContain("owlgate.bundle.mjs");
     expect(winCmd).toContain("-ge 24");
 
-    // F10: Arguments are embedded only once so a large policy patch stays well under Linux MAX_CANON (4095)
     const manyCandidates = Array.from({ length: 14 }, (_, i) => ({
       agent: "codex",
       model: `gpt-6.2-astra-${i}`,
@@ -489,9 +479,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       ["config", "set", "--repo-root", "/repos/example", "--patch", patchArg],
       true,
     );
-    expect(largeWinCmd.split("gpt-6.2-astra-0").length - 1).toBe(2); // once in reviewer, once in oracle (NOT duplicated across branches)
+    expect(largeWinCmd.split("gpt-6.2-astra-0").length - 1).toBe(2);
 
-    // Large (>45 KB) Base64-chunked output survives terminal line splitting intact
     const largePayload = JSON.stringify({
       schema_version: 1,
       ok: true,
@@ -515,7 +504,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(parsed.data.filler.length).toBe(45_000);
     }
 
-    // Legacy plain @@OG-BEGIN still works for backwards compatibility
     const extracted = extractMarkedCliJson([
       "prompt$ some echoed command",
       "\x1B[32m@@OG-BEGIN\x1B[0m",
@@ -544,7 +532,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(cmd).toContain("sha256");
       expect(cmd).toContain(dummySha);
     }
-    // Every line of POSIX bootstrap must stay well below macOS 1024-byte & Linux 4095-byte MAX_CANON limits (F2)
     for (const line of unixInstallCmd.split("\n")) {
       expect(Buffer.byteLength(line, "utf8")).toBeLessThan(512);
     }
@@ -584,7 +571,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       const customContent = "#!/bin/sh\necho preserved-user-cli\n";
 
       if (process.platform !== "win32") {
-        // F2: Verify POSIX bootstrap starts cleanly inside a canonical /bin/dash -i PTY
         if (existsSync("/bin/dash")) {
           const pyCheck = spawnSync("python3", ["--version"], { stdio: "ignore" });
           if (pyCheck.status === 0) {
@@ -642,7 +628,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
           });
         };
 
-        // 1. Fresh install writes bundled files, verifies SHA-256, and creates marker-tagged executable shim
         const fresh = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
         expect(fresh.status, fresh.stderr).toBe(0);
         expect(fresh.stdout).toContain("@@OG-INSTALL-READY");
@@ -659,21 +644,16 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(readFileSync(shimPath, "utf8")).toContain("# owlgate-plugin-shim");
         expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
 
-        // Installed shim executes and reports the exact bundled CLI version
         const verOut = execFileSync(shimPath, ["version", "--json"], { encoding: "utf8" });
         const verParsed = JSON.parse(verOut) as { ok?: boolean; data?: { version?: string } };
         expect(verParsed.ok).toBe(true);
         expect(verParsed.data?.version).toBe(PLUGIN_VERSION);
 
-        // 2. Reinstall over managed shim succeeds cleanly without SHIM-PRESERVED
         const managedReinstall = runUnixInstaller(fakeHome, packed.payload.sha256, packed.payload.base64);
         expect(managedReinstall.status).toBe(0);
         expect(managedReinstall.stdout).toContain("@@OG-INSTALL-OK");
         expect(managedReinstall.stdout).not.toContain("SHIM-PRESERVED");
 
-        // 3. Unmanaged regular file at ~/.local/bin/owlgate must NOT be overwritten,
-        //    F3: buildPairedEnvCommand must run the synced bin/owlgate.bundle.mjs rather than the preserved old PATH shim OR a stale dist/owlgate.mjs,
-        //    and F9: non-manifest user files like policy/team.yaml must be preserved across sync!
         writeFileSync(shimPath, customContent, { encoding: "utf8", mode: 0o755 });
         const userPolicyPath = join(shareRoot, "policy", "team.yaml");
         writeFileSync(userPolicyPath, "custom: true\n", "utf8");
@@ -704,7 +684,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
           expect(parsedVer.data?.version).toBe(PLUGIN_VERSION);
         }
 
-        // 4. Symlink at ~/.local/bin/owlgate must NOT be overwritten even if target contains marker
         const externalTarget = join(fakeHome, "external-marked.sh");
         writeFileSync(externalTarget, "#!/bin/sh\n# owlgate-plugin-shim\necho external\n", "utf8");
         rmSync(shimPath, { force: true });
@@ -715,7 +694,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
         expect(readlinkSync(shimPath)).toBe(externalTarget);
 
-        // 5. Corrupted payload fails SHA-256 check, leaves no staging/backup dir, and does not alter existing files
         const tamperedB64 = `AAAA${packed.payload.base64.slice(4)}`;
         const tampered = runUnixInstaller(fakeHome, packed.payload.sha256, tamperedB64);
         expect(tampered.status).not.toBe(0);
@@ -724,8 +702,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(readdirSync(shareRoot).filter((f) => f.startsWith(".staging-") || f.startsWith(".backup-"))).toEqual([]);
         expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
 
-        // 6. F5: Atomic swap prevents split-version installs when a target path (e.g. prompts) is occupied by a file,
-        //    AND a post-commit backup cleanup EACCES error must NOT roll back or delete the newly installed CLI!
         const atomicHome = join(fakeHome, "atomic-home");
         const atomicShare = join(atomicHome, ".local", "share", "owlgate");
         mkdirSync(join(atomicShare, "bin"), { recursive: true });
@@ -762,7 +738,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(existsSync(join(backupErrShare, "bin", "owlgate.bundle.mjs"))).toBe(true);
         expect(readFileSync(join(backupErrShare, "bin", "owlgate.bundle.mjs"), "utf8")).not.toBe("old");
       } else {
-        // F1: On Windows CI, execute the native Windows PowerShell installer against an isolated LOCALAPPDATA
         const winEnv = isolatedEnv(fakeHome);
         const cmd = buildCliInstallCommand(true, packed.payload.sha256);
         const winRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", cmd], {
@@ -778,7 +753,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(readFileSync(join(winRoot, "owlgate.cmd"), "utf8")).toContain("rem owlgate-plugin-shim");
       }
 
-      // 7. Local installer guards unmanaged files, substring-only wrappers (F6), and migrates legacy Windows shims (F7)
       const localHome = join(fakeHome, "local-home");
       mkdirSync(localHome, { recursive: true });
       const posixFresh = ensureLocalCliAutoInstalled(process.cwd(), localHome, "linux", process.execPath);
@@ -799,7 +773,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winFresh.created).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toContain("rem owlgate-plugin-shim");
 
-        // F6: Wrappers merely referencing a path containing "owlgate-plugin-shim" OR a user checkout must be preserved
         const trickyWrapper = '@echo off\r\ncall "%USERPROFILE%\\tools\\owlgate-plugin-shim.cmd" %*\r\n';
         writeFileSync(winFresh.installedPath!, trickyWrapper, "utf8");
         const winGuarded = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\node\\node.exe");
@@ -814,7 +787,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winCheckoutGuarded.preserved).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(userCheckoutWrapper);
 
-        // F2: Four-line Windows wrapper pointing to a user's own checkout (not an Orca plugin dir) must be preserved
         const personalCheckoutLauncher =
           '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Tools/Electron/electron.exe" "D:/src/owlgate/bin/owlgate.mjs" %*\r\n';
         writeFileSync(winFresh.installedPath!, personalCheckoutLauncher, "utf8");
@@ -823,7 +795,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winPersonalGuarded.preserved).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(personalCheckoutLauncher);
 
-        // F7: Legacy v1.1.1 Orca plugin-installed Windows launcher IS safely migrated to the marked format
         const legacyLauncher =
           '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Old/Orca.exe" "C:/Users/Dev/AppData/Roaming/orca/plugins/matrix7095.owlgate/bin/owlgate.mjs" %*\r\n';
         writeFileSync(winFresh.installedPath!, legacyLauncher, "utf8");
@@ -838,7 +809,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         else process.env["LOCALAPPDATA"] = prevLocalAppData;
       }
 
-      // 8. End-to-end installCliOnPairedEnv chunked transport over fake orca CLI (POSIX only where executable .mjs shebang runs directly)
       expect(resolveInstallChunkSize("/usr/local/bin/orca", undefined, "darwin")).toBe(32_000);
       expect(resolveInstallChunkSize("/home/user/.config/orca/cli/bin/orca", undefined, "linux")).toBe(32_000);
       expect(resolveInstallChunkSize("C:\\Users\\a\\orca.exe", undefined, "win32")).toBe(24_000);
@@ -922,7 +892,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(recorded.sent.join("")).toBe(`@@OG-PAYLOAD-BEGIN${packed.payload.base64}@@OG-PAYLOAD-END`);
         expect(recorded.closed).toBe(true);
 
-        // 8b. JSON error on stdout during chunk transfer surfaces structured error without leaking base64 argv
         rmSync(stateFile, { force: true });
         process.env["FAKE_ORCA_MODE"] = "json-error";
         try {
@@ -941,7 +910,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           delete process.env["FAKE_ORCA_MODE"];
         }
 
-        // 8c. Timeout (SIGTERM) during chunk transfer surfaces concise timeout error without leaking base64 argv
         rmSync(stateFile, { force: true });
         process.env["FAKE_ORCA_MODE"] = "hang";
         try {
@@ -961,7 +929,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           delete process.env["FAKE_ORCA_MODE"];
         }
 
-        // 8d. Short final chunk (<80 chars) exiting nonzero with empty stdout/stderr still redacts --text value
         rmSync(stateFile, { force: true });
         process.env["FAKE_ORCA_MODE"] = "silent-final-error";
         try {
@@ -998,7 +965,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         ],
         activeWorkspaceId: "ws-1",
       });
-      // Override workspace.list to include identical `project` across multiple worktrees
       const origCall = fake.api.host.call;
       fake.api.host.call = async (method, params) => {
         if (method === "workspace.list") {
@@ -1057,13 +1023,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       const localSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local" })) as {
         repos: readonly { path: string; name: string }[];
       };
-      // Collapses multiple worktrees of the same project into 1 project scope option
       expect(localSnap.repos.map((r) => r.name)).toEqual([
         "owlgate",
         "matrix-script",
       ]);
 
-      // When Orca Host API exposes project.list, prefer Orca's native durable projects directly (1 entry per project, skipping hidden)
       const prevCall = fake.api.host.call;
       fake.api.host.call = async (method, params) => {
         if (method === "project.list") {
@@ -1144,7 +1108,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       })(fake.api);
       await Promise.resolve();
 
-      // 1. v1.workspaceHost maps active remote workspace to env:Gcp
       const wsHost = (await fake.handlers.get("v1.workspaceHost")!({})) as {
         hostId: string;
         workspaceId: string | null;
@@ -1157,7 +1120,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         worktreePath: "/remote/owlgate",
       });
 
-      // 2. v1.checkUpdate detects newer tag and logs into diagnostics
       const checkRes = (await fake.handlers.get("v1.checkUpdate")!({ hostId: "local" })) as {
         ok: boolean;
         latestVersion?: string;
@@ -1167,7 +1129,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(checkRes.latestVersion).toBe("9.9.9");
       expect(checkRes.updateAvailable).toBe(true);
 
-      // 3. v1.models.list records partial catalog warnings into diagnostics
       await fake.handlers.get("v1.models.list")!({ hostId: "local" });
       await fake.handlers.get("diagnostics.record")!({
         level: "error",
@@ -1186,7 +1147,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(diagList.reportText).not.toContain("ghp_123456789012345678901234567890");
       expect(diagList.reportText).toContain("REDACTED");
 
-      // 4. diagnostics.copy redacts secrets before copying to clipboard
       const copyRes = (await fake.handlers.get("diagnostics.copy")!({
         text: "Bearer sk-123456789012345678901234567890 ok",
       })) as { ok: boolean };
@@ -1194,7 +1154,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(copiedText).not.toContain("sk-123456789012345678901234567890");
       expect(copiedText).toContain("[REDACTED");
 
-      // 5. diagnostics.export writes sanitized log file to disk
       const expRes = (await fake.handlers.get("diagnostics.export")!({ hostId: "local" })) as {
         ok: boolean;
         path?: string;
@@ -1205,14 +1164,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exported).toContain("=== OwlGate Diagnostics ===");
       expect(exported).not.toContain("ghp_123456789012345678901234567890");
 
-      // 6. diagnostics.clear clears entries for that host
       await fake.handlers.get("diagnostics.clear")!({ hostId: "local" });
       const afterClear = (await fake.handlers.get("diagnostics.list")!({ hostId: "local" })) as {
         entries: readonly unknown[];
       };
       expect(afterClear.entries).toHaveLength(0);
 
-      // 7. listModelsViaOrca strips duplicated `${agent}: ${agent}:` prefix
       const catalog = await listModelsViaOrca(null, "orca", async (_bin, args) => {
         if (args[0] === "agent" && args[1] === "installed") {
           return { ok: true, result: { agents: [{ id: "claude" }, { id: "codex" }] } };
@@ -1291,20 +1248,17 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(calls.find((a) => a[1] === "read")).toEqual(expect.arrayContaining(["--cursor", "0"]));
       expect([diags[0]?.mode, diags[1]?.mode, diags[1]?.spawns]).toEqual(["create", "send", 2]);
 
-      // F2: clearOrcaEnvCaches preserves live sync terminal (no orphan tab)
       clearOrcaEnvCaches();
       const rKeep = await runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson });
       expect(rKeep.ok).toBe(true);
       expect(calls.filter((a) => a[1] === "create")).toHaveLength(1);
 
-      // Confirmed stale handle receipt (Orca terminal_handle_stale) recreates once
       failNextSend = JSON.stringify({ ok: false, error: { code: "terminal_handle_stale", message: "terminal_handle_stale", data: { effectsApplied: false } } });
       const r3 = await runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) });
       expect(r3.ok).toBe(true);
       expect(calls.filter((a) => a[1] === "create")).toHaveLength(2);
       expect(diags[2]?.mode).toBe("recreate");
 
-      // F1: ambiguous stale receipts (deliveryOutcome=unknown / retrySafe=false / orchestrationRequestId) and post-send read timeout must NOT replay writes
       failNextSend = JSON.stringify({ ok: false, error: { code: "terminal_handle_stale", message: "terminal_handle_stale", data: { deliveryOutcome: "unknown", retrySafe: false } } });
       const rAmbiguous = await runCliOnPairedEnv("GcpReuse", ["config", "set"], { runJson: fakeRunJson });
       expect(rAmbiguous.ok).toBe(false);
@@ -1324,7 +1278,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(calls.filter((a) => a[1] === "create")).toHaveLength(4);
       expect(calls.some((a) => a[1] === "close" && a.includes("--tab"))).toBe(false);
 
-      // F4/F5: totalMs includes per-env queue wait and discovery failure time
       const queueDiags: RemoteExecDiag[] = [];
       let qCursor = 0;
       const slowQueueRun: typeof fakeRunJson = async (_bin, args) => {
@@ -1346,10 +1299,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         onExecDiag: (d) => { failDiag = d; },
       });
       expect(failDiag?.totalMs).toBeGreaterThanOrEqual(15);
-      // F4: PATH setup preserves managed CLI priority and stays idempotent
       expect(buildPairedEnvCommand(["status"], false)).toContain('case "$PATH" in "$HOME/.local/bin:"*');
 
-      // F6: Async runV1PolicyTest (async git + async models/agents)
       runGit(dir, ["init", "-b", "main"]);
       runGit(dir, ["config", "user.name", "OwlGate Test"]);
       runGit(dir, ["config", "user.email", "test@owlgate.local"]);
@@ -1464,7 +1415,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(testRes.ok).toBe(true);
       expect(testRes.agent).toBe("codex");
 
-      // Never-succeeded host preserves lastSuccessAt: null across initial failure & cooldown
       shouldFail = true;
       const neverOk1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
       expect(neverOk1.lastSuccessAt).toBeNull();
@@ -1472,7 +1422,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
       expect(neverOkCooldown.lastSuccessAt).toBeNull();
 
-      // Package D: HostTimingTracker (20-cap ring buffer, odd/even median, retains values on failure) + v1.ping (clears cooldown & preserves concurrent snapshot)
       expect([computeMedianMs([]), computeMedianMs([300, 100, 200]), computeMedianMs([100, 200, 300, 400])]).toEqual([null, 200, 250]);
       const tracker = new HostTimingTracker(20);
       for (let i = 1; i <= 25; i += 1) tracker.record("env:Gcp", { durationMs: i * 100, spawns: 2, ok: true, atMs: 1_000 + i });
@@ -1487,11 +1436,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       shouldFail = false;
       const pingRes = (await fake.handlers.get("v1.ping")!({ hostId: "env:Gcp" })) as { ok: boolean; connectionStats?: { lastOkAt: number | null; transport?: string } };
       expect([pingRes.ok, pingRes.connectionStats?.lastOkAt !== null, pingRes.connectionStats?.transport]).toEqual([true, true, "orca_subprocess"]);
-      // Successful ping clears cooldown so immediate ordinary snapshot hits remote
       const beforePingSnapCalls = statusCalls;
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
       expect(statusCalls).toBe(beforePingSnapCalls + 1);
-      // Concurrent v1.snapshot during v1.ping must NOT be reverted to stale pre-ping snapshot
       let releasePing: (() => void) | null = null;
       const raceFake = createFakeOrca({ workspaces: [] });
       let snapRev = 1;
@@ -1516,7 +1463,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       const afterRace = (await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
       expect(afterRace.reviewers[0]?.caseId).toBe("rev-2");
 
-      // Package C1: scoped v1.config.show / save (--expect-hash + POLICY_CONFLICT) / unset / promote (local + remote)
       const prevXdg = process.env["XDG_CONFIG_HOME"];
       const prevGlobalPolicyEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       const xdgDir = mkdtempSync(join(tmpdir(), "owlgate-c1-xdg-"));
@@ -1573,7 +1519,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect([remConf.ok, remConf.conflict, remConf.policy?.enforce]).toEqual([false, true, false]);
         expect(remoteCmds.some((c) => c[0] === "config" && c[1] === "set" && c.includes("--scope") && c.includes("--expect-hash"))).toBe(true);
 
-        // Regression: OWLGATE_GLOBAL_POLICY_PATH honored, .bak excluded from git status, validation rejects invalid patch, unset is no-op on absent file/key
         const prevGlobalEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
         const customGlobalPath = join(xdgDir, "hermetic-global.yaml");
         const cleanRepo = mkdtempSync(join(tmpdir(), "owlgate-c1-git-"));
@@ -1602,7 +1547,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           rmSync(cleanRepo, { recursive: true, force: true });
         }
 
-        // Regression: legacy remote CLI (< 1.2.0) refuses global/unset/promote/oracle-cross-family and converts repo cross_family.reviewer without --scope/--expect-hash
         const legacyFake = createFakeOrca({ workspaces: [] });
         const legacyCmds: string[][] = [];
         createPluginWorker({
@@ -1619,7 +1563,6 @@ if (args[0] === "worktree" && args[1] === "list") {
             },
           },
         })(legacyFake.api);
-        // Even before snapshot, global show detects legacy payload missing scope="global"
         const coldGlobalShow = (await legacyFake.handlers.get("v1.config.show")!({ hostId: "env:OldGcp", scope: "global" })) as { ok: boolean; error?: string };
         expect(coldGlobalShow.ok).toBe(false);
         expect(coldGlobalShow.error).toContain("升级 CLI");
@@ -1638,7 +1581,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(setCmd).not.toContain("--expect-hash");
         expect(setCmd[setCmd.indexOf("--patch") + 1]).toContain("reviewer_family");
 
-        // Regression: 1.4.0 remote CLI (pre-B3) rejects global/unset/promote but allows repo cross_family.oracle without --scope/--expect-hash
         const v14Fake = createFakeOrca({ workspaces: [] });
         const v14Cmds: string[][] = [];
         createPluginWorker({
@@ -1674,7 +1616,6 @@ if (args[0] === "worktree" && args[1] === "list") {
   });
 
   it("uses Host API in-process transport as primary paired transport with zero spawns, nonce truncation guard, Windows support, deactivate cleanup, CLI fallback + 2000ms Happy Eyeballs, and smart caches", async () => {
-    // 1. Happy Eyeballs NODE_OPTIONS helper (preserves existing options, never duplicates)
     expect(withHappyEyeballsEnv({})["NODE_OPTIONS"]).toBe(HAPPY_EYEBALLS_TIMEOUT_FLAG);
     expect(withHappyEyeballsEnv({ NODE_OPTIONS: "--max-old-space-size=4096" })["NODE_OPTIONS"]).toBe(
       `--max-old-space-size=4096 ${HAPPY_EYEBALLS_TIMEOUT_FLAG}`,
@@ -1682,7 +1623,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     const alreadySet = { NODE_OPTIONS: `--trace-warnings ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` };
     expect(withHappyEyeballsEnv(alreadySet)).toBe(alreadySet);
 
-    // F4: mixed-format layer with review.reviewer_family + cross_family.oracle preserves both independently
     const mixedGlobal = mergeScopedPolicyOverlays(
       { review: { reviewer_family: "require_cross" }, cross_family: { oracle: "any" } },
       {},
@@ -1690,7 +1630,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     );
     expect(mixedGlobal.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
 
-    // F6: Linux Orca shell launcher that runs `unset NODE_OPTIONS` is unwrapped to invoke bundled Node directly with Happy Eyeballs flag
     if (process.platform !== "win32") {
       const f6Dir = mkdtempSync(join(tmpdir(), "owlgate-f6-orca-"));
       try {
@@ -1715,7 +1654,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
     }
 
-    // 2. Nonce isolation & 2000-line truncation guard
     const okPayloadB64 = Buffer.from(JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }), "utf8").toString("base64");
     const staleOtherNonce = ["@@OG-BEGIN-B64:aaaa1111", okPayloadB64, "@@OG-END:aaaa1111 0"];
     const wrongNonceRes = extractMarkedCliJson(staleOtherNonce, { nonce: "bbbb2222" });
@@ -1727,7 +1665,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(truncMissingBegin.error).toContain("2000");
     }
 
-    // 3. Host API primary transport end-to-end via createPluginWorker (0 execFile / runJson spawns!)
     clearOrcaEnvCaches();
     await clearSyncTerminals({ close: false });
     activateSyncTerminals();
@@ -1850,7 +1787,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(snap.repos[0]?.path).toBe("/home/dev/owlgate");
       expect(snap.connectionStats?.transport).toBe("host_api");
       expect(snap.connectionStats?.spawnsPerCall).toBe(0);
-      // Persistent Host API terminal: created ONCE, kept open for reuse across snapshot + models!
       expect(createdHostTerminals).toEqual(["hterm-1"]);
       expect(sentHostCommands).toHaveLength(1);
       expect(closedHostTerminals).toEqual([]);
@@ -1858,7 +1794,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(execDiags[0]?.mode).toBe("create");
       expect(execDiags[0]?.spawns).toBe(0);
 
-      // Remote model discovery reuses the exact same Host API terminal (0 new terminals, 0 spawns)
       const modelsRes = (await handlers.get("v1.models.list")!({ hostId: "env:Gcp" })) as { ok: boolean; models: readonly { id: string }[] };
       expect(modelsRes.ok).toBe(true);
       expect(modelsRes.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
@@ -1870,7 +1805,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(closedHostTerminals).toEqual(["hterm-1"]);
       activateSyncTerminals();
 
-      // 4. Unsupported/rejected Host API falls back cleanly to CLI subprocess path with transport="orca_subprocess"
       const fallbackDiags: RemoteExecDiag[] = [];
       const fallbackWarnings: string[] = [];
       const cliCalls: string[][] = [];
@@ -1904,7 +1838,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(fallbackWarnings.some((w) => w.includes("not_permitted"))).toBe(true);
       expect(cliCalls.some((c) => c[0] === "terminal" && c[1] === "create")).toBe(true);
 
-      // 4b. Mutating commands MUST NOT replay onto CLI on terminal.read not_permitted OR terminal.create timeout (prevents write replay & deadlocks)
       let mutatingCliSpawns = 0;
       const readDeniedHostApi: HostApiBridge = {
         has: () => true,
@@ -1928,7 +1861,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         has: () => true,
         call: async (method) => {
           if (method === "workspace.list") return { workspaces: [{ id: "ws-hung", path: "/home/dev/repo", hostId: "env:HungHost" }] };
-          if (method === "terminal.create") return new Promise(() => {}); // hangs forever -> bounded by createTimeoutMs
+          if (method === "terminal.create") return new Promise(() => {});
           return null;
         },
       };
@@ -1942,7 +1875,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(mutCreateTimeout.error).toContain("timed out");
       expect(mutatingCliSpawns).toBe(0);
 
-      // 5. Windows remote via Host API wraps powershell.exe -EncodedCommand; oversized falls back cleanly
       const winHostCommands: string[] = [];
       const winHostApi: HostApiBridge = {
         has: () => true,
@@ -1980,7 +1912,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(winHostCommands[0]).toMatch(/^powershell\.exe -NoProfile -NonInteractive -EncodedCommand /);
       expect(wrapWindowsHostApiCommand("x".repeat(3_000))).toBeNull();
 
-      // 6. deactivate() / clearSyncTerminals closes active Host API terminals
       let releaseRead!: () => void;
       const deactClosed: string[] = [];
       const slowHostApi: HostApiBridge = {
@@ -2004,7 +1935,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(deactClosed).toContain("hterm-slow");
       activateSyncTerminals();
 
-      // 7. Audit checks: transport failure does NOT trigger redundant `version` probe; empty error model-catalog is NOT cached for 10m
       const remoteArgsSeen: string[][] = [];
       let modelCalls = 0;
       let clockNow = 1_700_000_000_000;
@@ -2031,11 +1961,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(remoteArgsSeen).toEqual([["status", "--all", "--include-policy", "--repo-root", "/r"]]);
       const m1 = (await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" })) as { models: readonly unknown[] };
       expect(m1.models).toHaveLength(0);
-      clockNow += 1_000; // Only 1s later: empty error result must NOT be cached for 10m!
+      clockNow += 1_000;
       const m2 = (await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" })) as { models: readonly unknown[] };
       expect(m2.models).toHaveLength(1);
       expect(modelCalls).toBe(2);
-      clockNow += 5_000; // Non-empty clean result IS cached for 10m
+      clockNow += 5_000;
       await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" });
       expect(modelCalls).toBe(2);
     } finally {
@@ -2052,7 +1982,6 @@ if (args[0] === "worktree" && args[1] === "list") {
 
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-perf-remote-"));
     try {
-      // 1. RC-1: mergeOrcaEnvironmentsIntoHosts backfills runtimeId onto existing host list entries + readOrcaEnvironmentsFile
       const envFile = join(tmpDir, "orca-environments.json");
       writeFileSync(
         envFile,
@@ -2083,7 +2012,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(merged.find((h) => h.hostId === "env:Mini")?.runtimeId).toBe("6236f1ad-6e8f-46c5-9df4-1909f164f083");
       expect(readOrcaEnvironmentsFile(join(tmpDir, "missing.json"))).toEqual([]);
 
-      // 2. RC-1 + workspace.list TTL cache: matches runtime:<runtimeId> when envId !== runtimeId, caches workspace.list, invalidates on invalidatePairedEnvRepos
       let wsListCalls = 0;
       const wsHostApi: HostApiBridge = {
         has: () => true,
@@ -2115,7 +2043,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(wsListCalls).toBe(2);
 
-      // 3. RC-1 canonicalizeWorkspaceHost: maps runtime:<runtimeId> to env:Gcp (not "local")
       const canonicalHandlers = new Map<string, (req?: unknown) => unknown>();
       createPluginWorker({
         v1DbPath: join(tmpDir, "canon.sqlite"),
@@ -2143,7 +2070,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(wsHostRes.hostId).toBe("env:Gcp");
       expect(wsHostRes.repoRoot).toBe("/home/Administrator/orca/workspaces/owlgate/selkie");
 
-      // 4. RC-2: Host API persistent reuse (create -> send -> handle-gone recreate -> write timeout no-replay -> rate_limited retry -> truncation retry -> deactivate timeout bound)
       const makeOkB64 = (nonce: string, version: string) => {
         const b64 = Buffer.from(
           JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version } }),
@@ -2198,7 +2124,6 @@ if (args[0] === "worktree" && args[1] === "list") {
             const all = linesByTid.get(tid) ?? [];
             if (truncateNextRead) {
               truncateNextRead = false;
-              // Drop begin marker to simulate 2000-line scrollback truncation
               return { lines: all.slice(-1), truncated: true };
             }
             return { lines: all, truncated: false };
@@ -2221,7 +2146,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(createCount).toBe(1);
       expect(diags[0]?.mode).toBe("create");
 
-      // Second call reuses existing terminal (mode === "send", 0 new terminal.create)
       rateLimitNextRead = true;
       const secondRun = await runCliOnPairedEnv("ReuseHost", ["version"], {
         hostApi: reuseHostApi,
@@ -2232,9 +2156,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(secondRun.ok).toBe(true);
       expect(createCount).toBe(1);
       expect(diags[1]?.mode).toBe("send");
-      expect(readCalls).toBeGreaterThanOrEqual(3); // retried after rate_limited
+      expect(readCalls).toBeGreaterThanOrEqual(3);
 
-      // Scrollback truncation on read-only send -> evicts terminal and retries once cleanly
       truncateNextRead = true;
       const truncRun = await runCliOnPairedEnv("ReuseHost", ["version"], {
         hostApi: reuseHostApi,
@@ -2246,7 +2169,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(createCount).toBe(2);
       expect(closedIds).toContain("reuse-t-1");
 
-      // Confirmed terminal_not_found on reused handle -> recreates cleanly (even for mutating command)
       failNextSendAsGone = true;
       const recreateRun = await runCliOnPairedEnv("ReuseHost", ["presence", "resting"], {
         hostApi: reuseHostApi,
@@ -2258,7 +2180,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(createCount).toBe(3);
       expect(diags[3]?.mode).toBe("recreate");
 
-      // Mutating command on terminal.sendText timeout -> MUST NOT recreate or fallback to CLI!
       let mutCliSpawns = 0;
       hangNextSend = true;
       const mutTimeout = await runCliOnPairedEnv("ReuseHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
@@ -2270,10 +2191,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(mutTimeout.ok).toBe(false);
       expect(mutTimeout.error).toContain("timed out");
-      expect(createCount).toBe(3); // did NOT recreate!
-      expect(mutCliSpawns).toBe(0); // did NOT replay onto CLI!
+      expect(createCount).toBe(3);
+      expect(mutCliSpawns).toBe(0);
 
-      // One-shot fallback when hostApi.has("terminal.sendText") === false
       const oneShotClosed: string[] = [];
       const oneShotHostApi: HostApiBridge = {
         has: (m) => m !== "terminal.sendText",
@@ -2293,7 +2213,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(osRes.ok).toBe(true);
       expect(oneShotClosed).toEqual(["os-1"]);
 
-      // Deactivate timeout bound: hanging terminal.close resolves well under 2000ms
       const hangCloseApi: HostApiBridge = {
         has: () => true,
         call: async (method, params) => {
@@ -2305,7 +2224,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             return { accepted: true };
           }
           if (method === "terminal.read") return { lines: linesByTid.get("hc-1") ?? [], truncated: false };
-          if (method === "terminal.close") return new Promise(() => {}); // hangs forever
+          if (method === "terminal.close") return new Promise(() => {});
           return null;
         },
       };
@@ -2315,7 +2234,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(Date.now() - tDeact).toBeLessThan(1_000);
       activateSyncTerminals();
 
-      // 5. RC-3: POSIX buildPairedEnvCommand caches _OG_N across commands in the same shell; Windows caches $script:_ogN and fits wrapWindowsHostApiCommand
       const posixCached = buildPairedEnvCommand(["version"], false, { nonce: "a1b2c3d4" });
       expect(posixCached).toContain('[ -z "${_OG_N:-}" ] || [ ! -x "$_OG_N" ]');
       if (process.platform !== "win32") {
@@ -2327,7 +2245,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           'process.stdout.write(JSON.stringify({schema_version:1,ok:true,command:"version",protocol_version:1,data:{version:"1.7.0"}})+"\\n");\n',
           "utf8",
         );
-        // Run two commands in ONE persistent `sh` session; track `find` invocations via a counter wrapper
         const shimBin = join(tmpDir, "shim-bin");
         mkdirSync(shimBin, { recursive: true });
         const findLog = join(tmpDir, "find.log");
@@ -2344,7 +2261,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         const ext2 = extractMarkedCliJson(lines, { nonce: "2222bbbb" });
         expect(ext1.ok).toBe(true);
         expect(ext2.ok).toBe(true);
-        // `find` ran at most ONCE (cold command 1), NEVER on warm command 2!
         const findHits = existsSync(findLog) ? readFileSync(findLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
         expect(findHits).toBeLessThanOrEqual(1);
       }
@@ -2352,7 +2268,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(winCached).toContain("$script:_ogN");
       expect(wrapWindowsHostApiCommand(winCached)).not.toBeNull();
 
-      // 6. RC-4: CLI status --all --include-policy emits globalPolicy, worker finishConfigMutation skips second config show, and persistent storage hydrates across worker restarts
       const globalPolFile = join(tmpDir, "global-policy.yaml");
       writeFileSync(globalPolFile, "enforce: false\n", "utf8");
       const statusOut = handleV1Status(
@@ -2367,7 +2282,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(gpData?.exists).toBe(true);
       expect(gpData?.layer?.enforce).toBe(false);
 
-      // Worker global save reuses snapshot.globalPolicy (no extra config show RPC!) + persists snapshot & model caches across restart
       const sharedStorage = new Map<string, unknown>();
       const remoteCmdsSeen: string[][] = [];
       const makeWorkerWithStorage = () => {
@@ -2427,10 +2341,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       const saveRes = (await w1.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", patch: { enforce: false } })) as { ok: boolean; policy?: { enforce: boolean } };
       expect(saveRes.ok).toBe(true);
       expect(saveRes.policy?.enforce).toBe(false);
-      // Only config set + status --all --include-policy ran (NO redundant config show --scope global!)
       expect(remoteCmdsSeen.map((a) => `${a[0]} ${a[1]}`)).toEqual(["config set", "status --all"]);
 
-      // Restart worker -> cachedOnly immediately serves persisted snapshot and models!
       const w2 = makeWorkerWithStorage();
       const hydratedSnap = (await w2.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { hostId: string; globalPolicy?: { enforce: boolean } } | null;
       expect(hydratedSnap?.hostId).toBe("env:Gcp");
@@ -2439,7 +2351,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(hydratedModels.cached).toBe(true);
       expect(hydratedModels.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
 
-      // 7. RC-5: macOS Orca.app launcher unwrapping via symlink (both Orca Agents helper and MacOS/Orca fallback)
       if (process.platform !== "win32") {
         const appContents = join(realpathSync(tmpDir), "Orca.app", "Contents");
         const binScript = join(appContents, "Resources", "bin", "orca");
@@ -2474,7 +2385,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(macFallback.args).toEqual([DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, "host", "list", "--json"]);
       }
 
-      // 8. Regression checks: cold sendText=null mutating no-replay, sendText rate_limited retry, missing-begin eviction with truncated=false, envId secondary merge, cold runtimeId on v1.presence.set, and storage hydration race
       const envIdMerged = mergeOrcaEnvironmentsIntoHosts(
         [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-id-only" }],
         [{ id: "env-id-only", name: "Gcp-Renamed", runtimeId: "rt-by-env-id" }],
@@ -2501,7 +2411,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         runJson: async () => { coldNullCliSpawns += 1; return { ok: true }; },
       });
       expect(coldNullMut.ok).toBe(false);
-      expect(coldNullCreates).toBe(1); // MUST NOT replay onto one-shot terminal.create({ command })!
+      expect(coldNullCreates).toBe(1);
       expect(coldNullCliSpawns).toBe(0);
 
       let rlSendCreates = 0;
@@ -2552,15 +2462,14 @@ if (args[0] === "worktree" && args[1] === "list") {
       rateLimitNextSend = true;
       const rls2 = await runCliOnPairedEnv("RateLimitSendHost", ["presence", "online"], { hostApi: rlSendApi, runtimeId: "rt-rls", pollIntervalMs: 1 });
       expect(rls2.ok).toBe(true);
-      expect(rlSendCreates).toBe(1); // stayed on warm terminal despite sendText rate_limited!
+      expect(rlSendCreates).toBe(1);
       expect(rlSendHits).toBe(3);
       dropBeginWithoutTruncFlag = true;
       const rls3 = await runCliOnPairedEnv("RateLimitSendHost", ["version"], { hostApi: rlSendApi, runtimeId: "rt-rls", pollIntervalMs: 1 });
       expect(rls3.ok).toBe(true);
-      expect(rlSendCreates).toBe(2); // evicted broken warm terminal and retried cleanly even when truncated=false!
+      expect(rlSendCreates).toBe(2);
       expect(rlClosed).toContain("rls-1");
 
-      // Cold worker v1.presence.set warms runtimeIdByName before remote call via default Host API path
       let sawRuntimeIdOnPresence: string | null = null;
       const coldHostApiHandlers = new Map<string, (req?: unknown) => unknown>();
       createPluginWorker({
@@ -2601,7 +2510,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(coldPresRes.ok).toBe(true);
       expect(sawRuntimeIdOnPresence).toBe("ws-gcp-cold");
 
-      // Storage persistence race: local snapshot finishing BEFORE async storage.get resolves MUST NOT wipe persisted env:Gcp cache!
       const delayedStorage = new Map<string, unknown>(sharedStorage);
       const raceHandlers = new Map<string, (req?: unknown) => unknown>();
       createPluginWorker({
@@ -2628,8 +2536,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(persistedAfterRace?.["local"]).toBeDefined();
       expect(persistedAfterRace?.["env:Gcp"]).toBeDefined();
 
-      // 9. Cache invalidation on terminal.sendText failure/rejected (cached-reuse & cold-create) + buildSnapshotForHost hydration before first-boot failure
-      // 9a. Cached-reuse sendText rejected / threw must invalidate workspace.list cache immediately
       let invWsLookups = 0;
       let invCreateCount = 0;
       let invSendMode: "ok" | "reject" | "throw" = "ok";
@@ -2673,24 +2579,19 @@ if (args[0] === "worktree" && args[1] === "list") {
           return null;
         },
       };
-      // Warm cached terminal (1st workspace.list)
       expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(invWsLookups).toBe(1);
-      // Warm hit reuses workspace.list cache
       expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(invWsLookups).toBe(1);
-      // Cached-reuse sendText returns accepted=false -> recreates terminal AND invalidates workspace.list cache for next call
       invSendMode = "reject";
       expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
       expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(invWsLookups).toBe(2);
-      // Cached-reuse sendText throws -> recreates terminal AND invalidates workspace.list cache for next call
       invSendMode = "throw";
       expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
       expect((await runCliOnPairedEnv("InvCacheHost", ["version"], { hostApi: invApi, runtimeId: "rt-inv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(invWsLookups).toBe(3);
 
-      // 9b. Cold-create sendText rejected & threw must also invalidate workspace.list cache immediately
       let coldInvWsLookups = 0;
       let coldInvCreates = 0;
       let coldInvMode: "reject" | "throw" | "ok" = "reject";
@@ -2726,19 +2627,15 @@ if (args[0] === "worktree" && args[1] === "list") {
           return null;
         },
       };
-      // Cold-create sendText returns accepted=false -> falls back to one-shot AND invalidates workspace.list cache
       expect((await runCliOnPairedEnv("ColdInvHost", ["version"], { hostApi: coldInvApi, runtimeId: "rt-cinv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(coldInvWsLookups).toBe(1);
-      // Cold-create sendText throws -> must re-query workspace.list (2) AND invalidate again
       coldInvMode = "throw";
       expect((await runCliOnPairedEnv("ColdInvHost", ["version"], { hostApi: coldInvApi, runtimeId: "rt-cinv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(coldInvWsLookups).toBe(2);
-      // Next call must re-query workspace.list (3) because previous cold-create throw invalidated the cache
       coldInvMode = "ok";
       expect((await runCliOnPairedEnv("ColdInvHost", ["version"], { hostApi: coldInvApi, runtimeId: "rt-cinv", pollIntervalMs: 1 })).ok).toBe(true);
       expect(coldInvWsLookups).toBe(3);
 
-      // 9c. Cold worker buildSnapshotForHost awaits ensureCacheHydrated() before reading lastGoodSnapshotByHost / knownCliVersion
       const firstBootHandlers = new Map<string, (req?: unknown) => unknown>();
       createPluginWorker({
         v1DbPath: join(tmpDir, "first-boot-hydrate.sqlite"),
@@ -2768,13 +2665,10 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
       expect(firstBootFail.dataStale).toBe(true);
       expect(firstBootFail.hostError).toContain("network offline");
-      // Retained hydrated lastGoodSnapshot from storage instead of losing cliVersion/policy on first-boot failure
       expect(firstBootFail.cliVersion).toBe("1.7.0");
       expect(firstBootFail.policy.source).toBe("global");
       expect(firstBootFail.policy.enforce).toBe(false);
 
-      // 10. Hardening regressions:
-      // 10a. Unreadable/directory repo policy (.owlgate/policy.yaml is a directory) + invalid global policy YAML never crashes `status --all --include-policy`
       const badRepoDir = join(tmpDir, "bad-repo");
       mkdirSync(join(badRepoDir, ".owlgate", "policy.yaml"), { recursive: true });
       const badGlobalPath = join(tmpDir, "bad-global.yaml");
@@ -2794,7 +2688,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(typeof badGlobalPayload?.hashes?.global).toBe("string");
       expect(badGlobalPayload?.hashes?.repo).toBeNull();
 
-      // 10b. Transient `unavailable` / `null` from terminal.sendText NEVER permanently poisons hostApiSendTextUnsupported and NEVER replays write commands
       let transCreates = 0;
       let transSends = 0;
       let transCliSpawns = 0;
@@ -2829,10 +2722,8 @@ if (args[0] === "worktree" && args[1] === "list") {
           return null;
         },
       };
-      // Warm reusable terminal
       expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1 })).ok).toBe(true);
       expect(transCreates).toBe(1);
-      // Transient `unavailable` on write command MUST abort without recreating/replaying AND must not poison sendText
       transSendMode = "unavailable";
       const transWrite = await runCliOnPairedEnv("TransHost", ["presence", "resting"], {
         hostApi: transApi,
@@ -2843,7 +2734,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(transWrite.ok).toBe(false);
       expect(transCreates).toBe(1);
       expect(transCliSpawns).toBe(0);
-      // Cold-create transient `unavailable` on write command MUST also abort without one-shot replay
       const transWriteCold = await runCliOnPairedEnv("TransHost", ["presence", "resting"], {
         hostApi: transApi,
         runtimeId: "rt-tr",
@@ -2851,12 +2741,10 @@ if (args[0] === "worktree" && args[1] === "list") {
         runJson: async () => { transCliSpawns += 1; return { ok: true }; },
       });
       expect(transWriteCold.ok).toBe(false);
-      expect(transCreates).toBe(2); // only the initial empty create; NO one-shot command create!
+      expect(transCreates).toBe(2);
       expect(transCliSpawns).toBe(0);
-      // Transient `null` on read-only falls back for that call only without permanently disabling sendText
       transSendMode = "null";
       expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1 })).ok).toBe(true);
-      // After recovery, terminal.sendText reuse still works (`mode: "send"` on second call, 0 extra creates!)
       transSendMode = "ok";
       const recDiags: RemoteExecDiag[] = [];
       expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1, onExecDiag: (d) => recDiags.push(d) })).ok).toBe(true);
@@ -2865,7 +2753,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(transCreates).toBe(createsAfterFirstRec);
       expect(recDiags[1]?.mode).toBe("send");
 
-      // 10c. listModelsViaOrca after deactivate does NOT fall through to CLI subprocesses
       let deactivatedModelCliCalls = 0;
       await clearSyncTerminals({ close: false, deactivate: true });
       const deactModels = await listModelsViaOrca(
@@ -2878,7 +2765,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(deactivatedModelCliCalls).toBe(0);
       activateSyncTerminals();
 
-      // 10d. finishConfigMutation when post-save buildSnapshotForHost returns dataStale=true never returns stale pre-save globalPolicy
       let staleSaveMode: "reload_ok" | "reload_fail" = "reload_ok";
       let staleSnapshotFail = false;
       const stalePosts: unknown[] = [];
@@ -2936,11 +2822,9 @@ if (args[0] === "worktree" && args[1] === "list") {
         hooks: { on: () => {} },
         storage: { get: async () => null, set: async () => {} },
       });
-      // Seed lastGoodSnapshot with enforce=true, hash=h-old
       await staleHandlers.get("v1.snapshot")!({ hostId: "env:Gcp" });
       staleSnapshotFail = true;
       stalePosts.length = 0;
-      // Case A: post-save snapshot fails (dataStale=true) but direct config show succeeds -> returns fresh h-new / enforce=false!
       const staleSaveOk = (await staleHandlers.get("v1.config.save")!({
         hostId: "env:Gcp",
         scope: "global",
@@ -2952,7 +2836,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(staleSaveOk.policy?.hashes?.global).toBe("h-new");
       expect(staleSaveOk.snapshot?.globalPolicy?.enforce).toBe(false);
       expect(stalePosts).toHaveLength(1);
-      // Case B: BOTH post-save snapshot and config show fail -> omits policy, strips stale globalPolicy, does NOT post stale snapshot!
       staleSaveMode = "reload_fail";
       stalePosts.length = 0;
       const staleSaveDegraded = (await staleHandlers.get("v1.config.save")!({
@@ -2981,7 +2864,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-smoothness-"));
     const prevUserData = process.env["ORCA_USER_DATA_PATH"];
     try {
-      // 1. environmentsConfigFingerprint ignores lastUsedAt/updatedAt and preserves envWorktreeCache across mtime bumps
       process.env["ORCA_USER_DATA_PATH"] = tmpDir;
       const envFile = join(tmpDir, "orca-environments.json");
       const writeEnvs = (lastUsedAt: string, endpoint = "https://gcp.example.com") => {
@@ -3027,7 +2909,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(repos1).toHaveLength(1);
       expect(wtListCalls).toBe(1);
 
-      // Simulate Orca CLI mutating lastUsedAt/updatedAt on disk -> fingerprint MUST stay identical & cache MUST NOT miss!
       writeEnvs("2026-12-08T10:05:30.999Z");
       const fp2 = environmentsConfigFingerprint(envFile);
       expect(fp2).toBe(fp1);
@@ -3035,14 +2916,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(repos2).toHaveLength(1);
       expect(wtListCalls).toBe(1);
 
-      // Real endpoint change -> fingerprint changes and invalidates cache
       writeEnvs("2026-12-08T10:05:30.999Z", "https://gcp-v2.example.com");
       const fp3 = environmentsConfigFingerprint(envFile);
       expect(fp3).not.toBe(fp1);
       await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
       expect(wtListCalls).toBe(2);
 
-      // 2. Raw \r send (omits --enter) on both POSIX and Windows reused terminals
       for (const isWin of [false, true]) {
         clearOrcaEnvCaches();
         await clearSyncTerminals({ close: false });
@@ -3070,7 +2949,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(sendCalls[0]![textIdx + 1]?.endsWith("\r")).toBe(true);
       }
 
-      // 3. Host API silent short-circuit when workspace.list has zero paired host workspaces
       clearOrcaEnvCaches();
       await clearSyncTerminals({ close: false });
       activateSyncTerminals();
@@ -3106,11 +2984,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(shortCircuitLogs.filter((l) => l.level === "warn")).toHaveLength(0);
       expect(shortCircuitLogs.filter((l) => l.level === "info")).toHaveLength(1);
       expect(shortCircuitLogs[0]?.detail).toContain("local:2");
-      // Explicit force re-probes once
       await resolvePairedEnvViaHostApi(localOnlyHostApi, "GcpSc", null, 5_000, { force: true });
       expect(localOnlyWsListCalls).toBe(2);
 
-      // 4. worktreeHostIndex:v1 distinguishes colliding local & Mini paths by repoId UUID, recognizes brand-new worktrees in <1ms, guards unresolved remote paths, and never leaks remote path into local snapshot
       const storage = new Map<string, unknown>();
       const localRealDir = join(tmpDir, "local-repo");
       mkdirSync(localRealDir, { recursive: true });
@@ -3178,7 +3054,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           set: async (k, v) => { storage.set(k, v); },
         },
       });
-      // Wait for startup warmup
       await new Promise((r) => setTimeout(r, 30));
 
       const persistedIdx = storage.get("worktreeHostIndex:v1") as {
@@ -3188,17 +3063,14 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
       expect(persistedIdx.byRepoId["gcp-uuid"]).toBe("env:Gcp");
       expect(persistedIdx.byRepoId["mini-uuid"]).toBe("env:Mini");
-      // Colliding /Users/lin/orca/workspaces/owlgate/main MUST NOT be in byPath!
       expect(persistedIdx.byPath["/Users/lin/orca/workspaces/owlgate/main"]).toBeUndefined();
 
-      // Focusing Mini workspace with SAME path as local resolves to env:Mini via repoId/worktreeId
       focusedWs = { workspaceId: "mini-uuid::/Users/lin/orca/workspaces/owlgate/main", displayName: "Mini Main" };
       const miniRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; worktreePath?: string | null; displayName?: string | null };
       expect(miniRes.hostId).toBe("env:Mini");
       expect(miniRes.worktreePath).toBe("/Users/lin/orca/workspaces/owlgate/main");
       expect(miniRes.displayName).toBe("Mini Main");
 
-      // Brand-new worktree in known Gcp repo resolves in <1ms via byRepoId WITHOUT refreshing worktree list
       const beforeNewWtCalls = gcpListWtCalls;
       focusedWs = { workspaceId: "gcp-uuid::/home/Administrator/orca/workspaces/owlgate/horseshoe", displayName: "horseshoe" };
       const newWtRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; worktreePath?: string | null };
@@ -3206,11 +3078,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(newWtRes.worktreePath).toBe("/home/Administrator/orca/workspaces/owlgate/horseshoe");
       expect(gcpListWtCalls).toBe(beforeNewWtCalls);
 
-      // Remote path NEVER leaks into local snapshot repoRoot when focused on Gcp
       const localSnap = (await handlers.get("v1.snapshot")!({ hostId: "local" })) as { repoRoot: string | null };
       expect(localSnap.repoRoot).not.toBe("/home/Administrator/orca/workspaces/owlgate/horseshoe");
 
-      // Unknown brand-new remote repo (non-existent locally) returns unresolved: true (NEVER "local"), then background refresh pushes v1.workspaceHost.changed!
       posted.length = 0;
       gcpWorktrees = [
         ...gcpWorktrees,
@@ -3224,7 +3094,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       const resolvedPush = posted.find((p) => p.event === "v1.workspaceHost.changed" && (p.payload as { hostId?: string }).hostId === "env:Gcp");
       expect(resolvedPush).toBeDefined();
 
-      // 4b. Paired worktree whose explicit w.repoId differs from the `::` prefix in w.id still indexes the `::` prefix for <1ms brand-new sibling worktree lookup
       const parsedMixedRepoId = await listPairedEnvWorktreesAsync(
         "MixedRepoHost",
         "orca",
@@ -3252,7 +3121,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(mixedAfter.hostId).toBe("env:Gcp");
       expect(mixedAfter.worktreePath).toBe("/home/dev/alt/wt2");
 
-      // 5. Config write coalescing + written.hash chaining (0 self-conflicts) + in-place snapshot update (0 extra status --all) + real external conflict + presence/pause coalescing
       let nowMs = Date.parse("2026-12-08T12:00:00.000Z");
       const writeHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const remoteCmdLog: string[][] = [];
@@ -3372,17 +3240,15 @@ if (args[0] === "worktree" && args[1] === "list") {
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // Prime env:Gcp snapshot + verify Freshness TTL (maxAgeMs=45_000 -> 0 remote calls within 45s)
       await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp" });
       expect(statusCount).toBe(1);
       nowMs += 20_000;
       await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 45_000 });
       expect(statusCount).toBe(1);
-      nowMs += 30_000; // total 50s > 45s
+      nowMs += 30_000;
       await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 45_000 });
       expect(statusCount).toBe(2);
 
-      // Fire 3 concurrent saves all starting with H1 -> coalesces #2 & #3, chains H2, 0 self-conflicts, 0 extra status calls!
       const pSave1 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { enforce: false } });
       await new Promise((r) => setImmediate(r));
       const pSave2 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { review: { max_rounds: 7 } } });
@@ -3390,22 +3256,20 @@ if (args[0] === "worktree" && args[1] === "list") {
       releaseFirstSave!();
       const [res1, res2, res3] = (await Promise.all([pSave1, pSave2, pSave3])) as Array<{ ok: boolean; conflict?: boolean; policy?: { hashes?: { global: string | null }; review: { max_rounds: number; arbitrate_after: number } } }>;
       expect([res1?.ok, res2?.ok, res3?.ok]).toEqual([true, true, true]);
-      expect(saveCallSeq).toBe(2); // Coalesced 3 saves into 2 remote writes!
-      expect(statusCount).toBe(2); // 0 extra status --all calls!
+      expect(saveCallSeq).toBe(2);
+      expect(statusCount).toBe(2);
       expect(res3?.policy?.hashes?.global).toBe("H3");
       expect(res3?.policy?.review.max_rounds).toBe(7);
       expect(res3?.policy?.review.arbitrate_after).toBe(2);
       const setCmds = remoteCmdLog.filter((c) => c[0] === "config" && c[1] === "set");
       expect(setCmds[0]).toContain("H1");
-      expect(setCmds[1]).toContain("H2"); // Chained written.hash!
+      expect(setCmds[1]).toContain("H2");
 
-      // External conflict is STILL intercepted!
       serverHash = "H-EXTERNAL";
       const extConflict = (await writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H3", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean };
       expect([extConflict.ok, extConflict.conflict]).toEqual([false, true]);
-      expect(statusCount).toBe(2); // Conflict reloaded via lightweight config show, not full status!
+      expect(statusCount).toBe(2);
 
-      // Presence coalescing (resting -> online -> resting -> online => 2 remote calls, 0 extra status calls)
       const pPres1 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" });
       await new Promise((r) => setImmediate(r));
       const pPres2 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" });
@@ -3415,10 +3279,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       const presResults = (await Promise.all([pPres1, pPres2, pPres3, pPres4])) as Array<{ ok: boolean; snapshot?: { presence: string } }>;
       expect(presResults.every((r) => r.ok)).toBe(true);
       expect(presenceCallSeq).toBe(2);
-      expect(statusCount).toBe(2); // 0 extra status --all!
+      expect(statusCount).toBe(2);
       expect(presResults[3]?.snapshot?.presence).toBe("online");
 
-      // Pause coalescing (true -> false -> true => final matches #1, ONLY 1 remote call, 0 extra status calls!)
       const pPause1 = writeHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", paused: true });
       await new Promise((r) => setImmediate(r));
       const pPause2 = writeHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", paused: false });
@@ -3427,12 +3290,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       const pauseResults = (await Promise.all([pPause1, pPause2, pPause3])) as Array<{ ok: boolean; snapshot?: { paused: boolean } }>;
       expect(pauseResults.every((r) => r.ok)).toBe(true);
       expect(pauseCallSeq).toBe(1);
-      expect(statusCount).toBe(2); // 0 extra status --all!
+      expect(statusCount).toBe(2);
       expect(pauseResults[2]?.snapshot?.paused).toBe(true);
 
-      // 6. Regression: 3-stage burst hash chaining (Save #3 arriving during Save #2 with original H1),
-      //    mid-burst conflict propagation (Save #3 receives conflict, NOT Save #1's ok:true),
-      //    unset serializing behind in-flight save, and promote dropping stale globalPolicy!
       const regHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const regEventLog: string[] = [];
       let regHash = "RH1";
@@ -3549,22 +3409,20 @@ if (args[0] === "worktree" && args[1] === "list") {
       await regHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
       expect(regStatusCount).toBe(1);
 
-      // 3-stage burst: Save #1 (RH1), Save #2 queued (RH1), release #1 -> Save #2 starts (RH2); while #2 in flight, Save #3 arrives STILL with RH1 + concurrent unset waits for lane idle!
       const b1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { enforce: false } });
       await new Promise((r) => setImmediate(r));
       const b2 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { review: { max_rounds: 7 } } });
       const bUnset = regHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", keys: ["enforce"], expectHash: "RH4" });
-      saveGates.shift()!(); // Finish Save #1 -> Save #2 starts
+      saveGates.shift()!();
       await new Promise((r) => setTimeout(r, 10));
       const b3 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { review: { arbitrate_after: 2 } } });
-      saveGates.shift()!(); // Finish Save #2 -> Save #3 starts (must chain RH3, NOT self-conflict on RH1!)
+      saveGates.shift()!();
       await new Promise((r) => setTimeout(r, 10));
-      saveGates.shift()!(); // Finish Save #3 -> unset runs AFTER Save #3
+      saveGates.shift()!();
       const [br1, br2, br3, brUnset] = (await Promise.all([b1, b2, b3, bUnset])) as Array<{ ok: boolean; conflict?: boolean }>;
       expect([br1?.ok, br2?.ok, br3?.ok, brUnset?.ok]).toEqual([true, true, true, true]);
       expect(regEventLog.indexOf("unset")).toBeGreaterThan(regEventLog.indexOf("save-end-3:RH4"));
 
-      // Promote on paired host omits stale globalPolicy (prevents stale fields with new global hash!) with 0 extra status calls
       const promRes = (await regHandlers.get("v1.config.promote")!({
         hostId: "env:Gcp",
         repoRoot: "/home/dev/owlgate",
@@ -3576,17 +3434,16 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(promRes.snapshot?.globalPolicy).toBeUndefined();
       expect(regStatusCount).toBe(1);
 
-      // Mid-burst conflict: Save #1 succeeds, Save #2 hits conflict while Save #3 is queued -> Save #3 MUST get conflict (NOT Save #1's ok:true!)
       regSaveIdx = 0;
       regHash = "RH-BASE";
       injectConflictBeforeSave2 = true;
       const c1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { enforce: false } });
       await new Promise((r) => setImmediate(r));
       const c2 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { review: { max_rounds: 9 } } });
-      saveGates.shift()!(); // Finish #1 (ok: true) -> #2 starts
+      saveGates.shift()!();
       await new Promise((r) => setTimeout(r, 10));
       const c3 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { review: { max_rounds: 10 } } });
-      saveGates.shift()!(); // Finish #2 (conflict: true) -> #3 must also receive conflict: true!
+      saveGates.shift()!();
       const [cr1, cr2, cr3] = (await Promise.all([c1, c2, c3])) as Array<{ ok: boolean; conflict?: boolean }>;
       expect(cr1?.ok).toBe(true);
       expect([cr2?.ok, cr2?.conflict]).toEqual([false, true]);
@@ -3602,7 +3459,6 @@ if (args[0] === "worktree" && args[1] === "list") {
 
   it("discovers paired host scopes at Orca project granularity via project.list, project setups CLI, and collapsed worktrees", async () => {
     clearOrcaEnvCaches();
-    // 1. Primary: Host API project.list returns 1 entry per project (ignoring hidden & other hosts)
     let projectListCalls = 0;
     const hostApiWithProjects = {
       has: (m: string) => m === "project.list" || m === "workspace.list",
@@ -3630,14 +3486,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
       { path: "/home/dev/workspace/owlgate", name: "owlgate" },
     ]);
-    // TTL cache avoids duplicate project.list calls
     await listPairedEnvReposAsync("Gcp", "orca", async () => ({}), {
       hostApi: hostApiWithProjects,
       runtimeId: "rt-gcp",
     });
     expect(projectListCalls).toBe(1);
 
-    // 2. CLI fallback: orca project setups --environment Gcp returns 1 entry per project
     const fromCliSetups = await listPairedEnvReposAsync(
       "Gcp",
       "orca",
@@ -3662,7 +3516,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/home/dev/workspace/owlgate", name: "owlgate" },
     ]);
 
-    // 3. Legacy CLI fallback: collapses 3 worktrees of matrix-script into 1 project preferring isMainWorktree
     clearOrcaEnvCaches();
     const fromCollapsedWts = await listPairedEnvReposAsync(
       "Gcp",
@@ -3694,7 +3547,6 @@ if (args[0] === "worktree" && args[1] === "list") {
   });
 
   it("F2: collapseWorktreesToProjects unifies repoId main + projectId child, separates distinct same-name ID-less repos, and collapses linked local worktrees", () => {
-    // 1. Main row carries only repoId + displayName="main" while child carries repoId + projectId + project="owlgate"
     const unified = collapseWorktreesToProjects([
       {
         id: "repo-1::main",
@@ -3720,7 +3572,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       },
     ]);
 
-    // 2. Two distinct ID-less repos with the same leaf/name stay separate and get disambiguated labels
     const sameName = collapseWorktreesToProjects([
       { path: "/owner-a/api", name: "api" },
       { path: "/owner-b/api", name: "api" },
@@ -3730,7 +3581,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/owner-b/api", name: "api (owner-b)" },
     ]);
 
-    // 3. Local resolvePrimaryRoot collapses custom-path linked child into primary checkout
     const byPrimary = collapseWorktreesToProjects(
       [
         { path: "/repos/app", name: "app" },
@@ -3780,7 +3630,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       },
     });
 
-    // 1. Paired snapshot with active covered child inheriting primary -> 1 option pointing to /repos/app (no duplicate `fix`)
     const snapInherited = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
       hosts,
@@ -3794,7 +3643,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/fix"], hasOverride: true },
     ]);
 
-    // 2. Paired snapshot where active child owns its OWN policy -> 1 option bound to child, with primary in aliasPaths
     const snapChildOwned = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
       hosts,
@@ -3808,7 +3656,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/worktrees/app/fix", name: "app", aliasPaths: ["/repos/app"], hasOverride: true },
     ]);
 
-    // 3. Unrelated active standalone repo is preserved alongside projects
     const withStandalone = reconcileActiveRepoIntoProjects(baseProject, "/other/standalone", {
       activeRepoOverride: false,
     });
@@ -3817,7 +3664,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { name: "app", path: "/repos/app" },
     ]);
 
-    // 4. Local buildV1PanelSnapshot with real git primary + linked child both having different .owlgate/policy.yaml files
     const dir = mkdtempSync(join(tmpdir(), "owlgate-f1-case-b-"));
     try {
       const primary = join(dir, "app");
@@ -3865,7 +3711,6 @@ if (args[0] === "worktree" && args[1] === "list") {
   });
 
   it("F4: authoritative project.list returning only hidden projects does not fall back to workspace.list, while Host API <1.7 falls back", async () => {
-    // 1. Paired host: project.list returns only hidden projects -> [] with 0 workspace.list calls
     clearOrcaEnvCaches();
     let workspaceListCalls = 0;
     const allHiddenHostApi: HostApiBridge = {
@@ -3892,10 +3737,8 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(pairedHiddenMeta.repos).toEqual([]);
     expect(pairedHiddenMeta.hiddenPaths).toContain("/remote/secret");
-    // workspace.list may be queried strictly to collect hidden child workspaces, never to repopulate visible repos
     expect(workspaceListCalls).toBeLessThanOrEqual(1);
 
-    // 2. Local host: project.list returns only hidden projects -> repos stays [] (active hidden workspace not re-added)
     const dir = mkdtempSync(join(tmpdir(), "owlgate-f4-hidden-"));
     try {
       const fake = createFakeOrca({
@@ -3921,7 +3764,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(hiddenSnap.repos).toEqual([]);
 
-      // 3. Host API < 1.7 (host.has("project.list") === false) still falls back to collapsed workspace.list
       fake.api.host.has = (m) => m !== "project.list";
       fake.api.host.call = async (method, params) => {
         if (method === "workspace.list") {
@@ -3947,7 +3789,6 @@ if (args[0] === "worktree" && args[1] === "list") {
   });
 
   it("F4/F5/F6/F7/F8 (rev-113f247c): isolates paired aliases per host on cold/warm cache, excludes hidden scopes incl. Windows, prefers confirmed primary & repoId/isMainWorktree, keeps projects/<owner> separate, and preserves invalid child ownership", async () => {
-    // F4: Cold cache & cross-host isolation in listPairedEnvReposWithMetaAsync + buildPairedEnvSnapshot
     clearOrcaEnvCaches();
     const multiHostApi: HostApiBridge = {
       has: (m) => m === "project.list" || m === "workspace.list",
@@ -3982,7 +3823,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/repos/app", name: "app", aliasPaths: ["/branches/feature"] },
     ]);
     expect(coldMeta.hiddenPaths).toEqual(expect.arrayContaining(["/remote/secret", "/remote/secret-wt"]));
-    // Warm cache second call produces the exact same host-isolated alias list (never includes /local/unrelated)
     const warmMeta = await listPairedEnvReposWithMetaAsync("Gcp", "orca", async () => ({}), {
       hostApi: multiHostApi,
       runtimeId: "rt-gcp",
@@ -4020,7 +3860,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       },
     });
 
-    // Cold-cache paired snapshot with nonstandard active child /branches/feature -> 1 project option, no duplicate
     clearOrcaEnvCaches();
     const pairedSnap = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
@@ -4036,7 +3875,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/repos/app", name: "app", aliasPaths: ["/branches/feature"], hasOverride: true },
     ]);
 
-    // F5: Paired hidden active child /remote/secret-wt is excluded, while unrelated visible active /remote/standalone stays selectable
     clearOrcaEnvCaches();
     const hiddenOnlyApi: HostApiBridge = {
       has: (m) => m === "project.list" || m === "workspace.list",
@@ -4079,7 +3917,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(pairedVisibleStandalone.repos.map((r) => r.path)).toEqual(["/remote/standalone"]);
 
-    // F5 (round 2): Opaque paired child (no projectId/project in workspace.list) whose remote status reports layers.repo under hidden /repos/app -> excluded & added to hiddenRepoPaths
     clearOrcaEnvCaches();
     const opaqueHiddenApi: HostApiBridge = {
       has: (m) => m === "project.list" || m === "workspace.list",
@@ -4130,7 +3967,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(pairedOpaqueUnrelated.repos.map((r) => r.path)).toEqual(["/other/unrelated"]);
 
-    // F11: Visible nested git project /repos/team/api inside hidden folder /repos/team with its own policy stays out of hiddenRepoPaths and keeps its own scope
     clearOrcaEnvCaches();
     const nestedVisibleApi: HostApiBridge = {
       has: (m) => m === "project.list" || m === "workspace.list",
@@ -4172,7 +4008,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     ]);
     expect(nestedVisibleSnap.hiddenRepoPaths).toEqual(["/repos/team"]);
 
-    // F12: Windows UNC hidden root \\fs\projects\team with opaque child inheriting \\fs\projects\team\.owlgate\policy.yaml
     clearOrcaEnvCaches();
     const uncHiddenApi: HostApiBridge = {
       has: (m) => m === "project.list" || m === "workspace.list",
@@ -4216,7 +4051,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect.arrayContaining(["\\\\fs\\projects\\team", "\\\\fs\\worktrees\\team\\fix"]),
     );
 
-    // F5 local Windows path normalization: C:\Repos\Secret (hidden) vs active c:/repos/secret
     const winDir = mkdtempSync(join(tmpdir(), "owlgate-f5-win-"));
     try {
       const fakeWin = createFakeOrca({ workspaces: [{ id: "ws-w", path: "c:/repos/secret" }], activeWorkspaceId: "ws-w" });
@@ -4240,7 +4074,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(winDir, { recursive: true, force: true });
     }
 
-    // F6: Confirmed primary checkout beats shorter custom child /tmp/f; opaque workspace IDs preserve explicit repoId & isMainWorktree
     const primaryWins = collapseWorktreesToProjects(
       [
         { path: "/tmp/f", name: "f" },
@@ -4252,7 +4085,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/home/dev/source/app", name: "app", aliasPaths: ["/tmp/f"] },
     ]);
 
-    // F10: Mixed-metadata rows (ID-bearing primary + opaque child whose Git primary matches) merge into 1 entry regardless of order
     const mixedForward = collapseWorktreesToProjects(
       [
         { id: "ws-main", path: "/home/dev/source/app", projectId: "P", project: "app" },
@@ -4319,7 +4151,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(opaqueDir, { recursive: true, force: true });
     }
 
-    // F7: Distinct ID-less checkouts under /projects/<owner> stay separate, while /workspaces/<proj>/<wt> still collapse
     expect(
       collapseWorktreesToProjects([
         { path: "/projects/team/api", name: "api" },
@@ -4338,7 +4169,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/workspaces/team/wt-1", name: "team", aliasPaths: ["/workspaces/team/wt-2"] },
     ]);
 
-    // F8: Invalid branch-local policy (ok: false, source: "repo", path: child) keeps sole option bound to child, while legacy error retains primary fallback
     const baseProjectsF8 = [{ path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/feat"] }];
     const snapInvalidChild = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
@@ -4409,7 +4239,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       },
     });
 
-    // F3 (a): Hidden /repos/secret + opaque workspace /worktrees/secret/fix (no projectId/project) with child-local policy OR no repo policy -> excluded!
     clearOrcaEnvCaches();
     const bucketApi: HostApiBridge = {
       has: (m) => m === "project.list" || m === "workspace.list",
@@ -4472,7 +4301,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect.arrayContaining(["/repos/secret", "/worktrees/secret/fix"]),
     );
 
-    // F3 (b): Visible primary /repos/api active -> inactive opaque child /worktrees/api/prior is present in aliasPaths; ambiguous /worktrees/dup/wt is NOT guessed onto either dup project
     const visibleApiSnap = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
       hosts,
@@ -4487,7 +4315,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     expect(apiOpt?.aliasPaths).toContain("/worktrees/api/prior");
     expect(visibleApiSnap.repos.filter((r) => r.name.startsWith("dup")).every((r) => !r.aliasPaths?.includes("/worktrees/dup/wt"))).toBe(true);
 
-    // Unrelated active repo stays selectable
     const unrelatedSnap = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
       hosts,
@@ -4500,7 +4327,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(unrelatedSnap.repos.map((r) => r.path)).toContain("/other/standalone");
 
-    // F3 (c) & F4: Paired CLI project-setups fallback preserves worktree aliases & filters kind=folder
     clearOrcaEnvCaches();
     const cliMeta = await listPairedEnvReposWithMetaAsync("Gcp", "orca", async (_bin, args) => {
       if (args[0] === "project" && args[1] === "setups") {
@@ -4532,7 +4358,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     ]);
     expect(cliMeta.hiddenPaths).toContain("/tmp/notes");
 
-    // F4: Local real filesystem test with visible durable folder outside Git, folder nested inside a Git repo, and real Git project alongside it
     const dir = mkdtempSync(join(tmpdir(), "owlgate-f4-folders-"));
     try {
       const outsideFolder = join(dir, "plain-notes");
@@ -4585,7 +4410,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(snapWithOutsideActive.repos.map((r) => r.path)).toEqual([realGit]);
       expect(snapWithOutsideActive.hiddenRepoPaths).toEqual(expect.arrayContaining([realOutside, realNested]));
 
-      // Paired F4: visible folder outside Git + folder nested inside Git repo cannot be reinserted on active reconciliation
       clearOrcaEnvCaches();
       const pairedFolderApi: HostApiBridge = {
         has: (m) => m === "project.list" || m === "workspace.list",
@@ -4629,7 +4453,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(pairedNestedSnap.repos.map((r) => r.path)).toEqual(["/repos/git-app"]);
       expect(pairedNestedSnap.hiddenRepoPaths).toEqual(expect.arrayContaining(["/tmp/notes", "/repos/git-app/subdir"]));
 
-      // F3 (round 2a): Paired CLI project-setups with ALL setups hidden propagates worktree child aliases into hiddenPaths so child never becomes selectable
       clearOrcaEnvCaches();
       const hiddenCliMeta = await listPairedEnvReposWithMetaAsync("Gcp", "orca", async (_bin, args) => {
         if (args[0] === "project" && args[1] === "setups") {
@@ -4663,7 +4486,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(hiddenCliReconciled).toEqual([]);
 
-      // F3 (round 2b): Visible + hidden same-name projects ("dup") preserve ambiguity through final reconciliation so opaque /worktrees/dup/fix cannot replace /repos/org-a/dup
       clearOrcaEnvCaches();
       const visibleHiddenDupApi: HostApiBridge = {
         has: (m) => m === "project.list" || m === "workspace.list",
@@ -4702,7 +4524,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(dupSnap.repos.find((r) => r.name === "dup")?.path).toBe("/repos/org-a/dup");
 
-      // F4 (round 2): project.list unavailable, working workspace.list with 1 Git root + 1 nested folder + 1 outside-Git folder, backed by real CLI status & config semantics
       clearOrcaEnvCaches();
       const wsOnlyApi: HostApiBridge = {
         has: (m) => m === "workspace.list",
@@ -4738,7 +4559,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(wsFallbackSnap.hiddenRepoPaths).toEqual(expect.arrayContaining([realNested, realOutside]));
       }
 
-      // Neither nested folder nor outside-Git folder can target ancestor realGit through remote/CLI save, unset, or promote, or local scope mutations
       const ancestorPolicyPath = join(realGit, ".owlgate", "policy.yaml");
       mkdirSync(join(realGit, ".owlgate"), { recursive: true });
       writeFileSync(ancestorPolicyPath, "review:\n  max_rounds: 6\n", "utf8");
@@ -4758,7 +4578,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
       expect(readFileSync(ancestorPolicyPath, "utf8")).toBe(beforeAncestorRaw);
 
-      // F5 & F6 (rev-a8962f39): linked worktree located inside primary checkout (<primary>/.worktrees/feature) with no local override stays visible, and remote root probe is cached across uncached snapshots
       const nestedWtPath = join(realGit, ".worktrees", "feature");
       mkdirSync(join(realGit, ".worktrees"), { recursive: true });
       execFileSync("git", ["worktree", "add", "-b", "feat/nested-wt", nestedWtPath], { cwd: realGit, stdio: "ignore" });
@@ -4793,7 +4612,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(nestedWtSnap1.repos.map((r) => r.path)).toEqual(expect.arrayContaining([realUnrelated, realNestedWt]));
       expect(configPathProbes).toBe(1);
 
-      // Second uncached snapshot reuses cached root probe (0 additional config path round trips)
       clearOrcaEnvCaches();
       const nestedWtSnap2 = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
@@ -4804,7 +4622,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(nestedWtSnap2.repos.map((r) => r.path)).toEqual(expect.arrayContaining([realUnrelated, realNestedWt]));
       expect(configPathProbes).toBe(1);
 
-      // F7 (rev-a8962f39): legacy v1.8.0 remote CLI omitting repoRoot from `config path` still filters inactive nested subfolder /projects/app/docs while keeping /projects/app/.worktrees/feature visible
       clearOrcaEnvCaches();
       clearRemoteRootProbeCache();
       const legacyV180WsApi: HostApiBridge = {
@@ -4885,7 +4702,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       },
     });
 
-    // Unassociated custom-path child /branches/fix inheriting /repos/app/.owlgate/policy.yaml collapses into /repos/app (1 option)
     const childSnap = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
       hosts,
@@ -4899,7 +4715,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       { path: "/repos/app", name: "app", aliasPaths: ["/branches/fix"], hasOverride: true },
     ]);
 
-    // Unrelated active repo /repos/other with its own policy stays separate alongside /repos/app
     const unrelatedSnap = await buildPairedEnvSnapshot("Gcp", {
       hostId: "env:Gcp",
       hosts,
@@ -4950,7 +4765,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       const prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPath;
       try {
-        // 1. LOCAL host: active workspace is A's child; select B, refresh & save B, push update, then save A -> A still targets child, primary byte-identical
         const localFake = createFakeOrca({
           activeWorkspaceId: "ws-a-child",
           workspaces: [
@@ -4969,7 +4783,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         const initLocal = (await localFake.handlers.get("v1.snapshot")!({ hostId: "local" })) as V1PanelSnapshot;
         expect(initLocal.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
 
-        // Refresh even if someone passes B as repoRoot, and save B -> A MUST still target projAChild
         const afterRefreshWithB = (await localFake.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: projB, force: true })) as V1PanelSnapshot;
         expect(afterRefreshWithB.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
 
@@ -4982,7 +4795,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(saveBLocal.ok).toBe(true);
         expect(saveBLocal.snapshot?.repos.filter((r) => r.name === "proj-a").map((r) => r.path)).toEqual([projAChild]);
 
-        // Now save A using the option returned by snapshot -> edits A's child; A's primary stays byte-identical
         const aTargetAfterB = saveBLocal.snapshot!.repos.find((r) => r.name === "proj-a")!.path;
         expect(aTargetAfterB).toBe(projAChild);
         const saveALocal = (await localFake.handlers.get("v1.config.save")!({
@@ -4995,7 +4807,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(readFileSync(aChildPol, "utf8")).toContain("max_rounds: 10");
         expect(readFileSync(aPrimaryPol, "utf8")).toBe(aPrimaryOrig);
 
-        // 2. PAIRED host: active workspace is A's child on env:Gcp; save B & refresh -> A still targets projAChild; save A keeps A's primary byte-identical
         const cliEnv = { OWLGATE_GLOBAL_POLICY_PATH: globalPath, OWLGATE_V1_DB_PATH: dbPath };
         const runRealRemote: NonNullable<RemoteHostOps["runRemote"]> = async (_env, args) => {
           const res = await runCli([...args, "--json"], { cwd: dir, env: cliEnv });
@@ -5060,7 +4871,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(readFileSync(aChildPol, "utf8")).toContain("max_rounds: 11");
         expect(readFileSync(aPrimaryPol, "utf8")).toBe(aPrimaryOrig);
 
-        // 3. F2 on BOTH local and paired workers: matching primary & child bytes -> delete child -> guarded save/unset/promote ALL conflict and preserve primary bytes
         writeFileSync(aChildPol, aPrimaryOrig, "utf8");
         const childShowLocal = (await localFake.handlers.get("v1.config.show")!({
           hostId: "local",
@@ -5188,7 +4998,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       });
 
-      // Flush initial startup workspace.list call
       await new Promise((r) => setTimeout(r, 10));
       while (wsListGates.length > 0) wsListGates.shift()!();
       await new Promise((r) => setTimeout(r, 10));
@@ -5197,14 +5006,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(wsChangedHandlers.length).toBe(1);
       const triggerWsChanged = wsChangedHandlers[0]!;
 
-      // Event #1 starts (old local workspace) and blocks on workspace.list gate[0]
       activeWsId = "loc-repo::/tmp/local-old";
       const ev1 = Promise.resolve(triggerWsChanged());
       await new Promise((r) => setTimeout(r, 10));
       expect(wsListGates.length).toBe(1);
       const gate1 = wsListGates.shift()!;
 
-      // Event #2 starts (newer env:Gcp workspace) and resolves BEFORE Event #1!
       activeWsId = "gcp-repo::/home/dev/wt-new";
       const ev2 = Promise.resolve(triggerWsChanged());
       await new Promise((r) => setTimeout(r, 10));
@@ -5220,7 +5027,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         workspaceId: "gcp-repo::/home/dev/wt-new",
       });
 
-      // Now Event #1 finally unblocks -> MUST NOT emit stale local workspaceHost.changed!
       activeWsId = "loc-repo::/tmp/local-old";
       gate1();
       await ev1;
@@ -5266,7 +5072,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
       writeEnvs("2026-12-08T10:00:00.000Z");
 
-      // 1. CLI `project setups` + `worktree list` cached across lastUsedAt changes (0 extra subprocesses!), invalidated on endpoint change or invalidatePairedEnvRepos
       let setupCalls = 0;
       let wtCalls = 0;
       let onWorktreesCalls = 0;
@@ -5306,7 +5111,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(wtCalls).toBe(1);
       expect(onWorktreesCalls).toBe(1);
 
-      // Mutate lastUsedAt only -> 0 extra subprocesses and onWorktrees still notified!
       writeEnvs("2026-12-08T10:05:00.000Z");
       const meta2 = await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson, {
         onWorktrees: () => {
@@ -5318,19 +5122,16 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(wtCalls).toBe(1);
       expect(onWorktreesCalls).toBe(2);
 
-      // Explicit invalidation (manual force refresh) re-runs both
       invalidatePairedEnvRepos("Gcp");
       await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson);
       expect(setupCalls).toBe(2);
       expect(wtCalls).toBe(2);
 
-      // Real endpoint change changes fingerprint and invalidates setups cache
       writeEnvs("2026-12-08T10:06:00.000Z", "https://gcp-v2.example.com");
       await listPairedEnvReposWithMetaAsync("Gcp", "orca", runJson);
       expect(setupCalls).toBe(3);
       expect(wtCalls).toBe(3);
 
-      // 2. Host API local-only project.list short-circuits, and authoritative paired project.list forwards onWorktrees
       clearOrcaEnvCaches();
       let localOnlyProjCalls = 0;
       const localOnlyHostApi: HostApiBridge = {
@@ -5372,7 +5173,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(receivedHostApiWts).toBe(1);
 
-      // 3. Worker in-place policy updates: empty string hash -> null (not ""), and global save invalidates lastGoodByHostRepo AFTER decorateSnapshot
       const basePolicyObj = {
         version: 1,
         enforce: true,
@@ -5474,7 +5274,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       })(fakeWorker.api);
 
       await fakeWorker.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
-      // Unset returning empty string hash "" must normalize to null (not "")
       const unsetRes = (await fakeWorker.handlers.get("v1.config.unset")!({
         hostId: "env:Gcp",
         scope: "repo",
@@ -5485,7 +5284,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(unsetRes.ok).toBe(true);
       expect(unsetRes.policy?.hashes?.repo).toBeNull();
 
-      // Re-seed repo snapshot, then save global enforce=false -> lastGoodByHostRepo must NOT keep stale repo cache
       await fakeWorker.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate", force: true });
       const globalSaveRes = (await fakeWorker.handlers.get("v1.config.save")!({
         hostId: "env:Gcp",
@@ -5494,7 +5292,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         patch: { enforce: false },
       })) as V1ActionResult;
       expect(globalSaveRes.ok).toBe(true);
-      // Repo-specific maxAgeMs cache must have been invalidated after global save (triggers fresh fetch if requested with maxAgeMs)
       const cachedSnapAfterGlobal = (await fakeWorker.handlers.get("v1.snapshot")!({
         hostId: "env:Gcp",
         repoRoot: "/home/dev/owlgate",
@@ -5521,7 +5318,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     process.env["OWLGATE_GLOBAL_POLICY_PATH"] = join(xdgDir, "owlgate", "policy.yaml");
 
     try {
-      // --- Part 1: Paired host lane (global scope H1/H1/H0 + repo scope H1/H1/H0 + repo scope differing expectPath P1/P1/P2) ---
       const pairedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const remoteSetLog: Array<{ scope: string; expectHash?: string; expectPath?: string; patch: Record<string, unknown> }> = [];
       let releaseFirstRemoteSave: (() => void) | null = null;
@@ -5707,7 +5503,6 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
 
-      // 1a. Paired global lane: overlapping H1 / H1 / H0 -> H1 & H1 chain and succeed, H0 rejected with conflict, newer data survives!
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
       const pg1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH1", patch: { enforce: false } });
@@ -5721,7 +5516,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(gPolicy.review.max_rounds).toBe(7);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["GH1", "GH2", "GH0"]);
 
-      // 1b. Paired repo lane: overlapping H1 / H1 / H0 with matching expectPath -> H1 & H1 chain, H0 rejected, newer data survives!
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
       const pr1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", expectPath: rActualPath, patch: { enforce: false } });
@@ -5735,9 +5529,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(rPolicy.review.max_rounds).toBe(8);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["RH1", "RH2", "RH0"]);
 
-      // 1c. Paired repo lane: differing expectPath (P1 / P1 / P2) with SAME hash -> P1 & P1 chain, P2 rejected with target conflict, newer data survives!
       const stalePath = "/home/dev/other-primary/.owlgate/policy.yaml";
-      const curRepoHash = rHash; // RH3
+      const curRepoHash = rHash;
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
       const pp1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: rActualPath, patch: { enforce: true } });
@@ -5755,8 +5548,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         { expectHash: curRepoHash, expectPath: stalePath },
       ]);
 
-      // 1d. Interleaved H1 / H0 / H1: H0 conflicts without breaking the H1 chain, so trailing H1 still chains on H2!
-      const h1Base = gHash; // GH3
+      const h1Base = gHash;
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
       const ig1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: h1Base, patch: { enforce: true } });
@@ -5770,8 +5562,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(gPolicy.review.max_rounds).toBe(5);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual([h1Base, "GH0", "GH4"]);
 
-      // 1e. Stale H0 arriving FIRST ahead of queued H1 / H1 -> H0 conflicts, coalesced H1 / H1 still succeeds!
-      const curGHash = gHash; // GH5
+      const curGHash = gHash;
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
       const fh1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: false, review: { max_rounds: 77 } } });
@@ -5785,9 +5576,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(gPolicy.review.max_rounds).toBe(4);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["GH0", curGHash]);
 
-      // 1f. Unguarded save (expectHash: undefined) returning ok=true WITHOUT writtenHash invalidates active chain
-      //     so trailing H1 does NOT chain with stale H2 and instead runs unchained with H1 -> POLICY_CONFLICT!
-      const preUgHash = gHash; // GH6
+      const preUgHash = gHash;
       remoteSetLog.length = 0;
       omitHashOnUnguardedSave = true;
       holdNextRemoteSave = true;
@@ -5803,7 +5592,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(gPolicy.review.max_rounds).toBe(11);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual([preUgHash, undefined, preUgHash]);
 
-      // 1g. Windows backslash/case-equivalent expectPath coalesces and chains cleanly on repo lane
       const winRepoRoot = "C:\\Users\\Dev\\owlgate";
       const winExpectedA = "C:\\Users\\Dev\\owlgate\\.owlgate\\policy.yaml";
       const winExpectedB = "c:/users/dev/owlgate/.owlgate/policy.yaml";
@@ -5877,12 +5665,10 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(winLog).toHaveLength(2);
       expect(winLog.map((e) => e.expectHash)).toEqual(["WH1", "WH2"]);
 
-      // --- Part 2: Local lane (real files on disk: global scope H1/H1/H0 + repo scope H1/H1/H0 + repo scope differing expectPath P1/P1/P2) ---
       const localRepoDir = join(tmpDir, "local-repo");
       mkdirSync(localRepoDir, { recursive: true });
       execFileSync("git", ["init", "-q"], { cwd: localRepoDir });
 
-      // Seed initial global and repo policies on disk
       const initGlobalSave = saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { enforce: true, review: { max_rounds: 6 } } });
       expect(initGlobalSave.ok).toBe(true);
       const localGlobalH1 = loadLocalScopedPolicy("global", null).hashes?.global;
@@ -5918,10 +5704,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // Wait for worker startup warmup to complete before gating local save finish
       await new Promise((r) => setTimeout(r, 25));
 
-      // 2a. Local global lane: overlapping H1 / H1 / H0 -> H1 & H1 chain, stale H0 rejected, disk keeps enforce=false & max_rounds=7!
       releaseLocalFinish = null;
       holdNextLocalFinish = true;
       const lg1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1!, patch: { enforce: false } });
@@ -5936,7 +5720,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localGlobalAfter.enforce).toBe(false);
       expect(localGlobalAfter.review.max_rounds).toBe(7);
 
-      // 2b. Local repo lane: overlapping H1 / H1 / H0 -> H1 & H1 chain, stale H0 rejected, disk keeps enforce=false & max_rounds=8!
       releaseLocalFinish = null;
       holdNextLocalFinish = true;
       const lr1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH1!, expectPath: localRepoP1!, patch: { enforce: false } });
@@ -5946,12 +5729,17 @@ if (args[0] === "worktree" && args[1] === "list") {
       const lr3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: "stale-h0", expectPath: localRepoP1!, patch: { enforce: true, review: { max_rounds: 99 } } });
       releaseLocalFinish!();
       const [lrRes1, lrRes2, lrRes3] = (await Promise.all([lr1, lr2, lr3])) as V1ActionResult[];
-      expect([lrRes1?.ok, lrRes2?.ok, lrRes3?.ok, lrRes3?.conflict]).toEqual([true, true, false, true]);
+      expect([lrRes1?.ok, lrRes2?.ok, lrRes3?.ok, lrRes3?.conflict, lrRes3?.conflictKind]).toEqual([
+        true,
+        true,
+        false,
+        true,
+        "content_hash",
+      ]);
       const localRepoAfterHash = loadLocalScopedPolicy("repo", localRepoDir);
       expect(localRepoAfterHash.enforce).toBe(false);
       expect(localRepoAfterHash.review.max_rounds).toBe(8);
 
-      // 2c. Local repo lane: differing expectPath (P1 / P1 / P2) with SAME hash -> P1 & P1 chain, P2 rejected with target conflict, disk keeps enforce=true & arbitrate_after=2!
       const localRepoH3 = localRepoAfterHash.hashes?.repo;
       expect(localRepoH3).toBeTruthy();
       const wrongLocalPath = join(tmpDir, "other-repo", ".owlgate", "policy.yaml");
@@ -5964,7 +5752,13 @@ if (args[0] === "worktree" && args[1] === "list") {
       const lp3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: wrongLocalPath, patch: { enforce: false, review: { arbitrate_after: 5 } } });
       releaseLocalFinish!();
       const [lpRes1, lpRes2, lpRes3] = (await Promise.all([lp1, lp2, lp3])) as V1ActionResult[];
-      expect([lpRes1?.ok, lpRes2?.ok, lpRes3?.ok, lpRes3?.conflict]).toEqual([true, true, false, true]);
+      expect([lpRes1?.ok, lpRes2?.ok, lpRes3?.ok, lpRes3?.conflict, lpRes3?.conflictKind]).toEqual([
+        true,
+        true,
+        false,
+        true,
+        "target_path",
+      ]);
       expect(lpRes3?.error).toContain("策略目标文件已变更");
       const localRepoAfterPath = loadLocalScopedPolicy("repo", localRepoDir);
       expect(localRepoAfterPath.enforce).toBe(true);
@@ -5989,7 +5783,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     process.env["APPDATA"] = join(tmpDir, "appdata");
     delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
     try {
-      // --- F1: Chain ONLY from hash returned by the write itself (local global + local repo + paired without write hash) ---
       const repoA = join(tmpDir, "repo-a");
       const repoB = join(tmpDir, "repo-b");
       mkdirSync(repoA, { recursive: true });
@@ -6033,13 +5826,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       await new Promise((r) => setTimeout(r, 25));
 
-      // F1a: Local global scope — interleave external editor between Save #1 write and snapshot refresh
       releaseLocalSnap = null;
       holdLocalSnap = true;
       const f1Global1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1, patch: { review: { max_rounds: 7 } } });
       await new Promise((r) => setTimeout(r, 15));
       expect(releaseLocalSnap).not.toBeNull();
-      // External editor modifies same key on disk BEFORE snapshot refresh finishes!
       const extGlobal = saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { review: { max_rounds: 11 } } });
       expect(extGlobal.ok).toBe(true);
       const f1Global2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1, patch: { review: { max_rounds: 8 } } });
@@ -6050,7 +5841,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(f1gRes2?.conflict).toBe(true);
       expect(loadLocalScopedPolicy("global", null).review.max_rounds).toBe(11);
 
-      // F1b: Local repo scope — interleave external editor between Save #1 write and snapshot refresh
       releaseLocalSnap = null;
       holdLocalSnap = true;
       const f1Repo1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: repoA, expectHash: localRepoH1, expectPath: localRepoP1, patch: { review: { max_rounds: 7 } } });
@@ -6066,7 +5856,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(f1rRes2?.conflict).toBe(true);
       expect(loadLocalScopedPolicy("repo", repoA).review.max_rounds).toBe(12);
 
-      // F1c: Paired host response omitting `hash` MUST NOT chain from later snapshot refresh hash
       const noHashHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       let nhRelease: (() => void) | null = null;
       let nhSaveCount = 0;
@@ -6111,7 +5900,6 @@ if (args[0] === "worktree" && args[1] === "list") {
               if (nhSaveCount === 1) {
                 await new Promise<void>((r) => { nhRelease = r; });
                 nhServerHash = "NH_EXT";
-                // Response omits `hash` completely (simulating CLI without write hash)
                 return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml" } } };
               }
               if (eh && eh !== nhServerHash) {
@@ -6142,7 +5930,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(nhRes2?.conflict).toBe(true);
       expect(nhSeenExpectHashes).toEqual(["NH1", "NH1"]);
 
-      // --- F3 (local): Seed /repo-a & /repo-b on local worker, toggle pause & presence on repoB, read repoA via cachedOnly & maxAgeMs ---
       await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA });
       await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB });
       localNowMs += 5_000;
@@ -6156,7 +5943,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localACached.presence).toBe("resting");
       expect(localAMaxAge.paused).toBe(true);
       expect(localAMaxAge.presence).toBe("resting");
-      // Inverse action from repoA propagates back to repoB
       expect(((await localHandlers.get("v1.pause.set")!({ hostId: "local", repoRoot: repoA, paused: false })) as V1ActionResult).ok).toBe(true);
       expect(((await localHandlers.get("v1.presence.set")!({ hostId: "local", repoRoot: repoA, mode: "online" })) as V1ActionResult).ok).toBe(true);
       const localBCached = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB, cachedOnly: true })) as V1PanelSnapshot;
@@ -6166,7 +5952,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localBMaxAge.paused).toBe(false);
       expect(localBMaxAge.presence).toBe("online");
 
-      // --- F2 + F3 (paired) + F4 (inactive repo B fieldSources) ---
       let pairedNowMs = Date.parse("2026-12-08T15:00:00.000Z");
       const pairedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const pairedPushes: Array<{ event: string; payload: unknown }> = [];
@@ -6420,10 +6205,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // Seed paired snapshot on repoA (overrides max_rounds=9, inherits enforce=true)
       await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA });
 
-      // F2a: Paired global save enforce=false -> action response, push, cachedOnly, and maxAgeMs all reflect policy.enforce=false while preserving repo override max_rounds=9!
       pairedPushes.length = 0;
       const gSaveRes = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG1", patch: { enforce: false } })) as V1ActionResult;
       expect(gSaveRes.ok).toBe(true);
@@ -6440,7 +6223,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(aMaxAgeAfterGSave.policy.enforce).toBe(false);
       expect(aMaxAgeAfterGSave.policy.review.max_rounds).toBe(9);
 
-      // F2b: Paired global unset enforce (back to default true) -> all views agree enforce=true while max_rounds=9 remains!
       pairedPushes.length = 0;
       const gUnsetRes = (await pairedHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG2", keys: ["enforce"] })) as V1ActionResult;
       expect(gUnsetRes.ok).toBe(true);
@@ -6451,7 +6233,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(aMaxAgeAfterGUnset.policy.enforce).toBe(true);
       expect(aMaxAgeAfterGUnset.policy.review.max_rounds).toBe(9);
 
-      // F4a: Keep repoA active, open repoB via v1.config.show (no full repoB snapshot), save unrelated field on repoB -> preserves repoB's roles.reviewer="repo" without copying repoA's review.max_rounds="repo"!
       const showB = (await pairedHandlers.get("v1.config.show")!({ hostId: "env:Gcp", scope: "repo", repoRoot: pairedRepoB })) as V1ConfigShowResponse;
       expect(showB.ok).toBe(true);
       expect(showB.policy.fieldSources?.["roles.reviewer"]).toBe("repo");
@@ -6461,13 +6242,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(saveB.policy?.fieldSources?.["review.arbitrate_after"]).toBe("repo");
       expect(saveB.policy?.fieldSources?.["review.max_rounds"]).not.toBe("repo");
 
-      // F4b: Saving repoC without prior v1.config.show or snapshot reloads repoC's scoped policy rather than copying repoA's fieldSources!
       const saveC = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: pairedRepoC, expectHash: "PRC1", patch: { review: { arbitrate_after: 2 } } })) as V1ActionResult;
       expect(saveC.ok).toBe(true);
       expect(saveC.policy?.fieldSources?.["roles.reviewer"]).toBe("repo");
       expect(saveC.policy?.fieldSources?.["review.max_rounds"]).not.toBe("repo");
 
-      // F3 (paired): Both repoA and repoB are cached; pause & set resting while viewing repoB -> reading repoA via cachedOnly & maxAgeMs reflects paused=true & resting!
       await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB });
       pairedNowMs += 5_000;
       expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, paused: true })) as V1ActionResult).ok).toBe(true);
@@ -6478,7 +6257,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(pairedACached.presence).toBe("resting");
       expect(pairedAMaxAge.paused).toBe(true);
       expect(pairedAMaxAge.presence).toBe("resting");
-      // Inverse toggle from repoA updates repoB cache too!
       expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, paused: false })) as V1ActionResult).ok).toBe(true);
       expect(((await pairedHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, mode: "online" })) as V1ActionResult).ok).toBe(true);
       const pairedBCached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, cachedOnly: true })) as V1PanelSnapshot;

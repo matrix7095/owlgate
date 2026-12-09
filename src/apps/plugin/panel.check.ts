@@ -1,4 +1,3 @@
-// Render scenarios for `orca plugin check` and `orca plugin shot --scenario` (run with `npm run plugin:check`).
 import { defineCheck } from "orca/testing";
 import type {
   HostOptionView,

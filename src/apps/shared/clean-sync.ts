@@ -56,7 +56,6 @@ export function parseBinaryPathsFromNumstatZ(raw: string): ReadonlySet<string> {
   return out;
 }
 
-/** Fail-closed clean-sync PASS carry-forward matcher (INV-16). */
 export function findCleanSyncPassedCase(input: CleanSyncCandidateInput): CleanSyncMatch | null {
   try {
     if (

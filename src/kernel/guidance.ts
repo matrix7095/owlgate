@@ -159,8 +159,6 @@ function makeCommandHandler(
   };
 }
 
-// Antigravity (~/.gemini/config/hooks.json)
-
 export function inspectAntigravityHooks(raw: unknown): { readonly installed: boolean } {
   if (!isPlainObject(raw)) return { installed: false };
   const entry = raw[OWLGATE_GUIDANCE_HOOK_KEY];
@@ -187,8 +185,6 @@ export function removeAntigravityHooks(
   delete next[OWLGATE_GUIDANCE_HOOK_KEY];
   return { next, changed: true };
 }
-
-// Claude Code & Codex shared hook-group helpers
 
 export function inspectClaudeSettingsHooks(raw: unknown): { readonly installed: boolean } {
   if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { installed: false };

@@ -145,7 +145,6 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
         }).allowed,
       ).toBe(true);
 
-      // config set must also enforce INV-07 against live worker terminal handle
       const cfgBlocked = await runCli(["config", "set", "enforce", "false", "--json"], {
         cwd: dir,
         v1DbPath: dbPath,
@@ -283,7 +282,6 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
       const liveEnv = { ORCA_TERMINAL_HANDLE: "term-live-40m" };
       const staleEnv = { ORCA_TERMINAL_HANDLE: "term-stale-66m" };
 
-      // 1. review --skip: 40m live worker MUST be blocked even without OWLGATE_ACTIVE; 66m stale worker is allowed
       const revLive = await runCli(["review", "--skip", "--reason", "urgent", "--json"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -299,7 +297,6 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
       });
       expect(revStale.output.error?.code).not.toBe("RECURSIVE_GATE_BLOCKED");
 
-      // 2. oracle plan / decide / arbitrate (including when invoked from outside repoDir): 40m live worker MUST be blocked
       for (const oraArgs of [
         ["oracle", "plan", planFile, "--json"],
         ["oracle", "decide", planFile, "--json"],
@@ -314,7 +311,6 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
         expect(oraLive.output.error?.code, oraArgs.join(" ")).toBe("RECURSIVE_GATE_BLOCKED");
       }
 
-      // 3. config set / unset / promote: 40m live worker MUST be blocked; 66m stale worker is allowed
       for (const cfgArgs of [
         ["config", "set", "enforce", "false", "--json"],
         ["config", "unset", "enforce", "--json"],
@@ -332,7 +328,6 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
       });
       expect(cfgStale.exitCode).toBe(0);
 
-      // 4. remind uses the exact same 65m liveness rule: 40m suppressed, 66m emits primer
       const remLive = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,

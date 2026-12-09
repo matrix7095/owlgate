@@ -144,9 +144,12 @@ export interface PromptTemplateView {
   readonly path: string;
 }
 
+export type PolicyConflictKind = "content_hash" | "target_path";
+
 export interface V1ActionResult {
   readonly ok: boolean;
   readonly conflict?: boolean;
+  readonly conflictKind?: PolicyConflictKind;
   readonly message?: string;
   readonly error?: string;
   readonly policy?: PolicySummaryView;
