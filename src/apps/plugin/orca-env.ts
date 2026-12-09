@@ -35,7 +35,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
 const LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"([^"]+)"\s+%\*$/i;
 const ORCA_PLUGINS_DIR_RE =
-  /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*[\\/]bin[\\/]owlgate\.mjs$/i;
+  /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 const BUNDLED_CLI_REQUIRED_FILES = [
   "bin/owlgate.mjs",
   "bin/owlgate.bundle.mjs",
@@ -594,6 +594,110 @@ export function ensureLocalCliAutoInstalled(
     return { installedPath: shimPath, created: true };
   } catch (err) {
     return { installedPath: null, created: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function unquotePosixArg(raw: string): string {
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
+    return raw.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    return raw.slice(1, -1).replace(/\\(["\\])/g, "$1");
+  }
+  return raw;
+}
+
+function extractManagedShimEntry(content: string, isWin: boolean): string | null {
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (isWin) {
+      const localMatch = /^"([^"]+)"\s+"([^"]+)"\s+%\*$/i.exec(line);
+      if (localMatch?.[2]) return localMatch[2];
+      const remoteMatch = /^node\s+"([^"]+)"\s+%\*$/i.exec(line);
+      if (remoteMatch?.[1]) return remoteMatch[1];
+      continue;
+    }
+    const unixMatch =
+      /(?:^|\s)exec\s+('(?:[^']|'\\'')*'|"(?:[^"\\]|\\.)*"|\S+)\s+('(?:[^']|'\\'')*'|"(?:[^"\\]|\\.)*"|\S+)\s+"\$@"$/.exec(
+        line,
+      );
+    if (unixMatch?.[2]) return unquotePosixArg(unixMatch[2]);
+  }
+  return null;
+}
+
+export function repairStaleManagedLocalCliShim(
+  pluginRoot = resolvePluginRoot(),
+  homeDir = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  nodeExec = process.execPath,
+): {
+  readonly repaired: boolean;
+  readonly installedPath: string | null;
+  readonly reason: "absent" | "unmanaged" | "up_to_date" | "no_entry" | "repaired" | "error";
+  readonly error?: string;
+} {
+  const entry = resolveBundledCliEntry(pluginRoot);
+  if (!entry) return { repaired: false, installedPath: null, reason: "no_entry" };
+  const isWin = platform === "win32";
+  const binDir = isWin
+    ? join(process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local"), "owlgate")
+    : join(homeDir, ".local", "bin");
+  const shimPath = join(binDir, isWin ? "owlgate.cmd" : "owlgate");
+  const existing = inspectExistingShim(
+    shimPath,
+    isWin ? "win32" : "unix",
+    isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join(binDir, "bin", "owlgate.mjs") } : {},
+  );
+  if (!existing.exists) return { repaired: false, installedPath: null, reason: "absent" };
+  const hasExplicitMarker = Boolean(
+    existing.content &&
+      hasExactShimMarkerLine(existing.content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin),
+  );
+  if (!existing.managed || !hasExplicitMarker || !existing.content) {
+    return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
+  }
+  const targetEntry = extractManagedShimEntry(existing.content, isWin);
+  const norm = (p: string) => (isWin ? normalizeWinPath(p) : p.replace(/\/+$/, ""));
+  const targetMissing = !targetEntry || !existsSync(targetEntry);
+  const targetStalePlugin = Boolean(
+    targetEntry && ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry),
+  );
+  if (!targetMissing && !targetStalePlugin) {
+    return { repaired: false, installedPath: shimPath, reason: "up_to_date" };
+  }
+  const res = ensureLocalCliAutoInstalled(pluginRoot, homeDir, platform, nodeExec);
+  if (!res.installedPath || res.error) {
+    return {
+      repaired: false,
+      installedPath: res.installedPath,
+      reason: "error",
+      ...(res.error ? { error: res.error } : {}),
+    };
+  }
+  return { repaired: res.created, installedPath: res.installedPath, reason: res.created ? "repaired" : "up_to_date" };
+}
+
+export async function listInstalledOrcaAgentsAsync(
+  orcaBin = resolveOrcaCliBin(),
+  runJson: RunOrcaJsonFn = runOrcaJsonAsync,
+): Promise<readonly { readonly id: string; readonly name: string }[]> {
+  try {
+    const raw = (await runJson(orcaBin, ["agent", "installed"], 10_000)) as {
+      readonly ok?: boolean;
+      readonly result?: { readonly agents?: ReadonlyArray<{ readonly id?: unknown; readonly name?: unknown }> };
+    };
+    if (!raw?.ok || !Array.isArray(raw.result?.agents)) return [];
+    const out: { readonly id: string; readonly name: string }[] = [];
+    for (const a of raw.result.agents) {
+      if (typeof a?.id === "string" && typeof a?.name === "string" && a.id.trim()) {
+        out.push({ id: a.id.trim(), name: a.name.trim() || a.id.trim() });
+      }
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
 
@@ -2033,15 +2137,38 @@ function buildRemoteModelsProbeCommand(isWindows: boolean, nonce: string): strin
   ].join("\n");
 }
 
+function parseRemoteModelsProbeJson(
+  jsonText: string,
+): { readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string } | null {
+  try {
+    const parsed = JSON.parse(jsonText) as {
+      readonly agents?: readonly string[];
+      readonly instErr?: string | null;
+      readonly modelsByAgent?: Readonly<Record<string, OrcaModelListRaw>>;
+    };
+    if (!parsed || typeof parsed !== "object") return null;
+    const warnings: string[] = parsed.instErr ? [formatModelCatalogWarning("orca", parsed.instErr)] : [];
+    const models: ModelOptionView[] = [];
+    for (const agent of parsed.agents ?? []) {
+      const raw = parsed.modelsByAgent?.[agent];
+      if (!raw?.ok) warnings.push(formatModelCatalogWarning(agent, rawModelErrorText(raw?.error)));
+      else models.push(...parseOrcaModelList(agent, raw));
+    }
+    return warnings.length === 0 ? { models } : { models, warnings, error: warnings.join("; ") };
+  } catch {
+    return null;
+  }
+}
+
 export async function listModelsViaOrca(
   environment: string | null,
   orcaBin = resolveOrcaCliBin(),
   runJson: RunOrcaJsonFn = runOrcaJsonAsync,
   hostCtx: HostApiRemoteContext = {},
 ): Promise<{ readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string }> {
+  const startEpoch = syncTerminalEpoch;
   if (environment && hostCtx.hostApi) {
     if (syncTransportDeactivated) return { models: [] };
-    const startEpoch = syncTerminalEpoch;
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, environment, hostCtx.envId, 10_000, {
       runtimeId: hostCtx.runtimeId ?? null,
     });
@@ -2062,27 +2189,41 @@ export async function listModelsViaOrca(
       if (probed) {
         if (!probed.hostRun.ok && !probed.hostRun.fallback && isSyncAborted(startEpoch)) return { models: [] };
         if (probed.hostRun.ok && probed.extracted?.ok) {
-          try {
-            const parsed = JSON.parse(probed.extracted.jsonText) as {
-              readonly agents?: readonly string[];
-              readonly instErr?: string | null;
-              readonly modelsByAgent?: Readonly<Record<string, OrcaModelListRaw>>;
-            };
-            const warnings: string[] = parsed.instErr ? [formatModelCatalogWarning("orca", parsed.instErr)] : [];
-            const models: ModelOptionView[] = [];
-            for (const agent of parsed.agents ?? []) {
-              const raw = parsed.modelsByAgent?.[agent];
-              if (!raw?.ok) warnings.push(formatModelCatalogWarning(agent, rawModelErrorText(raw?.error)));
-              else models.push(...parseOrcaModelList(agent, raw));
-            }
-            return warnings.length === 0 ? { models } : { models, warnings, error: warnings.join("; ") };
-          } catch {
-          }
+          const parsedRes = parseRemoteModelsProbeJson(probed.extracted.jsonText);
+          if (parsedRes) return parsedRes;
         }
       }
     }
   }
-  if (syncTransportDeactivated) return { models: [] };
+  if (syncTransportDeactivated || isSyncAborted(startEpoch)) return { models: [] };
+
+  if (environment) {
+    const probedSub = await enqueueEnvCommand(environment, async () => {
+      if (isSyncAborted(startEpoch)) return null;
+      const wt = await resolvePairedEnvWorktreeAsync(orcaBin, environment, runJson);
+      if (!wt || isSyncAborted(startEpoch)) return null;
+      const nonce = randomBytes(4).toString("hex");
+      const cmd = buildRemoteModelsProbeCommand(wt.isWindows, nonce);
+      const run = await runPairedTerminalOnce(orcaBin, environment, wt, "[owlgate · sync]", cmd, {
+        timeoutMs: 60_000,
+        pollIntervalMs: 250,
+        reuse: true,
+        runJson,
+        startEpoch,
+        isDone: (lines) => isMarkedCommandDone(lines, nonce),
+      });
+      if (!run.ok) return null;
+      const extracted = extractMarkedCliJson(run.lines, { nonce });
+      if (!extracted.ok) {
+        if (!extracted.cliMissing) closeSyncTerminalForEnv(environment);
+        return null;
+      }
+      return parseRemoteModelsProbeJson(extracted.jsonText);
+    }).catch(() => null);
+    if (isSyncAborted(startEpoch)) return { models: [] };
+    if (probedSub) return probedSub;
+  }
+  if (syncTransportDeactivated || isSyncAborted(startEpoch)) return { models: [] };
 
   const envArgs = environment ? ["--environment", environment] : [];
   let targetAgents: readonly string[] = FALLBACK_GATE_AGENTS;

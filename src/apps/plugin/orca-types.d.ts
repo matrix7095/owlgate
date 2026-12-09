@@ -72,6 +72,8 @@ declare module "orca/worker" {
     storage: {
       get(key: string): Promise<unknown>;
       set(key: string, value: unknown): Promise<void>;
+      keys?(): Promise<readonly string[]>;
+      delete?(key: string): Promise<void>;
     };
     settings?: {
       get(key: string): Promise<unknown>;

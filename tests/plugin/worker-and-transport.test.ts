@@ -35,6 +35,7 @@ import {
   PLUGIN_VERSION,
   readOrcaEnvironmentsFile,
   reconcileActiveRepoIntoProjects,
+  repairStaleManagedLocalCliShim,
   resolveInstallChunkSize,
   resolveOrcaExecSpec,
   resolvePairedEnvViaHostApi,
@@ -63,7 +64,7 @@ import {
   type V1GuidanceStatusResponse,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
-import { createPluginWorker } from "../../src/apps/plugin/worker.js";
+import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
   readonly workspaces?: readonly { readonly id: string; readonly path: string; readonly hostId?: string }[];
@@ -6842,7 +6843,10 @@ if (args[0] === "worktree" && args[1] === "list") {
           repoRoot: "/gcp/repoA",
           cachedOnly: true,
         })) as V1PanelSnapshot | null;
-        expect(cachedSnapA).toBeNull();
+        expect(cachedSnapA).not.toBeNull();
+        expect(cachedSnapA?.overlay).toBe(true);
+        expect(cachedSnapA?.policyPlaceholder).toBe(true);
+        expect(cachedSnapA?.policy.path).toBe("");
 
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
         const wRestart = startWorker();
@@ -6858,7 +6862,10 @@ if (args[0] === "worktree" && args[1] === "list") {
           repoRoot: "/gcp/repoA",
           cachedOnly: true,
         })) as V1PanelSnapshot | null;
-        expect(restartCachedSnapA).toBeNull();
+        expect(restartCachedSnapA).not.toBeNull();
+        expect(restartCachedSnapA?.overlay).toBe(true);
+        expect(restartCachedSnapA?.policyPlaceholder).toBe(true);
+        expect(restartCachedSnapA?.policy.path).toBe("");
 
         const freshShowA = (await wRestart.handlers.get("v1.config.show")!({
           hostId: "env:Gcp",
@@ -6878,6 +6885,444 @@ if (args[0] === "worktree" && args[1] === "list") {
       } finally {
         rmSync(tmpDir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("v1.10.2 closing (#3/#4/#7/#8/#10/#11/#12): host-level overlay & concurrent cross-repo dedupe, local async guidance cache, subprocess single-probe models, event/diag debounce + legacy key cleanup, and stale shim auto-repair", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-closing-worker-"));
+    try {
+      const storage = new Map<string, unknown>([
+        ["diagnostics:logs", [{ at: "old", level: "info", source: "worker", event: "old", detail: "old" }]],
+        ["knownHosts", ["local", "env:Gcp"]],
+        ["host", "env:Gcp"],
+        ["snapshot:local", { stale: true }],
+        ["snapshot:env:Gcp", { stale: true }],
+        ["models:env:Gcp", { models: [] }],
+        ["activeHost", "local"],
+        ["panelTab", "reviewer"],
+        ["settingsTab", "review"],
+        ["settingsScope", "__global__"],
+        ["followWorkspace", false],
+        ["listScope", "worktree"],
+        ["panel.snapshot", { hostId: "local" }],
+      ]);
+      const storageSetCounts = new Map<string, number>();
+      const deletedKeys: string[] = [];
+      let nowMs = 1_750_000_000_000;
+      const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const events = new Map<string, () => Promise<void> | void>();
+      const posted: Array<{ event: string; payload: unknown }> = [];
+
+      const mkPolicyPayload = (repo: string, hash: string, enforce: boolean) => ({
+        ok: true,
+        source: "repo",
+        path: `${repo}/.owlgate/policy.yaml`,
+        layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: `${repo}/.owlgate/policy.yaml` },
+        hashes: { global: "GH1", repo: hash },
+        policy: {
+          version: 1,
+          enforce,
+          roles: {
+            oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+            reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+          },
+          rules: [{ default: true, then: { action: "review" } }],
+        },
+      });
+
+      let statusAllCalls = 0;
+      let releaseStatusA: (() => void) | null = null;
+      const remoteOps: RemoteHostOps = {
+        runRemote: async (_env, args) => {
+          if (args[0] === "status") {
+            statusAllCalls += 1;
+            const repoIdx = args.indexOf("--repo-root");
+            const reqRepo = repoIdx >= 0 ? args[repoIdx + 1]! : "/gcp/repoA";
+            if (statusAllCalls === 1) {
+              await new Promise<void>((r) => { releaseStatusA = r; });
+            }
+            const isB = reqRepo === "/gcp/repoB";
+            return {
+              ok: true,
+              output: {
+                schema_version: 1,
+                ok: true,
+                command: "status",
+                protocol_version: 1,
+                data: {
+                  cliVersion: "1.10.2",
+                  presence: "online",
+                  paused: false,
+                  reviewers: [
+                    {
+                      caseId: "rev-host-1",
+                      repo: "owner/repo",
+                      branch: "main",
+                      worktreePath: "/gcp/repoA",
+                      status: "pass",
+                      round: 1,
+                      startedAt: new Date(nowMs).toISOString(),
+                      updatedAt: new Date(nowMs).toISOString(),
+                    },
+                  ],
+                  oracles: [],
+                  policy: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", !isB),
+                  globalPolicy: {
+                    ok: true,
+                    scope: "global",
+                    path: "/home/dev/.config/owlgate/policy.yaml",
+                    exists: true,
+                    hash: "GH1",
+                    layer: { enforce: true },
+                  },
+                },
+              },
+            };
+          }
+          if (args[0] === "config" && args[1] === "show") {
+            const repoIdx = args.indexOf("--repo-root");
+            const reqRepo = repoIdx >= 0 ? args[repoIdx + 1]! : "/gcp/repoA";
+            const isB = reqRepo === "/gcp/repoB";
+            return {
+              ok: true,
+              output: {
+                schema_version: 1,
+                ok: true,
+                command: "config",
+                protocol_version: 1,
+                data: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", !isB),
+              },
+            };
+          }
+          return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+        },
+        listRepos: async () => [
+          { path: "/gcp/repoA", name: "repoA" },
+          { path: "/gcp/repoB", name: "repoB" },
+        ],
+      };
+
+      const orca: OrcaWorkerApi = {
+        log: () => {},
+        host: {
+          call: async (method) => {
+            if (method === "workspace.list") return { workspaces: [], projects: [], activeWorkspaceId: null };
+            return null;
+          },
+        },
+        panels: {
+          handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: (event, payload) => { posted.push({ event, payload }); },
+        },
+        hooks: { on: () => {} },
+        events: { on: (ev, fn) => { events.set(ev, fn as () => Promise<void> | void); } },
+        storage: {
+          get: async (k) => storage.get(k),
+          set: async (k, v) => {
+            storageSetCounts.set(k, (storageSetCounts.get(k) ?? 0) + 1);
+            storage.set(k, v);
+          },
+          keys: async () => Array.from(storage.keys()),
+          delete: async (k) => {
+            deletedKeys.push(k);
+            storage.delete(k);
+          },
+        },
+      };
+
+      let installedAgentProbeCalls = 0;
+      let repairCalls = 0;
+      const dbPath = join(tmpDir, "owlgate.v1.sqlite");
+      const homeFake = join(tmpDir, "home");
+      mkdirSync(homeFake, { recursive: true });
+      const worker = createPluginWorker({
+        v1DbPath: dbPath,
+        now: () => nowMs,
+        remoteOps,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", platform: "linux" },
+          ],
+        }),
+        listInstalledAgents: async () => {
+          installedAgentProbeCalls += 1;
+          return [{ id: "claude", name: "Claude" }];
+        },
+        repairLocalCliShim: () => {
+          repairCalls += 1;
+          return { repaired: true, installedPath: join(homeFake, ".local", "bin", "owlgate"), reason: "repaired" };
+        },
+      });
+      worker(orca);
+      for (let i = 0; i < 24; i += 1) await Promise.resolve();
+
+      expect(repairCalls).toBe(1);
+      expect(deletedKeys).toEqual(
+        expect.arrayContaining(["diagnostics:logs", "knownHosts", "host", "snapshot:local", "snapshot:env:Gcp", "models:env:Gcp"]),
+      );
+      for (const keep of ["activeHost", "panelTab", "settingsTab", "settingsScope", "followWorkspace", "listScope", "panel.snapshot"]) {
+        expect(storage.has(keep)).toBe(true);
+      }
+
+      const snapAPromise = handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/gcp/repoA" }) as Promise<V1PanelSnapshot>;
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const snapBPromise = handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/gcp/repoB" }) as Promise<V1PanelSnapshot>;
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      releaseStatusA!();
+      const [snapA, snapB] = await Promise.all([snapAPromise, snapBPromise]);
+      expect(statusAllCalls).toBe(1);
+      expect(snapA.repoRoot).toBe("/gcp/repoA");
+      expect(snapA.policy.hashes?.repo).toBe("HASH-A");
+      expect(snapB.repoRoot).toBe("/gcp/repoB");
+      expect(snapB.policy.hashes?.repo).toBe("HASH-B");
+      expect(snapB.policy.hashes?.repo).not.toBe("HASH-A");
+      expect(snapB.reviewers).toHaveLength(1);
+
+      const cachedRepoB = (await handlers.get("v1.snapshot")!({
+        hostId: "env:Gcp",
+        repoRoot: "/gcp/repoB",
+        cachedOnly: true,
+      })) as V1PanelSnapshot;
+      expect(cachedRepoB.repoRoot).toBe("/gcp/repoB");
+      expect(cachedRepoB.policy.hashes?.repo).toBe("HASH-B");
+      expect(cachedRepoB.overlay).toBe(true);
+
+      const cachedRepoC = (await handlers.get("v1.snapshot")!({
+        hostId: "env:Gcp",
+        repoRoot: "/gcp/repoC",
+        cachedOnly: true,
+      })) as V1PanelSnapshot;
+      expect(cachedRepoC.repoRoot).toBe("/gcp/repoC");
+      expect(cachedRepoC.policyPlaceholder).toBe(true);
+      expect(cachedRepoC.policy.hashes).toBeUndefined();
+
+      const maxAgeRepoB = (await handlers.get("v1.snapshot")!({
+        hostId: "env:Gcp",
+        repoRoot: "/gcp/repoB",
+        maxAgeMs: 45_000,
+      })) as V1PanelSnapshot;
+      expect(statusAllCalls).toBe(1);
+      expect(maxAgeRepoB.repoRoot).toBe("/gcp/repoB");
+      expect(maxAgeRepoB.policy.hashes?.repo).toBe("HASH-B");
+
+      const gLocal1 = (await handlers.get("v1.guidance.status")!({ hostId: "local" })) as V1GuidanceStatusResponse;
+      expect(gLocal1.ok).toBe(true);
+      expect(installedAgentProbeCalls).toBe(1);
+      const gLocal2 = (await handlers.get("v1.guidance.status")!({ hostId: "local" })) as V1GuidanceStatusResponse;
+      expect(gLocal2.ok).toBe(true);
+      expect(gLocal2.cached).toBe(true);
+      expect(installedAgentProbeCalls).toBe(1);
+
+      const gOff = (await handlers.get("v1.guidance.action")!({ hostId: "local", action: "off" })) as {
+        ok: boolean;
+        status?: { enabled: boolean };
+      };
+      expect(gOff.ok).toBe(true);
+      expect(gOff.status?.enabled).toBe(false);
+      expect(installedAgentProbeCalls).toBe(1);
+
+      const gForce = (await handlers.get("v1.guidance.status")!({ hostId: "local", force: true })) as V1GuidanceStatusResponse;
+      expect(gForce.ok).toBe(true);
+      expect(installedAgentProbeCalls).toBe(2);
+
+      await handlers.get("v1.activeHost.set")!({ hostId: "local" });
+      posted.length = 0;
+      events.get("agent.status.changed")!();
+      events.get("agent.status.changed")!();
+      events.get("agent.status.changed")!();
+      expect(posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(0);
+      await new Promise((r) => setTimeout(r, 600));
+      expect(posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(1);
+
+      const diagSetsBefore = storageSetCounts.get("diagnosticLogs") ?? 0;
+      await handlers.get("diagnostics.record")!({ level: "info", event: "e1", detail: "d1" });
+      await handlers.get("diagnostics.record")!({ level: "info", event: "e2", detail: "d2" });
+      await handlers.get("diagnostics.record")!({ level: "info", event: "e3", detail: "d3" });
+      expect(storageSetCounts.get("diagnosticLogs") ?? 0).toBe(diagSetsBefore);
+      await deactivate();
+      expect(storageSetCounts.get("diagnosticLogs") ?? 0).toBe(diagSetsBefore + 1);
+
+      activateSyncTerminals();
+      clearOrcaEnvCaches();
+      const subCalls: string[] = [];
+      let capturedNonce = "";
+      const probePayloadB64 = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          agents: ["claude", "codex"],
+          instErr: null,
+          modelsByAgent: {
+            claude: { ok: true, result: { models: [{ id: "claude-opus-5-5" }] } },
+            codex: { ok: true, result: { models: [{ id: "gpt-6.2-astra" }] } },
+          },
+        }),
+        "utf8",
+      ).toString("base64");
+      const subModelsRes = await listModelsViaOrca("ProbeBox", "orca", async (_bin, args) => {
+        subCalls.push(args.join(" "));
+        if (args[0] === "worktree" && args[1] === "list") {
+          return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/home/dev/repo" }] } };
+        }
+        if (args[0] === "terminal" && args[1] === "create") {
+          const cmdIdx = args.indexOf("--command");
+          const cmd = cmdIdx >= 0 ? args[cmdIdx + 1]! : "";
+          capturedNonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+          return { ok: true, result: { terminal: { handle: "term-probe-1" } } };
+        }
+        if (args[0] === "terminal" && args[1] === "read") {
+          return {
+            ok: true,
+            result: {
+              terminal: {
+                tail: [`@@OG-BEGIN-B64:${capturedNonce}`, probePayloadB64, `@@OG-END:${capturedNonce} 0`],
+                nextCursor: 3,
+                latestCursor: 3,
+              },
+            },
+          };
+        }
+        return { ok: false, error: `unexpected ${args.join(" ")}` };
+      });
+      expect(subModelsRes.models.map((m) => m.id)).toEqual(["claude/claude-opus-5-5", "codex/gpt-6.2-astra"]);
+      expect(subCalls.some((c) => c.startsWith("agent models"))).toBe(false);
+      await clearSyncTerminals({ deactivate: false });
+
+      if (process.platform !== "win32") {
+        const shimHome = join(tmpDir, "shim-home");
+        const shimBin = join(shimHome, ".local", "bin");
+        const shimPath = join(shimBin, "owlgate");
+        mkdirSync(shimBin, { recursive: true });
+        expect(repairStaleManagedLocalCliShim(process.cwd(), shimHome, "linux", process.execPath).reason).toBe("absent");
+
+        const oldPluginDir = join(shimHome, ".config", "orca", "plugins", "matrix7095.owlgate", "deadbeef", "bin");
+        const oldEntry = join(oldPluginDir, "owlgate.mjs");
+        writeFileSync(
+          shimPath,
+          `#!/bin/sh\n# owlgate-plugin-shim\nELECTRON_RUN_AS_NODE=1 exec '${process.execPath}' '${oldEntry}' "$@"\n`,
+          { encoding: "utf8", mode: 0o755 },
+        );
+        const rep = repairStaleManagedLocalCliShim(process.cwd(), shimHome, "linux", process.execPath);
+        expect(rep.repaired).toBe(true);
+        expect(rep.reason).toBe("repaired");
+        expect(readFileSync(shimPath, "utf8")).toContain(join(process.cwd(), "bin", "owlgate.mjs"));
+        expect(repairStaleManagedLocalCliShim(process.cwd(), shimHome, "linux", process.execPath).reason).toBe("up_to_date");
+
+        writeFileSync(shimPath, "#!/bin/sh\necho custom-user-cli\n", { encoding: "utf8", mode: 0o755 });
+        const untouched = repairStaleManagedLocalCliShim(process.cwd(), shimHome, "linux", process.execPath);
+        expect(untouched.repaired).toBe(false);
+        expect(untouched.reason).toBe("unmanaged");
+        expect(readFileSync(shimPath, "utf8")).toContain("custom-user-cli");
+
+        const symTarget = join(tmpDir, "user-custom-owlgate.sh");
+        writeFileSync(symTarget, "#!/bin/sh\necho symlink-cli\n", { encoding: "utf8", mode: 0o755 });
+        rmSync(shimPath, { force: true });
+        symlinkSync(symTarget, shimPath);
+        const symRes = repairStaleManagedLocalCliShim(process.cwd(), shimHome, "linux", process.execPath);
+        expect(symRes.repaired).toBe(false);
+        expect(symRes.reason).toBe("unmanaged");
+        expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
+      }
+
+      const winHome = join(tmpDir, "win-shim-home");
+      const prevLocalAppData = process.env["LOCALAPPDATA"];
+      process.env["LOCALAPPDATA"] = join(winHome, "AppData", "Local");
+      try {
+        const winBinDir = join(process.env["LOCALAPPDATA"], "owlgate");
+        const winShimPath = join(winBinDir, "owlgate.cmd");
+        mkdirSync(winBinDir, { recursive: true });
+        const existingOldPluginEntry = join(
+          winHome,
+          "AppData",
+          "Roaming",
+          "orca",
+          "plugins",
+          "matrix7095.owlgate",
+          "oldhash",
+          "bin",
+          "owlgate.mjs",
+        );
+        mkdirSync(join(existingOldPluginEntry, ".."), { recursive: true });
+        writeFileSync(existingOldPluginEntry, "// existing old plugin\n", "utf8");
+        const unmarkedLegacyWinShim =
+          `@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:\\Program Files\\Orca\\Orca.exe" "${existingOldPluginEntry}" %*\r\n`;
+        writeFileSync(winShimPath, unmarkedLegacyWinShim, "utf8");
+        const legacyRes = repairStaleManagedLocalCliShim(process.cwd(), winHome, "win32", "C:\\Node\\node.exe");
+        expect(legacyRes.repaired).toBe(false);
+        expect(legacyRes.reason).toBe("unmanaged");
+        expect(readFileSync(winShimPath, "utf8")).toBe(unmarkedLegacyWinShim);
+
+        const markedStaleWinShim =
+          `@echo off\r\nrem owlgate-plugin-shim\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:\\Node\\node.exe" "${existingOldPluginEntry}" %*\r\n`;
+        writeFileSync(winShimPath, markedStaleWinShim, "utf8");
+        const markedRes = repairStaleManagedLocalCliShim(process.cwd(), winHome, "win32", "C:\\Node\\node.exe");
+        expect(markedRes.repaired).toBe(true);
+        expect(markedRes.reason).toBe("repaired");
+        expect(readFileSync(winShimPath, "utf8")).toContain(join(process.cwd(), "bin", "owlgate.mjs"));
+      } finally {
+        if (prevLocalAppData === undefined) delete process.env["LOCALAPPDATA"];
+        else process.env["LOCALAPPDATA"] = prevLocalAppData;
+      }
+
+      if (process.platform !== "win32") {
+        const isoHome = join(tmpDir, "iso-home");
+        const isoBin = join(isoHome, ".local", "bin");
+        const isoShim = join(isoBin, "owlgate");
+        const installedEntry = join(isoHome, ".config", "orca", "plugins", "matrix7095.owlgate", "livehash", "bin", "owlgate.mjs");
+        mkdirSync(isoBin, { recursive: true });
+        mkdirSync(join(installedEntry, ".."), { recursive: true });
+        writeFileSync(installedEntry, "// working installed plugin entry\n", "utf8");
+        const workingInstalledShim =
+          `#!/bin/sh\n# owlgate-plugin-shim\nELECTRON_RUN_AS_NODE=1 exec '${process.execPath}' '${installedEntry}' "$@"\n`;
+        writeFileSync(isoShim, workingInstalledShim, { encoding: "utf8", mode: 0o755 });
+        const prevHome = process.env["HOME"];
+        process.env["HOME"] = isoHome;
+        try {
+          const isoHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+          const isoOrca: OrcaWorkerApi = {
+            log: () => {},
+            host: { call: async () => ({ workspaces: [], projects: [], activeWorkspaceId: null }) },
+            panels: {
+              handle: (m, fn) => { isoHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+              post: () => {},
+            },
+            hooks: { on: () => {} },
+            storage: { get: async () => undefined, set: async () => {} },
+          };
+          createPluginWorker({
+            v1DbPath: join(tmpDir, "iso.sqlite"),
+            discoverHosts: async () => ({ hosts: [] }),
+            listInstalledAgents: async () => [],
+          })(isoOrca);
+          for (let i = 0; i < 12; i += 1) await Promise.resolve();
+          expect(readFileSync(isoShim, "utf8")).toBe(workingInstalledShim);
+
+          const claudeDir = join(isoHome, ".claude");
+          mkdirSync(claudeDir, { recursive: true });
+          const claudeSettings = join(claudeDir, "settings.json");
+          writeFileSync(claudeSettings, JSON.stringify({ model: "opus" }, null, 2), "utf8");
+          const localBulkInst = (await isoHandlers.get("v1.guidance.action")!({
+            hostId: "local",
+            action: "install",
+          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string }[] } };
+          expect(localBulkInst.ok).toBe(true);
+          expect(readFileSync(claudeSettings, "utf8")).toContain("owlgate remind");
+          expect(localBulkInst.status?.agents.find((a) => a.id === "claude")?.state).toBe("active");
+          const localBulkUninst = (await isoHandlers.get("v1.guidance.action")!({
+            hostId: "local",
+            action: "uninstall",
+          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string }[] } };
+          expect(localBulkUninst.ok).toBe(true);
+          expect(readFileSync(claudeSettings, "utf8")).not.toContain("owlgate remind");
+          expect(localBulkUninst.status?.agents.find((a) => a.id === "claude")?.state).toBe("not_installed");
+        } finally {
+          if (prevHome === undefined) delete process.env["HOME"];
+          else process.env["HOME"] = prevHome;
+        }
+      }
+    } finally {
+      await clearSyncTerminals({ deactivate: false }).catch(() => {});
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

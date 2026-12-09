@@ -637,6 +637,29 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       );
       expect(resExplicit.exitCode).toBe(0);
       expect(resExplicit.output.data?.["updatedPaths"]).toEqual([join(home3, ".codex", "hooks.json")]);
+
+      const homeFallback = join(tmp, "home-empty-probe-fallback");
+      mkdirSync(join(homeFallback, ".claude"), { recursive: true });
+      const claudeFallbackPath = join(homeFallback, ".claude", "settings.json");
+      writeFileSync(claudeFallbackPath, JSON.stringify({ model: "opus" }, null, 2), "utf8");
+      const dbFallback = join(tmp, "db-fallback.sqlite");
+      const bulkInst = await handleGuidance(
+        { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
+        { cwd: tmp, v1DbPath: dbFallback, env: { HOME: homeFallback } },
+        { homeDir: homeFallback, platform: "linux", installedAgents: [] },
+      );
+      expect(bulkInst.exitCode).toBe(0);
+      expect(bulkInst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath]);
+      expect(readFileSync(claudeFallbackPath, "utf8")).toContain("owlgate remind");
+
+      const bulkUninst = await handleGuidance(
+        { positionals: ["guidance", "uninstall"], flags: new Map(), framed: false, json: false },
+        { cwd: tmp, v1DbPath: dbFallback, env: { HOME: homeFallback } },
+        { homeDir: homeFallback, platform: "linux", installedAgents: [] },
+      );
+      expect(bulkUninst.exitCode).toBe(0);
+      expect(bulkUninst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath]);
+      expect(readFileSync(claudeFallbackPath, "utf8")).not.toContain("owlgate remind");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

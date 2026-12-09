@@ -76,6 +76,8 @@ function loadV1PanelHarness(
     readonly colorScheme?: "dark" | "light";
     readonly saveAsAvailable?: boolean;
     readonly initialStorage?: Readonly<Record<string, unknown>>;
+    readonly pluginStore?: Map<string, unknown>;
+    readonly storageStore?: Map<string, unknown>;
   } = {},
 ) {
   const src = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
@@ -86,27 +88,41 @@ function loadV1PanelHarness(
     jsxFragment: "Fragment",
     target: "es2022",
   });
-  const atoms = new Map<string, { value: unknown }>();
+  const atoms = new Map<string, { value: unknown; persist?: string }>();
+  const pluginStore = opts.pluginStore ?? new Map<string, unknown>();
+  const storageStore = opts.storageStore ?? new Map<string, unknown>();
+  if (opts.initialStorage) {
+    for (const [k, v] of Object.entries(opts.initialStorage)) {
+      if (!storageStore.has(k)) storageStore.set(k, v);
+    }
+  }
   const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
   const fakeOrca = {
-    atom: <T,>(kOrInit: unknown, init?: T) => {
-      const hasInitialStorage =
-        typeof kOrInit === "string" &&
-        opts.initialStorage !== undefined &&
-        Object.prototype.hasOwnProperty.call(opts.initialStorage, kOrInit);
-      const a = {
-        value: hasInitialStorage
-          ? opts.initialStorage![kOrInit as string]
-          : init === undefined
-            ? kOrInit
-            : init,
+    atom: <T,>(kOrInit: unknown, init?: T, atomOpts?: { readonly persist?: string }) => {
+      const persist = typeof kOrInit === "string" ? atomOpts?.persist : undefined;
+      let initialVal: unknown = init === undefined ? kOrInit : init;
+      if (typeof kOrInit === "string") {
+        if (persist === "plugin" && pluginStore.has(kOrInit)) {
+          initialVal = structuredClone(pluginStore.get(kOrInit));
+        } else if (persist !== "plugin" && storageStore.has(kOrInit)) {
+          initialVal = structuredClone(storageStore.get(kOrInit));
+        }
+      }
+      const a: { value: unknown; key?: string; persist?: string } = {
+        value: initialVal,
+        ...(typeof kOrInit === "string" ? { key: kOrInit } : {}),
+        ...(persist ? { persist } : {}),
       };
       if (typeof kOrInit === "string") atoms.set(kOrInit, a);
       return a;
     },
     read: <T,>(a: { value: T }) => a.value,
-    set: <T,>(a: { value: T }, v: T) => {
+    set: <T,>(a: { value: T; key?: string; persist?: string }, v: T) => {
       a.value = v;
+      if (a.key) {
+        if (a.persist === "plugin") pluginStore.set(a.key, structuredClone(v));
+        else if (a.persist === "storage") storageStore.set(a.key, structuredClone(v));
+      }
     },
     env: { locale: "zh-CN", theme: { colorScheme: opts.colorScheme ?? "dark" }, client: "desktop" },
     files: opts.saveAsAvailable
@@ -2309,7 +2325,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       hFirstOpen.setup({ subscriptions: [] });
       await flushMicrotasks();
-      expect(findNodes(hFirstOpen.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+      expect(findNodes(hFirstOpen.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(liveFirstSnapRequests.find((r) => !r.cachedOnly)?.repoRoot).toBe("/B");
       releaseFirstLive!();
       await flushMicrotasks();
@@ -2342,7 +2358,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       hRestart.setup({ subscriptions: [] });
       await flushMicrotasks();
-      expect(findNodes(hRestart.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+      expect(findNodes(hRestart.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(restartSnapCalls.find((r) => r.cachedOnly)?.repoRoot).toBe("/B");
       expect(restartSnapCalls.find((r) => !r.cachedOnly)?.repoRoot).toBe("/B");
       releaseRestartLive!();
@@ -2367,9 +2383,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(findNodes(hHit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(collectText(hHit.Panel())).not.toContain("连接中…");
       expect(collectText(hHit.Panel())).toContain("运行中");
-      releaseHitLive!();
-      await flushMicrotasks();
-      expect(workerHit.liveRepoRequests).toEqual(["/B"]);
+      expect(releaseHitLive).toBeNull();
+      expect(workerHit.liveRepoRequests).toEqual([]);
       expect(collectText(hHit.Panel())).toContain("运行中");
 
       const wSeedA2 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
@@ -2404,7 +2419,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       hSwitch.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-b", repoRoot: "/B" });
       await flushMicrotasks();
-      expect(findNodes(hSwitch.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+      expect(findNodes(hSwitch.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(switchSnapCalls.find((r) => r.cachedOnly && r.hostId === "env:Gcp")?.repoRoot).toBe("/B");
       await new Promise((r) => setTimeout(r, 650));
       await flushMicrotasks();
@@ -4782,6 +4797,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       const pushesBeforeStartupCheck = panelPushCount;
       await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 550));
       await flush();
       expect(panelPushCount).toBeGreaterThan(pushesBeforeStartupCheck);
 
@@ -4819,6 +4835,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         updatedAt: nowIso,
       });
       await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 550));
       await flush();
       expect(collectText(h.Panel())).toContain("feat/live-after-cached-local");
 
@@ -4860,6 +4877,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         updatedAt: nowIso,
       });
       await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 550));
       await flush();
       expect(collectText(h.Panel())).toContain("feat/live-after-autofollow-local");
 
@@ -6410,10 +6428,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       let resolveLiveSnap: ((s: V1PanelSnapshot) => void) | null = null;
       let resolveScopedShow: ((v: unknown) => void) | null = null;
       const saveReqs: Array<Record<string, unknown>> = [];
+      const staleIso = new Date(Date.now() - 60_000).toISOString();
       const h = loadV1PanelHarness(
         {
           "v1.snapshot": (p) => {
-            if ((p as { cachedOnly?: boolean })?.cachedOnly) return mkSnap(rPol, gPol);
+            if ((p as { cachedOnly?: boolean })?.cachedOnly) {
+              return { ...mkSnap(rPol, gPol), refreshedAt: staleIso, lastSuccessAt: staleIso };
+            }
             return new Promise<V1PanelSnapshot>((r) => { resolveLiveSnap = r; });
           },
           "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
@@ -7626,6 +7647,684 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           }),
         );
       }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("v1.10.2 closing (#1/#2/#7/#8/#9/#13): persists plugin-scope state across panel rebuilds with 0 flash/0 reconnect <45s, silent refresh >=45s, 150ms delayed spinner, local guidance & model TTL, optimistic guidance switch & local busy states, and hides empty scope shortcuts", async () => {
+    const flush = async (n = 12) => {
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    };
+    const nowIso = new Date().toISOString();
+    const gcpSnap: V1PanelSnapshot = {
+      hostId: "env:Gcp",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repos: [{ path: "/gcp/app", name: "app" }],
+      repoRoot: "/gcp/app",
+      pluginVersion: "1.10.2",
+      cliVersion: "1.10.2",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [
+        {
+          caseId: "rev-gcp-1",
+          repo: "owner/app",
+          branch: "feat/zero-flash",
+          worktreePath: "/gcp/app",
+          status: "pass",
+          verdictLabel: "PASS",
+          round: 1,
+          arbitrated: false,
+          sameFamily: false,
+          userSkipped: false,
+          modelLabel: "codex/gpt-6.2-astra",
+          agent: "codex",
+          totalTokens: 1200,
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ],
+      oracles: [],
+      policy: {
+        source: "global",
+        path: "/home/dev/.config/owlgate/policy.yaml",
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        review: {
+          reviewer_family: "prefer_cross",
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      },
+      globalPolicy: {
+        source: "global",
+        path: "/home/dev/.config/owlgate/policy.yaml",
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        review: {
+          reviewer_family: "prefer_cross",
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      },
+      refreshedAt: nowIso,
+      lastSuccessAt: nowIso,
+    };
+
+    const pluginStore = new Map<string, unknown>();
+    const storageStore = new Map<string, unknown>([
+      ["activeHost", "env:Gcp"],
+      ["panelTab", "settings"],
+      ["settingsTab", "review"],
+    ]);
+    let snapCalls = 0;
+    let modelCalls = 0;
+    let guidanceCalls = 0;
+    let resolveColdSnap: ((v: V1PanelSnapshot) => void) | null = null;
+    const hCold = loadV1PanelHarness(
+      {
+        "v1.snapshot": (p) => {
+          if ((p as { cachedOnly?: boolean })?.cachedOnly) return null;
+          snapCalls += 1;
+          return new Promise<V1PanelSnapshot>((r) => { resolveColdSnap = r; });
+        },
+        "v1.models.list": () => {
+          modelCalls += 1;
+          return {
+            ok: true,
+            hostId: "env:Gcp",
+            models: [{ id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2" }],
+          };
+        },
+        "v1.guidance.status": () => {
+          guidanceCalls += 1;
+          return {
+            ok: true,
+            hostId: "env:Gcp",
+            status: {
+              enabled: true,
+              agents: [
+                {
+                  id: "claude",
+                  name: "Claude",
+                  supported: true,
+                  state: "active",
+                  reason: "已生效",
+                  actionHint: null,
+                  configPaths: [],
+                },
+              ],
+            },
+          };
+        },
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+      },
+      { pluginStore, storageStore },
+    );
+
+    hCold.setup({ subscriptions: [] });
+    await flush(4);
+    const pre150Text = collectText(hCold.Panel());
+    expect(pre150Text).not.toContain("连接中…");
+    expect(pre150Text).not.toContain("暂无审查记录");
+    expect(pre150Text).not.toContain("查看该主机全部");
+    expect(findNodes(hCold.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
+
+    await new Promise((r) => setTimeout(r, 170));
+    expect(findNodes(hCold.Panel(), (n) => n.type === "Spinner").length).toBeGreaterThan(0);
+
+    resolveColdSnap!(gcpSnap);
+    await flush();
+    expect(snapCalls).toBe(1);
+    expect(modelCalls).toBe(1);
+
+    snapCalls = 0;
+    modelCalls = 0;
+    const hReopenFresh = loadV1PanelHarness(
+      {
+        "v1.snapshot": () => {
+          snapCalls += 1;
+          return gcpSnap;
+        },
+        "v1.models.list": () => {
+          modelCalls += 1;
+          return { ok: true, hostId: "env:Gcp", models: [] };
+        },
+      },
+      { pluginStore, storageStore },
+    );
+    const frame0FreshText = collectText(hReopenFresh.Panel());
+    expect(frame0FreshText).toContain("运行中");
+    expect(frame0FreshText).not.toContain("连接中…");
+    hReopenFresh.setup({ subscriptions: [] });
+    await flush();
+    expect(snapCalls).toBe(0);
+    expect(modelCalls).toBe(0);
+
+    const staleAt = Date.now() - 60_000;
+    const staleIso = new Date(staleAt).toISOString();
+    const staleSnap = { ...gcpSnap, refreshedAt: staleIso, lastSuccessAt: staleIso };
+    pluginStore.set("panel.snapshot", staleSnap);
+    pluginStore.set("panel.hostCache", { "env:Gcp": { snapshot: staleSnap, liveAtMs: staleAt } });
+    let resolveStaleRefresh: ((v: V1PanelSnapshot) => void) | null = null;
+    snapCalls = 0;
+    modelCalls = 0;
+    const hReopenStale = loadV1PanelHarness(
+      {
+        "v1.snapshot": () => {
+          snapCalls += 1;
+          return new Promise<V1PanelSnapshot>((r) => { resolveStaleRefresh = r; });
+        },
+        "v1.models.list": () => {
+          modelCalls += 1;
+          return { ok: true, hostId: "env:Gcp", models: [] };
+        },
+      },
+      { pluginStore, storageStore },
+    );
+    hReopenStale.setup({ subscriptions: [] });
+    await flush(4);
+    expect(collectText(hReopenStale.Panel())).toContain("运行中");
+    expect(collectText(hReopenStale.Panel())).not.toContain("连接中…");
+    expect(findNodes(hReopenStale.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
+    expect(snapCalls).toBe(1);
+    resolveStaleRefresh!(gcpSnap);
+    await flush();
+    expect(modelCalls).toBe(0);
+
+    let resolveGuidanceToggle: ((v: unknown) => void) | null = null;
+    let resolveGuidanceInstall: ((v: unknown) => void) | null = null;
+    let resolvePing: ((v: unknown) => void) | null = null;
+    let resolveCheckUpdate: ((v: unknown) => void) | null = null;
+    guidanceCalls = 0;
+    const localPluginStore = new Map<string, unknown>();
+    const localStorageStore = new Map<string, unknown>([
+      ["activeHost", "local"],
+      ["panelTab", "settings"],
+      ["settingsTab", "system"],
+    ]);
+    const localSnap: V1PanelSnapshot = {
+      ...gcpSnap,
+      hostId: "local",
+      reviewers: [],
+      oracles: [],
+      refreshedAt: nowIso,
+      lastSuccessAt: nowIso,
+    };
+    const hSys = loadV1PanelHarness(
+      {
+        "v1.snapshot": () => localSnap,
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+        "v1.guidance.status": () => {
+          guidanceCalls += 1;
+          return {
+            ok: true,
+            hostId: "local",
+            status: {
+              enabled: true,
+              agents: [
+                {
+                  id: "claude",
+                  name: "Claude",
+                  supported: true,
+                  state: "active",
+                  reason: "已生效",
+                  actionHint: null,
+                  configPaths: [],
+                },
+              ],
+            },
+          };
+        },
+        "v1.guidance.action": (p) => {
+          const action = (p as { action?: string })?.action;
+          if (action === "off" || action === "on") {
+            return new Promise((r) => { resolveGuidanceToggle = r; });
+          }
+          return new Promise((r) => { resolveGuidanceInstall = r; });
+        },
+        "v1.ping": () => new Promise((r) => { resolvePing = r; }),
+        "v1.checkUpdate": () => new Promise((r) => { resolveCheckUpdate = r; }),
+      },
+      { pluginStore: localPluginStore, storageStore: localStorageStore },
+    );
+    hSys.setup({ subscriptions: [] });
+    await flush();
+    expect(guidanceCalls).toBe(1);
+
+    const gSwitch = findNodes(hSys.Panel(), (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")[0]!;
+    (gSwitch.props["onChange"] as (v: boolean) => void)(false);
+    const afterOptOff = hSys.Panel();
+    expect(findNodes(afterOptOff, (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")[0]!.props["checked"]).toBe(false);
+    expect(collectText(afterOptOff)).toContain("已关闭");
+    expect(findNodes(afterOptOff, (n) => n.type === "Button" && collectText(n) === "检查更新")[0]!.props["disabled"]).toBeFalsy();
+    expect(findNodes(afterOptOff, (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["disabled"]).toBeFalsy();
+    resolveGuidanceToggle!({ ok: false, error: "toggle failed" });
+    await flush();
+    expect(findNodes(hSys.Panel(), (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")[0]!.props["checked"]).toBe(true);
+    expect(collectText(hSys.Panel())).toContain("toggle failed");
+
+    (findNodes(hSys.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!.props["onPress"] as () => void)();
+    await flush(2);
+    const duringInstall = hSys.Panel();
+    expect(collectText(duringInstall)).toContain("安装中…");
+    expect(findNodes(duringInstall, (n) => n.type === "Button" && collectText(n) === "检查更新")[0]!.props["disabled"]).toBeFalsy();
+    expect(findNodes(duringInstall, (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["disabled"]).toBeFalsy();
+    resolveGuidanceInstall!({
+      ok: true,
+      hostId: "local",
+      status: {
+        enabled: true,
+        agents: [
+          {
+            id: "claude",
+            name: "Claude",
+            supported: true,
+            state: "active",
+            reason: "已生效",
+            actionHint: null,
+            configPaths: [],
+          },
+        ],
+      },
+    });
+    await flush();
+
+    (findNodes(hSys.Panel(), (n) => n.type === "Button" && collectText(n) === "检查更新")[0]!.props["onPress"] as () => void)();
+    await flush(2);
+    const duringCheck = hSys.Panel();
+    expect(collectText(duringCheck)).toContain("检查中…");
+    expect(findNodes(duringCheck, (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!.props["disabled"]).toBeFalsy();
+    resolveCheckUpdate!({ ok: true, message: "当前已是最新版本", snapshot: localSnap });
+    await flush();
+    expect(resolvePing).toBeNull();
+
+    const hLocalReopen = loadV1PanelHarness(
+      {
+        "v1.snapshot": () => localSnap,
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+        "v1.guidance.status": () => {
+          guidanceCalls += 1;
+          return { ok: true, hostId: "local", status: { enabled: true, agents: [] } };
+        },
+      },
+      { pluginStore: localPluginStore, storageStore: localStorageStore },
+    );
+    hLocalReopen.setup({ subscriptions: [] });
+    await flush();
+    expect(guidanceCalls).toBe(1);
+
+    expect(collectText(hLocalReopen.Panel())).not.toContain("查看全部");
+    expect(collectText(hLocalReopen.Panel())).not.toContain("查看该主机全部");
+  });
+
+  it("rev-1bf8d771 F1/F2/F3: syncs worker activeHost on fresh-cache reopen, keeps overlays out of persisted panel.snapshot/panel.hostCache across presence/pause, and never exposes repo A policy/path while following repo B", async () => {
+    const flush = async (n = 12) => {
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    };
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-panel-f123-"));
+    try {
+      const dbPath = join(tmpDir, "owlgate.v1.sqlite");
+      const store = new SqliteV1Store(dbPath);
+      const nowIso = new Date().toISOString();
+      const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const workerEvents = new Map<string, () => Promise<void> | void>();
+      const workerStorage = new Map<string, unknown>([["activeHost", "env:Gcp"]]);
+      let emitToPanel: ((ev: string, payload: unknown) => void) | null = null;
+      let localPushCount = 0;
+
+      const workerOrca: OrcaWorkerApi = {
+        log: () => {},
+        host: {
+          call: async (method) => {
+            if (method === "workspace.readContext") {
+              return { workspaceId: `loc::${tmpDir}`, branch: "main", displayName: "local-wt", terminals: [] };
+            }
+            if (method === "workspace.list") {
+              return {
+                workspaces: [{ id: `loc::${tmpDir}`, hostId: null, path: tmpDir, name: "local-wt", branch: "main" }],
+                projects: [{ id: "p-loc", name: "local-wt", kind: "git", hostId: null, path: tmpDir }],
+                activeWorkspaceId: `loc::${tmpDir}`,
+              };
+            }
+            return null;
+          },
+        },
+        panels: {
+          handle: (m, fn) => { workerHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: (ev, payload) => {
+            if (ev === "v1.snapshot.updated") localPushCount += 1;
+            emitToPanel?.(ev, payload);
+          },
+        },
+        hooks: { on: () => {} },
+        events: { on: (ev, fn) => { workerEvents.set(ev, fn as () => Promise<void> | void); } },
+        storage: {
+          get: async (k) => workerStorage.get(k),
+          set: async (k, v) => { workerStorage.set(k, v); },
+        },
+      };
+
+      let remoteStatusCount = 0;
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", platform: "linux" },
+          ],
+        }),
+        remoteOps: {
+          runRemote: async () => {
+            remoteStatusCount += 1;
+            return { ok: false, output: null, error: "should not call remote" };
+          },
+          listRepos: async () => [{ path: "/gcp/A", name: "A" }, { path: "/gcp/B", name: "B" }],
+        },
+      })(workerOrca);
+      await flush(16);
+
+      const localInitialSnap = (await workerHandlers.get("v1.snapshot")!({
+        hostId: "local",
+        repoRoot: tmpDir,
+      })) as V1PanelSnapshot;
+      await workerHandlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+
+      const f1PluginStore = new Map<string, unknown>([
+        ["panel.snapshot", localInitialSnap],
+        ["panel.hostCache", { local: { snapshot: localInitialSnap, liveAtMs: Date.now() } }],
+      ]);
+      const f1StorageStore = new Map<string, unknown>([
+        ["activeHost", "env:Gcp"],
+        ["followWorkspace", true],
+        ["panelTab", "reviewer"],
+        ["listScope", "all"],
+      ]);
+      const hReopenLocal = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => workerHandlers.get("v1.workspaceHost")!({}),
+          "v1.activeHost.set": (p) => workerHandlers.get("v1.activeHost.set")!(p),
+          "v1.snapshot": (p) => workerHandlers.get("v1.snapshot")!(p),
+        },
+        { pluginStore: f1PluginStore, storageStore: f1StorageStore },
+      );
+      emitToPanel = (ev, payload) => hReopenLocal.emit(ev, payload);
+      hReopenLocal.setup({ subscriptions: [] });
+      await flush(16);
+      expect(remoteStatusCount).toBe(0);
+      expect(workerStorage.get("activeHost")).toBe("local");
+
+      store.upsertCase({
+        caseId: "case-f1-reopen-local",
+        role: "reviewer",
+        kind: "review",
+        repo: "owlgate",
+        branch: "feat/f1-local-push",
+        worktreePath: tmpDir,
+        status: "running",
+        round: 1,
+        baseSha: "111",
+        lastReviewedSha: null,
+        planPath: null,
+        planHash: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 560));
+      await flush(16);
+      expect(collectText(hReopenLocal.Panel())).toContain("feat/f1-local-push");
+
+      const gcpRepoAPol: PolicySummaryView = {
+        source: "repo",
+        path: "/gcp/A/.owlgate/policy.yaml",
+        layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/A/.owlgate/policy.yaml" },
+        hashes: { global: "GH1", repo: "HASH-A" },
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        review: {
+          reviewer_family: "prefer_cross",
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      };
+      const gcpRepoBPol: PolicySummaryView = {
+        ...gcpRepoAPol,
+        path: "/gcp/B/.owlgate/policy.yaml",
+        layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/B/.owlgate/policy.yaml" },
+        hashes: { global: "GH1", repo: "HASH-B" },
+        enforce: false,
+      };
+      const exactSnapA: V1PanelSnapshot = {
+        hostId: "env:Gcp",
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+        ],
+        repos: [
+          { path: "/gcp/A", name: "repoA", hasOverride: true },
+          { path: "/gcp/B", name: "repoB", hasOverride: true },
+        ],
+        repoRoot: "/gcp/A",
+        pluginVersion: "1.10.2",
+        cliVersion: "1.10.2",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        paused: false,
+        reviewers: [],
+        oracles: [],
+        policy: gcpRepoAPol,
+        globalPolicy: { ...gcpRepoAPol, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null } },
+        prompts: [{ id: "reviewer", file: "reviewer.md", role: "Reviewer", purpose: "repoA", source: "repo", path: "/gcp/A/prompts/reviewer.md" }],
+        refreshedAt: nowIso,
+        lastSuccessAt: nowIso,
+      };
+
+      f1PluginStore.set("panel.hostCache", {
+        local: { snapshot: localInitialSnap, liveAtMs: Date.now() },
+        "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() },
+      });
+      const hostSel = findNodes(hReopenLocal.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+      await flush(16);
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+      const pushesBeforeSuppressed = localPushCount;
+      await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 560));
+      await flush(16);
+      expect(localPushCount).toBe(pushesBeforeSuppressed);
+
+      for (const mode of ["fresh-with-scoped-B", "fresh-without-scoped-B", "stale-without-scoped-B"] as const) {
+        const isStale = mode === "stale-without-scoped-B";
+        const hasScopedB = mode === "fresh-with-scoped-B";
+        const cacheAt = isStale ? Date.now() - 60_000 : Date.now();
+        const cachedA = { ...exactSnapA, refreshedAt: new Date(cacheAt).toISOString(), lastSuccessAt: new Date(cacheAt).toISOString() };
+        const pStore = new Map<string, unknown>([
+          ["panel.snapshot", cachedA],
+          ["panel.hostCache", { "env:Gcp": { snapshot: cachedA, liveAtMs: cacheAt } }],
+        ]);
+        if (hasScopedB) {
+          pStore.set("panel.scopedPolicyCache", { "env:Gcp\0/gcp/B": { policy: gcpRepoBPol, fetchedAtMs: Date.now() } });
+        }
+        const sStore = new Map<string, unknown>([
+          ["activeHost", "env:Gcp"],
+          ["followWorkspace", true],
+          ["panelTab", "settings"],
+          ["settingsTab", "system"],
+        ]);
+        const copiedTexts: string[] = [];
+        const hOverlay = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/B", repoRoot: "/gcp/B", worktreePath: "/gcp/B" }),
+            "v1.activeHost.set": () => ({ ok: true, hostId: "env:Gcp" }),
+            "v1.snapshot": () => new Promise<V1PanelSnapshot>(() => {}),
+            "v1.presence.set": () => new Promise(() => {}),
+            "v1.pause.set": () => new Promise(() => {}),
+            "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+            "diagnostics.list": () => ({ entries: [], reportText: "" }),
+            "diagnostics.copy": (p) => {
+              copiedTexts.push(String((p as { text?: string })?.text ?? ""));
+              return { ok: true };
+            },
+          },
+          { pluginStore: pStore, storageStore: sStore },
+        );
+        hOverlay.setup({ subscriptions: [] });
+        await flush(12);
+
+        const tree = hOverlay.Panel();
+        const text = collectText(tree);
+        expect(text).not.toContain("/gcp/A/.owlgate/policy.yaml");
+        if (hasScopedB) {
+          expect(text).toContain("/gcp/B/.owlgate/policy.yaml");
+        }
+        for (const btn of findNodes(tree, (n) => n.type === "IconButton" && String(n.props["label"]).includes("复制"))) {
+          (btn.props["onPress"] as () => void)();
+        }
+        await flush(4);
+        expect(copiedTexts.some((t) => t.includes("/gcp/A"))).toBe(false);
+
+        const presenceBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
+        (presenceBtn.props["onPress"] as () => void)();
+        const pauseBtn = findNodes(hOverlay.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+        (pauseBtn.props["onPress"] as () => void)();
+        await flush(4);
+
+        const persistedSnapAfter = pStore.get("panel.snapshot") as V1PanelSnapshot;
+        const persistedCacheAfter = pStore.get("panel.hostCache") as Record<string, { snapshot: V1PanelSnapshot }>;
+        expect(persistedSnapAfter.repoRoot).toBe("/gcp/A");
+        expect(persistedSnapAfter.overlay).toBeUndefined();
+        expect(persistedCacheAfter["env:Gcp"]!.snapshot.repoRoot).toBe("/gcp/A");
+        expect(persistedCacheAfter["env:Gcp"]!.snapshot.overlay).toBeUndefined();
+
+        const hRebuilt = loadV1PanelHarness({}, { pluginStore: pStore, storageStore: sStore });
+        expect((hRebuilt.atoms.get("panel.snapshot")?.value as V1PanelSnapshot)?.repoRoot).toBe("/gcp/A");
+        expect(
+          ((hRebuilt.atoms.get("panel.hostCache")?.value as Record<string, { snapshot: V1PanelSnapshot }>)?.["env:Gcp"])?.snapshot
+            .repoRoot,
+        ).toBe("/gcp/A");
+      }
+
+      for (const cacheSource of ["panel-host-cache", "worker-cached-only"] as const) {
+        const policyTestRepos: string[] = [];
+        const activeHostSetPayloads: Array<{ hostId?: string; repoRoot?: string | null }> = [];
+        const manualWorkerStorage = new Map<string, unknown>([
+          ["activeHost", "env:Gcp"],
+          ["snapshotCache:v1", { "env:Gcp": exactSnapA }],
+        ]);
+        const manualHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+        let manualLiveRemoteCalls = 0;
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", platform: "linux" },
+            ],
+          }),
+          remoteOps: {
+            runRemote: async (_env, args) => {
+              if (args[0] === "policy" && args[1] === "test") {
+                const idx = args.indexOf("--repo-root");
+                if (idx >= 0 && args[idx + 1]) policyTestRepos.push(args[idx + 1]!);
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "policy",
+                    protocol_version: 1,
+                    data: { action: "review", reason: "ok" },
+                  },
+                };
+              }
+              manualLiveRemoteCalls += 1;
+              return { ok: false, output: null, error: `unexpected live call ${args.join(" ")}` };
+            },
+            listRepos: async () => [{ path: "/gcp/A", name: "repoA" }, { path: "/gcp/B", name: "repoB" }],
+          },
+        })({
+          log: () => {},
+          host: { call: async () => null },
+          panels: {
+            handle: (m, fn) => { manualHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+            post: () => {},
+          },
+          hooks: { on: () => {} },
+          storage: {
+            get: async (k) => manualWorkerStorage.get(k),
+            set: async (k, v) => { manualWorkerStorage.set(k, v); },
+          },
+        });
+        await flush(12);
+        await manualHandlers.get("v1.activeHost.set")!({ hostId: "env:Gcp", repoRoot: "/gcp/B" });
+
+        const manualPluginStore = new Map<string, unknown>(
+          cacheSource === "panel-host-cache"
+            ? [
+                ["panel.snapshot", exactSnapA],
+                ["panel.hostCache", { "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() } }],
+              ]
+            : [],
+        );
+        const manualStorageStore = new Map<string, unknown>([
+          ["activeHost", "env:Gcp"],
+          ["followWorkspace", false],
+          ["panelTab", "settings"],
+          ["settingsTab", "system"],
+        ]);
+        const hManual = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }),
+            "v1.activeHost.set": (p) => {
+              activeHostSetPayloads.push((p ?? {}) as { hostId?: string; repoRoot?: string | null });
+              return manualHandlers.get("v1.activeHost.set")!(p);
+            },
+            "v1.snapshot": (p) => manualHandlers.get("v1.snapshot")!(p),
+            "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+            "diagnostics.list": () => ({ entries: [], reportText: "" }),
+          },
+          { pluginStore: manualPluginStore, storageStore: manualStorageStore },
+        );
+        hManual.setup({ subscriptions: [] });
+        await flush(16);
+
+        expect(manualLiveRemoteCalls).toBe(0);
+        expect(activeHostSetPayloads).toContainEqual({ hostId: "env:Gcp", repoRoot: "/gcp/A" });
+        await manualHandlers.get("v1.policyTest")!({ hostId: "env:Gcp" });
+        expect(policyTestRepos).toEqual(["/gcp/A"]);
+      }
+
+      store.close();
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
