@@ -139,6 +139,7 @@ function mapRemoteReviewer(raw: Record<string, unknown>): ReviewerRowView | null
   if (!base) return null;
   const sameFamily = asBool(raw["sameFamily"]);
   const userSkipped = asBool(raw["userSkipped"]);
+  const openFindings = asNumOrNull(raw["openFindings"]);
   return {
     ...base,
     repo: asStr(raw["repo"]) ?? "",
@@ -148,6 +149,10 @@ function mapRemoteReviewer(raw: Record<string, unknown>): ReviewerRowView | null
     arbitrated: asBool(raw["arbitrated"]),
     sameFamily,
     userSkipped,
+    summary: asStr(raw["summary"]),
+    reason: asStr(raw["reason"]),
+    ...(openFindings !== null ? { openFindings } : {}),
+    lastReviewedSha: asStr(raw["lastReviewedSha"]),
   };
 }
 
@@ -159,6 +164,9 @@ function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
   const planPath = asStr(raw["planPath"]);
   return {
     ...base,
+    repo: asStr(raw["repo"]) ?? "",
+    round: asNumOrNull(raw["round"]) ?? 0,
+    summary: asStr(raw["summary"]),
     title:
       asStr(raw["title"]) ??
       (kind === "plan" && planPath ? basename(planPath) : kind === "arbitrate" && planPath ? `仲裁 ${planPath}` : asStr(raw["branch"]) ?? base.caseId),

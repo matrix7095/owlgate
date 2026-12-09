@@ -178,12 +178,17 @@ const mkOracle = (
 
 const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   ...EMPTY_SNAPSHOT,
+  repos: [
+    { path: "/repo", name: "owlgate", hasOverride: true, aliasPaths: ["/repo-wt2"] },
+    { path: "/other", name: "docs", hasOverride: false },
+  ],
   reviewers: [
     mkReviewer({
       caseId: "rev-001",
-      branch: "feat/v1-oracle-reviewer",
+      branch: "matrix7095/feat-remote-smoothness",
       status: "pass",
       verdictLabel: "PASS",
+      summary: "状态机并发竞态与队列回滚验证通过，无剩余阻断",
       modelLabel: "codex/gpt-6.2-astra",
       agent: "codex",
       totalTokens: 18_420,
@@ -196,6 +201,8 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
       branch: "docs/update-readme",
       status: "skipped",
       verdictLabel: "用户跳过",
+      reason: "策略跳过：仅变更文档与注释，未触碰运行代码",
+      lastReviewedSha: "5adca201234567890",
       userSkipped: true,
       startedAt: "2026-12-07T09:36:00.000Z",
       updatedAt: "2026-12-07T09:36:00.000Z",
@@ -203,8 +210,11 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     mkReviewer({
       caseId: "rev-002",
       branch: "fix/auth-flow",
+      worktreePath: "/repo-wt2",
       status: "block",
       verdictLabel: "BLOCK",
+      summary: "远端快照轮询缺少取消信号，切主机后旧响应覆写状态",
+      openFindings: 2,
       round: 3,
       arbitrated: true,
       sameFamily: true,
@@ -218,11 +228,29 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
       startedAt: "2026-12-07T09:40:00.000Z",
       updatedAt: "2026-12-07T09:45:00.000Z",
     }),
+    mkReviewer({
+      caseId: "rev-004",
+      repo: "matrix7095/docs",
+      branch: "matrix7095/docs-sync",
+      worktreePath: "/other",
+      status: "pass",
+      verdictLabel: "PASS",
+      summary: "补齐插件文档与架构说明",
+      modelLabel: "antigravity/gemini-3.5-pro",
+      agent: "antigravity",
+      totalTokens: 9_200,
+      durationMs: 80_000,
+      startedAt: "2026-12-07T08:00:00.000Z",
+      updatedAt: "2026-12-07T08:02:00.000Z",
+    }),
   ],
   oracles: [
     mkOracle({
       caseId: "plan-001",
+      repo: "matrix7095/owlgate",
+      round: 1,
       title: "v1-oracle-reviewer.md",
+      summary: "零改库复用 rounds.result；远端 resume 失败降级 open",
       kind: "plan",
       kindLabel: "方案",
       conclusion: "APPROVE",
@@ -231,7 +259,11 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     }),
     mkOracle({
       caseId: "dec-001",
+      repo: "matrix7095/owlgate",
+      round: 1,
+      worktreePath: "/repo-wt2",
       title: "Select WAL checkpoint strategy",
+      summary: "选 opt_1000：兼顾吞吐与 WAL 体积",
       kind: "decide",
       kindLabel: "决策",
       conclusion: "DECIDE opt_1000",
@@ -244,7 +276,11 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     }),
     mkOracle({
       caseId: "arb-001",
+      repo: "matrix7095/docs",
+      round: 1,
+      worktreePath: "/other",
       title: "仲裁 rev-002",
+      summary: "维持 1 项竞态阻断，驳回 2 项非必需重构建议",
       kind: "arbitrate",
       kindLabel: "仲裁",
       conclusion: "RULED",
@@ -430,7 +466,7 @@ export default defineCheck({
     { "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" } },
   ),
   follow_workspace: mkScenario(
-    { panelTab: "reviewer", activeHost: "local", followWorkspace: true },
+    { panelTab: "reviewer", activeHost: "local", followWorkspace: true, listScope: "worktree" },
     POPULATED_SNAPSHOT,
     {
       "v1.workspaceHost": {
@@ -438,8 +474,56 @@ export default defineCheck({
         workspaceId: "repo-1::/repo",
         repoRoot: "/repo",
         worktreePath: "/repo",
-        displayName: "owlgate / main",
+        displayName: "weever",
+        branch: "matrix7095/feat-remote-smoothness",
       },
     },
+  ),
+  reviewer_project_scope: mkScenario(
+    { panelTab: "reviewer", activeHost: "local", listScope: "project" },
+    POPULATED_SNAPSHOT,
+    {
+      "v1.workspaceHost": {
+        hostId: "local",
+        workspaceId: "repo-1::/repo",
+        repoRoot: "/repo",
+        worktreePath: "/repo",
+        displayName: "weever",
+        branch: "matrix7095/feat-remote-smoothness",
+      },
+    },
+  ),
+  oracle_project_scope: mkScenario(
+    { panelTab: "oracle", activeHost: "local", listScope: "project" },
+    POPULATED_SNAPSHOT,
+    {
+      "v1.workspaceHost": {
+        hostId: "local",
+        workspaceId: "repo-1::/repo",
+        repoRoot: "/repo",
+        worktreePath: "/repo",
+        displayName: "weever",
+        branch: "matrix7095/feat-remote-smoothness",
+      },
+    },
+  ),
+  reviewer_worktree_empty: mkScenario(
+    { panelTab: "reviewer", activeHost: "local", listScope: "worktree" },
+    POPULATED_SNAPSHOT,
+    {
+      "v1.workspaceHost": {
+        hostId: "local",
+        workspaceId: "repo-1::/repo-empty",
+        repoRoot: "/repo",
+        worktreePath: "/repo-empty",
+        displayName: "empty-wt",
+        branch: "matrix7095/new-branch",
+      },
+    },
+  ),
+  remote_jump: mkScenario(
+    { panelTab: "reviewer", activeHost: "env:Gcp", listScope: "all" },
+    REMOTE_HOST_SNAPSHOT,
+    { "v1.jump": { ok: true, mode: "resumed" } },
   ),
 });

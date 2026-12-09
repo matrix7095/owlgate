@@ -12,6 +12,7 @@ import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../ada
 import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
+import { extractOracleSummary, extractReviewerSummary } from "../../kernel/case-summary.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
 import {
   DEFAULT_REVIEW_CONFIG,
@@ -112,6 +113,7 @@ export interface V1WorkspaceHostResponse {
   readonly repoRoot: string | null;
   readonly worktreePath?: string | null;
   readonly displayName?: string | null;
+  readonly branch?: string | null;
   readonly unresolved?: boolean;
 }
 
@@ -218,9 +220,16 @@ export interface ReviewerRowView extends BaseCaseRowView {
   readonly arbitrated: boolean;
   readonly sameFamily: boolean;
   readonly userSkipped: boolean;
+  readonly summary?: string | null;
+  readonly reason?: string | null;
+  readonly openFindings?: number;
+  readonly lastReviewedSha?: string | null;
 }
 
 export interface OracleRowView extends BaseCaseRowView {
+  readonly repo?: string;
+  readonly round?: number;
+  readonly summary?: string | null;
   readonly title: string;
   readonly kind: "plan" | "decide" | "arbitrate";
   readonly kindLabel: "方案" | "决策" | "仲裁";
@@ -314,6 +323,7 @@ export interface V1JumpRequest {
   readonly worktreePath: string;
   readonly agent?: string | null;
   readonly startedAt?: string | null;
+  readonly running?: boolean;
 }
 
 export interface V1JumpResult {
@@ -813,6 +823,7 @@ export async function buildV1PanelSnapshot(
         startedAt: lastRound?.startedAt ?? c.createdAt,
         updatedAt: c.updatedAt,
       };
+      const findings = store.listFindings(c.caseId);
       if (c.role === "reviewer") {
         const reason = lastRound?.reason ?? "";
         const sameFamily = reason.includes("已用同家族");
@@ -826,6 +837,10 @@ export async function buildV1PanelSnapshot(
           arbitrated: arbitratedIds.has(c.caseId),
           sameFamily,
           userSkipped,
+          summary: extractReviewerSummary(lastRound),
+          reason: lastRound?.reason?.trim() || null,
+          openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
+          lastReviewedSha: c.lastReviewedSha,
         });
       } else {
         const kind: "plan" | "decide" | "arbitrate" = c.kind === "decide" || c.kind === "arbitrate" ? c.kind : "plan";
@@ -836,7 +851,16 @@ export async function buildV1PanelSnapshot(
             : kind === "arbitrate" && c.planPath
               ? `仲裁 ${c.planPath}`
               : lastRound?.reason || c.caseId;
-        oracles.push({ ...common, title, kind, kindLabel, conclusion: oracleConclusionLabel(c, lastRound) });
+        oracles.push({
+          ...common,
+          repo: c.repo,
+          round: c.round,
+          summary: extractOracleSummary(lastRound, findings),
+          title,
+          kind,
+          kindLabel,
+          conclusion: oracleConclusionLabel(c, lastRound),
+        });
       }
     }
 
@@ -946,14 +970,22 @@ async function findRunningTerminalIdSafe(
     readonly workspaceId: string | null;
     readonly worktreePath: string;
     readonly agent: string | null;
+    readonly sessionId?: string | null;
     readonly workspacePathsById: ReadonlyMap<string, string>;
+    readonly requireAgentMatch?: boolean;
   },
 ): Promise<string | null> {
   try {
     const raw = await orca.host.call("terminal.list", opts.workspaceId ? { workspaceId: opts.workspaceId } : {});
     const targetPath = normalizeWorktreePath(opts.worktreePath);
     const targetAgent = opts.agent?.trim().toLowerCase() ?? "";
-    const matching: { readonly id: string; readonly agent: string; readonly title: string }[] = [];
+    const targetSessionId = opts.sessionId?.trim().toLowerCase() ?? "";
+    const matching: {
+      readonly id: string;
+      readonly agent: string;
+      readonly title: string;
+      readonly sessionId: string;
+    }[] = [];
     for (const item of extractList(raw, "terminals")) {
       if (!item || typeof item !== "object") continue;
       const t = item as Record<string, unknown>;
@@ -962,7 +994,7 @@ async function findRunningTerminalIdSafe(
       const tWsId = firstStr(t, "workspaceId", "worktreeId");
       const tPath = typeof t["worktreePath"] === "string" ? normalizeWorktreePath(t["worktreePath"]) : "";
       const wsMatches =
-        (opts.workspaceId !== null && tWsId === opts.workspaceId) ||
+        (opts.workspaceId !== null && (tWsId === opts.workspaceId || (tWsId === "" && tPath === ""))) ||
         (tPath !== "" && targetPath !== "" && tPath === targetPath) ||
         (tWsId !== "" && targetPath !== "" && workspaceIdMatchesPath(tWsId, targetPath, opts.workspacePathsById));
       if (!wsMatches) continue;
@@ -970,26 +1002,124 @@ async function findRunningTerminalIdSafe(
         id,
         agent: firstStr(t, "agent", "agentIdentity").toLowerCase(),
         title: typeof t["title"] === "string" ? t["title"].toLowerCase() : "",
+        sessionId: firstStr(t, "sessionId", "session").toLowerCase(),
       });
     }
     if (matching.length === 0) return null;
-    if (targetAgent) {
-      const byAgent = matching.find((t) => t.agent === targetAgent || t.title.includes(targetAgent));
-      if (byAgent) return byAgent.id;
+    if (targetSessionId) {
+      const bySession = matching.filter(
+        (t) => t.sessionId === targetSessionId || t.title.includes(targetSessionId),
+      );
+      if (bySession.length === 1) return bySession[0]!.id;
     }
-    return matching.length === 1 ? matching[0]!.id : null;
+    if (matching.length === 1) {
+      const only = matching[0]!;
+      if (targetAgent) {
+        if (only.agent === targetAgent || only.title.includes(targetAgent)) return only.id;
+        return !opts.requireAgentMatch && only.agent === "" ? only.id : null;
+      }
+      return only.id;
+    }
+    if (targetAgent && matching.every((t) => t.agent !== "")) {
+      const byAgent = matching.filter((t) => t.agent === targetAgent);
+      if (byAgent.length === 1) return byAgent[0]!.id;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export async function jumpToV1Session(orca: OrcaWorkerApi, req: V1JumpRequest): Promise<V1JumpResult> {
+async function tryFocusTerminalSafe(orca: OrcaWorkerApi, terminalId: string): Promise<boolean> {
+  try {
+    const res = (await orca.host.call("terminal.focus", { terminalId })) as { readonly focused?: boolean } | null;
+    return res?.focused !== false;
+  } catch {
+    return false;
+  }
+}
+
+export async function jumpToV1Session(
+  orca: OrcaWorkerApi,
+  req: V1JumpRequest,
+  opts: {
+    readonly hostId?: string;
+    readonly workspaceIdHint?: string | null;
+  } = {},
+): Promise<V1JumpResult> {
+  const tryNotify = (body: string) => orca.host.call("notifications.show", { title: "OwlGate", body }).catch(() => {});
+
+  if (opts.hostId && opts.hostId !== "local") {
+    const workspaceId = opts.workspaceIdHint?.trim() || null;
+    const workspacePathsById =
+      workspaceId && req.worktreePath
+        ? new Map<string, string>([[workspaceId, normalizeWorktreePath(req.worktreePath)]])
+        : new Map<string, string>();
+    const agent = (req.agent ?? "").trim();
+    const sessionId = (req.sessionId ?? "").trim();
+
+    if (req.running === true) {
+      const directTid = req.terminalHandle?.trim() || null;
+      if (directTid && (await tryFocusTerminalSafe(orca, directTid))) {
+        return { ok: true, mode: "focused" };
+      }
+      if (workspaceId || req.worktreePath) {
+        const activeTid = await findRunningTerminalIdSafe(orca, {
+          workspaceId,
+          worktreePath: req.worktreePath,
+          agent: agent || null,
+          sessionId: sessionId || null,
+          workspacePathsById,
+          requireAgentMatch: Boolean(agent),
+        });
+        if (activeTid && (await tryFocusTerminalSafe(orca, activeTid))) {
+          return { ok: true, mode: "focused" };
+        }
+      }
+    }
+
+    let resumeError: string | null = null;
+    if (workspaceId && agent && sessionId) {
+      try {
+        const resumed = (await orca.host.call("agent.resume", {
+          workspaceId,
+          agent,
+          sessionId,
+        })) as { terminalId?: string; terminal?: string; handle?: string; started?: boolean } | null;
+        const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
+        if (terminalId) await orca.host.call("terminal.focus", { terminalId }).catch(() => {});
+        return { ok: true, mode: resumed?.started === false ? "focused" : "resumed" };
+      } catch (err) {
+        resumeError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (workspaceId) {
+      try {
+        await orca.host.call("workspace.open", { workspaceId });
+        const message = resumeError
+          ? `已切换到远端工作区（未能直接恢复会话：${resumeError}）`
+          : req.running === true
+            ? RUNNING_WORKSPACE_FOCUSED_MESSAGE
+            : "已切换到远端工作区";
+        return { ok: true, mode: req.running === true ? "workspace_focused" : "workspace_fallback", message };
+      } catch (err) {
+        const message = `无法打开远端工作区：${err instanceof Error ? err.message : String(err)}`;
+        await tryNotify(message);
+        return { ok: false, mode: "error", message };
+      }
+    }
+
+    const missingMsg = "未找到对应的远端工作区，请先在 Orca 左侧打开对应远端项目";
+    await tryNotify(missingMsg);
+    return { ok: false, mode: "workspace_fallback", message: missingMsg };
+  }
+
   const sessions = await listOrcaSessionsSafe(orca);
   let cachedWsPaths: ReadonlyMap<string, string> | null = null;
   const getWsPaths = async () =>
     (cachedWsPaths ??= (await listLocalWorkspacesSafe(orca, { includeProjects: false })).pathsById);
-  const resolveWsId = async (p: string) => findWorkspaceIdInMap(await getWsPaths(), p);
-  const tryNotify = (body: string) => orca.host.call("notifications.show", { title: "OwlGate", body }).catch(() => {});
+  const resolveWsId = async (p: string) => (await findWorkspaceIdInMap(await getWsPaths(), p)) ?? opts.workspaceIdHint ?? null;
 
   let matched = req.sessionId ? (sessions.find((s) => s.sessionId === req.sessionId) ?? null) : null;
   if (!matched && req.agent && req.worktreePath) {
@@ -1016,6 +1146,7 @@ export async function jumpToV1Session(orca: OrcaWorkerApi, req: V1JumpRequest): 
         workspaceId,
         worktreePath: req.worktreePath,
         agent: matched.agent || req.agent || null,
+        sessionId: matched.sessionId || req.sessionId || null,
         workspacePathsById: cachedWsPaths ?? new Map(),
       });
       if (activeTid) {
