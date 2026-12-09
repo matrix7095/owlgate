@@ -237,6 +237,7 @@ const pickerAtom = atom<PickerState>(CLOSED_PICKER);
 let staleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
 let snapshotSeq = 0;
 let hostSwitchSeq = 0;
+let hostSelectionSeq = 0;
 let modelsSeq = 0;
 let diagSeq = 0;
 let guidanceSeq = 0;
@@ -985,8 +986,13 @@ async function switchHost(
     readonly repoRoot?: string | null;
     readonly worktreePath?: string | null;
     readonly displayName?: string | null;
+    readonly expectedSelectionSeq?: number;
   } = {},
 ): Promise<void> {
+  if (opts.expectedSelectionSeq !== undefined && opts.expectedSelectionSeq !== hostSelectionSeq) {
+    return;
+  }
+  hostSelectionSeq += 1;
   const target = nextHost.trim() || "local";
   const wtPath = opts.worktreePath ?? opts.repoRoot ?? null;
   const activeHost = curHost();
@@ -1456,9 +1462,10 @@ function buildManualUpgradeCmd(isLocal: boolean, platform: string | null, versio
 
 async function syncFollowWorkspaceNow(): Promise<void> {
   if (!read(followWorkspaceAtom)) return;
+  const lookupSeq = ++hostSelectionSeq;
   try {
     const wsHost = await plugin.request<V1WorkspaceHostResponse | null>("v1.workspaceHost", {}, { timeoutMs: 5_000 });
-    if (!read(followWorkspaceAtom)) return;
+    if (lookupSeq !== hostSelectionSeq || !read(followWorkspaceAtom)) return;
     if (wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
       await switchHost(wsHost.hostId, {
         manual: false,
@@ -1466,6 +1473,7 @@ async function syncFollowWorkspaceNow(): Promise<void> {
         repoRoot: wsHost.repoRoot,
         worktreePath: wsHost.worktreePath ?? wsHost.repoRoot ?? null,
         displayName: wsHost.displayName ?? null,
+        expectedSelectionSeq: lookupSeq,
       });
     }
   } catch {
@@ -1473,10 +1481,12 @@ async function syncFollowWorkspaceNow(): Promise<void> {
 }
 
 async function initPanel(): Promise<void> {
+  const initSeq = ++hostSelectionSeq;
   let initRepoRoot: string | null = null;
   if (read(followWorkspaceAtom)) {
     try {
       const wsHost = await plugin.request<V1WorkspaceHostResponse | null>("v1.workspaceHost", {}, { timeoutMs: 5_000 });
+      if (initSeq !== hostSelectionSeq) return;
       if (read(followWorkspaceAtom) && wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
         const prevHost = curHost();
         const hostChanged = wsHost.hostId !== prevHost;
@@ -1501,8 +1511,10 @@ async function initPanel(): Promise<void> {
         }
       }
     } catch {
+      if (initSeq !== hostSelectionSeq) return;
     }
   }
+  if (initSeq !== hostSelectionSeq) return;
   const initHost = curHost();
   if (initHost !== "local") {
     try {
@@ -1511,13 +1523,17 @@ async function initPanel(): Promise<void> {
         { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true },
         { timeoutMs: 3_000 },
       );
+      if (initSeq !== hostSelectionSeq) return;
       if (cached && curHost() === initHost && (!initRepoRoot || cached.repoRoot === initRepoRoot)) {
         applySnapshot(cached, false, { stale: true, fromCache: true });
       }
     } catch {
+      if (initSeq !== hostSelectionSeq) return;
     }
   }
+  if (initSeq !== hostSelectionSeq) return;
   const liveSnap = await refreshSnapshot(curHost() === initHost ? (initRepoRoot ?? undefined) : undefined, false);
+  if (initSeq !== hostSelectionSeq) return;
   hydrateSettingsAfterLiveSnap(curHost(), liveSnap);
 }
 
@@ -2928,6 +2944,7 @@ export default function Panel() {
                 if (checked) {
                   void syncFollowWorkspaceNow();
                 } else {
+                  hostSelectionSeq += 1;
                   set(activeWorktreeAtom, null);
                   set(showAllWorktreesAtom, false);
                 }

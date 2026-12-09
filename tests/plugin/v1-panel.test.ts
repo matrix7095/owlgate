@@ -5559,4 +5559,248 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("rev-62996d38 F1: ignores delayed v1.workspaceHost replies from initPanel and syncFollowWorkspaceNow after a newer manual host selection or workspace.changed event", async () => {
+    const flush = async () => {
+      for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+    };
+    const makeSnap = (hostId: string, repoRoot: string): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+        { hostId: "env:Mini", label: "Mini", kind: "environment", reachable: true, stale: false },
+      ],
+      repoRoot,
+      repos: [{ path: repoRoot, name: repoRoot.split("/").pop() ?? "repo" }],
+      pluginVersion: "1.9.2",
+      cliVersion: "1.9.2",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [
+        {
+          caseId: `rev-${hostId}`,
+          repo: "owlgate",
+          branch: `feat/${hostId}`,
+          worktreePath: repoRoot,
+          status: "pass",
+          verdictLabel: "通过",
+          arbitrated: false,
+          sameFamily: false,
+          userSkipped: false,
+          round: 1,
+          agent: "codex",
+          modelLabel: "gpt-6.2-astra",
+          totalTokens: 100,
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+          startedAt: "2026-12-09T00:00:00.000Z",
+          updatedAt: "2026-12-09T00:00:00.000Z",
+        },
+      ],
+      oracles: [],
+      policy: {
+        source: "default",
+        path: "",
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [],
+        reviewerCandidates: [],
+        rules: [],
+      },
+      prompts: [],
+      refreshedAt: "2026-12-09T00:00:00.000Z",
+      lastSuccessAt: "2026-12-09T00:00:00.000Z",
+      dataStale: false,
+      hostError: null,
+    });
+
+    // Case 1: Startup initPanel v1.workspaceHost pending -> user manually selects local -> old lookup resolves with env:Gcp -> stays local, action targets local, later genuine sidebar event still works!
+    {
+      let resolveInitWs: ((v: unknown) => void) | null = null;
+      const pausePayloads: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => new Promise((r) => { resolveInitWs = r; }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+            if (req.cachedOnly) return null;
+            const hid = req.hostId ?? "local";
+            return makeSnap(hid, hid === "local" ? "/local/wt" : hid === "env:Mini" ? "/mini/wt" : "/gcp/wt");
+          },
+          "v1.pause.set": (p) => {
+            pausePayloads.push((p ?? {}) as Record<string, unknown>);
+            const hid = String((p as { hostId?: string })?.hostId ?? "local");
+            return { ok: true, snapshot: { ...makeSnap(hid, "/local/wt"), paused: true } };
+          },
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: true } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+      expect(resolveInitWs).not.toBeNull();
+
+      // User manually selects local while startup lookup is still pending
+      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      (hostSel.props["onChange"] as (v: string) => void)("local");
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+
+      // Delayed startup lookup resolves with env:Gcp -> MUST NOT override local!
+      resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+      expect(collectText(h.Panel())).not.toContain("当前：gcp-wt");
+
+      // Subsequent pause action targets local
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      (pauseBtn.props["onPress"] as () => void)();
+      await flush();
+      expect(pausePayloads[0]?.["hostId"]).toBe("local");
+
+      // A later genuine sidebar selection STILL works after the manual switch!
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Gcp",
+        workspaceId: "gcp::/gcp/wt",
+        repoRoot: "/gcp/wt",
+        worktreePath: "/gcp/wt",
+        displayName: "gcp-wt",
+      });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+      expect(collectText(h.Panel())).toContain("当前：gcp-wt");
+    }
+
+    // Case 2: Startup initPanel v1.workspaceHost pending -> newer workspace.changed delivers env:Mini -> old startup reply (env:Gcp) MUST NOT overwrite env:Mini!
+    {
+      let resolveInitWs: ((v: unknown) => void) | null = null;
+      const pausePayloads: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => new Promise((r) => { resolveInitWs = r; }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+            if (req.cachedOnly) return null;
+            const hid = req.hostId ?? "local";
+            return makeSnap(hid, hid === "env:Mini" ? "/mini/wt2" : "/gcp/wt");
+          },
+          "v1.pause.set": (p) => {
+            pausePayloads.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true };
+          },
+        },
+        { initialStorage: { activeHost: "local", followWorkspace: true } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+      expect(resolveInitWs).not.toBeNull();
+
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Mini",
+        workspaceId: "mini::/mini/wt2",
+        repoRoot: "/mini/wt2",
+        worktreePath: "/mini/wt2",
+        displayName: "mini-wt2",
+      });
+      await flush();
+      await new Promise((r) => setTimeout(r, 650));
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
+
+      // Delayed startup reply arrives with env:Gcp -> ignored!
+      resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
+      expect(collectText(h.Panel())).toContain("当前：mini-wt2");
+
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      (pauseBtn.props["onPress"] as () => void)();
+      await flush();
+      expect(pausePayloads[0]?.["hostId"]).toBe("env:Mini");
+    }
+
+    // Case 3: Enabling followWorkspace (syncFollowWorkspaceNow) pending -> manual switch to local OR newer workspace.changed (env:Mini) -> delayed reply ignored!
+    {
+      const wsResolvers: Array<(v: unknown) => void> = [];
+      const pausePayloads: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => new Promise((r) => { wsResolvers.push(r); }),
+          "v1.snapshot": (p) => {
+            const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+            if (req.cachedOnly) return null;
+            const hid = req.hostId ?? "local";
+            return makeSnap(hid, hid === "local" ? "/local/wt" : hid === "env:Mini" ? "/mini/wt3" : "/gcp/wt");
+          },
+          "v1.pause.set": (p) => {
+            pausePayloads.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true };
+          },
+          "v1.diagnostics.list": () => ({ entries: [], reportText: "" }),
+          "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: false, agents: [] } }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: false, panelTab: "settings", settingsTab: "system" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+
+      // Enable followWorkspace -> triggers syncFollowWorkspaceNow (wsResolvers[0])
+      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
+      (followSw.props["onChange"] as (v: boolean) => void)(true);
+      await flush();
+      expect(wsResolvers).toHaveLength(1);
+
+      // User manually switches to local before syncFollowWorkspaceNow resolves
+      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      (hostSel.props["onChange"] as (v: string) => void)("local");
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+
+      // Delayed syncFollowWorkspaceNow resolves with env:Gcp -> ignored!
+      wsResolvers[0]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("local");
+
+      // Subsequent pause targets local
+      const pauseBtn1 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      (pauseBtn1.props["onPress"] as () => void)();
+      await flush();
+      expect(pausePayloads[0]?.["hostId"]).toBe("local");
+
+      // Disable and re-enable followWorkspace -> triggers wsResolvers[1]; newer workspace.changed (env:Mini) arrives before wsResolvers[1]
+      const followSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
+      (followSw2.props["onChange"] as (v: boolean) => void)(false);
+      await flush();
+      const followSw3 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随左侧工作区")[0]!;
+      (followSw3.props["onChange"] as (v: boolean) => void)(true);
+      await flush();
+      expect(wsResolvers).toHaveLength(2);
+
+      h.emit("v1.workspaceHost.changed", {
+        hostId: "env:Mini",
+        workspaceId: "mini::/mini/wt3",
+        repoRoot: "/mini/wt3",
+        worktreePath: "/mini/wt3",
+        displayName: "mini-wt3",
+      });
+      await flush();
+      await new Promise((r) => setTimeout(r, 650));
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
+
+      // Delayed wsResolvers[1] resolves with env:Gcp -> MUST NOT overwrite env:Mini!
+      wsResolvers[1]!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt", displayName: "gcp-wt" });
+      await flush();
+      expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
+
+      const pauseBtn2 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      (pauseBtn2.props["onPress"] as () => void)();
+      await flush();
+      expect(pausePayloads[1]?.["hostId"]).toBe("env:Mini");
+    }
+  });
 });
