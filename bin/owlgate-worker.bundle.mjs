@@ -19816,6 +19816,138 @@ async function installCliOnPairedEnv(envName, opts = {}) {
     }
   });
 }
+var SAFE_RESUME_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,160}$/;
+function buildRemoteAgentResumeCommand(agent, sessionId) {
+  const cleanId = sessionId.trim();
+  if (!SAFE_RESUME_SESSION_ID_RE.test(cleanId)) return null;
+  const a = agent.trim().toLowerCase();
+  if (a === "claude") return `claude --resume ${cleanId}`;
+  if (a === "codex") return `codex resume ${cleanId}`;
+  return null;
+}
+function normJumpPath(p) {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/+$/.test(s)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0].toLowerCase()}:/`;
+  s = s.replace(/\/+$/, "");
+  if (/^[A-Za-z]:(\/|$)/.test(s)) s = s.toLowerCase();
+  return s;
+}
+async function jumpPairedEnvViaCli(envName, req, opts = {}) {
+  const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+  const runJson = opts.runJson ?? runOrcaJsonAsync;
+  const wtPath = req.worktreePath.trim();
+  const targetNorm = normJumpPath(wtPath);
+  const targetAgent = (req.agent ?? "").trim().toLowerCase();
+  const targetSession = (req.sessionId ?? "").trim();
+  const isOpenOnly = req.allowResume === false || req.running === true;
+  const canResume = !isOpenOnly;
+  const trySwitchTerminal = async (handle) => {
+    try {
+      const res = await runJson(orcaBin, ["terminal", "switch", "--environment", envName, "--terminal", handle], 8e3);
+      if (res?.["ok"] !== true) return false;
+      const result = res["result"];
+      return result?.focus?.navigated !== false;
+    } catch {
+      return false;
+    }
+  };
+  const directHandle = req.terminalHandle?.trim() || "";
+  if (directHandle && await trySwitchTerminal(directHandle)) {
+    return { ok: true, mode: "focused" };
+  }
+  const liveTerms = [];
+  if (wtPath) {
+    try {
+      const listRes = await runJson(
+        orcaBin,
+        ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`],
+        8e3
+      );
+      const rawList = listRes?.["result"]?.terminals;
+      if (Array.isArray(rawList)) {
+        for (const item of rawList) {
+          if (!item || typeof item !== "object") continue;
+          const handle = typeof item["handle"] === "string" ? item["handle"].trim() : "";
+          if (!handle) continue;
+          const title = typeof item["title"] === "string" ? item["title"].trim() : "";
+          if (/^\[owlgate\b/i.test(title)) continue;
+          const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
+          if (targetNorm && itemPath && itemPath !== targetNorm) continue;
+          const agent = typeof item["agentIdentity"] === "string" ? item["agentIdentity"].trim().toLowerCase() : "";
+          const rawSess = typeof item["sessionId"] === "string" && item["sessionId"].trim() ? item["sessionId"].trim() : typeof item["agentSessionId"] === "string" && item["agentSessionId"].trim() ? item["agentSessionId"].trim() : typeof item["externalSessionId"] === "string" && item["externalSessionId"].trim() ? item["externalSessionId"].trim() : "";
+          liveTerms.push({ handle, title, agent, sessionId: rawSess, worktreePath: itemPath });
+        }
+      }
+    } catch {
+    }
+  }
+  if (targetSession && liveTerms.length > 0) {
+    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+    if (bySession.length === 1 && await trySwitchTerminal(bySession[0].handle)) {
+      return { ok: true, mode: "focused" };
+    }
+  }
+  let resumeError = null;
+  if (canResume && wtPath && targetAgent && targetSession) {
+    const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
+    if (resumeCmd) {
+      try {
+        const created = await runJson(
+          orcaBin,
+          [
+            "terminal",
+            "create",
+            "--environment",
+            envName,
+            "--worktree",
+            `path:${wtPath}`,
+            "--title",
+            `OwlGate \xB7 ${targetAgent}`,
+            "--command",
+            resumeCmd,
+            "--focus"
+          ],
+          12e3
+        );
+        if (created?.["ok"] === true) {
+          const r = created["result"];
+          const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
+          if (createdHandle) await trySwitchTerminal(createdHandle);
+          return { ok: true, mode: "resumed" };
+        }
+        resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
+      } catch (err) {
+        resumeError = extractExecErrorDetail(err);
+      }
+    }
+  }
+  if (wtPath) {
+    try {
+      const act = await runJson(
+        orcaBin,
+        ["worktree", "activate", "--environment", envName, "--worktree", `path:${wtPath}`],
+        8e3
+      );
+      const hw = act?.["result"]?.hostWindow;
+      if (act?.["ok"] === true && hw && hw !== "none") {
+        return {
+          ok: true,
+          mode: "workspace_focused",
+          message: isOpenOnly ? `\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A` : resumeError ? `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${resumeError}\uFF09` : `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A`
+        };
+      }
+    } catch {
+    }
+  }
+  return {
+    ok: false,
+    mode: "workspace_fallback",
+    message: resumeError ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u65E0\u6CD5\u81EA\u52A8\u805A\u7126\u4F1A\u8BDD\uFF08${resumeError}\uFF09\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE` : `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u672A\u627E\u5230\u5BF9\u5E94\u6D3B\u8DC3\u7EC8\u7AEF\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u70B9\u51FB\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE`
+  };
+}
 
 // src/apps/plugin/policy-scope-store.ts
 import { tmpdir } from "node:os";
@@ -19979,17 +20111,24 @@ var LocalTranscriptTokenResolver = class {
     this.tokenCache.set(filePath, val);
     return val;
   }
-  resolveCaseTokens(worktreePath, rounds) {
-    if (!worktreePath || rounds.length === 0) return null;
+  resolveCaseRoundTokens(worktreePath, rounds) {
+    if (!worktreePath || rounds.length === 0) return { caseTokens: null, roundTokens: rounds.map(() => null) };
     const targetNorm = normalizeWorktreePath(worktreePath);
     const seenPaths = /* @__PURE__ */ new Set();
+    const roundTokens = [];
     let total = 0;
     let found = false;
     for (const r of rounds) {
       const ag = r.agent?.trim().toLowerCase();
-      if (ag !== "claude" && ag !== "codex") continue;
+      if (ag !== "claude" && ag !== "codex") {
+        roundTokens.push(null);
+        continue;
+      }
       const startMs = Date.parse(r.startedAt);
-      if (!Number.isFinite(startMs)) continue;
+      if (!Number.isFinite(startMs)) {
+        roundTokens.push(null);
+        continue;
+      }
       const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
       const matched = ag === "claude" ? pickClosest(
         this.listClaudeFiles(worktreePath),
@@ -20000,15 +20139,22 @@ var LocalTranscriptTokenResolver = class {
         startMs,
         (f) => f.cwdNorm === targetNorm
       );
-      if (!matched || seenPaths.has(matched.path)) continue;
+      if (!matched || seenPaths.has(matched.path)) {
+        roundTokens.push(null);
+        continue;
+      }
       seenPaths.add(matched.path);
       const tok = this.getFileTokens(ag, matched.path, matched.size);
+      roundTokens.push(tok);
       if (tok !== null) {
         total += tok;
         found = true;
       }
     }
-    return found ? total : null;
+    return { caseTokens: found ? total : null, roundTokens };
+  }
+  resolveCaseTokens(worktreePath, rounds) {
+    return this.resolveCaseRoundTokens(worktreePath, rounds).caseTokens;
   }
 };
 
@@ -20135,6 +20281,565 @@ function formatPolicyRuleZh(rule) {
     actionLabel,
     actionTone
   };
+}
+
+// src/apps/shared/pipeline-view.ts
+function parseMs(iso) {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+function stepLabel(role, kind, round) {
+  if (role === "reviewer") return `\u5BA1\u67E5 R${Math.max(1, round)}`;
+  if (kind === "decide") return "\u51B3\u7B56";
+  if (kind === "arbitrate") return "\u4EF2\u88C1";
+  return "\u65B9\u6848";
+}
+function normalizeStatusToVerdict(status, kind) {
+  const s = status.trim().toLowerCase();
+  if (s === "running") return "running";
+  if (s === "pass") return "pass";
+  if (s === "block") return "block";
+  if (s === "approve") return "approve";
+  if (s === "revise") return "revise";
+  if (s === "decided") return kind === "arbitrate" ? "ruled" : "decided";
+  if (s === "ruled") return "ruled";
+  if (s === "skipped") return "skipped";
+  if (s === "human" || s === "escalate_human" || s === "escalated") return "human";
+  if (s === "tampered") return "tampered";
+  if (s === "error" || s === "failed") return "error";
+  return kind === "plan" ? "revise" : "block";
+}
+function verdictFromRoundJson(parsed, role, kind) {
+  if (!parsed) return null;
+  const raw = typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim() ? parsed["effective_result"] : typeof parsed["verdict"] === "string" ? parsed["verdict"] : typeof parsed["result"] === "string" ? parsed["result"] : null;
+  if (!raw) return null;
+  const up = raw.trim().toUpperCase();
+  if (up === "PASS") return "pass";
+  if (up === "BLOCK") return "block";
+  if (up === "APPROVE") return "approve";
+  if (up === "REVISE") return "revise";
+  if (up === "DECIDE" || up === "DECIDED") return kind === "arbitrate" ? "ruled" : "decided";
+  if (up === "RULED") return "ruled";
+  if (up === "ESCALATE_HUMAN" || up === "HUMAN") return "human";
+  if (up === "SKIP" || up === "SKIPPED") return "skipped";
+  if (up === "ERROR" || up === "FAILED") return "error";
+  if (up === "TAMPERED") return "tampered";
+  return role === "reviewer" ? null : null;
+}
+function extractConclusion(parsed, fallbackStatus) {
+  if (parsed) {
+    if (typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim()) {
+      return parsed["effective_result"].trim();
+    }
+    if (parsed["result"] === "DECIDE" && typeof parsed["option_id"] === "string" && parsed["option_id"].trim()) {
+      return parsed["option_id"].trim();
+    }
+    if (typeof parsed["result"] === "string" && parsed["result"].trim()) {
+      return parsed["result"].trim();
+    }
+    if (typeof parsed["verdict"] === "string" && parsed["verdict"].trim()) {
+      return parsed["verdict"].trim();
+    }
+  }
+  return fallbackStatus ? fallbackStatus.toUpperCase() : null;
+}
+function extractArbitrationTargetCaseId(c, reason, parsed) {
+  if (c.kind !== "arbitrate") return null;
+  if (c.planPath?.trim()) return c.planPath.trim();
+  if (parsed) {
+    const raw = typeof parsed["review_case_id"] === "string" ? parsed["review_case_id"] : typeof parsed["reviewCaseId"] === "string" ? parsed["reviewCaseId"] : null;
+    if (raw?.trim()) return raw.trim();
+  }
+  const m = /Oracle arbitration for\s+([^\s(（]+)/i.exec(reason);
+  return m?.[1]?.trim() || null;
+}
+function extractStepRulings(parsed) {
+  if (!parsed || !Array.isArray(parsed["rulings"])) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of parsed["rulings"]) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    const fid = typeof obj["finding_id"] === "string" ? obj["finding_id"].trim() : typeof obj["findingId"] === "string" ? obj["findingId"].trim() : "";
+    if (!fid || seen.has(fid)) continue;
+    seen.add(fid);
+    const ruling = typeof obj["ruling"] === "string" ? obj["ruling"].trim() : "";
+    const reason = typeof obj["reason"] === "string" ? obj["reason"].trim() : "";
+    out.push({ findingId: fid, ruling, reason });
+  }
+  return out;
+}
+function deriveStepVerdict(c, round, isLastRound, parsed, sessionAlive, hasLinkedArbitration) {
+  if (isLastRound && (c.status === "running" || !round.endedAt && sessionAlive)) {
+    return "running";
+  }
+  const fromJson = verdictFromRoundJson(parsed, c.role, c.kind);
+  if (isLastRound) {
+    if (c.status === "tampered" || c.status === "error" || c.status === "skipped") {
+      return normalizeStatusToVerdict(c.status, c.kind);
+    }
+    if (c.kind === "plan" && c.status === "approve" && fromJson === "revise") {
+      return "approve";
+    }
+    if (c.status === "human" && !hasLinkedArbitration) {
+      return "human";
+    }
+  }
+  if (fromJson) return fromJson;
+  if (isLastRound) return normalizeStatusToVerdict(c.status, c.kind);
+  if (c.role === "reviewer") return "block";
+  if (c.kind === "plan") return "revise";
+  return normalizeStatusToVerdict(c.status, c.kind);
+}
+function computeSingleRoundDurationMs(round, isRunning, nowMs) {
+  const startMs = Date.parse(round.startedAt);
+  if (!Number.isFinite(startMs)) return null;
+  const endMs = round.endedAt ? Date.parse(round.endedAt) : isRunning ? nowMs : Number.NaN;
+  if (!Number.isFinite(endMs) || endMs <= startMs) return null;
+  return endMs - startMs;
+}
+function caseStatusToGroupState(status, kind) {
+  const v = normalizeStatusToVerdict(status, kind);
+  if (v === "running") return "running";
+  if (v === "human" || v === "error" || v === "tampered") return "human";
+  if (v === "block" || v === "revise") return "blocked";
+  return "pass";
+}
+function latestCaseOfKind(cases, predicate) {
+  let best = null;
+  for (const c of cases) {
+    if (!predicate(c)) continue;
+    if (!best || c.updatedAtMs > best.updatedAtMs) best = c;
+  }
+  return best;
+}
+function deriveGroupStateFromCases(cases, steps) {
+  if (steps.length === 0) return "idle";
+  if (cases.some((c) => c.running || c.status === "running") || steps.some((s) => s.verdict === "running")) {
+    return "running";
+  }
+  const latestReview = latestCaseOfKind(cases, (c) => c.role === "reviewer");
+  const latestPlan = latestCaseOfKind(cases, (c) => c.kind === "plan");
+  const latestDecide = latestCaseOfKind(cases, (c) => c.kind === "decide");
+  const latestArbitrate = latestCaseOfKind(cases, (c) => c.kind === "arbitrate");
+  if (latestReview) {
+    const revState = caseStatusToGroupState(latestReview.status, "review");
+    let blockedByNewerPlan = false;
+    for (const oc of [latestPlan, latestDecide, latestArbitrate]) {
+      if (!oc || oc.updatedAtMs < latestReview.updatedAtMs) continue;
+      if (oc.kind === "arbitrate") {
+        const arbState = caseStatusToGroupState(oc.status, "arbitrate");
+        if (arbState === "human") return "human";
+        continue;
+      }
+      const ocState = caseStatusToGroupState(oc.status, oc.kind);
+      if (ocState === "human") return "human";
+      if (oc.kind === "plan" && ocState === "blocked" && revState === "pass" && oc.updatedAtMs > latestReview.updatedAtMs) {
+        blockedByNewerPlan = true;
+      }
+    }
+    return blockedByNewerPlan ? "blocked" : revState;
+  }
+  const activeOracles = [latestPlan, latestDecide, latestArbitrate].filter(
+    (c) => c !== null
+  );
+  if (activeOracles.length === 0) return "idle";
+  const states = activeOracles.map((c) => caseStatusToGroupState(c.status, c.kind));
+  if (states.includes("human")) return "human";
+  if (states.includes("blocked")) return "blocked";
+  return "pass";
+}
+function toFindingView(f) {
+  return {
+    caseId: f.caseId,
+    id: f.findingId,
+    severity: f.severity,
+    claim: f.claim,
+    file: f.file ?? null,
+    line: f.line ?? null,
+    acceptanceCriteria: f.acceptanceCriteria ?? null,
+    status: f.status,
+    firstRound: f.firstRound,
+    lastRound: f.lastRound,
+    dispute: f.dispute ?? null,
+    rulingReason: f.rulingReason ?? null
+  };
+}
+function buildStepsForCase(input, nowMs, hasLinkedArbitration) {
+  const { caseRecord: c, rounds, findings } = input;
+  const isSkipped = c.status === "skipped";
+  if (rounds.length === 0) {
+    const verdict = normalizeStatusToVerdict(c.status, c.kind);
+    const targetCaseId = extractArbitrationTargetCaseId(c, "", null);
+    return [
+      {
+        key: `${c.caseId}#${Math.max(1, c.round)}`,
+        caseId: c.caseId,
+        role: c.role,
+        kind: c.kind,
+        label: stepLabel(c.role, c.kind, Math.max(1, c.round)),
+        round: Math.max(1, c.round),
+        agent: null,
+        model: null,
+        effort: null,
+        family: null,
+        startedAt: c.createdAt,
+        endedAt: c.status === "running" ? null : c.updatedAt,
+        durationMs: null,
+        tokens: null,
+        verdict,
+        conclusion: c.status.toUpperCase(),
+        summary: null,
+        trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: c.lastReviewedSha },
+        raised: findings.map((f) => f.findingId),
+        resolved: findings.filter((f) => f.status === "resolved").map((f) => f.findingId),
+        ...targetCaseId ? { targetCaseId } : {},
+        sessionId: null,
+        terminalHandle: null,
+        sessionAlive: false
+      }
+    ];
+  }
+  return rounds.map((r, idx) => {
+    const isLast = idx === rounds.length - 1;
+    const sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
+    const parsed = parseRoundResultJson(r.result);
+    const verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArbitration);
+    const isRunning = verdict === "running";
+    const durationMs = isSkipped ? null : computeSingleRoundDurationMs(r, isRunning, nowMs);
+    const tokens = isSkipped ? null : input.roundTokens?.[idx] ?? null;
+    const summary = c.role === "reviewer" ? extractReviewerSummary(r) ?? (verdict === "skipped" ? r.reason.trim() || null : null) : extractOracleSummary(r, isLast ? findings : []);
+    const raised = findings.filter((f) => f.firstRound === r.round).map((f) => f.findingId);
+    const resolved = findings.filter((f) => f.status === "resolved" && f.lastRound === r.round).map((f) => f.findingId);
+    const targetCaseId = extractArbitrationTargetCaseId(c, r.reason, parsed);
+    const rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [];
+    const ruledFindingIds = rulings.map((x) => x.findingId);
+    return {
+      key: `${c.caseId}#${r.round}`,
+      caseId: c.caseId,
+      role: c.role,
+      kind: c.kind,
+      label: stepLabel(c.role, c.kind, r.round),
+      round: r.round,
+      agent: r.agent,
+      model: r.model,
+      effort: r.effort,
+      family: r.family,
+      startedAt: r.startedAt,
+      endedAt: r.endedAt,
+      durationMs,
+      tokens,
+      verdict,
+      conclusion: extractConclusion(parsed, c.status),
+      summary,
+      trigger: {
+        kind: r.trigger,
+        ruleIndex: r.ruleIndex,
+        reason: r.reason,
+        headSha: r.headSha
+      },
+      raised,
+      resolved,
+      ...targetCaseId ? { targetCaseId } : {},
+      ...ruledFindingIds.length > 0 ? { ruledFindingIds } : {},
+      ...rulings.length > 0 ? { rulings } : {},
+      sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null,
+      terminalHandle: r.terminalHandle ?? null,
+      sessionAlive
+    };
+  });
+}
+function compareStepsDesc(a, b) {
+  const aMs = parseMs(a.startedAt) || parseMs(a.endedAt);
+  const bMs = parseMs(b.startedAt) || parseMs(b.endedAt);
+  if (bMs !== aMs) return bMs - aMs;
+  if (a.caseId === b.caseId && b.round !== a.round) return b.round - a.round;
+  return a.key.localeCompare(b.key);
+}
+function buildWorktreePipelines(inputs, options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  const byWorktree = /* @__PURE__ */ new Map();
+  for (const item of inputs) {
+    const norm = normalizeWorktreePath2(item.caseRecord.worktreePath);
+    if (!norm) continue;
+    const list = byWorktree.get(norm);
+    if (list) list.push(item);
+    else byWorktree.set(norm, [item]);
+  }
+  const groups = [];
+  for (const groupInputs of byWorktree.values()) {
+    const sorted = [...groupInputs].sort(
+      (a, b) => parseMs(b.caseRecord.updatedAt) - parseMs(a.caseRecord.updatedAt) || a.caseRecord.caseId.localeCompare(b.caseRecord.caseId)
+    );
+    const latestReviewer = sorted.find((i) => i.caseRecord.role === "reviewer" && i.caseRecord.branch);
+    const activeBranch = latestReviewer?.caseRecord.branch ?? sorted.find((i) => i.caseRecord.branch)?.caseRecord.branch ?? null;
+    const filtered = sorted.filter((item) => {
+      if (item.caseRecord.role === "oracle") return true;
+      if (!activeBranch || !item.caseRecord.branch) return true;
+      return item.caseRecord.branch === activeBranch;
+    });
+    const arbitratedReviewIds = /* @__PURE__ */ new Set();
+    for (const item of filtered) {
+      if (item.caseRecord.kind !== "arbitrate") continue;
+      if (item.caseRecord.planPath?.trim()) arbitratedReviewIds.add(item.caseRecord.planPath.trim());
+      for (const r of item.rounds) {
+        const t = extractArbitrationTargetCaseId(item.caseRecord, r.reason, parseRoundResultJson(r.result));
+        if (t) arbitratedReviewIds.add(t);
+      }
+    }
+    const steps = [];
+    const caseOutcomes = [];
+    const findingMap = /* @__PURE__ */ new Map();
+    let totalDuration = 0;
+    let hasDuration = false;
+    let totalTokens = 0;
+    let hasTokens = false;
+    for (const item of filtered) {
+      const hasLinkedArb = arbitratedReviewIds.has(item.caseRecord.caseId);
+      const caseSteps = buildStepsForCase(item, nowMs, hasLinkedArb);
+      let caseLatestMs = parseMs(item.caseRecord.updatedAt);
+      for (const s of caseSteps) {
+        steps.push(s);
+        caseLatestMs = Math.max(caseLatestMs, parseMs(s.endedAt) || parseMs(s.startedAt));
+        if (s.durationMs !== null && Number.isFinite(s.durationMs) && s.durationMs > 0) {
+          totalDuration += s.durationMs;
+          hasDuration = true;
+        }
+      }
+      caseOutcomes.push({
+        role: item.caseRecord.role,
+        kind: item.caseRecord.kind,
+        status: item.caseRecord.status,
+        updatedAtMs: caseLatestMs,
+        running: item.caseRecord.status === "running" || caseSteps.some((s) => s.verdict === "running")
+      });
+      if (item.caseRecord.status !== "skipped" && item.caseTokens !== null && item.caseTokens !== void 0 && item.caseTokens > 0) {
+        totalTokens += item.caseTokens;
+        hasTokens = true;
+      }
+      for (const f of item.findings) {
+        const compositeKey = `${item.caseRecord.caseId}:${f.findingId}`;
+        if (!findingMap.has(compositeKey)) {
+          findingMap.set(compositeKey, toFindingView(f));
+        }
+      }
+    }
+    steps.sort(compareStepsDesc);
+    const findings = Array.from(findingMap.values());
+    const resolved = findings.filter((f) => f.status === "resolved" || f.status === "overruled").length;
+    const open = findings.filter((f) => f.status === "open" || f.status === "upheld").length;
+    const primary = filtered[0] ?? sorted[0];
+    const latestStep = steps[0];
+    const updatedAt = latestStep?.endedAt || latestStep?.startedAt || primary.caseRecord.updatedAt;
+    const latestTimestampMs = Math.max(parseMs(updatedAt), ...filtered.map((f) => parseMs(f.caseRecord.updatedAt)));
+    const finalUpdatedAt = latestTimestampMs > parseMs(updatedAt) ? filtered.find((f) => parseMs(f.caseRecord.updatedAt) === latestTimestampMs)?.caseRecord.updatedAt ?? updatedAt : updatedAt;
+    groups.push({
+      worktreePath: primary.caseRecord.worktreePath,
+      repo: primary.repoRoot || primary.caseRecord.repo,
+      branch: activeBranch,
+      updatedAt: finalUpdatedAt,
+      state: deriveGroupStateFromCases(caseOutcomes, steps),
+      totals: {
+        durationMs: hasDuration ? totalDuration : null,
+        tokens: hasTokens ? totalTokens : null,
+        findings: findings.length,
+        resolved,
+        open
+      },
+      steps,
+      findings
+    });
+  }
+  groups.sort(
+    (a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath)
+  );
+  return groups;
+}
+function splitModelLabel(agent, modelLabel) {
+  const raw = modelLabel.trim();
+  if (!raw || raw === "\u2014") return { agent, model: null };
+  const slash = raw.indexOf("/");
+  if (slash > 0) {
+    return {
+      agent: agent || raw.slice(0, slash),
+      model: raw.slice(slash + 1) || null
+    };
+  }
+  return { agent, model: raw };
+}
+function buildLegacyPipelinesFromRows(reviewers, oracles) {
+  const buckets = /* @__PURE__ */ new Map();
+  const ensureBucket = (wtPath, repo, branch, updatedAt) => {
+    const norm = normalizeWorktreePath2(wtPath);
+    if (!norm) return null;
+    const ms = parseMs(updatedAt);
+    const existing = buckets.get(norm);
+    if (existing) {
+      if (!existing.repo && repo) existing.repo = repo;
+      if (ms > existing.updatedMs) {
+        existing.updatedMs = ms;
+        existing.updatedAt = updatedAt;
+        if (branch) existing.branch = branch;
+      } else if (!existing.branch && branch) {
+        existing.branch = branch;
+      }
+      return existing;
+    }
+    const created = {
+      worktreePath: wtPath,
+      repo,
+      branch,
+      steps: [],
+      cases: [],
+      updatedMs: ms,
+      updatedAt,
+      openTotal: 0
+    };
+    buckets.set(norm, created);
+    return created;
+  };
+  const latestBranchByWt = /* @__PURE__ */ new Map();
+  for (const r of reviewers) {
+    const norm = normalizeWorktreePath2(r.worktreePath);
+    if (!norm || !r.branch || r.branch === "(detached)") continue;
+    const ms = parseMs(r.updatedAt);
+    const cur = latestBranchByWt.get(norm);
+    if (!cur || ms > cur.ms) latestBranchByWt.set(norm, { branch: r.branch, ms });
+  }
+  for (const r of reviewers) {
+    const norm = normalizeWorktreePath2(r.worktreePath);
+    const activeBr = latestBranchByWt.get(norm)?.branch ?? null;
+    if (activeBr && r.branch && r.branch !== "(detached)" && r.branch !== activeBr) continue;
+    const b = ensureBucket(r.worktreePath, r.repo, r.branch !== "(detached)" ? r.branch : null, r.updatedAt);
+    if (!b) continue;
+    const parsed = splitModelLabel(r.agent, r.modelLabel);
+    const verdict = r.running ? "running" : normalizeStatusToVerdict(r.status, "review");
+    const round = Math.max(1, r.round || 1);
+    b.steps.push({
+      key: `${r.caseId}#${round}`,
+      caseId: r.caseId,
+      role: "reviewer",
+      kind: "review",
+      label: stepLabel("reviewer", "review", round),
+      round,
+      agent: parsed.agent,
+      model: parsed.model,
+      effort: null,
+      family: null,
+      startedAt: r.startedAt,
+      endedAt: r.endedAt ?? (r.running ? null : r.updatedAt),
+      durationMs: r.durationMs ?? null,
+      tokens: r.totalTokens,
+      verdict,
+      conclusion: r.status.toUpperCase(),
+      summary: r.summary?.trim() || r.reason?.trim() || null,
+      trigger: {
+        kind: "manual",
+        ruleIndex: null,
+        reason: r.reason?.trim() ?? "",
+        headSha: r.lastReviewedSha ?? null
+      },
+      raised: [],
+      resolved: [],
+      sessionId: r.sessionId,
+      terminalHandle: r.terminalHandle,
+      sessionAlive: r.running
+    });
+    b.cases.push({
+      role: "reviewer",
+      kind: "review",
+      status: r.running ? "running" : r.status,
+      updatedAtMs: parseMs(r.updatedAt) || parseMs(r.endedAt) || parseMs(r.startedAt),
+      running: r.running
+    });
+    if (verdict === "block" && typeof r.openFindings === "number" && r.openFindings > 0) {
+      b.openTotal += r.openFindings;
+    }
+  }
+  for (const o of oracles) {
+    const b = ensureBucket(o.worktreePath, o.repo ?? "", null, o.updatedAt);
+    if (!b) continue;
+    const parsed = splitModelLabel(o.agent, o.modelLabel);
+    const verdict = o.running ? "running" : normalizeStatusToVerdict(o.status, o.kind);
+    const round = Math.max(1, o.round || 1);
+    const optMatch = /^DECIDE\s+(.+)$/i.exec(o.conclusion.trim());
+    b.steps.push({
+      key: `${o.caseId}#${round}`,
+      caseId: o.caseId,
+      role: "oracle",
+      kind: o.kind,
+      label: stepLabel("oracle", o.kind, round),
+      round,
+      agent: parsed.agent,
+      model: parsed.model,
+      effort: null,
+      family: null,
+      startedAt: o.startedAt,
+      endedAt: o.endedAt ?? (o.running ? null : o.updatedAt),
+      durationMs: o.durationMs ?? null,
+      tokens: o.totalTokens,
+      verdict,
+      conclusion: optMatch ? optMatch[1].trim() : o.conclusion,
+      summary: o.summary?.trim() || o.title.trim() || null,
+      trigger: {
+        kind: "manual",
+        ruleIndex: null,
+        reason: o.title.trim(),
+        headSha: null
+      },
+      raised: [],
+      resolved: [],
+      sessionId: o.sessionId,
+      terminalHandle: o.terminalHandle,
+      sessionAlive: o.running
+    });
+    b.cases.push({
+      role: "oracle",
+      kind: o.kind,
+      status: o.running ? "running" : o.status,
+      updatedAtMs: parseMs(o.updatedAt) || parseMs(o.endedAt) || parseMs(o.startedAt),
+      running: o.running
+    });
+  }
+  const groups = [];
+  for (const b of buckets.values()) {
+    b.steps.sort(compareStepsDesc);
+    let durSum = 0;
+    let hasDur = false;
+    let tokSum = 0;
+    let hasTok = false;
+    for (const s of b.steps) {
+      if (s.durationMs !== null && s.durationMs > 0) {
+        durSum += s.durationMs;
+        hasDur = true;
+      }
+      if (s.tokens !== null && s.tokens > 0) {
+        tokSum += s.tokens;
+        hasTok = true;
+      }
+    }
+    groups.push({
+      worktreePath: b.worktreePath,
+      repo: b.repo,
+      branch: b.branch,
+      updatedAt: b.updatedAt,
+      state: deriveGroupStateFromCases(b.cases, b.steps),
+      totals: {
+        durationMs: hasDur ? durSum : null,
+        tokens: hasTok ? tokSum : null,
+        findings: b.openTotal,
+        resolved: 0,
+        open: b.openTotal
+      },
+      steps: b.steps,
+      findings: []
+    });
+  }
+  groups.sort(
+    (a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath)
+  );
+  return groups;
 }
 
 // src/apps/plugin/v1-panel-service.ts
@@ -20429,6 +21134,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     };
     const reviewers = [];
     const oracles = [];
+    const pipelineInputs = [];
     for (const { c, rounds, lastRound } of casesWithLast) {
       const matched = matchOrcaSession(
         sessions,
@@ -20441,13 +21147,15 @@ async function buildV1PanelSnapshot(orca, options = {}) {
         wsScan.pathsById
       );
       const running = matched?.running ?? c.status === "running";
+      const tokInfo = c.status === "skipped" ? { caseTokens: null, roundTokens: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
+      const caseTokens = c.status === "skipped" ? null : matched?.totalTokens ?? tokInfo.caseTokens;
       const common = {
         caseId: c.caseId,
         status: c.status,
         worktreePath: c.worktreePath,
         modelLabel: lastRound?.agent && lastRound?.model ? `${lastRound.agent}/${lastRound.model}` : "\u2014",
         agent: lastRound?.agent ?? null,
-        totalTokens: c.status === "skipped" ? null : matched?.totalTokens ?? tokenResolver.resolveCaseTokens(c.worktreePath, rounds),
+        totalTokens: caseTokens,
         durationMs: c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running }),
         endedAt: lastRound?.endedAt ?? null,
         running,
@@ -20457,6 +21165,29 @@ async function buildV1PanelSnapshot(orca, options = {}) {
         updatedAt: c.updatedAt
       };
       const findings = store.listFindings(c.caseId);
+      const roundMatches = rounds.map(
+        (r) => matchOrcaSession(
+          sessions,
+          {
+            sessionId: r.sessionId ?? null,
+            worktreePath: c.worktreePath,
+            agent: r.agent ?? null,
+            startedAt: r.startedAt
+          },
+          wsScan.pathsById
+        )
+      );
+      const resolvedPrimaryRepo = resolvePrimaryRepoRoot(c.worktreePath);
+      pipelineInputs.push({
+        caseRecord: c,
+        rounds,
+        findings,
+        caseTokens,
+        roundTokens: tokInfo.roundTokens,
+        sessionAliveByRound: rounds.map((r, idx) => Boolean(roundMatches[idx]?.running || idx === rounds.length - 1 && running && !r.endedAt)),
+        matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? rounds[idx]?.sessionId ?? null),
+        repoRoot: resolvedPrimaryRepo
+      });
       if (c.role === "reviewer") {
         const reason = lastRound?.reason ?? "";
         const sameFamily = reason.includes("\u5DF2\u7528\u540C\u5BB6\u65CF");
@@ -20528,6 +21259,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       hasOverride: r.hasOverride ?? existsSync15(resolveEffectiveRepoPolicyPath(r.path))
     }));
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "\u672C\u5730", kind: "local", reachable: true, stale: false }];
+    const diffTarget = activeWorkspace ?? repoRoot;
+    const worktreeDiff = diffTarget ? await collectWorktreeDiffSummaryAsync(diffTarget) : null;
     return {
       hostId: "local",
       hosts,
@@ -20544,6 +21277,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       paused,
       reviewers,
       oracles,
+      pipelines: buildWorktreePipelines(pipelineInputs),
+      ...worktreeDiff ? { worktreeDiff } : {},
       policy: buildPolicySummary(repoRoot),
       prompts: buildPromptTemplatesSummary(repoRoot),
       refreshedAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -20842,6 +21577,30 @@ async function collectChangedFileStatsAsync(repoRoot) {
   const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
+async function collectWorktreeDiffSummaryAsync(worktreePath) {
+  if (!worktreePath || !existsSync15(join12(worktreePath, ".git"))) return null;
+  try {
+    const stats = await collectChangedFileStatsAsync(worktreePath);
+    let added = 0;
+    let deleted = 0;
+    for (const f of stats.changedFiles) {
+      added += f.added;
+      deleted += f.deleted;
+    }
+    if (stats.changedFiles.length === 0) {
+      return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
+    }
+    return {
+      worktreePath,
+      scope: stats.targetRef === "WORKING" ? "working" : "branch",
+      files: stats.changedFiles.length,
+      added,
+      deleted
+    };
+  } catch {
+    return null;
+  }
+}
 async function runV1PolicyTest(repoPath, deps = {}) {
   try {
     const repoRoot = (await execGitAsync(repoPath, ["rev-parse", "--show-toplevel"])).trim();
@@ -21120,6 +21879,120 @@ function mapRemoteOracle(raw) {
     conclusion: asStr(raw["conclusion"]) ?? base.status.toUpperCase()
   };
 }
+var VALID_STEP_VERDICTS = /* @__PURE__ */ new Set([
+  "running",
+  "block",
+  "pass",
+  "approve",
+  "revise",
+  "decided",
+  "ruled",
+  "skipped",
+  "human",
+  "error",
+  "tampered"
+]);
+var VALID_PIPELINE_STATES = /* @__PURE__ */ new Set(["running", "pass", "blocked", "human", "idle"]);
+function mapRemoteFinding(raw) {
+  const id = asStr(raw["id"]);
+  const claim = asStr(raw["claim"]);
+  if (!id || !claim) return null;
+  const sev = raw["severity"] === "blocker" || raw["severity"] === "minor" ? raw["severity"] : "major";
+  const st = raw["status"] === "resolved" || raw["status"] === "overruled" || raw["status"] === "upheld" ? raw["status"] : "open";
+  const caseId = asStr(raw["caseId"]);
+  return {
+    ...caseId ? { caseId } : {},
+    id,
+    severity: sev,
+    claim,
+    file: asStr(raw["file"]),
+    line: asNumOrNull(raw["line"]),
+    acceptanceCriteria: asStr(raw["acceptanceCriteria"]),
+    status: st,
+    firstRound: asNumOrNull(raw["firstRound"]) ?? 1,
+    lastRound: asNumOrNull(raw["lastRound"]) ?? 1,
+    dispute: asStr(raw["dispute"]),
+    rulingReason: asStr(raw["rulingReason"])
+  };
+}
+function mapRemotePipelineStep(raw) {
+  const key = asStr(raw["key"]);
+  const caseId = asStr(raw["caseId"]);
+  if (!key || !caseId) return null;
+  const role = raw["role"] === "oracle" ? "oracle" : "reviewer";
+  const verdictRaw = asStr(raw["verdict"]);
+  const verdict = verdictRaw && VALID_STEP_VERDICTS.has(verdictRaw) ? verdictRaw : "block";
+  const trig = isPlainObj2(raw["trigger"]) ? raw["trigger"] : {};
+  const strArr = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length > 0) : [];
+  const rawRulings = Array.isArray(raw["rulings"]) ? raw["rulings"].filter(isPlainObj2).map((r) => {
+    const findingId = asStr(r["findingId"]) ?? asStr(r["finding_id"]);
+    if (!findingId) return null;
+    return {
+      findingId,
+      ruling: asStr(r["ruling"]) ?? "",
+      reason: asStr(r["reason"]) ?? ""
+    };
+  }).filter((x) => x !== null) : [];
+  const ruledIds = strArr(raw["ruledFindingIds"]);
+  return {
+    key,
+    caseId,
+    role,
+    kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
+    label: asStr(raw["label"]) ?? (role === "reviewer" ? `\u5BA1\u67E5 R${asNumOrNull(raw["round"]) ?? 1}` : "\u65B9\u6848"),
+    round: asNumOrNull(raw["round"]) ?? 1,
+    agent: asStr(raw["agent"]),
+    model: asStr(raw["model"]),
+    effort: asStr(raw["effort"]),
+    family: asStr(raw["family"]),
+    startedAt: asStr(raw["startedAt"]) ?? "",
+    endedAt: asStr(raw["endedAt"]),
+    durationMs: asNumOrNull(raw["durationMs"]),
+    tokens: asNumOrNull(raw["tokens"]),
+    verdict,
+    conclusion: asStr(raw["conclusion"]),
+    summary: asStr(raw["summary"]),
+    trigger: {
+      kind: asStr(trig["kind"]) ?? "manual",
+      ruleIndex: asNumOrNull(trig["ruleIndex"]),
+      reason: asStr(trig["reason"]) ?? "",
+      headSha: asStr(trig["headSha"])
+    },
+    raised: strArr(raw["raised"]),
+    resolved: strArr(raw["resolved"]),
+    ...asStr(raw["targetCaseId"]) ? { targetCaseId: asStr(raw["targetCaseId"]) } : {},
+    ...ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {},
+    ...rawRulings.length > 0 ? { rulings: rawRulings } : {},
+    sessionId: asStr(raw["sessionId"]),
+    terminalHandle: asStr(raw["terminalHandle"]),
+    sessionAlive: raw["sessionAlive"] === true
+  };
+}
+function mapRemotePipeline(raw) {
+  const worktreePath = asStr(raw["worktreePath"]);
+  if (!worktreePath) return null;
+  const stateRaw = asStr(raw["state"]);
+  const state = stateRaw && VALID_PIPELINE_STATES.has(stateRaw) ? stateRaw : "idle";
+  const totalsObj = isPlainObj2(raw["totals"]) ? raw["totals"] : {};
+  const steps = (Array.isArray(raw["steps"]) ? raw["steps"] : []).filter(isPlainObj2).map(mapRemotePipelineStep).filter((x) => x !== null);
+  const findings = (Array.isArray(raw["findings"]) ? raw["findings"] : []).filter(isPlainObj2).map(mapRemoteFinding).filter((x) => x !== null);
+  return {
+    worktreePath,
+    repo: asStr(raw["repo"]) ?? "",
+    branch: asStr(raw["branch"]),
+    updatedAt: asStr(raw["updatedAt"]) ?? "",
+    state,
+    totals: {
+      durationMs: asNumOrNull(totalsObj["durationMs"]),
+      tokens: asNumOrNull(totalsObj["tokens"]),
+      findings: asNumOrNull(totalsObj["findings"]) ?? findings.length,
+      resolved: asNumOrNull(totalsObj["resolved"]) ?? 0,
+      open: asNumOrNull(totalsObj["open"]) ?? 0
+    },
+    steps,
+    findings
+  };
+}
 function parsePolicyLayers(raw) {
   if (!isPlainObj2(raw)) return void 0;
   const global = typeof raw["global"] === "string" || raw["global"] === null ? raw["global"] : void 0;
@@ -21197,6 +22070,16 @@ var matchesHiddenPolicyPath = (policyPath, hiddenSet) => {
   const normPol = policyPath ? normRepoPathKey(policyPath) : "";
   return Boolean(normPol) && Array.from(hiddenSet).some((h) => normPol === normRepoPathKey(`${h}/.owlgate/policy.yaml`));
 };
+function mapRemoteWorktreeDiff(raw) {
+  if (!isPlainObj2(raw)) return null;
+  const worktreePath = asStr(raw["worktreePath"]);
+  const scopeRaw = asStr(raw["scope"]);
+  if (!worktreePath || scopeRaw !== "working" && scopeRaw !== "branch" && scopeRaw !== "clean") return null;
+  const files = typeof raw["files"] === "number" && Number.isFinite(raw["files"]) ? Math.max(0, Math.round(raw["files"])) : 0;
+  const added = typeof raw["added"] === "number" && Number.isFinite(raw["added"]) ? Math.max(0, Math.round(raw["added"])) : 0;
+  const deleted = typeof raw["deleted"] === "number" && Number.isFinite(raw["deleted"]) ? Math.max(0, Math.round(raw["deleted"])) : 0;
+  return { worktreePath, scope: scopeRaw, files, added, deleted };
+}
 async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
   const emptyDiscovery = {
@@ -21263,6 +22146,8 @@ async function buildPairedEnvSnapshot(envName, options) {
   const mapRows = (raw, fn) => (Array.isArray(raw) ? raw : []).filter(isPlainObj2).map(fn).filter((x) => x !== null);
   let reviewers = mapRows(data["reviewers"], mapRemoteReviewer);
   let oracles = mapRows(data["oracles"], mapRemoteOracle);
+  const hasRemotePipelines = Array.isArray(data["pipelines"]);
+  const parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
   if (options.ops?.hostApi && (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) || oracles.some((o) => o.sessionId && o.totalTokens === null))) {
     try {
       const rawSessions = await Promise.race([
@@ -21379,6 +22264,9 @@ async function buildPairedEnvSnapshot(envName, options) {
       (r) => normRepoPathKey(r.path) === normEff && r.hasOverride === void 0 ? { ...r, hasOverride: activeRepoOverride } : r
     );
   }
+  const pipelines = parsedRemotePipelines ?? buildLegacyPipelinesFromRows(reviewers, oracles);
+  const legacyPipelines = !hasRemotePipelines;
+  const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos,
@@ -21392,6 +22280,9 @@ async function buildPairedEnvSnapshot(envName, options) {
     hostError: isLegacyV0Cli ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} CLI \u7248\u672C\u4E3A v${cliVersion}\uFF08v0\uFF09\uFF0C\u8BF7\u5347\u7EA7\u81F3 v${PLUGIN_VERSION} \u4EE5\u542F\u7528 v1 \u9762\u677F\u3002` : null,
     reviewers,
     oracles,
+    pipelines,
+    ...legacyPipelines ? { legacyPipelines: true } : {},
+    ...worktreeDiff ? { worktreeDiff } : {},
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...globalPolicy ? { globalPolicy } : {},
     dataStale: false,
@@ -24022,11 +24913,6 @@ function createPluginWorker(deps = {}) {
           const canonHost = canonicalizeWorkspaceHost(workspaceHostById.get(id), entries2);
           if (canonHost === targetHost) return id;
         }
-        for (const [id, host] of indexByWorktreeId.entries()) {
-          if (host !== targetHost) continue;
-          const rawPath = indexPathByWorktreeId.get(id) ?? extractPathFromWorktreeId(id);
-          if (rawPath && normalizeWorktreePath2(rawPath) === targetNorm) return id;
-        }
         return null;
       };
       let entries = await loadEntries();
@@ -24038,7 +24924,12 @@ function createPluginWorker(deps = {}) {
     };
     on("v1.jump", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId);
+      const parsed = parseHostKey(targetHost);
       const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "");
+      if (parsed.kind === "paired" && !workspaceIdHint) {
+        const jumpPaired = deps.jumpPairedEnv ?? ((envName, r) => jumpPairedEnvViaCli(envName, r));
+        return jumpPaired(parsed.envName, req);
+      }
       return jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
     });
     on("v1.policyTest", async (req) => {

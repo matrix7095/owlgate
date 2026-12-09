@@ -2,7 +2,7 @@ param(
   [string]$Plugin = 'local.owlgate',
   [ValidateSet('live', 'scenario')][string]$Mode = 'live',
   [string]$Out = "$env:TEMP\og-shots\$(Get-Date -Format yyyyMMdd-HHmmss)",
-  [string]$Views = 'reviewer,oracle,settings_models,settings_policy,settings_system',
+  [string]$Views = 'timeline_worktree,timeline_worktree_empty,timeline_project,timeline_host,settings_policy,settings_system',
   [string]$Themes = 'dark,light',
   [string]$Widths = '360,480'
 )
@@ -35,11 +35,12 @@ public static class W {
 # PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI;
 # PowerShell 7+ passes quotes natively, so only escape quotes on PS < 7 while keeping \uXXXX ASCII-safe.
 $rawActs = @{
-  'reviewer' = $null
-  'oracle' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"oracle"}]'
-  'settings_models' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"settings"}]'
-  'settings_policy' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"settings"}]'
-  'settings_system' = '[{"select":{"type":"Tabs","label":"OwlGate \u89c6\u56fe"},"value":"settings"},{"press":{"type":"Button","text":"\u7cfb\u7edf"}}]'
+  'timeline_worktree' = $null
+  'timeline_worktree_empty' = $null
+  'timeline_project' = '[{"press":{"type":"Button","text":"\u9879\u76ee"}}]'
+  'timeline_host' = '[{"press":{"type":"Button","text":"\u673a\u5668"}}]'
+  'settings_policy' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}}]'
+  'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"press":{"type":"Button","text":"\u4e3b\u673a\u4e0e\u7cfb\u7edf"}}]'
 }
 $acts = @{}
 foreach ($k in $rawActs.Keys) {

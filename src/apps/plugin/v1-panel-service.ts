@@ -40,9 +40,35 @@ import {
 } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
+import {
+  buildLegacyPipelinesFromRows,
+  buildWorktreePipelines,
+  type FindingView,
+  type PipelineCaseInput,
+  type PipelineGroupState,
+  type PipelineStepRulingView,
+  type PipelineStepTriggerView,
+  type PipelineStepView,
+  type PipelineTotals,
+  type StepVerdict,
+  type WorktreeDiffSummaryView,
+  type WorktreePipelineView,
+} from "../shared/pipeline-view.js";
 
 export type { HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView };
 export type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload };
+export { buildLegacyPipelinesFromRows, buildWorktreePipelines };
+export type {
+  FindingView,
+  PipelineGroupState,
+  PipelineStepRulingView,
+  PipelineStepTriggerView,
+  PipelineStepView,
+  PipelineTotals,
+  StepVerdict,
+  WorktreeDiffSummaryView,
+  WorktreePipelineView,
+};
 
 export type PolicyFieldSource = "default" | "global" | "repo";
 type FamilyMode = "prefer_cross" | "require_cross" | "any";
@@ -307,6 +333,9 @@ export interface V1PanelSnapshot {
   readonly hostError?: string | null;
   readonly reviewers: readonly ReviewerRowView[];
   readonly oracles: readonly OracleRowView[];
+  readonly pipelines?: readonly WorktreePipelineView[];
+  readonly legacyPipelines?: boolean;
+  readonly worktreeDiff?: WorktreeDiffSummaryView | null;
   readonly policy: PolicySummaryView;
   readonly globalPolicy?: PolicySummaryView;
   readonly prompts?: readonly PromptTemplateView[];
@@ -326,6 +355,7 @@ export interface V1JumpRequest {
   readonly agent?: string | null;
   readonly startedAt?: string | null;
   readonly running?: boolean;
+  readonly allowResume?: boolean;
 }
 
 export interface V1JumpResult {
@@ -795,6 +825,7 @@ export async function buildV1PanelSnapshot(
 
     const reviewers: ReviewerRowView[] = [];
     const oracles: OracleRowView[] = [];
+    const pipelineInputs: PipelineCaseInput[] = [];
     for (const { c, rounds, lastRound } of casesWithLast) {
       const matched = matchOrcaSession(
         sessions,
@@ -807,16 +838,18 @@ export async function buildV1PanelSnapshot(
         wsScan.pathsById,
       );
       const running = matched?.running ?? c.status === "running";
+      const tokInfo =
+        c.status === "skipped"
+          ? { caseTokens: null, roundTokens: rounds.map(() => null) }
+          : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
+      const caseTokens = c.status === "skipped" ? null : (matched?.totalTokens ?? tokInfo.caseTokens);
       const common: BaseCaseRowView = {
         caseId: c.caseId,
         status: c.status,
         worktreePath: c.worktreePath,
         modelLabel: lastRound?.agent && lastRound?.model ? `${lastRound.agent}/${lastRound.model}` : "—",
         agent: lastRound?.agent ?? null,
-        totalTokens:
-          c.status === "skipped"
-            ? null
-            : (matched?.totalTokens ?? tokenResolver.resolveCaseTokens(c.worktreePath, rounds)),
+        totalTokens: caseTokens,
         durationMs: c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running }),
         endedAt: lastRound?.endedAt ?? null,
         running,
@@ -826,6 +859,29 @@ export async function buildV1PanelSnapshot(
         updatedAt: c.updatedAt,
       };
       const findings = store.listFindings(c.caseId);
+      const roundMatches = rounds.map((r) =>
+        matchOrcaSession(
+          sessions,
+          {
+            sessionId: r.sessionId ?? null,
+            worktreePath: c.worktreePath,
+            agent: r.agent ?? null,
+            startedAt: r.startedAt,
+          },
+          wsScan.pathsById,
+        ),
+      );
+      const resolvedPrimaryRepo = resolvePrimaryRepoRoot(c.worktreePath);
+      pipelineInputs.push({
+        caseRecord: c,
+        rounds,
+        findings,
+        caseTokens,
+        roundTokens: tokInfo.roundTokens,
+        sessionAliveByRound: rounds.map((r, idx) => Boolean(roundMatches[idx]?.running || (idx === rounds.length - 1 && running && !r.endedAt))),
+        matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? rounds[idx]?.sessionId ?? null),
+        repoRoot: resolvedPrimaryRepo,
+      });
       if (c.role === "reviewer") {
         const reason = lastRound?.reason ?? "";
         const sameFamily = reason.includes("已用同家族");
@@ -916,6 +972,8 @@ export async function buildV1PanelSnapshot(
       options.hosts && options.hosts.length > 0
         ? options.hosts
         : [{ hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false }];
+    const diffTarget = activeWorkspace ?? repoRoot;
+    const worktreeDiff = diffTarget ? await collectWorktreeDiffSummaryAsync(diffTarget) : null;
 
     return {
       hostId: "local",
@@ -933,6 +991,8 @@ export async function buildV1PanelSnapshot(
       paused,
       reviewers,
       oracles,
+      pipelines: buildWorktreePipelines(pipelineInputs),
+      ...(worktreeDiff ? { worktreeDiff } : {}),
       policy: buildPolicySummary(repoRoot),
       prompts: buildPromptTemplatesSummary(repoRoot),
       refreshedAt: new Date().toISOString(),
@@ -1294,6 +1354,31 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<{
     ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"]))
     : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
+}
+
+export async function collectWorktreeDiffSummaryAsync(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
+  if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
+  try {
+    const stats = await collectChangedFileStatsAsync(worktreePath);
+    let added = 0;
+    let deleted = 0;
+    for (const f of stats.changedFiles) {
+      added += f.added;
+      deleted += f.deleted;
+    }
+    if (stats.changedFiles.length === 0) {
+      return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
+    }
+    return {
+      worktreePath,
+      scope: stats.targetRef === "WORKING" ? "working" : "branch",
+      files: stats.changedFiles.length,
+      added,
+      deleted,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function runV1PolicyTest(

@@ -1,11 +1,11 @@
 import {
   atom,
+  Badge,
   Box,
   Button,
   Callout,
   CodeView,
   Collapsible,
-  EmptyState,
   env,
   Field,
   files,
@@ -23,13 +23,9 @@ import {
   Separator,
   set,
   Skeleton,
-  Spinner,
   Stack,
   Switch,
-  Tab,
-  Tabs,
   Text,
-  Toolbar,
   type Atom,
   type PanelContext,
   type ReadonlyAtom,
@@ -39,12 +35,12 @@ import type {
   GuidanceStatusPayload,
   HostOptionView,
   ModelOptionView,
-  OracleRowView,
+  PipelineStepView,
   PolicyCandidateView,
   PolicyFieldSource,
   PolicySavePatch,
   PolicySummaryView,
-  ReviewerRowView,
+  PolicyTestView,
   V1ActionResult,
   V1ConfigShowResponse,
   V1DiagnosticsExportResponse,
@@ -57,10 +53,11 @@ import type {
   V1PingResult,
   V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
+import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 
-type PanelTab = "reviewer" | "oracle" | "settings";
+type PanelTab = "timeline" | "settings";
 type SettingsTab = "review" | "system";
-type ListScope = "worktree" | "project" | "all";
+type ListScope = TimelineScope;
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
@@ -156,7 +153,6 @@ const KIND_BADGES: Record<ModelKind, string | undefined> = { model: undefined, a
 const CARD_BASE = { direction: "column", gap: "xs", border: true, padding: "sm" } as const;
 const PICKER_BOX = { ...CARD_BASE, radius: "sm", background: "card" } as const;
 const RESULT_BOX = { ...CARD_BASE, radius: "sm", background: "muted" } as const;
-const SYSTEM_CARD = { ...CARD_BASE, radius: "md", background: "card" } as const;
 const UNINSTALLABLE_GUIDANCE_STATES = new Set<GuidanceAgentState>([
   "active",
   "needs_trust",
@@ -191,12 +187,19 @@ interface PanelHostCacheEntry {
   readonly snapshot: V1PanelSnapshot;
   readonly liveAtMs: number | null;
 }
-const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
+const activeTab = atom<string>("panelTab", "timeline", { persist: "storage" });
 const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
 const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
-const followWorkspaceAtom = atom<boolean>("followWorkspace", false, { persist: "storage" });
+const followWorkspaceAtom = atom<boolean>("followWorkspace", true, { persist: "storage" });
 const activeWorktreeAtom = atom<ActiveWorktreeView | null>("panel.activeWorktree", null, { persist: "plugin" });
-const listScopeAtom = atom<ListScope>("listScope", "worktree", { persist: "storage" });
+const listScopeAtom = atom<string>("listScope", "worktree", { persist: "storage" });
+const expandedStepAtom = atom<string | null>(null);
+const selectedWorktreeAtom = atom<string | null>(null);
+const candidateMenuAtom = atom<string | null>(null);
+const emptyPreviewAtom = atom<{ readonly key: string; readonly preview: PolicyTestView | null }>({
+  key: "",
+  preview: null,
+});
 const conflictRetryAtom = atom<{
   readonly hostId: string;
   readonly scopeKey: string;
@@ -227,6 +230,7 @@ interface DiagHostState {
   readonly hostId: string | null;
   readonly loading: boolean;
   readonly count: number;
+  readonly warnCount: number;
   readonly reportText: string;
 }
 interface GuidanceHostState {
@@ -265,7 +269,7 @@ const modelsStateAtom = atom<ModelsHostState>({
   warnings: [],
   error: null,
 });
-const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false, count: 0, reportText: "" });
+const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false, count: 0, warnCount: 0, reportText: "" });
 const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false, status: null, error: null });
 const draftAtom = atom<DraftState>(EMPTY_DRAFT);
 const pickerAtom = atom<PickerState>(CLOSED_PICKER);
@@ -537,15 +541,15 @@ function resolveWorktreeDisplayName(
   return parts[parts.length - 1] ?? path;
 }
 
-const cachedDiagByHost = new Map<string, { readonly count: number; readonly reportText: string }>();
+const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
 const curHost = (): string => read(selectedHostAtom) || "local";
 const curScopeRaw = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
-const normalizeTab = (raw: string): PanelTab => (raw === "oracle" || raw === "settings" ? raw : "reviewer");
+const normalizeTab = (raw: string): PanelTab => (raw === "settings" ? "settings" : "timeline");
 const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
 const normalizeSettingsTab = (raw: string): SettingsTab => (raw === "system" ? "system" : "review");
 const normalizeListScope = (raw: unknown): ListScope =>
-  raw === "project" || raw === "all" ? raw : "worktree";
+  raw === "project" ? "project" : raw === "host" || raw === "all" ? "host" : "worktree";
 const normalizeEffort = (raw: string | undefined, fallback: Effort): Effort =>
   raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh" ? raw : fallback;
 const normalizeFamilyMode = (raw: string | undefined): ReviewerFamilyMode =>
@@ -571,14 +575,6 @@ export function modelIconPath(agent: string, model: string, isDark: boolean): st
   }
   if (a === "grok" || m.includes("grok")) return themed("grok");
   return a === "opencode" ? themed("opencode") : null;
-}
-
-function parseAgentAndModel(agent: string | null | undefined, modelLabel: string | null | undefined) {
-  const raw = (modelLabel ?? "").trim();
-  const idx = raw.indexOf("/");
-  return idx > 0
-    ? { agent: (agent ?? raw.slice(0, idx)).trim(), model: raw.slice(idx + 1).trim() }
-    : { agent: (agent ?? "").trim(), model: raw };
 }
 
 function cleanCatalogWarningLine(raw: string): string {
@@ -621,80 +617,8 @@ function formatTokens(tokens: number | null | undefined): string {
   return String(Math.round(tokens));
 }
 
-function formatDurationMs(ms: number | null | undefined): string | null {
-  if (ms == null || !Number.isFinite(ms) || ms < 1_000) return null;
-  const totalSec = Math.round(ms / 1_000);
-  if (totalSec < 60) return `${totalSec}s`;
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  if (min < 60) return sec > 0 ? `${min}m${String(sec).padStart(2, "0")}s` : `${min}m`;
-  const hr = Math.floor(min / 60);
-  const remMin = min % 60;
-  return remMin > 0 ? `${hr}h${String(remMin).padStart(2, "0")}m` : `${hr}h`;
-}
-
-function resolveRowDurationMs(row: {
-  readonly status: string;
-  readonly running: boolean;
-  readonly durationMs?: number | null;
-  readonly startedAt: string;
-  readonly endedAt?: string | null;
-  readonly updatedAt: string;
-}): number | null {
-  if (row.status === "skipped") return null;
-  if (typeof row.durationMs === "number" && Number.isFinite(row.durationMs) && row.durationMs >= 1_000) {
-    return row.durationMs;
-  }
-  const startMs = Date.parse(row.startedAt);
-  if (!Number.isFinite(startMs)) return null;
-  const delta = (row.running ? Date.now() : Date.parse(row.endedAt ?? row.updatedAt)) - startMs;
-  return Number.isFinite(delta) && delta >= 1_000 ? delta : null;
-}
-
-const REVIEWER_BADGE_MAP: Record<string, string> = {
-  pass: "通过",
-  block: "驳回",
-  human: "待人工",
-  tampered: "工作区已改",
-  error: "异常",
-};
-const ORACLE_CONCLUSION_MAP: Record<string, string> = {
-  APPROVE: "批准",
-  APPROVED: "批准",
-  PASS: "批准",
-  REVISE: "需修改",
-  REJECTED: "需修改",
-  DENY: "需修改",
-  RULED: "已裁决",
-  ESCALATE_HUMAN: "待人工",
-  ESCALATED: "待人工",
-  HUMAN: "待人工",
-  DECIDE: "已决策",
-  DECIDED: "已决策",
-  ERROR: "异常",
-  FAILED: "异常",
-};
-const ORACLE_STATUS_MAP: Record<string, string> = {
-  approve: "批准",
-  revise: "需修改",
-  decided: "已决策",
-  human: "待人工",
-  error: "异常",
-};
-const STATUS_TONE_MAP: Record<string, Tone> = {
-  pass: "success",
-  approve: "success",
-  decided: "success",
-  block: "danger",
-  revise: "danger",
-  tampered: "danger",
-  error: "danger",
-  human: "warning",
-  skipped: "warning",
-  running: "accent",
-};
 const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; readonly label: string }> = {
-  active: { tone: "success", label: "已生效" },
+  active: { tone: "success", label: "已安装" },
   needs_trust: { tone: "warning", label: "待确认信任" },
   disabled_by_user: { tone: "neutral", label: "已被禁用" },
   partial: { tone: "warning", label: "部分生效" },
@@ -702,98 +626,6 @@ const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; read
   not_installed: { tone: "neutral", label: "未安装" },
   unsupported: { tone: "neutral", label: "暂不支持" },
 };
-
-const statusTone = (status: string): Tone =>
-  Object.hasOwn(STATUS_TONE_MAP, status) ? STATUS_TONE_MAP[status]! : "neutral";
-const formatReviewerBadge = (row: ReviewerRowView): string =>
-  row.running
-    ? "审查中"
-    : row.status.toLowerCase() === "skipped"
-      ? row.userSkipped
-        ? "用户跳过"
-        : "已跳过"
-      : (REVIEWER_BADGE_MAP[row.status.toLowerCase()] ?? "待处理");
-
-const COMMON_BRANCH_PREFIXES = new Set([
-  "feat",
-  "fix",
-  "chore",
-  "docs",
-  "refactor",
-  "test",
-  "perf",
-  "ci",
-  "build",
-  "release",
-  "hotfix",
-  "bugfix",
-  "style",
-]);
-
-function shortBranchName(branch: string | null | undefined): string {
-  const b = (branch ?? "").trim();
-  if (!b) return "";
-  const idx = b.indexOf("/");
-  if (idx <= 0) return b;
-  const head = b.slice(0, idx).toLowerCase();
-  if (COMMON_BRANCH_PREFIXES.has(head)) return b;
-  return b.slice(idx + 1) || b;
-}
-
-function worktreeLeafName(path: string | null | undefined): string {
-  const norm = normalizeWorktreePath(path);
-  if (!norm) return "";
-  const parts = norm.split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? norm;
-}
-
-function formatOracleBadge(row: OracleRowView): string {
-  if (row.running) return "运行中";
-  const c = row.conclusion.trim();
-  const up = c.toUpperCase();
-  if (up.startsWith("DECIDE ")) {
-    const opt = c.slice(7).trim();
-    return opt ? `选 ${opt}` : "已决策";
-  }
-  if (row.kind === "arbitrate" && (up === "RULED" || up === "DECIDED" || row.status.toLowerCase() === "decided")) {
-    return "已裁决";
-  }
-  return ORACLE_CONCLUSION_MAP[up] ?? ORACLE_STATUS_MAP[row.status.toLowerCase()] ?? (c || "完成");
-}
-
-const oracleKindTone = (kind: OracleRowView["kind"]): Tone =>
-  kind === "plan" ? "accent" : kind === "arbitrate" ? "warning" : "neutral";
-function formatOracleTitle(row: OracleRowView): string {
-  const trimmed = row.title.trim();
-  if (row.kind === "plan") return trimmed.replace(/\.md$/i, "") || trimmed;
-  if (row.kind === "arbitrate") return trimmed.replace(/^仲裁\s+/, "") || trimmed;
-  return trimmed;
-}
-
-function formatRowMeta(
-  row: {
-    readonly agent: string | null;
-    readonly modelLabel: string;
-    readonly totalTokens: number | null;
-    readonly status: string;
-    readonly running: boolean;
-    readonly durationMs?: number | null;
-    readonly startedAt: string;
-    readonly endedAt?: string | null;
-    readonly updatedAt: string;
-  },
-  catalog: readonly ModelOptionView[],
-  prefix?: string,
-): string {
-  const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-  const found = catalog.find((m) => m.agent === parsed.agent && m.model === parsed.model);
-  const mName = found ? modelDisplayName(found) : parsed.model || row.modelLabel;
-  const dur = formatDurationMs(resolveRowDurationMs(row));
-  const tok = formatTokens(row.totalTokens);
-  return [prefix, mName && mName !== "—" ? mName : "", dur ?? "", tok !== "—" ? `${tok} tok` : ""]
-    .filter(Boolean)
-    .join(" · ");
-}
 
 function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
   return {
@@ -1177,12 +1009,6 @@ function resolveActiveScope(rawScope: string, snap: V1PanelSnapshot | null, host
   return { scopeKey, dirtyForRawScope };
 }
 
-function formatRepoPolicyFilePath(scopeRoot: string, layerRepoPath: string | null | undefined): string {
-  if (layerRepoPath?.trim()) return abbreviateHomePath(layerRepoPath);
-  const sep = /^[A-Za-z]:[\\/]/.test(scopeRoot) || scopeRoot.startsWith("\\\\") ? "\\" : "/";
-  return abbreviateHomePath(`${scopeRoot.replace(/[\\/]+$/, "")}${sep}.owlgate${sep}policy.yaml`);
-}
-
 function applySnapshot(
   next: V1PanelSnapshot,
   fromPush = false,
@@ -1335,15 +1161,27 @@ async function loadDiagnostics(): Promise<void> {
   const prev = read(diagStateAtom);
   set(
     diagStateAtom,
-    prev.hostId === hostId ? { ...prev, loading: true } : { hostId, loading: true, count: 0, reportText: "" },
+    prev.hostId === hostId ? { ...prev, loading: true } : { hostId, loading: true, count: 0, warnCount: 0, reportText: "" },
   );
   try {
     const res = await plugin.request<V1DiagnosticsListResponse>("diagnostics.list", { hostId }, { timeoutMs: 10_000 });
     if (seq !== diagSeq || curHost() !== hostId) return;
     if (res && typeof res.reportText === "string") {
-      const count = Array.isArray(res.entries) ? res.entries.length : 0;
-      cachedDiagByHost.set(hostId, { count, reportText: res.reportText });
-      set(diagStateAtom, { hostId, loading: false, count, reportText: res.reportText });
+      const entries = Array.isArray(res.entries) ? res.entries : [];
+      const count = entries.length;
+      const warnCount = entries.filter((e) => e.level === "warn" || e.level === "error").length;
+      const reversedText =
+        entries.length > 0
+          ? [...entries]
+              .reverse()
+              .map(
+                (e) =>
+                  `${e.at} [${e.level.toUpperCase()}] [${e.source}] ${e.event}${e.durationMs != null ? ` (${e.durationMs}ms)` : ""}: ${e.detail}`,
+              )
+              .join("\n")
+          : res.reportText;
+      cachedDiagByHost.set(hostId, { count, warnCount, reportText: reversedText });
+      set(diagStateAtom, { hostId, loading: false, count, warnCount, reportText: reversedText });
       return;
     }
   } catch {
@@ -1814,6 +1652,9 @@ async function switchHost(
   set(lastFetchErrorAtom, null);
   set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
   set(pickerAtom, CLOSED_PICKER);
+  set(expandedStepAtom, null);
+  set(selectedWorktreeAtom, null);
+  set(candidateMenuAtom, null);
 
   const cModels = getModelsCache(target);
   set(modelsAtom, cModels?.models ?? []);
@@ -1826,7 +1667,7 @@ async function switchHost(
   const cDiag = cachedDiagByHost.get(target);
   set(
     diagStateAtom,
-    cDiag ? { hostId: target, loading: false, ...cDiag } : { hostId: target, loading: false, count: 0, reportText: "" },
+    cDiag ? { hostId: target, loading: false, ...cDiag } : { hostId: target, loading: false, count: 0, warnCount: 0, reportText: "" },
   );
   const cGuidance = getGuidanceCache(target);
   set(
@@ -1985,6 +1826,7 @@ async function handleJump(target: {
   readonly agent: string | null;
   readonly startedAt: string;
   readonly running: boolean;
+  readonly allowResume?: boolean;
 }): Promise<void> {
   set(noticeAtom, null);
   try {
@@ -1995,6 +1837,7 @@ async function handleJump(target: {
       agent: target.agent,
       startedAt: target.startedAt,
       running: target.running,
+      ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}),
       hostId: curHost(),
     });
     if (res?.message) {
@@ -2393,7 +2236,6 @@ function Chip(p: { readonly tone?: Tone; readonly label: string; readonly pill?:
   );
 }
 const StatusPill = (p: { readonly tone: Tone; readonly label: string }) => <Chip {...p} pill />;
-const KindTag = (p: { readonly label: string; readonly tone?: Tone }) => <Chip {...p} />;
 
 const Muted = (p: { readonly truncate?: boolean; readonly children?: unknown }) => (
   <Text size="xs" muted {...(p.truncate ? { truncate: true } : {})}>
@@ -2424,39 +2266,23 @@ const Btn = (p: {
   </Button>
 );
 const SysRow = (p: { readonly label: string; readonly right: unknown }) => (
-  <SplitRow>
-    <NoShrink><Muted>{p.label}</Muted></NoShrink>
-    <Box minWidth={0}>
+  <Row align="center" gap="sm">
+    <Box width={68} shrink={false}><Muted>{p.label}</Muted></Box>
+    <Box grow minWidth={0}>
       {typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}
     </Box>
-  </SplitRow>
+  </Row>
 );
 
 const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly children?: unknown }) => (
-  <Box {...SYSTEM_CARD}>
+  <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
     <SplitRow>
       <Text size="sm" weight="semibold">{p.title}</Text>
-      {p.right ?? null}
+      {p.right ? <NoShrink>{p.right}</NoShrink> : null}
     </SplitRow>
     {p.children}
   </Box>
 );
-
-function RecordCard(p: {
-  readonly key: string;
-  readonly listLabel: string;
-  readonly border: boolean | Tone;
-  readonly onPress: () => void;
-  readonly children: unknown;
-}) {
-  return (
-    <Box key={p.key} border={p.border} radius="md" background="card">
-      <List label={p.listLabel}>
-        <ListItem onPress={p.onPress}>{p.children}</ListItem>
-      </List>
-    </Box>
-  );
-}
 
 export function setup(ctx: PanelContext): void {
   panelVisibleAtom = ctx?.visible ?? null;
@@ -2469,6 +2295,8 @@ export function setup(ctx: PanelContext): void {
     if (ev.workspaceId) workspaceLookupSeq += 1;
     if (!ev.hostId || ev.unresolved) return;
     applyPassiveWorktree(ev);
+    set(selectedWorktreeAtom, null);
+    set(expandedStepAtom, null);
     if (!read(followWorkspaceAtom)) return;
     void switchHost(ev.hostId, {
       manual: false,
@@ -2560,7 +2388,7 @@ export default function Panel() {
 
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
     ? isLoading
-      ? { tone: "warning", text: "连接中…" }
+      ? { tone: "neutral", text: "连接中" }
       : { tone: "neutral", text: "—" }
     : snap.cliMissing
       ? { tone: "danger", text: "未连接" }
@@ -2569,7 +2397,7 @@ export default function Panel() {
         : snap.paused
           ? { tone: "warning", text: "已暂停" }
           : snap.presence === "resting"
-            ? { tone: "accent", text: "托管中" }
+            ? { tone: "neutral", text: "托管中" }
             : { tone: "success", text: "运行中" };
 
   const draftCheck = validateConfigDraft(activePol);
@@ -3107,19 +2935,6 @@ export default function Panel() {
     (configInFlightCountByLane.get(scopedCacheKey(hostId, scopeKey)) ?? 0) > 0 ||
     (configInFlightCountByLane.get(scopedCacheKey(hostId, GLOBAL_SCOPE)) ?? 0) > 0;
 
-  const renderFieldActions = (keys: readonly string[], disabled: boolean, label?: string) => {
-    if (isGlobalScope || !keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return null;
-    const actDis = disabled || isDirty || scopeLoading || laneSaveInFlight;
-    const tip = isDirty ? { tip: "请先保存或撤销当前修改" } : laneSaveInFlight ? { tip: "配置正在后台同步，请稍候" } : {};
-    const buttons = (
-      <Row gap="xs">
-        <Btn disabled={actDis} {...tip} onPress={() => handleRepoKeyAction("unset", keys)}>恢复继承</Btn>
-        <Btn disabled={actDis} {...tip} onPress={() => handleRepoKeyAction("promote", keys)}>设为全局默认</Btn>
-      </Row>
-    );
-    return label ? <SplitRow><NoShrink><Muted>{label}</Muted></NoShrink>{buttons}</SplitRow> : buttons;
-  };
-
   const handleInstallCli = (opts?: { readonly reinstall?: boolean }) => {
     void runHostAction(
       opts?.reinstall ? "reinstall-cli" : "install-cli",
@@ -3344,7 +3159,26 @@ export default function Panel() {
     onPress: () => handleInstallCli(),
   });
 
-  const renderCandidateEditor = (role: RoleKey, title: string) => {
+  const renderSourceBadgeOrReset = (keys: readonly string[], disabled: boolean) => {
+    if (isGlobalScope) return null;
+    const isRepoOverride = keys.some((k) => activePol?.fieldSources?.[k] === "repo");
+    if (!isRepoOverride) return <Muted>继承全局</Muted>;
+    const actDis = disabled || isDirty || scopeLoading || laneSaveInFlight;
+    return (
+      <Button
+        variant="ghost"
+        tone="accent"
+        size="xs"
+        disabled={actDis}
+        tooltip={isDirty ? "请先保存或撤销当前修改" : "恢复继承全局默认"}
+        onPress={() => handleRepoKeyAction("unset", keys)}
+      >
+        仓库覆盖 ↺
+      </Button>
+    );
+  };
+
+  const renderCandidateEditor = (role: RoleKey, title: string, roleDesc: string) => {
     const list = role === "oracle" ? draft.oracle : draft.reviewer;
     const defaultEffort: Effort = role === "oracle" ? "xhigh" : "high";
     const locked = isBusy || !hostReady || scopeLoading;
@@ -3362,6 +3196,7 @@ export default function Panel() {
 
     const togglePicker = (index: number, item: CandidateDraft) => {
       const cur = read(pickerAtom);
+      set(candidateMenuAtom, null);
       set(
         pickerAtom,
         cur.open?.role === role && cur.open.index === index
@@ -3376,6 +3211,7 @@ export default function Panel() {
       if (cur.open?.role === role && (cur.open.index === index || cur.open.index === next)) {
         set(pickerAtom, { ...cur, open: { role, index: cur.open.index === index ? next : index } });
       }
+      set(candidateMenuAtom, null);
       updateCandidates(role, (prev) => {
         const copy = [...prev];
         [copy[index], copy[next]] = [copy[next]!, copy[index]!];
@@ -3388,6 +3224,7 @@ export default function Panel() {
         if (cur.open.index === index) set(pickerAtom, { ...cur, open: null });
         else if (cur.open.index > index) set(pickerAtom, { ...cur, open: { role, index: cur.open.index - 1 } });
       }
+      set(candidateMenuAtom, null);
       updateCandidates(role, (prev) => prev.filter((_, i) => i !== index));
     };
     const addItem = () => {
@@ -3397,42 +3234,41 @@ export default function Panel() {
       const nextAgent = last && pool.includes(last.agent) ? pool[(pool.indexOf(last.agent) + 1) % pool.length]! : pool[0]!;
       const firstModel = sortModels(models.filter((m) => m.agent === nextAgent))[0]?.model ?? "";
       updateCandidates(role, (prev) => [...prev, { agent: nextAgent, model: firstModel, effort: defaultEffort }]);
+      set(candidateMenuAtom, null);
       set(pickerAtom, { open: { role, index: curList.length }, agent: nextAgent, query: "" });
     };
-    const roleSourceTag = fieldSourceDesc(`roles.${role}`) ?? fieldSourceDesc(`cross_family.${role}`);
+    const activeMenuKey = read(candidateMenuAtom);
 
     return (
       <Stack key={role} gap="xs">
         <SplitRow>
           <HRow>
             <Text size="sm" weight="semibold">{title}</Text>
-            <Muted>{list.length > 0 ? `${list.length} 个候选` : "自动选择"}</Muted>
-            {roleSourceTag ? <KindTag label={roleSourceTag} /> : null}
+            <Muted>{roleDesc}</Muted>
           </HRow>
+          {renderSourceBadgeOrReset([`roles.${role}`, `cross_family.${role}`], locked)}
         </SplitRow>
         <SplitRow>
-          <NoShrink><Muted>跨家族</Muted></NoShrink>
-          <HRow wrap>
-            {FAMILY_MODE_OPTIONS.map((opt) => (
-              <Btn
-                key={opt.value}
-                v={familyMode === opt.value ? "solid" : "ghost"}
-                tone={familyMode === opt.value ? "accent" : "neutral"}
-                disabled={locked}
-                onPress={() =>
-                  patchDraft(role === "oracle" ? { oracleFamily: opt.value } : { reviewerFamily: opt.value })
-                }
-              >
-                {opt.label}
-              </Btn>
-            ))}
-          </HRow>
+          <Muted>按顺序选第一个可用的</Muted>
+          <Box maxWidth={148} shrink={false}>
+            <Select
+              label={`${title} 跨家族策略`}
+              labelHidden
+              value={familyMode}
+              options={FAMILY_MODE_OPTIONS}
+              disabled={locked}
+              onChange={(v: string) => {
+                const mode = normalizeFamilyMode(v);
+                patchDraft(role === "oracle" ? { oracleFamily: mode } : { reviewerFamily: mode });
+              }}
+            />
+          </Box>
         </SplitRow>
-        {renderFieldActions([`roles.${role}`], locked, "模型列表已覆盖")}
-        {renderFieldActions([`cross_family.${role}`], locked, "跨家族已覆盖")}
 
         {list.map((cand, idx) => {
           const isOpen = Boolean(picker.open?.role === role && picker.open.index === idx);
+          const menuKey = `${role}:${idx}`;
+          const menuOpen = activeMenuKey === menuKey;
           const tabAgent = picker.agent || cand.agent;
           const q = picker.query.trim();
           const filtered = isOpen ? filterModels(models, tabAgent, picker.query) : [];
@@ -3456,7 +3292,7 @@ export default function Panel() {
             <Stack key={`${role}-${idx}`} gap="xs">
               <HRow>
                 <Text size="xs" muted weight={idx === 0 ? "semibold" : "regular"}>{idx + 1}</Text>
-                <Box grow minWidth={0} border={isOpen ? "accent" : true} radius="sm" background={isOpen ? "muted" : "card"}>
+                <Box grow minWidth={0} {...(isOpen ? { border: "accent", radius: "md" } : {})}>
                   <List label={`${title} 候选 ${idx + 1}`}>
                     <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
                       <SplitRow>
@@ -3465,32 +3301,42 @@ export default function Panel() {
                             <BrandIcon src={candIcon} size={16} />
                             <Grow>
                               <Stack gap="none">
-                                <Text size="sm" weight="medium" truncate>{candName}</Text>
+                                <HRow>
+                                  <Text size="sm" weight="semibold" truncate>{candName}</Text>
+                                  {idx === 0 ? <Badge tone="neutral">首选</Badge> : null}
+                                </HRow>
                                 <Muted truncate>{candMeta}</Muted>
                               </Stack>
                             </Grow>
                           </HRow>
                         </Grow>
-                        <NoShrink><Muted>{isOpen ? "收起" : "切换"}</Muted></NoShrink>
+                        {isOpen ? (
+                          <NoShrink><Text size="xs" tone="accent">收起 ▴</Text></NoShrink>
+                        ) : null}
                       </SplitRow>
                     </ListItem>
                   </List>
                 </Box>
-                <GhostIcon
-                  icon="collapse"
-                  label={`上移 ${title} 候选 ${idx + 1}`}
-                  tooltip="上移一位"
-                  disabled={locked || idx === 0}
-                  onPress={() => moveItem(idx, -1)}
-                />
-                <GhostIcon
-                  icon="delete"
-                  label={`删除 ${title} 候选 ${idx + 1}`}
-                  tooltip="删除候选"
-                  disabled={locked}
-                  onPress={() => removeItem(idx)}
-                />
+                {!isOpen ? (
+                  <IconButton
+                    icon="more"
+                    label={`${title} 候选 ${idx + 1} 更多操作`}
+                    tooltip="上移、下移或删除"
+                    size="xs"
+                    variant={menuOpen ? "solid" : "ghost"}
+                    disabled={locked}
+                    onPress={() => set(candidateMenuAtom, menuOpen ? null : menuKey)}
+                  />
+                ) : null}
               </HRow>
+
+              {menuOpen ? (
+                <Row gap="xs" justify="end">
+                  <Btn v="outline" disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)}>上移</Btn>
+                  <Btn v="outline" disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)}>下移</Btn>
+                  <Btn v="outline" tone="danger" disabled={locked} onPress={() => removeItem(idx)}>删除</Btn>
+                </Row>
+              ) : null}
 
               {isOpen ? (
                 <Box {...PICKER_BOX}>
@@ -3637,6 +3483,7 @@ export default function Panel() {
                   </SplitRow>
                 </Box>
               ) : null}
+              {idx < list.length - 1 ? <Separator /> : null}
             </Stack>
           );
         })}
@@ -3651,352 +3498,143 @@ export default function Panel() {
   const followWorkspace = read(followWorkspaceAtom);
   const activeWt = read(activeWorktreeAtom);
   const requestedScope = normalizeListScope(read(listScopeAtom));
-  const hostMatchesActiveWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.path);
-  const effectiveScope: ListScope = hostMatchesActiveWt ? requestedScope : "all";
-  const activeWorktreeNorm = hostMatchesActiveWt ? normalizeWorktreePath(activeWt!.path) : "";
-  const activeRepoRootNorm = hostMatchesActiveWt && activeWt?.repoRoot ? normalizeWorktreePath(activeWt.repoRoot) : "";
-
-  const matchedRepo = hostMatchesActiveWt
-    ? rawRepos.find((r) => {
-        const rp = normalizeWorktreePath(r.path);
-        if ((activeWorktreeNorm && rp === activeWorktreeNorm) || (activeRepoRootNorm && rp === activeRepoRootNorm)) {
-          return true;
-        }
-        return Boolean(
-          r.aliasPaths?.some((a) => {
-            const na = normalizeWorktreePath(a);
-            return (activeWorktreeNorm && na === activeWorktreeNorm) || (activeRepoRootNorm && na === activeRepoRootNorm);
-          }),
-        );
-      })
-    : undefined;
-
-  const projectPathSet = new Set<string>();
-  if (hostMatchesActiveWt) {
-    if (activeWorktreeNorm) projectPathSet.add(activeWorktreeNorm);
-    if (activeRepoRootNorm) projectPathSet.add(activeRepoRootNorm);
-    if (matchedRepo) {
-      const rp = normalizeWorktreePath(matchedRepo.path);
-      if (rp) projectPathSet.add(rp);
-      for (const a of matchedRepo.aliasPaths ?? []) {
-        const na = normalizeWorktreePath(a);
-        if (na) projectPathSet.add(na);
-      }
-    }
-  }
-  const otherRepoPathSet = new Set<string>();
-  for (const r of rawRepos) {
-    if (matchedRepo && r === matchedRepo) continue;
-    const rp = normalizeWorktreePath(r.path);
-    if (rp && !projectPathSet.has(rp)) otherRepoPathSet.add(rp);
-    for (const a of r.aliasPaths ?? []) {
-      const na = normalizeWorktreePath(a);
-      if (na && !projectPathSet.has(na)) otherRepoPathSet.add(na);
-    }
-  }
-
-  const projectName = hostMatchesActiveWt
-    ? matchedRepo?.name || (activeRepoRootNorm ? worktreeLeafName(activeRepoRootNorm) : activeWt!.displayName)
-    : "";
-
-  const projectSlugs = new Set<string>();
-  if (hostMatchesActiveWt && snap) {
-    for (const r of snap.reviewers) {
-      const rn = normalizeWorktreePath(r.worktreePath);
-      if (rn && projectPathSet.has(rn) && r.repo.trim()) projectSlugs.add(r.repo.trim().toLowerCase());
-    }
-    for (const o of snap.oracles) {
-      const on = normalizeWorktreePath(o.worktreePath);
-      if (on && projectPathSet.has(on) && o.repo?.trim()) projectSlugs.add(o.repo.trim().toLowerCase());
-    }
-  }
-
-  const matchesWorktree = (row: { readonly worktreePath: string }): boolean =>
-    Boolean(activeWorktreeNorm && row.worktreePath && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm);
-
-  const matchesProject = (row: { readonly worktreePath: string; readonly repo?: string }): boolean => {
-    if (!hostMatchesActiveWt) return false;
-    const rowNorm = normalizeWorktreePath(row.worktreePath);
-    if (rowNorm && projectPathSet.has(rowNorm)) return true;
-    if (rowNorm && otherRepoPathSet.has(rowNorm)) return false;
-    const repoLower = row.repo?.trim().toLowerCase() ?? "";
-    if (!repoLower) return false;
-    if (projectSlugs.size > 0) return projectSlugs.has(repoLower);
-    const pnLower = projectName.trim().toLowerCase();
-    return Boolean(pnLower && (repoLower === pnLower || repoLower.endsWith(`/${pnLower}`)));
-  };
-
-  const renderScopeBar = (counts: { readonly worktree: number; readonly project: number; readonly all: number }) => {
-    const wtBranchShort = hostMatchesActiveWt ? shortBranchName(activeWt?.branch) : "";
-    const leftContext =
-      effectiveScope === "worktree" && hostMatchesActiveWt
-        ? wtBranchShort
-          ? `${activeWt!.displayName} · ${wtBranchShort}`
-          : activeWt!.displayName
-        : effectiveScope === "project" && hostMatchesActiveWt
-          ? `项目 · ${projectName || activeWt!.displayName}`
-          : `全部 · ${hostLabel}`;
-    const scopeSelectOptions = [
-      {
-        value: "worktree",
-        label: hostMatchesActiveWt ? `工作区 · ${activeWt!.displayName}（${counts.worktree}）` : "工作区（未匹配当前主机）",
-        ...(!hostMatchesActiveWt ? { disabled: true } : {}),
-      },
-      {
-        value: "project",
-        label: hostMatchesActiveWt
-          ? `项目 · ${projectName || activeWt!.displayName}（${counts.project}）`
-          : "项目（未匹配当前主机）",
-        ...(!hostMatchesActiveWt ? { disabled: true } : {}),
-      },
-      {
-        value: "all",
-        label: `全部 · ${hostLabel}（${counts.all}）`,
-      },
-    ];
-    return (
-      <SplitRow>
-        <Grow><Muted truncate>{leftContext}</Muted></Grow>
-        <Box maxWidth={184} shrink={false}>
-          <Select
-            label="筛选范围"
-            labelHidden
-            value={effectiveScope}
-            options={scopeSelectOptions}
-            onChange={(v: string) => set(listScopeAtom, normalizeListScope(v))}
-          />
-        </Box>
-      </SplitRow>
-    );
-  };
-
-  const renderReviewerTab = () => {
-    if (!snap) {
-      return (
-        <Stack gap="xs">
-          {hostMatchesActiveWt ? <Muted truncate>{activeWt!.displayName}</Muted> : null}
-          <Skeleton shape="text" lines={2} label="加载审查记录" />
-        </Stack>
-      );
-    }
-    const allRows = snap.reviewers ?? [];
-    const wtRows = hostMatchesActiveWt ? allRows.filter(matchesWorktree) : [];
-    const projRows = hostMatchesActiveWt ? allRows.filter(matchesProject) : [];
-    const counts = { worktree: wtRows.length, project: projRows.length, all: allRows.length };
-    const rows = effectiveScope === "worktree" ? wtRows : effectiveScope === "project" ? projRows : allRows;
-    if (rows.length === 0) {
-      if (effectiveScope !== "all" && allRows.length > 0) {
-        const scopeLabel = effectiveScope === "worktree" ? "工作区" : "项目";
-        return (
-          <Stack gap="xs">
-            {renderScopeBar(counts)}
-            <EmptyState
-              icon="check"
-              title={`当前${scopeLabel}暂无审查记录（该主机共有 ${allRows.length} 条其他记录）`}
-              description="可切换上方筛选范围，或点击下方按钮查看该主机的全部审查记录。"
-            />
-            <Row justify="center" gap="xs">
-              {effectiveScope === "worktree" && projRows.length > 0 ? (
-                <Btn v="outline" onPress={() => set(listScopeAtom, "project")}>
-                  {`查看当前项目（${projRows.length}）`}
-                </Btn>
-              ) : null}
-              <Btn v="solid" tone="accent" onPress={() => set(listScopeAtom, "all")}>
-                {`查看该主机全部（${allRows.length}）`}
-              </Btn>
-            </Row>
-          </Stack>
-        );
-      }
-      return (
-        <Stack gap="xs">
-          {renderScopeBar(counts)}
-          <EmptyState icon="check" title="暂无审查记录" description="在 Orca 终端运行 owlgate review 启动代码审查。" />
-        </Stack>
-      );
-    }
-    return (
-      <Stack gap="xs">
-        {renderScopeBar(counts)}
-        {rows.map((row) => {
-          const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-          const isSkipped = row.status === "skipped";
-          const rowIcon = isSkipped
-            ? OWLGATE_ICON_PATH
-            : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
-          const branchShort = shortBranchName(row.branch) || row.branch;
-          const primaryTitle =
-            !row.running && !isSkipped && row.summary?.trim()
-              ? row.summary.trim()
-              : isSkipped
-                ? row.reason?.trim() || (row.userSkipped ? "用户跳过" : "策略跳过")
-                : row.running
-                  ? `正在审查 · ${branchShort}`
-                  : branchShort;
-          const branchPrefix = effectiveScope !== "worktree" ? branchShort : undefined;
-          const shortSha = row.lastReviewedSha?.trim() ? row.lastReviewedSha.trim().slice(0, 7) : "";
-          const metaText = isSkipped
-            ? [branchPrefix, shortSha].filter(Boolean).join(" · ")
-            : formatRowMeta(row, models, branchPrefix);
-          const updatedMs = Date.parse(row.updatedAt);
-          const cardBorder: boolean | Tone = row.running
-            ? "accent"
-            : row.status === "block" || row.status === "error" || row.status === "tampered"
-              ? "danger"
-              : true;
-          return RecordCard({
-            key: row.caseId,
-            listLabel: "Reviewer 记录",
-            border: cardBorder,
-            onPress: () => void handleJump(row),
-            children: (
-              <Stack gap="xs">
-                <SplitRow align="start" gap="sm">
-                  <Grow>
-                    <Row gap="sm" align="start">
-                      <Box paddingY="xs" shrink={false}><BrandIcon src={rowIcon} size={16} /></Box>
-                      <Grow><Text size="sm" weight="medium" truncate>{primaryTitle}</Text></Grow>
-                    </Row>
-                  </Grow>
-                  <StatusPill tone={row.running ? "accent" : statusTone(row.status)} label={formatReviewerBadge(row)} />
-                </SplitRow>
-                <SplitRow align="center" gap="sm">
-                  <Grow>
-                    <HRow>
-                      <KindTag label={`R${row.round}`} />
-                      {row.openFindings && row.openFindings > 0 ? (
-                        <KindTag label={`${row.openFindings} 待修`} tone="danger" />
-                      ) : null}
-                      {row.arbitrated ? <KindTag label="仲裁" tone="warning" /> : null}
-                      {row.sameFamily ? <KindTag label="同家族" tone="warning" /> : null}
-                      {metaText ? <Grow><Muted truncate>{metaText}</Muted></Grow> : null}
-                    </HRow>
-                  </Grow>
-                  {Number.isFinite(updatedMs) ? (
-                    <NoShrink><RelativeTime at={updatedMs} format="short" muted /></NoShrink>
-                  ) : null}
-                </SplitRow>
-              </Stack>
-            ),
-          });
-        })}
-      </Stack>
-    );
-  };
-
-  const renderOracleTab = () => {
-    if (!snap) {
-      return (
-        <Stack gap="xs">
-          {hostMatchesActiveWt ? <Muted truncate>{activeWt!.displayName}</Muted> : null}
-          <Skeleton shape="text" lines={2} label="加载 Oracle 记录" />
-        </Stack>
-      );
-    }
-    const allRows = snap.oracles ?? [];
-    const wtRows = hostMatchesActiveWt ? allRows.filter(matchesWorktree) : [];
-    const projRows = hostMatchesActiveWt ? allRows.filter(matchesProject) : [];
-    const counts = { worktree: wtRows.length, project: projRows.length, all: allRows.length };
-    const rows = effectiveScope === "worktree" ? wtRows : effectiveScope === "project" ? projRows : allRows;
-    if (rows.length === 0) {
-      if (effectiveScope !== "all" && allRows.length > 0) {
-        const scopeLabel = effectiveScope === "worktree" ? "工作区" : "项目";
-        return (
-          <Stack gap="xs">
-            {renderScopeBar(counts)}
-            <EmptyState
-              icon="bot"
-              title={`当前${scopeLabel}暂无 Oracle 记录（该主机共有 ${allRows.length} 条其他记录）`}
-              description="可切换上方筛选范围，或点击下方按钮查看该主机的全部 Oracle 记录。"
-            />
-            <Row justify="center" gap="xs">
-              {effectiveScope === "worktree" && projRows.length > 0 ? (
-                <Btn v="outline" onPress={() => set(listScopeAtom, "project")}>
-                  {`查看当前项目（${projRows.length}）`}
-                </Btn>
-              ) : null}
-              <Btn v="solid" tone="accent" onPress={() => set(listScopeAtom, "all")}>
-                {`查看该主机全部（${allRows.length}）`}
-              </Btn>
-            </Row>
-          </Stack>
-        );
-      }
-      return (
-        <Stack gap="xs">
-          {renderScopeBar(counts)}
-          <EmptyState
-            icon="bot"
-            title="暂无 Oracle 记录"
-            description="运行 owlgate oracle plan|decide|arbitrate 发起方案评审、决策或仲裁。"
-          />
-        </Stack>
-      );
-    }
-    return (
-      <Stack gap="xs">
-        {renderScopeBar(counts)}
-        {rows.map((row) => {
-          const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-          const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
-          const summaryText = row.summary?.trim() || null;
-          const wtLeaf = effectiveScope !== "worktree" ? worktreeLeafName(row.worktreePath) : "";
-          const roundLabel = row.kind === "plan" && row.round && row.round > 0 ? `R${row.round}` : "";
-          const rowMeta = formatRowMeta(row, models);
-          const metaLine = [wtLeaf, roundLabel, rowMeta].filter(Boolean).join(" · ") || row.kindLabel;
-          const updatedMs = Date.parse(row.updatedAt);
-          const cardBorder: boolean | Tone = row.running
-            ? "accent"
-            : row.status === "revise" || row.status === "error"
-              ? "danger"
-              : true;
-          return RecordCard({
-            key: row.caseId,
-            listLabel: "Oracle 记录",
-            border: cardBorder,
-            onPress: () => void handleJump(row),
-            children: (
-              <Stack gap="xs">
-                <SplitRow align="start" gap="sm">
-                  <Grow>
-                    <Row gap="sm" align="center">
-                      <BrandIcon src={rowIcon} size={16} />
-                      <KindTag label={row.kindLabel} tone={oracleKindTone(row.kind)} />
-                      <Grow><Text size="sm" weight="medium" truncate>{formatOracleTitle(row)}</Text></Grow>
-                    </Row>
-                  </Grow>
-                  <StatusPill tone={row.running ? "accent" : statusTone(row.status)} label={formatOracleBadge(row)} />
-                </SplitRow>
-                {summaryText ? <Muted truncate>{summaryText}</Muted> : null}
-                <SplitRow align="center" gap="sm">
-                  <Grow><Muted truncate>{metaLine}</Muted></Grow>
-                  {Number.isFinite(updatedMs) ? (
-                    <NoShrink><RelativeTime at={updatedMs} format="short" muted /></NoShrink>
-                  ) : null}
-                </SplitRow>
-              </Stack>
-            ),
-          });
-        })}
-      </Stack>
-    );
-  };
+  const selectedWtPath = read(selectedWorktreeAtom);
+  const expandedStepKey = read(expandedStepAtom);
+  const emptyPreviewState = read(emptyPreviewAtom);
 
   const handleTabChange = (nextRaw: string) => {
     const next = normalizeTab(nextRaw);
     set(activeTab, next);
+    set(candidateMenuAtom, null);
     if (next !== "settings") {
       set(pickerAtom, CLOSED_PICKER);
       set(pendingScopeAtom, null);
       return;
     }
-    const curScope = curScopeRaw();
+    let curScope = curScopeRaw();
     const curDraft = read(draftAtom);
+    if (
+      curScope !== GLOBAL_SCOPE &&
+      !curDraft.dirty &&
+      activeWt &&
+      activeWt.hostId === hostId &&
+      snap
+    ) {
+      const candidatePath = activeWt.repoRoot || activeWt.path;
+      const isHiddenTarget = Boolean(candidatePath && snap.hiddenRepoPaths?.some((h) => sameScopePath(h, candidatePath)));
+      if (candidatePath && !isHiddenTarget) {
+        const canonicalTarget = canonicalizeScopeKey(candidatePath, snap.repos ?? [], snap.hiddenRepoPaths);
+        if (canonicalTarget !== GLOBAL_SCOPE && !sameScopePath(canonicalTarget, curScope)) {
+          curScope = canonicalTarget;
+          set(settingsScopeAtom, canonicalTarget);
+          set(pendingScopeAtom, null);
+        }
+      }
+    }
     if (!(curDraft.dirty && curDraft.scope === curScope)) {
       hydrateScopeFromCache(hostId, curScope, snap, { preserveDirty: true });
     }
     hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, false);
   };
+
+  const handleJumpPipelineStep = (
+    step: PipelineStepView,
+    worktreePath: string,
+    mode: "open" | "resume" = step.verdict === "running" || step.sessionAlive ? "open" : "resume",
+  ) => {
+    const isOpenOnly = mode === "open";
+    void handleJump({
+      sessionId: step.sessionId,
+      terminalHandle: step.terminalHandle,
+      worktreePath,
+      agent: step.agent,
+      startedAt: step.startedAt,
+      running: isOpenOnly,
+      allowResume: !isOpenOnly,
+    });
+  };
+
+  const activeWtSummary = activeWt
+    ? {
+        hostId: activeWt.hostId,
+        path: activeWt.path,
+        repoRoot: activeWt.repoRoot ?? null,
+        displayName: activeWt.displayName,
+        branch: activeWt.branch ?? null,
+      }
+    : null;
+
+  const previewTargetWt =
+    selectedWtPath || (activeWtSummary && activeWtSummary.hostId === hostId ? activeWtSummary.path : snap?.repoRoot ?? null);
+  const previewKey = previewTargetWt ? `${hostId}::${normalizeWorktreePath(previewTargetWt)}` : "";
+  const hasCurrentWtSteps = Boolean(
+    previewTargetWt &&
+      snap?.pipelines?.some(
+        (p) => normalizeWorktreePath(p.worktreePath) === normalizeWorktreePath(previewTargetWt) && p.steps.length > 0,
+      ),
+  );
+  const shouldFetchEmptyPreview = Boolean(
+    tab === "timeline" &&
+      requestedScope === "worktree" &&
+      hostReady &&
+      previewTargetWt &&
+      !hasCurrentWtSteps &&
+      emptyPreviewState.key !== previewKey,
+  );
+  if (shouldFetchEmptyPreview) {
+    const reqKey = previewKey;
+    const reqHost = hostId;
+    const reqPath = previewTargetWt!;
+    void Promise.resolve().then(async () => {
+      if (read(emptyPreviewAtom).key === reqKey) return;
+      set(emptyPreviewAtom, { key: reqKey, preview: null });
+      try {
+        const res = await plugin.request<PolicyTestView>(
+          "v1.policyTest",
+          { hostId: reqHost, repoRoot: reqPath },
+          { timeoutMs: 2_000 },
+        );
+        if (read(emptyPreviewAtom).key === reqKey && res?.ok) {
+          set(emptyPreviewAtom, { key: reqKey, preview: res });
+        }
+      } catch {
+      }
+    });
+  }
+
+  const renderTimeline = () => (
+    <TimelineView
+      snap={snap}
+      isLoading={isLoading}
+      hostId={hostId}
+      hostLabel={hostLabel}
+      scope={requestedScope}
+      activeWt={activeWtSummary}
+      selectedWorktreePath={selectedWtPath}
+      expandedStepKey={expandedStepKey}
+      models={models}
+      isStaleSnapshot={isStaleSnapshot}
+      lastSuccessClock={snap?.lastSuccessAt ? formatClockTime(snap.lastSuccessAt) : null}
+      emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
+      onScopeChange={(next) => {
+        set(listScopeAtom, next);
+        set(expandedStepAtom, null);
+      }}
+      onSelectWorktree={(wtPath) => {
+        set(selectedWorktreeAtom, wtPath);
+        set(listScopeAtom, "worktree");
+        set(expandedStepAtom, null);
+      }}
+      onToggleStep={(stepKey) => {
+        set(expandedStepAtom, read(expandedStepAtom) === stepKey ? null : stepKey);
+      }}
+      onJumpStep={handleJumpPipelineStep}
+      onOpenPolicySettings={() => {
+        set(settingsTabAtom, "review");
+        handleTabChange("settings");
+      }}
+    />
+  );
 
   const renderCopyPathRow = (
     label: string,
@@ -4158,7 +3796,7 @@ export default function Panel() {
           </HRow>
         }
       >
-        <Muted>会话启动、压缩后与每轮开始按需提醒先审方案再审查，不拦截操作、不污染仓库。</Muted>
+        <Muted>会话开始时提醒先审方案再审查，不拦截操作</Muted>
         {gState.error && gState.hostId === hostId ? (
           <Text size="xs" tone="warning">{gState.error}</Text>
         ) : gLoading && !gStatus ? (
@@ -4185,9 +3823,12 @@ export default function Panel() {
               <Stack gap="xs">
                 {gAgents.map((ag) => {
                   const badge = AGENT_STATE_BADGES[ag.state];
-                  const subText = ag.state === "active" ? null : (ag.actionHint ?? ag.reason);
                   const canInstall = ag.supported && (ag.state === "not_installed" || ag.state === "partial");
                   const canUninstall = ag.supported && UNINSTALLABLE_GUIDANCE_STATES.has(ag.state);
+                  const subText =
+                    ag.state === "active" || (ag.state === "not_installed" && canInstall)
+                      ? null
+                      : (ag.actionHint ?? ag.reason);
                   return (
                     <Stack key={ag.id} gap="none">
                       <SplitRow>
@@ -4227,10 +3868,10 @@ export default function Panel() {
     const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
     const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
     const connBadge: { readonly tone: Tone; readonly label: string } = !snap
-      ? { tone: "warning", label: "连接中…" }
+      ? { tone: "neutral", label: "连接中" }
       : connFailed || snap.cliMissing || isStaleSnapshot
-        ? { tone: "danger", label: "失败" }
-        : { tone: "success", label: "已连接" };
+        ? { tone: "danger", label: "已离线" }
+        : { tone: "success", label: "正常" };
     const chKind = stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程";
     const connChannel = isLocal
       ? "本机 CLI"
@@ -4258,21 +3899,18 @@ export default function Panel() {
       : snap?.cliVersion
         ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}`
         : "—";
+    const diagCount = diag.hostId === hostId ? diag.count : 0;
+    const diagWarnCount = (diag.hostId === hostId ? diag.warnCount : 0) + diagnostics.length;
+    const diagDesc =
+      diagCount > 0 || diagWarnCount > 0
+        ? `${diagCount} 条${diagWarnCount > 0 ? ` · ${diagWarnCount} 条警告` : ""} · 最近在上`
+        : "暂无记录";
 
     return (
       <Stack gap="sm">
         <SysCard
-          title="主机连接"
-          right={
-            <HRow>
-              {!isLocal ? (
-                <Btn v="outline" icon="zap" disabled={isBusy || isRefreshing || isPinging} onPress={() => void handlePing()}>
-                  {isPinging ? "测速中…" : "测速"}
-                </Btn>
-              ) : null}
-              <StatusPill tone={connBadge.tone} label={connBadge.label} />
-            </HRow>
-          }
+          title="连接"
+          right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}
         >
           {connFailed ? (
             <Stack gap="none">
@@ -4292,12 +3930,25 @@ export default function Panel() {
                 <Text size="xs">本机</Text>
               ) : isLoading || (isRefreshing && !hasLatency) ? (
                 <Skeleton shape="text" lines={1} label="读取延时" />
-              ) : hasLatency ? (
-                <Text size="xs">
-                  {`最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats?.medianRoundTripMs)}`}
-                </Text>
               ) : (
-                <Muted>—</Muted>
+                <HRow>
+                  <Text size="xs">
+                    {hasLatency
+                      ? stats?.medianRoundTripMs != null
+                        ? `最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats.medianRoundTripMs)}`
+                        : `${formatLatencySec(stats?.lastRoundTripMs)}`
+                      : "—"}
+                  </Text>
+                  <Button
+                    variant="ghost"
+                    tone="accent"
+                    size="xs"
+                    disabled={isBusy || isRefreshing || isPinging}
+                    onPress={() => void handlePing()}
+                  >
+                    {isPinging ? "测速中…" : "测速"}
+                  </Button>
+                </HRow>
               )
             }
           />
@@ -4314,31 +3965,32 @@ export default function Panel() {
             }
           />
           <SysRow label="通道" right={connChannel} />
-        </SysCard>
-
-        <SysCard title="工作区联动">
-          <Stack gap="none">
-            <Switch
-              label="跟随左侧自动切主机"
-              checked={followWorkspace}
-              onChange={(checked: boolean) => {
-                set(followWorkspaceAtom, checked);
-                if (checked) {
-                  void syncFollowWorkspaceNow();
-                } else {
-                  workspaceLookupSeq += 1;
-                }
-              }}
-            />
-            <Muted>关闭时仍自动感知工作区筛选，仅不抢占手动选中的主机</Muted>
-          </Stack>
+          <Separator />
+          <Switch
+            label="跟随 Orca 自动切主机"
+            checked={followWorkspace}
+            onChange={(checked: boolean) => {
+              set(followWorkspaceAtom, checked);
+              if (checked) {
+                void syncFollowWorkspaceNow();
+              } else {
+                workspaceLookupSeq += 1;
+              }
+            }}
+          />
         </SysCard>
 
         {renderGuidanceCard()}
 
         <SysCard
-          title="版本与维护"
-          right={snap && !snap.cliMissing && snap.cliUpdateAvailable ? <StatusPill tone="warning" label="版本过旧" /> : null}
+          title="版本"
+          right={
+            snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
+              <StatusPill tone="warning" label="版本过旧" />
+            ) : snap && !snap.cliMissing ? (
+              <StatusPill tone="success" label="最新" />
+            ) : null
+          }
         >
           <SysRow label="插件" right={`v${snap?.pluginVersion ?? "—"}`} />
           <SysRow label="CLI" right={cliVersionText} />
@@ -4355,7 +4007,7 @@ export default function Panel() {
           ) : null}
           <Row gap="xs" wrap>
             {snap?.cliMissing ? (
-              <Btn v="solid" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>
+              <Btn v="solid" tone="accent" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>
                 {pending === "install-cli" ? "安装中…" : "安装 CLI"}
               </Btn>
             ) : snap?.cliUpdateAvailable && targetCliVersion ? (
@@ -4374,16 +4026,7 @@ export default function Panel() {
           </Row>
         </SysCard>
 
-        <Collapsible
-          title="排查日志"
-          description={
-            diag.hostId === hostId && diag.count > 0
-              ? `${diag.count} 条`
-              : diagnostics.length > 0
-                ? `${diagnostics.length} 条告警`
-                : "暂无记录"
-          }
-        >
+        <Collapsible title="排查日志" description={diagDesc}>
           <Stack gap="xs">
             <Row gap="xs" align="center">
               <Btn v="outline" icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={handleExportDiagnostics}>
@@ -4415,7 +4058,10 @@ export default function Panel() {
           </Stack>
         </Collapsible>
 
-        <Collapsible title="环境详情" description={catalogFetchedAt != null ? `${catalogCount} 个模型` : "策略路径与模型目录"}>
+        <Collapsible
+          title="环境详情"
+          description={catalogFetchedAt != null ? `策略路径 · ${catalogCount} 个模型` : "策略路径与模型目录"}
+        >
           <Stack gap="xs">
             {renderCopyPathRow("全局策略", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
             {renderCopyPathRow("仓库覆盖", repoPolicyPath, "无覆盖", "复制仓库策略路径", "仓库策略路径已复制")}
@@ -4461,57 +4107,165 @@ export default function Panel() {
     const canSave = Boolean(
       isDirty && activePol && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot),
     );
-    const hasRepoOverride = Boolean(
+    const findRepoOptionByPath = (
+      p: string | null | undefined,
+    ): { readonly value: string; readonly label: string } | null => {
+      const normP = normalizeWorktreePath(p);
+      if (!normP) return null;
+      return (
+        scopeOptions.find((o) => {
+          if (o.value === GLOBAL_SCOPE) return false;
+          const normO = normalizeWorktreePath(o.value);
+          if (normO === normP) return true;
+          const repoMeta = rawRepos.find((r) => normalizeWorktreePath(r.path) === normO);
+          return Boolean(repoMeta?.aliasPaths?.some((a) => normalizeWorktreePath(a) === normP));
+        }) ?? null
+      );
+    };
+    const stripRepoOptionName = (label: string): string =>
+      label.replace(/^项目：\s*/, "").replace(/（(?:有|已)覆盖）$/, "").trim();
+    let workspaceRepoOption: { readonly value: string; readonly label: string } | null = null;
+    if (activeWtSummary && activeWtSummary.hostId === hostId) {
+      workspaceRepoOption =
+        findRepoOptionByPath(activeWtSummary.path) ?? findRepoOptionByPath(activeWtSummary.repoRoot);
+    }
+    if (!workspaceRepoOption) workspaceRepoOption = findRepoOptionByPath(snap?.repoRoot);
+    if (!workspaceRepoOption && rawRepos[0]) {
+      workspaceRepoOption = scopeOptions.find((o) => o.value === rawRepos[0]!.path) ?? null;
+    }
+    const currentRepoOption: { readonly value: string; readonly label: string } | null = !isGlobalScope
+      ? (findRepoOptionByPath(scopeKey) ?? {
+          value: scopeKey,
+          label: resolveWorktreeDisplayName(scopeKey, null),
+        })
+      : workspaceRepoOption;
+    const activeRepoScopeKey = currentRepoOption?.value ?? null;
+    const activeRepoDisplayName = currentRepoOption ? stripRepoOptionName(currentRepoOption.label) : null;
+    const switchableWorkspaceRepo =
       !isGlobalScope &&
-        activePol &&
-        (activePol.layers !== undefined ? Boolean(activePol.layers.repo) : activePol.source === "repo"),
-    );
-    const scopeStatusPill: { readonly tone: Tone; readonly label: string } = isDirty
-      ? { tone: "accent", label: "未保存" }
-      : hasRepoOverride
-        ? { tone: "accent", label: "项目覆盖" }
-        : { tone: "neutral", label: "全局默认" };
-    const sysConnPill: { readonly tone: Tone; readonly label: string } = !snap
-      ? { tone: "warning", label: "连接中…" }
-      : snap.cliMissing || isStaleSnapshot || (hostId !== "local" && Boolean(lastFetchErr ?? snap.hostError))
-        ? { tone: "danger", label: "失败" }
-        : { tone: "success", label: "已连接" };
+      workspaceRepoOption &&
+      !sameScopePath(workspaceRepoOption.value, scopeKey)
+        ? {
+            value: workspaceRepoOption.value,
+            name: stripRepoOptionName(workspaceRepoOption.label),
+          }
+        : null;
+    const overriddenKeys = isGlobalScope
+      ? []
+      : Object.entries(activePol?.fieldSources ?? {})
+          .filter(([, src]) => src === "repo")
+          .map(([k]) => k);
+    const switchScopeSegment = (nextScope: string) => {
+      if (nextScope === scopeKey) return;
+      if (isDirty) set(pendingScopeAtom, nextScope);
+      else applyScopeSwitch(nextScope);
+    };
 
     return (
       <Stack gap="sm">
         <SplitRow>
-          <Toolbar label="设置项" gap="xs">
-            <Btn v={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
-              {isDirty ? "策略 •" : "策略"}
-            </Btn>
-            <Btn v={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>主机与系统</Btn>
-          </Toolbar>
+          <HRow>
+            <Button variant="ghost" size="xs" onPress={() => handleTabChange("timeline")}>← 时间线</Button>
+            <Text size="sm" weight="semibold">{isDirty ? "设置 •" : "设置"}</Text>
+          </HRow>
           <HRow>
             {read(configSaveInFlightAtom) > 0 ? <StatusPill tone="neutral" label="同步中…" /> : null}
-            {sTab === "review" ? (
-              <StatusPill tone={scopeStatusPill.tone} label={scopeStatusPill.label} />
-            ) : (
-              <StatusPill tone={sysConnPill.tone} label={sysConnPill.label} />
-            )}
+            {isDirty ? <StatusPill tone="warning" label="未保存" /> : null}
           </HRow>
         </SplitRow>
 
+        <Box columns={2} gap="xs" padding="xs" radius="md" background="muted">
+          <Button
+            variant={sTab === "review" ? "solid" : "ghost"}
+            tone="neutral"
+            size="xs"
+            onPress={() => selectSettingsTab("review")}
+          >
+            {isDirty ? "策略 •" : "策略"}
+          </Button>
+          <Button
+            variant={sTab === "system" ? "solid" : "ghost"}
+            tone="neutral"
+            size="xs"
+            onPress={() => selectSettingsTab("system")}
+          >
+            主机与系统
+          </Button>
+        </Box>
+
         {sTab === "review" ? (
+          !snap ? (
+            isLoading ? (
+              <Stack gap="sm">
+                <Skeleton shape="text" lines={2} label="加载设置" />
+                <Separator />
+                <Skeleton shape="block" lines={3} label="加载策略配置" />
+              </Stack>
+            ) : (
+              <Box />
+            )
+          ) : (
           <Stack gap="sm">
-            <Select
-              label="作用范围"
-              value={scopeKey}
-              options={scopeOptions}
-              disabled={isBusy}
-              onChange={(nextScope: string) => {
-                if (nextScope === scopeKey) return;
-                if (isDirty) set(pendingScopeAtom, nextScope);
-                else applyScopeSwitch(nextScope);
-              }}
-            />
-            {!isGlobalScope ? (
-              <Muted truncate>{`策略文件：${formatRepoPolicyFilePath(scopeKey, activePol?.layers?.repo)}`}</Muted>
-            ) : null}
+            <Stack gap="xs">
+              <Muted>作用于</Muted>
+              <Box columns={2} gap="xs" padding="xs" radius="md" background="muted">
+                <Button
+                  variant={!isGlobalScope ? "solid" : "ghost"}
+                  tone="neutral"
+                  size="xs"
+                  disabled={isBusy || !activeRepoScopeKey}
+                  onPress={() => {
+                    if (activeRepoScopeKey) switchScopeSegment(activeRepoScopeKey);
+                  }}
+                >
+                  {activeRepoDisplayName ? `本仓库 ${activeRepoDisplayName}` : "本仓库"}
+                </Button>
+                <Button
+                  variant={isGlobalScope ? "solid" : "ghost"}
+                  tone="neutral"
+                  size="xs"
+                  disabled={isBusy}
+                  onPress={() => switchScopeSegment(GLOBAL_SCOPE)}
+                >
+                  全局默认
+                </Button>
+              </Box>
+              {switchableWorkspaceRepo ? (
+                <Row align="center" justify="between" gap="xs" wrap>
+                  <Muted>{`当前编辑：${activeRepoDisplayName ?? scopeKey}`}</Muted>
+                  <Button
+                    variant="ghost"
+                    tone="accent"
+                    size="xs"
+                    disabled={isBusy}
+                    onPress={() => switchScopeSegment(switchableWorkspaceRepo.value)}
+                  >
+                    {`切换到 ${switchableWorkspaceRepo.name}`}
+                  </Button>
+                </Row>
+              ) : null}
+              {!isGlobalScope ? (
+                <Row align="center" justify="between" gap="xs" wrap>
+                  <Muted>
+                    {overriddenKeys.length > 0
+                      ? `本仓库覆盖 ${overriddenKeys.length} 项，其余继承全局`
+                      : "当前仓库全部继承全局默认"}
+                  </Muted>
+                  {overriddenKeys.length > 0 ? (
+                    <Button
+                      variant="ghost"
+                      tone="danger"
+                      size="xs"
+                      disabled={locked || isDirty || laneSaveInFlight}
+                      onPress={() => handleRepoKeyAction("unset", overriddenKeys)}
+                    >
+                      清除覆盖
+                    </Button>
+                  ) : null}
+                </Row>
+              ) : null}
+            </Stack>
+
             {pendingScope ? (
               <Box {...RESULT_BOX}>
                 <Text size="xs" weight="medium">当前范围有未保存的修改，放弃修改？</Text>
@@ -4522,48 +4276,57 @@ export default function Panel() {
               </Box>
             ) : null}
 
-            <Box {...SYSTEM_CARD}>
-              <Field {...fieldProps("推送防线", "enforce", draft.enforce ? "未过审拦截推送（可用 --skip 跳过）" : "仅提示未审查，不阻止推送")}>
-                <Switch
-                  label="未过审禁止推送"
-                  checked={draft.enforce}
-                  disabled={locked}
-                  onChange={(c: boolean) => patchDraft({ enforce: c })}
-                />
-              </Field>
-              {renderFieldActions(["enforce"], locked)}
-            </Box>
+            <Separator />
 
-            <SplitRow>
-              <Muted>{mState.loading ? "读取模型中…" : `${models.length} 个模型`}</Muted>
-              <GhostIcon
-                icon="refresh"
-                label="刷新模型"
-                tooltip="重新读取模型目录"
-                disabled={mState.loading}
-                onPress={() => void loadModels(true)}
+            <Stack gap="none">
+              <Switch
+                label="未过审禁止推送"
+                checked={draft.enforce}
+                disabled={locked}
+                onChange={(c: boolean) => patchDraft({ enforce: c })}
               />
-            </SplitRow>
+              <Row align="center" gap="xs" wrap>
+                <Muted>{draft.enforce ? "可用 --skip 跳过，会留痕" : "仅提示未审查，不阻止推送"}</Muted>
+                {renderSourceBadgeOrReset(["enforce"], locked)}
+              </Row>
+            </Stack>
+
+            <Separator />
+
             {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? (
               <Muted>未读取到可用模型，详情见「主机与系统」中的排查日志。</Muted>
             ) : null}
 
-            {renderCandidateEditor("reviewer", "Reviewer")}
+            {renderCandidateEditor("reviewer", "Reviewer", "审查代码")}
             <Separator />
-            {renderCandidateEditor("oracle", "Oracle")}
+            {renderCandidateEditor("oracle", "Oracle", "方案 · 决策 · 仲裁")}
+            <Separator />
 
             <Collapsible
-              title="高级：循环与轮换"
+              title="循环与轮换"
               description={`${draft.arbitrateAfter || "3"} 轮仲裁 · 上限 ${draft.maxRounds || "6"} 轮`}
               defaultOpen={false}
             >
               <Stack gap="xs">
-                <Text size="xs" muted>
-                  {[
-                    `连续驳回 ${draft.arbitrateAfter || "3"} 轮后交 Oracle 仲裁，`,
-                    `最多 ${draft.maxRounds || "6"} 轮；每 ${draft.rotateRounds || "3"} 轮或 ${rotTokensDisplay} Token 轮换会话。`,
-                  ].join("")}
-                </Text>
+                <SplitRow>
+                  <Grow>
+                    <Text size="xs" muted>
+                      {[
+                        `连续拦截 ${draft.arbitrateAfter || "3"} 轮后交 Oracle 仲裁，`,
+                        `最多 ${draft.maxRounds || "6"} 轮；每 ${draft.rotateRounds || "3"} 轮或 ${rotTokensDisplay} Token 轮换会话。`,
+                      ].join("")}
+                    </Text>
+                  </Grow>
+                  {renderSourceBadgeOrReset(
+                    [
+                      "review.arbitrate_after",
+                      "review.max_rounds",
+                      "review.rotate_after_rounds",
+                      "review.rotate_after_tokens",
+                    ],
+                    locked,
+                  )}
+                </SplitRow>
                 {loopFieldRows.map((rowItems, rowIdx) => (
                   <Row key={rowIdx} gap="xs">
                     {rowItems.map((item) => (
@@ -4582,15 +4345,6 @@ export default function Panel() {
                     ))}
                   </Row>
                 ))}
-                {renderFieldActions(
-                  [
-                    "review.arbitrate_after",
-                    "review.max_rounds",
-                    "review.rotate_after_rounds",
-                    "review.rotate_after_tokens",
-                  ],
-                  locked,
-                )}
               </Stack>
             </Collapsible>
 
@@ -4616,6 +4370,7 @@ export default function Panel() {
               </Stack>
             ) : null}
           </Stack>
+          )
         ) : (
           renderSystemTab(diagnostics)
         )}
@@ -4764,6 +4519,15 @@ export default function Panel() {
               disabled={isRefreshing}
               onPress={() => void refreshSnapshot(undefined, true)}
             />
+            <IconButton
+              icon="settings"
+              label="设置"
+              tooltip={tab === "settings" ? "返回时间线" : "打开设置"}
+              size="sm"
+              variant={tab === "settings" ? "solid" : "ghost"}
+              tone={tab === "settings" ? "accent" : "neutral"}
+              onPress={() => handleTabChange(tab === "settings" ? "timeline" : "settings")}
+            />
           </HRow>
         </SplitRow>
 
@@ -4795,21 +4559,10 @@ export default function Panel() {
             </SplitRow>
           </Callout>
         ) : null}
-
-        {isLoading ? (
-          <HRow>
-            <Spinner label={`正在连接 ${hostLabel}…`} labelHidden />
-            <Muted>{`连接 ${hostLabel}…`}</Muted>
-          </HRow>
-        ) : null}
       </Box>
 
       <Box direction="column" gap="sm" grow minHeight={0} scroll="y">
-        <Tabs value={tab} label="OwlGate 视图" onChange={handleTabChange}>
-          <Tab value="reviewer" icon="check" label="Reviewer">{renderReviewerTab()}</Tab>
-          <Tab value="oracle" icon="bot" label="Oracle">{renderOracleTab()}</Tab>
-          <Tab value="settings" icon="settings" label={isDirty ? "设置 •" : "设置"}>{renderSettings()}</Tab>
-        </Tabs>
+        {tab === "settings" ? renderSettings() : renderTimeline()}
       </Box>
 
       <Box direction="column" gap="xs" shrink={false}>
@@ -4847,9 +4600,11 @@ export default function Panel() {
                 </HRow>
               ) : (
                 <Muted truncate>
-                  {snap?.cliVersion
-                    ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}`
-                    : `插件 v${snap?.pluginVersion ?? "—"} · CLI —`}
+                  {snap?.cliVersion && snap.cliVersion === snap.pluginVersion
+                    ? `v${snap.pluginVersion}`
+                    : snap?.cliVersion
+                      ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}`
+                      : `v${snap?.pluginVersion ?? "—"}`}
                 </Muted>
               )}
             </HRow>

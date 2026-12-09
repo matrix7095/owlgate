@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
   computePolicyFileHash,
@@ -13,11 +14,112 @@ import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolve
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
+import {
+  buildWorktreePipelines,
+  type PipelineCaseInput,
+  type WorktreeDiffSummaryView,
+} from "../../shared/pipeline-view.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
 const latestRound = (rounds: readonly RoundRecord[]): RoundRecord | null => rounds.at(-1) ?? null;
 const isSameFamilyReason = (reason: string | null | undefined): boolean => Boolean(reason?.includes("同家族"));
+
+function runGitSyncQuiet(cwd: string, args: readonly string[]): string | null {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function parseNumstatZSync(raw: string): Array<{ readonly path: string; readonly added: number; readonly deleted: number }> {
+  const out: Array<{ readonly path: string; readonly added: number; readonly deleted: number }> = [];
+  const parts = raw.split("\0");
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i];
+    if (!entry) continue;
+    const match = /^(-|\d+)\t(-|\d+)\t(.*)$/.exec(entry);
+    if (!match) continue;
+    const added = match[1] === "-" ? 0 : Number.parseInt(match[1]!, 10);
+    const deleted = match[2] === "-" ? 0 : Number.parseInt(match[2]!, 10);
+    let path = match[3]!;
+    if (path === "") {
+      i += 2;
+      path = parts[i] ?? "";
+    }
+    if (path) out.push({ path, added, deleted });
+  }
+  return out;
+}
+
+function countBufLinesSync(buf: Buffer): number {
+  if (buf.length === 0) return 0;
+  let count = 1;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0) return 0;
+    if (buf[i] === 0x0a) count += 1;
+  }
+  return buf[buf.length - 1] === 0x0a ? count - 1 : count;
+}
+
+function collectWorktreeDiffSummarySync(worktreePath: string | null): WorktreeDiffSummaryView | null {
+  if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
+  const porcelain = runGitSyncQuiet(worktreePath, ["status", "--porcelain"]);
+  if (porcelain === null) return null;
+  if (porcelain.trim().length > 0) {
+    const byPath = new Map<string, { added: number; deleted: number }>();
+    const hasHead = runGitSyncQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "HEAD"]) !== null;
+    const trackedRaw = runGitSyncQuiet(worktreePath, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]) ?? "";
+    for (const s of parseNumstatZSync(trackedRaw)) {
+      const prev = byPath.get(s.path);
+      byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
+    }
+    const untrackedRaw = runGitSyncQuiet(worktreePath, ["ls-files", "-z", "--others", "--exclude-standard"]) ?? "";
+    for (const rel of untrackedRaw.split("\0").filter(Boolean)) {
+      if (byPath.has(rel)) continue;
+      try {
+        const buf = readFileSync(join(worktreePath, rel));
+        byPath.set(rel, { added: countBufLinesSync(buf), deleted: 0 });
+      } catch {
+        byPath.set(rel, { added: 0, deleted: 0 });
+      }
+    }
+    let added = 0;
+    let deleted = 0;
+    for (const v of byPath.values()) {
+      added += v.added;
+      deleted += v.deleted;
+    }
+    return { worktreePath, scope: "working", files: byPath.size, added, deleted };
+  }
+  const baseRef =
+    runGitSyncQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]) !== null
+      ? "refs/remotes/origin/main"
+      : runGitSyncQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]) !== null
+        ? "refs/heads/main"
+        : runGitSyncQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/master"]) !== null
+          ? "refs/remotes/origin/master"
+          : runGitSyncQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "refs/heads/master"]) !== null
+            ? "refs/heads/master"
+            : null;
+  const baseSha = baseRef ? (runGitSyncQuiet(worktreePath, ["merge-base", baseRef, "HEAD"]) ?? "").trim() : "";
+  const stats = baseSha ? parseNumstatZSync(runGitSyncQuiet(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]) ?? "") : [];
+  if (stats.length === 0) return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
+  let added = 0;
+  let deleted = 0;
+  for (const s of stats) {
+    added += s.added;
+    deleted += s.deleted;
+  }
+  return { worktreePath, scope: "branch", files: stats.length, added, deleted };
+}
 
 function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
   const parsed = parseRoundResultJson(last?.result);
@@ -110,6 +212,7 @@ export function handleV1Status(
       updatedAt: c.updatedAt,
     });
 
+    const pipelineInputs: PipelineCaseInput[] = [];
     const reviewers = allCases
       .filter((c) => c.role === "reviewer")
       .map((c) => {
@@ -119,7 +222,18 @@ export function handleV1Status(
         const reason = last?.reason ?? "";
         const isSkipped = c.status === "skipped";
         const durationMs = isSkipped ? null : computeRoundsDurationMs(rounds, { running: c.status === "running" });
-        const totalTokens = isSkipped ? null : tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
+        const tokInfo = isSkipped
+          ? { caseTokens: null, roundTokens: rounds.map(() => null) }
+          : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
+        const totalTokens = tokInfo.caseTokens;
+        pipelineInputs.push({
+          caseRecord: c,
+          rounds,
+          findings,
+          caseTokens: totalTokens,
+          roundTokens: tokInfo.roundTokens,
+          sessionAliveByRound: rounds.map((r, idx) => idx === rounds.length - 1 && c.status === "running" && !r.endedAt),
+        });
         return {
           ...buildCommonCaseFields(c, last, durationMs, totalTokens),
           round: c.round,
@@ -139,7 +253,16 @@ export function handleV1Status(
         const last = latestRound(rounds);
         const findings = store.listFindings(c.caseId);
         const durationMs = computeRoundsDurationMs(rounds, { running: c.status === "running" });
-        const totalTokens = tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
+        const tokInfo = tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
+        const totalTokens = tokInfo.caseTokens;
+        pipelineInputs.push({
+          caseRecord: c,
+          rounds,
+          findings,
+          caseTokens: totalTokens,
+          roundTokens: tokInfo.roundTokens,
+          sessionAliveByRound: rounds.map((r, idx) => idx === rounds.length - 1 && c.status === "running" && !r.endedAt),
+        });
         const title =
           c.kind === "plan" && c.planPath
             ? basename(c.planPath)
@@ -156,6 +279,7 @@ export function handleV1Status(
           summary: extractOracleSummary(last, findings),
         };
       });
+    const pipelines = buildWorktreePipelines(pipelineInputs);
 
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
     const paused = store.getSetting("paused") === "1";
@@ -202,6 +326,8 @@ export function handleV1Status(
           )),
     ];
 
+    const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
+
     const res = okOutput("status", {
       ...(cliVersion ? { cliVersion } : {}),
       repo: repoFilter,
@@ -210,6 +336,8 @@ export function handleV1Status(
       paused,
       reviewers,
       oracles,
+      pipelines,
+      ...(worktreeDiff ? { worktreeDiff } : {}),
       ...(policyPayload ? { policy: policyPayload } : {}),
       ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
     });

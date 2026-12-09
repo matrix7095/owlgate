@@ -3568,3 +3568,184 @@ export async function installCliOnPairedEnv(
     }
   });
 }
+
+const SAFE_RESUME_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,160}$/;
+
+function buildRemoteAgentResumeCommand(agent: string, sessionId: string): string | null {
+  const cleanId = sessionId.trim();
+  if (!SAFE_RESUME_SESSION_ID_RE.test(cleanId)) return null;
+  const a = agent.trim().toLowerCase();
+  if (a === "claude") return `claude --resume ${cleanId}`;
+  if (a === "codex") return `codex resume ${cleanId}`;
+  return null;
+}
+
+function normJumpPath(p: string | null | undefined): string {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/+$/.test(s)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0]!.toLowerCase()}:/`;
+  s = s.replace(/\/+$/, "");
+  if (/^[A-Za-z]:(\/|$)/.test(s)) s = s.toLowerCase();
+  return s;
+}
+
+export async function jumpPairedEnvViaCli(
+  envName: string,
+  req: {
+    readonly sessionId?: string | null;
+    readonly terminalHandle?: string | null;
+    readonly worktreePath: string;
+    readonly agent?: string | null;
+    readonly running?: boolean;
+    readonly allowResume?: boolean;
+  },
+  opts: {
+    readonly orcaBin?: string;
+    readonly runJson?: RunOrcaJsonFn;
+  } = {},
+): Promise<{
+  readonly ok: boolean;
+  readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error";
+  readonly message?: string;
+}> {
+  const orcaBin = opts.orcaBin ?? resolveOrcaCliBin();
+  const runJson = opts.runJson ?? runOrcaJsonAsync;
+  const wtPath = req.worktreePath.trim();
+  const targetNorm = normJumpPath(wtPath);
+  const targetAgent = (req.agent ?? "").trim().toLowerCase();
+  const targetSession = (req.sessionId ?? "").trim();
+  const isOpenOnly = req.allowResume === false || req.running === true;
+  const canResume = !isOpenOnly;
+
+  const trySwitchTerminal = async (handle: string): Promise<boolean> => {
+    try {
+      const res = await runJson(orcaBin, ["terminal", "switch", "--environment", envName, "--terminal", handle], 8_000);
+      if (res?.["ok"] !== true) return false;
+      const result = res["result"] as { readonly focus?: { readonly navigated?: boolean } } | undefined;
+      return result?.focus?.navigated !== false;
+    } catch {
+      return false;
+    }
+  };
+
+  const directHandle = req.terminalHandle?.trim() || "";
+  if (directHandle && (await trySwitchTerminal(directHandle))) {
+    return { ok: true, mode: "focused" };
+  }
+
+  interface RemoteTermItem {
+    readonly handle: string;
+    readonly title: string;
+    readonly agent: string;
+    readonly sessionId: string;
+    readonly worktreePath: string;
+  }
+  const liveTerms: RemoteTermItem[] = [];
+  if (wtPath) {
+    try {
+      const listRes = await runJson(
+        orcaBin,
+        ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`],
+        8_000,
+      );
+      const rawList = (listRes?.["result"] as { readonly terminals?: ReadonlyArray<Record<string, unknown>> } | undefined)?.terminals;
+      if (Array.isArray(rawList)) {
+        for (const item of rawList) {
+          if (!item || typeof item !== "object") continue;
+          const handle = typeof item["handle"] === "string" ? item["handle"].trim() : "";
+          if (!handle) continue;
+          const title = typeof item["title"] === "string" ? item["title"].trim() : "";
+          if (/^\[owlgate\b/i.test(title)) continue;
+          const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
+          if (targetNorm && itemPath && itemPath !== targetNorm) continue;
+          const agent = typeof item["agentIdentity"] === "string" ? item["agentIdentity"].trim().toLowerCase() : "";
+          const rawSess =
+            typeof item["sessionId"] === "string" && item["sessionId"].trim()
+              ? item["sessionId"].trim()
+              : typeof item["agentSessionId"] === "string" && item["agentSessionId"].trim()
+                ? item["agentSessionId"].trim()
+                : typeof item["externalSessionId"] === "string" && item["externalSessionId"].trim()
+                  ? item["externalSessionId"].trim()
+                  : "";
+          liveTerms.push({ handle, title, agent, sessionId: rawSess, worktreePath: itemPath });
+        }
+      }
+    } catch {
+    }
+  }
+
+  if (targetSession && liveTerms.length > 0) {
+    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+    if (bySession.length === 1 && (await trySwitchTerminal(bySession[0]!.handle))) {
+      return { ok: true, mode: "focused" };
+    }
+  }
+
+  let resumeError: string | null = null;
+  if (canResume && wtPath && targetAgent && targetSession) {
+    const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
+    if (resumeCmd) {
+      try {
+        const created = await runJson(
+          orcaBin,
+          [
+            "terminal",
+            "create",
+            "--environment",
+            envName,
+            "--worktree",
+            `path:${wtPath}`,
+            "--title",
+            `OwlGate · ${targetAgent}`,
+            "--command",
+            resumeCmd,
+            "--focus",
+          ],
+          12_000,
+        );
+        if (created?.["ok"] === true) {
+          const r = created["result"] as { readonly terminal?: { readonly handle?: string }; readonly handle?: string } | undefined;
+          const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
+          if (createdHandle) await trySwitchTerminal(createdHandle);
+          return { ok: true, mode: "resumed" };
+        }
+        resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
+      } catch (err) {
+        resumeError = extractExecErrorDetail(err);
+      }
+    }
+  }
+
+  if (wtPath) {
+    try {
+      const act = await runJson(
+        orcaBin,
+        ["worktree", "activate", "--environment", envName, "--worktree", `path:${wtPath}`],
+        8_000,
+      );
+      const hw = (act?.["result"] as { readonly hostWindow?: string } | undefined)?.hostWindow;
+      if (act?.["ok"] === true && hw && hw !== "none") {
+        return {
+          ok: true,
+          mode: "workspace_focused",
+          message: isOpenOnly
+            ? `会话运行中，已切换到 ${envName} 对应工作区`
+            : resumeError
+              ? `已切换到 ${envName} 对应工作区（未能直接恢复会话：${resumeError}）`
+              : `已切换到 ${envName} 对应工作区`,
+        };
+      }
+    } catch {
+    }
+  }
+
+  return {
+    ok: false,
+    mode: "workspace_fallback",
+    message: resumeError
+      ? `远端主机 ${envName} 无法自动聚焦会话（${resumeError}），请在 Orca 左侧打开对应远端项目`
+      : `远端主机 ${envName} 未找到对应活跃终端，请在 Orca 左侧点击打开对应远端项目`,
+  };
+}

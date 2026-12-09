@@ -193,21 +193,28 @@ export class LocalTranscriptTokenResolver {
     return val;
   }
 
-  resolveCaseTokens(
+  resolveCaseRoundTokens(
     worktreePath: string,
     rounds: readonly Pick<RoundRecord, "agent" | "startedAt" | "endedAt" | "sessionId" | "terminalHandle">[],
-  ): number | null {
-    if (!worktreePath || rounds.length === 0) return null;
+  ): { readonly caseTokens: number | null; readonly roundTokens: readonly (number | null)[] } {
+    if (!worktreePath || rounds.length === 0) return { caseTokens: null, roundTokens: rounds.map(() => null) };
     const targetNorm = normalizeWorktreePath(worktreePath);
     const seenPaths = new Set<string>();
+    const roundTokens: (number | null)[] = [];
     let total = 0;
     let found = false;
 
     for (const r of rounds) {
       const ag = r.agent?.trim().toLowerCase();
-      if (ag !== "claude" && ag !== "codex") continue;
+      if (ag !== "claude" && ag !== "codex") {
+        roundTokens.push(null);
+        continue;
+      }
       const startMs = Date.parse(r.startedAt);
-      if (!Number.isFinite(startMs)) continue;
+      if (!Number.isFinite(startMs)) {
+        roundTokens.push(null);
+        continue;
+      }
       const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
       const matched =
         ag === "claude"
@@ -221,14 +228,25 @@ export class LocalTranscriptTokenResolver {
               startMs,
               (f) => f.cwdNorm === targetNorm,
             );
-      if (!matched || seenPaths.has(matched.path)) continue;
+      if (!matched || seenPaths.has(matched.path)) {
+        roundTokens.push(null);
+        continue;
+      }
       seenPaths.add(matched.path);
       const tok = this.getFileTokens(ag, matched.path, matched.size);
+      roundTokens.push(tok);
       if (tok !== null) {
         total += tok;
         found = true;
       }
     }
-    return found ? total : null;
+    return { caseTokens: found ? total : null, roundTokens };
+  }
+
+  resolveCaseTokens(
+    worktreePath: string,
+    rounds: readonly Pick<RoundRecord, "agent" | "startedAt" | "endedAt" | "sessionId" | "terminalHandle">[],
+  ): number | null {
+    return this.resolveCaseRoundTokens(worktreePath, rounds).caseTokens;
   }
 }

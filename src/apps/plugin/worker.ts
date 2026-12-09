@@ -24,6 +24,7 @@ import {
   ensureLocalCliAutoInstalled,
   fetchLatestReleaseTag,
   invalidatePairedEnvRepos,
+  jumpPairedEnvViaCli,
   listInstalledOrcaAgentsAsync,
   listModelsViaOrca,
   listPairedEnvWorktreesAsync,
@@ -270,6 +271,7 @@ export interface PluginWorkerDeps {
   }>;
   readonly listInstalledAgents?: () => Promise<readonly { readonly id: string; readonly name: string }[]>;
   readonly remoteOps?: RemoteHostOps;
+  readonly jumpPairedEnv?: (envName: string, req: V1JumpRequest) => Promise<V1JumpResult>;
   readonly installLocalCli?: () => {
     readonly installedPath: string | null;
     readonly created: boolean;
@@ -3141,11 +3143,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const canonHost = canonicalizeWorkspaceHost(workspaceHostById.get(id), entries);
           if (canonHost === targetHost) return id;
         }
-        for (const [id, host] of indexByWorktreeId.entries()) {
-          if (host !== targetHost) continue;
-          const rawPath = indexPathByWorktreeId.get(id) ?? extractPathFromWorktreeId(id);
-          if (rawPath && normalizeWorktreePath(rawPath) === targetNorm) return id;
-        }
         return null;
       };
       let entries = await loadEntries();
@@ -3158,7 +3155,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     on<V1JumpRequest & { readonly hostId?: string }, V1JumpResult>("v1.jump", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId);
+      const parsed = parseHostKey(targetHost);
       const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "");
+      if (parsed.kind === "paired" && !workspaceIdHint) {
+        const jumpPaired = deps.jumpPairedEnv ?? ((envName, r) => jumpPairedEnvViaCli(envName, r));
+        return jumpPaired(parsed.envName, req);
+      }
       return jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
     });
 

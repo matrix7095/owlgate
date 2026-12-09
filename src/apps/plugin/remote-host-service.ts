@@ -24,19 +24,27 @@ import {
 } from "./orca-env.js";
 import { mergeScopedPolicyOverlays, parsePolicyObjectCompat, type PolicyScope } from "./policy-scope-store.js";
 import {
+  buildLegacyPipelinesFromRows,
   emptyPolicySummary,
   formatReviewerVerdict,
   normalizeSessions,
   policyHasRepoOverride,
+  type FindingView,
   type HostOptionView,
   type OracleRowView,
+  type PipelineGroupState,
+  type PipelineStepRulingView,
+  type PipelineStepView,
   type PolicyConflictKind,
   type PolicyFieldSource,
   type PolicySavePatch,
   type PolicySummaryView,
   type PolicyTestView,
   type ReviewerRowView,
+  type StepVerdict,
   type V1PanelSnapshot,
+  type WorktreeDiffSummaryView,
+  type WorktreePipelineView,
 } from "./v1-panel-service.js";
 
 export const ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
@@ -176,6 +184,139 @@ function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
   };
 }
 
+const VALID_STEP_VERDICTS = new Set<StepVerdict>([
+  "running",
+  "block",
+  "pass",
+  "approve",
+  "revise",
+  "decided",
+  "ruled",
+  "skipped",
+  "human",
+  "error",
+  "tampered",
+]);
+const VALID_PIPELINE_STATES = new Set<PipelineGroupState>(["running", "pass", "blocked", "human", "idle"]);
+
+function mapRemoteFinding(raw: Record<string, unknown>): FindingView | null {
+  const id = asStr(raw["id"]);
+  const claim = asStr(raw["claim"]);
+  if (!id || !claim) return null;
+  const sev = raw["severity"] === "blocker" || raw["severity"] === "minor" ? raw["severity"] : "major";
+  const st =
+    raw["status"] === "resolved" || raw["status"] === "overruled" || raw["status"] === "upheld"
+      ? raw["status"]
+      : "open";
+  const caseId = asStr(raw["caseId"]);
+  return {
+    ...(caseId ? { caseId } : {}),
+    id,
+    severity: sev,
+    claim,
+    file: asStr(raw["file"]),
+    line: asNumOrNull(raw["line"]),
+    acceptanceCriteria: asStr(raw["acceptanceCriteria"]),
+    status: st,
+    firstRound: asNumOrNull(raw["firstRound"]) ?? 1,
+    lastRound: asNumOrNull(raw["lastRound"]) ?? 1,
+    dispute: asStr(raw["dispute"]),
+    rulingReason: asStr(raw["rulingReason"]),
+  };
+}
+
+function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView | null {
+  const key = asStr(raw["key"]);
+  const caseId = asStr(raw["caseId"]);
+  if (!key || !caseId) return null;
+  const role: "reviewer" | "oracle" = raw["role"] === "oracle" ? "oracle" : "reviewer";
+  const verdictRaw = asStr(raw["verdict"]) as StepVerdict | null;
+  const verdict: StepVerdict = verdictRaw && VALID_STEP_VERDICTS.has(verdictRaw) ? verdictRaw : "block";
+  const trig = isPlainObj(raw["trigger"]) ? raw["trigger"] : {};
+  const strArr = (v: unknown): readonly string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+  const rawRulings = Array.isArray(raw["rulings"])
+    ? raw["rulings"]
+        .filter(isPlainObj)
+        .map((r): PipelineStepRulingView | null => {
+          const findingId = asStr(r["findingId"]) ?? asStr(r["finding_id"]);
+          if (!findingId) return null;
+          return {
+            findingId,
+            ruling: asStr(r["ruling"]) ?? "",
+            reason: asStr(r["reason"]) ?? "",
+          };
+        })
+        .filter((x): x is PipelineStepRulingView => x !== null)
+    : [];
+  const ruledIds = strArr(raw["ruledFindingIds"]);
+  return {
+    key,
+    caseId,
+    role,
+    kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
+    label: asStr(raw["label"]) ?? (role === "reviewer" ? `审查 R${asNumOrNull(raw["round"]) ?? 1}` : "方案"),
+    round: asNumOrNull(raw["round"]) ?? 1,
+    agent: asStr(raw["agent"]),
+    model: asStr(raw["model"]),
+    effort: asStr(raw["effort"]),
+    family: asStr(raw["family"]),
+    startedAt: asStr(raw["startedAt"]) ?? "",
+    endedAt: asStr(raw["endedAt"]),
+    durationMs: asNumOrNull(raw["durationMs"]),
+    tokens: asNumOrNull(raw["tokens"]),
+    verdict,
+    conclusion: asStr(raw["conclusion"]),
+    summary: asStr(raw["summary"]),
+    trigger: {
+      kind: asStr(trig["kind"]) ?? "manual",
+      ruleIndex: asNumOrNull(trig["ruleIndex"]),
+      reason: asStr(trig["reason"]) ?? "",
+      headSha: asStr(trig["headSha"]),
+    },
+    raised: strArr(raw["raised"]),
+    resolved: strArr(raw["resolved"]),
+    ...(asStr(raw["targetCaseId"]) ? { targetCaseId: asStr(raw["targetCaseId"])! } : {}),
+    ...(ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {}),
+    ...(rawRulings.length > 0 ? { rulings: rawRulings } : {}),
+    sessionId: asStr(raw["sessionId"]),
+    terminalHandle: asStr(raw["terminalHandle"]),
+    sessionAlive: raw["sessionAlive"] === true,
+  };
+}
+
+function mapRemotePipeline(raw: Record<string, unknown>): WorktreePipelineView | null {
+  const worktreePath = asStr(raw["worktreePath"]);
+  if (!worktreePath) return null;
+  const stateRaw = asStr(raw["state"]) as PipelineGroupState | null;
+  const state: PipelineGroupState = stateRaw && VALID_PIPELINE_STATES.has(stateRaw) ? stateRaw : "idle";
+  const totalsObj = isPlainObj(raw["totals"]) ? raw["totals"] : {};
+  const steps = (Array.isArray(raw["steps"]) ? raw["steps"] : [])
+    .filter(isPlainObj)
+    .map(mapRemotePipelineStep)
+    .filter((x): x is PipelineStepView => x !== null);
+  const findings = (Array.isArray(raw["findings"]) ? raw["findings"] : [])
+    .filter(isPlainObj)
+    .map(mapRemoteFinding)
+    .filter((x): x is FindingView => x !== null);
+  return {
+    worktreePath,
+    repo: asStr(raw["repo"]) ?? "",
+    branch: asStr(raw["branch"]),
+    updatedAt: asStr(raw["updatedAt"]) ?? "",
+    state,
+    totals: {
+      durationMs: asNumOrNull(totalsObj["durationMs"]),
+      tokens: asNumOrNull(totalsObj["tokens"]),
+      findings: asNumOrNull(totalsObj["findings"]) ?? findings.length,
+      resolved: asNumOrNull(totalsObj["resolved"]) ?? 0,
+      open: asNumOrNull(totalsObj["open"]) ?? 0,
+    },
+    steps,
+    findings,
+  };
+}
+
 function parsePolicyLayers(raw: unknown): { readonly global?: string | null; readonly repo?: string | null } | undefined {
   if (!isPlainObj(raw)) return undefined;
   const global = typeof raw["global"] === "string" || raw["global"] === null ? (raw["global"] as string | null) : undefined;
@@ -271,6 +412,17 @@ const matchesHiddenPolicyPath = (policyPath: string | null, hiddenSet: ReadonlyS
   return Boolean(normPol) && Array.from(hiddenSet).some((h) => normPol === normRepoPathKey(`${h}/.owlgate/policy.yaml`));
 };
 
+function mapRemoteWorktreeDiff(raw: unknown): WorktreeDiffSummaryView | null {
+  if (!isPlainObj(raw)) return null;
+  const worktreePath = asStr(raw["worktreePath"]);
+  const scopeRaw = asStr(raw["scope"]);
+  if (!worktreePath || (scopeRaw !== "working" && scopeRaw !== "branch" && scopeRaw !== "clean")) return null;
+  const files = typeof raw["files"] === "number" && Number.isFinite(raw["files"]) ? Math.max(0, Math.round(raw["files"])) : 0;
+  const added = typeof raw["added"] === "number" && Number.isFinite(raw["added"]) ? Math.max(0, Math.round(raw["added"])) : 0;
+  const deleted = typeof raw["deleted"] === "number" && Number.isFinite(raw["deleted"]) ? Math.max(0, Math.round(raw["deleted"])) : 0;
+  return { worktreePath, scope: scopeRaw, files, added, deleted };
+}
+
 export async function buildPairedEnvSnapshot(
   envName: string,
   options: {
@@ -356,6 +508,8 @@ export async function buildPairedEnvSnapshot(
     (Array.isArray(raw) ? raw : []).filter(isPlainObj).map(fn).filter((x): x is T => x !== null);
   let reviewers = mapRows(data["reviewers"], mapRemoteReviewer);
   let oracles = mapRows(data["oracles"], mapRemoteOracle);
+  const hasRemotePipelines = Array.isArray(data["pipelines"]);
+  const parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
 
   if (
     options.ops?.hostApi &&
@@ -502,6 +656,10 @@ export async function buildPairedEnvSnapshot(
     );
   }
 
+  const pipelines = parsedRemotePipelines ?? buildLegacyPipelinesFromRows(reviewers, oracles);
+  const legacyPipelines = !hasRemotePipelines;
+  const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
+
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos,
@@ -515,6 +673,9 @@ export async function buildPairedEnvSnapshot(
     hostError: isLegacyV0Cli ? `远端主机 ${envName} CLI 版本为 v${cliVersion}（v0），请升级至 v${PLUGIN_VERSION} 以启用 v1 面板。` : null,
     reviewers,
     oracles,
+    pipelines,
+    ...(legacyPipelines ? { legacyPipelines: true } : {}),
+    ...(worktreeDiff ? { worktreeDiff } : {}),
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...(globalPolicy ? { globalPolicy } : {}),
     dataStale: false,
