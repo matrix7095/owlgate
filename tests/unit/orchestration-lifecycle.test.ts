@@ -615,7 +615,7 @@ describe("orchestration lifecycle & prompt loading", () => {
     }
   });
 
-  it("oracle question path stops worker and drains the stopped worker's question message", async () => {
+  it("oracle question path stops worker and leaves mixed batch with question unread", async () => {
     const repo = makeTempDir("owlgate-oracle-q-");
     execFileSync("git", ["init", "-b", "feat/q"], { cwd: repo });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
@@ -631,6 +631,7 @@ describe("orchestration lifecycle & prompt loading", () => {
 
     const inbox: OrcaInboxMessage[] = [
       { id: "msg_q1", type: "question", body: "Need clarification", dispatchId: "ctx_q1" },
+      { id: "msg_stop_1", type: "escalation", body: "stopped", dispatchId: "ctx_q1" },
     ];
     const stopCalls: string[] = [];
     const consumedIds: string[] = [];
@@ -682,8 +683,111 @@ describe("orchestration lifecycle & prompt loading", () => {
 
     expect(res.exitCode).toBe(3);
     expect(res.output.error?.code).toBe("ORACLE_QUESTION");
+    expect(res.output.error?.message).toContain("Need clarification");
     expect(stopCalls).toEqual(["ctx_q1"]);
-    expect(consumedIds).toEqual(["msg_q1"]);
-    expect(inbox).toEqual([]);
+    expect(consumedIds).toEqual([]);
+    expect(inbox.map((m) => m.id)).toEqual(["msg_q1", "msg_stop_1"]);
+  });
+
+  it("review timeout and tamper during format retry stop the active retry dispatch and never the initial dispatch", async () => {
+    for (const mode of ["timeout", "tamper"] as const) {
+      const repo = makeTempDir(`owlgate-review-retry-${mode}-`);
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: repo });
+      execFileSync("git", ["checkout", "-b", "feat/retry-stop"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "change"], { cwd: repo });
+
+      const stateDir = makeTempDir(`owlgate-review-state-${mode}-`);
+      const dbPath = join(stateDir, "owlgate.v1.sqlite");
+      let attempt = 0;
+      const stopCalls: string[] = [];
+
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude" },
+        ],
+        listModels: async (agent) =>
+          agent === "codex"
+            ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }]
+            : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+        listAgents: async () => [{ agent: "claude", state: "idle", paneKey: "c:p" }],
+        showTerminal: async (h) => ({ handle: h, paneKey: h === "term_coord" ? "c:p" : "w:p", status: "running" }),
+        closeTerminal: async (h) => ({ ok: true, handle: h }),
+        workerStart: async (req) => {
+          attempt += 1;
+          const dispatchId = attempt === 1 ? "ctx_initial" : "ctx_retry";
+          if (attempt === 1) {
+            const specText = readFileSync(req.specPath, "utf8");
+            const m = /conclusion_path:\s*`([^`]+)`/.exec(specText);
+            if (m?.[1]) writeFileSync(m[1], JSON.stringify({ invalid: true }), "utf8");
+          }
+          return {
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: req.runId ?? `run_${mode}`,
+            taskId: `task_${attempt}`,
+            dispatchId,
+            terminal: req.terminal ?? "term_rev",
+            state: "ready",
+            keptOpen: true,
+            notes: ["ready"],
+          };
+        },
+        workerRead: async (req) => {
+          if (req.dispatchId === "ctx_initial") {
+            return {
+              ok: true,
+              dispatchId: req.dispatchId,
+              workerState: "succeeded",
+              dispatchState: "completed",
+              activity: "done",
+              outcome: "succeeded",
+              attention: [],
+            };
+          }
+          if (mode === "tamper") {
+            writeFileSync(join(repo, "tamper.txt"), "dirty\n", "utf8");
+          }
+          return {
+            ok: true,
+            dispatchId: req.dispatchId,
+            workerState: "running",
+            dispatchState: "active",
+            activity: "working",
+            outcome: null,
+            attention: [],
+          };
+        },
+        workerStop: async (req) => {
+          stopCalls.push(req.dispatchId);
+          return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: "closed_agent_terminal" };
+        },
+        checkMessages: async () => ({ ok: true, messages: [] }),
+      };
+
+      const res = await dispatchCli(
+        ["review", "--base", "main", "--from", "term_coord", "--timeout", "0.0005", "--json"],
+        {
+          cwd: repo,
+          v1DbPath: dbPath,
+          stateDir,
+          pollIntervalMs: 5,
+          orca: fakeOrca,
+          env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_coord" },
+        },
+      );
+
+      expect(attempt).toBe(2);
+      expect(res.exitCode).toBe(mode === "tamper" ? 5 : 10);
+      expect(res.output.error?.code).toBe(mode === "tamper" ? "WORKTREE_TAMPERED" : "REVIEW_TIMEOUT");
+      expect(stopCalls).toEqual(["ctx_retry"]);
+    }
   });
 });

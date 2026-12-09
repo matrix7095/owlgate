@@ -275,6 +275,7 @@ async function dispatchOracleSession(input: {
     const settled = session.kind === "invalid";
     await teardownWorker(input.orca, {
       dispatchIds: session.ownedDispatchIds,
+      activeDispatchId: session.dispatchId,
       terminalHandle: session.terminalHandle,
       settled,
     });
@@ -283,7 +284,6 @@ async function dispatchOracleSession(input: {
         runId: session.runId,
         fromTerminal: input.fromTerminal,
         ownedDispatchIds: new Set(session.ownedDispatchIds),
-        allowQuestion: session.kind === "question",
         repeekDelayMs: Math.min(300, Math.max(input.pollIntervalMs, 10)),
       });
     }

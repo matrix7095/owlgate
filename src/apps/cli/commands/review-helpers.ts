@@ -214,22 +214,27 @@ export function collectTerminalDispatchIds(
   terminalHandle: string,
   extraDispatchIds: readonly string[] = [],
 ): readonly string[] {
-  const fromRounds = store
+  const extraSet = new Set(uniqueNonEmptyIds(extraDispatchIds));
+  const fromPriorRounds = store
     .listRounds(caseId)
-    .filter((r) => r.terminalHandle === terminalHandle && r.orcaDispatchId)
+    .filter((r) => r.terminalHandle === terminalHandle && r.orcaDispatchId && !extraSet.has(r.orcaDispatchId.trim()))
     .map((r) => r.orcaDispatchId!);
-  return uniqueNonEmptyIds([...fromRounds, ...extraDispatchIds]);
+  return uniqueNonEmptyIds([...fromPriorRounds, ...extraDispatchIds]);
 }
 
 export async function teardownWorker(
   orca: OrcaPort,
   input: {
     readonly dispatchIds: readonly string[];
+    readonly activeDispatchId?: string;
     readonly terminalHandle: string;
     readonly settled: boolean;
   },
 ): Promise<void> {
-  const ids = uniqueNonEmptyIds(input.dispatchIds);
+  const ids = uniqueNonEmptyIds([
+    ...input.dispatchIds,
+    ...(input.activeDispatchId ? [input.activeDispatchId] : []),
+  ]);
   const releaseSettled = async (): Promise<boolean> => {
     if (!orca.workerRelease || ids.length === 0) return false;
     for (const dispatchId of ids) {
@@ -245,9 +250,9 @@ export async function teardownWorker(
     return;
   }
 
-  const latestDispatchId = ids[ids.length - 1];
-  if (orca.workerStop && latestDispatchId) {
-    const stop = await orca.workerStop({ dispatchId: latestDispatchId }).catch(() => null);
+  const stopDispatchId = input.activeDispatchId?.trim() || ids[ids.length - 1];
+  if (orca.workerStop && stopDispatchId) {
+    const stop = await orca.workerStop({ dispatchId: stopDispatchId }).catch(() => null);
     if (stop?.processAction === "closed_agent_terminal") return;
     if (stop?.alreadySettled === true && (await releaseSettled())) return;
   } else if (!orca.workerStop && (await releaseSettled())) {
@@ -299,7 +304,6 @@ export async function drainOwnedRunInbox(
     readonly runId: string | undefined;
     readonly fromTerminal: string | undefined;
     readonly ownedDispatchIds: ReadonlySet<string>;
-    readonly allowQuestion?: boolean;
     readonly repeekDelayMs?: number;
     readonly onForeignConsumed?: (messageIds: readonly string[], runId: string) => void;
   },
@@ -310,8 +314,7 @@ export async function drainOwnedRunInbox(
   const runId = input.runId;
   const terminal = input.fromTerminal;
   const isOwned = (m: { readonly type: string; readonly dispatchId?: string }): boolean =>
-    Boolean(m.dispatchId && input.ownedDispatchIds.has(m.dispatchId)) &&
-    (input.allowQuestion === true || m.type !== "question");
+    Boolean(m.dispatchId && input.ownedDispatchIds.has(m.dispatchId)) && m.type !== "question";
 
   const drainPass = async (): Promise<number> => {
     let consumedCount = 0;

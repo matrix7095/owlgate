@@ -863,6 +863,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         const allIds = collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds);
         await teardownWorker(orca, {
           dispatchIds: allIds,
+          activeDispatchId: session.dispatchId,
           terminalHandle: session.terminalHandle,
           settled,
         });
