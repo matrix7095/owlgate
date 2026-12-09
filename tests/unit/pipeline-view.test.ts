@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLegacyPipelinesFromRows, buildWorktreePipelines, type PipelineCaseInput } from "../../src/apps/shared/pipeline-view.js";
+import { buildWorktreePipelines, type PipelineCaseInput } from "../../src/apps/shared/pipeline-view.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../src/ports/store.js";
 
 const mkCase = (over: Partial<CaseRecord> & Pick<CaseRecord, "caseId" | "role" | "kind" | "status">): CaseRecord => ({
@@ -280,65 +280,7 @@ describe("buildWorktreePipelines", () => {
     expect(pipelines[1]!.totals.tokens).toBeNull();
   });
 
-  it("builds simplified legacy pipelines from reviewer and oracle rows", () => {
-    const legacy = buildLegacyPipelinesFromRows(
-      [
-        {
-          caseId: "rev-legacy",
-          repo: "matrix7095/owlgate",
-          branch: "fix/legacy",
-          worktreePath: "/remote/wt1",
-          status: "block",
-          round: 2,
-          agent: "codex",
-          modelLabel: "codex/gpt-6.2-astra",
-          totalTokens: 120_000,
-          durationMs: 65_000,
-          startedAt: "2026-12-08T04:00:00.000Z",
-          endedAt: "2026-12-08T04:01:05.000Z",
-          updatedAt: "2026-12-08T04:01:05.000Z",
-          running: false,
-          sessionId: "s-1",
-          terminalHandle: "t-1",
-          summary: "还有 1 处边界未处理",
-          openFindings: 1,
-        },
-      ],
-      [
-        {
-          caseId: "plan-legacy",
-          repo: "matrix7095/owlgate",
-          worktreePath: "/remote/wt1",
-          status: "approve",
-          round: 1,
-          kind: "plan",
-          title: "legacy-plan.md",
-          conclusion: "APPROVE",
-          agent: "claude",
-          modelLabel: "claude/claude-opus-5-5",
-          totalTokens: 80_000,
-          durationMs: 45_000,
-          startedAt: "2026-12-08T03:50:00.000Z",
-          endedAt: "2026-12-08T03:50:45.000Z",
-          updatedAt: "2026-12-08T03:50:45.000Z",
-          running: false,
-          sessionId: "s-2",
-          terminalHandle: null,
-          summary: "批准实施",
-        },
-      ],
-    );
-
-    expect(legacy).toHaveLength(1);
-    expect(legacy[0]!.state).toBe("blocked");
-    expect(legacy[0]!.steps.map((s) => s.label)).toEqual(["审查 R2", "方案"]);
-    expect(legacy[0]!.totals.tokens).toBe(200_000);
-    expect(legacy[0]!.totals.durationMs).toBe(110_000);
-    expect(legacy[0]!.totals.open).toBe(1);
-    expect(legacy[0]!.findings).toEqual([]);
-  });
-
-  it("keeps round history separate from gate outcomes across capped BLOCK, soft-landed REVISE, arbitration rulings, retries, and legacy rows", () => {
+  it("keeps round history separate from gate outcomes across capped BLOCK, soft-landed REVISE, arbitration rulings, and retries", () => {
     const cappedReview = mkCase({
       caseId: "rev-cap",
       role: "reviewer",
@@ -543,90 +485,7 @@ describe("buildWorktreePipelines", () => {
     ])[0]!;
     expect(retryPipe.state).toBe("pass");
 
-    // Legacy CLI group summaries stay consistent with case statuses
-    const legacyUpheld = buildLegacyPipelinesFromRows(
-      [
-        {
-          caseId: "rev-l1",
-          repo: "matrix7095/owlgate",
-          branch: "fix/l1",
-          worktreePath: "/remote/wt-arb",
-          status: "block",
-          round: 3,
-          agent: "codex",
-          modelLabel: "codex/gpt-6.2-astra",
-          totalTokens: null,
-          startedAt: "2026-12-08T07:00:00.000Z",
-          updatedAt: "2026-12-08T07:05:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-          openFindings: 1,
-        },
-      ],
-      [
-        {
-          caseId: "arb-l1",
-          repo: "matrix7095/owlgate",
-          worktreePath: "/remote/wt-arb",
-          status: "decided",
-          round: 1,
-          kind: "arbitrate",
-          title: "仲裁 rev-l1",
-          conclusion: "RULED",
-          agent: "claude",
-          modelLabel: "claude/claude-opus-5-5",
-          totalTokens: null,
-          startedAt: "2026-12-08T07:06:00.000Z",
-          updatedAt: "2026-12-08T07:08:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-        },
-      ],
-    );
-    expect(legacyUpheld[0]!.state).toBe("blocked");
-
-    const legacyRetry = buildLegacyPipelinesFromRows(
-      [
-        {
-          caseId: "rev-le1",
-          repo: "matrix7095/owlgate",
-          branch: "fix/l2",
-          worktreePath: "/remote/wt-retry",
-          status: "error",
-          round: 1,
-          agent: "codex",
-          modelLabel: "codex/gpt-6.2-astra",
-          totalTokens: null,
-          startedAt: "2026-12-08T07:00:00.000Z",
-          updatedAt: "2026-12-08T07:01:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-        },
-        {
-          caseId: "rev-le2",
-          repo: "matrix7095/owlgate",
-          branch: "fix/l2",
-          worktreePath: "/remote/wt-retry",
-          status: "pass",
-          round: 1,
-          agent: "codex",
-          modelLabel: "codex/gpt-6.2-astra",
-          totalTokens: null,
-          startedAt: "2026-12-08T07:02:00.000Z",
-          updatedAt: "2026-12-08T07:05:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-        },
-      ],
-      [],
-    );
-    expect(legacyRetry[0]!.state).toBe("pass");
-
-    // F12: passed review (01:00) + plan revise (02:00) + ESCALATE_HUMAN decide (03:00) -> human in current & legacy builders
+    // F12: passed review (01:00) + plan revise (02:00) + ESCALATE_HUMAN decide (03:00) -> human
     const combinedCurrent = buildWorktreePipelines([
       {
         caseRecord: mkCase({
@@ -694,65 +553,5 @@ describe("buildWorktreePipelines", () => {
     ]);
     expect(combinedCurrent[0]!.steps[0]!.verdict).toBe("human");
     expect(combinedCurrent[0]!.state).toBe("human");
-
-    const combinedLegacy = buildLegacyPipelinesFromRows(
-      [
-        {
-          caseId: "rev-f12",
-          repo: "matrix7095/owlgate",
-          branch: "feat/f12",
-          worktreePath: "/repo/wt-f12",
-          status: "pass",
-          round: 1,
-          agent: "codex",
-          modelLabel: "codex/gpt-6.2-astra",
-          totalTokens: null,
-          startedAt: "2026-12-08T00:55:00.000Z",
-          updatedAt: "2026-12-08T01:00:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-        },
-      ],
-      [
-        {
-          caseId: "plan-f12",
-          repo: "matrix7095/owlgate",
-          worktreePath: "/repo/wt-f12",
-          status: "revise",
-          round: 1,
-          kind: "plan",
-          title: "plan.md",
-          conclusion: "REVISE",
-          agent: "claude",
-          modelLabel: "claude/claude-opus-5-5",
-          totalTokens: null,
-          startedAt: "2026-12-08T01:55:00.000Z",
-          updatedAt: "2026-12-08T02:00:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-        },
-        {
-          caseId: "dec-f12",
-          repo: "matrix7095/owlgate",
-          worktreePath: "/repo/wt-f12",
-          status: "human",
-          round: 1,
-          kind: "decide",
-          title: "decision",
-          conclusion: "ESCALATE_HUMAN",
-          agent: "claude",
-          modelLabel: "claude/claude-opus-5-5",
-          totalTokens: null,
-          startedAt: "2026-12-08T02:55:00.000Z",
-          updatedAt: "2026-12-08T03:00:00.000Z",
-          running: false,
-          sessionId: null,
-          terminalHandle: null,
-        },
-      ],
-    );
-    expect(combinedLegacy[0]!.state).toBe("human");
   });
 });

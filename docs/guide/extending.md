@@ -34,8 +34,11 @@ roles:
     - { agent: codex, model: gpt-6.2-astra, effort: high }
     - { agent: claude, model: claude-opus-5-5, effort: high }
 
+cross_family:
+  reviewer: prefer_cross # prefer_cross | require_cross | any
+  oracle: prefer_cross
+
 review:
-  reviewer_family: prefer_cross # prefer_cross | require_cross | any
   arbitrate_after: 3
   max_rounds: 6
   rotate_after_rounds: 3

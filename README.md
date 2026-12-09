@@ -15,7 +15,7 @@ OwlGate does not run its own agent sandbox, worktree pool, signing keys, or PR m
 | Role | Responsibility | Model Selection | Session Lifecycle |
 |---|---|---|---|
 | **Oracle** | Pre-coding plan review (`oracle plan`), L1 proxy decisions while resting (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` (default effort `xhigh`, no family exclusion) | One session per question/case |
-| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `review.reviewer_family` (`prefer_cross` default) | Reused per branch via `--terminal` until `rotate_after_rounds` / `rotate_after_tokens`, closed on `PASS` |
+| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) | Reused per branch via `--terminal` until `rotate_after_rounds` / `rotate_after_tokens`, closed on `PASS` |
 
 ## Quick Start
 
@@ -72,10 +72,6 @@ owlgate why HEAD
 ### Unified Exit Codes
 
 `0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
-
-### Removed v0 Commands
-
-Invoking any removed v0 command (`submit`, `plan-review`, `decision`, `show`, `dismiss`, `verify-push`, `attest`, `merge`, `audit`, `ketchup`, `trail`, `insights`, `key`, `forge`, `self`) exits with code `1` (`未知命令`) and prints the exact v1 replacement command.
 
 ## Orca Plugin Panel
 

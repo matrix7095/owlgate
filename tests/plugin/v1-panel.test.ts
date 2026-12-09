@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
@@ -9,19 +10,130 @@ import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
+import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
 import { formatPolicyRuleZh } from "../../src/apps/plugin/policy-format.js";
 import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
 import {
   buildV1PanelSnapshot,
   jumpToV1Session,
   SESSION_MISSING_MESSAGE,
+  type PipelineGroupState,
+  type PipelineStepView,
   type PolicySummaryView,
+  type StepVerdict,
   type V1ActionResult,
   type V1PanelSnapshot,
+  type WorktreePipelineView,
 } from "../../src/apps/plugin/v1-panel-service.js";
+import { normalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 import { extractOracleSummary, extractReviewerSummary } from "../../src/kernel/case-summary.js";
+
+function rowsToPipelines(
+  reviewers: ReadonlyArray<Record<string, unknown>>,
+  oracles: ReadonlyArray<Record<string, unknown>> = [],
+): readonly WorktreePipelineView[] {
+  const statusToVerdict = (s: string, kind: string): StepVerdict => {
+    const low = s.toLowerCase();
+    if (low === "running") return "running";
+    if (low === "pass") return "pass";
+    if (low === "block") return "block";
+    if (low === "approve") return "approve";
+    if (low === "revise") return "revise";
+    if (low === "decided") return kind === "arbitrate" ? "ruled" : "decided";
+    if (low === "skipped") return "skipped";
+    if (low === "human") return "human";
+    if (low === "tampered") return "tampered";
+    return "error";
+  };
+  const byWt = new Map<string, { worktreePath: string; repo: string; branch: string | null; updatedAt: string; steps: PipelineStepView[]; open: number }>();
+  const ensure = (wt: string, repo: string, branch: string | null, upd: string) => {
+    const norm = normalizeWorktreePath(wt);
+    if (!norm) return null;
+    let b = byWt.get(norm);
+    if (!b) { b = { worktreePath: wt, repo, branch, updatedAt: upd, steps: [], open: 0 }; byWt.set(norm, b); }
+    else { if (upd > b.updatedAt) { b.updatedAt = upd; if (branch) b.branch = branch; } if (!b.branch && branch) b.branch = branch; }
+    return b;
+  };
+  const latestBr = new Map<string, { branch: string; upd: string }>();
+  for (const r of reviewers) {
+    const norm = normalizeWorktreePath(String(r["worktreePath"] ?? ""));
+    const br = String(r["branch"] ?? "");
+    const upd = String(r["updatedAt"] ?? "");
+    if (!norm || !br || br === "(detached)") continue;
+    const cur = latestBr.get(norm);
+    if (!cur || upd > cur.upd) latestBr.set(norm, { branch: br, upd });
+  }
+  for (const r of reviewers) {
+    const wt = String(r["worktreePath"] ?? "");
+    const norm = normalizeWorktreePath(wt);
+    const br = String(r["branch"] ?? "");
+    const active = latestBr.get(norm)?.branch;
+    if (active && br && br !== "(detached)" && br !== active) continue;
+    const b = ensure(wt, String(r["repo"] ?? ""), br && br !== "(detached)" ? br : null, String(r["updatedAt"] ?? ""));
+    if (!b) continue;
+    const round = Math.max(1, Number(r["round"] ?? 1));
+    const running = Boolean(r["running"]);
+    const verdict = running ? "running" : statusToVerdict(String(r["status"] ?? ""), "review");
+    const ml = String(r["modelLabel"] ?? "");
+    const slash = ml.indexOf("/");
+    b.steps.push({
+      key: `${String(r["caseId"])}#${round}`, caseId: String(r["caseId"]), role: "reviewer", kind: "review", label: `审查 R${round}`, round,
+      agent: (r["agent"] as string | null) ?? (slash > 0 ? ml.slice(0, slash) : null),
+      model: slash > 0 ? ml.slice(slash + 1) : (ml && ml !== "—" ? ml : null), effort: null, family: null,
+      startedAt: String(r["startedAt"] ?? ""), endedAt: running ? null : String(r["endedAt"] ?? r["updatedAt"] ?? ""),
+      durationMs: typeof r["durationMs"] === "number" ? r["durationMs"] : null,
+      tokens: typeof r["totalTokens"] === "number" ? r["totalTokens"] : null,
+      verdict, conclusion: String(r["status"] ?? "").toUpperCase(),
+      summary: (r["summary"] as string | null) ?? (r["reason"] as string | null) ?? null,
+      trigger: { kind: "manual", ruleIndex: null, reason: String(r["reason"] ?? ""), headSha: (r["lastReviewedSha"] as string | null) ?? null },
+      raised: [], resolved: [], sessionId: (r["sessionId"] as string | null) ?? null, terminalHandle: (r["terminalHandle"] as string | null) ?? null, sessionAlive: running,
+    });
+    if (verdict === "block" && typeof r["openFindings"] === "number") b.open += r["openFindings"];
+  }
+  for (const o of oracles) {
+    const b = ensure(String(o["worktreePath"] ?? ""), String(o["repo"] ?? ""), null, String(o["updatedAt"] ?? ""));
+    if (!b) continue;
+    const kind = (o["kind"] as "plan" | "decide" | "arbitrate") ?? "plan";
+    const round = Math.max(1, Number(o["round"] ?? 1));
+    const running = Boolean(o["running"]);
+    const verdict = running ? "running" : statusToVerdict(String(o["status"] ?? ""), kind);
+    const ml = String(o["modelLabel"] ?? "");
+    const slash = ml.indexOf("/");
+    const conc = String(o["conclusion"] ?? "");
+    const optM = /^DECIDE\s+(.+)$/i.exec(conc.trim());
+    b.steps.push({
+      key: `${String(o["caseId"])}#${round}`, caseId: String(o["caseId"]), role: "oracle", kind,
+      label: kind === "plan" ? "方案" : kind === "decide" ? "决策" : "仲裁", round,
+      agent: (o["agent"] as string | null) ?? (slash > 0 ? ml.slice(0, slash) : null),
+      model: slash > 0 ? ml.slice(slash + 1) : (ml && ml !== "—" ? ml : null), effort: null, family: null,
+      startedAt: String(o["startedAt"] ?? ""), endedAt: running ? null : String(o["endedAt"] ?? o["updatedAt"] ?? ""),
+      durationMs: typeof o["durationMs"] === "number" ? o["durationMs"] : null,
+      tokens: typeof o["totalTokens"] === "number" ? o["totalTokens"] : null,
+      verdict, conclusion: optM ? optM[1]!.trim() : conc,
+      summary: (o["summary"] as string | null) ?? (o["title"] as string | null) ?? null,
+      trigger: { kind: "manual", ruleIndex: null, reason: String(o["title"] ?? ""), headSha: null },
+      raised: [], resolved: [], sessionId: (o["sessionId"] as string | null) ?? null, terminalHandle: (o["terminalHandle"] as string | null) ?? null, sessionAlive: running,
+    });
+  }
+  return Array.from(byWt.values()).map((b) => {
+    b.steps.sort(
+      (a, c) =>
+        Date.parse(c.endedAt ?? c.startedAt) - Date.parse(a.endedAt ?? a.startedAt) ||
+        Date.parse(c.startedAt) - Date.parse(a.startedAt) ||
+        (a.role === "oracle" ? -1 : 1),
+    );
+    const top = b.steps[0];
+    const state: PipelineGroupState = !top ? "idle" : top.verdict === "running" ? "running" : (top.verdict === "human" || top.verdict === "error" || top.verdict === "tampered") ? "human" : (top.verdict === "block" || top.verdict === "revise") ? "blocked" : "pass";
+    const dur = b.steps.reduce((s, x) => s + (x.durationMs ?? 0), 0);
+    const tok = b.steps.reduce((s, x) => s + (x.tokens ?? 0), 0);
+    return {
+      worktreePath: b.worktreePath, repo: b.repo, branch: b.branch, updatedAt: b.updatedAt, state,
+      totals: { durationMs: dur > 0 ? dur : null, tokens: tok > 0 ? tok : null, findings: b.open, resolved: 0, open: b.open },
+      steps: b.steps, findings: [],
+    };
+  });
+}
 
 interface RenderedNode {
   readonly type: unknown;
@@ -375,28 +487,26 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
     });
 
     const snap = await buildV1PanelSnapshot(orca, { repoRoot: process.cwd(), v1DbPath: dbPath });
-    expect(snap.reviewers).toHaveLength(1);
-    expect(snap.reviewers[0]).toEqual(
+    expect(snap.pipelines).toHaveLength(1);
+    const revStep = snap.pipelines[0]!.steps.find((s) => s.role === "reviewer");
+    expect(snap.pipelines[0]!.branch).toBe("feat/panel");
+    expect(revStep).toEqual(
       expect.objectContaining({
-        branch: "feat/panel",
-        verdictLabel: "PASS (同家族)",
+        verdict: "pass",
         round: 2,
-        arbitrated: true,
-        sameFamily: true,
-        totalTokens: 32_500,
         sessionId: "sess-exact-1",
       }),
     );
-    expect(snap.oracles).toHaveLength(1);
-    expect(snap.oracles[0]).toEqual(
+    const oraStep = snap.pipelines[0]!.steps.find((s) => s.role === "oracle");
+    expect(oraStep).toEqual(
       expect.objectContaining({
-        kindLabel: "仲裁",
-        conclusion: "RULED",
-        totalTokens: 14_800,
-        running: true,
+        kind: "arbitrate",
+        verdict: "ruled",
+        sessionAlive: true,
         sessionId: "sess-fallback-2",
       }),
     );
+    expect(snap.pipelines[0]!.totals.tokens).toBe(32_500 + 14_800);
 
     rmSync(dir, { recursive: true, force: true });
   });
@@ -570,14 +680,14 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
 
     const snap = await buildV1PanelSnapshot(orca, { repoRoot: process.cwd(), v1DbPath: dbPath });
     expect(workspaceListCalls).toBe(1);
-    expect(snap.reviewers).toHaveLength(1);
-    expect(snap.reviewers[0]).toEqual(
+    expect(snap.pipelines).toHaveLength(1);
+    expect(snap.pipelines[0]!.steps[0]).toEqual(
       expect.objectContaining({
         caseId: "rev-opaque-1",
         sessionId: "sess-opaque-hit",
-        totalTokens: 45_678,
       }),
     );
+    expect(snap.pipelines[0]!.totals.tokens).toBe(45_678);
 
     rmSync(dir, { recursive: true, force: true });
   });
@@ -749,9 +859,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "default" as const,
       path: "/repo/policy/default.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross" as const,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       review: {
-        reviewer_family: "prefer_cross" as const,
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -807,8 +916,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       connection: "本机 CLI",
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: basePolicy,
       refreshedAt: "2026-12-08T02:30:00Z",
     };
@@ -835,7 +943,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             repoRoot: "/remote/owlgate",
             repos: [{ path: "/remote/owlgate", name: "owlgate / main" }],
             cliVersion: "1.0.1",
-            latestCliVersion: "1.2.0",
             cliUpdateAvailable: true,
             localCliPath: null,
             connection: "配对环境 Gcp",
@@ -980,7 +1087,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     currentSnap = {
       ...currentSnap,
-      reviewers: [
+      pipelines: rowsToPipelines([
         {
           caseId: "rev-9",
           repo: "matrix7095/owlgate",
@@ -1021,8 +1128,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           startedAt: "2026-12-07T09:06:00Z",
           updatedAt: "2026-12-07T09:06:00Z",
         },
-      ],
-      oracles: [
+      ], [
         {
           caseId: "plan-9",
           title: "v1-oracle-reviewer.md",
@@ -1040,7 +1146,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           startedAt: "2026-12-07T09:00:00Z",
           updatedAt: "2026-12-07T09:05:00Z",
         },
-      ],
+      ]),
     };
 
     const refreshBtn = findNodes(
@@ -1266,8 +1372,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "default" as const,
       path: "/repo/policy/default.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross" as const,
-      review: { reviewer_family: "prefer_cross" as const, arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
       rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" as const }],
@@ -1275,22 +1381,21 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const localSnap: V1PanelSnapshot = {
       hostId: "local", hosts, repos: [{ path: "/repo", name: "owlgate" }], repoRoot: "/repo",
       pluginVersion: "1.1.1", cliVersion: "1.1.1", cliMissing: false, cliUpdateAvailable: false,
-      presence: "online", paused: false, reviewers: [], oracles: [], policy: basePolicy, refreshedAt: freshIso,
+      presence: "online", paused: false, pipelines: [], policy: basePolicy, refreshedAt: freshIso,
     };
     const cachedGcpSnap: V1PanelSnapshot = {
       ...localSnap,
       hostId: "env:Gcp",
       cliVersion: "1.0.0",
       cliUpdateAvailable: true,
-      latestCliVersion: "1.1.1",
       refreshedAt: staleIso,
       lastSuccessAt: staleIso,
-      reviewers: [{
+      pipelines: rowsToPipelines([{
         caseId: "gcp-cached-1", repo: "owlgate", branch: "feat/cached-gcp", worktreePath: "/remote/owlgate",
         status: "pass", verdictLabel: "PASS", round: 1, arbitrated: false, sameFamily: false, userSkipped: false,
         modelLabel: "codex/gpt-6.2-astra", agent: "codex", totalTokens: null, running: false,
         sessionId: null, terminalHandle: null, startedAt: staleIso, updatedAt: staleIso,
-      }],
+      }]),
     };
 
     let resolveLiveGcp: ((snap: V1PanelSnapshot) => void) | null = null;
@@ -1346,7 +1451,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const { Panel: NeverPanel, setup: neverSetup } = loadV1PanelHarness(
       {
         "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: null }),
-        "v1.snapshot": () => ({ ...cachedGcpSnap, reviewers: [], dataStale: true, lastSuccessAt: null, refreshedAt: freshIso, hostError: "host unreachable" }),
+        "v1.snapshot": () => ({ ...cachedGcpSnap, pipelines: [], dataStale: true, lastSuccessAt: null, refreshedAt: freshIso, hostError: "host unreachable" }),
       },
       { initialStorage: { activeHost: "env:Gcp" } },
     );
@@ -1374,12 +1479,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       repos: [{ path: "/home/alice/work/owlgate", name: "owlgate" }],
       repoRoot: "/home/alice/work/owlgate",
       pluginVersion: "1.1.3", cliVersion: "1.0.0", cliMissing: false, cliUpdateAvailable: true,
-      presence: "online", paused: false, reviewers: [], oracles: [],
+      presence: "online", paused: false, pipelines: [],
       policy: {
         source: "repo", path: "/home/alice/work/owlgate/.owlgate/policy.yaml",
         layers: { global: "/home/alice/.config/owlgate/policy.yaml", repo: "/home/alice/work/owlgate/.owlgate/policy.yaml" },
-        enforce: true, reviewerFamily: "prefer_cross",
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        enforce: true, crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [], reviewerCandidates: [], rules: [],
       },
       connectionStats: { lastRoundTripMs: 1_800, medianRoundTripMs: 2_100, lastOkAt: okAt, lastError: null, spawnsPerCall: 2, platform: "linux", transport: "orca_subprocess" },
@@ -1465,6 +1570,142 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(winCopied[0]).toContain('call `"$g`" %*');
     expect(winCopied[0]).toContain('$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32');
     expect(winCopied[0]).not.toMatch(/Remove-Item[^}]+owlgate\.cmd/i);
+    // rev-9d6941dc F3/F7: Windows upgrade command moves bundle aside before probing an existing launcher, deletes it only if independent, and restores it if launcher depends on it
+    expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $b -Destination $bk');
+    expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $bk -Destination $b');
+
+    const runPairedVersionProbe = (isWin: boolean, env: NodeJS.ProcessEnv): string => {
+      const probeCmd = buildPairedEnvCommand(["version"], isWin);
+      const res = isWin
+        ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probeCmd], { env, encoding: "utf8", timeout: 20_000 })
+        : spawnSync("/bin/sh", ["-c", probeCmd], { env, encoding: "utf8", timeout: 20_000 });
+      expect(res.status, res.stderr).toBe(0);
+      const extracted = extractMarkedCliJson(res.stdout.split(/\r?\n/));
+      expect(extracted.ok, res.stdout).toBe(true);
+      if (!extracted.ok) return "";
+      const parsed = JSON.parse(extracted.jsonText) as { ok?: boolean; data?: { version?: string } };
+      expect(parsed.ok).toBe(true);
+      return parsed.data?.version ?? "";
+    };
+
+    if (process.platform !== "win32") {
+      const f3Dir = mkdtempSync(join(tmpdir(), "owlgate-f3-f7-posix-"));
+      try {
+        const fakeNpmPrefix = join(f3Dir, "npm-global");
+        const fakeNpmBin = join(fakeNpmPrefix, "bin");
+        const fakeTools = join(f3Dir, "fake-tools");
+        mkdirSync(fakeNpmBin, { recursive: true });
+        mkdirSync(fakeTools, { recursive: true });
+
+        // Fake global npm + updated global owlgate (1.1.3)
+        const fakeGlobalCli = join(fakeNpmBin, "owlgate");
+        writeFileSync(
+          fakeGlobalCli,
+          `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--json" ]; then echo '{"ok":true,"data":{"version":"1.1.3"}}'; exit 0; fi; done\necho 1.1.3\n`,
+          "utf8",
+        );
+        chmodSync(fakeGlobalCli, 0o755);
+        const fakeNpm = join(fakeTools, "npm");
+        writeFileSync(fakeNpm, `#!/bin/sh\nif [ "$1" = "prefix" ]; then echo "${fakeNpmPrefix}"; exit 0; fi\nexit 0\n`, "utf8");
+        chmodSync(fakeNpm, 0o755);
+
+        // 1) F3: Unmarked bundle-dependent launcher must keep owlgate.bundle.mjs intact
+        const depHome = join(f3Dir, "home-dep");
+        const depBin = join(depHome, ".local", "bin");
+        const depShareBin = join(depHome, ".local", "share", "owlgate", "bin");
+        mkdirSync(depBin, { recursive: true });
+        mkdirSync(depShareBin, { recursive: true });
+        writeFileSync(join(depShareBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.11.0" } }));\n`, "utf8");
+        writeFileSync(
+          join(depShareBin, "owlgate.mjs"),
+          `#!/usr/bin/env node\nimport { existsSync } from 'node:fs';\nimport { join } from 'node:path';\nif (!existsSync(join(import.meta.dirname, 'owlgate.bundle.mjs'))) { console.error('Missing bundle'); process.exit(1); }\nconsole.log('1.11.0');\n`,
+          "utf8",
+        );
+        const unmarkedShim = join(depBin, "owlgate");
+        writeFileSync(unmarkedShim, `#!/bin/sh\nexec "${process.execPath}" "$HOME/.local/share/owlgate/bin/owlgate.mjs" "$@"\n`, "utf8");
+        chmodSync(unmarkedShim, 0o755);
+
+        execFileSync("/bin/sh", ["-c", copied[0]!], {
+          env: { ...process.env, HOME: depHome, PATH: `${fakeTools}:${process.env["PATH"] ?? ""}` },
+          encoding: "utf8",
+        });
+        expect(existsSync(join(depShareBin, "owlgate.bundle.mjs"))).toBe(true);
+        expect(execFileSync(unmarkedShim, ["version"], { env: { ...process.env, HOME: depHome }, encoding: "utf8" }).trim()).toBe("1.11.0");
+
+        // 2) F7: Prior npm-linked symlink alongside older installed bundle (1.0.0) -> upgrade removes stale bundle so buildPairedEnvCommand reports 1.1.3
+        const linkHome = join(f3Dir, "home-link");
+        const linkBin = join(linkHome, ".local", "bin");
+        const linkShareBin = join(linkHome, ".local", "share", "owlgate", "bin");
+        mkdirSync(linkBin, { recursive: true });
+        mkdirSync(linkShareBin, { recursive: true });
+        writeFileSync(join(linkShareBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
+        symlinkSync(fakeGlobalCli, join(linkBin, "owlgate"));
+
+        const linkEnv = { ...process.env, HOME: linkHome, PATH: `${fakeTools}:${process.env["PATH"] ?? ""}` };
+        expect(runPairedVersionProbe(false, linkEnv)).toBe("1.0.0");
+
+        execFileSync("/bin/sh", ["-c", copied[0]!], { env: linkEnv, encoding: "utf8" });
+        expect(existsSync(join(linkShareBin, "owlgate.bundle.mjs"))).toBe(false);
+        expect(lstatSync(join(linkBin, "owlgate")).isSymbolicLink()).toBe(true);
+        expect(runPairedVersionProbe(false, linkEnv)).toBe("1.1.3");
+      } finally {
+        rmSync(f3Dir, { recursive: true, force: true });
+      }
+    } else {
+      const f7WinDir = mkdtempSync(join(tmpdir(), "owlgate-f3-f7-win-"));
+      try {
+        const fakeNpmPrefix = join(f7WinDir, "npm-global");
+        const fakeTools = join(f7WinDir, "fake-tools");
+        mkdirSync(fakeNpmPrefix, { recursive: true });
+        mkdirSync(fakeTools, { recursive: true });
+        const fakeGlobalCmd = join(fakeNpmPrefix, "owlgate.cmd");
+        writeFileSync(
+          fakeGlobalCmd,
+          `@echo off\r\n"${process.execPath}" -e "const j=process.argv.includes('--json');console.log(j?JSON.stringify({ok:true,data:{version:'1.1.3'}}):'1.1.3')" %*\r\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(fakeTools, "npm.cmd"),
+          `@echo off\r\nif "%1"=="prefix" (echo ${fakeNpmPrefix}& exit /b 0)\r\nexit /b 0\r\n`,
+          "utf8",
+        );
+
+        // 1) F3 Windows: Unmarked bundle-dependent launcher preserves owlgate.bundle.mjs
+        const depAppData = join(f7WinDir, "appdata-dep");
+        const depOg = join(depAppData, "owlgate");
+        const depBin = join(depOg, "bin");
+        mkdirSync(depBin, { recursive: true });
+        writeFileSync(join(depBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.11.0" } }));\n`, "utf8");
+        writeFileSync(
+          join(depBin, "owlgate.mjs"),
+          `import { existsSync } from 'node:fs'; import { join } from 'node:path'; if (!existsSync(join(import.meta.dirname, 'owlgate.bundle.mjs'))) { process.exit(1); } console.log('1.11.0');\n`,
+          "utf8",
+        );
+        const depLauncher = join(depOg, "owlgate.cmd");
+        writeFileSync(depLauncher, `@echo off\r\n"${process.execPath}" "${join(depBin, "owlgate.mjs")}" %*\r\n`, "utf8");
+        const depEnv = { ...process.env, LOCALAPPDATA: depAppData, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` };
+        const depRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winCopied[0]!], { env: depEnv, encoding: "utf8", timeout: 20_000 });
+        expect(depRun.status, depRun.stderr).toBe(0);
+        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
+
+        // 2) F7 Windows: Independent npm-forwarding launcher alongside older installed bundle (1.0.0) -> removes stale bundle so buildPairedEnvCommand reports 1.1.3
+        const fwdAppData = join(f7WinDir, "appdata-fwd");
+        const fwdOg = join(fwdAppData, "owlgate");
+        const fwdBin = join(fwdOg, "bin");
+        mkdirSync(fwdBin, { recursive: true });
+        writeFileSync(join(fwdBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
+        writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
+        const fwdEnv = { ...process.env, LOCALAPPDATA: fwdAppData, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` };
+        expect(runPairedVersionProbe(true, fwdEnv)).toBe("1.0.0");
+
+        const fwdRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winCopied[0]!], { env: fwdEnv, encoding: "utf8", timeout: 20_000 });
+        expect(fwdRun.status, fwdRun.stderr).toBe(0);
+        expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
+        expect(runPairedVersionProbe(true, fwdEnv)).toBe("1.1.3");
+      } finally {
+        rmSync(f7WinDir, { recursive: true, force: true });
+      }
+    }
   });
 
   it("supports Settings scope grouping, dirty guard, candidate cards, inheritance actions, and POLICY_CONFLICT reload", async () => {
@@ -1472,11 +1713,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const promoteCalls: unknown[] = [];
     const saveCalls: unknown[] = [];
     const globalPol = {
-      source: "global" as const, path: "/home/dev/.config/owlgate/policy.yaml", enforce: true, reviewerFamily: "prefer_cross" as const,
-      crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
+      source: "global" as const, path: "/home/dev/.config/owlgate/policy.yaml", enforce: true,      crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
       fieldSources: { enforce: "global" as const, "cross_family.reviewer": "global" as const, "cross_family.oracle": "global" as const, "roles.reviewer": "global" as const, "roles.oracle": "global" as const, "review.max_rounds": "global" as const },
       hashes: { global: "hash-g1", repo: null },
-      review: { reviewer_family: "prefer_cross" as const, arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
       reviewerCandidates: [{ agent: "claude", model: "missing-model", effort: "high" }, { agent: "codex", model: "gpt-6.2-astra", effort: "high", enabled: false }],
       rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" as const }],
@@ -1491,8 +1731,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       repos: [{ path: "/repo-plain", name: "plain", hasOverride: false }, { path: "/repo-ov", name: "overridden", hasOverride: true }],
       repoRoot: "/repo-ov", pluginVersion: "1.1.3", cliVersion: "1.1.3", cliMissing: false, cliUpdateAvailable: false,
       localCliPath: "/bin/owlgate", connection: "本机 CLI", presence: "online", paused: false,
-      reviewers: [{ caseId: "r1", repo: "x", branch: "main", worktreePath: "/repo-ov", status: "pass", verdictLabel: "PASS", round: 1, arbitrated: false, sameFamily: false, userSkipped: false, modelLabel: "codex/gpt-6.2-astra", agent: "codex", totalTokens: 1000, running: false, sessionId: null, terminalHandle: null, startedAt: "2026-12-08T00:00:00Z", updatedAt: "2026-12-08T00:00:00Z" }],
-      oracles: [], policy: globalPol, refreshedAt: "2026-12-08T00:00:00Z",
+      pipelines: rowsToPipelines([{ caseId: "r1", repo: "x", branch: "main", worktreePath: "/repo-ov", status: "pass", verdictLabel: "PASS", round: 1, arbitrated: false, sameFamily: false, userSkipped: false, modelLabel: "codex/gpt-6.2-astra", agent: "codex", totalTokens: 1000, running: false, sessionId: null, terminalHandle: null, startedAt: "2026-12-08T00:00:00Z", updatedAt: "2026-12-08T00:00:00Z" }]),
+      policy: globalPol, refreshedAt: "2026-12-08T00:00:00Z",
     };
     const h = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
@@ -1638,10 +1878,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const callOrder: string[] = [];
     let configShowCalls = 0;
     const globalPolLocal = {
-      source: "global" as const, path: "/Users/me/.config/owlgate/policy.yaml", enforce: true, reviewerFamily: "prefer_cross" as const,
-      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      source: "global" as const, path: "/Users/me/.config/owlgate/policy.yaml", enforce: true,      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: "h-loc", repo: null },
-      review: { reviewer_family: "prefer_cross" as const, arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
       rules: [],
@@ -1659,13 +1898,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const localSnap: V1PanelSnapshot = {
       hostId: "local", hosts, repos: [{ path: "/repo", name: "repo" }], repoRoot: "/repo",
       pluginVersion: "1.7.0", cliVersion: "1.7.0", cliMissing: false, cliUpdateAvailable: false,
-      presence: "online", paused: false, reviewers: [], oracles: [],
+      presence: "online", paused: false, pipelines: [],
       policy: globalPolLocal, globalPolicy: globalPolLocal, refreshedAt: "2026-12-08T10:00:00Z",
     };
     const gcpSnap: V1PanelSnapshot = {
       hostId: "env:Gcp", hosts, repos: [{ path: "/home/Administrator/owlgate", name: "owlgate" }], repoRoot: "/home/Administrator/owlgate",
       pluginVersion: "1.7.0", cliVersion: "1.7.0", cliMissing: false, cliUpdateAvailable: false,
-      presence: "online", paused: false, reviewers: [], oracles: [],
+      presence: "online", paused: false, pipelines: [],
       policy: globalPolGcp, globalPolicy: globalPolGcp,
       connectionStats: { lastRoundTripMs: 420, medianRoundTripMs: 510, lastOkAt: Date.parse("2026-12-08T10:00:00Z"), lastError: null, spawnsPerCall: 0, platform: "linux", transport: "host_api" },
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -1814,80 +2053,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       const resolver = new LocalTranscriptTokenResolver(home);
       expect(
-        resolver.resolveCaseTokens(wt, [
+        resolver.resolveCaseRoundTokens(wt, [
           { agent: "claude", startedAt: startIso, endedAt: "2026-12-08T10:02:00.000Z", sessionId: null, terminalHandle: null },
-        ]),
+        ]).caseTokens,
       ).toBe(4_000);
       expect(
-        resolver.resolveCaseTokens(wt, [
+        resolver.resolveCaseRoundTokens(wt, [
           { agent: "codex", startedAt: startIso, endedAt: "2026-12-08T10:02:00.000Z", sessionId: null, terminalHandle: null },
-        ]),
+        ]).caseTokens,
       ).toBe(42_500);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
-
-    const remoteSnap = await buildPairedEnvSnapshot("Gcp", {
-      hostId: "env:Gcp",
-      hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
-      ops: {
-        listRepos: async () => [{ path: "/remote/repo", name: "repo" }],
-        hostApi: {
-          call: async (method) =>
-            method === "agent.listSessions"
-              ? [{ sessionId: "sess-old-cli", totalTokens: 31_200 }]
-              : null,
-        },
-        runRemote: async () => ({
-          ok: true,
-          output: {
-            schema_version: 1,
-            ok: true,
-            command: "status",
-            protocol_version: 1,
-            data: {
-              cliVersion: "1.7.0",
-              presence: "online",
-              paused: false,
-              reviewers: [
-                {
-                  caseId: "rev-new",
-                  repo: "r",
-                  branch: "feat/new",
-                  worktreePath: "/remote/repo",
-                  status: "pass",
-                  round: 2,
-                  agent: "codex",
-                  model: "codex/gpt-6.2-astra",
-                  durationMs: 95_000,
-                  totalTokens: 55_000,
-                  startedAt: "2026-12-08T10:00:00.000Z",
-                  updatedAt: "2026-12-08T10:01:35.000Z",
-                },
-                {
-                  caseId: "rev-old",
-                  repo: "r",
-                  branch: "feat/old",
-                  worktreePath: "/remote/repo",
-                  status: "pass",
-                  round: 1,
-                  agent: "claude",
-                  model: "claude/claude-opus-5-5",
-                  sessionId: "sess-old-cli",
-                  startedAt: "2026-12-08T09:00:00.000Z",
-                  updatedAt: "2026-12-08T09:03:00.000Z",
-                },
-              ],
-              oracles: [],
-            },
-          },
-        }),
-      },
-    });
-    expect(remoteSnap.reviewers[0]?.durationMs).toBe(95_000);
-    expect(remoteSnap.reviewers[0]?.totalTokens).toBe(55_000);
-    expect(remoteSnap.reviewers[1]?.durationMs).toBe(180_000);
-    expect(remoteSnap.reviewers[1]?.totalTokens).toBe(31_200);
   });
 
   it("targets roles.<role> and cross_family.<role> independently for restore/promote on local and paired hosts (F1 regression)", async () => {
@@ -1898,7 +2075,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         source: "repo" as const,
         path: "/repo-ov/.owlgate/policy.yaml",
         enforce: true,
-        reviewerFamily: "require_cross" as const,
         crossFamily: { reviewer: "require_cross" as const, oracle: "require_cross" as const },
         fieldSources: {
           enforce: "global" as const,
@@ -1909,7 +2085,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         },
         hashes: { global: "hash-g1", repo: "hash-r1" },
         review: {
-          reviewer_family: "require_cross" as const,
           arbitrate_after: 3,
           max_rounds: 6,
           rotate_after_rounds: 3,
@@ -1934,8 +2109,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         cliUpdateAvailable: false,
         presence: "online",
         paused: false,
-        reviewers: [],
-        oracles: [],
+        pipelines: [],
         policy: bothOverriddenPol,
         refreshedAt: "2026-12-08T00:00:00Z",
       };
@@ -2049,11 +2223,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global" as const,
       path: "/home/dev/.config/owlgate/policy.yaml",
       enforce,
-      reviewerFamily: "prefer_cross" as const,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: hash, repo: null },
       review: {
-        reviewer_family: "prefer_cross" as const,
         arbitrate_after: 3,
         max_rounds: maxRounds,
         rotate_after_rounds: 3,
@@ -2079,8 +2251,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: pol,
       ...(opts.includeGlobalPolicy === false ? {} : { globalPolicy: pol }),
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -2212,7 +2383,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         policy: {
           version: 1,
           enforce,
-          review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: maxRounds, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+          review: { arbitrate_after: 3, max_rounds: maxRounds, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
           roles: { oracle: [], reviewer: [] },
           rules: [{ default: null, then: { action: "review" } }],
         },
@@ -2264,8 +2435,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                     cliVersion: "1.7.1",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
+                    pipelines: [],
                     policy: makeRemotePolicy(targetRepo, targetRepo === "/B", targetRepo === "/B" ? 9 : 4),
                     globalPolicy: globalPolPayload,
                   },
@@ -2452,11 +2622,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global" as const,
       path: "/home/dev/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross" as const,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: "h-1", repo: null },
       review: {
-        reviewer_family: "prefer_cross" as const,
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -2482,8 +2650,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: pol,
       globalPolicy: pol,
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -2554,9 +2721,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
-      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [],
       reviewerCandidates: [],
       rules: [],
@@ -2575,8 +2741,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: basePol,
       globalPolicy: basePol,
       lastSuccessAt: "2026-12-08T05:00:00.000Z",
@@ -2684,10 +2849,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       hashes: { global: "h-1", repo: null },
-      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
       rules: [],
@@ -2747,15 +2911,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [
+      pipelines: rowsToPipelines([
         mkRev("loc-1", "feat/local-a", "/Users/lin/repo-a"),
         mkRev("loc-2", "feat/local-b", "/Users/lin/repo-b"),
         mkRev("loc-empty-wt", "feat/no-wt", ""),
-      ],
-      oracles: [
+      ], [
         mkOra("ora-loc-1", "Plan Local A", "/Users/lin/repo-a"),
         mkOra("ora-loc-2", "Plan Local B", "/Users/lin/repo-b"),
-      ],
+      ]),
       policy: basePol,
       globalPolicy: basePol,
       lastSuccessAt: "2026-12-08T10:00:00Z",
@@ -2766,26 +2929,24 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hostId: "env:Gcp",
       repos: [{ path: "/home/dev/wt1", name: "wt1" }, { path: "/home/dev/wt2", name: "wt2" }, { path: "/home/dev/wt-empty", name: "wt-empty" }],
       repoRoot: "/home/dev/wt1",
-      reviewers: [
+      pipelines: rowsToPipelines([
         mkRev("gcp-1", "feat/gcp-wt1", "/home/dev/wt1/"),
         mkRev("gcp-2", "feat/gcp-wt2", "/home/dev/wt2"),
         mkRev("gcp-3", "feat/gcp-orphan", ""),
-      ],
-      oracles: [
+      ], [
         mkOra("ora-gcp-1", "Plan Gcp WT1", "/home/dev/wt1"),
         mkOra("ora-gcp-2", "Plan Gcp WT2", "/home/dev/wt2"),
-      ],
+      ]),
     };
     const winSnap: V1PanelSnapshot = {
       ...localSnap,
       hostId: "env:WinNas",
       repos: [{ path: "C:\\Work\\OwlGate", name: "OwlGate" }],
       repoRoot: "C:\\Work\\OwlGate",
-      reviewers: [
+      pipelines: rowsToPipelines([
         mkRev("win-1", "feat/win-case", "c:/work/owlgate/"),
         mkRev("win-2", "feat/win-other", "D:\\Other\\Repo"),
-      ],
-      oracles: [],
+      ]),
     };
 
     const flush = async () => {
@@ -3067,12 +3228,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "repo" as const,
       path: repoLayer,
       enforce: true,
-      reviewerFamily: "prefer_cross" as const,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: "h-r" },
       review: {
-        reviewer_family: "prefer_cross" as const,
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -3095,8 +3254,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: mkPol("/repos/app/.owlgate/policy.yaml"),
       globalPolicy: mkPol("/repos/app/.owlgate/policy.yaml"),
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -3217,12 +3375,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "repo" as const,
       path: repoLayer,
       enforce,
-      reviewerFamily: "prefer_cross" as const,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: hash },
       review: {
-        reviewer_family: "prefer_cross" as const,
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -3254,8 +3410,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: pol,
       globalPolicy: mkPol("/home/dev/.config/owlgate/policy.yaml", true, "h-g"),
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -3480,10 +3635,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "repo",
       path: repoLayer,
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: maxRounds,
         rotate_after_rounds: 3,
@@ -3532,8 +3685,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       connection: hostId === "local" ? "本机 CLI" : "配对环境 Gcp",
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: aChildExists ? aChildPol : aPrimaryPol,
       globalPolicy: globalPol,
       refreshedAt: "2026-12-08T00:00:00Z",
@@ -3686,11 +3838,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       hashes: { global: "h-1", repo: null },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -3737,8 +3887,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [mkRev("loc-1", "feat/local-initial")],
-      oracles: [],
+      pipelines: rowsToPipelines([mkRev("loc-1", "feat/local-initial")]),
       policy: basePol,
       globalPolicy: basePol,
       lastSuccessAt: "2026-12-08T10:00:00Z",
@@ -3749,7 +3898,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hostId: "env:Gcp",
       repos: [{ path: "/home/dev/repo", name: "gcp-repo" }],
       repoRoot: "/home/dev/repo",
-      reviewers: [mkRev("gcp-1", "feat/gcp-initial")],
+      pipelines: rowsToPipelines([mkRev("gcp-1", "feat/gcp-initial")]),
     };
 
     const liveSnapCalls: string[] = [];
@@ -3801,10 +3950,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const gcpPushedSnap: V1PanelSnapshot = {
       ...gcpSnap,
       presence: "resting",
-      reviewers: [
+      pipelines: rowsToPipelines([
         mkRev("gcp-1", "feat/gcp-initial"),
         { ...mkRev("gcp-2", "feat/gcp-post-push"), updatedAt: "2026-12-08T10:02:00Z" },
-      ],
+      ]),
       refreshedAt: "2026-12-08T10:02:00Z",
     };
     h.emit("v1.snapshot.updated", gcpPushedSnap);
@@ -3889,12 +4038,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: repoLayer ? "repo" : "global",
       path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
       enforce,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: repoLayer ? hash : null },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -3923,8 +4070,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: mkPol("/repos/other/.owlgate/policy.yaml", true, "h-other"),
       globalPolicy: mkPol(null),
       lastSuccessAt: "2026-12-08T10:00:00Z",
@@ -4224,12 +4370,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: repoLayer ? "repo" : "global",
       path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: repoLayer ? hash : null },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -4255,8 +4399,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: mkPol("/local/repo/.owlgate/policy.yaml", "h-loc"),
       globalPolicy: mkPol(null),
       lastSuccessAt: "2026-12-08T10:00:00Z",
@@ -4607,8 +4750,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                     cliVersion: "1.9.1",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
+                    pipelines: [],
                     policy: {
                       ok: true,
                       source: "global",
@@ -4618,7 +4760,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                         version: 1,
                         enforce: true,
                         review: {
-                          reviewer_family: "prefer_cross",
                           arbitrate_after: 3,
                           max_rounds: 6,
                           rotate_after_rounds: 3,
@@ -4827,10 +4968,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hashes: { global: globalHash, repo: repoHash },
       fieldSources: { enforce: source },
       enforce,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -4863,11 +5002,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: hostId === "local" ? localGlobalPol : gcpRepoPol,
       globalPolicy: hostId === "local" ? localGlobalPol : gcpGlobalPol,
-      prompts: [],
       refreshedAt: "2026-12-08T15:00:00.000Z",
       lastSuccessAt: "2026-12-08T15:00:00.000Z",
       dataStale: false,
@@ -5025,19 +5162,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence,
       paused,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: {
         source: "default",
         path: "",
         enforce: true,
-        reviewerFamily: "prefer_cross",
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [],
         reviewerCandidates: [],
         rules: [],
       },
-      prompts: [],
       refreshedAt: "2026-12-08T15:00:00.000Z",
       lastSuccessAt: "2026-12-08T15:00:00.000Z",
       dataStale: false,
@@ -5188,8 +5323,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                       cliVersion: "1.9.1",
                       presence: "online",
                       paused: false,
-                      reviewers: [],
-                      oracles: [],
+                      pipelines: [],
                       policy: {
                         ok: true,
                         source: "global",
@@ -5198,7 +5332,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                         policy: {
                           version: 1,
                           enforce: true,
-                          review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+                          review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
                           roles: { oracle: [], reviewer: [] },
                           rules: [{ default: null, then: { action: "review" } }],
                         },
@@ -5327,7 +5461,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [
+      pipelines: rowsToPipelines([
         {
           caseId: `rev-${hostId}`,
           repo: "owlgate",
@@ -5348,19 +5482,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           startedAt: "2026-12-09T00:00:00.000Z",
           updatedAt: "2026-12-09T00:00:00.000Z",
         },
-      ],
-      oracles: [],
+      ]),
       policy: {
         source: "default",
         path: "",
         enforce: true,
-        reviewerFamily: "prefer_cross",
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [],
         reviewerCandidates: [],
         rules: [],
       },
-      prompts: [],
       refreshedAt: "2026-12-09T00:00:00.000Z",
       lastSuccessAt: "2026-12-09T00:00:00.000Z",
       dataStale: false,
@@ -5723,10 +5855,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         "review.max_rounds": source === "repo" ? "repo" : "global",
       },
       enforce,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: maxRounds,
         rotate_after_rounds: 3,
@@ -5768,8 +5898,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: hostId === "env:Gcp" ? gcpRepoAPol : localGlobalPol,
       globalPolicy: hostId === "env:Gcp" ? gcpGlobalPol : localGlobalPol,
       refreshedAt,
@@ -6032,10 +6161,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         "review.max_rounds": source === "repo" ? "repo" : "global",
       },
       enforce,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: maxRounds,
         rotate_after_rounds: 3,
@@ -6063,8 +6190,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: pol,
       globalPolicy: gPol,
       refreshedAt: nowIso,
@@ -6232,7 +6358,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const conflictPol = {
           ...mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", true, 6, "global"),
           review: {
-            reviewer_family: "prefer_cross" as const,
             arbitrate_after: 5,
             max_rounds: 6,
             rotate_after_rounds: 3,
@@ -6766,7 +6891,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       ).toBe("JSON 兜底发现");
 
       const statusRes = handleV1Status(
-        { positionals: [], flags: new Map([["all", true]]), framed: false, json: false },
+        { positionals: [], flags: new Map([["all", true]]), json: false },
         { cwd: tmpDir, v1DbPath: dbPath },
       );
       const data = statusRes.output.data as {
@@ -6794,19 +6919,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       const fakeOrca = makeFakeOrcaApi(async () => ({ sessions: [], workspaces: [] }));
       const snap = await buildV1PanelSnapshot(fakeOrca, { v1DbPath: dbPath, repos: [] });
-      expect(snap.reviewers[0]).toEqual(
+      const revStep = snap.pipelines[0]!.steps.find((s) => s.caseId === "rev-sum-1");
+      expect(revStep).toEqual(
         expect.objectContaining({
           summary: "发现 2 处竞态问题需修复",
-          reason: "manual review",
-          openFindings: 2,
-          lastReviewedSha: "5adca20abcdef",
+          trigger: expect.objectContaining({ reason: "manual review", headSha: "5adca20abcdef" }),
         }),
       );
-      expect(snap.oracles.find((o) => o.caseId === "ora-points")).toEqual(
-        expect.objectContaining({ repo: "matrix7095/owlgate", round: 2, summary: "优先 points[0] 结论" }),
-      );
+      expect(snap.pipelines[0]!.totals.open).toBe(3);
+      const oraStep = snap.pipelines[0]!.steps.find((s) => s.caseId === "ora-points");
+      expect(oraStep).toEqual(expect.objectContaining({ round: 2, summary: "优先 points[0] 结论" }));
 
-      const legacyRemote = await buildPairedEnvSnapshot("Gcp", {
+      const outdatedRemote = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
         hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
         ops: {
@@ -6822,38 +6946,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                 cliVersion: "1.9.0",
                 presence: "online",
                 paused: false,
-                reviewers: [
-                  {
-                    caseId: "rev-legacy",
-                    repo: "matrix7095/owlgate",
-                    branch: "matrix7095/old-cli",
-                    worktreePath: "/remote/owlgate",
-                    status: "pass",
-                    round: 1,
-                    updatedAt: "2026-12-08T01:00:00.000Z",
-                  },
-                ],
-                oracles: [
-                  {
-                    caseId: "ora-legacy",
-                    kind: "plan",
-                    title: "old-plan.md",
-                    conclusion: "APPROVE",
-                    status: "approve",
-                    worktreePath: "/remote/owlgate",
-                    updatedAt: "2026-12-08T01:00:00.000Z",
-                  },
-                ],
               },
             },
           }),
         },
       });
-      expect(legacyRemote.reviewers[0]).toEqual(
-        expect.objectContaining({ summary: null, reason: null, lastReviewedSha: null }),
-      );
-      expect(legacyRemote.reviewers[0]?.openFindings).toBeUndefined();
-      expect(legacyRemote.oracles[0]).toEqual(expect.objectContaining({ repo: "", round: 0, summary: null }));
+      expect(outdatedRemote.pipelines).toEqual([]);
+      expect(outdatedRemote.hostError).toContain("v1.9.0");
+      expect(outdatedRemote.hostError).toContain("升级");
     } finally {
       store.close();
       rmSync(tmpDir, { recursive: true, force: true });
@@ -6868,10 +6968,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -6900,7 +6998,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       connection: "配对环境 Gcp",
       presence: "online",
       paused: false,
-      reviewers: [
+      pipelines: rowsToPipelines([
         {
           caseId: "r-weever",
           repo: "matrix7095/owlgate",
@@ -6991,8 +7089,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           startedAt: "2026-12-08T01:00:00.000Z",
           updatedAt: "2026-12-08T01:01:00.000Z",
         },
-      ],
-      oracles: [
+      ], [
         {
           caseId: "o-plan",
           repo: "matrix7095/owlgate",
@@ -7056,7 +7153,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           startedAt: "2026-12-08T01:00:00.000Z",
           updatedAt: "2026-12-08T01:01:00.000Z",
         },
-      ],
+      ]),
       policy: basePol,
       refreshedAt: "2026-12-08T01:05:00.000Z",
     };
@@ -7560,7 +7657,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       cliUpdateAvailable: false,
       presence: "online",
       paused: false,
-      reviewers: [
+      pipelines: rowsToPipelines([
         {
           caseId: "rev-gcp-1",
           repo: "owner/app",
@@ -7581,15 +7678,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           startedAt: nowIso,
           updatedAt: nowIso,
         },
-      ],
-      oracles: [],
+      ]),
       policy: {
         source: "global",
         path: "/home/dev/.config/owlgate/policy.yaml",
         enforce: true,
-        reviewerFamily: "prefer_cross",
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: {
-          reviewer_family: "prefer_cross",
           arbitrate_after: 3,
           max_rounds: 6,
           rotate_after_rounds: 3,
@@ -7604,9 +7699,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         source: "global",
         path: "/home/dev/.config/owlgate/policy.yaml",
         enforce: true,
-        reviewerFamily: "prefer_cross",
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: {
-          reviewer_family: "prefer_cross",
           arbitrate_after: 3,
           max_rounds: 6,
           rotate_after_rounds: 3,
@@ -7757,8 +7851,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const localSnap: V1PanelSnapshot = {
       ...gcpSnap,
       hostId: "local",
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       refreshedAt: nowIso,
       lastSuccessAt: nowIso,
     };
@@ -7950,7 +8043,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         ["activeHost", "env:Gcp"],
         ["followWorkspace", true],
         ["panelTab", "reviewer"],
-        ["listScope", "all"],
+        ["listScope", "host"],
       ]);
       const hReopenLocal = loadV1PanelHarness(
         {
@@ -7996,9 +8089,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/A/.owlgate/policy.yaml" },
         hashes: { global: "GH1", repo: "HASH-A" },
         enforce: true,
-        reviewerFamily: "prefer_cross",
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: {
-          reviewer_family: "prefer_cross",
           arbitrate_after: 3,
           max_rounds: 6,
           rotate_after_rounds: 3,
@@ -8033,11 +8125,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         cliUpdateAvailable: false,
         presence: "online",
         paused: false,
-        reviewers: [],
-        oracles: [],
+        pipelines: [],
         policy: gcpRepoAPol,
         globalPolicy: { ...gcpRepoAPol, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null } },
-        prompts: [{ id: "reviewer", file: "reviewer.md", role: "Reviewer", purpose: "repoA", source: "repo", path: "/gcp/A/prompts/reviewer.md" }],
         refreshedAt: nowIso,
         lastSuccessAt: nowIso,
       };
@@ -8372,7 +8462,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       // 2) CLI status --all outputs pipelines AND keeps reviewers/oracles
       const cliRes = handleV1Status(
-        { positionals: [], flags: new Map([["all", true]]), framed: false, json: false },
+        { positionals: [], flags: new Map([["all", true]]), json: false },
         { cwd: tmpDir, v1DbPath: dbPath },
       );
       const cliOut = cliRes.output.data as {
@@ -8410,11 +8500,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           }),
         },
       });
-      expect(remoteWithPipelines.legacyPipelines).toBeUndefined();
+      expect(remoteWithPipelines.hostError).toBeNull();
       expect(remoteWithPipelines.pipelines).toHaveLength(1);
-      expect(remoteWithPipelines.pipelines![0]!.steps).toHaveLength(3);
+      expect(remoteWithPipelines.pipelines[0]!.steps).toHaveLength(3);
 
-      const remoteLegacy = await buildPairedEnvSnapshot("Gcp", {
+      const remoteOutdated = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
         hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
         ops: {
@@ -8437,9 +8527,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           }),
         },
       });
-      expect(remoteLegacy.legacyPipelines).toBe(true);
-      expect(remoteLegacy.pipelines).toHaveLength(1);
-      expect(remoteLegacy.pipelines![0]!.steps).toHaveLength(2);
+      expect(remoteOutdated.pipelines).toEqual([]);
+      expect(remoteOutdated.hostError).toContain("v1.9.0");
+      expect(remoteOutdated.hostError).toContain("升级");
 
       // 4) Panel rendering: step expand shows trigger, findings, safe jump labels, and legacy CLI hint
       const h = loadV1PanelHarness(
@@ -8496,27 +8586,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const planExpanded = collectText(h.Panel());
       expect(planExpanded).toContain("恢复会话 · 会重启 agent");
 
-      // Legacy remote CLI downgrade hint in expanded detail
-      const hLegacy = loadV1PanelHarness(
-        {
-          "v1.workspaceHost": () => ({
-            hostId: "env:Gcp",
-            workspaceId: `gcp::${wt}`,
-            repoRoot: wt,
-            worktreePath: wt,
-            displayName: "marakihau",
-          }),
-          "v1.snapshot": () => remoteLegacy,
-          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
-        },
-        { initialStorage: { activeHost: "env:Gcp", followWorkspace: false, listScope: "worktree" } },
-      );
-      hLegacy.setup({ subscriptions: [] });
-      for (let i = 0; i < 8; i += 1) await Promise.resolve();
-      const legStep = findNodes(hLegacy.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查"))[0]!;
-      (legStep.props["onPress"] as () => void)();
-      expect(collectText(hLegacy.Panel())).toContain("远程 CLI 版本较旧，升级后可查看每一轮的详情");
-
       store.close();
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
@@ -8531,12 +8600,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: hasOverride ? "repo" : "global",
       path: hasOverride ? `${repoPath}/.owlgate/policy.yaml` : "/home/.config/owlgate/policy.yaml",
       enforce: true,
-      reviewerFamily: "prefer_cross",
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
       review: {
-        reviewer_family: "prefer_cross",
         arbitrate_after: 3,
         max_rounds: 6,
         rotate_after_rounds: 3,
@@ -8579,8 +8646,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         connection: hostId === "local" ? "本机 CLI" : "配对环境 Gcp",
         presence: "online",
         paused: false,
-        reviewers: [],
-        oracles: [],
+
         pipelines: [],
         policy: polByRepo["/repo-ov"]!,
         globalPolicy: mkPol("/repo-ov", false),
@@ -8691,19 +8757,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       connection: "本机 CLI",
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+
       pipelines: [],
       policy: {
         source: "default",
         path: "policy/default.yaml",
         enforce: true,
-        reviewerFamily: "prefer_cross",
         crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         reviewerCandidates: [],
         oracleCandidates: [],
         review: {
-          reviewer_family: "prefer_cross",
           arbitrate_after: 3,
           max_rounds: 6,
           rotate_after_rounds: 3,
@@ -8755,9 +8818,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const cases: Array<{ name: string; snap: V1PanelSnapshot; expectHeader: string; forbidRelease: boolean }> = [
       { name: "blocked current", snap: mkBaseSnap({ pipelines: [mkPipe("blocked")] }), expectHeader: "1 拦截", forbidRelease: true },
-      { name: "blocked legacy", snap: mkBaseSnap({ pipelines: [mkPipe("blocked")], legacyPipelines: true }), expectHeader: "1 拦截", forbidRelease: true },
       { name: "empty current", snap: mkBaseSnap({ pipelines: [] }), expectHeader: "无记录", forbidRelease: true },
-      { name: "empty legacy", snap: mkBaseSnap({ pipelines: [], legacyPipelines: true }), expectHeader: "无记录", forbidRelease: true },
       { name: "pass current", snap: mkBaseSnap({ pipelines: [mkPipe("pass")] }), expectHeader: "放行", forbidRelease: false },
     ];
 
@@ -9034,7 +9095,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const fakeOrca = makeFakeOrcaApi(async () => ({ sessions: [], workspaces: [], projects: [] }));
         const localSnap = await buildV1PanelSnapshot(fakeOrca, { v1DbPath: dbPath, repoRoot: wt });
         const cliRes = handleV1Status(
-          { flags: new Map([["all", true]]), positionals: [], framed: false, json: false },
+          { flags: new Map([["all", true]]), positionals: [], json: false },
           { cwd: wt, v1DbPath: dbPath },
         );
         const cliData = cliRes.output.data as Record<string, unknown>;
@@ -9393,8 +9454,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       connection: "配对环境 Gcp",
       presence: "online",
       paused: false,
-      reviewers: [],
-      oracles: [],
+
       pipelines: [
         {
           worktreePath: "/remote/wt",
@@ -9462,11 +9522,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         source: "default",
         path: "policy/default.yaml",
         enforce: true,
-        reviewerFamily: "prefer_cross",
         crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         reviewerCandidates: [],
         oracleCandidates: [],
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 10 },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 10 },
         rules: [],
       },
       refreshedAt: "2026-12-08T09:00:00.000Z",
@@ -9661,5 +9720,132 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       store?.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("rev-9d6941dc F4: opening panel and switching hosts with v1.11 persisted caches missing crossFamily (policy & globalPolicy) recovers via live refresh without crashing", async () => {
+    const legacyPolicyMissingCrossFamily = {
+      source: "default",
+      path: "",
+      enforce: true,
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const makeLiveSnap = (hostId: string, repoRoot: string): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false, platform: "linux" },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false, platform: "linux" },
+      ],
+      repos: [{ path: repoRoot, name: "repo", hasOverride: false }],
+      repoRoot,
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      pipelines: [],
+      policy: {
+        source: "default",
+        path: "policy/default.yaml",
+        enforce: true,
+        crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      },
+      globalPolicy: {
+        source: "default",
+        path: "policy/default.yaml",
+        enforce: true,
+        crossFamily: { reviewer: "require_cross", oracle: "prefer_cross" },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      },
+      lastSuccessAt: new Date().toISOString(),
+      refreshedAt: new Date().toISOString(),
+    });
+
+    const v111LocalSnap = { ...makeLiveSnap("local", "/local/repo"), policy: legacyPolicyMissingCrossFamily, globalPolicy: legacyPolicyMissingCrossFamily };
+    const v111GcpSnap = { ...makeLiveSnap("env:Gcp", "/gcp/repo"), policy: legacyPolicyMissingCrossFamily, globalPolicy: legacyPolicyMissingCrossFamily };
+    const liveLocal = makeLiveSnap("local", "/local/repo");
+    const liveGcp = makeLiveSnap("env:Gcp", "/gcp/repo");
+
+    const liveSnapCalls: string[] = [];
+    const pluginStore = new Map<string, unknown>([
+      ["panel.snapshot", v111LocalSnap],
+      [
+        "panel.hostCache",
+        {
+          local: { snapshot: v111LocalSnap, liveAtMs: Date.now() },
+          "env:Gcp": { snapshot: v111GcpSnap, liveAtMs: Date.now() },
+        },
+      ],
+      [
+        "panel.scopedPolicyCache",
+        {
+          "local\0__global__": { policy: legacyPolicyMissingCrossFamily, fetchedAtMs: Date.now() },
+          "env:Gcp\0__global__": { policy: legacyPolicyMissingCrossFamily, fetchedAtMs: Date.now() },
+        },
+      ],
+    ]);
+    const storageStore = new Map<string, unknown>([
+      ["activeHost", "local"],
+      ["panelTab", "settings"],
+      ["settingsTab", "review"],
+      ["settingsScope", "__global__"],
+      ["followWorkspace", false],
+    ]);
+
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }),
+        "v1.activeHost.set": () => ({ ok: true }),
+        "v1.snapshot": (req) => {
+          const r = (req ?? {}) as { hostId?: string; cachedOnly?: boolean };
+          if (r.cachedOnly) return null;
+          const hid = r.hostId ?? "local";
+          liveSnapCalls.push(hid);
+          return hid === "env:Gcp" ? liveGcp : liveLocal;
+        },
+        "v1.config.show": (req) => {
+          const r = (req ?? {}) as { hostId?: string };
+          return { ok: true, scope: "global", policy: (r.hostId === "env:Gcp" ? liveGcp : liveLocal).globalPolicy! };
+        },
+        "v1.models.list": (req) => ({ ok: true, hostId: ((req ?? {}) as { hostId?: string }).hostId ?? "local", models: [] }),
+      },
+      { pluginStore, storageStore },
+    );
+
+    // Synchronous render before initPanel finishes must NOT throw on legacy panel.snapshot
+    const flush = async (n = 20) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
+    expect(() => h.Panel()).not.toThrow();
+    h.setup({ subscriptions: [] });
+    await flush(20);
+    const assertSettingsUsable = () => {
+      const tree = h.Panel();
+      const txt = collectText(tree);
+      expect(txt).toContain("gpt-6.2-astra");
+      expect(txt).toContain("claude-opus-5-5");
+      const revFamSelect = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0];
+      expect(revFamSelect?.props["value"]).toBe("require_cross");
+      return tree;
+    };
+
+    expect(liveSnapCalls).toContain("local");
+    const localTree = assertSettingsUsable();
+
+    // Switching to paired host with v1.11 panel.hostCache + panel.scopedPolicyCache must also recover via live refresh
+    const hostSelect = findNodes(localTree, (n) => n.type === "Select" && Array.isArray(n.props["options"]) && (n.props["options"] as Array<{ value?: string }>).some((o) => o.value === "env:Gcp"))[0];
+    expect(hostSelect).toBeDefined();
+    (hostSelect!.props["onChange"] as (v: string) => void)("env:Gcp");
+    await flush(20);
+    expect(liveSnapCalls).toContain("env:Gcp");
+    assertSettingsUsable();
   });
 });

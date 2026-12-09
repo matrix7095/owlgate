@@ -7,7 +7,8 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | Schema | Purpose |
 |---|---|
 | `cli-output.schema.json` | Envelope for all `--json` CLI responses (`schema_version`, `ok`, `command`, `protocol_version`, `data`, `error`, `warnings`) |
-| `policy.schema.json` | Validation schema for `policy/default.yaml` and `.owlgate/policy.yaml` |
+| `policy.schema.json` | Validation schema for effective merged policies (`policy/default.yaml`, global + repo overlays) |
+| `policy-overlay.schema.json` | Validation schema for partial global and `.owlgate/policy.yaml` overlay files |
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
 | `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
@@ -16,7 +17,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | Exit Code | Meaning |
 |---|---|
 | `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
-| `1` | `BLOCK` or `REVISE` (or unknown/removed command) |
+| `1` | `BLOCK` or `REVISE` (or unknown command) |
 | `2` | Precondition failure (dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
 | `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN`) |
 | `4` | No available model matched candidate chain |
@@ -25,7 +26,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 
 ## SQLite Store (`~/.local/state/owlgate/owlgate.v1.sqlite`)
 
-Opened in WAL mode via Node's built-in `node:sqlite`. Legacy `ledger.v1.sqlite` is neither read nor migrated.
+Opened in WAL mode via Node's built-in `node:sqlite`.
 
 Tables:
 - **`cases`**: `(case_id PK, role, kind, repo, branch, worktree_path, status, round, base_sha, last_reviewed_sha, plan_path, plan_hash, created_at, updated_at)`
@@ -37,7 +38,7 @@ Conversation transcripts and token counts are **not** stored in SQLite; the plug
 
 ## Plugin Panel RPCs (`src/apps/plugin/worker.ts`)
 
-- `v1.snapshot`: returns `{ repoRoot, reviewers, oracles, policy, refreshedAt }`
+- `v1.snapshot`: returns `{ repoRoot, pipelines, policy, globalPolicy, worktreeDiff, refreshedAt, ... }`
 - `v1.jump`: jumps to running terminal (`terminal.focus`), resumes ended session (`agent.resume({ workspaceId, agent, sessionId })` + `terminal.focus`), or opens worktree (`workspace.open({ workspaceId })` + notification `"会话已不在 Orca 历史中"`)
 - `v1.policyTest`: runs `decide()` against the active workspace diff
 - Push event `v1.snapshot.updated`: emitted on `agent.status.changed` and `workspace.changed`

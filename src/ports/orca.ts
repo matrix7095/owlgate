@@ -109,19 +109,6 @@ export interface OrcaInboxMessage {
   readonly deliveredAt?: string | null;
 }
 
-export interface OrcaReplyMessageRequest {
-  readonly messageId: string;
-  readonly body: string;
-  readonly runId: string;
-  readonly fromTerminal?: string;
-}
-
-export interface OrcaReplyMessageResult {
-  readonly ok: boolean;
-  readonly messageId?: string;
-  readonly errorMessage?: string;
-}
-
 export interface OrcaTerminalInfo {
   readonly handle: string;
   readonly tabId?: string;
@@ -187,7 +174,6 @@ export interface OrcaPort {
   workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult>;
   sendMessage(req: OrcaSendMessageRequest): Promise<OrcaSendMessageResult>;
   readInbox(terminal: string): Promise<readonly OrcaInboxMessage[]>;
-  replyMessage(req: OrcaReplyMessageRequest): Promise<OrcaReplyMessageResult>;
   showTerminal(terminal: string): Promise<OrcaTerminalInfo | null>;
   closeTerminal(
     terminal: string,

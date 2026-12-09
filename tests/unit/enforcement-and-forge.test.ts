@@ -361,8 +361,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       expect(allowPush.exitCode).toBe(0);
       expect(allowPush.output.data?.["allowed"]).toBe(true);
 
-      const legacyLedger = join(stateDir, "ledger.v1.sqlite");
-      writeFileSync(legacyLedger, "legacy", "utf8");
       const docRes = await runCli(["doctor", "--json"], {
         cwd: dir,
         stateDir,
@@ -378,7 +376,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       });
       expect(docRes.exitCode).toBe(0);
       expect(docRes.output.warnings?.some((w) => w.includes("只能软拦截"))).toBe(true);
-      expect(docRes.output.warnings?.some((w) => w.includes("ledger.v1.sqlite"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

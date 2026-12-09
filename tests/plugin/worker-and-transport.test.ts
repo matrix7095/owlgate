@@ -25,7 +25,6 @@ import {
   installCliOnPairedEnv,
   invalidatePairedEnvRepos,
   listModelsViaOrca,
-  listPairedEnvReposAsync,
   listPairedEnvReposWithMetaAsync,
   listPairedEnvWorktreesAsync,
   mergeOrcaEnvironmentsIntoHosts,
@@ -214,10 +213,10 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
 
       const snap = (await fake.handlers.get("v1.snapshot")!({})) as {
         repoRoot: string | null;
-        reviewers: readonly { caseId: string }[];
+        pipelines: readonly { steps: readonly { caseId: string }[] }[];
       };
       expect(snap.repoRoot).toBe(dir);
-      expect(snap.reviewers[0]?.caseId).toBe("rev-ok");
+      expect(snap.pipelines[0]?.steps[0]?.caseId).toBe("rev-ok");
 
       await fake.events.get("workspace.changed")?.({});
       expect(fake.posted.some((p) => p.event === "v1.snapshot.updated")).toBe(true);
@@ -281,23 +280,47 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                   command: "status",
                   protocol_version: 1,
                   data: {
-                    cliVersion: "1.0.0",
+                    cliVersion: "1.11.0",
                     presence: "resting",
                     paused: false,
-                    reviewers: [
+                    pipelines: [
                       {
-                        caseId: "rem-rev-1",
+                        worktreePath: "/remote/owlgate",
                         repo: "matrix7095/owlgate",
                         branch: "feat/remote",
-                        worktreePath: "/remote/owlgate",
-                        status: "pass",
-                        round: 1,
-                        model: "codex/gpt-6.2-astra",
-                        sameFamily: false,
                         updatedAt: "2026-12-08T01:00:00Z",
+                        state: "pass",
+                        totals: { durationMs: 60000, tokens: 1000, findings: 0, resolved: 0, open: 0 },
+                        steps: [
+                          {
+                            key: "rem-rev-1#1",
+                            caseId: "rem-rev-1",
+                            role: "reviewer",
+                            kind: "review",
+                            label: "审查 R1",
+                            round: 1,
+                            agent: "codex",
+                            model: "gpt-6.2-astra",
+                            effort: "high",
+                            family: "openai",
+                            startedAt: "2026-12-08T00:59:00Z",
+                            endedAt: "2026-12-08T01:00:00Z",
+                            durationMs: 60000,
+                            tokens: 1000,
+                            verdict: "pass",
+                            conclusion: "PASS",
+                            summary: null,
+                            trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null },
+                            raised: [],
+                            resolved: [],
+                            sessionId: null,
+                            terminalHandle: null,
+                            sessionAlive: false,
+                          },
+                        ],
+                        findings: [],
                       },
                     ],
-                    oracles: [],
                     policy: {
                       ok: true,
                       source: "repo",
@@ -305,11 +328,12 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                       policy: {
                         version: 1,
                         enforce: true,
+                        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
                         roles: {
                           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
                           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
                         },
-                        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6 },
+                        review: { arbitrate_after: 3, max_rounds: 6 },
                         rules: [{ default: true, then: { action: "review" } }],
                       },
                     },
@@ -348,7 +372,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         repoRoot: dir,
         patch: {
           enforce: false,
-          review: { reviewer_family: "any", arbitrate_after: 2, max_rounds: 4 },
+          cross_family: { reviewer: "any" },
+          review: { arbitrate_after: 2, max_rounds: 4 },
         },
       })) as { ok: boolean };
       expect(saveLocal.ok).toBe(true);
@@ -378,13 +403,11 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       const gcpSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp" })) as {
         hostId: string;
         cliVersion: string;
-        cliUpdateAvailable: boolean;
-        reviewers: readonly { caseId: string }[];
+        pipelines: readonly { steps: readonly { caseId: string }[] }[];
       };
       expect(gcpSnap.hostId).toBe("env:Gcp");
-      expect(gcpSnap.cliVersion).toBe("1.0.0");
-      expect(gcpSnap.cliUpdateAvailable).toBe(true);
-      expect(gcpSnap.reviewers[0]?.caseId).toBe("rem-rev-1");
+      expect(gcpSnap.cliVersion).toBe("1.11.0");
+      expect(gcpSnap.pipelines[0]?.steps[0]?.caseId).toBe("rem-rev-1");
 
       const saveGcp = (await fake.handlers.get("v1.config.save")!({
         hostId: "env:Gcp",
@@ -799,16 +822,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(winPersonalGuarded.created).toBe(false);
         expect(winPersonalGuarded.preserved).toBe(true);
         expect(readFileSync(winFresh.installedPath!, "utf8")).toBe(personalCheckoutLauncher);
-
-        const legacyLauncher =
-          '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:/Old/Orca.exe" "C:/Users/Dev/AppData/Roaming/orca/plugins/matrix7095.owlgate/bin/owlgate.mjs" %*\r\n';
-        writeFileSync(winFresh.installedPath!, legacyLauncher, "utf8");
-        const winMigrated = ensureLocalCliAutoInstalled(process.cwd(), localHome, "win32", "C:\\New\\Orca.exe");
-        expect(winMigrated.created).toBe(true);
-        expect(winMigrated.preserved).toBeUndefined();
-        const migratedText = readFileSync(winFresh.installedPath!, "utf8");
-        expect(migratedText).toContain("rem owlgate-plugin-shim");
-        expect(migratedText).toContain("C:\\New\\Orca.exe");
       } finally {
         if (prevLocalAppData === undefined) delete process.env["LOCALAPPDATA"];
         else process.env["LOCALAPPDATA"] = prevLocalAppData;
@@ -1135,22 +1148,14 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(checkRes.updateAvailable).toBe(true);
 
       await fake.handlers.get("v1.models.list")!({ hostId: "local" });
-      await fake.handlers.get("diagnostics.record")!({
-        level: "error",
-        event: "panel.test",
-        hostId: "local",
-        detail: "token=ghp_123456789012345678901234567890 failed",
-      });
 
       const diagList = (await fake.handlers.get("diagnostics.list")!({ hostId: "local" })) as {
         entries: readonly { event: string; detail: string }[];
         reportText: string;
       };
-      expect(diagList.entries.length).toBeGreaterThanOrEqual(2);
+      expect(diagList.entries.length).toBeGreaterThanOrEqual(1);
       expect(diagList.reportText).toContain("v1.models.list");
       expect(diagList.reportText).toContain("model_catalog_unavailable");
-      expect(diagList.reportText).not.toContain("ghp_123456789012345678901234567890");
-      expect(diagList.reportText).toContain("REDACTED");
 
       const copyRes = (await fake.handlers.get("diagnostics.copy")!({
         text: "Bearer sk-123456789012345678901234567890 ok",
@@ -1368,7 +1373,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             if (shouldFail) return { ok: false, output: null, error: "remote timeout" };
             return {
               ok: true,
-              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.1.1", oracles: [], reviewers: [{ caseId: "rem-1", repo: "owlgate", branch: "feat/keep", worktreePath: "/remote/owlgate", status: "pass", round: 1, model: "codex/gpt-6.2-astra", updatedAt: "2026-12-08T09:59:00Z" }] } },
+              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.11.0", pipelines: [{ worktreePath: "/remote/owlgate", repo: "owlgate", branch: "feat/keep", updatedAt: "2026-12-08T09:59:00Z", state: "pass", totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 }, steps: [{ key: "rem-1#1", caseId: "rem-1", role: "reviewer", kind: "review", label: "审查 R1", round: 1, agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", startedAt: "2026-12-08T09:58:00Z", endedAt: "2026-12-08T09:59:00Z", durationMs: 60000, tokens: null, verdict: "pass", conclusion: "PASS", summary: null, trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null }, raised: [], resolved: [], sessionId: null, terminalHandle: null, sessionAlive: false }], findings: [] }] } },
             };
           },
         },
@@ -1381,21 +1386,21 @@ if (args[0] === "worktree" && args[1] === "list") {
       const p2 = fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
       await new Promise((r) => setTimeout(r, 10));
       releaseStatus!();
-      const [s1, s2] = (await Promise.all([p1, p2])) as Array<{ reviewers: readonly { caseId: string }[] }>;
+      const [s1, s2] = (await Promise.all([p1, p2])) as Array<{ pipelines: readonly { steps: readonly { caseId: string }[] }[] }>;
       expect(statusCalls).toBe(1);
-      expect(s1?.reviewers[0]?.caseId).toBe("rem-1");
-      expect(s2?.reviewers[0]?.caseId).toBe("rem-1");
+      expect(s1?.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
+      expect(s2?.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
 
-      const cached = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
-      expect(cached.reviewers[0]?.caseId).toBe("rem-1");
+      const cached = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { pipelines: readonly { steps: readonly { caseId: string }[] }[] };
+      expect(cached.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
       expect(statusCalls).toBe(1);
 
       shouldFail = true;
-      const failed1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" })) as { reviewers: readonly { caseId: string }[]; dataStale?: boolean; hostError?: string | null };
+      const failed1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" })) as { pipelines: readonly { steps: readonly { caseId: string }[] }[]; dataStale?: boolean; hostError?: string | null };
       expect(statusCalls).toBe(2);
       expect(failed1.dataStale).toBe(true);
       expect(failed1.hostError).toContain("remote timeout");
-      expect(failed1.reviewers[0]?.caseId).toBe("rem-1");
+      expect(failed1.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
 
       nowMs += 30_000;
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
@@ -1455,7 +1460,8 @@ if (args[0] === "worktree" && args[1] === "list") {
           runRemote: async (_e, a) => {
             if (a[0] === "version") { await new Promise<void>((r) => { releasePing = r; }); return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.1.3" } } }; }
             if (a[0] !== "status") return { ok: false, output: null, error: "skip" };
-            return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.1.3", reviewers: [{ caseId: `rev-${snapRev++}`, repo: "r", branch: "b", worktreePath: "/r", status: "pass", round: 1, model: "m", updatedAt: "2026-12-08T00:00:00Z" }], oracles: [] } } };
+            const cid = `rev-${snapRev++}`;
+            return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.11.0", pipelines: [{ worktreePath: "/r", repo: "r", branch: "b", updatedAt: "2026-12-08T00:00:00Z", state: "pass", totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 }, steps: [{ key: `${cid}#1`, caseId: cid, role: "reviewer", kind: "review", label: "审查 R1", round: 1, agent: "codex", model: "m", effort: null, family: null, startedAt: "2026-12-08T00:00:00Z", endedAt: "2026-12-08T00:00:00Z", durationMs: null, tokens: null, verdict: "pass", conclusion: "PASS", summary: null, trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null }, raised: [], resolved: [], sessionId: null, terminalHandle: null, sessionAlive: false }], findings: [] }] } } };
           },
         },
       })(raceFake.api);
@@ -1465,8 +1471,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/r", force: true });
       releasePing!();
       await pingP;
-      const afterRace = (await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { reviewers: readonly { caseId: string }[] };
-      expect(afterRace.reviewers[0]?.caseId).toBe("rev-2");
+      const afterRace = (await raceFake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { pipelines: readonly { steps: readonly { caseId: string }[] }[] };
+      expect(afterRace.pipelines[0]?.steps[0]?.caseId).toBe("rev-2");
 
       const prevXdg = process.env["XDG_CONFIG_HOME"];
       const prevGlobalPolicyEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
@@ -1490,7 +1496,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               if (args[0] === "config" && args[1] === "show") {
                 return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/u/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } } } };
               }
-              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.5.0", reviewers: [], oracles: [] } } };
+              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.11.0", pipelines: [] } } };
             },
           },
         })(c1Fake.api);
@@ -1551,65 +1557,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;
           rmSync(cleanRepo, { recursive: true, force: true });
         }
-
-        const legacyFake = createFakeOrca({ workspaces: [] });
-        const legacyCmds: string[][] = [];
-        createPluginWorker({
-          v1DbPath: dbPath,
-          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:OldGcp", label: "OldGcp", kind: "environment", envName: "OldGcp" }] }),
-          remoteOps: {
-            listRepos: async () => [{ path: "/r", name: "r" }],
-            runRemote: async (_e, args) => {
-              legacyCmds.push([...args]);
-              if (args[0] === "config" && args[1] === "show") {
-                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { source: "repo", path: "/r/.owlgate/policy.yaml", policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: { then: { action: "review" } } }] } } } };
-              }
-              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.1.3", reviewers: [], oracles: [] } } };
-            },
-          },
-        })(legacyFake.api);
-        const coldGlobalShow = (await legacyFake.handlers.get("v1.config.show")!({ hostId: "env:OldGcp", scope: "global" })) as { ok: boolean; error?: string };
-        expect(coldGlobalShow.ok).toBe(false);
-        expect(coldGlobalShow.error).toContain("升级 CLI");
-        await legacyFake.handlers.get("v1.snapshot")!({ hostId: "env:OldGcp", repoRoot: "/r" });
-        legacyCmds.length = 0;
-        const legGlobalSave = (await legacyFake.handlers.get("v1.config.save")!({ hostId: "env:OldGcp", scope: "global", patch: { enforce: false } })) as { ok: boolean; error?: string };
-        const legUnset = (await legacyFake.handlers.get("v1.config.unset")!({ hostId: "env:OldGcp", scope: "repo", repoRoot: "/r", keys: ["enforce"] })) as { ok: boolean; error?: string };
-        const legPromote = (await legacyFake.handlers.get("v1.config.promote")!({ hostId: "env:OldGcp", repoRoot: "/r", keys: ["enforce"] })) as { ok: boolean; error?: string };
-        const legOracleSave = (await legacyFake.handlers.get("v1.config.save")!({ hostId: "env:OldGcp", scope: "repo", repoRoot: "/r", patch: { cross_family: { oracle: "require_cross" } } })) as { ok: boolean; error?: string };
-        expect([legGlobalSave.ok, legUnset.ok, legPromote.ok, legOracleSave.ok]).toEqual([false, false, false, false]);
-        expect(legacyCmds).toHaveLength(0);
-        const legRepoSave = (await legacyFake.handlers.get("v1.config.save")!({ hostId: "env:OldGcp", scope: "repo", repoRoot: "/r", expectHash: "h1", patch: { cross_family: { reviewer: "require_cross" } } })) as { ok: boolean };
-        expect(legRepoSave.ok).toBe(true);
-        const setCmd = legacyCmds.find((c) => c[0] === "config" && c[1] === "set")!;
-        expect(setCmd).not.toContain("--scope");
-        expect(setCmd).not.toContain("--expect-hash");
-        expect(setCmd[setCmd.indexOf("--patch") + 1]).toContain("reviewer_family");
-
-        const v14Fake = createFakeOrca({ workspaces: [] });
-        const v14Cmds: string[][] = [];
-        createPluginWorker({
-          v1DbPath: dbPath,
-          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp14", label: "Gcp14", kind: "environment", envName: "Gcp14" }] }),
-          remoteOps: {
-            listRepos: async () => [{ path: "/r", name: "r" }],
-            runRemote: async (_e, args) => {
-              v14Cmds.push([...args]);
-              return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.4.0", reviewers: [], oracles: [] } } };
-            },
-          },
-        })(v14Fake.api);
-        await v14Fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp14", repoRoot: "/r" });
-        v14Cmds.length = 0;
-        const v14Global = (await v14Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp14", scope: "global", patch: { enforce: false } })) as { ok: boolean; error?: string };
-        expect(v14Global.ok).toBe(false);
-        expect(v14Global.error).toContain("1.5.0");
-        const v14OracleRepo = (await v14Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp14", scope: "repo", repoRoot: "/r", expectHash: "h1", patch: { cross_family: { oracle: "require_cross" } } })) as { ok: boolean };
-        expect(v14OracleRepo.ok).toBe(true);
-        const v14SetCmd = v14Cmds.find((c) => c[0] === "config" && c[1] === "set")!;
-        expect(v14SetCmd).not.toContain("--scope");
-        expect(v14SetCmd).not.toContain("--expect-hash");
-        expect(v14SetCmd[v14SetCmd.indexOf("--patch") + 1]).toContain("cross_family");
       } finally {
         if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"]; else process.env["XDG_CONFIG_HOME"] = prevXdg;
         if (prevGlobalPolicyEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalPolicyEnv;
@@ -1629,7 +1576,7 @@ if (args[0] === "worktree" && args[1] === "list") {
     expect(withHappyEyeballsEnv(alreadySet)).toBe(alreadySet);
 
     const mixedGlobal = mergeScopedPolicyOverlays(
-      { review: { reviewer_family: "require_cross" }, cross_family: { oracle: "any" } },
+      { cross_family: { reviewer: "require_cross", oracle: "any" } },
       {},
       { globalPath: "/g.yaml", repoPath: null, globalExists: true, repoExists: false, hashes: { global: "h", repo: null } },
     );
@@ -1712,7 +1659,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                   policy: {
                     version: 1,
                     enforce: true,
-                    review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
+                    review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
                     roles: { oracle: [], reviewer: [] },
                     rules: [{ default: null, then: { action: "review" } }],
                   },
@@ -2315,9 +2262,8 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.7.0",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
-                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", policy: { version: 1, enforce: false, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                    pipelines: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", policy: { version: 1, enforce: false, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } },
                   },
                 },
@@ -2496,7 +2442,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, enforce: true, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
                 : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
@@ -2793,9 +2739,8 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.7.1",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
-                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: "h-old", repo: null }, policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, oracle: { candidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }] }, reviewer: { candidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] } } },
+                    pipelines: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: "h-old", repo: null }, policy: { version: 1, enforce: true, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, oracle: { candidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }] }, reviewer: { candidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] } } },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-old", hashes: { global: "h-old", repo: null }, layer: { enforce: true } },
                   },
                 },
@@ -2910,21 +2855,21 @@ if (args[0] === "worktree" && args[1] === "list") {
         }
         return { ok: true };
       };
-      const repos1 = await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
+      const repos1 = (await listPairedEnvReposWithMetaAsync("Gcp", "orca", fakeListJson)).repos;
       expect(repos1).toHaveLength(1);
       expect(wtListCalls).toBe(1);
 
       writeEnvs("2026-12-08T10:05:30.999Z");
       const fp2 = environmentsConfigFingerprint(envFile);
       expect(fp2).toBe(fp1);
-      const repos2 = await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
+      const repos2 = (await listPairedEnvReposWithMetaAsync("Gcp", "orca", fakeListJson)).repos;
       expect(repos2).toHaveLength(1);
       expect(wtListCalls).toBe(1);
 
       writeEnvs("2026-12-08T10:05:30.999Z", "https://gcp-v2.example.com");
       const fp3 = environmentsConfigFingerprint(envFile);
       expect(fp3).not.toBe(fp1);
-      await listPairedEnvReposAsync("Gcp", "orca", fakeListJson);
+      await listPairedEnvReposWithMetaAsync("Gcp", "orca", fakeListJson);
       expect(wtListCalls).toBe(2);
 
       for (const isWin of [false, true]) {
@@ -3134,7 +3079,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let serverPolicy = {
         version: 1,
         enforce: true,
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
       };
@@ -3171,8 +3116,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.0",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
+                    pipelines: [],
                     policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { enforce: serverPolicy.enforce, review: serverPolicy.review } },
                   },
@@ -3308,7 +3252,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const regPolicy = {
         version: 1,
         enforce: true,
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
       };
@@ -3336,8 +3280,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.0",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
+                    pipelines: [],
                     policy: { ok: true, source: "repo", path: "/home/dev/owlgate/.owlgate/policy.yaml", layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/home/dev/owlgate/.owlgate/policy.yaml" }, fieldSources: { "review.max_rounds": "repo" }, hashes: { global: "GH1", repo: regHash }, policy: regPolicy },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "GH1", hashes: { global: "GH1", repo: null }, layer: { review: { max_rounds: 6 } } },
                   },
@@ -3483,21 +3426,21 @@ if (args[0] === "worktree" && args[1] === "list") {
         throw new Error(`unexpected call: ${method}`);
       },
     };
-    const fromHostProjects = await listPairedEnvReposAsync("Gcp", "orca", async () => ({}), {
+    const fromHostProjects = (await listPairedEnvReposWithMetaAsync("Gcp", "orca", async () => ({}), {
       hostApi: hostApiWithProjects,
       runtimeId: "rt-gcp",
-    });
+    })).repos;
     expect(fromHostProjects).toEqual([
       { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
       { path: "/home/dev/workspace/owlgate", name: "owlgate" },
     ]);
-    await listPairedEnvReposAsync("Gcp", "orca", async () => ({}), {
+    await listPairedEnvReposWithMetaAsync("Gcp", "orca", async () => ({}), {
       hostApi: hostApiWithProjects,
       runtimeId: "rt-gcp",
     });
     expect(projectListCalls).toBe(1);
 
-    const fromCliSetups = await listPairedEnvReposAsync(
+    const fromCliSetups = (await listPairedEnvReposWithMetaAsync(
       "Gcp",
       "orca",
       async (_bin, args) => {
@@ -3515,14 +3458,14 @@ if (args[0] === "worktree" && args[1] === "list") {
         }
         throw new Error(`unexpected cli: ${args.join(" ")}`);
       },
-    );
+    )).repos;
     expect(fromCliSetups).toEqual([
       { path: "/home/dev/workspace/matrix-script", name: "matrix-script" },
       { path: "/home/dev/workspace/owlgate", name: "owlgate" },
     ]);
 
     clearOrcaEnvCaches();
-    const fromCollapsedWts = await listPairedEnvReposAsync(
+    const fromCollapsedWts = (await listPairedEnvReposWithMetaAsync(
       "Gcp",
       "orca",
       async (_bin, args) => {
@@ -3538,7 +3481,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           },
         };
       },
-    );
+    )).repos;
     expect(fromCollapsedWts).toEqual([
       {
         path: "/home/dev/workspace/matrix-script",
@@ -3627,7 +3570,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                 oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
                 reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
               },
-              review: { reviewer_family: "prefer_cross" },
+              cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
               rules: [{ default: null, then: { action: "review" } }],
             },
           },
@@ -3850,7 +3793,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
         },
-        review: { reviewer_family: "prefer_cross" },
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         rules: [{ default: null, then: { action: "review" } }],
       },
     };
@@ -4229,7 +4172,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
         },
-        review: { reviewer_family: "prefer_cross" },
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         rules: [{ default: null, then: { action: "review" } }],
       },
     };
@@ -4648,6 +4591,9 @@ if (args[0] === "worktree" && args[1] === "list") {
           resolveRuntimeId: () => "rt-gcp",
           runRemote: async (_env, args) => {
             if (args[0] === "config" && args[1] === "path") {
+              const reqIdx = args.indexOf("--repo-root");
+              const reqPath = reqIdx >= 0 ? args[reqIdx + 1] : "";
+              const reportedRoot = reqPath === "/projects/app/docs" ? "/projects/app" : reqPath;
               return {
                 ok: true as const,
                 output: {
@@ -4655,7 +4601,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                   ok: true,
                   command: "config",
                   protocol_version: 1 as const,
-                  data: { scope: "repo", path: "/projects/app/.owlgate/policy.yaml", exists: true },
+                  data: { scope: "repo", repoRoot: reportedRoot, path: "/projects/app/.owlgate/policy.yaml", exists: true },
                 },
               };
             }
@@ -4699,7 +4645,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                 oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
                 reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
               },
-              review: { reviewer_family: "prefer_cross" },
+              cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
               rules: [{ default: null, then: { action: "review" } }],
             },
           },
@@ -5185,7 +5131,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
         },
-        review: { reviewer_family: "prefer_cross" },
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         rules: [{ default: null, then: { action: "review" } }],
       };
       const fakeWorker = createFakeOrca({ workspaces: [{ id: "ws-loc", path: tmpDir, hostId: "local" }] });
@@ -5333,7 +5279,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let gPolicy = {
         version: 1,
         enforce: true,
-        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
       };
@@ -5366,8 +5312,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.1",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
+                    pipelines: [],
                     policy: {
                       ok: true,
                       source: "repo",
@@ -5889,9 +5834,8 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.1",
                     presence: "online",
                     paused: false,
-                    reviewers: [],
-                    oracles: [],
-                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: nhServerHash, repo: null }, policy: { version: 1, enforce: true, review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                    pipelines: [],
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: nhServerHash, repo: null }, policy: { version: 1, enforce: true, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { enforce: true } },
                   },
                 },
@@ -5987,7 +5931,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             policy: {
               version: 1,
               enforce: effEnforce,
-              review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 9, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+              review: { arbitrate_after: 3, max_rounds: 9, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
               roles: { oracle: [], reviewer: [] },
               rules: [{ default: null, then: { action: "review" } }],
             },
@@ -6008,7 +5952,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             policy: {
               version: 1,
               enforce: effEnforce,
-              review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+              review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
               roles: { oracle: [], reviewer: repoBReviewerRole },
               rules: [{ default: null, then: { action: "review" } }],
             },
@@ -6028,7 +5972,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           policy: {
             version: 1,
             enforce: effEnforce,
-            review: { reviewer_family: "prefer_cross", arbitrate_after: 2, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+            review: { arbitrate_after: 2, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
             roles: { oracle: [], reviewer: repoCReviewerRole },
             rules: [{ default: null, then: { action: "review" } }],
           },
@@ -6133,7 +6077,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       policy: {
                         version: 1,
                         enforce: pairedGlobalEnforce ?? true,
-                        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+                        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
                         roles: { oracle: [], reviewer: [] },
                         rules: [{ default: null, then: { action: "review" } }],
                       },
@@ -6180,7 +6124,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     policy: {
                       version: 1,
                       enforce: true,
-                      review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+                      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
                       roles: { oracle: [], reviewer: [] },
                       rules: [{ default: null, then: { action: "review" } }],
                     },
@@ -6308,7 +6252,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         version: 1,
         enforce: repoAEnforce ?? globalEnforce,
         review: {
-          reviewer_family: repoARevFam,
           arbitrate_after: 3,
           max_rounds: repoAMaxRounds,
           rotate_after_rounds: 3,
@@ -6324,7 +6267,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         version: 1,
         enforce: globalEnforce,
         review: {
-          reviewer_family: "prefer_cross",
           arbitrate_after: 3,
           max_rounds: 6,
           rotate_after_rounds: 3,
@@ -6696,7 +6638,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           version: 1,
           enforce: isB ? (repoBEnforceOverride ?? globalEnforce) : globalEnforce,
           review: {
-            reviewer_family: "prefer_cross",
             arbitrate_after: 3,
             max_rounds: 6,
             rotate_after_rounds: 3,
@@ -6950,22 +6891,47 @@ if (args[0] === "worktree" && args[1] === "list") {
                 command: "status",
                 protocol_version: 1,
                 data: {
-                  cliVersion: "1.10.2",
+                  cliVersion: "1.11.0",
                   presence: "online",
                   paused: false,
-                  reviewers: [
+                  pipelines: [
                     {
-                      caseId: "rev-host-1",
+                      worktreePath: "/gcp/repoA",
                       repo: "owner/repo",
                       branch: "main",
-                      worktreePath: "/gcp/repoA",
-                      status: "pass",
-                      round: 1,
-                      startedAt: new Date(nowMs).toISOString(),
                       updatedAt: new Date(nowMs).toISOString(),
+                      state: "pass",
+                      totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 },
+                      steps: [
+                        {
+                          key: "rev-host-1#1",
+                          caseId: "rev-host-1",
+                          role: "reviewer",
+                          kind: "review",
+                          label: "审查 R1",
+                          round: 1,
+                          agent: "codex",
+                          model: "gpt-6.2-astra",
+                          effort: "high",
+                          family: "openai",
+                          startedAt: new Date(nowMs).toISOString(),
+                          endedAt: new Date(nowMs).toISOString(),
+                          durationMs: null,
+                          tokens: null,
+                          verdict: "pass",
+                          conclusion: "PASS",
+                          summary: null,
+                          trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null },
+                          raised: [],
+                          resolved: [],
+                          sessionId: null,
+                          terminalHandle: null,
+                          sessionAlive: false,
+                        },
+                      ],
+                      findings: [],
                     },
                   ],
-                  oracles: [],
                   policy: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", !isB),
                   globalPolicy: {
                     ok: true,
@@ -7058,9 +7024,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       for (let i = 0; i < 24; i += 1) await Promise.resolve();
 
       expect(repairCalls).toBe(1);
-      expect(deletedKeys).toEqual(
-        expect.arrayContaining(["diagnostics:logs", "knownHosts", "host", "snapshot:local", "snapshot:env:Gcp", "models:env:Gcp"]),
-      );
       for (const keep of ["activeHost", "panelTab", "settingsTab", "settingsScope", "followWorkspace", "listScope", "panel.snapshot"]) {
         expect(storage.has(keep)).toBe(true);
       }
@@ -7077,7 +7040,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(snapB.repoRoot).toBe("/gcp/repoB");
       expect(snapB.policy.hashes?.repo).toBe("HASH-B");
       expect(snapB.policy.hashes?.repo).not.toBe("HASH-A");
-      expect(snapB.reviewers).toHaveLength(1);
+      expect(snapB.pipelines).toHaveLength(1);
 
       const cachedRepoB = (await handlers.get("v1.snapshot")!({
         hostId: "env:Gcp",
@@ -7136,9 +7099,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(1);
 
       const diagSetsBefore = storageSetCounts.get("diagnosticLogs") ?? 0;
-      await handlers.get("diagnostics.record")!({ level: "info", event: "e1", detail: "d1" });
-      await handlers.get("diagnostics.record")!({ level: "info", event: "e2", detail: "d2" });
-      await handlers.get("diagnostics.record")!({ level: "info", event: "e3", detail: "d3" });
+      await handlers.get("v1.ping")!({ hostId: "local" });
+      await handlers.get("v1.ping")!({ hostId: "local" });
+      await handlers.get("v1.ping")!({ hostId: "local" });
       expect(storageSetCounts.get("diagnosticLogs") ?? 0).toBe(diagSetsBefore);
       await deactivate();
       expect(storageSetCounts.get("diagnosticLogs") ?? 0).toBe(diagSetsBefore + 1);
@@ -7322,6 +7285,78 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
     } finally {
       await clearSyncTerminals({ deactivate: false }).catch(() => {});
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rev-9d6941dc F4: worker discards persisted v1.11 snapshotCache:v1 and scopedPolicyCache:v1 entries missing crossFamily (in policy or globalPolicy)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-worker-f4-"));
+    try {
+      const legacyPol = {
+        source: "default",
+        path: "",
+        enforce: true,
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [],
+        reviewerCandidates: [],
+        rules: [],
+      };
+      const validPol = { ...legacyPol, crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" } };
+      const storage = new Map<string, unknown>([
+        [
+          "snapshotCache:v1",
+          {
+            "env:BadPol": {
+              hostId: "env:BadPol",
+              refreshedAt: new Date().toISOString(),
+              hosts: [],
+              repos: [],
+              pipelines: [],
+              policy: legacyPol,
+            },
+            "env:BadGlobal": {
+              hostId: "env:BadGlobal",
+              refreshedAt: new Date().toISOString(),
+              hosts: [],
+              repos: [],
+              pipelines: [],
+              policy: validPol,
+              globalPolicy: legacyPol,
+            },
+          },
+        ],
+        [
+          "scopedPolicyCache:v1",
+          {
+            "env:BadPol": { global: { policy: legacyPol, fetchedAtMs: Date.now() } },
+          },
+        ],
+      ]);
+      const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const orca: OrcaWorkerApi = {
+        log: () => {},
+        host: { call: async () => ({ workspaces: [], projects: [], activeWorkspaceId: null }) },
+        panels: {
+          handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: () => {},
+        },
+        hooks: { on: () => {} },
+        storage: {
+          get: async (k) => storage.get(k),
+          set: async (k, v) => { storage.set(k, v); },
+        },
+      };
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local", platform: "linux" }] }),
+        listInstalledAgents: async () => [],
+      })(orca);
+
+      expect(await handlers.get("v1.snapshot")!({ hostId: "env:BadPol", cachedOnly: true })).toBeNull();
+      expect(await handlers.get("v1.snapshot")!({ hostId: "env:BadGlobal", cachedOnly: true })).toBeNull();
+      const badScoped = (await handlers.get("v1.config.show")!({ hostId: "env:BadPol", scope: "global", cachedOnly: true })) as { cached?: boolean; policy?: unknown } | null;
+      expect(badScoped?.cached ?? false).toBe(false);
+    } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });

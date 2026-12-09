@@ -40,7 +40,8 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
         repoRoot: repo,
         scope: "global",
         patch: {
-          review: { reviewer_family: "require_cross", max_rounds: 8 },
+          cross_family: { reviewer: "require_cross" },
+          review: { max_rounds: 8 },
           roles: {
             oracle: [
               { agent: "claude", model: "claude-opus-5-5", effort: "xhigh", enabled: false },
@@ -104,13 +105,13 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
       expect(badGlobalRules.ok).toBe(false);
       if (!badGlobalRules.ok) expect(badGlobalRules.code).toBe("GATE_RELAXATION_FORBIDDEN");
 
-      const legacyUpdate = applyPolicyPatch({
+      const cfUpdate = applyPolicyPatch({
         scope: "global",
-        patch: { review: { reviewer_family: "any" } },
+        patch: { cross_family: { reviewer: "any" } },
         env,
       });
-      expect(legacyUpdate.ok).toBe(true);
-      if (legacyUpdate.ok) expect(legacyUpdate.policy.cross_family?.reviewer).toBe("any");
+      expect(cfUpdate.ok).toBe(true);
+      if (cfUpdate.ok) expect(cfUpdate.policy.cross_family?.reviewer).toBe("any");
 
       const badType = applyPolicyPatch({ scope: "global", patch: { enforce: "bad" }, env });
       expect(badType.ok).toBe(false);
@@ -158,18 +159,18 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
         expect(promSection.policy.review?.max_rounds).toBe(4);
       }
 
-      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.reviewer_family", value: "require_cross", env }).ok).toBe(true);
-      const unsetLegacy = unsetPolicyKeys({ repoRoot: repo, scope: "repo", keys: ["review.reviewer_family"], env });
-      expect(unsetLegacy.ok).toBe(true);
-      if (unsetLegacy.ok) {
-        expect(unsetLegacy.layer.cross_family?.reviewer).toBeUndefined();
+      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "cross_family.reviewer", value: "require_cross", env }).ok).toBe(true);
+      const unsetCf = unsetPolicyKeys({ repoRoot: repo, scope: "repo", keys: ["cross_family.reviewer"], env });
+      expect(unsetCf.ok).toBe(true);
+      if (unsetCf.ok) {
+        expect(unsetCf.layer.cross_family?.reviewer).toBeUndefined();
       }
-      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.reviewer_family", value: "any", env }).ok).toBe(true);
-      const promLegacy = promotePolicyKeys({ repoRoot: repo, keys: ["review.reviewer_family"], env });
-      expect(promLegacy.ok).toBe(true);
-      if (promLegacy.ok) {
-        expect(promLegacy.promotedKeys).toEqual(["cross_family.reviewer"]);
-        expect(promLegacy.policy.cross_family?.reviewer).toBe("any");
+      expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "cross_family.reviewer", value: "any", env }).ok).toBe(true);
+      const promCf = promotePolicyKeys({ repoRoot: repo, keys: ["cross_family.reviewer"], env });
+      expect(promCf.ok).toBe(true);
+      if (promCf.ok) {
+        expect(promCf.promotedKeys).toEqual(["cross_family.reviewer"]);
+        expect(promCf.policy.cross_family?.reviewer).toBe("any");
       }
 
       expect(setPolicyKey({ repoRoot: repo, scope: "repo", key: "review.max_rounds", value: 7, env }).ok).toBe(true);
@@ -240,7 +241,7 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
       const f10Env = { OWLGATE_GLOBAL_POLICY_PATH: f10Global };
       writeFileSync(
         join(repoF10, ".owlgate", "policy.yaml"),
-        "cross_family:\n  reviewer: prefer_cross\nreview:\n  reviewer_family: require_cross\n",
+        "cross_family:\n  reviewer: prefer_cross\n",
         "utf8",
       );
       const beforeF10 = loadPolicy(repoF10, { env: f10Env });
@@ -254,7 +255,7 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
 
       writeFileSync(
         join(repoF10, ".owlgate", "policy.yaml"),
-        "cross_family:\n  reviewer: any\nreview:\n  max_rounds: 5\n  reviewer_family: require_cross\n",
+        "cross_family:\n  reviewer: any\nreview:\n  max_rounds: 5\n",
         "utf8",
       );
       const promBoth = promotePolicyKeys({ repoRoot: repoF10, keys: ["review", "cross_family"], env: f10Env });

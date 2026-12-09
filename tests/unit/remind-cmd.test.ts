@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
-import { isActiveWorkerTerminalInDb, readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
+import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 
@@ -37,7 +37,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       const stateDir = join(tmp, "state");
 
       expect(readRemindDbState(dbPath, {})).toBeNull();
-      expect(isActiveWorkerTerminalInDb(dbPath, "term-1", Date.now(), 60_000)).toBe(false);
       expect(existsSync(dbPath)).toBe(false);
 
       const res = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
