@@ -947,12 +947,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           }
         }
 
-        // Step 5: Unique normalized path lookup (never misattributes colliding local/Mini paths)
-        if (normRawPath) {
-          const uniqueOwner = indexByPath.get(normRawPath);
-          if (uniqueOwner) {
+        // Step 5: Explicit remote host prefix in workspaceId (`host|wsId` or `host::path`),
+        // before path-based fallback so a colliding local path never overrides an explicit remote host.
+        const explicitHostCandidate =
+          (wsId.includes("|") ? wsId.slice(0, wsId.indexOf("|")).trim() : null) || parsedRepoId;
+        if (explicitHostCandidate) {
+          const hostEntries = opts.preloadedHosts ?? (await loadHostEntries());
+          const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate, hostEntries);
+          if (resolvedHost !== "local") {
             return recordResolved({
-              hostId: uniqueOwner,
+              hostId: resolvedHost,
               workspaceId: wsId,
               repoRoot: parsedRawPath,
               ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),
@@ -961,14 +965,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           }
         }
 
-        // Step 6: Legacy host|wsId prefix format
-        if (wsId.includes("|")) {
-          const hostEntries = opts.preloadedHosts ?? (await loadHostEntries());
-          const prefix = wsId.slice(0, wsId.indexOf("|"));
-          const resolvedHost = canonicalizeWorkspaceHost(prefix, hostEntries);
-          if (resolvedHost !== "local") {
+        // Step 6: Unique normalized path lookup (never misattributes colliding local/Mini paths)
+        if (normRawPath) {
+          const uniqueOwner = indexByPath.get(normRawPath);
+          if (uniqueOwner) {
             return recordResolved({
-              hostId: resolvedHost,
+              hostId: uniqueOwner,
               workspaceId: wsId,
               repoRoot: parsedRawPath,
               ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),

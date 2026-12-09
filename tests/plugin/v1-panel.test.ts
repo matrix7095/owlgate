@@ -5392,4 +5392,171 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(pauseSwitch.props["checked"]).toBe(false);
     expect(presenceSelect.props["value"]).toBe("online");
   });
+
+  it("rev-53f50e57 F1: preserves explicit remote host prefix (env:Gcp|id::path and env:Gcp::path) over colliding local /srv/app across v1.workspaceHost, workspace.changed, v1.snapshot, and subsequent panel writes", async () => {
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-rev53f5-")));
+    const dbPath = join(tmpDir, "v1.sqlite");
+    const store = new SqliteV1Store(dbPath);
+    try {
+      for (const remoteWsId of ["env:Gcp|new-id::/srv/app", "env:Gcp::/srv/app"]) {
+        const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+        const workerEvents = new Map<string, () => Promise<void>>();
+        const workerStorage = new Map<string, unknown>();
+        const remoteCmdLog: string[][] = [];
+        let focusedWsId = "local-id::/srv/app";
+        let emitToPanel: ((event: string, payload: unknown) => void) | null = null;
+        const postedEvents: Array<{ event: string; payload: unknown }> = [];
+
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+            ],
+          }),
+          remoteOps: {
+            listWorktrees: async () => [{ id: "gcp-old::/elsewhere", repoId: "gcp-old", path: "/elsewhere" }],
+            listRepos: async () => [
+              { path: "/elsewhere", name: "elsewhere" },
+              { path: "/srv/app", name: "app" },
+            ],
+            runRemote: async (_env, args) => {
+              remoteCmdLog.push([...args]);
+              if (args[0] === "status") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "status",
+                    protocol_version: 1,
+                    data: {
+                      cliVersion: "1.9.1",
+                      presence: "online",
+                      paused: false,
+                      reviewers: [],
+                      oracles: [],
+                      policy: {
+                        ok: true,
+                        source: "global",
+                        path: "/home/dev/.config/owlgate/policy.yaml",
+                        hashes: { global: "GH1", repo: null },
+                        policy: {
+                          version: 1,
+                          enforce: true,
+                          review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+                          roles: { oracle: [], reviewer: [] },
+                          rules: [{ default: null, then: { action: "review" } }],
+                        },
+                      },
+                    },
+                  },
+                };
+              }
+              if (args[0] === "pause" || args[0] === "resume") {
+                return { ok: true, output: { schema_version: 1, ok: true, command: args[0], protocol_version: 1, data: { paused: args[0] === "pause" } } };
+              }
+              return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+            },
+          },
+        })({
+          log: () => {},
+          host: {
+            call: async (method) => {
+              if (method === "workspace.readContext") return { workspaceId: focusedWsId, displayName: "app" };
+              if (method === "workspace.list") {
+                return {
+                  workspaces: [
+                    { hostId: "local", id: "local-first::/srv/other-local", path: "/srv/other-local" },
+                    { hostId: "local", id: "local-id::/srv/app", path: "/srv/app" },
+                  ],
+                };
+              }
+              return null;
+            },
+          },
+          panels: {
+            handle: (m, fn) => { workerHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+            post: (event, payload) => {
+              postedEvents.push({ event, payload });
+              emitToPanel?.(event, payload);
+            },
+          },
+          hooks: { on: () => {} },
+          events: { on: (ev, fn) => { workerEvents.set(ev, fn as () => Promise<void>); } },
+          storage: {
+            get: async (k) => workerStorage.get(k) ?? null,
+            set: async (k, v) => { workerStorage.set(k, v); },
+          },
+        });
+
+        const flush = async () => {
+          for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+        };
+        await flush();
+
+        // 1. Direct v1.workspaceHost query while focused on explicit remote ID at colliding /srv/app
+        focusedWsId = remoteWsId;
+        const directRes = (await workerHandlers.get("v1.workspaceHost")!({})) as { hostId: string | null; repoRoot: string | null };
+        expect(directRes.hostId).toBe("env:Gcp");
+        expect(directRes.repoRoot).toBe("/srv/app");
+
+        // 2. v1.snapshot resolver: local falls back to its first repo (NOT misadopting remote /srv/app), while env:Gcp adopts focused /srv/app!
+        const localSnap = (await workerHandlers.get("v1.snapshot")!({ hostId: "local" })) as V1PanelSnapshot;
+        expect(localSnap.hostId).toBe("local");
+        expect(localSnap.repoRoot).toBe("/srv/other-local");
+        const gcpSnap = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp" })) as V1PanelSnapshot;
+        expect(gcpSnap.hostId).toBe("env:Gcp");
+        expect(gcpSnap.repoRoot).toBe("/srv/app");
+
+        // 3. Full panel integration: start on local, switch sidebar to explicit remote ID -> workspace.changed emits env:Gcp -> panel switches to env:Gcp and subsequent pause write targets env:Gcp!
+        focusedWsId = "local-id::/srv/app";
+        const forward = (method: string) => async (payload?: unknown) => {
+          const fn = workerHandlers.get(method);
+          return fn ? fn(payload) : null;
+        };
+        const h = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": forward("v1.workspaceHost"),
+            "v1.activeHost.set": forward("v1.activeHost.set"),
+            "v1.snapshot": forward("v1.snapshot"),
+            "v1.pause.set": forward("v1.pause.set"),
+            "v1.models.list": forward("v1.models.list"),
+          },
+          { initialStorage: { followWorkspace: true } },
+        );
+        emitToPanel = (event, payload) => h.emit(event, payload);
+        h.setup({ subscriptions: [] });
+        await flush();
+        expect(h.atoms.get("activeHost")?.value).toBe("local");
+
+        postedEvents.length = 0;
+        remoteCmdLog.length = 0;
+        focusedWsId = remoteWsId;
+        await workerEvents.get("workspace.changed")!();
+        await flush();
+        // Wait past 600ms auto-follow debounce so env:Gcp live snapshot settles
+        await new Promise((r) => setTimeout(r, 650));
+        await flush();
+
+        const wsChangedEv = postedEvents.find((e) => e.event === "v1.workspaceHost.changed")?.payload as { hostId?: string; repoRoot?: string } | undefined;
+        expect(wsChangedEv?.hostId).toBe("env:Gcp");
+        expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
+
+        // Trigger a panel write (pause dispatch) and confirm it targets env:Gcp (NOT local SQLite)
+        const pauseBtn = findNodes(
+          h.Panel(),
+          (n) => n.type === "IconButton" && n.props["label"] === "暂停派发",
+        )[0]!;
+        (pauseBtn.props["onPress"] as () => void)();
+        await flush();
+        expect(remoteCmdLog.some((cmd) => cmd[0] === "pause")).toBe(true);
+        expect(store.getSetting("paused")).not.toBe("1");
+      }
+    } finally {
+      store.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
