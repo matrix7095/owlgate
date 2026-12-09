@@ -337,4 +337,293 @@ describe("buildWorktreePipelines", () => {
     expect(legacy[0]!.totals.open).toBe(1);
     expect(legacy[0]!.findings).toEqual([]);
   });
+
+  it("keeps round history separate from gate outcomes across capped BLOCK, soft-landed REVISE, arbitration rulings, retries, and legacy rows", () => {
+    const cappedReview = mkCase({
+      caseId: "rev-cap",
+      role: "reviewer",
+      kind: "review",
+      status: "human",
+      round: 2,
+      worktreePath: "/repo/wt-cap",
+      updatedAt: "2026-12-08T05:10:00.000Z",
+    });
+    const capPipelines = buildWorktreePipelines([
+      {
+        caseRecord: cappedReview,
+        rounds: [
+          mkRound({
+            caseId: "rev-cap",
+            round: 1,
+            startedAt: "2026-12-08T05:00:00.000Z",
+            endedAt: "2026-12-08T05:04:00.000Z",
+            result: JSON.stringify({ verdict: "BLOCK", summary: "R1 阻断" }),
+          }),
+          mkRound({
+            caseId: "rev-cap",
+            round: 2,
+            startedAt: "2026-12-08T05:05:00.000Z",
+            endedAt: "2026-12-08T05:10:00.000Z",
+            result: JSON.stringify({ verdict: "BLOCK", summary: "达到轮次上限" }),
+          }),
+        ],
+        findings: [],
+      },
+    ]);
+    expect(capPipelines[0]!.state).toBe("human");
+    expect(capPipelines[0]!.steps.map((s) => s.verdict)).toEqual(["human", "block"]);
+
+    const softPlan = mkCase({
+      caseId: "plan-soft",
+      role: "oracle",
+      kind: "plan",
+      status: "approve",
+      round: 2,
+      worktreePath: "/repo/wt-soft",
+      updatedAt: "2026-12-08T05:20:00.000Z",
+    });
+    const softPipelines = buildWorktreePipelines([
+      {
+        caseRecord: softPlan,
+        rounds: [
+          mkRound({
+            caseId: "plan-soft",
+            round: 1,
+            startedAt: "2026-12-08T05:12:00.000Z",
+            endedAt: "2026-12-08T05:15:00.000Z",
+            result: JSON.stringify({ result: "REVISE", summary: "需补充边界" }),
+          }),
+          mkRound({
+            caseId: "plan-soft",
+            round: 2,
+            startedAt: "2026-12-08T05:16:00.000Z",
+            endedAt: "2026-12-08T05:20:00.000Z",
+            result: JSON.stringify({ result: "REVISE", effective_result: "APPROVE", soft_landed: true, summary: "软着陆批准" }),
+          }),
+        ],
+        findings: [],
+      },
+    ]);
+    expect(softPipelines[0]!.state).toBe("pass");
+    expect(softPipelines[0]!.steps[0]!.verdict).toBe("approve");
+    expect(softPipelines[0]!.steps[0]!.conclusion).toBe("APPROVE");
+    expect(softPipelines[0]!.steps[1]!.verdict).toBe("revise");
+
+    const buildArbScenario = (reviewStatus: "block" | "human" | "pass") => {
+      const rev = mkCase({
+        caseId: `rev-arb-${reviewStatus}`,
+        role: "reviewer",
+        kind: "review",
+        status: reviewStatus,
+        round: 3,
+        worktreePath: `/repo/wt-arb-${reviewStatus}`,
+        updatedAt: "2026-12-08T05:35:00.000Z",
+      });
+      const arb = mkCase({
+        caseId: `arb-${reviewStatus}`,
+        role: "oracle",
+        kind: "arbitrate",
+        status: "decided",
+        round: 1,
+        planPath: rev.caseId,
+        worktreePath: rev.worktreePath,
+        updatedAt: "2026-12-08T05:35:00.000Z",
+      });
+      return buildWorktreePipelines([
+        {
+          caseRecord: rev,
+          rounds: [
+            mkRound({
+              caseId: rev.caseId,
+              round: 3,
+              startedAt: "2026-12-08T05:25:00.000Z",
+              endedAt: "2026-12-08T05:30:00.000Z",
+              result: JSON.stringify({ verdict: "BLOCK", summary: "仍有一项争议" }),
+            }),
+          ],
+          findings: [
+            mkFinding({
+              caseId: rev.caseId,
+              findingId: "F1",
+              claim: "仲裁测试问题",
+              status: reviewStatus === "pass" ? "overruled" : "upheld",
+              dispute: "作者提出争议",
+              rulingReason: reviewStatus === "pass" ? "驳回问题" : "维持问题",
+            }),
+          ],
+        },
+        {
+          caseRecord: arb,
+          rounds: [
+            mkRound({
+              caseId: arb.caseId,
+              round: 1,
+              reason: `Oracle arbitration for ${rev.caseId}`,
+              startedAt: "2026-12-08T05:31:00.000Z",
+              endedAt: "2026-12-08T05:35:00.000Z",
+              result: JSON.stringify({
+                result: "RULED",
+                rulings: [{ finding_id: "F1", ruling: reviewStatus === "pass" ? "overruled" : "upheld", reason: "裁决结论" }],
+              }),
+            }),
+          ],
+          findings: [],
+        },
+      ])[0]!;
+    };
+
+    const upheldPipe = buildArbScenario("block");
+    expect(upheldPipe.state).toBe("blocked");
+    expect(upheldPipe.steps[0]!.verdict).toBe("ruled");
+    expect(upheldPipe.steps[0]!.targetCaseId).toBe("rev-arb-block");
+    expect(upheldPipe.steps[0]!.ruledFindingIds).toEqual(["F1"]);
+    expect(upheldPipe.steps[1]!.verdict).toBe("block");
+
+    const escalatedPipe = buildArbScenario("human");
+    expect(escalatedPipe.state).toBe("human");
+    expect(escalatedPipe.steps[0]!.verdict).toBe("ruled");
+    expect(escalatedPipe.steps[1]!.verdict).toBe("block");
+
+    const overruledPipe = buildArbScenario("pass");
+    expect(overruledPipe.state).toBe("pass");
+    expect(overruledPipe.steps[0]!.verdict).toBe("ruled");
+    expect(overruledPipe.steps[1]!.verdict).toBe("block");
+
+    // Older completed error followed by subsequent successful retry
+    const retryPipe = buildWorktreePipelines([
+      {
+        caseRecord: mkCase({
+          caseId: "rev-err-old",
+          role: "reviewer",
+          kind: "review",
+          status: "error",
+          round: 1,
+          worktreePath: "/repo/wt-retry",
+          updatedAt: "2026-12-08T06:00:00.000Z",
+        }),
+        rounds: [
+          mkRound({
+            caseId: "rev-err-old",
+            round: 1,
+            startedAt: "2026-12-08T05:59:00.000Z",
+            endedAt: "2026-12-08T06:00:00.000Z",
+            result: JSON.stringify({ verdict: "ERROR", summary: "超时" }),
+          }),
+        ],
+        findings: [],
+      },
+      {
+        caseRecord: mkCase({
+          caseId: "rev-pass-new",
+          role: "reviewer",
+          kind: "review",
+          status: "pass",
+          round: 2,
+          worktreePath: "/repo/wt-retry",
+          updatedAt: "2026-12-08T06:05:00.000Z",
+        }),
+        rounds: [
+          mkRound({
+            caseId: "rev-pass-new",
+            round: 1,
+            startedAt: "2026-12-08T06:01:00.000Z",
+            endedAt: "2026-12-08T06:02:00.000Z",
+            result: JSON.stringify({ verdict: "ERROR", summary: "首轮失败" }),
+          }),
+          mkRound({
+            caseId: "rev-pass-new",
+            round: 2,
+            startedAt: "2026-12-08T06:03:00.000Z",
+            endedAt: "2026-12-08T06:05:00.000Z",
+            result: JSON.stringify({ verdict: "PASS", summary: "重试通过" }),
+          }),
+        ],
+        findings: [],
+      },
+    ])[0]!;
+    expect(retryPipe.state).toBe("pass");
+
+    // Legacy CLI group summaries stay consistent with case statuses
+    const legacyUpheld = buildLegacyPipelinesFromRows(
+      [
+        {
+          caseId: "rev-l1",
+          repo: "matrix7095/owlgate",
+          branch: "fix/l1",
+          worktreePath: "/remote/wt-arb",
+          status: "block",
+          round: 3,
+          agent: "codex",
+          modelLabel: "codex/gpt-6.2-astra",
+          totalTokens: null,
+          startedAt: "2026-12-08T07:00:00.000Z",
+          updatedAt: "2026-12-08T07:05:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+          openFindings: 1,
+        },
+      ],
+      [
+        {
+          caseId: "arb-l1",
+          repo: "matrix7095/owlgate",
+          worktreePath: "/remote/wt-arb",
+          status: "decided",
+          round: 1,
+          kind: "arbitrate",
+          title: "仲裁 rev-l1",
+          conclusion: "RULED",
+          agent: "claude",
+          modelLabel: "claude/claude-opus-5-5",
+          totalTokens: null,
+          startedAt: "2026-12-08T07:06:00.000Z",
+          updatedAt: "2026-12-08T07:08:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+        },
+      ],
+    );
+    expect(legacyUpheld[0]!.state).toBe("blocked");
+
+    const legacyRetry = buildLegacyPipelinesFromRows(
+      [
+        {
+          caseId: "rev-le1",
+          repo: "matrix7095/owlgate",
+          branch: "fix/l2",
+          worktreePath: "/remote/wt-retry",
+          status: "error",
+          round: 1,
+          agent: "codex",
+          modelLabel: "codex/gpt-6.2-astra",
+          totalTokens: null,
+          startedAt: "2026-12-08T07:00:00.000Z",
+          updatedAt: "2026-12-08T07:01:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+        },
+        {
+          caseId: "rev-le2",
+          repo: "matrix7095/owlgate",
+          branch: "fix/l2",
+          worktreePath: "/remote/wt-retry",
+          status: "pass",
+          round: 1,
+          agent: "codex",
+          modelLabel: "codex/gpt-6.2-astra",
+          totalTokens: null,
+          startedAt: "2026-12-08T07:02:00.000Z",
+          updatedAt: "2026-12-08T07:05:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+        },
+      ],
+      [],
+    );
+    expect(legacyRetry[0]!.state).toBe("pass");
+  });
 });

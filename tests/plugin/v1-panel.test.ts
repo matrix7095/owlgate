@@ -9,7 +9,7 @@ import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { formatModelCatalogWarning } from "../../src/apps/plugin/orca-env.js";
+import { formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
 import { formatPolicyRuleZh } from "../../src/apps/plugin/policy-format.js";
 import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
 import {
@@ -93,6 +93,13 @@ function selectMainTab(tree: unknown, value: "timeline" | "reviewer" | "oracle" 
 }
 
 function selectSettingsScope(tree: unknown, target: "__global__" | "repo"): void {
+  if (target === "repo") {
+    const switchBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n).startsWith("切换到 "))[0];
+    if (switchBtn) {
+      (switchBtn.props["onPress"] as () => void)();
+      return;
+    }
+  }
   const btn = findNodes(
     tree,
     (n) =>
@@ -8514,5 +8521,816 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("F1: keeps Settings repo label aligned with Save and unset targets across dirty drafts and Timeline workspace switches on local and paired hosts", async () => {
+    const flush = async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    };
+    const mkPol = (repoPath: string, hasOverride: boolean): PolicySummaryView => ({
+      source: hasOverride ? "repo" : "global",
+      path: hasOverride ? `${repoPath}/.owlgate/policy.yaml` : "/home/.config/owlgate/policy.yaml",
+      enforce: true,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: 6,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 10,
+      },
+      rules: [],
+      layers: { global: "/home/.config/owlgate/policy.yaml", repo: hasOverride ? `${repoPath}/.owlgate/policy.yaml` : null },
+      fieldSources: {
+        enforce: hasOverride ? "repo" : "global",
+        "roles.reviewer": "global",
+        "roles.oracle": "global",
+      },
+      hashes: { global: "h-g", repo: hasOverride ? `h-${repoPath}` : null },
+    });
+
+    for (const hostId of ["local", "env:Gcp"] as const) {
+      const saveReqs: Array<{ hostId: string | undefined; repoRoot: string | undefined }> = [];
+      const unsetReqs: Array<{ hostId: string | undefined; repoRoot: string | undefined }> = [];
+      const polByRepo: Record<string, PolicySummaryView> = {
+        "/repo-ov": mkPol("/repo-ov", true),
+        "/repo-plain": mkPol("/repo-plain", true),
+      };
+      const snap: V1PanelSnapshot = {
+        hostId,
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+        ],
+        repos: [
+          { path: "/repo-ov", name: "overridden", hasOverride: true },
+          { path: "/repo-plain", name: "plain", hasOverride: true },
+        ],
+        repoRoot: "/repo-ov",
+        pluginVersion: "1.10.5",
+        cliVersion: "1.10.5",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        localCliPath: hostId === "local" ? "/usr/local/bin/owlgate" : null,
+        connection: hostId === "local" ? "本机 CLI" : "配对环境 Gcp",
+        presence: "online",
+        paused: false,
+        reviewers: [],
+        oracles: [],
+        pipelines: [],
+        policy: polByRepo["/repo-ov"]!,
+        globalPolicy: mkPol("/repo-ov", false),
+        refreshedAt: "2026-12-08T02:30:00.000Z",
+      };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId,
+            workspaceId: `${hostId}::/repo-ov`,
+            repoRoot: "/repo-ov",
+            worktreePath: "/repo-ov",
+            displayName: "overridden",
+          }),
+          "v1.snapshot": () => snap,
+          "v1.models.list": () => ({ ok: true, hostId, models: [] }),
+          "v1.config.show": (p) => {
+            const req = p as { scope?: string; repoRoot?: string };
+            if (req.scope === "global") return { ok: true, scope: "global", policy: snap.globalPolicy };
+            const r = req.repoRoot ?? "/repo-ov";
+            return { ok: true, scope: "repo", policy: polByRepo[r] ?? mkPol(r, true) };
+          },
+          "v1.config.save": (p) => {
+            const req = p as { hostId?: string; repoRoot?: string };
+            saveReqs.push({ hostId: req.hostId, repoRoot: req.repoRoot });
+            const r = req.repoRoot ?? "/repo-ov";
+            return { ok: true, message: "配置已保存", policy: { ...polByRepo[r]!, enforce: false }, snapshot: snap };
+          },
+          "v1.config.unset": (p) => {
+            const req = p as { hostId?: string; repoRoot?: string };
+            unsetReqs.push({ hostId: req.hostId, repoRoot: req.repoRoot });
+            const r = req.repoRoot ?? "/repo-plain";
+            return { ok: true, message: "已恢复继承", policy: mkPol(r, false), snapshot: snap };
+          },
+        },
+        { initialStorage: { activeHost: hostId, panelTab: "settings", settingsTab: "review", settingsScope: "/repo-ov", followWorkspace: true } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+
+      // Case 1: dirty draft in /repo-ov while active workspace switches to /repo-plain
+      const sw = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+      (sw.props["onChange"] as (v: boolean) => void)(false);
+      await flush();
+      h.emit("v1.workspaceHost.changed", {
+        hostId,
+        workspaceId: `${hostId}::/repo-plain`,
+        repoRoot: "/repo-plain",
+        worktreePath: "/repo-plain",
+        displayName: "plain",
+      });
+      await flush();
+
+      const dirtyTree = h.Panel();
+      const selectedRepoBtn = findNodes(
+        dirtyTree,
+        (n) => n.type === "Button" && collectText(n).startsWith("本仓库"),
+      )[0]!;
+      expect(collectText(selectedRepoBtn)).toBe("本仓库 overridden");
+      expect(selectedRepoBtn.props["variant"]).toBe("solid");
+      const saveBtn = findNodes(dirtyTree, (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+      await (saveBtn.props["onPress"] as () => Promise<void>)();
+      await flush();
+      expect(saveReqs[0]).toEqual({ hostId, repoRoot: "/repo-ov" });
+
+      // Case 2: saved (clean) repo scope /repo-ov while Timeline is open, workspace switches to /repo-plain
+      selectMainTab(h.Panel(), "timeline");
+      await flush();
+      h.emit("v1.workspaceHost.changed", {
+        hostId,
+        workspaceId: `${hostId}::/repo-plain`,
+        repoRoot: "/repo-plain",
+        worktreePath: "/repo-plain",
+        displayName: "plain",
+      });
+      await flush();
+      selectMainTab(h.Panel(), "settings");
+      await flush();
+
+      const switchedTree = h.Panel();
+      const switchedBtn = findNodes(
+        switchedTree,
+        (n) => n.type === "Button" && collectText(n).startsWith("本仓库"),
+      )[0]!;
+      expect(collectText(switchedBtn)).toBe("本仓库 plain");
+      expect(switchedBtn.props["variant"]).toBe("solid");
+      const unsetBtn = findNodes(switchedTree, (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
+      await (unsetBtn.props["onPress"] as () => Promise<void>)();
+      await flush();
+      expect(unsetReqs[0]).toEqual({ hostId, repoRoot: "/repo-plain" });
+    }
+  });
+
+  it("F3: project and machine headers never report 放行 for blocked-only or empty scopes on current and legacy snapshots", async () => {
+    const flush = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+    const mkBaseSnap = (overrides: Partial<V1PanelSnapshot>): V1PanelSnapshot => ({
+      hostId: "local",
+      hosts: [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }],
+      repos: [{ path: "/repo", name: "owlgate", aliasPaths: ["/repo/wt1"] }],
+      repoRoot: "/repo",
+      pluginVersion: "1.10.5",
+      cliVersion: "1.10.5",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: "/usr/local/bin/owlgate",
+      connection: "本机 CLI",
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      pipelines: [],
+      policy: {
+        source: "default",
+        path: "policy/default.yaml",
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        reviewerCandidates: [],
+        oracleCandidates: [],
+        review: {
+          reviewer_family: "prefer_cross",
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 10,
+        },
+        rules: [],
+      },
+      refreshedAt: "2026-12-08T02:30:00.000Z",
+      ...overrides,
+    });
+
+    const mkPipe = (state: "blocked" | "pass"): NonNullable<V1PanelSnapshot["pipelines"]>[number] => ({
+      worktreePath: "/repo/wt1",
+      repo: "/repo",
+      branch: "fix/header",
+      updatedAt: "2026-12-08T02:29:00.000Z",
+      state,
+      totals: { durationMs: 60_000, tokens: 10_000, findings: state === "blocked" ? 1 : 0, resolved: 0, open: state === "blocked" ? 1 : 0 },
+      steps: [
+        {
+          key: "rev-1#1",
+          caseId: "rev-1",
+          role: "reviewer",
+          kind: "review",
+          label: "审查 R1",
+          round: 1,
+          agent: "codex",
+          model: "gpt-6.2-astra",
+          effort: "high",
+          family: "openai",
+          startedAt: "2026-12-08T02:28:00.000Z",
+          endedAt: "2026-12-08T02:29:00.000Z",
+          durationMs: 60_000,
+          tokens: 10_000,
+          verdict: state === "blocked" ? "block" : "pass",
+          conclusion: state === "blocked" ? "BLOCK" : "PASS",
+          summary: state === "blocked" ? "存在阻断" : "通过",
+          trigger: { kind: "push", ruleIndex: 1, reason: "默认", headSha: "aaaaaaa" },
+          raised: [],
+          resolved: [],
+          sessionId: null,
+          terminalHandle: null,
+          sessionAlive: false,
+        },
+      ],
+      findings: [],
+    });
+
+    const cases: Array<{ name: string; snap: V1PanelSnapshot; expectHeader: string; forbidRelease: boolean }> = [
+      { name: "blocked current", snap: mkBaseSnap({ pipelines: [mkPipe("blocked")] }), expectHeader: "1 拦截", forbidRelease: true },
+      { name: "blocked legacy", snap: mkBaseSnap({ pipelines: [mkPipe("blocked")], legacyPipelines: true }), expectHeader: "1 拦截", forbidRelease: true },
+      { name: "empty current", snap: mkBaseSnap({ pipelines: [] }), expectHeader: "无记录", forbidRelease: true },
+      { name: "empty legacy", snap: mkBaseSnap({ pipelines: [], legacyPipelines: true }), expectHeader: "无记录", forbidRelease: true },
+      { name: "pass current", snap: mkBaseSnap({ pipelines: [mkPipe("pass")] }), expectHeader: "放行", forbidRelease: false },
+    ];
+
+    for (const tc of cases) {
+      for (const scope of ["project", "host"] as const) {
+        const h = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({
+              hostId: "local",
+              workspaceId: "loc::/repo/wt1",
+              repoRoot: "/repo",
+              worktreePath: "/repo/wt1",
+              displayName: "wt1",
+            }),
+            "v1.snapshot": () => tc.snap,
+            "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+          },
+          { initialStorage: { activeHost: "local", panelTab: "timeline", listScope: scope, followWorkspace: false } },
+        );
+        h.setup({ subscriptions: [] });
+        await flush();
+        const tree = h.Panel();
+        const txt = collectText(tree);
+        expect(txt, `${tc.name} (${scope})`).toContain(tc.expectHeader);
+        if (tc.forbidRelease) {
+          const releaseNodes = findNodes(tree, (n) => n.type === "Text" && collectText(n) === "放行");
+          expect(releaseNodes, `${tc.name} (${scope}) must not show 放行`).toHaveLength(0);
+        }
+      }
+    }
+  });
+
+  it("F4: scopes expanded raised/resolved findings and arbitration rulings strictly by case ownership locally and after remote mapping", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4-scope-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const wt = join(tmpDir, "wt-shared");
+      mkdirSync(wt, { recursive: true });
+      const store = new SqliteV1Store(dbPath);
+
+      store.upsertCase({
+        caseId: "plan-same-wt",
+        role: "oracle",
+        kind: "plan",
+        repo: "matrix7095/owlgate",
+        branch: "feat/shared-wt",
+        worktreePath: wt,
+        status: "approve",
+        round: 1,
+        baseSha: null,
+        lastReviewedSha: null,
+        planPath: "/tmp/p.md",
+        planHash: "h1",
+        createdAt: "2026-12-08T08:00:00.000Z",
+        updatedAt: "2026-12-08T08:02:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "plan-same-wt",
+        round: 1,
+        headSha: null,
+        trigger: "manual",
+        ruleIndex: null,
+        reason: "p.md",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "claude",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: "s-plan",
+        result: JSON.stringify({ result: "APPROVE", summary: "方案通过" }),
+        startedAt: "2026-12-08T08:00:00.000Z",
+        endedAt: "2026-12-08T08:02:00.000Z",
+      });
+      store.upsertFinding({
+        caseId: "plan-same-wt",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 1,
+        severity: "major",
+        file: "plan-doc.md",
+        line: 12,
+        claim: "PLAN_ONLY_CLAIM",
+        status: "open",
+        dispute: null,
+        rulingReason: null,
+      });
+
+      store.upsertCase({
+        caseId: "rev-target",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "feat/shared-wt",
+        worktreePath: wt,
+        status: "block",
+        round: 1,
+        baseSha: "aaa",
+        lastReviewedSha: "bbb",
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-08T08:05:00.000Z",
+        updatedAt: "2026-12-08T08:10:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "rev-target",
+        round: 1,
+        headSha: "bbb",
+        trigger: "push",
+        ruleIndex: 2,
+        reason: "src 变更",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: "s-rev",
+        result: JSON.stringify({ verdict: "BLOCK", summary: "审查阻断" }),
+        startedAt: "2026-12-08T08:05:00.000Z",
+        endedAt: "2026-12-08T08:08:00.000Z",
+      });
+      store.upsertFinding({
+        caseId: "rev-target",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 1,
+        severity: "blocker",
+        file: "src/target.ts",
+        line: 99,
+        claim: "REVIEW_ONLY_CLAIM",
+        status: "upheld",
+        dispute: "TARGET_DISPUTE",
+        rulingReason: "TARGET_RULING",
+      });
+
+      // Unrelated disputed review on the same worktree/branch
+      store.upsertCase({
+        caseId: "rev-unrelated",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "feat/shared-wt",
+        worktreePath: wt,
+        status: "pass",
+        round: 1,
+        baseSha: "000",
+        lastReviewedSha: "111",
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-08T07:50:00.000Z",
+        updatedAt: "2026-12-08T07:55:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "rev-unrelated",
+        round: 1,
+        headSha: "111",
+        trigger: "push",
+        ruleIndex: 2,
+        reason: "旧审查",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: "s-old",
+        result: JSON.stringify({ verdict: "PASS", summary: "旧通过" }),
+        startedAt: "2026-12-08T07:50:00.000Z",
+        endedAt: "2026-12-08T07:55:00.000Z",
+      });
+      store.upsertFinding({
+        caseId: "rev-unrelated",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 1,
+        severity: "minor",
+        file: "src/unrelated.ts",
+        line: 7,
+        claim: "UNRELATED_CLAIM",
+        status: "overruled",
+        dispute: "UNRELATED_DISPUTE",
+        rulingReason: "UNRELATED_RULING",
+      });
+
+      // Arbitration linked ONLY to rev-target
+      store.upsertCase({
+        caseId: "arb-target",
+        role: "oracle",
+        kind: "arbitrate",
+        repo: "matrix7095/owlgate",
+        branch: "feat/shared-wt",
+        worktreePath: wt,
+        status: "decided",
+        round: 1,
+        baseSha: "aaa",
+        lastReviewedSha: "bbb",
+        planPath: "rev-target",
+        planHash: null,
+        createdAt: "2026-12-08T08:09:00.000Z",
+        updatedAt: "2026-12-08T08:10:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "arb-target",
+        round: 1,
+        headSha: "bbb",
+        trigger: "auto_arbitrate",
+        ruleIndex: null,
+        reason: "Oracle arbitration for rev-target",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "claude",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: "s-arb",
+        result: JSON.stringify({
+          result: "RULED",
+          rulings: [{ finding_id: "F1", ruling: "upheld", reason: "TARGET_RULING" }],
+        }),
+        startedAt: "2026-12-08T08:09:00.000Z",
+        endedAt: "2026-12-08T08:10:00.000Z",
+      });
+
+      const fakeOrca = makeFakeOrcaApi(async () => ({ sessions: [], workspaces: [], projects: [] }));
+      const localSnap = await buildV1PanelSnapshot(fakeOrca, { v1DbPath: dbPath, repoRoot: wt });
+      const cliRes = handleV1Status(
+        { flags: new Map([["all", true]]), positionals: [], framed: false, json: false },
+        { cwd: wt, v1DbPath: dbPath },
+      );
+      const cliData = cliRes.output.data as Record<string, unknown>;
+      const remoteSnap = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        ops: {
+          listRepos: async () => [{ path: wt, name: "wt-shared" }],
+          runRemote: async () => ({
+            ok: true,
+            output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: cliData },
+          }),
+        },
+      });
+
+      for (const [label, snap] of [
+        ["local", localSnap],
+        ["remote", remoteSnap],
+      ] as const) {
+        const hostId = snap.hostId ?? "local";
+        const h = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({
+              hostId,
+              workspaceId: `${hostId}::${wt}`,
+              repoRoot: wt,
+              worktreePath: wt,
+              displayName: "wt-shared",
+            }),
+            "v1.snapshot": () => snap,
+            "v1.models.list": () => ({ ok: true, hostId, models: [] }),
+          },
+          { initialStorage: { activeHost: hostId, panelTab: "timeline", listScope: "worktree", followWorkspace: false } },
+        );
+        h.setup({ subscriptions: [] });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+        const getExpandedDetailText = (tree: unknown): string => {
+          const box = findNodes(
+            tree,
+            (n) => n.type === "Box" && n.props["background"] === "muted" && collectText(n).includes("触发："),
+          )[0];
+          expect(box, `${label} expanded detail box`).toBeDefined();
+          return collectText(box);
+        };
+
+        // Expand rev-target (审查 R1 with 拦截)
+        const revItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R1") && collectText(n).includes("拦截"))[0]!;
+        (revItem.props["onPress"] as () => void)();
+        const revTxt = getExpandedDetailText(h.Panel());
+        expect(revTxt, `${label} rev`).toContain("REVIEW_ONLY_CLAIM");
+        expect(revTxt, `${label} rev`).toContain("src/target.ts:99");
+        expect(revTxt, `${label} rev`).not.toContain("PLAN_ONLY_CLAIM");
+        expect(revTxt, `${label} rev`).not.toContain("UNRELATED_CLAIM");
+
+        // Expand plan-same-wt (方案)
+        const planItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
+        (planItem.props["onPress"] as () => void)();
+        const planTxt = getExpandedDetailText(h.Panel());
+        expect(planTxt, `${label} plan`).toContain("PLAN_ONLY_CLAIM");
+        expect(planTxt, `${label} plan`).toContain("plan-doc.md:12");
+        expect(planTxt, `${label} plan`).not.toContain("REVIEW_ONLY_CLAIM");
+
+        // Expand arb-target (仲裁)
+        const arbItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("仲裁"))[0]!;
+        (arbItem.props["onPress"] as () => void)();
+        const arbTxt = getExpandedDetailText(h.Panel());
+        expect(arbTxt, `${label} arb`).toContain("TARGET_RULING");
+        expect(arbTxt, `${label} arb`).not.toContain("UNRELATED_DISPUTE");
+        expect(arbTxt, `${label} arb`).not.toContain("UNRELATED_RULING");
+      }
+
+      store.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F5: jumpPairedEnvViaCli never starts an agent or focuses wrong terminals on open-only actions, and only resumes explicitly closed sessions", async () => {
+    // 1) Empty terminal list + open-only (running=true) -> NO terminal create, activates workspace
+    const emptyCalls: string[][] = [];
+    const emptyRes = await jumpPairedEnvViaCli(
+      "Gcp",
+      { worktreePath: "/remote/wt", agent: "codex", sessionId: "sess-target", running: true },
+      {
+        orcaBin: "orca",
+        runJson: async (_bin, args) => {
+          emptyCalls.push([...args]);
+          if (args[0] === "terminal" && args[1] === "list") return { ok: true, result: { terminals: [] } };
+          if (args[0] === "worktree" && args[1] === "activate") return { ok: true, result: { hostWindow: "win-1" } };
+          return { ok: false };
+        },
+      },
+    );
+    expect(emptyRes.ok).toBe(true);
+    expect(emptyRes.mode).toBe("workspace_focused");
+    expect(emptyCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
+    expect(emptyCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
+
+    // 2) Mismatched sessionId in terminal list -> must NOT switch to other Codex terminal or create terminal
+    const mismatchCalls: string[][] = [];
+    const mismatchRes = await jumpPairedEnvViaCli(
+      "Gcp",
+      { worktreePath: "/remote/wt", agent: "codex", sessionId: "sess-target", running: true },
+      {
+        orcaBin: "orca",
+        runJson: async (_bin, args) => {
+          mismatchCalls.push([...args]);
+          if (args[0] === "terminal" && args[1] === "list") {
+            return {
+              ok: true,
+              result: {
+                terminals: [
+                  { handle: "t-other", title: "codex", agentIdentity: "codex", sessionId: "sess-other", worktreePath: "/remote/wt" },
+                ],
+              },
+            };
+          }
+          if (args[0] === "worktree" && args[1] === "activate") return { ok: true, result: { hostWindow: "win-1" } };
+          return { ok: false };
+        },
+      },
+    );
+    expect(mismatchRes.mode).toBe("workspace_focused");
+    expect(mismatchCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
+    expect(mismatchCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
+
+    // 3) Ambiguous terminal list -> must NOT switch to arbitrary terminal or create terminal
+    const ambigCalls: string[][] = [];
+    const ambigRes = await jumpPairedEnvViaCli(
+      "Gcp",
+      { worktreePath: "/remote/wt", agent: "codex", running: true, allowResume: false },
+      {
+        orcaBin: "orca",
+        runJson: async (_bin, args) => {
+          ambigCalls.push([...args]);
+          if (args[0] === "terminal" && args[1] === "list") {
+            return {
+              ok: true,
+              result: {
+                terminals: [
+                  { handle: "t-1", title: "codex 1", agentIdentity: "codex", worktreePath: "/remote/wt" },
+                  { handle: "t-2", title: "codex 2", agentIdentity: "codex", worktreePath: "/remote/wt" },
+                ],
+              },
+            };
+          }
+          if (args[0] === "worktree" && args[1] === "activate") return { ok: true, result: { hostWindow: "none" } };
+          return { ok: false };
+        },
+      },
+    );
+    expect(ambigRes.ok).toBe(false);
+    expect(ambigRes.mode).toBe("workspace_fallback");
+    expect(ambigCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
+    expect(ambigCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
+
+    // 4) Matching handle -> focuses exact handle with zero terminal create
+    const matchCalls: string[][] = [];
+    const matchRes = await jumpPairedEnvViaCli(
+      "Gcp",
+      { worktreePath: "/remote/wt", agent: "codex", sessionId: "sess-target", terminalHandle: "t-exact", running: true },
+      {
+        orcaBin: "orca",
+        runJson: async (_bin, args) => {
+          matchCalls.push([...args]);
+          if (args[0] === "terminal" && args[1] === "switch" && args.includes("t-exact")) {
+            return { ok: true, result: { focus: { navigated: true } } };
+          }
+          return { ok: false };
+        },
+      },
+    );
+    expect(matchRes).toEqual({ ok: true, mode: "focused" });
+    expect(matchCalls).toEqual([["terminal", "switch", "--environment", "Gcp", "--terminal", "t-exact"]]);
+
+    // 5) Explicitly closed Codex and Claude sessions -> creates terminal with exact resume command
+    for (const [agent, sess, expectedCmd] of [
+      ["codex", "sess-codex-1", "codex resume sess-codex-1"],
+      ["claude", "sess-claude-1", "claude --resume sess-claude-1"],
+    ] as const) {
+      const resumeCalls: string[][] = [];
+      const res = await jumpPairedEnvViaCli(
+        "Gcp",
+        { worktreePath: "/remote/wt", agent, sessionId: sess, running: false, allowResume: true },
+        {
+          orcaBin: "orca",
+          runJson: async (_bin, args) => {
+            resumeCalls.push([...args]);
+            if (args[0] === "terminal" && args[1] === "list") return { ok: true, result: { terminals: [] } };
+            if (args[0] === "terminal" && args[1] === "create") {
+              return { ok: true, result: { terminal: { handle: "t-resumed" } } };
+            }
+            if (args[0] === "terminal" && args[1] === "switch" && args.includes("t-resumed")) {
+              return { ok: true, result: { focus: { navigated: true } } };
+            }
+            return { ok: false };
+          },
+        },
+      );
+      expect(res).toEqual({ ok: true, mode: "resumed" });
+      const createCall = resumeCalls.find((a) => a[0] === "terminal" && a[1] === "create");
+      expect(createCall).toBeDefined();
+      expect(createCall).toContain(expectedCmd);
+    }
+
+    // 6) Rendered panel buttons: collapsed & expanded 打开终端 send allowResume=false, closed restore sends allowResume=true
+    const jumpPayloads: Array<Record<string, unknown>> = [];
+    const jumpSnap: V1PanelSnapshot = {
+      hostId: "env:Gcp",
+      hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+      repos: [{ path: "/remote/wt", name: "wt" }],
+      repoRoot: "/remote/wt",
+      pluginVersion: "1.10.5",
+      cliVersion: "1.10.5",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: null,
+      connection: "配对环境 Gcp",
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      pipelines: [
+        {
+          worktreePath: "/remote/wt",
+          repo: "/remote/wt",
+          branch: "feat/jump",
+          updatedAt: "2026-12-08T09:00:00.000Z",
+          state: "running",
+          totals: { durationMs: 60_000, tokens: 5000, findings: 0, resolved: 0, open: 0 },
+          steps: [
+            {
+              key: "rev-run#2",
+              caseId: "rev-run",
+              role: "reviewer",
+              kind: "review",
+              label: "审查 R2",
+              round: 2,
+              agent: "codex",
+              model: "gpt-6.2-astra",
+              effort: "high",
+              family: "openai",
+              startedAt: "2026-12-08T08:59:00.000Z",
+              endedAt: null,
+              durationMs: 60_000,
+              tokens: 5000,
+              verdict: "running",
+              conclusion: "RUNNING",
+              summary: "审查运行中",
+              trigger: { kind: "push", ruleIndex: 1, reason: "默认", headSha: "1111111" },
+              raised: [],
+              resolved: [],
+              sessionId: "sess-live",
+              terminalHandle: "t-live",
+              sessionAlive: true,
+            },
+            {
+              key: "rev-run#1",
+              caseId: "rev-run",
+              role: "reviewer",
+              kind: "review",
+              label: "审查 R1",
+              round: 1,
+              agent: "codex",
+              model: "gpt-6.2-astra",
+              effort: "high",
+              family: "openai",
+              startedAt: "2026-12-08T08:50:00.000Z",
+              endedAt: "2026-12-08T08:55:00.000Z",
+              durationMs: 300_000,
+              tokens: 5000,
+              verdict: "block",
+              conclusion: "BLOCK",
+              summary: "发现问题",
+              trigger: { kind: "push", ruleIndex: 1, reason: "默认", headSha: "0000000" },
+              raised: [],
+              resolved: [],
+              sessionId: "sess-closed",
+              terminalHandle: null,
+              sessionAlive: false,
+            },
+          ],
+          findings: [],
+        },
+      ],
+      policy: {
+        source: "default",
+        path: "policy/default.yaml",
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        reviewerCandidates: [],
+        oracleCandidates: [],
+        review: { reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 10 },
+        rules: [],
+      },
+      refreshedAt: "2026-12-08T09:00:00.000Z",
+    };
+    const hJump = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({
+          hostId: "env:Gcp",
+          workspaceId: "gcp::/remote/wt",
+          repoRoot: "/remote/wt",
+          worktreePath: "/remote/wt",
+          displayName: "wt",
+        }),
+        "v1.snapshot": () => jumpSnap,
+        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        "v1.jump": (p) => {
+          jumpPayloads.push(p as Record<string, unknown>);
+          return { ok: true, mode: "focused" };
+        },
+      },
+      { initialStorage: { activeHost: "env:Gcp", panelTab: "timeline", listScope: "worktree", followWorkspace: false } },
+    );
+    hJump.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+    // Collapsed running step 打开终端 -> allowResume: false, running: true
+    const collapsedOpen = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n) === "打开终端")[0]!;
+    await (collapsedOpen.props["onPress"] as () => Promise<void>)();
+    expect(jumpPayloads[0]).toMatchObject({ sessionId: "sess-live", running: true, allowResume: false });
+
+    // Expanded live step 打开终端 -> allowResume: false, running: true
+    const r2Item = findNodes(hJump.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R2"))[0]!;
+    (r2Item.props["onPress"] as () => void)();
+    const expandedOpen = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n) === "打开终端")[0]!;
+    await (expandedOpen.props["onPress"] as () => Promise<void>)();
+    expect(jumpPayloads[1]).toMatchObject({ sessionId: "sess-live", running: true, allowResume: false });
+
+    // Expanded closed step 恢复会话 · 会重启 agent -> allowResume: true, running: false
+    const r1Item = findNodes(hJump.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R1"))[0]!;
+    (r1Item.props["onPress"] as () => void)();
+    const restoreBtn = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n).includes("恢复会话"))[0]!;
+    await (restoreBtn.props["onPress"] as () => Promise<void>)();
+    expect(jumpPayloads[2]).toMatchObject({ sessionId: "sess-closed", running: false, allowResume: true });
   });
 });

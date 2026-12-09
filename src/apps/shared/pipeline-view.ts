@@ -18,6 +18,7 @@ export type StepVerdict =
 export type PipelineGroupState = "running" | "pass" | "blocked" | "human" | "idle";
 
 export interface FindingView {
+  readonly caseId?: string;
   readonly id: string;
   readonly severity: FindingSeverity;
   readonly claim: string;
@@ -59,6 +60,8 @@ export interface PipelineStepView {
   readonly trigger: PipelineStepTriggerView;
   readonly raised: readonly string[];
   readonly resolved: readonly string[];
+  readonly targetCaseId?: string | null;
+  readonly ruledFindingIds?: readonly string[];
   readonly sessionId: string | null;
   readonly terminalHandle: string | null;
   readonly sessionAlive: boolean;
@@ -187,11 +190,13 @@ function verdictFromRoundJson(
 ): StepVerdict | null {
   if (!parsed) return null;
   const raw =
-    typeof parsed["verdict"] === "string"
-      ? parsed["verdict"]
-      : typeof parsed["result"] === "string"
-        ? parsed["result"]
-        : null;
+    typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim()
+      ? parsed["effective_result"]
+      : typeof parsed["verdict"] === "string"
+        ? parsed["verdict"]
+        : typeof parsed["result"] === "string"
+          ? parsed["result"]
+          : null;
   if (!raw) return null;
   const up = raw.trim().toUpperCase();
   if (up === "PASS") return "pass";
@@ -209,6 +214,9 @@ function verdictFromRoundJson(
 
 function extractConclusion(parsed: Record<string, unknown> | null, fallbackStatus: string): string | null {
   if (parsed) {
+    if (typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim()) {
+      return parsed["effective_result"].trim();
+    }
     if (parsed["result"] === "DECIDE" && typeof parsed["option_id"] === "string" && parsed["option_id"].trim()) {
       return parsed["option_id"].trim();
     }
@@ -222,17 +230,62 @@ function extractConclusion(parsed: Record<string, unknown> | null, fallbackStatu
   return fallbackStatus ? fallbackStatus.toUpperCase() : null;
 }
 
+function extractArbitrationTargetCaseId(c: CaseRecord, reason: string, parsed: Record<string, unknown> | null): string | null {
+  if (c.kind !== "arbitrate") return null;
+  if (c.planPath?.trim()) return c.planPath.trim();
+  if (parsed) {
+    const raw =
+      typeof parsed["review_case_id"] === "string"
+        ? parsed["review_case_id"]
+        : typeof parsed["reviewCaseId"] === "string"
+          ? parsed["reviewCaseId"]
+          : null;
+    if (raw?.trim()) return raw.trim();
+  }
+  const m = /Oracle arbitration for\s+([^\s(（]+)/i.exec(reason);
+  return m?.[1]?.trim() || null;
+}
+
+function extractRuledFindingIds(parsed: Record<string, unknown> | null): readonly string[] {
+  if (!parsed || !Array.isArray(parsed["rulings"])) return [];
+  const out: string[] = [];
+  for (const item of parsed["rulings"]) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const fid =
+      typeof obj["finding_id"] === "string"
+        ? obj["finding_id"].trim()
+        : typeof obj["findingId"] === "string"
+          ? obj["findingId"].trim()
+          : "";
+    if (fid && !out.includes(fid)) out.push(fid);
+  }
+  return out;
+}
+
 function deriveStepVerdict(
   c: CaseRecord,
   round: RoundRecord,
   isLastRound: boolean,
   parsed: Record<string, unknown> | null,
   sessionAlive: boolean,
+  hasLinkedArbitration: boolean,
 ): StepVerdict {
   if (isLastRound && (c.status === "running" || (!round.endedAt && sessionAlive))) {
     return "running";
   }
   const fromJson = verdictFromRoundJson(parsed, c.role, c.kind);
+  if (isLastRound) {
+    if (c.status === "tampered" || c.status === "error" || c.status === "skipped") {
+      return normalizeStatusToVerdict(c.status, c.kind);
+    }
+    if (c.kind === "plan" && c.status === "approve" && fromJson === "revise") {
+      return "approve";
+    }
+    if (c.status === "human" && !hasLinkedArbitration) {
+      return "human";
+    }
+  }
   if (fromJson) return fromJson;
   if (isLastRound) return normalizeStatusToVerdict(c.status, c.kind);
   if (c.role === "reviewer") return "block";
@@ -252,17 +305,79 @@ function computeSingleRoundDurationMs(
   return endMs - startMs;
 }
 
-function deriveGroupState(steps: readonly PipelineStepView[]): PipelineGroupState {
+interface CaseOutcomeSummary {
+  readonly role: "reviewer" | "oracle";
+  readonly kind: string;
+  readonly status: string;
+  readonly updatedAtMs: number;
+  readonly running: boolean;
+}
+
+function caseStatusToGroupState(status: string, kind: string): PipelineGroupState {
+  const v = normalizeStatusToVerdict(status, kind);
+  if (v === "running") return "running";
+  if (v === "human" || v === "error" || v === "tampered") return "human";
+  if (v === "block" || v === "revise") return "blocked";
+  return "pass";
+}
+
+function latestCaseOfKind(
+  cases: readonly CaseOutcomeSummary[],
+  predicate: (c: CaseOutcomeSummary) => boolean,
+): CaseOutcomeSummary | null {
+  let best: CaseOutcomeSummary | null = null;
+  for (const c of cases) {
+    if (!predicate(c)) continue;
+    if (!best || c.updatedAtMs > best.updatedAtMs) best = c;
+  }
+  return best;
+}
+
+function deriveGroupStateFromCases(
+  cases: readonly CaseOutcomeSummary[],
+  steps: readonly PipelineStepView[],
+): PipelineGroupState {
   if (steps.length === 0) return "idle";
-  if (steps.some((s) => s.verdict === "running")) return "running";
-  if (steps.some((s) => s.verdict === "human" || s.verdict === "error" || s.verdict === "tampered")) return "human";
-  const latest = steps[0]!;
-  if (latest.verdict === "block" || latest.verdict === "revise") return "blocked";
+  if (cases.some((c) => c.running || c.status === "running") || steps.some((s) => s.verdict === "running")) {
+    return "running";
+  }
+
+  const latestReview = latestCaseOfKind(cases, (c) => c.role === "reviewer");
+  const latestPlan = latestCaseOfKind(cases, (c) => c.kind === "plan");
+  const latestDecide = latestCaseOfKind(cases, (c) => c.kind === "decide");
+  const latestArbitrate = latestCaseOfKind(cases, (c) => c.kind === "arbitrate");
+
+  if (latestReview) {
+    const revState = caseStatusToGroupState(latestReview.status, "review");
+    for (const oc of [latestPlan, latestDecide, latestArbitrate]) {
+      if (!oc || oc.updatedAtMs < latestReview.updatedAtMs) continue;
+      if (oc.kind === "arbitrate") {
+        const arbState = caseStatusToGroupState(oc.status, "arbitrate");
+        if (arbState === "human") return "human";
+        continue;
+      }
+      const ocState = caseStatusToGroupState(oc.status, oc.kind);
+      if (ocState === "human") return "human";
+      if (oc.kind === "plan" && ocState === "blocked" && revState === "pass" && oc.updatedAtMs > latestReview.updatedAtMs) {
+        return "blocked";
+      }
+    }
+    return revState;
+  }
+
+  const activeOracles = [latestPlan, latestDecide, latestArbitrate].filter(
+    (c): c is CaseOutcomeSummary => c !== null,
+  );
+  if (activeOracles.length === 0) return "idle";
+  const states = activeOracles.map((c) => caseStatusToGroupState(c.status, c.kind));
+  if (states.includes("human")) return "human";
+  if (states.includes("blocked")) return "blocked";
   return "pass";
 }
 
 function toFindingView(f: FindingRecord): FindingView {
   return {
+    caseId: f.caseId,
     id: f.findingId,
     severity: f.severity,
     claim: f.claim,
@@ -277,12 +392,17 @@ function toFindingView(f: FindingRecord): FindingView {
   };
 }
 
-function buildStepsForCase(input: PipelineCaseInput, nowMs: number): readonly PipelineStepView[] {
+function buildStepsForCase(
+  input: PipelineCaseInput,
+  nowMs: number,
+  hasLinkedArbitration: boolean,
+): readonly PipelineStepView[] {
   const { caseRecord: c, rounds, findings } = input;
   const isSkipped = c.status === "skipped";
 
   if (rounds.length === 0) {
     const verdict = normalizeStatusToVerdict(c.status, c.kind);
+    const targetCaseId = extractArbitrationTargetCaseId(c, "", null);
     return [
       {
         key: `${c.caseId}#${Math.max(1, c.round)}`,
@@ -305,6 +425,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number): readonly Pi
         trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: c.lastReviewedSha },
         raised: findings.map((f) => f.findingId),
         resolved: findings.filter((f) => f.status === "resolved").map((f) => f.findingId),
+        ...(targetCaseId ? { targetCaseId } : {}),
         sessionId: null,
         terminalHandle: null,
         sessionAlive: false,
@@ -316,7 +437,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number): readonly Pi
     const isLast = idx === rounds.length - 1;
     const sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
     const parsed = parseRoundResultJson(r.result);
-    const verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive);
+    const verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArbitration);
     const isRunning = verdict === "running";
     const durationMs = isSkipped ? null : computeSingleRoundDurationMs(r, isRunning, nowMs);
     const tokens = isSkipped ? null : (input.roundTokens?.[idx] ?? null);
@@ -328,6 +449,8 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number): readonly Pi
     const resolved = findings
       .filter((f) => f.status === "resolved" && f.lastRound === r.round)
       .map((f) => f.findingId);
+    const targetCaseId = extractArbitrationTargetCaseId(c, r.reason, parsed);
+    const ruledFindingIds = c.kind === "arbitrate" ? extractRuledFindingIds(parsed) : [];
     return {
       key: `${c.caseId}#${r.round}`,
       caseId: c.caseId,
@@ -354,6 +477,8 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number): readonly Pi
       },
       raised,
       resolved,
+      ...(targetCaseId ? { targetCaseId } : {}),
+      ...(ruledFindingIds.length > 0 ? { ruledFindingIds } : {}),
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null,
       terminalHandle: r.terminalHandle ?? null,
       sessionAlive,
@@ -399,7 +524,18 @@ export function buildWorktreePipelines(
       return item.caseRecord.branch === activeBranch;
     });
 
+    const arbitratedReviewIds = new Set<string>();
+    for (const item of filtered) {
+      if (item.caseRecord.kind !== "arbitrate") continue;
+      if (item.caseRecord.planPath?.trim()) arbitratedReviewIds.add(item.caseRecord.planPath.trim());
+      for (const r of item.rounds) {
+        const t = extractArbitrationTargetCaseId(item.caseRecord, r.reason, parseRoundResultJson(r.result));
+        if (t) arbitratedReviewIds.add(t);
+      }
+    }
+
     const steps: PipelineStepView[] = [];
+    const caseOutcomes: CaseOutcomeSummary[] = [];
     const findingMap = new Map<string, FindingView>();
     let totalDuration = 0;
     let hasDuration = false;
@@ -407,14 +543,24 @@ export function buildWorktreePipelines(
     let hasTokens = false;
 
     for (const item of filtered) {
-      const caseSteps = buildStepsForCase(item, nowMs);
+      const hasLinkedArb = arbitratedReviewIds.has(item.caseRecord.caseId);
+      const caseSteps = buildStepsForCase(item, nowMs, hasLinkedArb);
+      let caseLatestMs = parseMs(item.caseRecord.updatedAt);
       for (const s of caseSteps) {
         steps.push(s);
+        caseLatestMs = Math.max(caseLatestMs, parseMs(s.endedAt) || parseMs(s.startedAt));
         if (s.durationMs !== null && Number.isFinite(s.durationMs) && s.durationMs > 0) {
           totalDuration += s.durationMs;
           hasDuration = true;
         }
       }
+      caseOutcomes.push({
+        role: item.caseRecord.role,
+        kind: item.caseRecord.kind,
+        status: item.caseRecord.status,
+        updatedAtMs: caseLatestMs,
+        running: item.caseRecord.status === "running" || caseSteps.some((s) => s.verdict === "running"),
+      });
       if (item.caseRecord.status !== "skipped" && item.caseTokens !== null && item.caseTokens !== undefined && item.caseTokens > 0) {
         totalTokens += item.caseTokens;
         hasTokens = true;
@@ -446,7 +592,7 @@ export function buildWorktreePipelines(
       repo: primary.repoRoot || primary.caseRecord.repo,
       branch: activeBranch,
       updatedAt: finalUpdatedAt,
-      state: deriveGroupState(steps),
+      state: deriveGroupStateFromCases(caseOutcomes, steps),
       totals: {
         durationMs: hasDuration ? totalDuration : null,
         tokens: hasTokens ? totalTokens : null,
@@ -489,6 +635,7 @@ export function buildLegacyPipelinesFromRows(
     repo: string;
     branch: string | null;
     steps: PipelineStepView[];
+    cases: CaseOutcomeSummary[];
     updatedMs: number;
     updatedAt: string;
     openTotal: number;
@@ -516,6 +663,7 @@ export function buildLegacyPipelinesFromRows(
       repo,
       branch,
       steps: [],
+      cases: [],
       updatedMs: ms,
       updatedAt,
       openTotal: 0,
@@ -572,6 +720,13 @@ export function buildLegacyPipelinesFromRows(
       terminalHandle: r.terminalHandle,
       sessionAlive: r.running,
     });
+    b.cases.push({
+      role: "reviewer",
+      kind: "review",
+      status: r.running ? "running" : r.status,
+      updatedAtMs: parseMs(r.updatedAt) || parseMs(r.endedAt) || parseMs(r.startedAt),
+      running: r.running,
+    });
     if (verdict === "block" && typeof r.openFindings === "number" && r.openFindings > 0) {
       b.openTotal += r.openFindings;
     }
@@ -614,6 +769,13 @@ export function buildLegacyPipelinesFromRows(
       terminalHandle: o.terminalHandle,
       sessionAlive: o.running,
     });
+    b.cases.push({
+      role: "oracle",
+      kind: o.kind,
+      status: o.running ? "running" : o.status,
+      updatedAtMs: parseMs(o.updatedAt) || parseMs(o.endedAt) || parseMs(o.startedAt),
+      running: o.running,
+    });
   }
 
   const groups: WorktreePipelineView[] = [];
@@ -638,7 +800,7 @@ export function buildLegacyPipelinesFromRows(
       repo: b.repo,
       branch: b.branch,
       updatedAt: b.updatedAt,
-      state: deriveGroupState(b.steps),
+      state: deriveGroupStateFromCases(b.cases, b.steps),
       totals: {
         durationMs: hasDur ? durSum : null,
         tokens: hasTok ? tokSum : null,

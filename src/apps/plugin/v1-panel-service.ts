@@ -353,6 +353,7 @@ export interface V1JumpRequest {
   readonly agent?: string | null;
   readonly startedAt?: string | null;
   readonly running?: boolean;
+  readonly allowResume?: boolean;
 }
 
 export interface V1JumpResult {

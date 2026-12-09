@@ -228,6 +228,7 @@ const SAMPLE_PIPELINES: readonly WorktreePipelineView[] = [
     ],
     findings: [
       {
+        caseId: "rev-001",
         id: "F1",
         severity: "blocker",
         claim: "缓存键缺少 hostId",
@@ -241,6 +242,7 @@ const SAMPLE_PIPELINES: readonly WorktreePipelineView[] = [
         rulingReason: null,
       },
       {
+        caseId: "rev-001",
         id: "F2",
         severity: "major",
         claim: "selector 读旧路径",
@@ -254,6 +256,7 @@ const SAMPLE_PIPELINES: readonly WorktreePipelineView[] = [
         rulingReason: null,
       },
       {
+        caseId: "rev-001",
         id: "F3",
         severity: "major",
         claim: "离线主机未覆盖",

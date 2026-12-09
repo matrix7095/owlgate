@@ -207,7 +207,9 @@ function mapRemoteFinding(raw: Record<string, unknown>): FindingView | null {
     raw["status"] === "resolved" || raw["status"] === "overruled" || raw["status"] === "upheld"
       ? raw["status"]
       : "open";
+  const caseId = asStr(raw["caseId"]);
   return {
+    ...(caseId ? { caseId } : {}),
     id,
     severity: sev,
     claim,
@@ -258,6 +260,8 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     },
     raised: strArr(raw["raised"]),
     resolved: strArr(raw["resolved"]),
+    ...(asStr(raw["targetCaseId"]) ? { targetCaseId: asStr(raw["targetCaseId"])! } : {}),
+    ...(strArr(raw["ruledFindingIds"]).length > 0 ? { ruledFindingIds: strArr(raw["ruledFindingIds"]) } : {}),
     sessionId: asStr(raw["sessionId"]),
     terminalHandle: asStr(raw["terminalHandle"]),
     sessionAlive: raw["sessionAlive"] === true,

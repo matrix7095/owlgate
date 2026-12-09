@@ -1826,6 +1826,7 @@ async function handleJump(target: {
   readonly agent: string | null;
   readonly startedAt: string;
   readonly running: boolean;
+  readonly allowResume?: boolean;
 }): Promise<void> {
   set(noticeAtom, null);
   try {
@@ -1836,6 +1837,7 @@ async function handleJump(target: {
       agent: target.agent,
       startedAt: target.startedAt,
       running: target.running,
+      ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}),
       hostId: curHost(),
     });
     if (res?.message) {
@@ -3509,22 +3511,46 @@ export default function Panel() {
       set(pendingScopeAtom, null);
       return;
     }
-    const curScope = curScopeRaw();
+    let curScope = curScopeRaw();
     const curDraft = read(draftAtom);
+    if (
+      curScope !== GLOBAL_SCOPE &&
+      !curDraft.dirty &&
+      activeWt &&
+      activeWt.hostId === hostId &&
+      snap
+    ) {
+      const candidatePath = activeWt.repoRoot || activeWt.path;
+      const isHiddenTarget = Boolean(candidatePath && snap.hiddenRepoPaths?.some((h) => sameScopePath(h, candidatePath)));
+      if (candidatePath && !isHiddenTarget) {
+        const canonicalTarget = canonicalizeScopeKey(candidatePath, snap.repos ?? [], snap.hiddenRepoPaths);
+        if (canonicalTarget !== GLOBAL_SCOPE && !sameScopePath(canonicalTarget, curScope)) {
+          curScope = canonicalTarget;
+          set(settingsScopeAtom, canonicalTarget);
+          set(pendingScopeAtom, null);
+        }
+      }
+    }
     if (!(curDraft.dirty && curDraft.scope === curScope)) {
       hydrateScopeFromCache(hostId, curScope, snap, { preserveDirty: true });
     }
     hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, false);
   };
 
-  const handleJumpPipelineStep = (step: PipelineStepView, worktreePath: string) => {
+  const handleJumpPipelineStep = (
+    step: PipelineStepView,
+    worktreePath: string,
+    mode: "open" | "resume" = step.verdict === "running" || step.sessionAlive ? "open" : "resume",
+  ) => {
+    const isOpenOnly = mode === "open";
     void handleJump({
       sessionId: step.sessionId,
       terminalHandle: step.terminalHandle,
       worktreePath,
       agent: step.agent,
       startedAt: step.startedAt,
-      running: step.verdict === "running" || step.sessionAlive,
+      running: isOpenOnly,
+      allowResume: !isOpenOnly,
     });
   };
 
@@ -4096,22 +4122,34 @@ export default function Panel() {
         }) ?? null
       );
     };
-    let activeRepoOption: { readonly value: string; readonly label: string } | null = null;
+    const stripRepoOptionName = (label: string): string =>
+      label.replace(/^项目：\s*/, "").replace(/（(?:有|已)覆盖）$/, "").trim();
+    let workspaceRepoOption: { readonly value: string; readonly label: string } | null = null;
     if (activeWtSummary && activeWtSummary.hostId === hostId) {
-      activeRepoOption =
+      workspaceRepoOption =
         findRepoOptionByPath(activeWtSummary.path) ?? findRepoOptionByPath(activeWtSummary.repoRoot);
     }
-    if (!activeRepoOption) activeRepoOption = findRepoOptionByPath(snap?.repoRoot);
-    if (!activeRepoOption && rawRepos[0]) {
-      activeRepoOption = scopeOptions.find((o) => o.value === rawRepos[0]!.path) ?? null;
+    if (!workspaceRepoOption) workspaceRepoOption = findRepoOptionByPath(snap?.repoRoot);
+    if (!workspaceRepoOption && rawRepos[0]) {
+      workspaceRepoOption = scopeOptions.find((o) => o.value === rawRepos[0]!.path) ?? null;
     }
-    if (!activeRepoOption) {
-      activeRepoOption = scopeOptions.find((o) => o.value !== GLOBAL_SCOPE && o.value === scopeKey) ?? null;
-    }
-    const activeRepoScopeKey = activeRepoOption?.value ?? null;
-    const activeRepoDisplayName = activeRepoOption
-      ? activeRepoOption.label.replace(/^项目：\s*/, "").replace(/（(?:有|已)覆盖）$/, "").trim()
-      : null;
+    const currentRepoOption: { readonly value: string; readonly label: string } | null = !isGlobalScope
+      ? (findRepoOptionByPath(scopeKey) ?? {
+          value: scopeKey,
+          label: resolveWorktreeDisplayName(scopeKey, null),
+        })
+      : workspaceRepoOption;
+    const activeRepoScopeKey = currentRepoOption?.value ?? null;
+    const activeRepoDisplayName = currentRepoOption ? stripRepoOptionName(currentRepoOption.label) : null;
+    const switchableWorkspaceRepo =
+      !isGlobalScope &&
+      workspaceRepoOption &&
+      !sameScopePath(workspaceRepoOption.value, scopeKey)
+        ? {
+            value: workspaceRepoOption.value,
+            name: stripRepoOptionName(workspaceRepoOption.label),
+          }
+        : null;
     const overriddenKeys = isGlobalScope
       ? []
       : Object.entries(activePol?.fieldSources ?? {})
@@ -4192,6 +4230,20 @@ export default function Panel() {
                   全局默认
                 </Button>
               </Box>
+              {switchableWorkspaceRepo ? (
+                <Row align="center" justify="between" gap="xs" wrap>
+                  <Muted>{`当前编辑：${activeRepoDisplayName ?? scopeKey}`}</Muted>
+                  <Button
+                    variant="ghost"
+                    tone="accent"
+                    size="xs"
+                    disabled={isBusy}
+                    onPress={() => switchScopeSegment(switchableWorkspaceRepo.value)}
+                  >
+                    {`切换到 ${switchableWorkspaceRepo.name}`}
+                  </Button>
+                </Row>
+              ) : null}
               {!isGlobalScope ? (
                 <Row align="center" justify="between" gap="xs" wrap>
                   <Muted>

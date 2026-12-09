@@ -73,7 +73,7 @@ export interface TimelineViewProps {
   readonly onScopeChange: (next: TimelineScope) => void;
   readonly onSelectWorktree: (worktreePath: string) => void;
   readonly onToggleStep: (stepKey: string) => void;
-  readonly onJumpStep: (step: PipelineStepView, worktreePath: string) => void;
+  readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
   readonly onOpenPolicySettings?: () => void;
 }
 
@@ -168,14 +168,32 @@ function StepDetailBox({
   readonly worktreePath: string;
   readonly findings: readonly FindingView[];
   readonly legacyPipelines: boolean;
-  readonly onJumpStep: (step: PipelineStepView, worktreePath: string) => void;
+  readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
 }) {
-  const findingById = new Map(findings.map((f) => [f.id, f]));
+  const findingById = new Map<string, FindingView>();
+  for (const f of findings) {
+    if (f.caseId) {
+      if (f.caseId === step.caseId) findingById.set(f.id, f);
+    } else if (!findingById.has(f.id)) {
+      findingById.set(f.id, f);
+    }
+  }
   const raisedItems = step.raised.map((id) => findingById.get(id)).filter((f): f is FindingView => Boolean(f));
   const resolvedItems = step.resolved.map((id) => findingById.get(id)).filter((f): f is FindingView => Boolean(f));
-  const disputedItems = findings.filter(
-    (f) => (step.raised.includes(f.id) || step.resolved.includes(f.id) || step.kind === "arbitrate") && (f.dispute || f.rulingReason),
-  );
+  const disputedItems =
+    step.kind === "arbitrate"
+      ? step.targetCaseId
+        ? findings.filter(
+            (f) =>
+              f.caseId === step.targetCaseId &&
+              (step.ruledFindingIds?.length
+                ? step.ruledFindingIds.includes(f.id)
+                : Boolean(f.rulingReason || f.dispute)),
+          )
+        : findings.filter((f) => f.caseId === step.caseId && Boolean(f.dispute || f.rulingReason))
+      : Array.from(findingById.values()).filter(
+          (f) => (step.raised.includes(f.id) || step.resolved.includes(f.id)) && Boolean(f.dispute || f.rulingReason),
+        );
   const sha = shortSha7(step.trigger.headSha);
   const triggerParts = [
     step.trigger.ruleIndex !== null ? `规则 #${step.trigger.ruleIndex}` : null,
@@ -201,7 +219,7 @@ function StepDetailBox({
             const st = findingStatusInfo(f);
             const loc = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ""}` : null;
             return (
-              <Row key={`raised-${f.id}`} gap="xs" align="center" wrap>
+              <Row key={`raised-${f.caseId ?? step.caseId}-${f.id}`} gap="xs" align="center" wrap>
                 <Text size="xs" weight="semibold" tone={findingSeverityTone(f.severity)}>
                   {findingSeverityLabel(f.severity)}
                 </Text>
@@ -220,7 +238,7 @@ function StepDetailBox({
         <Stack gap="xs">
           <Text size="xs" tone="success" weight="medium">{`本轮确认修复 ${resolvedItems.length} 项`}</Text>
           {resolvedItems.map((f) => (
-            <Row key={`res-${f.id}`} gap="xs" align="center" wrap>
+            <Row key={`res-${f.caseId ?? step.caseId}-${f.id}`} gap="xs" align="center" wrap>
               <Text size="xs" tone="success">已修</Text>
               <Box grow minWidth={0}>
                 <Text size="xs" muted>{f.claim}</Text>
@@ -233,7 +251,7 @@ function StepDetailBox({
       {disputedItems.length > 0 ? (
         <Stack gap="xs">
           {disputedItems.map((f) => (
-            <Stack key={`disp-${f.id}`} gap="none">
+            <Stack key={`disp-${f.caseId ?? step.caseId}-${f.id}`} gap="none">
               {f.dispute ? <Text size="xs" muted>{`争议：${f.dispute}`}</Text> : null}
               {f.rulingReason ? <Text size="xs">{`裁决：${f.rulingReason}`}</Text> : null}
             </Stack>
@@ -247,11 +265,11 @@ function StepDetailBox({
 
       <Row gap="xs" align="center">
         {step.sessionAlive ? (
-          <Button variant="solid" tone="accent" size="xs" onPress={() => onJumpStep(step, worktreePath)}>
+          <Button variant="solid" tone="accent" size="xs" onPress={() => onJumpStep(step, worktreePath, "open")}>
             打开终端
           </Button>
         ) : (
-          <Button variant="outline" size="xs" onPress={() => onJumpStep(step, worktreePath)}>
+          <Button variant="outline" size="xs" onPress={() => onJumpStep(step, worktreePath, "resume")}>
             恢复会话 · 会重启 agent
           </Button>
         )}
@@ -605,7 +623,7 @@ export function TimelineView(props: TimelineViewProps) {
                           variant="solid"
                           tone="accent"
                           size="xs"
-                          onPress={() => onJumpStep(step, currentPipeline.worktreePath)}
+                          onPress={() => onJumpStep(step, currentPipeline.worktreePath, "open")}
                         >
                           打开终端
                         </Button>
@@ -633,9 +651,19 @@ export function TimelineView(props: TimelineViewProps) {
     );
   };
 
+  const renderScopeHeadlineBadge = (items: readonly WorktreePipelineView[]) => {
+    const humanCount = items.filter((p) => p.state === "human").length;
+    const runningCount = items.filter((p) => p.state === "running").length;
+    const blockedCount = items.filter((p) => p.state === "blocked").length;
+    const passCount = items.filter((p) => p.state === "pass").length;
+    if (humanCount > 0) return <Badge tone="danger">{`${humanCount} 需人工`}</Badge>;
+    if (runningCount > 0) return <StateIndicator running tone="neutral" label={`${runningCount} 进行中`} />;
+    if (blockedCount > 0) return <Text size="xs" tone="neutral" weight="semibold">{`${blockedCount} 拦截`}</Text>;
+    if (passCount > 0) return <Text size="xs" tone="success" weight="semibold">放行</Text>;
+    return <Text size="xs" muted>无记录</Text>;
+  };
+
   const renderProjectScope = () => {
-    const runningCount = projectPipelines.filter((p) => p.state === "running").length;
-    const humanCount = projectPipelines.filter((p) => p.state === "human").length;
     const todayTotals = computeTodayTotals(projectPipelines);
 
     return (
@@ -653,13 +681,7 @@ export function TimelineView(props: TimelineViewProps) {
               </Row>
             </Box>
             <Box shrink={false}>
-              {humanCount > 0 ? (
-                <Badge tone="danger">{`${humanCount} 需人工`}</Badge>
-              ) : runningCount > 0 ? (
-                <StateIndicator running tone="neutral" label={`${runningCount} 进行中`} />
-              ) : (
-                <Text size="xs" tone="success" weight="semibold">放行</Text>
-              )}
+              {renderScopeHeadlineBadge(projectPipelines)}
             </Box>
           </Row>
           <TotalsGrid totals={todayTotals} />
@@ -743,6 +765,7 @@ export function TimelineView(props: TimelineViewProps) {
 
     const runningCount = pipelines.filter((p) => p.state === "running").length;
     const humanCount = pipelines.filter((p) => p.state === "human").length;
+    const blockedCount = pipelines.filter((p) => p.state === "blocked").length;
     const passCount = pipelines.filter((p) => p.state === "pass").length;
     const todayTotals = computeTodayTotals(pipelines);
 
@@ -763,13 +786,7 @@ export function TimelineView(props: TimelineViewProps) {
               </Row>
             </Box>
             <Box shrink={false}>
-              {humanCount > 0 ? (
-                <Badge tone="danger">{`${humanCount} 需人工`}</Badge>
-              ) : runningCount > 0 ? (
-                <StateIndicator running tone="neutral" label={`${runningCount} 进行中`} />
-              ) : (
-                <Text size="xs" tone="success" weight="semibold">放行</Text>
-              )}
+              {renderScopeHeadlineBadge(pipelines)}
             </Box>
           </Row>
           <TotalsGrid totals={todayTotals} />
@@ -779,6 +796,7 @@ export function TimelineView(props: TimelineViewProps) {
         <Row gap="xs" wrap>
           <Badge tone={humanCount > 0 ? "danger" : "neutral"}>{`${humanCount} 需人工`}</Badge>
           <Badge tone="neutral">{`${runningCount} 进行中`}</Badge>
+          {blockedCount > 0 ? <Badge tone="neutral">{`${blockedCount} 拦截`}</Badge> : null}
           <Badge tone="success">{`${passCount} 已放行`}</Badge>
         </Row>
 
@@ -789,11 +807,15 @@ export function TimelineView(props: TimelineViewProps) {
             {projectGroups.map((grp, gIdx) => {
               const gRunning = grp.items.filter((i) => i.state === "running").length;
               const gHuman = grp.items.filter((i) => i.state === "human").length;
+              const gBlocked = grp.items.filter((i) => i.state === "blocked").length;
               const gSummary = [
                 `${grp.items.length}`,
                 gRunning > 0 ? `${gRunning} 进行中` : null,
                 gHuman > 0 ? `${gHuman} 需人工` : null,
-                gRunning === 0 && gHuman === 0 && grp.items.every((i) => i.state === "pass") ? "全部放行" : null,
+                gBlocked > 0 ? `${gBlocked} 拦截` : null,
+                gRunning === 0 && gHuman === 0 && gBlocked === 0 && grp.items.length > 0 && grp.items.every((i) => i.state === "pass")
+                  ? "全部放行"
+                  : null,
               ]
                 .filter(Boolean)
                 .join(" · ");

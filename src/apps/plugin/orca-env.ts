@@ -3599,6 +3599,7 @@ export async function jumpPairedEnvViaCli(
     readonly worktreePath: string;
     readonly agent?: string | null;
     readonly running?: boolean;
+    readonly allowResume?: boolean;
   },
   opts: {
     readonly orcaBin?: string;
@@ -3615,6 +3616,8 @@ export async function jumpPairedEnvViaCli(
   const targetNorm = normJumpPath(wtPath);
   const targetAgent = (req.agent ?? "").trim().toLowerCase();
   const targetSession = (req.sessionId ?? "").trim();
+  const isOpenOnly = req.allowResume === false || req.running === true;
+  const canResume = !isOpenOnly;
 
   const trySwitchTerminal = async (handle: string): Promise<boolean> => {
     try {
@@ -3636,6 +3639,7 @@ export async function jumpPairedEnvViaCli(
     readonly handle: string;
     readonly title: string;
     readonly agent: string;
+    readonly sessionId: string;
     readonly worktreePath: string;
   }
   const liveTerms: RemoteTermItem[] = [];
@@ -3657,32 +3661,43 @@ export async function jumpPairedEnvViaCli(
           const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
           if (targetNorm && itemPath && itemPath !== targetNorm) continue;
           const agent = typeof item["agentIdentity"] === "string" ? item["agentIdentity"].trim().toLowerCase() : "";
-          liveTerms.push({ handle, title, agent, worktreePath: itemPath });
+          const rawSess =
+            typeof item["sessionId"] === "string" && item["sessionId"].trim()
+              ? item["sessionId"].trim()
+              : typeof item["agentSessionId"] === "string" && item["agentSessionId"].trim()
+                ? item["agentSessionId"].trim()
+                : typeof item["externalSessionId"] === "string" && item["externalSessionId"].trim()
+                  ? item["externalSessionId"].trim()
+                  : "";
+          liveTerms.push({ handle, title, agent, sessionId: rawSess, worktreePath: itemPath });
         }
       }
     } catch {
     }
   }
 
-  if (req.running === true && liveTerms.length > 0) {
-    const byAgent = targetAgent
-      ? liveTerms.filter((t) => t.agent === targetAgent || t.title.toLowerCase().includes(targetAgent))
-      : [];
-    const pick =
-      byAgent.length === 1
-        ? byAgent[0]!
-        : !targetAgent && liveTerms.length === 1
-          ? liveTerms[0]!
-          : targetAgent && liveTerms.length === 1 && liveTerms[0]!.agent === ""
-            ? liveTerms[0]!
-            : null;
+  if (liveTerms.length > 0) {
+    let pick: RemoteTermItem | null = null;
+    if (targetSession) {
+      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+      if (bySession.length === 1) pick = bySession[0]!;
+    } else if (isOpenOnly) {
+      const byAgent = targetAgent
+        ? liveTerms.filter((t) => t.agent === targetAgent || t.title.toLowerCase().includes(targetAgent))
+        : [];
+      if (byAgent.length === 1 && !byAgent[0]!.sessionId) {
+        pick = byAgent[0]!;
+      } else if (!targetAgent && liveTerms.length === 1 && !liveTerms[0]!.sessionId) {
+        pick = liveTerms[0]!;
+      }
+    }
     if (pick && (await trySwitchTerminal(pick.handle))) {
       return { ok: true, mode: "focused" };
     }
   }
 
   let resumeError: string | null = null;
-  if (wtPath && targetAgent && targetSession) {
+  if (canResume && wtPath && targetAgent && targetSession) {
     const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
     if (resumeCmd) {
       try {
@@ -3716,20 +3731,6 @@ export async function jumpPairedEnvViaCli(
     }
   }
 
-  if (liveTerms.length > 0) {
-    for (const t of liveTerms) {
-      if (await trySwitchTerminal(t.handle)) {
-        return {
-          ok: true,
-          mode: "workspace_focused",
-          message: resumeError
-            ? `已切换到 ${envName} 对应工作区（未能直接恢复会话：${resumeError}）`
-            : `已切换到 ${envName} 对应工作区`,
-        };
-      }
-    }
-  }
-
   if (wtPath) {
     try {
       const act = await runJson(
@@ -3739,7 +3740,15 @@ export async function jumpPairedEnvViaCli(
       );
       const hw = (act?.["result"] as { readonly hostWindow?: string } | undefined)?.hostWindow;
       if (act?.["ok"] === true && hw && hw !== "none") {
-        return { ok: true, mode: "workspace_focused", message: `已切换到 ${envName} 对应工作区` };
+        return {
+          ok: true,
+          mode: "workspace_focused",
+          message: isOpenOnly
+            ? `会话运行中，已切换到 ${envName} 对应工作区`
+            : resumeError
+              ? `已切换到 ${envName} 对应工作区（未能直接恢复会话：${resumeError}）`
+              : `已切换到 ${envName} 对应工作区`,
+        };
       }
     } catch {
     }
@@ -3750,6 +3759,6 @@ export async function jumpPairedEnvViaCli(
     mode: "workspace_fallback",
     message: resumeError
       ? `远端主机 ${envName} 无法自动聚焦会话（${resumeError}），请在 Orca 左侧打开对应远端项目`
-      : `远端主机 ${envName} 该工作区当前无活跃终端，请在 Orca 左侧点击打开对应远端项目`,
+      : `远端主机 ${envName} 未找到对应活跃终端，请在 Orca 左侧点击打开对应远端项目`,
   };
 }

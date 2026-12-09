@@ -19842,6 +19842,8 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
   const targetNorm = normJumpPath(wtPath);
   const targetAgent = (req.agent ?? "").trim().toLowerCase();
   const targetSession = (req.sessionId ?? "").trim();
+  const isOpenOnly = req.allowResume === false || req.running === true;
+  const canResume = !isOpenOnly;
   const trySwitchTerminal = async (handle) => {
     try {
       const res = await runJson(orcaBin, ["terminal", "switch", "--environment", envName, "--terminal", handle], 8e3);
@@ -19875,21 +19877,32 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
           const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
           if (targetNorm && itemPath && itemPath !== targetNorm) continue;
           const agent = typeof item["agentIdentity"] === "string" ? item["agentIdentity"].trim().toLowerCase() : "";
-          liveTerms.push({ handle, title, agent, worktreePath: itemPath });
+          const rawSess = typeof item["sessionId"] === "string" && item["sessionId"].trim() ? item["sessionId"].trim() : typeof item["agentSessionId"] === "string" && item["agentSessionId"].trim() ? item["agentSessionId"].trim() : typeof item["externalSessionId"] === "string" && item["externalSessionId"].trim() ? item["externalSessionId"].trim() : "";
+          liveTerms.push({ handle, title, agent, sessionId: rawSess, worktreePath: itemPath });
         }
       }
     } catch {
     }
   }
-  if (req.running === true && liveTerms.length > 0) {
-    const byAgent = targetAgent ? liveTerms.filter((t) => t.agent === targetAgent || t.title.toLowerCase().includes(targetAgent)) : [];
-    const pick = byAgent.length === 1 ? byAgent[0] : !targetAgent && liveTerms.length === 1 ? liveTerms[0] : targetAgent && liveTerms.length === 1 && liveTerms[0].agent === "" ? liveTerms[0] : null;
+  if (liveTerms.length > 0) {
+    let pick = null;
+    if (targetSession) {
+      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+      if (bySession.length === 1) pick = bySession[0];
+    } else if (isOpenOnly) {
+      const byAgent = targetAgent ? liveTerms.filter((t) => t.agent === targetAgent || t.title.toLowerCase().includes(targetAgent)) : [];
+      if (byAgent.length === 1 && !byAgent[0].sessionId) {
+        pick = byAgent[0];
+      } else if (!targetAgent && liveTerms.length === 1 && !liveTerms[0].sessionId) {
+        pick = liveTerms[0];
+      }
+    }
     if (pick && await trySwitchTerminal(pick.handle)) {
       return { ok: true, mode: "focused" };
     }
   }
   let resumeError = null;
-  if (wtPath && targetAgent && targetSession) {
+  if (canResume && wtPath && targetAgent && targetSession) {
     const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
     if (resumeCmd) {
       try {
@@ -19922,17 +19935,6 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
       }
     }
   }
-  if (liveTerms.length > 0) {
-    for (const t of liveTerms) {
-      if (await trySwitchTerminal(t.handle)) {
-        return {
-          ok: true,
-          mode: "workspace_focused",
-          message: resumeError ? `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${resumeError}\uFF09` : `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A`
-        };
-      }
-    }
-  }
   if (wtPath) {
     try {
       const act = await runJson(
@@ -19942,7 +19944,11 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
       );
       const hw = act?.["result"]?.hostWindow;
       if (act?.["ok"] === true && hw && hw !== "none") {
-        return { ok: true, mode: "workspace_focused", message: `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A` };
+        return {
+          ok: true,
+          mode: "workspace_focused",
+          message: isOpenOnly ? `\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A` : resumeError ? `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${resumeError}\uFF09` : `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A`
+        };
       }
     } catch {
     }
@@ -19950,7 +19956,7 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
   return {
     ok: false,
     mode: "workspace_fallback",
-    message: resumeError ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u65E0\u6CD5\u81EA\u52A8\u805A\u7126\u4F1A\u8BDD\uFF08${resumeError}\uFF09\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE` : `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u8BE5\u5DE5\u4F5C\u533A\u5F53\u524D\u65E0\u6D3B\u8DC3\u7EC8\u7AEF\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u70B9\u51FB\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE`
+    message: resumeError ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u65E0\u6CD5\u81EA\u52A8\u805A\u7126\u4F1A\u8BDD\uFF08${resumeError}\uFF09\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE` : `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u672A\u627E\u5230\u5BF9\u5E94\u6D3B\u8DC3\u7EC8\u7AEF\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u70B9\u51FB\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE`
   };
 }
 
@@ -20317,7 +20323,7 @@ function normalizeStatusToVerdict(status, kind) {
 }
 function verdictFromRoundJson(parsed, role, kind) {
   if (!parsed) return null;
-  const raw = typeof parsed["verdict"] === "string" ? parsed["verdict"] : typeof parsed["result"] === "string" ? parsed["result"] : null;
+  const raw = typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim() ? parsed["effective_result"] : typeof parsed["verdict"] === "string" ? parsed["verdict"] : typeof parsed["result"] === "string" ? parsed["result"] : null;
   if (!raw) return null;
   const up = raw.trim().toUpperCase();
   if (up === "PASS") return "pass";
@@ -20334,6 +20340,9 @@ function verdictFromRoundJson(parsed, role, kind) {
 }
 function extractConclusion(parsed, fallbackStatus) {
   if (parsed) {
+    if (typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim()) {
+      return parsed["effective_result"].trim();
+    }
     if (parsed["result"] === "DECIDE" && typeof parsed["option_id"] === "string" && parsed["option_id"].trim()) {
       return parsed["option_id"].trim();
     }
@@ -20346,11 +20355,43 @@ function extractConclusion(parsed, fallbackStatus) {
   }
   return fallbackStatus ? fallbackStatus.toUpperCase() : null;
 }
-function deriveStepVerdict(c, round, isLastRound, parsed, sessionAlive) {
+function extractArbitrationTargetCaseId(c, reason, parsed) {
+  if (c.kind !== "arbitrate") return null;
+  if (c.planPath?.trim()) return c.planPath.trim();
+  if (parsed) {
+    const raw = typeof parsed["review_case_id"] === "string" ? parsed["review_case_id"] : typeof parsed["reviewCaseId"] === "string" ? parsed["reviewCaseId"] : null;
+    if (raw?.trim()) return raw.trim();
+  }
+  const m = /Oracle arbitration for\s+([^\s(（]+)/i.exec(reason);
+  return m?.[1]?.trim() || null;
+}
+function extractRuledFindingIds(parsed) {
+  if (!parsed || !Array.isArray(parsed["rulings"])) return [];
+  const out = [];
+  for (const item of parsed["rulings"]) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    const fid = typeof obj["finding_id"] === "string" ? obj["finding_id"].trim() : typeof obj["findingId"] === "string" ? obj["findingId"].trim() : "";
+    if (fid && !out.includes(fid)) out.push(fid);
+  }
+  return out;
+}
+function deriveStepVerdict(c, round, isLastRound, parsed, sessionAlive, hasLinkedArbitration) {
   if (isLastRound && (c.status === "running" || !round.endedAt && sessionAlive)) {
     return "running";
   }
   const fromJson = verdictFromRoundJson(parsed, c.role, c.kind);
+  if (isLastRound) {
+    if (c.status === "tampered" || c.status === "error" || c.status === "skipped") {
+      return normalizeStatusToVerdict(c.status, c.kind);
+    }
+    if (c.kind === "plan" && c.status === "approve" && fromJson === "revise") {
+      return "approve";
+    }
+    if (c.status === "human" && !hasLinkedArbitration) {
+      return "human";
+    }
+  }
   if (fromJson) return fromJson;
   if (isLastRound) return normalizeStatusToVerdict(c.status, c.kind);
   if (c.role === "reviewer") return "block";
@@ -20364,16 +20405,59 @@ function computeSingleRoundDurationMs(round, isRunning, nowMs) {
   if (!Number.isFinite(endMs) || endMs <= startMs) return null;
   return endMs - startMs;
 }
-function deriveGroupState(steps) {
+function caseStatusToGroupState(status, kind) {
+  const v = normalizeStatusToVerdict(status, kind);
+  if (v === "running") return "running";
+  if (v === "human" || v === "error" || v === "tampered") return "human";
+  if (v === "block" || v === "revise") return "blocked";
+  return "pass";
+}
+function latestCaseOfKind(cases, predicate) {
+  let best = null;
+  for (const c of cases) {
+    if (!predicate(c)) continue;
+    if (!best || c.updatedAtMs > best.updatedAtMs) best = c;
+  }
+  return best;
+}
+function deriveGroupStateFromCases(cases, steps) {
   if (steps.length === 0) return "idle";
-  if (steps.some((s) => s.verdict === "running")) return "running";
-  if (steps.some((s) => s.verdict === "human" || s.verdict === "error" || s.verdict === "tampered")) return "human";
-  const latest = steps[0];
-  if (latest.verdict === "block" || latest.verdict === "revise") return "blocked";
+  if (cases.some((c) => c.running || c.status === "running") || steps.some((s) => s.verdict === "running")) {
+    return "running";
+  }
+  const latestReview = latestCaseOfKind(cases, (c) => c.role === "reviewer");
+  const latestPlan = latestCaseOfKind(cases, (c) => c.kind === "plan");
+  const latestDecide = latestCaseOfKind(cases, (c) => c.kind === "decide");
+  const latestArbitrate = latestCaseOfKind(cases, (c) => c.kind === "arbitrate");
+  if (latestReview) {
+    const revState = caseStatusToGroupState(latestReview.status, "review");
+    for (const oc of [latestPlan, latestDecide, latestArbitrate]) {
+      if (!oc || oc.updatedAtMs < latestReview.updatedAtMs) continue;
+      if (oc.kind === "arbitrate") {
+        const arbState = caseStatusToGroupState(oc.status, "arbitrate");
+        if (arbState === "human") return "human";
+        continue;
+      }
+      const ocState = caseStatusToGroupState(oc.status, oc.kind);
+      if (ocState === "human") return "human";
+      if (oc.kind === "plan" && ocState === "blocked" && revState === "pass" && oc.updatedAtMs > latestReview.updatedAtMs) {
+        return "blocked";
+      }
+    }
+    return revState;
+  }
+  const activeOracles = [latestPlan, latestDecide, latestArbitrate].filter(
+    (c) => c !== null
+  );
+  if (activeOracles.length === 0) return "idle";
+  const states = activeOracles.map((c) => caseStatusToGroupState(c.status, c.kind));
+  if (states.includes("human")) return "human";
+  if (states.includes("blocked")) return "blocked";
   return "pass";
 }
 function toFindingView(f) {
   return {
+    caseId: f.caseId,
     id: f.findingId,
     severity: f.severity,
     claim: f.claim,
@@ -20387,11 +20471,12 @@ function toFindingView(f) {
     rulingReason: f.rulingReason ?? null
   };
 }
-function buildStepsForCase(input, nowMs) {
+function buildStepsForCase(input, nowMs, hasLinkedArbitration) {
   const { caseRecord: c, rounds, findings } = input;
   const isSkipped = c.status === "skipped";
   if (rounds.length === 0) {
     const verdict = normalizeStatusToVerdict(c.status, c.kind);
+    const targetCaseId = extractArbitrationTargetCaseId(c, "", null);
     return [
       {
         key: `${c.caseId}#${Math.max(1, c.round)}`,
@@ -20414,6 +20499,7 @@ function buildStepsForCase(input, nowMs) {
         trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: c.lastReviewedSha },
         raised: findings.map((f) => f.findingId),
         resolved: findings.filter((f) => f.status === "resolved").map((f) => f.findingId),
+        ...targetCaseId ? { targetCaseId } : {},
         sessionId: null,
         terminalHandle: null,
         sessionAlive: false
@@ -20424,13 +20510,15 @@ function buildStepsForCase(input, nowMs) {
     const isLast = idx === rounds.length - 1;
     const sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
     const parsed = parseRoundResultJson(r.result);
-    const verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive);
+    const verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArbitration);
     const isRunning = verdict === "running";
     const durationMs = isSkipped ? null : computeSingleRoundDurationMs(r, isRunning, nowMs);
     const tokens = isSkipped ? null : input.roundTokens?.[idx] ?? null;
     const summary = c.role === "reviewer" ? extractReviewerSummary(r) ?? (verdict === "skipped" ? r.reason.trim() || null : null) : extractOracleSummary(r, isLast ? findings : []);
     const raised = findings.filter((f) => f.firstRound === r.round).map((f) => f.findingId);
     const resolved = findings.filter((f) => f.status === "resolved" && f.lastRound === r.round).map((f) => f.findingId);
+    const targetCaseId = extractArbitrationTargetCaseId(c, r.reason, parsed);
+    const ruledFindingIds = c.kind === "arbitrate" ? extractRuledFindingIds(parsed) : [];
     return {
       key: `${c.caseId}#${r.round}`,
       caseId: c.caseId,
@@ -20457,6 +20545,8 @@ function buildStepsForCase(input, nowMs) {
       },
       raised,
       resolved,
+      ...targetCaseId ? { targetCaseId } : {},
+      ...ruledFindingIds.length > 0 ? { ruledFindingIds } : {},
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null,
       terminalHandle: r.terminalHandle ?? null,
       sessionAlive
@@ -20492,21 +20582,41 @@ function buildWorktreePipelines(inputs, options = {}) {
       if (!activeBranch || !item.caseRecord.branch) return true;
       return item.caseRecord.branch === activeBranch;
     });
+    const arbitratedReviewIds = /* @__PURE__ */ new Set();
+    for (const item of filtered) {
+      if (item.caseRecord.kind !== "arbitrate") continue;
+      if (item.caseRecord.planPath?.trim()) arbitratedReviewIds.add(item.caseRecord.planPath.trim());
+      for (const r of item.rounds) {
+        const t = extractArbitrationTargetCaseId(item.caseRecord, r.reason, parseRoundResultJson(r.result));
+        if (t) arbitratedReviewIds.add(t);
+      }
+    }
     const steps = [];
+    const caseOutcomes = [];
     const findingMap = /* @__PURE__ */ new Map();
     let totalDuration = 0;
     let hasDuration = false;
     let totalTokens = 0;
     let hasTokens = false;
     for (const item of filtered) {
-      const caseSteps = buildStepsForCase(item, nowMs);
+      const hasLinkedArb = arbitratedReviewIds.has(item.caseRecord.caseId);
+      const caseSteps = buildStepsForCase(item, nowMs, hasLinkedArb);
+      let caseLatestMs = parseMs(item.caseRecord.updatedAt);
       for (const s of caseSteps) {
         steps.push(s);
+        caseLatestMs = Math.max(caseLatestMs, parseMs(s.endedAt) || parseMs(s.startedAt));
         if (s.durationMs !== null && Number.isFinite(s.durationMs) && s.durationMs > 0) {
           totalDuration += s.durationMs;
           hasDuration = true;
         }
       }
+      caseOutcomes.push({
+        role: item.caseRecord.role,
+        kind: item.caseRecord.kind,
+        status: item.caseRecord.status,
+        updatedAtMs: caseLatestMs,
+        running: item.caseRecord.status === "running" || caseSteps.some((s) => s.verdict === "running")
+      });
       if (item.caseRecord.status !== "skipped" && item.caseTokens !== null && item.caseTokens !== void 0 && item.caseTokens > 0) {
         totalTokens += item.caseTokens;
         hasTokens = true;
@@ -20532,7 +20642,7 @@ function buildWorktreePipelines(inputs, options = {}) {
       repo: primary.repoRoot || primary.caseRecord.repo,
       branch: activeBranch,
       updatedAt: finalUpdatedAt,
-      state: deriveGroupState(steps),
+      state: deriveGroupStateFromCases(caseOutcomes, steps),
       totals: {
         durationMs: hasDuration ? totalDuration : null,
         tokens: hasTokens ? totalTokens : null,
@@ -20584,6 +20694,7 @@ function buildLegacyPipelinesFromRows(reviewers, oracles) {
       repo,
       branch,
       steps: [],
+      cases: [],
       updatedMs: ms,
       updatedAt,
       openTotal: 0
@@ -20638,6 +20749,13 @@ function buildLegacyPipelinesFromRows(reviewers, oracles) {
       terminalHandle: r.terminalHandle,
       sessionAlive: r.running
     });
+    b.cases.push({
+      role: "reviewer",
+      kind: "review",
+      status: r.running ? "running" : r.status,
+      updatedAtMs: parseMs(r.updatedAt) || parseMs(r.endedAt) || parseMs(r.startedAt),
+      running: r.running
+    });
     if (verdict === "block" && typeof r.openFindings === "number" && r.openFindings > 0) {
       b.openTotal += r.openFindings;
     }
@@ -20679,6 +20797,13 @@ function buildLegacyPipelinesFromRows(reviewers, oracles) {
       terminalHandle: o.terminalHandle,
       sessionAlive: o.running
     });
+    b.cases.push({
+      role: "oracle",
+      kind: o.kind,
+      status: o.running ? "running" : o.status,
+      updatedAtMs: parseMs(o.updatedAt) || parseMs(o.endedAt) || parseMs(o.startedAt),
+      running: o.running
+    });
   }
   const groups = [];
   for (const b of buckets.values()) {
@@ -20702,7 +20827,7 @@ function buildLegacyPipelinesFromRows(reviewers, oracles) {
       repo: b.repo,
       branch: b.branch,
       updatedAt: b.updatedAt,
-      state: deriveGroupState(b.steps),
+      state: deriveGroupStateFromCases(b.cases, b.steps),
       totals: {
         durationMs: hasDur ? durSum : null,
         tokens: hasTok ? tokSum : null,
@@ -21777,7 +21902,9 @@ function mapRemoteFinding(raw) {
   if (!id || !claim) return null;
   const sev = raw["severity"] === "blocker" || raw["severity"] === "minor" ? raw["severity"] : "major";
   const st = raw["status"] === "resolved" || raw["status"] === "overruled" || raw["status"] === "upheld" ? raw["status"] : "open";
+  const caseId = asStr(raw["caseId"]);
   return {
+    ...caseId ? { caseId } : {},
     id,
     severity: sev,
     claim,
@@ -21826,6 +21953,8 @@ function mapRemotePipelineStep(raw) {
     },
     raised: strArr(raw["raised"]),
     resolved: strArr(raw["resolved"]),
+    ...asStr(raw["targetCaseId"]) ? { targetCaseId: asStr(raw["targetCaseId"]) } : {},
+    ...strArr(raw["ruledFindingIds"]).length > 0 ? { ruledFindingIds: strArr(raw["ruledFindingIds"]) } : {},
     sessionId: asStr(raw["sessionId"]),
     terminalHandle: asStr(raw["terminalHandle"]),
     sessionAlive: raw["sessionAlive"] === true
