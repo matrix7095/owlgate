@@ -42,7 +42,9 @@ import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseLastTerminal,
   collectRangeChangedFiles,
+  collectTerminalDispatchIds,
   countDecidedArbitrations,
+  drainOwnedRunInbox,
   hashPromptTemplate,
   listAvailableModels,
   loadPolicyForRef,
@@ -53,6 +55,7 @@ import {
   resolveReviewBaseDetails,
   runWorkerSessionLoop,
   SKIP_ESCAPE_COMMAND,
+  teardownWorker,
   withSkipFooter,
 } from "./review-helpers.js";
 
@@ -673,7 +676,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     loopState = startStep.nextState;
     const round = loopState.round;
     if (startStep.action.kind === "dispatch_new" && startStep.action.closePreviousTerminal) {
-      await orca.closeTerminal(startStep.action.closePreviousTerminal, { tab: true }).catch(() => {});
+      const prevDispatchIds = reusableCase
+        ? collectTerminalDispatchIds(store, reusableCase.caseId, startStep.action.closePreviousTerminal)
+        : [];
+      await teardownWorker(orca, {
+        dispatchIds: prevDispatchIds,
+        terminalHandle: startStep.action.closePreviousTerminal,
+        settled: false,
+      });
     }
 
     const stateDir = ctx.stateDir ?? defaultV1StateDir();
@@ -848,7 +858,24 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       }[session.kind];
       store.upsertCase({ ...caseBaseRecord, status: failSpec.status, updatedAt: endIso });
       store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: failSpec.reason });
-      if (failSpec.close) await orca.closeTerminal(session.terminalHandle, { tab: true }).catch(() => {});
+      if (failSpec.close) {
+        const settled = session.kind === "invalid";
+        const allIds = collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds);
+        await teardownWorker(orca, {
+          dispatchIds: allIds,
+          activeDispatchId: session.dispatchId,
+          terminalHandle: session.terminalHandle,
+          settled,
+        });
+        if (!settled) {
+          await drainOwnedRunInbox(orca, {
+            runId: session.runId,
+            fromTerminal,
+            ownedDispatchIds: new Set(session.ownedDispatchIds),
+            repeekDelayMs: Math.min(300, Math.max(ctx.pollIntervalMs ?? 2_000, 10)),
+          });
+        }
+      }
       return failReview(failSpec.code, failSpec.message, failSpec.exitCode, failSpec.details);
     }
 
@@ -922,7 +949,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         "success",
         formatReviewStatusDescription(conclusion.summary, caseId, decision.pick.crossFamily),
       );
-      if (verdictStep.action.closeTerminal) await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+      if (verdictStep.action.closeTerminal) {
+        const allIds = collectTerminalDispatchIds(store, caseId, activeTerminal, session.ownedDispatchIds);
+        await teardownWorker(orca, {
+          dispatchIds: allIds,
+          terminalHandle: activeTerminal,
+          settled: true,
+        });
+      }
       const downgradedBlock =
         frozen.downgraded.length > 0 && conclusion.findings.length > 0
           ? `\n${formatFindingsForDisplay(conclusion.findings)}`
@@ -938,7 +972,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
       const desc = formatReviewStatusDescription(conclusion.summary, caseId);
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", desc);
-      if (verdictStep.action.closeTerminal) await orca.closeTerminal(activeTerminal, { tab: true }).catch(() => {});
+      if (verdictStep.action.closeTerminal) {
+        const allIds = collectTerminalDispatchIds(store, caseId, activeTerminal, session.ownedDispatchIds);
+        await teardownWorker(orca, {
+          dispatchIds: allIds,
+          terminalHandle: activeTerminal,
+          settled: true,
+        });
+      }
       return failReview(
         "MAX_ROUNDS_REACHED",
         verdictStep.action.reason,

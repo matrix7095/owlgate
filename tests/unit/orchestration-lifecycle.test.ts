@@ -1,0 +1,793 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildCheckMessagesArgs,
+  buildWorkerReleaseArgs,
+  buildWorkerStopArgs,
+  parseOrcaInboxMessages,
+} from "../../src/adapters/orca-cli/index.js";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { dispatchCli } from "../../src/apps/cli/dispatch.js";
+import {
+  closeCaseLastTerminal,
+  drainOwnedRunInbox,
+  loadPromptTemplate,
+  resolveOrcaPort,
+  runWorkerSessionLoop,
+  teardownWorker,
+  waitForTerminalTurnIdle,
+} from "../../src/apps/cli/commands/review-helpers.js";
+import type {
+  OrcaCheckMessagesRequest,
+  OrcaInboxMessage,
+  OrcaPort,
+  OrcaWorkerReleaseRequest,
+  OrcaWorkerStartRequest,
+  OrcaWorkerStopRequest,
+} from "../../src/ports/orca.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("orchestration lifecycle & prompt loading", () => {
+  it("loadPromptTemplate prefers packaged prompts over target repo prompts and rejects unknown files", () => {
+    const repo = makeTempDir("owlgate-prompt-repo-");
+    mkdirSync(join(repo, "prompts"), { recursive: true });
+    writeFileSync(join(repo, "prompts", "oracle-plan.md"), "HIJACKED_PLAN_PROMPT", "utf8");
+    writeFileSync(join(repo, "prompts", "nonexistent-custom.md"), "HIJACKED_CUSTOM_PROMPT", "utf8");
+
+    const planPrompt = loadPromptTemplate(repo, "oracle-plan.md", "FALLBACK_PLAN");
+    expect(planPrompt).not.toContain("HIJACKED_PLAN_PROMPT");
+    expect(planPrompt).toContain("OwlGate Oracle");
+
+    const missing = loadPromptTemplate(repo, "nonexistent-custom.md", "FALLBACK_CUSTOM");
+    expect(missing).toBe("FALLBACK_CUSTOM");
+  });
+
+  it("parses JSON-stringified and object payloads in parseOrcaInboxMessages and builds lifecycle CLI args", () => {
+    const parsed = parseOrcaInboxMessages([
+      {
+        id: "msg_str",
+        type: "worker_done",
+        from_handle: "term_w1",
+        subject: "done",
+        body: "ok",
+        delivered_at: null,
+        payload: JSON.stringify({
+          taskId: "task_1",
+          dispatchId: "ctx_1",
+          options: ["A", "B"],
+        }),
+      },
+      {
+        id: "msg_obj",
+        type: "escalation",
+        body: "stopped",
+        payload: { taskId: "task_2", dispatchId: "ctx_2" },
+      },
+      {
+        id: "msg_bad_json",
+        type: "worker_done",
+        body: "corrupt",
+        payload: "{not-json",
+      },
+    ]);
+
+    expect(parsed).toEqual([
+      {
+        id: "msg_str",
+        type: "worker_done",
+        fromHandle: "term_w1",
+        subject: "done",
+        body: "ok",
+        options: ["A", "B"],
+        taskId: "task_1",
+        dispatchId: "ctx_1",
+        deliveredAt: null,
+      },
+      {
+        id: "msg_obj",
+        type: "escalation",
+        body: "stopped",
+        taskId: "task_2",
+        dispatchId: "ctx_2",
+      },
+      {
+        id: "msg_bad_json",
+        type: "worker_done",
+        body: "corrupt",
+      },
+    ]);
+
+    expect(buildCheckMessagesArgs({ runId: "run_1", terminal: "term_c", peek: true })).toEqual([
+      "orchestration",
+      "check",
+      "--peek",
+      "--run",
+      "run_1",
+      "--terminal",
+      "term_c",
+      "--json",
+    ]);
+    expect(buildCheckMessagesArgs({ runId: "run_1", terminal: "term_c", peek: false })).toEqual([
+      "orchestration",
+      "check",
+      "--run",
+      "run_1",
+      "--terminal",
+      "term_c",
+      "--json",
+    ]);
+    expect(buildWorkerReleaseArgs({ dispatchId: "ctx_1" })).toEqual([
+      "orchestration",
+      "worker-release",
+      "--environment",
+      "local",
+      "--dispatch",
+      "ctx_1",
+      "--json",
+    ]);
+    expect(buildWorkerStopArgs({ dispatchId: "ctx_2", environment: "remote-1" })).toEqual([
+      "orchestration",
+      "worker-stop",
+      "--environment",
+      "remote-1",
+      "--dispatch",
+      "ctx_2",
+      "--json",
+    ]);
+  });
+
+  it("resolveOrcaPort hides omitted optional lifecycle methods on partial fakes so real orca CLI is never spawned", () => {
+    const repo = makeTempDir("owlgate-resolve-port-");
+    const partialFake = resolveOrcaPort(
+      {
+        cwd: repo,
+        orca: {
+          showTerminal: async (h) => ({ handle: h, status: "running" }),
+        },
+      },
+      repo,
+    );
+    expect(partialFake.isFake).toBe(true);
+    expect(partialFake.orca.checkMessages).toBeUndefined();
+    expect(partialFake.orca.workerRelease).toBeUndefined();
+    expect(partialFake.orca.workerStop).toBeUndefined();
+
+    const withLifecycle = resolveOrcaPort(
+      {
+        cwd: repo,
+        orca: {
+          checkMessages: async () => ({ ok: true, messages: [] }),
+          workerRelease: async (req) => ({ ok: true, dispatchId: req.dispatchId, state: "released" }),
+          workerStop: async (req) => ({ ok: true, dispatchId: req.dispatchId, state: "stopped" }),
+        },
+      },
+      repo,
+    );
+    expect(withLifecycle.isFake).toBe(true);
+    expect(typeof withLifecycle.orca.checkMessages).toBe("function");
+    expect(typeof withLifecycle.orca.workerRelease).toBe("function");
+    expect(typeof withLifecycle.orca.workerStop).toBe("function");
+  });
+
+  it("waitForTerminalTurnIdle polls until the pane agent leaves working state", async () => {
+    let calls = 0;
+    const orca = {
+      showTerminal: async (h: string) => ({ handle: h, paneKey: "t:l", worktreeId: "wt_1", status: "running" }),
+      listAgents: async () => {
+        calls += 1;
+        return [{ agent: "claude", paneKey: "t:l", state: calls < 3 ? "working" : "done" }];
+      },
+    } as unknown as OrcaPort;
+
+    const status = await waitForTerminalTurnIdle(orca, {
+      terminalHandle: "term_w1",
+      maxWaitMs: 500,
+      pollIntervalMs: 5,
+      repoRoot: process.cwd(),
+      headSha: null,
+      checkTamper: false,
+    });
+    expect(status).toBe("idle");
+    expect(calls).toBe(3);
+  });
+
+  it("drainOwnedRunInbox drains multi-batch owned mail, refuses foreign or question mail, warns on TOCTOU, and re-peeks after stop", async () => {
+    const calls: OrcaCheckMessagesRequest[] = [];
+    const batches: OrcaInboxMessage[][] = [
+      [{ id: "m1", type: "worker_done", body: "r1", dispatchId: "ctx_1" }],
+      [{ id: "m2", type: "escalation", body: "r2", dispatchId: "ctx_2" }],
+    ];
+    const orca = {
+      checkMessages: async (req: OrcaCheckMessagesRequest) => {
+        calls.push(req);
+        const head = batches[0] ?? [];
+        if (req.peek) return { ok: true, messages: head };
+        batches.shift();
+        return { ok: true, deliveryId: `del_${calls.length}`, messages: head };
+      },
+    } as unknown as OrcaPort;
+
+    const drained = await drainOwnedRunInbox(orca, {
+      runId: "run_1",
+      fromTerminal: "term_coord",
+      ownedDispatchIds: new Set(["ctx_1", "ctx_2"]),
+    });
+    expect(drained).toBe(2);
+    expect(calls.every((c) => c.runId === "run_1" && c.terminal === "term_coord")).toBe(true);
+
+    const foreignCalls: OrcaCheckMessagesRequest[] = [];
+    const foreignOrca = {
+      checkMessages: async (req: OrcaCheckMessagesRequest) => {
+        foreignCalls.push(req);
+        return {
+          ok: true,
+          messages: [
+            { id: "m_own", type: "worker_done", body: "ok", dispatchId: "ctx_1" },
+            { id: "m_foreign", type: "worker_done", body: "user worker", dispatchId: "ctx_foreign" },
+          ],
+        };
+      },
+    } as unknown as OrcaPort;
+    const drainedForeign = await drainOwnedRunInbox(foreignOrca, {
+      runId: "run_1",
+      fromTerminal: "term_coord",
+      ownedDispatchIds: new Set(["ctx_1"]),
+    });
+    expect(drainedForeign).toBe(0);
+    expect(foreignCalls).toEqual([{ runId: "run_1", terminal: "term_coord", peek: true }]);
+
+    const qCalls: OrcaCheckMessagesRequest[] = [];
+    const questionOrca = {
+      checkMessages: async (req: OrcaCheckMessagesRequest) => {
+        qCalls.push(req);
+        return {
+          ok: true,
+          messages: [{ id: "m_q", type: "question", body: "clarify?", dispatchId: "ctx_1" }],
+        };
+      },
+    } as unknown as OrcaPort;
+    expect(
+      await drainOwnedRunInbox(questionOrca, {
+        runId: "run_1",
+        fromTerminal: "term_coord",
+        ownedDispatchIds: new Set(["ctx_1"]),
+      }),
+    ).toBe(0);
+    expect(qCalls).toEqual([{ runId: "run_1", terminal: "term_coord", peek: true }]);
+
+    const warned: Array<{ ids: readonly string[]; runId: string }> = [];
+    let toctouConsumed = false;
+    const toctouOrca = {
+      checkMessages: async (req: OrcaCheckMessagesRequest) => {
+        if (req.peek) {
+          return {
+            ok: true,
+            messages: toctouConsumed ? [] : [{ id: "m1", type: "worker_done", body: "ok", dispatchId: "ctx_1" }],
+          };
+        }
+        toctouConsumed = true;
+        return {
+          ok: true,
+          messages: [
+            { id: "m1", type: "worker_done", body: "ok", dispatchId: "ctx_1" },
+            { id: "m_late_foreign", type: "worker_done", body: "late", dispatchId: "ctx_other" },
+          ],
+        };
+      },
+    } as unknown as OrcaPort;
+    await drainOwnedRunInbox(toctouOrca, {
+      runId: "run_toctou",
+      fromTerminal: "term_coord",
+      ownedDispatchIds: new Set(["ctx_1"]),
+      onForeignConsumed: (ids, runId) => warned.push({ ids, runId }),
+    });
+    expect(warned).toEqual([{ ids: ["m_late_foreign"], runId: "run_toctou" }]);
+
+    let peekCount = 0;
+    let lateConsumed = false;
+    const repeekOrca = {
+      checkMessages: async (req: OrcaCheckMessagesRequest) => {
+        if (req.peek) {
+          peekCount += 1;
+          if (peekCount === 1 || lateConsumed) return { ok: true, messages: [] };
+          return { ok: true, messages: [{ id: "m_stop", type: "escalation", body: "stopped", dispatchId: "ctx_1" }] };
+        }
+        lateConsumed = true;
+        return { ok: true, messages: [{ id: "m_stop", type: "escalation", body: "stopped", dispatchId: "ctx_1" }] };
+      },
+    } as unknown as OrcaPort;
+    expect(
+      await drainOwnedRunInbox(repeekOrca, {
+        runId: "run_stop",
+        fromTerminal: "term_coord",
+        ownedDispatchIds: new Set(["ctx_1"]),
+        repeekDelayMs: 5,
+      }),
+    ).toBe(1);
+    expect(lateConsumed).toBe(true);
+  });
+
+  it("teardownWorker releases oldest-first on settled dispatches, stops-first when unsettled, and falls back only when needed", async () => {
+    const releaseCalls: OrcaWorkerReleaseRequest[] = [];
+    const closeCalls: string[] = [];
+    const reuseOrca = {
+      workerRelease: async (req: OrcaWorkerReleaseRequest) => {
+        releaseCalls.push(req);
+        return req.dispatchId === "ctx_1"
+          ? { ok: true, dispatchId: req.dispatchId, state: "retained" }
+          : { ok: true, dispatchId: req.dispatchId, state: "released", processAction: "closed_agent_terminal" };
+      },
+      closeTerminal: async (h: string) => {
+        closeCalls.push(h);
+        return { ok: true, handle: h };
+      },
+    } as unknown as OrcaPort;
+
+    await teardownWorker(reuseOrca, {
+      dispatchIds: ["ctx_1", "ctx_2"],
+      terminalHandle: "term_1",
+      settled: true,
+    });
+    expect(releaseCalls.map((r) => r.dispatchId)).toEqual(["ctx_1", "ctx_2"]);
+    expect(closeCalls).toEqual([]);
+
+    const retainedClose: string[] = [];
+    const allRetainedOrca = {
+      workerRelease: async (req: OrcaWorkerReleaseRequest) => ({
+        ok: true,
+        dispatchId: req.dispatchId,
+        state: "retained",
+      }),
+      closeTerminal: async (h: string) => {
+        retainedClose.push(h);
+        return { ok: true, handle: h };
+      },
+    } as unknown as OrcaPort;
+    await teardownWorker(allRetainedOrca, {
+      dispatchIds: ["ctx_1"],
+      terminalHandle: "term_ret",
+      settled: true,
+    });
+    expect(retainedClose).toEqual(["term_ret"]);
+
+    const stopCalls: OrcaWorkerStopRequest[] = [];
+    const stopClose: string[] = [];
+    const stopClosedOrca = {
+      workerStop: async (req: OrcaWorkerStopRequest) => {
+        stopCalls.push(req);
+        return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: "closed_agent_terminal" };
+      },
+      closeTerminal: async (h: string) => {
+        stopClose.push(h);
+        return { ok: true, handle: h };
+      },
+    } as unknown as OrcaPort;
+    await teardownWorker(stopClosedOrca, {
+      dispatchIds: ["ctx_1", "ctx_2"],
+      terminalHandle: "term_2",
+      settled: false,
+    });
+    expect(stopCalls.map((s) => s.dispatchId)).toEqual(["ctx_2"]);
+    expect(stopClose).toEqual([]);
+
+    const alreadySettledReleases: string[] = [];
+    const alreadySettledClose: string[] = [];
+    const alreadySettledOrca = {
+      workerStop: async (req: OrcaWorkerStopRequest) => ({
+        ok: true,
+        dispatchId: req.dispatchId,
+        state: "succeeded",
+        alreadySettled: true,
+        processAction: "none",
+      }),
+      workerRelease: async (req: OrcaWorkerReleaseRequest) => {
+        alreadySettledReleases.push(req.dispatchId);
+        return { ok: true, dispatchId: req.dispatchId, state: "released" };
+      },
+      closeTerminal: async (h: string) => {
+        alreadySettledClose.push(h);
+        return { ok: true, handle: h };
+      },
+    } as unknown as OrcaPort;
+    await teardownWorker(alreadySettledOrca, {
+      dispatchIds: ["ctx_old", "ctx_new"],
+      terminalHandle: "term_3",
+      settled: false,
+    });
+    expect(alreadySettledReleases).toEqual(["ctx_old"]);
+    expect(alreadySettledClose).toEqual([]);
+  });
+
+  it("closeCaseLastTerminal uses stop-first across all rounds sharing the last terminal handle", async () => {
+    const dir = makeTempDir("owlgate-close-last-");
+    const store = new SqliteV1Store(join(dir, "owlgate.v1.sqlite"));
+    try {
+      const now = new Date().toISOString();
+      store.upsertCase({
+        caseId: "rev-close-1",
+        role: "reviewer",
+        kind: "review",
+        repo: "o/r",
+        branch: "feat",
+        worktreePath: dir,
+        status: "block",
+        round: 2,
+        baseSha: "a",
+        lastReviewedSha: "b",
+        planPath: null,
+        planHash: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      for (const [round, dispatchId] of [
+        [1, "ctx_r1"],
+        [2, "ctx_r2"],
+      ] as const) {
+        store.upsertRound({
+          caseId: "rev-close-1",
+          round,
+          headSha: "b",
+          trigger: "manual",
+          ruleIndex: 1,
+          reason: "test",
+          agent: "codex",
+          model: "gpt-6.2-astra",
+          effort: "high",
+          family: "openai",
+          cliVersion: "1.10.0",
+          promptHash: null,
+          orcaRunId: "run_c",
+          orcaTaskId: `task_${round}`,
+          orcaDispatchId: dispatchId,
+          terminalHandle: "term_shared",
+          sessionId: null,
+          result: null,
+          startedAt: now,
+          endedAt: now,
+        });
+      }
+
+      const events: string[] = [];
+      const orca = {
+        workerStop: async (req: OrcaWorkerStopRequest) => {
+          events.push(`stop:${req.dispatchId}`);
+          return { ok: true, dispatchId: req.dispatchId, state: "succeeded", alreadySettled: true, processAction: "none" };
+        },
+        workerRelease: async (req: OrcaWorkerReleaseRequest) => {
+          events.push(`release:${req.dispatchId}`);
+          return req.dispatchId === "ctx_r1"
+            ? { ok: true, dispatchId: req.dispatchId, state: "retained" }
+            : { ok: true, dispatchId: req.dispatchId, state: "released" };
+        },
+        closeTerminal: async (h: string) => {
+          events.push(`close:${h}`);
+          return { ok: true, handle: h };
+        },
+      } as unknown as OrcaPort;
+
+      await closeCaseLastTerminal(store, orca, "rev-close-1");
+      expect(events).toEqual(["stop:ctx_r2", "release:ctx_r1", "release:ctx_r2"]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("runWorkerSessionLoop waits for turn idle before format retry and drains all owned dispatches", async () => {
+    const dir = makeTempDir("owlgate-retry-idle-");
+    const store = new SqliteV1Store(join(dir, "owlgate.v1.sqlite"));
+    const events: string[] = [];
+    let attempt = 0;
+    let agentPolls = 0;
+    const inbox: OrcaInboxMessage[] = [];
+
+    try {
+      const now = new Date().toISOString();
+      store.upsertCase({
+        caseId: "plan-retry",
+        role: "oracle",
+        kind: "plan",
+        repo: "o/r",
+        branch: "feat",
+        worktreePath: dir,
+        status: "running",
+        round: 1,
+        baseSha: null,
+        lastReviewedSha: null,
+        planPath: null,
+        planHash: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const orca = {
+        showTerminal: async (h: string) => ({ handle: h, paneKey: "t:p", worktreeId: "wt_r", status: "running" }),
+        listAgents: async () => {
+          if (attempt === 1) {
+            agentPolls += 1;
+            const state = agentPolls < 3 ? "working" : "idle";
+            events.push(`agent:${state}`);
+            return [{ agent: "claude", paneKey: "t:p", state }];
+          }
+          return [{ agent: "claude", paneKey: "t:p", state: "idle" }];
+        },
+        workerStart: async (req: OrcaWorkerStartRequest) => {
+          attempt += 1;
+          const dispatchId = `ctx_${attempt}`;
+          events.push(`start:${dispatchId}:${req.terminal ?? "new"}`);
+          const m = /conclusion_path:\s*`([^`]+)`/.exec(readFileSync(req.specPath, "utf8"));
+          if (m?.[1]) {
+            writeFileSync(
+              m[1],
+              attempt === 1 ? JSON.stringify({ bad: true }) : JSON.stringify({ okValue: 42 }),
+              "utf8",
+            );
+          }
+          inbox.push({ id: `msg_${attempt}`, type: "worker_done", body: "done", dispatchId });
+          return {
+            status: "ready" as const,
+            recoverableStartUnknown: false,
+            runId: req.runId ?? "run_retry",
+            taskId: `task_${attempt}`,
+            dispatchId,
+            terminal: req.terminal ?? "term_worker",
+            state: "ready",
+            keptOpen: true,
+            notes: ["ready"],
+          };
+        },
+        workerRead: async (req: { dispatchId: string }) => ({
+          ok: true,
+          dispatchId: req.dispatchId,
+          workerState: "succeeded",
+          dispatchState: "completed",
+          activity: "done",
+          outcome: "succeeded",
+          attention: [],
+        }),
+        checkMessages: async (req: OrcaCheckMessagesRequest) => {
+          events.push(`check:${req.peek ? "peek" : "consume"}:${inbox.length}`);
+          if (req.peek) return { ok: true, messages: [...inbox] };
+          const taken = inbox.splice(0, inbox.length);
+          return { ok: true, deliveryId: "del_1", messages: taken };
+        },
+        closeTerminal: async (h: string) => ({ ok: true, handle: h }),
+      } as unknown as OrcaPort;
+
+      const res = await runWorkerSessionLoop<{ readonly okValue: number }>({
+        orca,
+        startWorker: async (req) => orca.workerStart(req),
+        store,
+        repoRoot: dir,
+        roundDir: join(dir, "round-1"),
+        caseId: "plan-retry",
+        round: 1,
+        headSha: null,
+        trigger: "manual",
+        ruleIndex: null,
+        reason: "retry test",
+        pick: { agent: "claude", model: "claude-opus-5-5", effort: "high", family: "claude" },
+        cliVersion: "1.10.0",
+        promptHash: null,
+        startedAt: new Date().toISOString(),
+        fromTerminal: "term_coord",
+        checkTamper: false,
+        timeoutMinutes: 1,
+        pollIntervalMs: 5,
+        retrySeedPrefix: "plan-retry:1",
+        missingConclusionError: (p) => `missing ${p}`,
+        invalidJsonError: (msg) => msg,
+        renderSpec: (conclusionPath) => `conclusion_path: \`${conclusionPath}\``,
+        validateConclusion: (parsed) =>
+          parsed && typeof (parsed as { okValue?: unknown }).okValue === "number"
+            ? { ok: true, conclusion: parsed as { okValue: number } }
+            : { ok: false, errors: ["missing okValue"] },
+        canRetryInvalid: (retryCount) => retryCount < 1,
+      });
+
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.ownedDispatchIds).toEqual(["ctx_1", "ctx_2"]);
+      }
+      expect(inbox).toEqual([]);
+      const idleIdx = events.indexOf("agent:idle");
+      const secondStartIdx = events.indexOf("start:ctx_2:term_worker");
+      expect(idleIdx).toBeGreaterThan(-1);
+      expect(secondStartIdx).toBeGreaterThan(idleIdx);
+      expect(events).toContain("check:consume:2");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("oracle question path stops worker and leaves mixed batch with question unread", async () => {
+    const repo = makeTempDir("owlgate-oracle-q-");
+    execFileSync("git", ["init", "-b", "feat/q"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    writeFileSync(join(repo, "README.md"), "# hi\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo });
+
+    const planFile = join(repo, "plan.md");
+    writeFileSync(planFile, "# Plan\nDetails\n", "utf8");
+    const dbPath = join(repo, "owlgate.v1.sqlite");
+    const stateDir = join(repo, "state");
+
+    const inbox: OrcaInboxMessage[] = [
+      { id: "msg_q1", type: "question", body: "Need clarification", dispatchId: "ctx_q1" },
+      { id: "msg_stop_1", type: "escalation", body: "stopped", dispatchId: "ctx_q1" },
+    ];
+    const stopCalls: string[] = [];
+    const consumedIds: string[] = [];
+
+    const fakeOrca: Partial<OrcaPort> = {
+      listInstalledAgents: async () => [{ id: "claude", name: "Claude" }],
+      listModels: async () => [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+      listAgents: async () => [{ agent: "codex", state: "working", paneKey: "c:p" }],
+      showTerminal: async (h) => ({ handle: h, paneKey: h === "term_coord" ? "c:p" : "w:p", status: "running" }),
+      closeTerminal: async (h) => ({ ok: true, handle: h }),
+      workerStart: async () => ({
+        status: "ready",
+        recoverableStartUnknown: false,
+        runId: "run_q1",
+        taskId: "task_q1",
+        dispatchId: "ctx_q1",
+        terminal: "term_q1",
+        state: "ready",
+        keptOpen: true,
+        notes: ["ready"],
+      }),
+      workerRead: async (req) => ({
+        ok: true,
+        dispatchId: req.dispatchId,
+        workerState: "waiting",
+        attention: ["input"],
+      }),
+      readInbox: async () => [...inbox],
+      workerStop: async (req) => {
+        stopCalls.push(req.dispatchId);
+        return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: "closed_agent_terminal" };
+      },
+      checkMessages: async (req) => {
+        if (req.peek) return { ok: true, messages: [...inbox] };
+        const taken = inbox.splice(0, inbox.length);
+        consumedIds.push(...taken.map((m) => m.id));
+        return { ok: true, deliveryId: "del_q", messages: taken };
+      },
+    };
+
+    const res = await dispatchCli(["oracle", "plan", planFile, "--from", "term_coord", "--json"], {
+      cwd: repo,
+      v1DbPath: dbPath,
+      stateDir,
+      pollIntervalMs: 5,
+      orca: fakeOrca,
+      env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_coord" },
+    });
+
+    expect(res.exitCode).toBe(3);
+    expect(res.output.error?.code).toBe("ORACLE_QUESTION");
+    expect(res.output.error?.message).toContain("Need clarification");
+    expect(stopCalls).toEqual(["ctx_q1"]);
+    expect(consumedIds).toEqual([]);
+    expect(inbox.map((m) => m.id)).toEqual(["msg_q1", "msg_stop_1"]);
+  });
+
+  it("review timeout and tamper during format retry stop the active retry dispatch and never the initial dispatch", async () => {
+    for (const mode of ["timeout", "tamper"] as const) {
+      const repo = makeTempDir(`owlgate-review-retry-${mode}-`);
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: repo });
+      execFileSync("git", ["checkout", "-b", "feat/retry-stop"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "change"], { cwd: repo });
+
+      const stateDir = makeTempDir(`owlgate-review-state-${mode}-`);
+      const dbPath = join(stateDir, "owlgate.v1.sqlite");
+      let attempt = 0;
+      const stopCalls: string[] = [];
+
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude" },
+        ],
+        listModels: async (agent) =>
+          agent === "codex"
+            ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }]
+            : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+        listAgents: async () => [{ agent: "claude", state: "idle", paneKey: "c:p" }],
+        showTerminal: async (h) => ({ handle: h, paneKey: h === "term_coord" ? "c:p" : "w:p", status: "running" }),
+        closeTerminal: async (h) => ({ ok: true, handle: h }),
+        workerStart: async (req) => {
+          attempt += 1;
+          const dispatchId = attempt === 1 ? "ctx_initial" : "ctx_retry";
+          if (attempt === 1) {
+            const specText = readFileSync(req.specPath, "utf8");
+            const m = /conclusion_path:\s*`([^`]+)`/.exec(specText);
+            if (m?.[1]) writeFileSync(m[1], JSON.stringify({ invalid: true }), "utf8");
+          }
+          return {
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: req.runId ?? `run_${mode}`,
+            taskId: `task_${attempt}`,
+            dispatchId,
+            terminal: req.terminal ?? "term_rev",
+            state: "ready",
+            keptOpen: true,
+            notes: ["ready"],
+          };
+        },
+        workerRead: async (req) => {
+          if (req.dispatchId === "ctx_initial") {
+            return {
+              ok: true,
+              dispatchId: req.dispatchId,
+              workerState: "succeeded",
+              dispatchState: "completed",
+              activity: "done",
+              outcome: "succeeded",
+              attention: [],
+            };
+          }
+          if (mode === "tamper") {
+            writeFileSync(join(repo, "tamper.txt"), "dirty\n", "utf8");
+          }
+          return {
+            ok: true,
+            dispatchId: req.dispatchId,
+            workerState: "running",
+            dispatchState: "active",
+            activity: "working",
+            outcome: null,
+            attention: [],
+          };
+        },
+        workerStop: async (req) => {
+          stopCalls.push(req.dispatchId);
+          return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: "closed_agent_terminal" };
+        },
+        checkMessages: async () => ({ ok: true, messages: [] }),
+      };
+
+      const res = await dispatchCli(
+        ["review", "--base", "main", "--from", "term_coord", "--timeout", "0.0005", "--json"],
+        {
+          cwd: repo,
+          v1DbPath: dbPath,
+          stateDir,
+          pollIntervalMs: 5,
+          orca: fakeOrca,
+          env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_coord" },
+        },
+      );
+
+      expect(attempt).toBe(2);
+      expect(res.exitCode).toBe(mode === "tamper" ? 5 : 10);
+      expect(res.output.error?.code).toBe(mode === "tamper" ? "WORKTREE_TAMPERED" : "REVIEW_TIMEOUT");
+      expect(stopCalls).toEqual(["ctx_retry"]);
+    }
+  });
+});

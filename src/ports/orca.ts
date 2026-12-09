@@ -137,6 +137,47 @@ export interface OrcaCloseTerminalResult {
   readonly errorMessage?: string;
 }
 
+export interface OrcaCheckMessagesRequest {
+  readonly runId: string;
+  readonly terminal?: string;
+  readonly peek?: boolean;
+  readonly environment?: string;
+}
+
+export interface OrcaCheckMessagesResult {
+  readonly ok: boolean;
+  readonly deliveryId?: string;
+  readonly messages: readonly OrcaInboxMessage[];
+  readonly errorMessage?: string;
+}
+
+export interface OrcaWorkerReleaseRequest {
+  readonly dispatchId: string;
+  readonly environment?: string;
+}
+
+export interface OrcaWorkerReleaseResult {
+  readonly ok: boolean;
+  readonly dispatchId: string;
+  readonly state?: string;
+  readonly processAction?: string;
+  readonly errorMessage?: string;
+}
+
+export interface OrcaWorkerStopRequest {
+  readonly dispatchId: string;
+  readonly environment?: string;
+}
+
+export interface OrcaWorkerStopResult {
+  readonly ok: boolean;
+  readonly dispatchId: string;
+  readonly state?: string;
+  readonly alreadySettled?: boolean;
+  readonly processAction?: string;
+  readonly errorMessage?: string;
+}
+
 export interface OrcaPort {
   version(): Promise<string | null>;
   listInstalledAgents(environment?: string): Promise<readonly OrcaAgentInfo[]>;
@@ -152,4 +193,7 @@ export interface OrcaPort {
     terminal: string,
     options?: { readonly tab?: boolean },
   ): Promise<OrcaCloseTerminalResult>;
+  checkMessages?(req: OrcaCheckMessagesRequest): Promise<OrcaCheckMessagesResult>;
+  workerRelease?(req: OrcaWorkerReleaseRequest): Promise<OrcaWorkerReleaseResult>;
+  workerStop?(req: OrcaWorkerStopRequest): Promise<OrcaWorkerStopResult>;
 }

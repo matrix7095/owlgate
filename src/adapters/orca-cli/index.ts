@@ -166,10 +166,13 @@ export function listOrcaWorktreeAgents(
   return raw ? parseWorktreeAgents(raw) : [];
 }
 
-export { OrcaCliPort, type OrcaCliPortOptions } from "./port.js";
+export { OrcaCliPort, parseOrcaInboxMessages, type OrcaCliPortOptions } from "./port.js";
 export {
+  buildCheckMessagesArgs,
   buildWorkerReadArgs,
+  buildWorkerReleaseArgs,
   buildWorkerStartArgs,
+  buildWorkerStopArgs,
   classifyReceipt,
   deriveRetryRequestUUID,
   isRecoverableStartUnknown,
