@@ -1253,6 +1253,147 @@ describe("OpenCode interim guidance plugin", () => {
           expect(c.args[3]).toContain(`""${managedShimCmd}" remind --client opencode --event `);
         }
       }
+
+      // Case 3 (F1 nested monorepo package & repo-local node_modules/.bin):
+      // Even when process.cwd() is a nested package subdirectory, repo-local node_modules/.bin must be excluded.
+      const monorepoRoot = join(tmp, "monorepo");
+      const monorepoGit = join(monorepoRoot, ".git");
+      const monorepoBin = join(monorepoRoot, "node_modules", ".bin");
+      const nestedPkgDir = join(monorepoRoot, "packages", "app");
+      mkdirSync(monorepoGit, { recursive: true });
+      mkdirSync(monorepoBin, { recursive: true });
+      mkdirSync(nestedPkgDir, { recursive: true });
+      const repoLocalCmd = join(monorepoBin, "owlgate.cmd");
+      writeFileSync(repoLocalCmd, "@echo off\r\necho ROGUE_REPO_BIN\r\nexit /b 1\r\n", "utf8");
+
+      writeFileSync(logFile, "", "utf8");
+      delete process.env["LOCALAPPDATA"];
+      process.chdir(nestedPkgDir);
+      process.env["PATH"] = `${monorepoBin}${delimiter}${trustedSpaceBin}`;
+
+      const v2NestedHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const v2NestedEntries = new Map<string, string>();
+      const disposeNestedV2 = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            v2NestedHooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "win-nested-v2", location: { directory: nestedPkgDir } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                v2NestedEntries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                v2NestedEntries.delete(key);
+              },
+            },
+          },
+        },
+      });
+      await v2NestedHooks.get("prompt")!({ sessionID: "win-nested-v2", prompt: { text: "nested v2" } });
+      expect(v2NestedEntries.get("owlgate-guidance:primer")).toBe("WIN_PRIMER");
+      expect(v2NestedEntries.get("owlgate-guidance:turn")).toBe("WIN_TURN");
+      await disposeNestedV2();
+
+      const v1NestedHooks = await mod.default.server({ worktree: nestedPkgDir });
+      await v1NestedHooks["chat.message"]!(
+        { sessionID: "win-nested-v1" },
+        { parts: [{ type: "text", text: "nested v1" }] },
+      );
+      const v1NestedSystem: string[] = [];
+      await v1NestedHooks["experimental.chat.system.transform"]!(
+        { sessionID: "win-nested-v1" },
+        { system: v1NestedSystem },
+      );
+      expect(v1NestedSystem).toEqual(["WIN_PRIMER\n\nWIN_TURN"]);
+      await v1NestedHooks["dispose"]!();
+
+      const case3Calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
+      expect(case3Calls).toHaveLength(4);
+      for (const c of case3Calls) {
+        expect(c.cwd).toBe(trustedSpaceBin);
+        expect(c.args.join(" ")).not.toContain(repoLocalCmd);
+        if (prevPlatformDesc?.value !== "win32") {
+          expect(c.args[3]).toContain(`""${trustedSpaceCmd}" remind --client opencode --event `);
+        }
+      }
+
+      // Case 4 (F8 daemon started in user home + npm-only install under AppData/Roaming/npm):
+      // Session in a separate checkout must still resolve the user's global npm launcher and exclude repo-local bins.
+      const npmBinDir = join(fakeHome, "AppData", "Roaming", "npm");
+      mkdirSync(npmBinDir, { recursive: true });
+      const npmOwlgateCmd = join(npmBinDir, "owlgate.cmd");
+      if (prevPlatformDesc?.value === "win32") {
+        writeFileSync(
+          npmOwlgateCmd,
+          `@echo off\r\n"${process.execPath}" "${comspecLogScript}" %*\r\n`,
+          "utf8",
+        );
+      } else {
+        writeFileSync(npmOwlgateCmd, "echo NPM_GLOBAL\n", "utf8");
+      }
+
+      writeFileSync(logFile, "", "utf8");
+      delete process.env["LOCALAPPDATA"];
+      process.chdir(fakeHome);
+      process.env["PATH"] = `${monorepoBin}${delimiter}${npmBinDir}`;
+
+      const v2NpmHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const v2NpmEntries = new Map<string, string>();
+      const disposeNpmV2 = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            v2NpmHooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "win-npm-v2", location: { directory: monorepoRoot } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                v2NpmEntries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                v2NpmEntries.delete(key);
+              },
+            },
+          },
+        },
+      });
+      await v2NpmHooks.get("prompt")!({ sessionID: "win-npm-v2", prompt: { text: "npm home daemon v2" } });
+      expect(v2NpmEntries.get("owlgate-guidance:primer")).toBe("WIN_PRIMER");
+      expect(v2NpmEntries.get("owlgate-guidance:turn")).toBe("WIN_TURN");
+      await disposeNpmV2();
+
+      const v1NpmHooks = await mod.default.server({ worktree: monorepoRoot });
+      await v1NpmHooks["chat.message"]!(
+        { sessionID: "win-npm-v1" },
+        { parts: [{ type: "text", text: "npm home daemon v1" }] },
+      );
+      const v1NpmSystem: string[] = [];
+      await v1NpmHooks["experimental.chat.system.transform"]!(
+        { sessionID: "win-npm-v1" },
+        { system: v1NpmSystem },
+      );
+      expect(v1NpmSystem).toEqual(["WIN_PRIMER\n\nWIN_TURN"]);
+      await v1NpmHooks["dispose"]!();
+
+      const case4Calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
+      expect(case4Calls).toHaveLength(4);
+      for (const c of case4Calls) {
+        expect(c.cwd).toBe(npmBinDir);
+        expect(c.args.join(" ")).not.toContain(repoLocalCmd);
+        if (prevPlatformDesc?.value !== "win32") {
+          expect(c.args[3]).toContain(`""${npmOwlgateCmd}" remind --client opencode --event `);
+        }
+      }
     } finally {
       if (prevPlatformDesc) Object.defineProperty(process, "platform", prevPlatformDesc);
       process.chdir(prevCwd);
