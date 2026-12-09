@@ -61,8 +61,13 @@ interface ParsedHookStdin {
   readonly promptText?: string;
 }
 
-function emptyRemindResult(client: GuidanceClient, event: GuidanceEvent, reason: string) {
-  return { ...okOutput("remind", { client, event, emitted: false, reason }), plainText: "{}\n" };
+function emptyRemindResult(
+  client: GuidanceClient,
+  event: GuidanceEvent,
+  reason: string,
+  plainText = "{}\n",
+) {
+  return { ...okOutput("remind", { client, event, emitted: false, reason }), plainText };
 }
 
 function emitRemindResult(
@@ -79,7 +84,7 @@ function emitRemindResult(
 
 function parseClientFlag(raw: string | undefined): GuidanceClient | null {
   const v = raw?.trim().toLowerCase();
-  return v === "claude" || v === "codex" || v === "agy" ? v : v === "antigravity" ? "agy" : null;
+  return v === "claude" || v === "codex" || v === "agy" || v === "opencode" ? v : v === "antigravity" ? "agy" : null;
 }
 
 function parseEventFlag(raw: string | undefined): GuidanceEvent | null {
@@ -229,7 +234,7 @@ export function handleRemind(
     if (client === "agy" && event === "turn_start" && stdin.invocationNum !== undefined && stdin.invocationNum !== 0) {
       return emptyRemindResult(client, event, "non_zero_invocation");
     }
-    if (event === "turn_start" && isOwlgateSpecPrompt(stdin.promptText)) {
+    if (isOwlgateSpecPrompt(stdin.promptText)) {
       return emptyRemindResult(client, event, "owlgate_spec_prompt");
     }
 
@@ -250,7 +255,14 @@ export function handleRemind(
       worktreePath,
       terminalHandle,
     });
-    if (dbState?.guidanceSetting === "0") return emptyRemindResult(client, event, "guidance_disabled");
+    if (dbState?.guidanceSetting === "0") {
+      return emptyRemindResult(
+        client,
+        event,
+        "guidance_disabled",
+        client === "opencode" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n",
+      );
+    }
 
     if (dbState?.activeWorkerRound) {
       const refTs = dbState.activeWorkerRound.updatedAt || dbState.activeWorkerRound.startedAt;

@@ -61,12 +61,12 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    owlgate why <sha|case_id>
    owlgate report --since <iso-timestamp>
    owlgate guidance status
-   owlgate guidance install [--agent claude|codex|agy]
+   owlgate guidance install [--agent claude|codex|agy|opencode]
    owlgate guidance on|off
-   owlgate guidance uninstall [--agent claude|codex|agy]
+   owlgate guidance uninstall [--agent claude|codex|agy|opencode]
    owlgate doctor
    ```
-   - `owlgate guidance` manages user-level client hooks (Claude Code, Codex, Antigravity) without touching any Git repository; hooks call `owlgate remind --client <client> --event <session_start|turn_start>` (read-only, fail-open `exit 0`).
+   - `owlgate guidance` manages user-level client hooks/plugins (Claude Code, Codex, Antigravity, OpenCode) without touching any Git repository; hooks call `owlgate remind --client <client> --event <session_start|turn_start>` (read-only, fail-open `exit 0`).
 
 ## Exit Codes
 

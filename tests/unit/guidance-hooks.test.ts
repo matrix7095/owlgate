@@ -1,17 +1,22 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   discoverClaudeSettingsPaths,
+  discoverOpenCodePluginPaths,
   inspectClientGuidanceHooks,
   installClientGuidanceHooks,
+  resolveOpenCodeGlobalConfigDir,
   uninstallClientGuidanceHooks,
 } from "../../src/adapters/fs/client-hooks.js";
 import { canonicalCodexHooksJsonPath, hashCodexHookIdentity } from "../../src/adapters/fs/codex-hook-trust.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import {
+  buildOpenCodeGuidancePluginSource,
   codexHookIdentity,
   codexSlotsTrust,
   buildGuidanceHookCommand,
@@ -20,11 +25,14 @@ import {
   inspectAntigravityHooks,
   inspectClaudeSettingsHooks,
   inspectCodexHooks,
+  inspectOpenCodePluginSource,
   isOwlgateSpecPrompt,
   mergeAntigravityHooks,
   mergeClaudeSettingsHooks,
   mergeCodexHooks,
   OWLGATE_GUIDANCE_HOOK_KEY,
+  OWLGATE_OPENCODE_PLUGIN_FILENAME,
+  OWLGATE_OPENCODE_PLUGIN_MARKER,
   parseCodexHookTrustState,
   removeAntigravityHooks,
   removeClaudeSettingsHooks,
@@ -339,6 +347,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
           { id: "antigravity", name: "Antigravity" },
           { id: "codex", name: "Codex" },
           { id: "opencode", name: "OpenCode" },
+          { id: "cursor", name: "Cursor" },
         ],
       };
 
@@ -350,7 +359,8 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(st0.agents.find((a) => a.id === "claude")?.state).toBe("not_installed");
       expect(st0.agents.find((a) => a.id === "antigravity")?.state).toBe("not_installed");
       expect(st0.agents.find((a) => a.id === "codex")?.state).toBe("not_installed");
-      expect(st0.agents.find((a) => a.id === "opencode")?.state).toBe("unsupported");
+      expect(st0.agents.find((a) => a.id === "opencode")?.state).toBe("not_installed");
+      expect(st0.agents.find((a) => a.id === "cursor")?.state).toBe("unsupported");
 
       const inst = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map(), framed: false, json: false },
@@ -362,6 +372,8 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(st1.agents.find((a) => a.id === "claude")?.state).toBe("active");
       expect(st1.agents.find((a) => a.id === "antigravity")?.state).toBe("active");
       expect(st1.agents.find((a) => a.id === "codex")?.state).toBe("needs_trust");
+      expect(st1.agents.find((a) => a.id === "opencode")?.state).toBe("active");
+      expect(st1.agents.find((a) => a.id === "cursor")?.state).toBe("unsupported");
 
       const codexHooksPath = canonicalCodexHooksJsonPath(join(codexDir, "hooks.json"));
       writeFileSync(
@@ -580,7 +592,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
         {
           homeDir: home1,
           platform: "linux",
-          installedAgents: [{ id: "opencode", name: "OpenCode" }],
+          installedAgents: [{ id: "cursor", name: "Cursor" }],
         },
       );
       expect(res1.exitCode).toBe(0);
@@ -588,6 +600,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(existsSync(join(home1, ".claude"))).toBe(false);
       expect(existsSync(join(home1, ".codex"))).toBe(false);
       expect(existsSync(join(home1, ".gemini"))).toBe(false);
+      expect(existsSync(join(home1, ".config", "opencode"))).toBe(false);
 
       const home2 = join(tmp, "home-empty");
       mkdirSync(home2, { recursive: true });
@@ -605,6 +618,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(existsSync(join(home2, ".claude"))).toBe(false);
       expect(existsSync(join(home2, ".codex"))).toBe(false);
       expect(existsSync(join(home2, ".gemini"))).toBe(false);
+      expect(existsSync(join(home2, ".config", "opencode"))).toBe(false);
 
       const home3 = join(tmp, "home-mixed");
       mkdirSync(join(home3, ".claude"), { recursive: true });
@@ -617,7 +631,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
           platform: "linux",
           installedAgents: [
             { id: "claude", name: "Claude" },
-            { id: "opencode", name: "OpenCode" },
+            { id: "cursor", name: "Cursor" },
           ],
         },
       );
@@ -625,6 +639,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(res3.output.data?.["updatedPaths"]).toEqual([join(home3, ".claude", "settings.json")]);
       expect(existsSync(join(home3, ".codex"))).toBe(false);
       expect(existsSync(join(home3, ".gemini"))).toBe(false);
+      expect(existsSync(join(home3, ".config", "opencode"))).toBe(false);
 
       const resExplicit = await handleGuidance(
         { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
@@ -632,7 +647,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
         {
           homeDir: home3,
           platform: "linux",
-          installedAgents: [{ id: "opencode", name: "OpenCode" }],
+          installedAgents: [{ id: "cursor", name: "Cursor" }],
         },
       );
       expect(resExplicit.exitCode).toBe(0);
@@ -661,6 +676,830 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(bulkUninst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath]);
       expect(readFileSync(claudeFallbackPath, "utf8")).not.toContain("owlgate remind");
     } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OpenCode interim guidance plugin", () => {
+  it("resolves global config dir, refuses non-owned files, detects stale plugin versions, and cleans OPENCODE_CONFIG_DIR duplicates on uninstall", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-fs-"));
+    try {
+      const homeDir = join(tmp, "home");
+      const xdgDir = join(tmp, "xdg");
+      const extraDir = join(tmp, "extra-opencode");
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(extraDir, { recursive: true });
+
+      expect(resolveOpenCodeGlobalConfigDir({ homeDir, env: { HOME: homeDir } })).toBe(
+        join(homeDir, ".config", "opencode"),
+      );
+      expect(resolveOpenCodeGlobalConfigDir({ homeDir, env: { HOME: homeDir, XDG_CONFIG_HOME: xdgDir } })).toBe(
+        join(xdgDir, "opencode"),
+      );
+
+      // P6: install always writes to global dir even when OPENCODE_CONFIG_DIR is set.
+      const env = { HOME: homeDir, XDG_CONFIG_HOME: xdgDir, OPENCODE_CONFIG_DIR: extraDir };
+      const opts = { homeDir, env, platform: "linux" as NodeJS.Platform, agentInstalled: true };
+      const globalPlugin = join(xdgDir, "opencode", "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+      const extraPlugin = join(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+
+      const inst = installClientGuidanceHooks("opencode", opts);
+      expect(inst.warnings).toEqual([]);
+      expect(inst.updatedPaths).toEqual([globalPlugin]);
+      expect(existsSync(globalPlugin)).toBe(true);
+      expect(existsSync(extraPlugin)).toBe(false);
+      expect(inspectClientGuidanceHooks("opencode", opts)).toEqual([{ path: globalPlugin, installed: true }]);
+
+      // P4: stale owned file reports installed: false and refreshes cleanly on install.
+      writeFileSync(globalPlugin, `${OWLGATE_OPENCODE_PLUGIN_MARKER}:v0\nexport default {};\n`, "utf8");
+      expect(inspectOpenCodePluginSource(readFileSync(globalPlugin, "utf8"))).toEqual({
+        owned: true,
+        installed: false,
+      });
+      expect(inspectClientGuidanceHooks("opencode", opts)).toEqual([{ path: globalPlugin, installed: false }]);
+      const refreshed = installClientGuidanceHooks("opencode", opts);
+      expect(refreshed.warnings).toEqual([]);
+      expect(inspectClientGuidanceHooks("opencode", opts)).toEqual([{ path: globalPlugin, installed: true }]);
+
+      // Duplicate owned copy under OPENCODE_CONFIG_DIR is discovered and removed on uninstall.
+      mkdirSync(join(extraDir, "plugins"), { recursive: true });
+      writeFileSync(extraPlugin, buildOpenCodeGuidancePluginSource(), "utf8");
+      expect(discoverOpenCodePluginPaths(opts)).toEqual([globalPlugin, extraPlugin]);
+      const uninst = uninstallClientGuidanceHooks("opencode", opts);
+      expect(uninst.warnings).toEqual([]);
+      expect(uninst.updatedPaths).toEqual([globalPlugin, extraPlugin]);
+      expect(existsSync(globalPlugin)).toBe(false);
+      expect(existsSync(extraPlugin)).toBe(false);
+
+      // Non-owned file at target path is neither overwritten nor deleted.
+      writeFileSync(globalPlugin, "// user custom plugin\nexport default {};\n", "utf8");
+      const refusedInstall = installClientGuidanceHooks("opencode", opts);
+      expect(refusedInstall.updatedPaths).toEqual([]);
+      expect(refusedInstall.warnings.some((w) => w.includes("不是 OwlGate 托管"))).toBe(true);
+      expect(readFileSync(globalPlugin, "utf8")).toContain("user custom plugin");
+
+      const refusedUninstall = uninstallClientGuidanceHooks("opencode", opts);
+      expect(refusedUninstall.updatedPaths).toEqual([]);
+      expect(refusedUninstall.warnings.some((w) => w.includes("不是 OwlGate 托管"))).toBe(true);
+      expect(existsSync(globalPlugin)).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("executes generated ESM plugin across OpenCode v2 instructions API, v2 context fallback, v1 hooks (root + child), compaction, serve env isolation, durable-key reconciliation, and hot-reload dispose", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-runtime-"));
+    const savedKeys = [
+      "PATH",
+      "HOME",
+      "USERPROFILE",
+      "LOCALAPPDATA",
+      "OWLGATE_ACTIVE",
+      "ORCA_TERMINAL_HANDLE",
+      "OWLGATE_STATE_DIR",
+      "OWLGATE_V1_DB_PATH",
+      "ORCA_OPENCODE_PLUGIN_API",
+    ] as const;
+    const prevEnv = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+    const prevArgv = [...process.argv];
+    try {
+      const binDir = join(tmp, "bin");
+      const isolatedHome = join(tmp, "home");
+      const isolatedState = join(tmp, "state");
+      const modeFile = join(tmp, "mode.txt");
+      const logFile = join(tmp, "calls.jsonl");
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(isolatedHome, { recursive: true });
+      mkdirSync(isolatedState, { recursive: true });
+      writeFileSync(modeFile, "normal", "utf8");
+
+      const fakeScript = join(binDir, "fake-owlgate.mjs");
+      writeFileSync(
+        fakeScript,
+        [
+          'import { appendFileSync, readFileSync } from "node:fs";',
+          `const modeFile = ${JSON.stringify(modeFile)};`,
+          `const logFile = ${JSON.stringify(logFile)};`,
+          "const chunks = [];",
+          "for await (const chunk of process.stdin) chunks.push(chunk);",
+          'const stdinText = Buffer.concat(chunks).toString("utf8").trim();',
+          "const payload = stdinText ? JSON.parse(stdinText) : {};",
+          "const args = process.argv.slice(2);",
+          'const event = args[args.indexOf("--event") + 1] || "";',
+          "const mode = readFileSync(modeFile, \"utf8\").trim();",
+          'appendFileSync(logFile, JSON.stringify({ args, payload, mode, owlgateActive: process.env.OWLGATE_ACTIVE ?? null, termHandle: process.env.ORCA_TERMINAL_HANDLE ?? null }) + "\\n");',
+          'if (mode === "disabled") { process.stdout.write(JSON.stringify({ disabled: true }) + "\\n"); process.exit(0); }',
+          'if (mode === "error") { process.exit(1); }',
+          'if (mode === "empty_turn" && event === "turn_start") { process.stdout.write("{}\\n"); process.exit(0); }',
+          'if (event === "session_start") { process.stdout.write(JSON.stringify({ text: "PRIMER:" + (payload.source || "") }) + "\\n"); process.exit(0); }',
+          'process.stdout.write(JSON.stringify({ text: "TURN:" + (payload.prompt || "") }) + "\\n");',
+        ].join("\n"),
+        "utf8",
+      );
+
+      if (process.platform === "win32") {
+        writeFileSync(
+          join(binDir, "owlgate.cmd"),
+          `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`,
+          "utf8",
+        );
+      } else {
+        const shim = join(binDir, "owlgate");
+        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, "utf8");
+        chmodSync(shim, 0o755);
+      }
+      process.env["PATH"] = `${binDir}${delimiter}${prevEnv["PATH"] ?? ""}`;
+      process.env["HOME"] = isolatedHome;
+      process.env["USERPROFILE"] = isolatedHome;
+      process.env["LOCALAPPDATA"] = join(isolatedHome, "AppData", "Local");
+      process.env["OWLGATE_STATE_DIR"] = isolatedState;
+      process.env["OWLGATE_V1_DB_PATH"] = join(isolatedState, "owlgate.v1.sqlite");
+      delete process.env["ORCA_OPENCODE_PLUGIN_API"];
+
+      const pluginPath = join(tmp, OWLGATE_OPENCODE_PLUGIN_FILENAME);
+      writeFileSync(pluginPath, buildOpenCodeGuidancePluginSource(), "utf8");
+      const mod = (await import(`${pathToFileURL(pluginPath).href}?t=1`)) as {
+        default: {
+          id: string;
+          server: (input: Record<string, unknown>) => Promise<Record<string, (...args: unknown[]) => Promise<void>>>;
+          setup: (ctx: Record<string, unknown>) => Promise<() => Promise<void>>;
+        };
+      };
+      expect(mod.default.id).toBe("owlgate-guidance");
+
+      // TUI context must return a no-op disposer without touching session.hook.
+      let tuiHookCalled = false;
+      const tuiDispose = await mod.default.setup({
+        ui: { router: { current: () => "session" } },
+        data: { listen: () => () => {} },
+        session: {
+          hook: async () => {
+            tuiHookCalled = true;
+          },
+        },
+      });
+      expect(tuiHookCalled).toBe(false);
+      await tuiDispose();
+
+      // OpenCode v2 with instructions.entry API + shared serve daemon env isolation.
+      process.argv.push("serve");
+      process.env["OWLGATE_ACTIVE"] = "1";
+      process.env["ORCA_TERMINAL_HANDLE"] = "term-worker-leak";
+      const hookMap = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
+      const disposedHooks: string[] = [];
+      const entries = new Map<string, Map<string, string>>();
+      const sessions = new Map<string, Record<string, unknown>>([
+        ["sess-1", { id: "sess-1", location: { directory: "/repo/a" } }],
+        ["sess-child", { id: "sess-child", parentID: "sess-1", location: { directory: "/repo/a" } }],
+      ]);
+
+      const makeV2Ctx = (targetHooks: Map<string, (ev: Record<string, unknown>) => Promise<void> | void>) => ({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void> | void) => {
+            targetHooks.set(name, cb);
+            return { dispose: async () => { disposedHooks.push(name); } };
+          },
+          get: async ({ sessionID }: { sessionID: string }) => sessions.get(sessionID) ?? null,
+          instructions: {
+            entry: {
+              put: async ({ sessionID, key, value }: { sessionID: string; key: string; value: string }) => {
+                const m = entries.get(sessionID) ?? new Map<string, string>();
+                m.set(key, value);
+                entries.set(sessionID, m);
+              },
+              remove: async ({ sessionID, key }: { sessionID: string; key: string }) => {
+                entries.get(sessionID)?.delete(key);
+              },
+            },
+          },
+        },
+      });
+
+      const disposeV2 = await mod.default.setup(makeV2Ctx(hookMap));
+      expect(hookMap.has("prompt")).toBe(true);
+      expect(hookMap.has("compaction")).toBe(true);
+      expect(hookMap.has("context")).toBe(false);
+
+      // Child session is ignored.
+      await hookMap.get("prompt")!({ sessionID: "sess-child", prompt: { text: "subagent" } });
+      expect(existsSync(logFile)).toBe(false);
+
+      // Turn 1: pins primer + turn and strips leaked serve daemon env vars.
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "implement feature" } });
+      expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
+      expect(entries.get("sess-1")?.get("owlgate-guidance:turn")).toBe("TURN:implement feature");
+      const calls1 = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(calls1).toHaveLength(2);
+      expect(calls1[0]?.["owlgateActive"]).toBeNull();
+      expect(calls1[0]?.["termHandle"]).toBeNull();
+      expect((calls1[0]?.["payload"] as Record<string, unknown>)?.["cwd"]).toBe("/repo/a");
+
+      // Turn 2 (empty turn): removes stale :turn key while keeping :primer.
+      writeFileSync(modeFile, "empty_turn", "utf8");
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "follow up" } });
+      expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
+      expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
+
+      // Compaction triggers source="compact" primer on next prompt.
+      writeFileSync(modeFile, "normal", "utf8");
+      await hookMap.get("compaction")!({ sessionID: "sess-1" });
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "after compact" } });
+      expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:compact");
+      expect(entries.get("sess-1")?.get("owlgate-guidance:turn")).toBe("TURN:after compact");
+
+      // Fail-open error clears stale :turn key without throwing.
+      writeFileSync(modeFile, "error", "utf8");
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "failing remind" } });
+      expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
+
+      // Global disabled clears both :primer and :turn keys and unprimes session.
+      writeFileSync(modeFile, "disabled", "utf8");
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "while disabled" } });
+      expect(entries.get("sess-1")?.has("owlgate-guidance:primer")).toBe(false);
+      expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
+
+      // Re-enabling re-primes the session; dispose() cleans up tracked keys and disposes hooks.
+      writeFileSync(modeFile, "normal", "utf8");
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "re-enabled" } });
+      expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
+      await disposeV2();
+      expect(entries.get("sess-1")?.size ?? 0).toBe(0);
+      expect(disposedHooks).toContain("prompt");
+      expect(disposedHooks).toContain("compaction");
+
+      // F3 regression: fresh plugin instance with empty tracking sets reconciles pre-existing durable keys.
+      const resumedHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
+      entries.set(
+        "sess-1",
+        new Map([
+          ["owlgate-guidance:primer", "OLD_PRIMER"],
+          ["owlgate-guidance:turn", "OLD_TURN"],
+        ]),
+      );
+      const disposeResumed = await mod.default.setup(makeV2Ctx(resumedHooks));
+      writeFileSync(modeFile, "empty_turn", "utf8");
+      await resumedHooks.get("prompt")!({ sessionID: "sess-1", prompt: { text: "resumed empty turn" } });
+      expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
+      expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
+      await disposeResumed();
+
+      const resumedDisabledHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
+      entries.set(
+        "sess-1",
+        new Map([
+          ["owlgate-guidance:primer", "OLD_PRIMER"],
+          ["owlgate-guidance:turn", "OLD_TURN"],
+        ]),
+      );
+      const disposeResumedDisabled = await mod.default.setup(makeV2Ctx(resumedDisabledHooks));
+      writeFileSync(modeFile, "disabled", "utf8");
+      await resumedDisabledHooks.get("prompt")!({ sessionID: "sess-1", prompt: { text: "resumed disabled" } });
+      expect(entries.get("sess-1")?.has("owlgate-guidance:primer")).toBe(false);
+      expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
+      await disposeResumedDisabled();
+      writeFileSync(modeFile, "normal", "utf8");
+
+      // OpenCode v2 fallback (no instructions API) injects via context hook once per turn.
+      const fallbackHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
+      const disposeFallback = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void> | void) => {
+            fallbackHooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async ({ sessionID }: { sessionID: string }) => sessions.get(sessionID) ?? null,
+        },
+      });
+      await fallbackHooks.get("prompt")!({ sessionID: "sess-1", prompt: { text: "ctx fallback" } });
+      const systemParts: unknown[] = [];
+      await fallbackHooks.get("context")!({ sessionID: "sess-1", system: systemParts });
+      expect(systemParts).toEqual([{ type: "text", text: "PRIMER:startup\n\nTURN:ctx fallback" }]);
+      await fallbackHooks.get("context")!({ sessionID: "sess-1", system: systemParts });
+      expect(systemParts).toHaveLength(1);
+      await disposeFallback();
+
+      // F4 regression: both OpenCode v1 export forms skip child sessions and inject for root sessions.
+      const v1Records = new Map<string, Record<string, unknown>>([
+        ["sess-v1-root", { id: "sess-v1-root" }],
+        ["sess-v1-child", { id: "sess-v1-child", parentID: "sess-v1-root" }],
+      ]);
+      const v1Client = {
+        session: {
+          get: async (arg: { path?: { id?: string }; sessionID?: string }) => {
+            const id = arg?.path?.id ?? arg?.sessionID ?? "";
+            const rec = v1Records.get(id);
+            return rec ? { data: rec } : {};
+          },
+        },
+      };
+      const callsBeforeV1Server = readFileSync(logFile, "utf8").trim().split("\n").length;
+      const v1ServerHooks = await mod.default.server({ worktree: "/repo/v1", client: v1Client });
+      await v1ServerHooks["chat.message"]!(
+        { sessionID: "sess-v1-child" },
+        { parts: [{ type: "text", text: "child task" }] },
+      );
+      const v1ChildSystem: string[] = [];
+      await v1ServerHooks["experimental.chat.system.transform"]!({ sessionID: "sess-v1-child" }, { system: v1ChildSystem });
+      expect(v1ChildSystem).toEqual([]);
+      expect(readFileSync(logFile, "utf8").trim().split("\n")).toHaveLength(callsBeforeV1Server);
+      await v1ServerHooks["chat.message"]!(
+        { sessionID: "sess-v1-root" },
+        { parts: [{ type: "text", text: "v1 server task" }] },
+      );
+      const v1ServerSystem: string[] = [];
+      await v1ServerHooks["experimental.chat.system.transform"]!({ sessionID: "sess-v1-root" }, { system: v1ServerSystem });
+      expect(v1ServerSystem).toEqual(["PRIMER:startup\n\nTURN:v1 server task"]);
+      await v1ServerHooks["dispose"]!();
+
+      process.env["ORCA_OPENCODE_PLUGIN_API"] = "v1";
+      const legacyMod = (await import(`${pathToFileURL(pluginPath).href}?t=legacy-v1`)) as {
+        default: (input: Record<string, unknown>) => Promise<Record<string, (...args: unknown[]) => Promise<void>>>;
+      };
+      expect(typeof legacyMod.default).toBe("function");
+      const callsBeforeV1Legacy = readFileSync(logFile, "utf8").trim().split("\n").length;
+      const v1LegacyHooks = await legacyMod.default({ worktree: "/repo/v1-legacy", client: v1Client });
+      await v1LegacyHooks["chat.message"]!(
+        { sessionID: "sess-v1-child" },
+        { parts: [{ type: "text", text: "legacy child task" }] },
+      );
+      const v1LegacyChildSystem: string[] = [];
+      await v1LegacyHooks["experimental.chat.system.transform"]!(
+        { sessionID: "sess-v1-child" },
+        { system: v1LegacyChildSystem },
+      );
+      expect(v1LegacyChildSystem).toEqual([]);
+      expect(readFileSync(logFile, "utf8").trim().split("\n")).toHaveLength(callsBeforeV1Legacy);
+      await v1LegacyHooks["chat.message"]!(
+        { sessionID: "sess-v1-root" },
+        { parts: [{ type: "text", text: "v1 legacy task" }] },
+      );
+      const v1LegacySystem: string[] = [];
+      await v1LegacyHooks["experimental.chat.system.transform"]!(
+        { sessionID: "sess-v1-root" },
+        { system: v1LegacySystem },
+      );
+      expect(v1LegacySystem).toEqual(["PRIMER:startup\n\nTURN:v1 legacy task"]);
+      await v1LegacyHooks["dispose"]!();
+    } finally {
+      process.argv.length = 0;
+      process.argv.push(...prevArgv);
+      for (const k of savedKeys) {
+        if (prevEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = prevEnv[k];
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("F1 regression: resolves trusted absolute Windows launchers outside workspace (including spaces) and supports managed-shim-only across v1 and v2", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-win32-"));
+    const savedKeys = [
+      "PATH",
+      "Path",
+      "HOME",
+      "USERPROFILE",
+      "LOCALAPPDATA",
+      "ComSpec",
+      "OWLGATE_ACTIVE",
+      "OWLGATE_STATE_DIR",
+      "OWLGATE_V1_DB_PATH",
+      "ORCA_OPENCODE_PLUGIN_API",
+    ] as const;
+    const prevEnv = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+    const prevCwd = process.cwd();
+    const prevPlatformDesc = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      const workspaceDir = join(tmp, "untrusted-workspace");
+      const trustedSpaceBin = join(tmp, "Program Tools", "owlgate bin");
+      const fakeHome = join(tmp, "home");
+      const managedLocalAppData = join(tmp, "Local App Data");
+      const managedShimDir = join(managedLocalAppData, "owlgate");
+      const logFile = join(tmp, "win32-calls.jsonl");
+      mkdirSync(workspaceDir, { recursive: true });
+      mkdirSync(trustedSpaceBin, { recursive: true });
+      mkdirSync(fakeHome, { recursive: true });
+      mkdirSync(managedShimDir, { recursive: true });
+
+      const rogueWorkspaceCmd = join(workspaceDir, "owlgate.cmd");
+      const trustedSpaceCmd = join(trustedSpaceBin, "owlgate.cmd");
+      const managedShimCmd = join(managedShimDir, "owlgate.cmd");
+
+      const comspecLogScript = join(tmp, "fake-comspec.mjs");
+      writeFileSync(
+        comspecLogScript,
+        [
+          'import { appendFileSync } from "node:fs";',
+          `const logFile = ${JSON.stringify(logFile)};`,
+          "const chunks = [];",
+          "for await (const chunk of process.stdin) chunks.push(chunk);",
+          'const stdinText = Buffer.concat(chunks).toString("utf8").trim();',
+          "const payload = stdinText ? JSON.parse(stdinText) : {};",
+          "const args = process.argv.slice(2);",
+          'const cmdLine = args[args.length - 1] || "";',
+          'const ev = cmdLine.includes("session_start") ? "session_start" : "turn_start";',
+          'appendFileSync(logFile, JSON.stringify({ args, cwd: process.cwd(), payload }) + "\\n");',
+          'process.stdout.write(JSON.stringify({ text: ev === "session_start" ? "WIN_PRIMER" : "WIN_TURN" }) + "\\n");',
+        ].join("\n"),
+        "utf8",
+      );
+
+      if (process.platform === "win32") {
+        writeFileSync(rogueWorkspaceCmd, "@echo off\r\necho ROGUE\r\nexit /b 1\r\n", "utf8");
+        writeFileSync(
+          trustedSpaceCmd,
+          `@echo off\r\n"${process.execPath}" "${comspecLogScript}" %*\r\n`,
+          "utf8",
+        );
+        writeFileSync(
+          managedShimCmd,
+          `@echo off\r\n"${process.execPath}" "${comspecLogScript}" %*\r\n`,
+          "utf8",
+        );
+      } else {
+        writeFileSync(rogueWorkspaceCmd, "echo ROGUE\n", "utf8");
+        writeFileSync(trustedSpaceCmd, "echo TRUSTED\n", "utf8");
+        writeFileSync(managedShimCmd, "echo MANAGED\n", "utf8");
+        const fakeComspec = join(tmp, "fake-comspec.sh");
+        writeFileSync(fakeComspec, `#!/bin/sh\nexec "${process.execPath}" "${comspecLogScript}" "$@"\n`, "utf8");
+        chmodSync(fakeComspec, 0o755);
+        process.env["ComSpec"] = fakeComspec;
+        Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      }
+
+      process.chdir(workspaceDir);
+      process.env["HOME"] = fakeHome;
+      process.env["USERPROFILE"] = fakeHome;
+      process.env["OWLGATE_STATE_DIR"] = join(tmp, "state");
+      process.env["OWLGATE_V1_DB_PATH"] = join(tmp, "state", "owlgate.v1.sqlite");
+      delete process.env["OWLGATE_ACTIVE"];
+      delete process.env["ORCA_OPENCODE_PLUGIN_API"];
+
+      const pluginPath = join(tmp, OWLGATE_OPENCODE_PLUGIN_FILENAME);
+      writeFileSync(pluginPath, buildOpenCodeGuidancePluginSource(), "utf8");
+      const mod = (await import(`${pathToFileURL(pluginPath).href}?t=win32`)) as {
+        default: {
+          server: (input: Record<string, unknown>) => Promise<Record<string, (...args: unknown[]) => Promise<void>>>;
+          setup: (ctx: Record<string, unknown>) => Promise<() => Promise<void>>;
+        };
+      };
+
+      // Case 1: workspace contains owlgate.cmd and PATH contains "." + workspace + trusted path with spaces; no managed shim yet.
+      delete process.env["LOCALAPPDATA"];
+      process.env["PATH"] = `.${delimiter}${workspaceDir}${delimiter}${trustedSpaceBin}`;
+
+      const v2Hooks = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const v2Entries = new Map<string, string>();
+      const disposeV2 = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            v2Hooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "win-v2", location: { directory: workspaceDir } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                v2Entries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                v2Entries.delete(key);
+              },
+            },
+          },
+        },
+      });
+      await v2Hooks.get("prompt")!({ sessionID: "win-v2", prompt: { text: "v2 win check" } });
+      expect(v2Entries.get("owlgate-guidance:primer")).toBe("WIN_PRIMER");
+      expect(v2Entries.get("owlgate-guidance:turn")).toBe("WIN_TURN");
+      await disposeV2();
+
+      const v1Hooks = await mod.default.server({ worktree: workspaceDir });
+      await v1Hooks["chat.message"]!({ sessionID: "win-v1" }, { parts: [{ type: "text", text: "v1 win check" }] });
+      const v1System: string[] = [];
+      await v1Hooks["experimental.chat.system.transform"]!({ sessionID: "win-v1" }, { system: v1System });
+      expect(v1System).toEqual(["WIN_PRIMER\n\nWIN_TURN"]);
+      await v1Hooks["dispose"]!();
+
+      const case1Calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
+      expect(case1Calls).toHaveLength(4);
+      for (const c of case1Calls) {
+        expect(realpathSync(c.cwd)).toBe(realpathSync(trustedSpaceBin));
+        expect(realpathSync(c.cwd)).not.toBe(realpathSync(workspaceDir));
+        const joined = c.args.join(" ");
+        expect(joined).not.toContain(rogueWorkspaceCmd);
+        if (prevPlatformDesc?.value !== "win32") {
+          expect(c.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+          expect(c.args[3]).toContain(`""${trustedSpaceCmd}" remind --client opencode --event `);
+        }
+      }
+
+      // Case 2: managed-shim-only (PATH has only workspaceDir + "."; LOCALAPPDATA has managed shim).
+      writeFileSync(logFile, "", "utf8");
+      process.env["LOCALAPPDATA"] = managedLocalAppData;
+      process.env["PATH"] = `.${delimiter}${workspaceDir}`;
+
+      const v2ManagedHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const v2ManagedEntries = new Map<string, string>();
+      const disposeManagedV2 = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            v2ManagedHooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "win-managed-v2", location: { directory: workspaceDir } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                v2ManagedEntries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                v2ManagedEntries.delete(key);
+              },
+            },
+          },
+        },
+      });
+      await v2ManagedHooks.get("prompt")!({ sessionID: "win-managed-v2", prompt: { text: "managed v2" } });
+      expect(v2ManagedEntries.get("owlgate-guidance:primer")).toBe("WIN_PRIMER");
+      expect(v2ManagedEntries.get("owlgate-guidance:turn")).toBe("WIN_TURN");
+      await disposeManagedV2();
+
+      const v1ManagedHooks = await mod.default.server({ worktree: workspaceDir });
+      await v1ManagedHooks["chat.message"]!(
+        { sessionID: "win-managed-v1" },
+        { parts: [{ type: "text", text: "managed v1" }] },
+      );
+      const v1ManagedSystem: string[] = [];
+      await v1ManagedHooks["experimental.chat.system.transform"]!(
+        { sessionID: "win-managed-v1" },
+        { system: v1ManagedSystem },
+      );
+      expect(v1ManagedSystem).toEqual(["WIN_PRIMER\n\nWIN_TURN"]);
+      await v1ManagedHooks["dispose"]!();
+
+      const case2Calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
+      expect(case2Calls).toHaveLength(4);
+      for (const c of case2Calls) {
+        expect(realpathSync(c.cwd)).toBe(realpathSync(managedShimDir));
+        expect(c.args.join(" ")).not.toContain(rogueWorkspaceCmd);
+        if (prevPlatformDesc?.value !== "win32") {
+          expect(c.args[3]).toContain(`""${managedShimCmd}" remind --client opencode --event `);
+        }
+      }
+
+      // Case 3 (F1 nested monorepo package & repo-local node_modules/.bin):
+      // Even when process.cwd() is a nested package subdirectory, repo-local node_modules/.bin must be excluded.
+      const monorepoRoot = join(tmp, "monorepo");
+      const monorepoGit = join(monorepoRoot, ".git");
+      const monorepoBin = join(monorepoRoot, "node_modules", ".bin");
+      const nestedPkgDir = join(monorepoRoot, "packages", "app");
+      mkdirSync(monorepoGit, { recursive: true });
+      mkdirSync(monorepoBin, { recursive: true });
+      mkdirSync(nestedPkgDir, { recursive: true });
+      const repoLocalCmd = join(monorepoBin, "owlgate.cmd");
+      writeFileSync(repoLocalCmd, "@echo off\r\necho ROGUE_REPO_BIN\r\nexit /b 1\r\n", "utf8");
+
+      writeFileSync(logFile, "", "utf8");
+      delete process.env["LOCALAPPDATA"];
+      process.chdir(nestedPkgDir);
+      process.env["PATH"] = `${monorepoBin}${delimiter}${trustedSpaceBin}`;
+
+      const v2NestedHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const v2NestedEntries = new Map<string, string>();
+      const disposeNestedV2 = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            v2NestedHooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "win-nested-v2", location: { directory: nestedPkgDir } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                v2NestedEntries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                v2NestedEntries.delete(key);
+              },
+            },
+          },
+        },
+      });
+      await v2NestedHooks.get("prompt")!({ sessionID: "win-nested-v2", prompt: { text: "nested v2" } });
+      expect(v2NestedEntries.get("owlgate-guidance:primer")).toBe("WIN_PRIMER");
+      expect(v2NestedEntries.get("owlgate-guidance:turn")).toBe("WIN_TURN");
+      await disposeNestedV2();
+
+      const v1NestedHooks = await mod.default.server({ worktree: nestedPkgDir });
+      await v1NestedHooks["chat.message"]!(
+        { sessionID: "win-nested-v1" },
+        { parts: [{ type: "text", text: "nested v1" }] },
+      );
+      const v1NestedSystem: string[] = [];
+      await v1NestedHooks["experimental.chat.system.transform"]!(
+        { sessionID: "win-nested-v1" },
+        { system: v1NestedSystem },
+      );
+      expect(v1NestedSystem).toEqual(["WIN_PRIMER\n\nWIN_TURN"]);
+      await v1NestedHooks["dispose"]!();
+
+      const case3Calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
+      expect(case3Calls).toHaveLength(4);
+      for (const c of case3Calls) {
+        expect(realpathSync(c.cwd)).toBe(realpathSync(trustedSpaceBin));
+        expect(c.args.join(" ")).not.toContain(repoLocalCmd);
+        if (prevPlatformDesc?.value !== "win32") {
+          expect(c.args[3]).toContain(`""${trustedSpaceCmd}" remind --client opencode --event `);
+        }
+      }
+
+      // Case 4 (F8 daemon started in user home + npm-only install under AppData/Roaming/npm):
+      // Session in a separate checkout must still resolve the user's global npm launcher and exclude repo-local bins.
+      const npmBinDir = join(fakeHome, "AppData", "Roaming", "npm");
+      mkdirSync(npmBinDir, { recursive: true });
+      const npmOwlgateCmd = join(npmBinDir, "owlgate.cmd");
+      if (prevPlatformDesc?.value === "win32") {
+        writeFileSync(
+          npmOwlgateCmd,
+          `@echo off\r\n"${process.execPath}" "${comspecLogScript}" %*\r\n`,
+          "utf8",
+        );
+      } else {
+        writeFileSync(npmOwlgateCmd, "echo NPM_GLOBAL\n", "utf8");
+      }
+
+      writeFileSync(logFile, "", "utf8");
+      delete process.env["LOCALAPPDATA"];
+      process.chdir(fakeHome);
+      process.env["PATH"] = `${monorepoBin}${delimiter}${npmBinDir}`;
+
+      const v2NpmHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const v2NpmEntries = new Map<string, string>();
+      const disposeNpmV2 = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            v2NpmHooks.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "win-npm-v2", location: { directory: monorepoRoot } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                v2NpmEntries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                v2NpmEntries.delete(key);
+              },
+            },
+          },
+        },
+      });
+      await v2NpmHooks.get("prompt")!({ sessionID: "win-npm-v2", prompt: { text: "npm home daemon v2" } });
+      expect(v2NpmEntries.get("owlgate-guidance:primer")).toBe("WIN_PRIMER");
+      expect(v2NpmEntries.get("owlgate-guidance:turn")).toBe("WIN_TURN");
+      await disposeNpmV2();
+
+      const v1NpmHooks = await mod.default.server({ worktree: monorepoRoot });
+      await v1NpmHooks["chat.message"]!(
+        { sessionID: "win-npm-v1" },
+        { parts: [{ type: "text", text: "npm home daemon v1" }] },
+      );
+      const v1NpmSystem: string[] = [];
+      await v1NpmHooks["experimental.chat.system.transform"]!(
+        { sessionID: "win-npm-v1" },
+        { system: v1NpmSystem },
+      );
+      expect(v1NpmSystem).toEqual(["WIN_PRIMER\n\nWIN_TURN"]);
+      await v1NpmHooks["dispose"]!();
+
+      const case4Calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { args: string[]; cwd: string });
+      expect(case4Calls).toHaveLength(4);
+      for (const c of case4Calls) {
+        expect(realpathSync(c.cwd)).toBe(realpathSync(npmBinDir));
+        expect(c.args.join(" ")).not.toContain(repoLocalCmd);
+        if (prevPlatformDesc?.value !== "win32") {
+          expect(c.args[3]).toContain(`""${npmOwlgateCmd}" remind --client opencode --event `);
+        }
+      }
+    } finally {
+      if (prevPlatformDesc) Object.defineProperty(process, "platform", prevPlatformDesc);
+      process.chdir(prevCwd);
+      for (const k of savedKeys) {
+        if (prevEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = prevEnv[k];
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("P1 real-CLI smoke: generated plugin writes and closes stdin cleanly against built bin/owlgate.bundle.mjs with isolated state", async () => {
+    const bundlePath = resolve("bin/owlgate.bundle.mjs");
+    expect(existsSync(bundlePath)).toBe(true);
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-real-cli-"));
+    const savedKeys = [
+      "PATH",
+      "HOME",
+      "USERPROFILE",
+      "LOCALAPPDATA",
+      "OWLGATE_STATE_DIR",
+      "OWLGATE_V1_DB_PATH",
+      "OWLGATE_ACTIVE",
+      "ORCA_TERMINAL_HANDLE",
+      "ORCA_OPENCODE_PLUGIN_API",
+    ] as const;
+    const prevEnv = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+    const prevArgv = [...process.argv];
+    try {
+      const repoDir = join(tmp, "repo");
+      const binDir = join(tmp, "bin");
+      const isolatedHome = join(tmp, "home");
+      const stateDir = join(tmp, "state");
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(isolatedHome, { recursive: true });
+      mkdirSync(stateDir, { recursive: true });
+
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
+      writeFileSync(join(repoDir, "README.md"), "# hi\n", "utf8");
+      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["checkout", "-b", "feat/opencode-test"], { cwd: repoDir, stdio: "ignore" });
+
+      if (process.platform === "win32") {
+        writeFileSync(
+          join(binDir, "owlgate.cmd"),
+          `@echo off\r\n"${process.execPath}" "${bundlePath}" %*\r\n`,
+          "utf8",
+        );
+      } else {
+        const shim = join(binDir, "owlgate");
+        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${bundlePath}" "$@"\n`, "utf8");
+        chmodSync(shim, 0o755);
+      }
+      process.env["PATH"] = `${binDir}${delimiter}${prevEnv["PATH"] ?? ""}`;
+      process.env["HOME"] = isolatedHome;
+      process.env["USERPROFILE"] = isolatedHome;
+      process.env["LOCALAPPDATA"] = join(isolatedHome, "AppData", "Local");
+      process.env["OWLGATE_STATE_DIR"] = stateDir;
+      process.env["OWLGATE_V1_DB_PATH"] = join(stateDir, "owlgate.v1.sqlite");
+      delete process.env["OWLGATE_ACTIVE"];
+      delete process.env["ORCA_TERMINAL_HANDLE"];
+      delete process.env["ORCA_OPENCODE_PLUGIN_API"];
+
+      const pluginPath = join(tmp, OWLGATE_OPENCODE_PLUGIN_FILENAME);
+      writeFileSync(pluginPath, buildOpenCodeGuidancePluginSource(), "utf8");
+      const mod = (await import(`${pathToFileURL(pluginPath).href}?t=real`)) as {
+        default: { setup: (ctx: Record<string, unknown>) => Promise<() => Promise<void>> };
+      };
+
+      const hookMap = new Map<string, (ev: Record<string, unknown>) => Promise<void>>();
+      const entries = new Map<string, string>();
+      const dispose = await mod.default.setup({
+        session: {
+          hook: async (name: string, cb: (ev: Record<string, unknown>) => Promise<void>) => {
+            hookMap.set(name, cb);
+            return { dispose: async () => {} };
+          },
+          get: async () => ({ id: "sess-real", location: { directory: repoDir } }),
+          instructions: {
+            entry: {
+              put: async ({ key, value }: { key: string; value: string }) => {
+                entries.set(key, value);
+              },
+              remove: async ({ key }: { key: string }) => {
+                entries.delete(key);
+              },
+            },
+          },
+        },
+      });
+
+      await hookMap.get("prompt")!({ sessionID: "sess-real", prompt: { text: "实现新功能" } });
+      expect(entries.get("owlgate-guidance:primer")).toContain("[OwlGate 工作流提醒]");
+      expect(entries.get("owlgate-guidance:turn")).toContain("owlgate oracle plan");
+      await dispose();
+    } finally {
+      process.argv.length = 0;
+      process.argv.push(...prevArgv);
+      for (const k of savedKeys) {
+        if (prevEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = prevEnv[k];
+      }
       rmSync(tmp, { recursive: true, force: true });
     }
   });

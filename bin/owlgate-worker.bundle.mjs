@@ -9504,8 +9504,527 @@ var SqliteV1Store = class {
   }
 };
 
+// src/kernel/opencode-guidance-plugin.ts
+var OWLGATE_OPENCODE_PLUGIN_FILENAME = "owlgate-guidance.js";
+var OWLGATE_OPENCODE_PLUGIN_MARKER = "// owlgate-guidance-plugin";
+var PLUGIN_SOURCE_LINES = [
+  "// owlgate-guidance-plugin:v1",
+  "// Managed by OwlGate (`owlgate guidance`). Do not edit by hand.",
+  'import { execFile } from "node:child_process";',
+  'import { existsSync, realpathSync } from "node:fs";',
+  'import { homedir } from "node:os";',
+  'import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";',
+  "",
+  'const PLUGIN_ID = "owlgate-guidance";',
+  'const PRIMER_KEY = "owlgate-guidance:primer";',
+  'const TURN_KEY = "owlgate-guidance:turn";',
+  "const REMIND_TIMEOUT_MS = 5000;",
+  "const MAX_SESSIONS = 256;",
+  'const WIN32_UNSAFE_CMD_CHARS_RE = /["&|<>^%!\\r\\n]/;',
+  "",
+  "function boundedSetAdd(set, value) {",
+  "  set.delete(value);",
+  "  set.add(value);",
+  "  if (set.size > MAX_SESSIONS) set.delete(set.values().next().value);",
+  "}",
+  "",
+  "function boundedMapSet(map, key, value) {",
+  "  map.delete(key);",
+  "  map.set(key, value);",
+  "  if (map.size > MAX_SESSIONS) map.delete(map.keys().next().value);",
+  "}",
+  "",
+  "function isServeProcess() {",
+  '  return Array.isArray(process.argv) && process.argv.includes("serve");',
+  "}",
+  "",
+  "function buildChildEnv(serveMode) {",
+  "  if (!serveMode) return process.env;",
+  "  const next = { ...process.env };",
+  "  delete next.OWLGATE_ACTIVE;",
+  "  delete next.ORCA_TERMINAL_HANDLE;",
+  "  return next;",
+  "}",
+  "",
+  "function normalizePathForCompare(p) {",
+  '  return resolvePath(p).replace(/[\\\\/]+$/, "").toLowerCase();',
+  "}",
+  "",
+  "function isSameOrInsideDir(candidateDir, blockedDir) {",
+  "  if (!blockedDir) return false;",
+  "  const cand = normalizePathForCompare(candidateDir);",
+  "  const blocked = normalizePathForCompare(blockedDir);",
+  '  return cand === blocked || cand.startsWith(blocked + "\\\\") || cand.startsWith(blocked + "/");',
+  "}",
+  "",
+  "function findGitRoot(startDir) {",
+  "  if (!startDir) return null;",
+  "  const roots = [resolvePath(startDir)];",
+  "  try {",
+  "    const real = realpathSync(startDir);",
+  "    if (real !== roots[0]) roots.push(real);",
+  "  } catch {}",
+  "  for (const rootStart of roots) {",
+  "    for (let dir = rootStart; ; ) {",
+  "      try {",
+  '        if (existsSync(join(dir, ".git"))) return dir;',
+  "      } catch {}",
+  "      const parent = dirname(dir);",
+  "      if (parent === dir) break;",
+  "      dir = parent;",
+  "    }",
+  "  }",
+  "  return null;",
+  "}",
+  "",
+  "function isUntrustedWinDir(dir, sessionCwd, workCwd) {",
+  "  if (findGitRoot(dir)) return true;",
+  "  if (sessionCwd && isSameOrInsideDir(dir, sessionCwd)) return true;",
+  "  if (workCwd && normalizePathForCompare(dir) === normalizePathForCompare(workCwd)) return true;",
+  "  return false;",
+  "}",
+  "",
+  "function buildRemindInvocations(eventName, sessionCwd) {",
+  '  const baseArgs = ["remind", "--client", "opencode", "--event", eventName];',
+  "  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir();",
+  '  if (process.platform === "win32") {',
+  '    const comspec = process.env.ComSpec?.trim() || "cmd.exe";',
+  '    let workCwd = "";',
+  "    try { workCwd = process.cwd(); } catch {}",
+  "    const seen = new Set();",
+  "    const candidates = [];",
+  "    const addCandidate = (p) => {",
+  "      if (!p || !isAbsolute(p)) return;",
+  "      const key = p.toLowerCase();",
+  "      if (seen.has(key)) return;",
+  "      try {",
+  "        if (!existsSync(p)) return;",
+  "      } catch {",
+  "        return;",
+  "      }",
+  "      seen.add(key);",
+  "      candidates.push(p);",
+  "    };",
+  "    const localAppData = process.env.LOCALAPPDATA?.trim();",
+  '    if (localAppData) addCandidate(join(localAppData, "owlgate", "owlgate.cmd"));',
+  '    addCandidate(join(home, ".local", "bin", "owlgate.cmd"));',
+  '    const rawPath = process.env.PATH || process.env.Path || "";',
+  "    for (const rawEntry of rawPath.split(delimiter)) {",
+  '      const dir = rawEntry.trim().replace(/^"+|"+$/g, "");',
+  "      if (!dir || !isAbsolute(dir)) continue;",
+  "      if (isUntrustedWinDir(dir, sessionCwd, workCwd)) continue;",
+  '      for (const name of ["owlgate.exe", "owlgate.cmd", "owlgate.bat"]) {',
+  "        addCandidate(join(dir, name));",
+  "      }",
+  "    }",
+  "    const out = [];",
+  "    for (const candidate of candidates) {",
+  "      const safeCwd = dirname(candidate);",
+  '      if (candidate.toLowerCase().endsWith(".exe")) {',
+  "        out.push({ file: candidate, args: baseArgs, cwd: safeCwd, verbatim: false });",
+  "        continue;",
+  "      }",
+  "      if (WIN32_UNSAFE_CMD_CHARS_RE.test(candidate)) continue;",
+  `      const cmdLine = '""' + candidate + '" ' + baseArgs.join(" ") + '"';`,
+  '      out.push({ file: comspec, args: ["/d", "/s", "/c", cmdLine], cwd: safeCwd, verbatim: true });',
+  "    }",
+  "    return out;",
+  "  }",
+  '  const out = [{ file: "owlgate", args: baseArgs, cwd: undefined, verbatim: false }];',
+  '  const localShim = join(home, ".local", "bin", "owlgate");',
+  "  try {",
+  "    if (existsSync(localShim)) out.push({ file: localShim, args: baseArgs, cwd: undefined, verbatim: false });",
+  "  } catch {}",
+  "  return out;",
+  "}",
+  "",
+  "function parseRemindStdout(stdout) {",
+  '  const trimmed = typeof stdout === "string" ? stdout.trim() : "";',
+  "  if (!trimmed) return { ok: true, text: null, disabled: false };",
+  "  try {",
+  "    const parsed = JSON.parse(trimmed);",
+  '    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {',
+  "      return { ok: true, text: null, disabled: false };",
+  "    }",
+  "    const disabled = parsed.disabled === true;",
+  '    const text = typeof parsed.text === "string" && parsed.text.trim() ? parsed.text.trim() : null;',
+  "    return { ok: true, text, disabled };",
+  "  } catch {",
+  "    return { ok: false, text: null, disabled: false };",
+  "  }",
+  "}",
+  "",
+  "function execRemindOnce(inv, stdinJson, env) {",
+  "  return new Promise((resolve) => {",
+  "    let settled = false;",
+  "    const done = (result) => {",
+  "      if (settled) return;",
+  "      settled = true;",
+  "      resolve(result);",
+  "    };",
+  "    try {",
+  "      const child = execFile(",
+  "        inv.file,",
+  "        inv.args,",
+  "        {",
+  "          timeout: REMIND_TIMEOUT_MS,",
+  "          maxBuffer: 256 * 1024,",
+  "          windowsHide: true,",
+  "          env,",
+  "          ...(inv.cwd ? { cwd: inv.cwd } : {}),",
+  "          ...(inv.verbatim ? { windowsVerbatimArguments: true } : {}),",
+  "        },",
+  "        (err, stdout) => {",
+  "          if (err) {",
+  '            const code = err && typeof err.code === "string" ? err.code : "";',
+  "            const retryable =",
+  '              code === "ENOENT" || code === "EINVAL" || code === "EACCES" || process.platform === "win32";',
+  '            done({ ok: false, retryable, stdout: "" });',
+  "            return;",
+  "          }",
+  '          done({ ok: true, retryable: false, stdout: typeof stdout === "string" ? stdout : "" });',
+  "        },",
+  "      );",
+  "      if (child.stdin) {",
+  '        child.stdin.on("error", () => {});',
+  "        child.stdin.end(stdinJson);",
+  "      }",
+  "    } catch (err) {",
+  '      const code = err && typeof err.code === "string" ? err.code : "";',
+  '      const retryable = code === "ENOENT" || code === "EINVAL" || code === "EACCES";',
+  '      done({ ok: false, retryable, stdout: "" });',
+  "    }",
+  "  });",
+  "}",
+  "",
+  "async function runRemind(eventName, payload, serveMode) {",
+  '  if (!serveMode && process.env.OWLGATE_ACTIVE === "1") {',
+  "    return { ok: true, text: null, disabled: false };",
+  "  }",
+  '  const stdinJson = JSON.stringify(payload) + "\\n";',
+  "  const env = buildChildEnv(serveMode);",
+  '  const invocations = buildRemindInvocations(eventName, typeof payload?.cwd === "string" ? payload.cwd : "");',
+  "  for (const inv of invocations) {",
+  "    const res = await execRemindOnce(inv, stdinJson, env);",
+  "    if (res.ok) return parseRemindStdout(res.stdout);",
+  "    if (!res.retryable) break;",
+  "  }",
+  "  return { ok: false, text: null, disabled: false };",
+  "}",
+  "",
+  "function extractPromptTextFromParts(parts) {",
+  '  if (!Array.isArray(parts)) return "";',
+  "  const chunks = [];",
+  "  for (const part of parts) {",
+  '    if (part && part.type === "text" && part.synthetic !== true && typeof part.text === "string" && part.text) {',
+  "      chunks.push(part.text);",
+  "    }",
+  "  }",
+  '  return chunks.join("\\n");',
+  "}",
+  "",
+  "function isOpenCode2TuiContext(ctx) {",
+  '  return typeof ctx?.ui?.router?.current === "function" && typeof ctx?.data?.listen === "function";',
+  "}",
+  "",
+  "async function setupOpenCode2Guidance(ctx) {",
+  "  const noop = async () => {};",
+  "  try {",
+  '    if (!ctx || typeof ctx.session?.hook !== "function" || isOpenCode2TuiContext(ctx)) return noop;',
+  "    let disposed = false;",
+  "    const serveMode = isServeProcess();",
+  "    const primedSessions = new Set();",
+  "    const compactedSessions = new Set();",
+  "    const activePrimerKeySessions = new Set();",
+  "    const activeTurnKeySessions = new Set();",
+  "    const pendingBySession = new Map();",
+  '    const hasInstructionsPut = typeof ctx.session?.instructions?.entry?.put === "function";',
+  '    const hasInstructionsRemove = typeof ctx.session?.instructions?.entry?.remove === "function";',
+  "",
+  "    const removeInstructionKey = async (sessionID, key, trackingSet) => {",
+  "      trackingSet.delete(sessionID);",
+  "      if (!hasInstructionsRemove) return;",
+  "      try {",
+  "        await ctx.session.instructions.entry.remove({ sessionID, key });",
+  "      } catch {}",
+  "    };",
+  "",
+  "    const clearAllSessionKeys = async (sessionID) => {",
+  "      primedSessions.delete(sessionID);",
+  "      pendingBySession.delete(sessionID);",
+  "      await removeInstructionKey(sessionID, PRIMER_KEY, activePrimerKeySessions);",
+  "      await removeInstructionKey(sessionID, TURN_KEY, activeTurnKeySessions);",
+  "    };",
+  "",
+  "    const forgetSession = (sessionID) => {",
+  "      primedSessions.delete(sessionID);",
+  "      compactedSessions.delete(sessionID);",
+  "      activePrimerKeySessions.delete(sessionID);",
+  "      activeTurnKeySessions.delete(sessionID);",
+  "      pendingBySession.delete(sessionID);",
+  "    };",
+  "",
+  '    const promptRegistration = await ctx.session.hook("prompt", async (event) => {',
+  "      if (disposed) return;",
+  '      if (!serveMode && process.env.OWLGATE_ACTIVE === "1") return;',
+  '      const sessionID = typeof event?.sessionID === "string" ? event.sessionID : "";',
+  "      if (!sessionID) return;",
+  '      const promptText = typeof event?.prompt?.text === "string" ? event.prompt.text : "";',
+  "      let session = null;",
+  '      if (typeof ctx.session?.get === "function") {',
+  "        try {",
+  "          const raw = await ctx.session.get({ sessionID });",
+  '          session = raw && typeof raw.id === "string" ? raw : (raw?.data ?? null);',
+  "        } catch {}",
+  "      }",
+  "      if (session?.parentID) return;",
+  '      const cwd = session?.location?.directory || session?.directory || session?.worktree || "";',
+  "      if (!cwd) return;",
+  "",
+  "      const wasCompacted = compactedSessions.has(sessionID);",
+  "      const needPrimer = !primedSessions.has(sessionID) || wasCompacted;",
+  "      let primerRes = { ok: true, text: null, disabled: false };",
+  "      if (needPrimer) {",
+  '        primerRes = await runRemind("session_start", {',
+  "          cwd,",
+  "          session_id: sessionID,",
+  '          source: wasCompacted ? "compact" : "startup",',
+  "          prompt: promptText,",
+  "        }, serveMode);",
+  "        if (disposed) return;",
+  "        if (primerRes.disabled) {",
+  "          await clearAllSessionKeys(sessionID);",
+  "          return;",
+  "        }",
+  "        if (primerRes.ok) {",
+  "          boundedSetAdd(primedSessions, sessionID);",
+  "          compactedSessions.delete(sessionID);",
+  "        }",
+  "      }",
+  "",
+  '      const turnRes = await runRemind("turn_start", {',
+  "        cwd,",
+  "        session_id: sessionID,",
+  "        prompt: promptText,",
+  "      }, serveMode);",
+  "      if (disposed) return;",
+  "      if (turnRes.disabled) {",
+  "        await clearAllSessionKeys(sessionID);",
+  "        return;",
+  "      }",
+  "",
+  "      if (hasInstructionsPut) {",
+  "        if (primerRes.text) {",
+  "          try {",
+  "            await ctx.session.instructions.entry.put({ sessionID, key: PRIMER_KEY, value: primerRes.text });",
+  "            boundedSetAdd(activePrimerKeySessions, sessionID);",
+  "          } catch {}",
+  "        }",
+  "        if (turnRes.text) {",
+  "          try {",
+  "            await ctx.session.instructions.entry.put({ sessionID, key: TURN_KEY, value: turnRes.text });",
+  "            boundedSetAdd(activeTurnKeySessions, sessionID);",
+  "          } catch {}",
+  "        } else {",
+  "          await removeInstructionKey(sessionID, TURN_KEY, activeTurnKeySessions);",
+  "        }",
+  "      } else {",
+  '        const combined = [primerRes.text, turnRes.text].filter(Boolean).join("\\n\\n");',
+  "        if (combined) boundedMapSet(pendingBySession, sessionID, combined);",
+  "        else pendingBySession.delete(sessionID);",
+  "      }",
+  "    });",
+  "",
+  "    let compactionRegistration = null;",
+  "    try {",
+  '      compactionRegistration = await ctx.session.hook("compaction", (event) => {',
+  '        if (!disposed && typeof event?.sessionID === "string" && event.sessionID) {',
+  "          boundedSetAdd(compactedSessions, event.sessionID);",
+  "        }",
+  "      });",
+  "    } catch {}",
+  "",
+  "    let contextRegistration = null;",
+  "    if (!hasInstructionsPut) {",
+  "      try {",
+  '        contextRegistration = await ctx.session.hook("context", (event) => {',
+  '          if (disposed || typeof event?.sessionID !== "string" || !event.sessionID) return;',
+  "          const pending = pendingBySession.get(event.sessionID);",
+  "          if (!pending) return;",
+  "          pendingBySession.delete(event.sessionID);",
+  "          if (Array.isArray(event.system)) {",
+  '            event.system.push({ type: "text", text: pending });',
+  "          }",
+  "        });",
+  "      } catch {}",
+  "    }",
+  "",
+  "    const controller = new AbortController();",
+  "    let consuming = Promise.resolve();",
+  '    if (typeof ctx.event?.subscribe === "function") {',
+  "      consuming = (async () => {",
+  "        try {",
+  "          for await (const input of ctx.event.subscribe({ signal: controller.signal })) {",
+  "            if (controller.signal.aborted || disposed) break;",
+  '            const type = typeof input?.type === "string" ? input.type : "";',
+  '            const sid = typeof input?.data?.sessionID === "string" ? input.data.sessionID : (typeof input?.data?.id === "string" ? input.data.id : "");',
+  "            if (!sid) continue;",
+  '            if (type === "session.compacted") boundedSetAdd(compactedSessions, sid);',
+  '            else if (type === "session.deleted" || type === "session.archived") forgetSession(sid);',
+  "          }",
+  "        } catch {}",
+  "      })();",
+  "    }",
+  "",
+  "    return async () => {",
+  "      if (disposed) return;",
+  "      disposed = true;",
+  "      try { controller.abort(); } catch {}",
+  "      if (hasInstructionsRemove) {",
+  "        const cleanups = [];",
+  "        for (const sid of Array.from(activePrimerKeySessions)) {",
+  "          cleanups.push(removeInstructionKey(sid, PRIMER_KEY, activePrimerKeySessions));",
+  "        }",
+  "        for (const sid of Array.from(activeTurnKeySessions)) {",
+  "          cleanups.push(removeInstructionKey(sid, TURN_KEY, activeTurnKeySessions));",
+  "        }",
+  "        await Promise.allSettled(cleanups);",
+  "      }",
+  "      try { await promptRegistration?.dispose?.(); } catch {}",
+  "      try { await compactionRegistration?.dispose?.(); } catch {}",
+  "      try { await contextRegistration?.dispose?.(); } catch {}",
+  "      try { await consuming; } catch {}",
+  "      primedSessions.clear();",
+  "      compactedSessions.clear();",
+  "      activePrimerKeySessions.clear();",
+  "      activeTurnKeySessions.clear();",
+  "      pendingBySession.clear();",
+  "    };",
+  "  } catch {",
+  "    return noop;",
+  "  }",
+  "}",
+  "",
+  "async function isV1ChildSession(client, sessionID) {",
+  "  if (!client?.session) return false;",
+  '  if (typeof client.session.get === "function") {',
+  "    for (const arg of [{ path: { id: sessionID } }, { sessionID }]) {",
+  "      try {",
+  "        const raw = await client.session.get(arg);",
+  '        const rec = raw && typeof raw.id === "string" ? raw : (raw?.data ?? null);',
+  "        if (rec && rec.id === sessionID) return Boolean(rec.parentID);",
+  "      } catch {}",
+  "    }",
+  "  }",
+  '  if (typeof client.session.list === "function") {',
+  "    try {",
+  "      const raw = await client.session.list({});",
+  "      const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);",
+  "      const rec = list.find((s) => s && s.id === sessionID);",
+  "      if (rec) return Boolean(rec.parentID);",
+  "    } catch {}",
+  "  }",
+  "  return false;",
+  "}",
+  "",
+  "async function OwlgateGuidanceV1Plugin(input) {",
+  '  const cwd = input?.worktree || input?.directory || "";',
+  "  const client = input?.client;",
+  "  const serveMode = isServeProcess();",
+  "  const primedSessions = new Set();",
+  "  const compactedSessions = new Set();",
+  "  const pendingBySession = new Map();",
+  "  let disposed = false;",
+  "  return {",
+  '    "chat.message": async (msgInput, output) => {',
+  "      if (disposed || !cwd) return;",
+  '      if (!serveMode && process.env.OWLGATE_ACTIVE === "1") return;',
+  '      const sessionID = typeof msgInput?.sessionID === "string" ? msgInput.sessionID : "";',
+  "      if (!sessionID) return;",
+  "      if (await isV1ChildSession(client, sessionID)) return;",
+  "      if (disposed) return;",
+  "      const promptText = extractPromptTextFromParts(output?.parts);",
+  "      const wasCompacted = compactedSessions.has(sessionID);",
+  "      const needPrimer = !primedSessions.has(sessionID) || wasCompacted;",
+  "      let primerRes = { ok: true, text: null, disabled: false };",
+  "      if (needPrimer) {",
+  '        primerRes = await runRemind("session_start", {',
+  "          cwd,",
+  "          session_id: sessionID,",
+  '          source: wasCompacted ? "compact" : "startup",',
+  "          prompt: promptText,",
+  "        }, serveMode);",
+  "        if (disposed) return;",
+  "        if (primerRes.disabled) {",
+  "          primedSessions.delete(sessionID);",
+  "          pendingBySession.delete(sessionID);",
+  "          return;",
+  "        }",
+  "        if (primerRes.ok) {",
+  "          boundedSetAdd(primedSessions, sessionID);",
+  "          compactedSessions.delete(sessionID);",
+  "        }",
+  "      }",
+  '      const turnRes = await runRemind("turn_start", {',
+  "        cwd,",
+  "        session_id: sessionID,",
+  "        prompt: promptText,",
+  "      }, serveMode);",
+  "      if (disposed) return;",
+  "      if (turnRes.disabled) {",
+  "        primedSessions.delete(sessionID);",
+  "        pendingBySession.delete(sessionID);",
+  "        return;",
+  "      }",
+  '      const combined = [primerRes.text, turnRes.text].filter(Boolean).join("\\n\\n");',
+  "      if (combined) boundedMapSet(pendingBySession, sessionID, combined);",
+  "      else pendingBySession.delete(sessionID);",
+  "    },",
+  '    "experimental.chat.system.transform": async (transformInput, output) => {',
+  '      if (disposed || typeof transformInput?.sessionID !== "string" || !transformInput.sessionID) return;',
+  "      const pending = pendingBySession.get(transformInput.sessionID);",
+  "      if (!pending) return;",
+  "      pendingBySession.delete(transformInput.sessionID);",
+  "      if (Array.isArray(output?.system)) output.system.push(pending);",
+  "    },",
+  '    "experimental.session.compacting": async (compactInput) => {',
+  '      if (!disposed && typeof compactInput?.sessionID === "string" && compactInput.sessionID) {',
+  "        boundedSetAdd(compactedSessions, compactInput.sessionID);",
+  "      }",
+  "    },",
+  "    dispose: async () => {",
+  "      disposed = true;",
+  "      primedSessions.clear();",
+  "      compactedSessions.clear();",
+  "      pendingBySession.clear();",
+  "    },",
+  "  };",
+  "}",
+  "",
+  'export default process.env.ORCA_OPENCODE_PLUGIN_API === "v1"',
+  "  ? OwlgateGuidanceV1Plugin",
+  "  : {",
+  "      id: PLUGIN_ID,",
+  "      server: OwlgateGuidanceV1Plugin,",
+  "      setup: setupOpenCode2Guidance,",
+  "    };",
+  ""
+];
+var BUILT_PLUGIN_SOURCE = PLUGIN_SOURCE_LINES.join("\n");
+function buildOpenCodeGuidancePluginSource() {
+  return BUILT_PLUGIN_SOURCE;
+}
+function inspectOpenCodePluginSource(raw) {
+  const normalized = raw.replace(/\r\n/g, "\n");
+  const owned = normalized.includes(OWLGATE_OPENCODE_PLUGIN_MARKER);
+  return {
+    owned,
+    installed: owned && normalized === BUILT_PLUGIN_SOURCE
+  };
+}
+
 // src/kernel/guidance.ts
-var SUPPORTED_GUIDANCE_AGENTS = ["claude", "antigravity", "codex"];
+var SUPPORTED_GUIDANCE_AGENTS = ["claude", "antigravity", "codex", "opencode"];
 var OWLGATE_GUIDANCE_HOOK_KEY = "owlgate-guidance";
 var OWLGATE_GUIDANCE_TIMEOUT_SEC = 5;
 var CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed";
@@ -9517,7 +10036,7 @@ var HOOK_EVENT_SPECS = [
   { eventKey: "SessionStart", trustEvent: "session_start", event: "session_start" },
   { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", event: "turn_start" }
 ];
-var isSupportedGuidanceAgent = (id) => id === "claude" || id === "antigravity" || id === "codex";
+var isSupportedGuidanceAgent = (id) => id === "claude" || id === "antigravity" || id === "codex" || id === "opencode";
 function normalizeGuidanceAgentId(raw) {
   const lower = raw.trim().toLowerCase();
   return lower === "agy" || lower === "antigravity" ? "antigravity" : lower;
@@ -13858,6 +14377,32 @@ function discoverCodexHookLocations(opts) {
     present: existsSync2(codexHome) || Boolean(opts?.agentInstalled)
   };
 }
+function resolveOpenCodeGlobalConfigDir(opts) {
+  const env = resolveEnv(opts);
+  const xdg = env["XDG_CONFIG_HOME"]?.trim();
+  return xdg ? join3(xdg, "opencode") : join3(resolveHome(opts), ".config", "opencode");
+}
+function discoverOpenCodePluginPaths(opts) {
+  const globalDir = resolveOpenCodeGlobalConfigDir(opts);
+  const globalPluginPath = join3(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+  const candidates = [];
+  if (existsSync2(globalPluginPath) || existsSync2(globalDir) || opts?.agentInstalled) {
+    candidates.push(globalPluginPath);
+  }
+  const extraDir = resolveEnv(opts)["OPENCODE_CONFIG_DIR"]?.trim();
+  if (extraDir) {
+    const extraPluginPath = join3(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync2(extraPluginPath)) {
+      try {
+        if (inspectOpenCodePluginSource(readFileSync2(extraPluginPath, "utf8")).owned) {
+          candidates.push(extraPluginPath);
+        }
+      } catch {
+      }
+    }
+  }
+  return dedupePaths(candidates);
+}
 function readJsonObjectStrict(filePath) {
   if (!existsSync2(filePath)) return {};
   const raw = readFileSync2(filePath, "utf8").trim();
@@ -13874,7 +14419,7 @@ function readJsonObjectStrict(filePath) {
   }
   return parsed;
 }
-function writeJsonAtomic(filePath, data) {
+function writeTextAtomic(filePath, content) {
   const dir = dirname3(filePath);
   mkdirSync2(dir, { recursive: true });
   let prevMode = null;
@@ -13886,8 +14431,7 @@ function writeJsonAtomic(filePath, data) {
   }
   const tmpPath = join3(dir, `.owlgate-tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
-    writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
-`, "utf8");
+    writeFileSync(tmpPath, content, "utf8");
     if (prevMode !== null) {
       try {
         chmodSync(tmpPath, prevMode);
@@ -13902,6 +14446,10 @@ function writeJsonAtomic(filePath, data) {
     }
     throw err;
   }
+}
+function writeJsonAtomic(filePath, data) {
+  writeTextAtomic(filePath, `${JSON.stringify(data, null, 2)}
+`);
 }
 var JSON_HOOK_AGENTS = {
   antigravity: {
@@ -13925,6 +14473,17 @@ function inspectClientGuidanceHooks(agentId, opts) {
       try {
         const parsed = readJsonObjectStrict(filePath);
         return { path: filePath, installed: spec.inspect(parsed).installed };
+      } catch {
+        return { path: filePath, installed: false };
+      }
+    });
+  }
+  if (agentId === "opencode") {
+    return discoverOpenCodePluginPaths(opts).map((filePath) => {
+      if (!existsSync2(filePath)) return { path: filePath, installed: false };
+      try {
+        const raw = readFileSync2(filePath, "utf8");
+        return { path: filePath, installed: inspectOpenCodePluginSource(raw).installed };
       } catch {
         return { path: filePath, installed: false };
       }
@@ -14004,6 +14563,25 @@ function installClientGuidanceHooks(agentId, opts) {
     }
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
+  if (agentId === "opencode") {
+    const targetPath = join3(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync2(targetPath)) {
+      try {
+        const existing = readFileSync2(targetPath, "utf8");
+        if (!inspectOpenCodePluginSource(existing).owned) {
+          warnings.push(`\u6587\u4EF6\u4E0D\u662F OwlGate \u6258\u7BA1\u7684 OpenCode \u63D2\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u5199\uFF1A${targetPath}`);
+          return { updatedPaths, preservedInertSlots: 0, warnings };
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        warnings.push(`\u65E0\u6CD5\u8BFB\u53D6\u5DF2\u6709 OpenCode \u63D2\u4EF6\u6587\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u5199\uFF1A${targetPath}\uFF08${detail}\uFF09`);
+        return { updatedPaths, preservedInertSlots: 0, warnings };
+      }
+    }
+    writeTextAtomic(targetPath, buildOpenCodeGuidancePluginSource());
+    updatedPaths.push(targetPath);
+    return { updatedPaths, preservedInertSlots: 0, warnings };
+  }
   const codex = discoverCodexHookLocations({ ...opts, agentInstalled: true });
   const current = tryReadJsonObjectStrict(codex.hooksJsonPath, warnings);
   if (!current) return { updatedPaths, preservedInertSlots: 0, warnings };
@@ -14068,6 +14646,24 @@ function uninstallClientGuidanceHooks(agentId, opts) {
       if (res.changed) {
         writeJsonAtomic(filePath, res.next);
         updatedPaths.push(filePath);
+      }
+    }
+    return { updatedPaths, preservedInertSlots, warnings };
+  }
+  if (agentId === "opencode") {
+    for (const filePath of discoverOpenCodePluginPaths(opts)) {
+      if (!existsSync2(filePath)) continue;
+      try {
+        const existing = readFileSync2(filePath, "utf8");
+        if (!inspectOpenCodePluginSource(existing).owned) {
+          warnings.push(`\u6587\u4EF6\u4E0D\u662F OwlGate \u6258\u7BA1\u7684 OpenCode \u63D2\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u79FB\u9664\uFF1A${filePath}`);
+          continue;
+        }
+        unlinkSync(filePath);
+        updatedPaths.push(filePath);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        warnings.push(`\u79FB\u9664 OpenCode \u63D2\u4EF6\u5931\u8D25\uFF1A${filePath}\uFF08${detail}\uFF09`);
       }
     }
     return { updatedPaths, preservedInertSlots, warnings };
@@ -15006,7 +15602,8 @@ function readRemindDbState(dbPath, query) {
 var DISPLAY_NAMES = {
   claude: "Claude",
   antigravity: "Antigravity",
-  codex: "Codex"
+  codex: "Codex",
+  opencode: "OpenCode"
 };
 function discoverInstalledAgentsForGuidance(opts) {
   const fromOrca = opts?.installedAgents ?? listInstalledOrcaAgents();
@@ -15030,6 +15627,9 @@ function discoverInstalledAgentsForGuidance(opts) {
   }
   if (discoverCodexHookLocations(opts).present) {
     fallback.push({ id: "codex", name: DISPLAY_NAMES.codex });
+  }
+  if (discoverOpenCodePluginPaths(opts).length > 0) {
+    fallback.push({ id: "opencode", name: DISPLAY_NAMES.opencode });
   }
   return fallback;
 }
@@ -15178,7 +15778,7 @@ async function handleGuidance(args, ctx, extraOpts) {
   return errorOutput(
     "guidance",
     "INVALID_SUBCOMMAND",
-    `\u672A\u77E5\u5B50\u547D\u4EE4 "${sub}"\u3002\u7528\u6CD5\uFF1Aowlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex>]`,
+    `\u672A\u77E5\u5B50\u547D\u4EE4 "${sub}"\u3002\u7528\u6CD5\uFF1Aowlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`,
     2
   );
 }

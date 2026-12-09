@@ -29,19 +29,25 @@ async function readOptionalStdin(argv: readonly string[]): Promise<string | unde
   if (!command || !STDIN_COMMANDS.has(command)) return undefined;
   if (command === "why" && parsed.positionals.length > 1) return undefined;
   if (process.stdin.isTTY) return undefined;
-  try {
-    const st = fstatSync(0);
-    if (st.isFIFO() || st.isFile() || st.isSocket()) {
-      const chunks: Buffer[] = [];
-      for await (const chunk of process.stdin) {
-        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
-      }
-      return Buffer.concat(chunks).toString("utf8");
+  const shouldRead = (() => {
+    if (process.platform === "win32") return true;
+    try {
+      const st = fstatSync(0);
+      return st.isFIFO() || st.isFile() || st.isSocket();
+    } catch {
+      return false;
     }
+  })();
+  if (!shouldRead) return undefined;
+  try {
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+    }
+    return Buffer.concat(chunks).toString("utf8");
   } catch {
     return undefined;
   }
-  return undefined;
 }
 
 export async function runCliMain(): Promise<void> {

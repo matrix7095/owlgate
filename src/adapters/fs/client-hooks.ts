@@ -26,13 +26,16 @@ import {
   type LauncherResolveInput,
 } from "./codex-hook-trust.js";
 import {
+  buildOpenCodeGuidancePluginSource,
   codexSlotsTrust,
   inspectAntigravityHooks,
   inspectClaudeSettingsHooks,
   inspectCodexHooks,
+  inspectOpenCodePluginSource,
   mergeAntigravityHooks,
   mergeClaudeSettingsHooks,
   mergeCodexHooksWithSlots,
+  OWLGATE_OPENCODE_PLUGIN_FILENAME,
   parseCodexHookTrustState,
   removeAntigravityHooks,
   removeClaudeSettingsHooks,
@@ -150,6 +153,34 @@ export function discoverCodexHookLocations(opts?: ClientHooksOptions): {
   };
 }
 
+export function resolveOpenCodeGlobalConfigDir(opts?: ClientHooksOptions): string {
+  const env = resolveEnv(opts);
+  const xdg = env["XDG_CONFIG_HOME"]?.trim();
+  return xdg ? join(xdg, "opencode") : join(resolveHome(opts), ".config", "opencode");
+}
+
+export function discoverOpenCodePluginPaths(opts?: ClientHooksOptions): string[] {
+  const globalDir = resolveOpenCodeGlobalConfigDir(opts);
+  const globalPluginPath = join(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+  const candidates: string[] = [];
+  if (existsSync(globalPluginPath) || existsSync(globalDir) || opts?.agentInstalled) {
+    candidates.push(globalPluginPath);
+  }
+  const extraDir = resolveEnv(opts)["OPENCODE_CONFIG_DIR"]?.trim();
+  if (extraDir) {
+    const extraPluginPath = join(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync(extraPluginPath)) {
+      try {
+        if (inspectOpenCodePluginSource(readFileSync(extraPluginPath, "utf8")).owned) {
+          candidates.push(extraPluginPath);
+        }
+      } catch {
+      }
+    }
+  }
+  return dedupePaths(candidates);
+}
+
 function readJsonObjectStrict(filePath: string): Record<string, unknown> {
   if (!existsSync(filePath)) return {};
   const raw = readFileSync(filePath, "utf8").trim();
@@ -167,7 +198,7 @@ function readJsonObjectStrict(filePath: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
+function writeTextAtomic(filePath: string, content: string): void {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true });
   let prevMode: number | null = null;
@@ -179,7 +210,7 @@ function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void 
   }
   const tmpPath = join(dir, `.owlgate-tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
-    writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+    writeFileSync(tmpPath, content, "utf8");
     if (prevMode !== null) {
       try {
         chmodSync(tmpPath, prevMode);
@@ -194,6 +225,10 @@ function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void 
     }
     throw err;
   }
+}
+
+function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
+  writeTextAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`);
 }
 
 const JSON_HOOK_AGENTS = {
@@ -222,6 +257,18 @@ export function inspectClientGuidanceHooks(
       try {
         const parsed = readJsonObjectStrict(filePath);
         return { path: filePath, installed: spec.inspect(parsed).installed };
+      } catch {
+        return { path: filePath, installed: false };
+      }
+    });
+  }
+
+  if (agentId === "opencode") {
+    return discoverOpenCodePluginPaths(opts).map((filePath) => {
+      if (!existsSync(filePath)) return { path: filePath, installed: false };
+      try {
+        const raw = readFileSync(filePath, "utf8");
+        return { path: filePath, installed: inspectOpenCodePluginSource(raw).installed };
       } catch {
         return { path: filePath, installed: false };
       }
@@ -314,6 +361,26 @@ export function installClientGuidanceHooks(
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
 
+  if (agentId === "opencode") {
+    const targetPath = join(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync(targetPath)) {
+      try {
+        const existing = readFileSync(targetPath, "utf8");
+        if (!inspectOpenCodePluginSource(existing).owned) {
+          warnings.push(`文件不是 OwlGate 托管的 OpenCode 插件，已跳过覆写：${targetPath}`);
+          return { updatedPaths, preservedInertSlots: 0, warnings };
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        warnings.push(`无法读取已有 OpenCode 插件文件，已跳过覆写：${targetPath}（${detail}）`);
+        return { updatedPaths, preservedInertSlots: 0, warnings };
+      }
+    }
+    writeTextAtomic(targetPath, buildOpenCodeGuidancePluginSource());
+    updatedPaths.push(targetPath);
+    return { updatedPaths, preservedInertSlots: 0, warnings };
+  }
+
   const codex = discoverCodexHookLocations({ ...opts, agentInstalled: true });
   const current = tryReadJsonObjectStrict(codex.hooksJsonPath, warnings);
   if (!current) return { updatedPaths, preservedInertSlots: 0, warnings };
@@ -391,6 +458,25 @@ export function uninstallClientGuidanceHooks(
       if (res.changed) {
         writeJsonAtomic(filePath, res.next);
         updatedPaths.push(filePath);
+      }
+    }
+    return { updatedPaths, preservedInertSlots, warnings };
+  }
+
+  if (agentId === "opencode") {
+    for (const filePath of discoverOpenCodePluginPaths(opts)) {
+      if (!existsSync(filePath)) continue;
+      try {
+        const existing = readFileSync(filePath, "utf8");
+        if (!inspectOpenCodePluginSource(existing).owned) {
+          warnings.push(`文件不是 OwlGate 托管的 OpenCode 插件，已跳过移除：${filePath}`);
+          continue;
+        }
+        unlinkSync(filePath);
+        updatedPaths.push(filePath);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        warnings.push(`移除 OpenCode 插件失败：${filePath}（${detail}）`);
       }
     }
     return { updatedPaths, preservedInertSlots, warnings };
