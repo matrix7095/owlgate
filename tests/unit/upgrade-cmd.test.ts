@@ -229,8 +229,54 @@ describe("owlgate upgrade command", () => {
     expect(winInv.command).toBe("C:\\Windows\\System32\\cmd.exe");
     expect(winInv.args).toEqual(["/d", "/s", "/c", "npm.cmd", "install", "-g", "owlgate@1.12.0"]);
 
-    // F1 real spawn test: point ComSpec to a real executable fixture and verify args reach it without mocking spawnSync.
-    if (process.platform !== "win32") {
+    // F1 real Windows execution test: real cmd.exe invoking harmless npm.cmd + owlgate.cmd fixtures on PATH
+    // (exercises both explicit --source npm and auto-selected node_modules/owlgate paths).
+    if (process.platform === "win32") {
+      const winFixtureDir = join(root, "win-npm-path");
+      mkdirSync(winFixtureDir, { recursive: true });
+      const argsLog = join(root, "win-npm-args.txt");
+      writeFileSync(
+        join(winFixtureDir, "npm.cmd"),
+        `@echo off\r\necho %*>>"${argsLog}"\r\nexit /b 0\r\n`,
+        "utf8",
+      );
+      writeFileSync(
+        join(winFixtureDir, "owlgate.cmd"),
+        `@echo off\r\necho {"schema_version":1,"ok":true,"command":"version","protocol_version":1,"data":{"version":"1.12.0"}}\r\nexit /b 0\r\n`,
+        "utf8",
+      );
+      const winEnv = { ...process.env, PATH: `${winFixtureDir};${process.env["PATH"] ?? ""}` };
+
+      const winExplicit = await handleV1Upgrade(
+        parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
+        { cwd: root, env: winEnv },
+        "1.11.0",
+      );
+      expect(winExplicit.exitCode).toBe(0);
+      expect(winExplicit.output.data?.["method"]).toBe("npm");
+      expect(winExplicit.output.data?.["installedVersion"]).toBe("1.12.0");
+
+      const winAuto = await handleV1Upgrade(
+        parseCliArgs(["upgrade", "--version", "1.12.0", "--json"]),
+        { cwd: root, env: winEnv },
+        "1.11.0",
+        {
+          installRoot: join(root, "managed-install"),
+          currentModulePath: join(root, "global", "node_modules", "owlgate", "bin", "owlgate.bundle.mjs"),
+        },
+      );
+      expect(winAuto.exitCode).toBe(0);
+      expect(winAuto.output.data?.["method"]).toBe("npm");
+      const loggedLines = readFileSync(argsLog, "utf8")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      expect(loggedLines).toHaveLength(2);
+      for (const line of loggedLines) {
+        expect(line).toBe("install -g owlgate@1.12.0");
+      }
+    } else {
+      // POSIX verification that win32 invocation routes through ComSpec /d /s /c npm.cmd.
       const logFile = join(root, "win-comspec-calls.json");
       const fakeComspec = join(root, "fake-comspec.sh");
       writeFileSync(
@@ -255,6 +301,39 @@ describe("owlgate upgrade command", () => {
       expect(seen[0]).toEqual(["/d", "/s", "/c", "npm.cmd", "install", "-g", "owlgate@1.12.0"]);
       expect(seen[1]).toEqual(["/d", "/s", "/c", "owlgate", "version", "--json"]);
     }
+
+    // F4: npm EACCES/local failure classifies as UPGRADE_INSTALL_FAILED, whereas ENOTFOUND classifies as UPGRADE_DOWNLOAD_FAILED.
+    const npmEaccesRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
+      { cwd: root },
+      "1.11.0",
+      {
+        platform: "linux",
+        spawnSyncFn: () => ({
+          status: 1,
+          stdout: "",
+          stderr: "npm error code EACCES\nnpm error syscall mkdir\nnpm error path /usr/local/lib/node_modules/owlgate\nnpm error errno -13",
+        }),
+      },
+    );
+    expect(npmEaccesRes.exitCode).toBe(1);
+    expect(npmEaccesRes.output.error?.code).toBe("UPGRADE_INSTALL_FAILED");
+
+    const npmNetErrRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
+      { cwd: root },
+      "1.11.0",
+      {
+        platform: "linux",
+        spawnSyncFn: () => ({
+          status: 1,
+          stdout: "",
+          stderr: "npm error code ENOTFOUND\nnpm error request to https://registry.npmjs.org/owlgate failed",
+        }),
+      },
+    );
+    expect(npmNetErrRes.exitCode).toBe(1);
+    expect(npmNetErrRes.output.error?.code).toBe("UPGRADE_DOWNLOAD_FAILED");
 
     // F2: npm exits 0, active CLI matches target -> succeeds.
     const calls: Array<{ cmd: string; args: readonly string[] }> = [];

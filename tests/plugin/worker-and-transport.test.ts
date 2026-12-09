@@ -60,6 +60,7 @@ import {
 } from "../../src/apps/plugin/policy-scope-store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { handleV1Upgrade } from "../../src/apps/cli/commands/upgrade-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import {
   buildV1PanelSnapshot,
@@ -7667,6 +7668,58 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(lostReplyCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
       expect(fallbackCalls).toBe(0);
 
+      // F4 producer-to-consumer: real handleV1Upgrade npm EACCES error must surface directly with ZERO fallback calls.
+      const npmEaccesRemote = await installRemoteCli("GcpNpmEacces", {
+        runRemote: async (_env, args) => {
+          const cliRes = await handleV1Upgrade(parseCliArgs([...args, "--source", "npm", "--json"]), { cwd: process.cwd() }, "1.10.4", {
+            platform: "linux",
+            spawnSyncFn: () => ({
+              status: 1,
+              stdout: "",
+              stderr: "npm error code EACCES\nnpm error syscall mkdir\nnpm error errno -13",
+            }),
+          });
+          return {
+            ok: cliRes.output.ok,
+            output: cliRes.output,
+            ...(cliRes.output.error?.message ? { error: cliRes.output.error.message } : {}),
+          };
+        },
+        installCli: async () => {
+          fallbackCalls += 1;
+          return { ok: true, message: "should-not-run-on-eacces" };
+        },
+      });
+      expect(npmEaccesRemote.ok).toBe(false);
+      expect(npmEaccesRemote.message).toContain("EACCES");
+      expect(fallbackCalls).toBe(0);
+
+      // F4 producer-to-consumer: real handleV1Upgrade confirmed npm registry ENOTFOUND falls back cleanly.
+      const npmNetRemote = await installRemoteCli("GcpNpmNetErr", {
+        runRemote: async (_env, args) => {
+          const cliRes = await handleV1Upgrade(parseCliArgs([...args, "--source", "npm", "--json"]), { cwd: process.cwd() }, "1.10.4", {
+            platform: "linux",
+            spawnSyncFn: () => ({
+              status: 1,
+              stdout: "",
+              stderr: "npm error code ENOTFOUND\nnpm error request to https://registry.npmjs.org/owlgate failed",
+            }),
+          });
+          return {
+            ok: cliRes.output.ok,
+            output: cliRes.output,
+            ...(cliRes.output.error?.message ? { error: cliRes.output.error.message } : {}),
+          };
+        },
+        installCli: async () => {
+          fallbackCalls += 1;
+          return { ok: true, message: "npm-net-fallback-ok" };
+        },
+      });
+      expect(npmNetRemote.ok).toBe(true);
+      expect(npmNetRemote.message).toBe("npm-net-fallback-ok");
+      expect(fallbackCalls).toBe(1);
+
       // F4: Allowed fallback #1 (UPGRADE_DOWNLOAD_FAILED), #2 (UNKNOWN_COMMAND), #3 (cliMissing).
       const tier2Download = await installRemoteCli("GcpOffline", {
         runRemote: async () => ({
@@ -7681,7 +7734,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(tier2Download.ok).toBe(true);
       expect(tier2Download.message).toBe("bundled-push-ok");
-      expect(fallbackCalls).toBe(1);
+      expect(fallbackCalls).toBe(2);
 
       const tier2Unknown = await installRemoteCli("GcpLegacy", {
         runRemote: async () => ({
@@ -7695,7 +7748,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       });
       expect(tier2Unknown.ok).toBe(true);
-      expect(fallbackCalls).toBe(2);
+      expect(fallbackCalls).toBe(3);
 
       const tier2Missing = await installRemoteCli(
         "GcpMissing",
@@ -7711,7 +7764,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         { cliMissing: true },
       );
       expect(tier2Missing.ok).toBe(true);
-      expect(fallbackCalls).toBe(3);
+      expect(fallbackCalls).toBe(4);
     }
 
     // 5. Worker hydratePersistentCache & decorateSnapshot never latch cliUpdateAvailable when cliVersion >= PLUGIN_VERSION.

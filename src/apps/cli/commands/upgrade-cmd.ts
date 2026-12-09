@@ -262,6 +262,20 @@ export function buildActiveCliVersionInvocation(
   return { command: "owlgate", args: ["version", "--json"] };
 }
 
+const NPM_LOCAL_INSTALL_ERR_RE = /\b(?:EACCES|EPERM|EROFS|ENOSPC|EBUSY|EEXIST|EISDIR|ENOTEMPTY|permission denied|access is denied)\b/i;
+const NPM_CONFIRMED_NETWORK_ERR_RE =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPROTO|ERR_SOCKET|E404|ETARGET|E502|E503|E504|getaddrinfo|fetch failed|network request|socket hang up|request to https?:\/\/|CERT_[A-Z_]+|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i;
+
+export function classifyNpmUpgradeFailure(
+  npmRes: Pick<SpawnSyncReturns<string>, "status" | "stdout" | "stderr" | "error">,
+): "UPGRADE_DOWNLOAD_FAILED" | "UPGRADE_INSTALL_FAILED" {
+  if (npmRes.error) return "UPGRADE_INSTALL_FAILED";
+  const combined = `${npmRes.stderr ?? ""}\n${npmRes.stdout ?? ""}`;
+  if (NPM_LOCAL_INSTALL_ERR_RE.test(combined)) return "UPGRADE_INSTALL_FAILED";
+  if (NPM_CONFIRMED_NETWORK_ERR_RE.test(combined)) return "UPGRADE_DOWNLOAD_FAILED";
+  return "UPGRADE_INSTALL_FAILED";
+}
+
 function parseVersionProbeOutput(stdout: string | null | undefined): string | null {
   if (!stdout) return null;
   try {
@@ -411,7 +425,8 @@ export async function handleV1Upgrade(
     });
     if (npmRes.error || npmRes.status !== 0) {
       const detail = (npmRes.stderr || npmRes.stdout || npmRes.error?.message || "npm install failed").trim();
-      return errorOutput("upgrade", "UPGRADE_DOWNLOAD_FAILED", `npm 升级失败：${detail}`, 1);
+      const errCode = classifyNpmUpgradeFailure(npmRes);
+      return errorOutput("upgrade", errCode, `npm 升级失败：${detail}`, 1);
     }
     const activeInv = buildActiveCliVersionInvocation(platform, env);
     const activeProbe = runSpawn(activeInv.command, activeInv.args, {
