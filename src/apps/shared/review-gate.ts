@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { loadBundledL2Rules, resolvePolicyForHook } from "../../adapters/fs/policy.js";
+import { hasRetiredReviewerFamilyIssue, loadBundledL2Rules, resolvePolicyForHook } from "../../adapters/fs/policy.js";
 import {
   getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
   resolvePrimaryRepoName, resolveRepoRoot, runGit,
@@ -33,6 +33,8 @@ export interface ReviewGateResult {
 
 const denyMsg = (headSha: string) =>
   `owlgate: HEAD ${headSha.slice(0, 7)} 还没有通过 Reviewer。运行 \`owlgate review\` 审查；如需跳过，运行 \`owlgate review --skip --reason "<原因>"\`。`;
+const retiredKeyDenyMsg = (policyPath: string | undefined) =>
+  `owlgate: 策略文件 ${policyPath ?? ".owlgate/policy.yaml"} 使用了已移除的配置键 \`review.reviewer_family\`，已拦截。请迁移为 \`cross_family.reviewer\` 后重新审查。`;
 
 function buildGlobalNotice(
   p: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>,
@@ -88,11 +90,23 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     let hookPol: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>;
     if (useTarget) {
       const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
-      if (!refPol.ok) return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: 策略配置无效（放行）", notifyBody: refPol.error, elapsedMs: elapsed() };
+      if (!refPol.ok) {
+        if (hasRetiredReviewerFamilyIssue(refPol.issues ?? [])) {
+          const msg = retiredKeyDenyMsg(refPol.path);
+          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
+        }
+        return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: 策略配置无效（放行）", notifyBody: refPol.error, elapsedMs: elapsed() };
+      }
       hookPol = refPol.hook;
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
-      if (res.passThrough) return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+      if (res.passThrough) {
+        if (hasRetiredReviewerFamilyIssue(res.issues)) {
+          const msg = retiredKeyDenyMsg(res.path);
+          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
+        }
+        return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+      }
       hookPol = res;
     }
     const effectivePolicy = hookPol.policy;

@@ -142,12 +142,27 @@ function deleteRecordKey<V>(targetAtom: Atom<Record<string, V>>, key: string): v
   set(targetAtom, Object.fromEntries(Object.entries(cur).filter(([k]) => k !== key)));
 }
 
+const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isValidPolicySummary = (v: unknown): v is PolicySummaryView =>
+  isPlainObj(v) && typeof v["source"] === "string" && isPlainObj(v["crossFamily"])
+  && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string"
+  && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
+const isValidCachedSnap = (s: V1PanelSnapshot | null | undefined): s is V1PanelSnapshot =>
+  Boolean(s && isValidPolicySummary(s.policy) && (s.globalPolicy === undefined || isValidPolicySummary(s.globalPolicy)));
+
 const mkCache = <V,>(a: Atom<Record<string, V>>, max: number) => ({
   get: (k: string): V | undefined => read(a)[k],
   set: (k: string, v: V): void => putBoundedRecord(a, k, v, max),
   del: (k: string): void => deleteRecordKey(a, k),
 });
-const hostCache = mkCache(panelHostCacheAtom, PANEL_HOST_CACHE_MAX);
+const rawHostCache = mkCache(panelHostCacheAtom, PANEL_HOST_CACHE_MAX);
+const hostCache = {
+  ...rawHostCache,
+  get: (k: string): PanelHostCacheEntry | undefined => {
+    const entry = rawHostCache.get(k);
+    return entry && isValidCachedSnap(entry.snapshot) ? entry : undefined;
+  },
+};
 const guidanceCache = mkCache(guidanceCacheAtom, PANEL_HOST_CACHE_MAX);
 const modelsCache = mkCache(modelsCacheAtom, PANEL_HOST_CACHE_MAX);
 
@@ -206,15 +221,20 @@ const normalizeFamilyMode = (raw: string | undefined): ReviewerFamilyMode =>
   raw === "require_cross" || raw === "any" ? raw : "prefer_cross";
 const errMsg = (err: unknown, fallback: string): string => (err instanceof Error ? err.message : fallback);
 const agentLabel = (agent: string): string => (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : agent);
-const isHostSnap = (s: V1PanelSnapshot | null | undefined, hostId: string): s is V1PanelSnapshot => Boolean(s && (!s.hostId || s.hostId === hostId));
-const isSnapValid = (s: V1PanelSnapshot | null | undefined): boolean => Boolean(s && !s.cliMissing && !s.dataStale && !s.hostError);
+const isHostSnap = (s: V1PanelSnapshot | null | undefined, hostId: string): s is V1PanelSnapshot => Boolean(isValidCachedSnap(s) && (!s.hostId || s.hostId === hostId));
+const isSnapValid = (s: V1PanelSnapshot | null | undefined): boolean => Boolean(isValidCachedSnap(s) && !s.cliMissing && !s.dataStale && !s.hostError);
 const isFreshAge = (ms: number | null, ttl = SNAPSHOT_FRESHNESS_TTL_MS): boolean =>
   ms !== null && Number.isFinite(ms) && Date.now() - ms >= 0 && Date.now() - ms < ttl;
 const parseSnapMs = (s: Pick<V1PanelSnapshot, "lastSuccessAt" | "refreshedAt">): number => Date.parse(s.lastSuccessAt ?? s.refreshedAt ?? "");
 const scopedMatches = (entry: ScopedPolicyEntry | null, hostId: string, scopeKey: string): entry is ScopedPolicyEntry =>
   Boolean(entry && entry.hostId === hostId && entry.scopeKey === scopeKey);
 const isLaneBusy = (laneKey: string): boolean => (configInFlightCountByLane.get(laneKey) ?? 0) > 0;
-const readDisplayedSnapshot = (): V1PanelSnapshot | null => read(displayOverlaySnapshotAtom) ?? read(snapshotAtom);
+const readDisplayedSnapshot = (): V1PanelSnapshot | null => {
+  const ov = read(displayOverlaySnapshotAtom);
+  if (isValidCachedSnap(ov)) return ov;
+  const sn = read(snapshotAtom);
+  return isValidCachedSnap(sn) ? sn : null;
+};
 
 function patchHostSnapshotsInPlace(
   targetHost: string,
@@ -368,11 +388,11 @@ const normCandidates = (
 function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: string): DraftState {
   return {
     dirty: false, scope: scopeKey, baseline: { hostId, scopeKey, policy: pol },
-    enforce: pol.enforce, reviewerFamily: normalizeFamilyMode(pol.crossFamily.reviewer),
-    oracleFamily: normalizeFamilyMode(pol.crossFamily.oracle),
+    enforce: pol.enforce, reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer),
+    oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle),
     arbitrateAfter: String(pol.review?.arbitrate_after ?? 3), maxRounds: String(pol.review?.max_rounds ?? 6),
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
-    oracle: normCandidates(pol.oracleCandidates, "xhigh"), reviewer: normCandidates(pol.reviewerCandidates, "high"),
+    oracle: normCandidates(pol.oracleCandidates ?? [], "xhigh"), reviewer: normCandidates(pol.reviewerCandidates ?? [], "high"),
   };
 }
 
@@ -410,8 +430,8 @@ function invalidateHostRepoScopedCache(hostId: string, exceptScopeKey?: string):
 
 function lookupCachedScopedPolicy(hostId: string, scopeKey: string, snap?: V1PanelSnapshot | null): CachedScopedPolicy | null {
   const cached = read(scopedPolicyCacheAtom)[scopedCacheKey(hostId, scopeKey)];
-  if (cached) return cached;
-  if (scopeKey === GLOBAL_SCOPE && isHostSnap(snap, hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error") {
+  if (cached && isValidPolicySummary(cached.policy)) return cached;
+  if (scopeKey === GLOBAL_SCOPE && isHostSnap(snap, hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error" && isValidPolicySummary(snap.globalPolicy)) {
     const parsedAt = parseSnapMs(snap);
     return { policy: snap.globalPolicy, fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
   }
@@ -435,7 +455,7 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
   return {
     ...base, source: scope === "repo" ? "repo" : base.source === "default" ? "global" : base.source,
     enforce: patch.enforce !== undefined ? patch.enforce : base.enforce,
-    crossFamily: { reviewer: normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily.reviewer), oracle: normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily.oracle) },
+    crossFamily: { reviewer: normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily?.reviewer), oracle: normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily?.oracle) },
     review: { ...base.review, ...(patch.review ?? {}) },
     oracleCandidates: patch.roles?.oracle ? normCandidates(patch.roles.oracle, "xhigh") : base.oracleCandidates,
     reviewerCandidates: patch.roles?.reviewer ? normCandidates(patch.roles.reviewer, "high") : base.reviewerCandidates,
@@ -568,7 +588,7 @@ function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly
       for (const candidateScope of [effectiveNext.repoRoot, canonicalRepo]) {
         if (!candidateScope || candidateScope === GLOBAL_SCOPE) continue;
         const cKey = scopedCacheKey(nextHost, candidateScope), ex = read(scopedPolicyCacheAtom)[cKey];
-        if (ex && ((ex.policy.hashes?.repo ?? null) !== (effectiveNext.policy.hashes?.repo ?? null) || (ex.policy.hashes?.global ?? null) !== (effectiveNext.policy.hashes?.global ?? null))) {
+        if (ex && (!isValidPolicySummary(ex.policy) || (ex.policy.hashes?.repo ?? null) !== (effectiveNext.policy.hashes?.repo ?? null) || (ex.policy.hashes?.global ?? null) !== (effectiveNext.policy.hashes?.global ?? null))) {
           deleteRecordKey(scopedPolicyCacheAtom, cKey);
         }
       }
@@ -1056,8 +1076,8 @@ function validateConfigDraft(
   if (!baseline || !sameCandidates(d.oracle, baseline.oracleCandidates)) rolesPatch.oracle = normCandidates(d.oracle, "xhigh");
   if (!baseline || !sameCandidates(d.reviewer, baseline.reviewerCandidates)) rolesPatch.reviewer = normCandidates(d.reviewer, "high");
   const cfPatch: { reviewer?: ReviewerFamilyMode; oracle?: ReviewerFamilyMode } = {};
-  if (!baseline || d.reviewerFamily !== normalizeFamilyMode(baseline.crossFamily.reviewer)) cfPatch.reviewer = d.reviewerFamily;
-  if (!baseline || d.oracleFamily !== normalizeFamilyMode(baseline.crossFamily.oracle)) cfPatch.oracle = d.oracleFamily;
+  if (!baseline || d.reviewerFamily !== normalizeFamilyMode(baseline.crossFamily?.reviewer)) cfPatch.reviewer = d.reviewerFamily;
+  if (!baseline || d.oracleFamily !== normalizeFamilyMode(baseline.crossFamily?.oracle)) cfPatch.oracle = d.oracleFamily;
   const revPatch: Record<string, number> = {};
   for (const [k, nv, pv] of [
     ["arbitrate_after", arbitrateAfter, baseline?.review?.arbitrate_after], ["max_rounds", maxRounds, baseline?.review?.max_rounds],
@@ -1077,13 +1097,13 @@ function filterModels(catalog: readonly ModelOptionView[], agent: string, query:
   return sortModels(q ? catalog.filter((m) => [m.agent, agentLabel(m.agent), m.model, m.family, modelDisplayName(m)].some((s) => s.toLowerCase().includes(q))) : catalog.filter((m) => m.agent === agent));
 }
 
-function buildManualUpgradeCmd(isLocal: boolean, platform: string | null, version: string): string {
+export function buildManualUpgradeCmd(isLocal: boolean, platform: string | null, version: string): string {
   const cmd = `npm install -g owlgate@${version}`;
   if (isLocal) return cmd;
   if (platform === "win32") {
-    return `${cmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd'; $n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source; $nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' }; if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null; if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd"; $i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; $owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' })); if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null; $t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd"; [IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"', "set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false; if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } }; if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } else { Remove-Item -Force -ErrorAction SilentlyContinue $t } } elseif (Test-Path -LiteralPath $s -PathType Leaf) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp }; if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } } } } }`;
+    return `${cmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd'; $n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source; $nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' }; if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null; if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd"; $i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; $owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' })); if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null; $t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd"; [IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"', "set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false; if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } }; if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs" } } else { Remove-Item -Force -ErrorAction SilentlyContinue $t } } } } } }`;
   }
-  return `${cmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate"; [ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && { if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s"; elif [ -f "$_s" ] && [ ! -L "$_s" ] && grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null; then ln -sf "$_g" "$_s"; fi; } && PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs; }`;
+  return `${cmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate"; if [ -x "$_g" ] && "$_g" version >/dev/null 2>&1; then _r=0; if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s" && _r=1; elif [ -f "$_s" ] && [ ! -L "$_s" ] && grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null; then ln -sf "$_g" "$_s" && _r=1; fi; if [ "$_r" = 1 ] && PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1; then rm -f "$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; fi; fi; }`;
 }
 
 async function syncFollowWorkspaceNow(): Promise<void> {
@@ -1103,6 +1123,7 @@ async function syncFollowWorkspaceNow(): Promise<void> {
 
 function hydrateHostViewFromPluginCaches(hostId: string): void {
   const existingSnap = read(snapshotAtom);
+  if (existingSnap && !isValidCachedSnap(existingSnap)) set(snapshotAtom, null);
   if (!isHostSnap(existingSnap, hostId)) {
     const cachedHost = hostCache.get(hostId);
     if (cachedHost) applySnapshot(cachedHost.snapshot, false, { stale: Boolean(cachedHost.snapshot.dataStale), fromCache: true });

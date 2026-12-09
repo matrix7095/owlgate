@@ -51,11 +51,18 @@ export function handleCheckPush(
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
     if (gate.decision !== "allow") {
       const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
+      const isPolicyErr = gate.reason === "policy_config_error";
+      const lines = warnings.includes(msg) ? warnings : [...warnings, msg];
       return {
-        ...errorOutput("check-push", "UNREVIEWED_HEAD", msg, 1, 'owlgate review --skip --reason "<原因>"', {
-          ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs,
-        }),
-        plainText: `${[...warnings, msg].join("\n")}\n`,
+        ...errorOutput(
+          "check-push",
+          isPolicyErr ? "POLICY_CONFIG_ERROR" : "UNREVIEWED_HEAD",
+          msg,
+          1,
+          isPolicyErr ? "Migrate `review.reviewer_family` to `cross_family.reviewer` in .owlgate/policy.yaml" : 'owlgate review --skip --reason "<原因>"',
+          { ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs },
+        ),
+        plainText: `${lines.join("\n")}\n`,
       };
     }
     lastGate = gate;

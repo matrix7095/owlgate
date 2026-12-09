@@ -20,7 +20,7 @@ export const ORACLE_SCALAR_KEYS = ["plan_max_rounds"] as const;
 export type PolicyLayerSource = "default" | "global" | "repo";
 export interface PolicyLayers { readonly global?: string; readonly repo?: string; }
 export interface PolicyLayerRawOverride { readonly raw: string; readonly path: string; }
-export interface LoadPolicyOptions { readonly globalPolicyPath?: string | null; readonly ignoreGlobal?: boolean; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly defaultPolicyOverride?: PolicyLayerRawOverride; readonly repoPolicyOverride?: PolicyLayerRawOverride | null; }
+export interface LoadPolicyOptions { readonly globalPolicyPath?: string | null; readonly ignoreGlobal?: boolean; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly defaultPolicyOverride?: PolicyLayerRawOverride; readonly repoPolicyOverride?: PolicyLayerRawOverride | null; readonly allowHistoricalReviewerFamily?: boolean; }
 export interface PolicyFieldIssue { readonly path: string; readonly keyword: string; readonly message: string; }
 export interface PolicyGlobalWarning { readonly path: string; readonly notifyTitle: string; readonly notifyBody: string; readonly issues: readonly PolicyFieldIssue[]; }
 export type PolicyLoadResult =
@@ -35,6 +35,23 @@ type OverlayParseResult = { readonly ok: true; readonly overlay: OwlGatePolicyOv
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isValidFamily = (v: unknown): v is "prefer_cross" | "require_cross" | "any" => v === "prefer_cross" || v === "require_cross" || v === "any";
+export const isRetiredReviewerFamilyIssue = (issue: PolicyFieldIssue): boolean =>
+  issue.path === "/review" && issue.keyword === "additionalProperties" && issue.message.includes('"reviewer_family"');
+export const hasRetiredReviewerFamilyIssue = (issues: readonly PolicyFieldIssue[]): boolean => issues.some(isRetiredReviewerFamilyIssue);
+function normalizeHistoricalReviewerFamily(parsed: unknown): unknown {
+  if (!isPlainObj(parsed) || !isPlainObj(parsed["review"])) return parsed;
+  const legacy = parsed["review"]["reviewer_family"];
+  if (!isValidFamily(legacy)) return parsed;
+  const rev = { ...parsed["review"] };
+  delete rev["reviewer_family"];
+  const out: Record<string, unknown> = { ...parsed };
+  if (Object.keys(rev).length > 0) out["review"] = rev;
+  else delete out["review"];
+  const cf = isPlainObj(parsed["cross_family"]) ? { ...parsed["cross_family"] } : {};
+  if (cf["reviewer"] === undefined) cf["reviewer"] = legacy;
+  out["cross_family"] = cf;
+  return out;
+}
 const formatIssues = (issues: readonly ContractValidationIssue[]): string => issues.map((i) => `${i.path}: ${i.message}`).join("; ");
 export const resolveEffectiveRepoPolicyRoot = (repoRoot: string): string => existsSync(join(repoRoot, POLICY_REL_PATH)) ? repoRoot : (resolvePrimaryRepoRoot(repoRoot) ?? repoRoot);
 export const resolveEffectiveRepoPolicyPath = (repoRoot: string): string => join(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
@@ -87,9 +104,12 @@ const validateParsedOverlay = (parsed: unknown, sha256: string, filePath: string
   return checked.ok ? { ok: true, overlay: checked.value, sha256 } : { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${formatIssues(checked.issues)}`, checked.issues) };
 };
 
-export function parsePolicyOverlayRaw(raw: string, filePath: string, source: "global" | "repo"): OverlayParseResult {
+const parseOverlayRaw = (raw: string, filePath: string, source: "global" | "repo", allowHistoricalReviewerFamily = false): OverlayParseResult => {
   const y = parseYamlRaw(raw, filePath, source);
-  return y.ok ? validateParsedOverlay(y.parsed, createHash("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+  return y.ok ? validateParsedOverlay(allowHistoricalReviewerFamily ? normalizeHistoricalReviewerFamily(y.parsed) : y.parsed, createHash("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+};
+export function parsePolicyOverlayRaw(raw: string, filePath: string, source: "global" | "repo"): OverlayParseResult {
+  return parseOverlayRaw(raw, filePath, source, false);
 }
 export function parsePolicyOverlayFile(filePath: string, source: "global" | "repo"): OverlayParseResult {
   const y = readYaml(filePath, source);
@@ -130,7 +150,8 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     }
   }
   if (!defYaml.ok) return defYaml.err;
-  const defChecked = validateOwlGatePolicy(defYaml.parsed);
+  const defParsed = options?.allowHistoricalReviewerFamily && options?.defaultPolicyOverride ? normalizeHistoricalReviewerFamily(defYaml.parsed) : defYaml.parsed;
+  const defChecked = validateOwlGatePolicy(defParsed);
   if (!defChecked.ok) return failLoad("default", defaultPath, `Invalid policy config in ${defaultPath}: ${formatIssues(defChecked.issues)}`, defChecked.issues);
   const base = defChecked.value, baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src: Record<string, unknown> | undefined, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => src?.[k] !== undefined).map((k) => [k, src![k]]));
@@ -161,7 +182,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   }
   let inheritedFromPrimary = false, repoParsed: OverlayParseResult | null = null, repoPath = "";
   if (options?.repoPolicyOverride !== undefined) {
-    if (options.repoPolicyOverride !== null) { repoPath = options.repoPolicyOverride.path; repoParsed = parsePolicyOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo"); }
+    if (options.repoPolicyOverride !== null) { repoPath = options.repoPolicyOverride.path; repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo", Boolean(options.allowHistoricalReviewerFamily)); }
   } else {
     const effRoot = resolveEffectiveRepoPolicyRoot(repoRoot); repoPath = join(effRoot, POLICY_REL_PATH); inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot);
     if (existsSync(repoPath)) repoParsed = parsePolicyOverlayFile(repoPath, "repo");

@@ -7,7 +7,7 @@ import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import {
   EMBEDDED_DEFAULT_POLICY_PATH, getEmbeddedDefaultPolicyRaw, loadPolicy, parsePolicyOverlayFile, POLICY_REL_PATH,
-  resolvePolicyForHook, type HookPolicyResolution, type LoadPolicyOptions, type PolicyLayerRawOverride, type PolicyLoadResult,
+  resolvePolicyForHook, type HookPolicyResolution, type LoadPolicyOptions, type PolicyFieldIssue, type PolicyLayerRawOverride, type PolicyLoadResult,
 } from "../../../adapters/fs/policy.js";
 import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
 import {
@@ -526,11 +526,11 @@ export function loadPolicyForRef(repoRoot: string, ref: string | null, options?:
 type ActiveHookPolicy = Extract<HookPolicyResolution, { passThrough: false }>;
 export function resolvePolicyForRef(repoRoot: string, ref: string | null, options?: LoadPolicyOptions):
   | { readonly ok: true; readonly policy: OwlGatePolicy; readonly hook: ActiveHookPolicy }
-  | { readonly ok: false; readonly error: string } {
+  | { readonly ok: false; readonly error: string; readonly path?: string; readonly issues?: readonly PolicyFieldIssue[] } {
   const res = resolveRefPolicyOverrides(repoRoot, ref);
-  if (!res.ok) return { ok: false, error: res.error };
+  if (!res.ok) return { ok: false, error: res.error, path: res.path };
   const hook = resolvePolicyForHook(repoRoot, { ...options, ...res.loadOverrides });
-  return hook.passThrough ? { ok: false, error: hook.notifyBody } : { ok: true, policy: hook.policy, hook };
+  return hook.passThrough ? { ok: false, error: hook.notifyBody, path: hook.path, issues: hook.issues } : { ok: true, policy: hook.policy, hook };
 }
 
 function readL2RulesRawAtRef(repoRoot: string, ref: string | null): string | null {
@@ -569,14 +569,16 @@ export function resolvePolicyDiffForRange(
     const prevK = resolveRefPolicyAndL2Keys(repoRoot, baseSha), nextK = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
     if (prevK && nextK && prevK.policyKey === nextK.policyKey && prevK.l2Key === nextK.l2Key) return undefined;
   }
-  const prevRes = resolvePolicyForRef(repoRoot, baseSha, options);
-  if (!prevRes.ok) return undefined;
+  const prevRes = resolvePolicyForRef(repoRoot, baseSha, { ...options, allowHistoricalReviewerFamily: true });
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   if (targetRef !== null) {
     const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);
-    return nextRes.ok ? { previous: prevRes.policy, next: nextRes.policy, ...(prevL2 !== readL2RulesRawAtRef(repoRoot, targetRef) ? { l2RulesRemovedOrWeakened: true } : {}) } : undefined;
+    if (!nextRes.ok) return undefined;
+    if (!prevRes.ok) return { previous: nextRes.policy, next: nextRes.policy, l2RulesRemovedOrWeakened: true };
+    return { previous: prevRes.policy, next: nextRes.policy, ...(prevL2 !== readL2RulesRawAtRef(repoRoot, targetRef) ? { l2RulesRemovedOrWeakened: true } : {}) };
   }
   if (!workingCopyPolicy) return undefined;
+  if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: true };
   const workingL2Path = join(repoRoot, "policy", "l2-rules.yaml");
   const nextL2 = existsSync(workingL2Path) ? readFileSync(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const norm = (s: string | null) => (s === null ? null : s.replace(/\r\n/g, "\n"));

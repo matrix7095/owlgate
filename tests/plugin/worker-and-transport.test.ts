@@ -7288,4 +7288,76 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("rev-9d6941dc F4: worker discards persisted v1.11 snapshotCache:v1 and scopedPolicyCache:v1 entries missing crossFamily (in policy or globalPolicy)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-worker-f4-"));
+    try {
+      const legacyPol = {
+        source: "default",
+        path: "",
+        enforce: true,
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [],
+        reviewerCandidates: [],
+        rules: [],
+      };
+      const validPol = { ...legacyPol, crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" } };
+      const storage = new Map<string, unknown>([
+        [
+          "snapshotCache:v1",
+          {
+            "env:BadPol": {
+              hostId: "env:BadPol",
+              refreshedAt: new Date().toISOString(),
+              hosts: [],
+              repos: [],
+              pipelines: [],
+              policy: legacyPol,
+            },
+            "env:BadGlobal": {
+              hostId: "env:BadGlobal",
+              refreshedAt: new Date().toISOString(),
+              hosts: [],
+              repos: [],
+              pipelines: [],
+              policy: validPol,
+              globalPolicy: legacyPol,
+            },
+          },
+        ],
+        [
+          "scopedPolicyCache:v1",
+          {
+            "env:BadPol": { global: { policy: legacyPol, fetchedAtMs: Date.now() } },
+          },
+        ],
+      ]);
+      const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const orca: OrcaWorkerApi = {
+        log: () => {},
+        host: { call: async () => ({ workspaces: [], projects: [], activeWorkspaceId: null }) },
+        panels: {
+          handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: () => {},
+        },
+        hooks: { on: () => {} },
+        storage: {
+          get: async (k) => storage.get(k),
+          set: async (k, v) => { storage.set(k, v); },
+        },
+      };
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local", platform: "linux" }] }),
+        listInstalledAgents: async () => [],
+      })(orca);
+
+      expect(await handlers.get("v1.snapshot")!({ hostId: "env:BadPol", cachedOnly: true })).toBeNull();
+      expect(await handlers.get("v1.snapshot")!({ hostId: "env:BadGlobal", cachedOnly: true })).toBeNull();
+      const badScoped = (await handlers.get("v1.config.show")!({ hostId: "env:BadPol", scope: "global", cachedOnly: true })) as { cached?: boolean; policy?: unknown } | null;
+      expect(badScoped?.cached ?? false).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

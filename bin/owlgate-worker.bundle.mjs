@@ -14043,6 +14043,22 @@ var REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds"
 var ORACLE_SCALAR_KEYS = ["plan_max_rounds"];
 var isPlainObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any";
+var isRetiredReviewerFamilyIssue = (issue) => issue.path === "/review" && issue.keyword === "additionalProperties" && issue.message.includes('"reviewer_family"');
+var hasRetiredReviewerFamilyIssue = (issues) => issues.some(isRetiredReviewerFamilyIssue);
+function normalizeHistoricalReviewerFamily(parsed) {
+  if (!isPlainObj(parsed) || !isPlainObj(parsed["review"])) return parsed;
+  const legacy = parsed["review"]["reviewer_family"];
+  if (!isValidFamily(legacy)) return parsed;
+  const rev = { ...parsed["review"] };
+  delete rev["reviewer_family"];
+  const out = { ...parsed };
+  if (Object.keys(rev).length > 0) out["review"] = rev;
+  else delete out["review"];
+  const cf = isPlainObj(parsed["cross_family"]) ? { ...parsed["cross_family"] } : {};
+  if (cf["reviewer"] === void 0) cf["reviewer"] = legacy;
+  out["cross_family"] = cf;
+  return out;
+}
 var formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; ");
 var resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync5(join6(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot;
 var resolveEffectiveRepoPolicyPath = (repoRoot) => join6(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
@@ -14096,10 +14112,10 @@ var validateParsedOverlay = (parsed, sha256, filePath, source) => {
   const checked = validateOwlGatePolicyOverlay2(parsed);
   return checked.ok ? { ok: true, overlay: checked.value, sha256 } : { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${formatIssues(checked.issues)}`, checked.issues) };
 };
-function parsePolicyOverlayRaw(raw, filePath, source) {
+var parseOverlayRaw = (raw, filePath, source, allowHistoricalReviewerFamily = false) => {
   const y = parseYamlRaw(raw, filePath, source);
-  return y.ok ? validateParsedOverlay(y.parsed, createHash2("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
-}
+  return y.ok ? validateParsedOverlay(allowHistoricalReviewerFamily ? normalizeHistoricalReviewerFamily(y.parsed) : y.parsed, createHash2("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+};
 function parsePolicyOverlayFile(filePath, source) {
   const y = readYaml(filePath, source);
   return y.ok ? validateParsedOverlay(y.parsed, y.sha256, filePath, source) : y;
@@ -14156,7 +14172,8 @@ function loadPolicy(repoRoot, options) {
     }
   }
   if (!defYaml.ok) return defYaml.err;
-  const defChecked = validateOwlGatePolicy2(defYaml.parsed);
+  const defParsed = options?.allowHistoricalReviewerFamily && options?.defaultPolicyOverride ? normalizeHistoricalReviewerFamily(defYaml.parsed) : defYaml.parsed;
+  const defChecked = validateOwlGatePolicy2(defParsed);
   if (!defChecked.ok) return failLoad("default", defaultPath, `Invalid policy config in ${defaultPath}: ${formatIssues(defChecked.issues)}`, defChecked.issues);
   const base = defChecked.value, baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]]));
@@ -14207,7 +14224,7 @@ function loadPolicy(repoRoot, options) {
   if (options?.repoPolicyOverride !== void 0) {
     if (options.repoPolicyOverride !== null) {
       repoPath = options.repoPolicyOverride.path;
-      repoParsed = parsePolicyOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo");
+      repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo", Boolean(options.allowHistoricalReviewerFamily));
     }
   } else {
     const effRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
@@ -14919,9 +14936,9 @@ function resolveRefPolicyOverrides(repoRoot, ref) {
 }
 function resolvePolicyForRef(repoRoot, ref, options) {
   const res = resolveRefPolicyOverrides(repoRoot, ref);
-  if (!res.ok) return { ok: false, error: res.error };
+  if (!res.ok) return { ok: false, error: res.error, path: res.path };
   const hook = resolvePolicyForHook(repoRoot, { ...options, ...res.loadOverrides });
-  return hook.passThrough ? { ok: false, error: hook.notifyBody } : { ok: true, policy: hook.policy, hook };
+  return hook.passThrough ? { ok: false, error: hook.notifyBody, path: hook.path, issues: hook.issues } : { ok: true, policy: hook.policy, hook };
 }
 function readL2RulesRawAtRef(repoRoot, ref) {
   if (ref) {
@@ -14962,14 +14979,16 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
     const prevK = resolveRefPolicyAndL2Keys(repoRoot, baseSha), nextK = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
     if (prevK && nextK && prevK.policyKey === nextK.policyKey && prevK.l2Key === nextK.l2Key) return void 0;
   }
-  const prevRes = resolvePolicyForRef(repoRoot, baseSha, options);
-  if (!prevRes.ok) return void 0;
+  const prevRes = resolvePolicyForRef(repoRoot, baseSha, { ...options, allowHistoricalReviewerFamily: true });
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   if (targetRef !== null) {
     const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);
-    return nextRes.ok ? { previous: prevRes.policy, next: nextRes.policy, ...prevL2 !== readL2RulesRawAtRef(repoRoot, targetRef) ? { l2RulesRemovedOrWeakened: true } : {} } : void 0;
+    if (!nextRes.ok) return void 0;
+    if (!prevRes.ok) return { previous: nextRes.policy, next: nextRes.policy, l2RulesRemovedOrWeakened: true };
+    return { previous: prevRes.policy, next: nextRes.policy, ...prevL2 !== readL2RulesRawAtRef(repoRoot, targetRef) ? { l2RulesRemovedOrWeakened: true } : {} };
   }
   if (!workingCopyPolicy) return void 0;
+  if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: true };
   const workingL2Path = join9(repoRoot, "policy", "l2-rules.yaml");
   const nextL2 = existsSync9(workingL2Path) ? readFileSync7(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const norm = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
@@ -15307,6 +15326,7 @@ function findCleanSyncPassedCase(input) {
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 var denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} \u8FD8\u6CA1\u6709\u901A\u8FC7 Reviewer\u3002\u8FD0\u884C \`owlgate review\` \u5BA1\u67E5\uFF1B\u5982\u9700\u8DF3\u8FC7\uFF0C\u8FD0\u884C \`owlgate review --skip --reason "<\u539F\u56E0>"\`\u3002`;
+var retiredKeyDenyMsg = (policyPath) => `owlgate: \u7B56\u7565\u6587\u4EF6 ${policyPath ?? ".owlgate/policy.yaml"} \u4F7F\u7528\u4E86\u5DF2\u79FB\u9664\u7684\u914D\u7F6E\u952E \`review.reviewer_family\`\uFF0C\u5DF2\u62E6\u622A\u3002\u8BF7\u8FC1\u79FB\u4E3A \`cross_family.reviewer\` \u540E\u91CD\u65B0\u5BA1\u67E5\u3002`;
 function buildGlobalNotice(p, suppressPath) {
   const titles = [], bodies = [];
   const push = (t, b) => {
@@ -15369,11 +15389,23 @@ function evaluateLocalReviewGate(input) {
     let hookPol;
     if (useTarget) {
       const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
-      if (!refPol.ok) return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+      if (!refPol.ok) {
+        if (hasRetiredReviewerFamilyIssue(refPol.issues ?? [])) {
+          const msg = retiredKeyDenyMsg(refPol.path);
+          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: \u7B56\u7565\u542B\u5DF2\u79FB\u9664\u914D\u7F6E\u952E\uFF08\u5DF2\u62E6\u622A\uFF09", notifyBody: msg, elapsedMs: elapsed() };
+        }
+        return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+      }
       hookPol = refPol.hook;
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
-      if (res.passThrough) return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+      if (res.passThrough) {
+        if (hasRetiredReviewerFamilyIssue(res.issues)) {
+          const msg = retiredKeyDenyMsg(res.path);
+          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: \u7B56\u7565\u542B\u5DF2\u79FB\u9664\u914D\u7F6E\u952E\uFF08\u5DF2\u62E6\u622A\uFF09", notifyBody: msg, elapsedMs: elapsed() };
+        }
+        return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+      }
       hookPol = res;
     }
     const effectivePolicy = hookPol.policy;
@@ -18976,6 +19008,8 @@ var REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "ro
 var LOCAL_AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 var activeWorkerCleanups = /* @__PURE__ */ new Set();
 var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isValidPolicySummary = (v) => isObj(v) && typeof v["source"] === "string" && isObj(v["crossFamily"]) && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string" && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
+var isValidCachedSnap = (s) => typeof s.hostId === "string" && typeof s.refreshedAt === "string" && isValidPolicySummary(s.policy) && (s.globalPolicy === void 0 || isValidPolicySummary(s.globalPolicy)) && [s.pipelines, s.hosts, s.repos].every(Array.isArray);
 var eachObj = (v, fn) => {
   if (isObj(v)) {
     for (const [k, x] of Object.entries(v)) if (isObj(x)) fn(k, x);
@@ -19058,7 +19092,7 @@ function canonicalizeWorkspaceHost(rawHostId, entries) {
 }
 function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
   const prev = repoPol.fieldSources;
-  if (!prev) return null;
+  if (!prev || !isValidPolicySummary(repoPol) || !isValidPolicySummary(globalPol)) return null;
   const pick = (k, rv, gv) => prev[k] === "repo" ? rv : gv;
   const hasGlobal = Boolean(globalPol.hashes?.global);
   const fieldSources = { ...globalPol.fieldSources ?? {} };
@@ -19289,7 +19323,7 @@ function createPluginWorker(deps = {}) {
         wtIdx.hydrate(storedWtIndex);
         eachObj(storedSnaps, (hostId, raw) => {
           const s = raw;
-          if (typeof s.hostId !== "string" || typeof s.refreshedAt !== "string" || !isObj(s.policy) || ![s.pipelines, s.hosts, s.repos].every(Array.isArray)) return;
+          if (!isValidCachedSnap(s)) return;
           const typed = s;
           if (!lastSnapshotByHost.has(hostId)) lastSnapshotByHost.set(hostId, typed);
           if (!goodHostSnap.has(hostId)) goodHostSnap.set(hostId, { snap: typed });
@@ -19307,7 +19341,7 @@ function createPluginWorker(deps = {}) {
             ...error ? { error } : {}
           });
         });
-        const isValidScoped = (v) => isObj(v) && typeof v["fetchedAtMs"] === "number" && isObj(v["policy"]) && typeof v["policy"]["source"] === "string";
+        const isValidScoped = (v) => isObj(v) && typeof v["fetchedAtMs"] === "number" && isValidPolicySummary(v["policy"]);
         eachObj(storedScoped, (hostId, rawHost) => {
           const h = rawHost, gKey = `${hostId}\0${GLOBAL_SCOPE_KEY}`;
           if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) lastScopedPolicyByHostRepo.set(gKey, h.global);

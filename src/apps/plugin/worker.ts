@@ -76,6 +76,15 @@ export interface PluginWorkerDeps {
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isValidPolicySummary = (v: unknown): v is PolicySummaryView =>
+  isObj(v) && typeof v["source"] === "string" && isObj(v["crossFamily"])
+  && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string"
+  && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
+const isValidCachedSnap = (s: Partial<V1PanelSnapshot>): s is V1PanelSnapshot =>
+  typeof s.hostId === "string" && typeof s.refreshedAt === "string"
+  && isValidPolicySummary(s.policy)
+  && (s.globalPolicy === undefined || isValidPolicySummary(s.globalPolicy))
+  && [s.pipelines, s.hosts, s.repos].every(Array.isArray);
 const eachObj = (v: unknown, fn: (k: string, val: Record<string, unknown>) => void): void => {
   if (isObj(v)) for (const [k, x] of Object.entries(v)) if (isObj(x)) fn(k, x);
 };
@@ -152,7 +161,7 @@ function canonicalizeWorkspaceHost(rawHostId: string | null | undefined, entries
 
 function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: PolicySummaryView): PolicySummaryView | null {
   const prev = repoPol.fieldSources;
-  if (!prev) return null;
+  if (!prev || !isValidPolicySummary(repoPol) || !isValidPolicySummary(globalPol)) return null;
   const pick = <T>(k: string, rv: T, gv: T): T => (prev[k] === "repo" ? rv : gv);
   const hasGlobal = Boolean(globalPol.hashes?.global);
   const fieldSources: Record<string, PolicyFieldSource> = { ...(globalPol.fieldSources ?? {}) };
@@ -371,8 +380,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           wtIdx.hydrate(storedWtIndex);
           eachObj(storedSnaps, (hostId, raw) => {
             const s = raw as Partial<V1PanelSnapshot>;
-            if (typeof s.hostId !== "string" || typeof s.refreshedAt !== "string" || !isObj(s.policy) || ![s.pipelines, s.hosts, s.repos].every(Array.isArray)) return;
-            const typed = s as V1PanelSnapshot;
+            if (!isValidCachedSnap(s)) return;
+            const typed = s;
             if (!lastSnapshotByHost.has(hostId)) lastSnapshotByHost.set(hostId, typed);
             if (!goodHostSnap.has(hostId)) goodHostSnap.set(hostId, { snap: typed });
             if (typed.repoRoot && !goodRepoSnap.has(`${hostId}\0${typed.repoRoot}`)) goodRepoSnap.set(`${hostId}\0${typed.repoRoot}`, { snap: typed });
@@ -386,7 +395,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               models: raw["models"] as readonly ModelOptionView[], ...(warnings?.length ? { warnings } : {}), ...(error ? { error } : {}),
             });
           });
-          const isValidScoped = (v: unknown): v is CachedScopedPolicy => isObj(v) && typeof v["fetchedAtMs"] === "number" && isObj(v["policy"]) && typeof v["policy"]["source"] === "string";
+          const isValidScoped = (v: unknown): v is CachedScopedPolicy => isObj(v) && typeof v["fetchedAtMs"] === "number" && isValidPolicySummary(v["policy"]);
           eachObj(storedScoped, (hostId, rawHost) => {
             const h = rawHost as Partial<PersistedHostPolicies>, gKey = `${hostId}\0${GLOBAL_SCOPE_KEY}`;
             if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) lastScopedPolicyByHostRepo.set(gKey, h.global);

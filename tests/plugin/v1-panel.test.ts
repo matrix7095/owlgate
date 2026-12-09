@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
@@ -1569,6 +1570,56 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(winCopied[0]).toContain('call `"$g`" %*');
     expect(winCopied[0]).toContain('$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32');
     expect(winCopied[0]).not.toMatch(/Remove-Item[^}]+owlgate\.cmd/i);
+    // rev-9d6941dc F3: Windows upgrade command must NOT delete owlgate.bundle.mjs for an unmarked launcher (outside `if ($owned)`)
+    expect(winCopied[0]).not.toContain("elseif (Test-Path -LiteralPath $s -PathType Leaf)");
+
+    // rev-9d6941dc F3: POSIX upgrade command must preserve owlgate.bundle.mjs when ~/.local/bin/owlgate is an unmarked launcher
+    if (process.platform !== "win32") {
+      const f3Dir = mkdtempSync(join(tmpdir(), "owlgate-f3-upgrade-"));
+      try {
+        const fakeHome = join(f3Dir, "home");
+        const fakeBin = join(fakeHome, ".local", "bin");
+        const fakeShareBin = join(fakeHome, ".local", "share", "owlgate", "bin");
+        const fakeNpmPrefix = join(f3Dir, "npm-global");
+        const fakeNpmBin = join(fakeNpmPrefix, "bin");
+        mkdirSync(fakeBin, { recursive: true });
+        mkdirSync(fakeShareBin, { recursive: true });
+        mkdirSync(fakeNpmBin, { recursive: true });
+
+        writeFileSync(join(fakeShareBin, "owlgate.bundle.mjs"), "export const ver = '1.11.0';\n", "utf8");
+        writeFileSync(
+          join(fakeShareBin, "owlgate.mjs"),
+          `#!/usr/bin/env node\nimport { existsSync } from 'node:fs';\nimport { join } from 'node:path';\nif (!existsSync(join(import.meta.dirname, 'owlgate.bundle.mjs'))) { console.error('Missing bundle'); process.exit(1); }\nconsole.log('1.11.0');\n`,
+          "utf8",
+        );
+        // Unmarked pre-marker launcher calling ~/.local/share/owlgate/bin/owlgate.mjs
+        const unmarkedShim = join(fakeBin, "owlgate");
+        writeFileSync(unmarkedShim, `#!/bin/sh\nexec "${process.execPath}" "$HOME/.local/share/owlgate/bin/owlgate.mjs" "$@"\n`, "utf8");
+        chmodSync(unmarkedShim, 0o755);
+
+        // Fake global npm + installed global owlgate
+        const fakeGlobalCli = join(fakeNpmBin, "owlgate");
+        writeFileSync(fakeGlobalCli, "#!/bin/sh\necho 1.1.3\n", "utf8");
+        chmodSync(fakeGlobalCli, 0o755);
+        const fakeNpm = join(f3Dir, "fake-tools", "npm");
+        mkdirSync(join(f3Dir, "fake-tools"), { recursive: true });
+        writeFileSync(fakeNpm, `#!/bin/sh\nif [ "$1" = "prefix" ]; then echo "${fakeNpmPrefix}"; exit 0; fi\nexit 0\n`, "utf8");
+        chmodSync(fakeNpm, 0o755);
+
+        execFileSync("/bin/sh", ["-c", copied[0]!], {
+          env: { ...process.env, HOME: fakeHome, PATH: `${join(f3Dir, "fake-tools")}:${process.env["PATH"] ?? ""}` },
+          encoding: "utf8",
+        });
+        expect(existsSync(join(fakeShareBin, "owlgate.bundle.mjs"))).toBe(true);
+        const afterVer = execFileSync(unmarkedShim, ["version"], {
+          env: { ...process.env, HOME: fakeHome },
+          encoding: "utf8",
+        }).trim();
+        expect(afterVer).toBe("1.11.0");
+      } finally {
+        rmSync(f3Dir, { recursive: true, force: true });
+      }
+    }
   });
 
   it("supports Settings scope grouping, dirty guard, candidate cards, inheritance actions, and POLICY_CONFLICT reload", async () => {
@@ -9583,5 +9634,132 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       store?.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("rev-9d6941dc F4: opening panel and switching hosts with v1.11 persisted caches missing crossFamily (policy & globalPolicy) recovers via live refresh without crashing", async () => {
+    const legacyPolicyMissingCrossFamily = {
+      source: "default",
+      path: "",
+      enforce: true,
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const makeLiveSnap = (hostId: string, repoRoot: string): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false, platform: "linux" },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false, platform: "linux" },
+      ],
+      repos: [{ path: repoRoot, name: "repo", hasOverride: false }],
+      repoRoot,
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      pipelines: [],
+      policy: {
+        source: "default",
+        path: "policy/default.yaml",
+        enforce: true,
+        crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      },
+      globalPolicy: {
+        source: "default",
+        path: "policy/default.yaml",
+        enforce: true,
+        crossFamily: { reviewer: "require_cross", oracle: "prefer_cross" },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      },
+      lastSuccessAt: new Date().toISOString(),
+      refreshedAt: new Date().toISOString(),
+    });
+
+    const v111LocalSnap = { ...makeLiveSnap("local", "/local/repo"), policy: legacyPolicyMissingCrossFamily, globalPolicy: legacyPolicyMissingCrossFamily };
+    const v111GcpSnap = { ...makeLiveSnap("env:Gcp", "/gcp/repo"), policy: legacyPolicyMissingCrossFamily, globalPolicy: legacyPolicyMissingCrossFamily };
+    const liveLocal = makeLiveSnap("local", "/local/repo");
+    const liveGcp = makeLiveSnap("env:Gcp", "/gcp/repo");
+
+    const liveSnapCalls: string[] = [];
+    const pluginStore = new Map<string, unknown>([
+      ["panel.snapshot", v111LocalSnap],
+      [
+        "panel.hostCache",
+        {
+          local: { snapshot: v111LocalSnap, liveAtMs: Date.now() },
+          "env:Gcp": { snapshot: v111GcpSnap, liveAtMs: Date.now() },
+        },
+      ],
+      [
+        "panel.scopedPolicyCache",
+        {
+          "local\0__global__": { policy: legacyPolicyMissingCrossFamily, fetchedAtMs: Date.now() },
+          "env:Gcp\0__global__": { policy: legacyPolicyMissingCrossFamily, fetchedAtMs: Date.now() },
+        },
+      ],
+    ]);
+    const storageStore = new Map<string, unknown>([
+      ["activeHost", "local"],
+      ["panelTab", "settings"],
+      ["settingsTab", "review"],
+      ["settingsScope", "__global__"],
+      ["followWorkspace", false],
+    ]);
+
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }),
+        "v1.activeHost.set": () => ({ ok: true }),
+        "v1.snapshot": (req) => {
+          const r = (req ?? {}) as { hostId?: string; cachedOnly?: boolean };
+          if (r.cachedOnly) return null;
+          const hid = r.hostId ?? "local";
+          liveSnapCalls.push(hid);
+          return hid === "env:Gcp" ? liveGcp : liveLocal;
+        },
+        "v1.config.show": (req) => {
+          const r = (req ?? {}) as { hostId?: string };
+          return { ok: true, scope: "global", policy: (r.hostId === "env:Gcp" ? liveGcp : liveLocal).globalPolicy! };
+        },
+        "v1.models.list": (req) => ({ ok: true, hostId: ((req ?? {}) as { hostId?: string }).hostId ?? "local", models: [] }),
+      },
+      { pluginStore, storageStore },
+    );
+
+    // Synchronous render before initPanel finishes must NOT throw on legacy panel.snapshot
+    const flush = async (n = 20) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
+    expect(() => h.Panel()).not.toThrow();
+    h.setup({ subscriptions: [] });
+    await flush(20);
+    const assertSettingsUsable = () => {
+      const tree = h.Panel();
+      const txt = collectText(tree);
+      expect(txt).toContain("gpt-6.2-astra");
+      expect(txt).toContain("claude-opus-5-5");
+      const revFamSelect = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0];
+      expect(revFamSelect?.props["value"]).toBe("require_cross");
+      return tree;
+    };
+
+    expect(liveSnapCalls).toContain("local");
+    const localTree = assertSettingsUsable();
+
+    // Switching to paired host with v1.11 panel.hostCache + panel.scopedPolicyCache must also recover via live refresh
+    const hostSelect = findNodes(localTree, (n) => n.type === "Select" && Array.isArray(n.props["options"]) && (n.props["options"] as Array<{ value?: string }>).some((o) => o.value === "env:Gcp"))[0];
+    expect(hostSelect).toBeDefined();
+    (hostSelect!.props["onChange"] as (v: string) => void)("env:Gcp");
+    await flush(20);
+    expect(liveSnapCalls).toContain("env:Gcp");
+    assertSettingsUsable();
   });
 });
