@@ -219,7 +219,7 @@ test("main 2 tabs and 2 settings tabs pass Orca runtime layout validation", asyn
     await p.select({ type: "Select", label: "作用范围" }, "/repo");
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(p.errors, [], "settings repo scope errors");
-    const sysBtn = p.find({ type: "Button", text: /^系统$/ });
+    const sysBtn = p.find({ type: "Button", text: /^主机与系统$/ });
     assert.ok(sysBtn);
     await p.press(sysBtn);
     await new Promise((r) => setTimeout(r, 50));

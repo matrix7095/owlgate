@@ -11,24 +11,16 @@ import {
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
 const latestRound = (rounds: readonly RoundRecord[]): RoundRecord | null => rounds.at(-1) ?? null;
 const isSameFamilyReason = (reason: string | null | undefined): boolean => Boolean(reason?.includes("同家族"));
-const parseJsonResult = (raw: string | null | undefined): Record<string, unknown> | null => {
-  if (!raw) return null;
-  try {
-    const v = JSON.parse(raw);
-    return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-};
 
 function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
-  const parsed = parseJsonResult(last?.result);
+  const parsed = parseRoundResultJson(last?.result);
   if (parsed?.["result"] === "DECIDE" && typeof parsed["option_id"] === "string" && parsed["option_id"]) {
     return `DECIDE ${parsed["option_id"]}`;
   }
@@ -135,6 +127,8 @@ export function handleV1Status(
           lastReviewedSha: c.lastReviewedSha,
           userSkipped: isSkipped && reason.startsWith("用户跳过"),
           openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
+          summary: extractReviewerSummary(last),
+          reason: last?.reason?.trim() || null,
         };
       });
 
@@ -143,6 +137,7 @@ export function handleV1Status(
       .map((c) => {
         const rounds = store.listRounds(c.caseId);
         const last = latestRound(rounds);
+        const findings = store.listFindings(c.caseId);
         const durationMs = computeRoundsDurationMs(rounds, { running: c.status === "running" });
         const totalTokens = tokenResolver.resolveCaseTokens(c.worktreePath, rounds);
         const title =
@@ -157,6 +152,8 @@ export function handleV1Status(
           title,
           conclusion: oracleConclusion(c, last),
           planPath: c.planPath,
+          round: c.round,
+          summary: extractOracleSummary(last, findings),
         };
       });
 
@@ -280,7 +277,7 @@ export function handleV1Report(
 
     const oracleSummary = oracles.map((c) => {
       const last = latestRound(store.listRounds(c.caseId));
-      const parsed = parseJsonResult(last?.result);
+      const parsed = parseRoundResultJson(last?.result);
       const softLanded = parsed?.["soft_landed"] === true;
       const rawMax = parsed?.["plan_max_rounds"];
       const planMaxRounds = typeof rawMax === "number" && Number.isInteger(rawMax) ? rawMax : null;

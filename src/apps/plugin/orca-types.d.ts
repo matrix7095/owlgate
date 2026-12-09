@@ -246,6 +246,7 @@ declare module "orca" {
   export interface SelectOption {
     readonly value: string;
     readonly label: string;
+    readonly disabled?: boolean;
   }
 
   export interface SelectProps extends OrcaCommonProps {
@@ -301,7 +302,7 @@ declare module "orca" {
   export interface RelativeTimeProps {
     readonly key?: string | number;
     readonly at: number;
-    readonly format?: "auto" | "short" | "long";
+    readonly format?: "long" | "short" | "duration";
     readonly tone?: OrcaTone;
     readonly muted?: boolean;
   }

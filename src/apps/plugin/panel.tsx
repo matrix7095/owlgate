@@ -59,6 +59,7 @@ import type {
 
 type PanelTab = "reviewer" | "oracle" | "settings";
 type SettingsTab = "review" | "system";
+type ListScope = "worktree" | "project" | "all";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
@@ -146,10 +147,6 @@ const FAMILY_MODE_OPTIONS: readonly { readonly value: ReviewerFamilyMode; readon
   { value: "require_cross", label: "必须跨家族" },
   { value: "any", label: "不限家族" },
 ];
-const PRESENCE_OPTIONS: readonly { readonly value: "online" | "resting"; readonly label: string }[] = [
-  { value: "online", label: "在线（人工拍板）" },
-  { value: "resting", label: "休息托管（Oracle 代理 L1）" },
-];
 const KIND_ORDER: Record<ModelKind, number> = { model: 0, alias: 1, group: 2 };
 const KIND_BADGES: Record<ModelKind, string | undefined> = { model: undefined, alias: "跟随最新", group: "路由组" };
 const CARD_BASE = { direction: "column", gap: "xs", border: true, padding: "sm" } as const;
@@ -186,9 +183,11 @@ const followWorkspaceAtom = atom<boolean>("followWorkspace", false, { persist: "
 const activeWorktreeAtom = atom<{
   readonly hostId: string;
   readonly path: string;
+  readonly repoRoot?: string | null;
   readonly displayName: string;
+  readonly branch?: string | null;
 } | null>(null);
-const showAllWorktreesAtom = atom<boolean>(false);
+const listScopeAtom = atom<ListScope>("listScope", "worktree", { persist: "storage" });
 const conflictRetryAtom = atom<{
   readonly hostId: string;
   readonly scopeKey: string;
@@ -376,6 +375,8 @@ const curScopeRaw = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
 const normalizeTab = (raw: string): PanelTab => (raw === "oracle" || raw === "settings" ? raw : "reviewer");
 const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
 const normalizeSettingsTab = (raw: string): SettingsTab => (raw === "system" ? "system" : "review");
+const normalizeListScope = (raw: unknown): ListScope =>
+  raw === "project" || raw === "all" ? raw : "worktree";
 const normalizeEffort = (raw: string | undefined, fallback: Effort): Effort =>
   raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh" ? raw : fallback;
 const normalizeFamilyMode = (raw: string | undefined): ReviewerFamilyMode =>
@@ -489,9 +490,9 @@ const REVIEWER_BADGE_MAP: Record<string, string> = {
   error: "异常",
 };
 const ORACLE_CONCLUSION_MAP: Record<string, string> = {
-  APPROVE: "通过",
-  APPROVED: "通过",
-  PASS: "通过",
+  APPROVE: "批准",
+  APPROVED: "批准",
+  PASS: "批准",
   REVISE: "需修改",
   REJECTED: "需修改",
   DENY: "需修改",
@@ -505,7 +506,7 @@ const ORACLE_CONCLUSION_MAP: Record<string, string> = {
   FAILED: "异常",
 };
 const ORACLE_STATUS_MAP: Record<string, string> = {
-  approve: "通过",
+  approve: "批准",
   revise: "需修改",
   decided: "已决策",
   human: "待人工",
@@ -544,18 +545,61 @@ const formatReviewerBadge = (row: ReviewerRowView): string =>
         : "已跳过"
       : (REVIEWER_BADGE_MAP[row.status.toLowerCase()] ?? "待处理");
 
+const COMMON_BRANCH_PREFIXES = new Set([
+  "feat",
+  "fix",
+  "chore",
+  "docs",
+  "refactor",
+  "test",
+  "perf",
+  "ci",
+  "build",
+  "release",
+  "hotfix",
+  "bugfix",
+  "style",
+]);
+
+function shortBranchName(branch: string | null | undefined): string {
+  const b = (branch ?? "").trim();
+  if (!b) return "";
+  const idx = b.indexOf("/");
+  if (idx <= 0) return b;
+  const head = b.slice(0, idx).toLowerCase();
+  if (COMMON_BRANCH_PREFIXES.has(head)) return b;
+  return b.slice(idx + 1) || b;
+}
+
+function worktreeLeafName(path: string | null | undefined): string {
+  const norm = normalizeWorktreePath(path);
+  if (!norm) return "";
+  const parts = norm.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? norm;
+}
+
 function formatOracleBadge(row: OracleRowView): string {
   if (row.running) return "运行中";
   const c = row.conclusion.trim();
   const up = c.toUpperCase();
-  if (up.startsWith("DECIDE ")) return "已决策";
+  if (up.startsWith("DECIDE ")) {
+    const opt = c.slice(7).trim();
+    return opt ? `选 ${opt}` : "已决策";
+  }
+  if (row.kind === "arbitrate" && (up === "RULED" || up === "DECIDED" || row.status.toLowerCase() === "decided")) {
+    return "已裁决";
+  }
   return ORACLE_CONCLUSION_MAP[up] ?? ORACLE_STATUS_MAP[row.status.toLowerCase()] ?? (c || "完成");
 }
 
 const oracleKindTone = (kind: OracleRowView["kind"]): Tone =>
   kind === "plan" ? "accent" : kind === "arbitrate" ? "warning" : "neutral";
-const formatOracleTitle = (row: OracleRowView): string =>
-  row.kind === "arbitrate" ? row.title.trim().replace(/^仲裁\s+/, "") || row.title.trim() : row.title.trim();
+function formatOracleTitle(row: OracleRowView): string {
+  const trimmed = row.title.trim();
+  if (row.kind === "plan") return trimmed.replace(/\.md$/i, "") || trimmed;
+  if (row.kind === "arbitrate") return trimmed.replace(/^仲裁\s+/, "") || trimmed;
+  return trimmed;
+}
 
 function formatRowMeta(
   row: {
@@ -580,12 +624,6 @@ function formatRowMeta(
   return [prefix, mName && mName !== "—" ? mName : "", dur ?? "", tok !== "—" ? `${tok} tok` : ""]
     .filter(Boolean)
     .join(" · ");
-}
-
-function oracleSubtitle(row: OracleRowView, catalog: readonly ModelOptionView[]): string {
-  const c = row.conclusion.trim();
-  const optId = c.toUpperCase().startsWith("DECIDE ") ? c.slice(7).trim() : "";
-  return formatRowMeta(row, catalog, optId || undefined) || row.kindLabel;
 }
 
 function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
@@ -1365,6 +1403,22 @@ function scheduleAutoFollowRefresh(
   }, AUTO_FOLLOW_DEBOUNCE_MS);
 }
 
+function applyPassiveWorktree(wsHost: V1WorkspaceHostResponse | null | undefined): void {
+  if (!wsHost?.hostId || wsHost.unresolved) return;
+  const wtPath = wsHost.worktreePath ?? wsHost.repoRoot ?? null;
+  if (!wtPath) return;
+  const curSnap = read(snapshotAtom);
+  const hintSnap =
+    curSnap?.hostId === wsHost.hostId ? curSnap : (panelSnapshotCacheByHost.get(wsHost.hostId)?.snapshot ?? null);
+  set(activeWorktreeAtom, {
+    hostId: wsHost.hostId,
+    path: wtPath,
+    repoRoot: wsHost.repoRoot ?? null,
+    displayName: resolveWorktreeDisplayName(wtPath, wsHost.displayName, hintSnap),
+    branch: wsHost.branch ?? null,
+  });
+}
+
 async function switchHost(
   nextHost: string,
   opts: {
@@ -1373,6 +1427,7 @@ async function switchHost(
     readonly repoRoot?: string | null;
     readonly worktreePath?: string | null;
     readonly displayName?: string | null;
+    readonly branch?: string | null;
     readonly expectedLookupSeq?: number;
   } = {},
 ): Promise<void> {
@@ -1398,17 +1453,15 @@ async function switchHost(
   const prevPendingRefresh = pendingAutoFollowRefresh;
   clearAutoFollowRefreshTimer();
 
-  if (opts.manual) {
-    set(activeWorktreeAtom, null);
-    set(showAllWorktreesAtom, false);
-  } else if (opts.auto) {
-    set(showAllWorktreesAtom, false);
+  if (opts.auto) {
     if (wtPath) {
       const hintSnap = curSnap?.hostId === target ? curSnap : (panelSnapshotCacheByHost.get(target)?.snapshot ?? null);
       set(activeWorktreeAtom, {
         hostId: target,
         path: wtPath,
+        repoRoot: opts.repoRoot ?? null,
         displayName: resolveWorktreeDisplayName(wtPath, opts.displayName, hintSnap),
+        branch: opts.branch ?? null,
       });
     } else {
       set(activeWorktreeAtom, null);
@@ -1726,10 +1779,19 @@ async function handleJump(target: {
   readonly worktreePath: string;
   readonly agent: string | null;
   readonly startedAt: string;
+  readonly running: boolean;
 }): Promise<void> {
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1JumpResult>("v1.jump", { ...target, hostId: curHost() });
+    const res = await plugin.request<V1JumpResult>("v1.jump", {
+      sessionId: target.sessionId,
+      terminalHandle: target.terminalHandle,
+      worktreePath: target.worktreePath,
+      agent: target.agent,
+      startedAt: target.startedAt,
+      running: target.running,
+      hostId: curHost(),
+    });
     if (res?.message) {
       set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
     }
@@ -1899,6 +1961,7 @@ async function syncFollowWorkspaceNow(): Promise<void> {
         repoRoot: wsHost.repoRoot,
         worktreePath: wsHost.worktreePath ?? wsHost.repoRoot ?? null,
         displayName: wsHost.displayName ?? null,
+        branch: wsHost.branch ?? null,
         expectedLookupSeq: lookupSeq,
       });
     }
@@ -1916,36 +1979,36 @@ async function initPanel(): Promise<void> {
       if (initSwitchSeq !== hostSwitchAppliedSeq) return;
       if (
         initLookupSeq === workspaceLookupSeq &&
-        read(followWorkspaceAtom) &&
         wsHost?.hostId &&
         !wsHost.unresolved &&
         wsHost.workspaceId
       ) {
-        const prevHost = curHost();
-        const hostChanged = wsHost.hostId !== prevHost;
-        if (hostChanged) set(selectedHostAtom, wsHost.hostId);
-        if (wsHost.repoRoot) {
-          initRepoRoot = wsHost.repoRoot;
-          set(selectedRepoAtom, wsHost.repoRoot);
+        if (read(followWorkspaceAtom)) {
+          const prevHost = curHost();
+          const hostChanged = wsHost.hostId !== prevHost;
+          if (hostChanged) set(selectedHostAtom, wsHost.hostId);
+          if (wsHost.repoRoot) {
+            initRepoRoot = wsHost.repoRoot;
+            set(selectedRepoAtom, wsHost.repoRoot);
+          }
+          const curScope = curScopeRaw();
+          if (curScope !== GLOBAL_SCOPE) {
+            if (wsHost.repoRoot) set(settingsScopeAtom, wsHost.repoRoot);
+            else if (hostChanged) set(settingsScopeAtom, GLOBAL_SCOPE);
+          }
         }
-        const curScope = curScopeRaw();
-        if (curScope !== GLOBAL_SCOPE) {
-          if (wsHost.repoRoot) set(settingsScopeAtom, wsHost.repoRoot);
-          else if (hostChanged) set(settingsScopeAtom, GLOBAL_SCOPE);
-        }
-        const wtPath = wsHost.worktreePath ?? wsHost.repoRoot ?? null;
-        if (wtPath) {
-          set(activeWorktreeAtom, {
-            hostId: wsHost.hostId,
-            path: wtPath,
-            displayName: resolveWorktreeDisplayName(wtPath, wsHost.displayName, null),
-          });
-          set(showAllWorktreesAtom, false);
-        }
+        applyPassiveWorktree(wsHost);
       }
     } catch {
       if (initSwitchSeq !== hostSwitchAppliedSeq) return;
     }
+  } else {
+    void plugin
+      .request<V1WorkspaceHostResponse | null>("v1.workspaceHost", {}, { timeoutMs: 5_000 })
+      .then((wsHost) => {
+        if (initLookupSeq === workspaceLookupSeq) applyPassiveWorktree(wsHost);
+      })
+      .catch(() => {});
   }
   if (initSwitchSeq !== hostSwitchAppliedSeq) return;
   const initHost = curHost();
@@ -2087,26 +2150,19 @@ const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly
   </Box>
 );
 
-function RecordListRow(p: {
+function RecordCard(p: {
   readonly key: string;
-  readonly icon: string;
-  readonly badgeTone: Tone;
-  readonly badgeLabel: string;
+  readonly listLabel: string;
+  readonly border: boolean | Tone;
   readonly onPress: () => void;
-  readonly content: unknown;
+  readonly children: unknown;
 }) {
   return (
-    <ListItem key={p.key} onPress={p.onPress}>
-      <SplitRow align="start" gap="sm">
-        <Grow>
-          <Row gap="sm" align="start">
-            <Box paddingY="xs" shrink={false}><BrandIcon src={p.icon} size={16} /></Box>
-            <Grow>{p.content}</Grow>
-          </Row>
-        </Grow>
-        <StatusPill tone={p.badgeTone} label={p.badgeLabel} />
-      </SplitRow>
-    </ListItem>
+    <Box key={p.key} border={p.border} radius="md" background="card">
+      <List label={p.listLabel}>
+        <ListItem onPress={p.onPress}>{p.children}</ListItem>
+      </List>
+    </Box>
   );
 }
 
@@ -2116,16 +2172,19 @@ export function setup(ctx: PanelContext): void {
     if (payload && typeof payload === "object") applySnapshot(payload as V1PanelSnapshot, true);
   });
   const hostSub = plugin.on("v1.workspaceHost.changed", (payload) => {
-    if (!read(followWorkspaceAtom) || !payload || typeof payload !== "object") return;
+    if (!payload || typeof payload !== "object") return;
     const ev = payload as V1WorkspaceHostResponse;
     if (ev.workspaceId) workspaceLookupSeq += 1;
     if (!ev.hostId || ev.unresolved) return;
+    applyPassiveWorktree(ev);
+    if (!read(followWorkspaceAtom)) return;
     void switchHost(ev.hostId, {
       manual: false,
       auto: true,
       repoRoot: ev.repoRoot,
       worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
       displayName: ev.displayName ?? null,
+      branch: ev.branch ?? null,
     });
   });
   ctx.subscriptions.push(snapSub, hostSub, {
@@ -3303,42 +3362,150 @@ export default function Panel() {
 
   const followWorkspace = read(followWorkspaceAtom);
   const activeWt = read(activeWorktreeAtom);
-  const showAllWorktrees = read(showAllWorktreesAtom);
-  const worktreeFilterActive = Boolean(followWorkspace && activeWt && activeWt.hostId === hostId && activeWt.path);
-  const activeWorktreeNorm = worktreeFilterActive ? normalizeWorktreePath(activeWt!.path) : "";
+  const requestedScope = normalizeListScope(read(listScopeAtom));
+  const hostMatchesActiveWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.path);
+  const effectiveScope: ListScope = hostMatchesActiveWt ? requestedScope : "all";
+  const activeWorktreeNorm = hostMatchesActiveWt ? normalizeWorktreePath(activeWt!.path) : "";
+  const activeRepoRootNorm = hostMatchesActiveWt && activeWt?.repoRoot ? normalizeWorktreePath(activeWt.repoRoot) : "";
 
-  const renderWorktreeContextBar = (totalCount: number) => {
-    if (!worktreeFilterActive || !activeWt) return null;
+  const matchedRepo = hostMatchesActiveWt
+    ? rawRepos.find((r) => {
+        const rp = normalizeWorktreePath(r.path);
+        if ((activeWorktreeNorm && rp === activeWorktreeNorm) || (activeRepoRootNorm && rp === activeRepoRootNorm)) {
+          return true;
+        }
+        return Boolean(
+          r.aliasPaths?.some((a) => {
+            const na = normalizeWorktreePath(a);
+            return (activeWorktreeNorm && na === activeWorktreeNorm) || (activeRepoRootNorm && na === activeRepoRootNorm);
+          }),
+        );
+      })
+    : undefined;
+
+  const projectPathSet = new Set<string>();
+  if (hostMatchesActiveWt) {
+    if (activeWorktreeNorm) projectPathSet.add(activeWorktreeNorm);
+    if (activeRepoRootNorm) projectPathSet.add(activeRepoRootNorm);
+    if (matchedRepo) {
+      const rp = normalizeWorktreePath(matchedRepo.path);
+      if (rp) projectPathSet.add(rp);
+      for (const a of matchedRepo.aliasPaths ?? []) {
+        const na = normalizeWorktreePath(a);
+        if (na) projectPathSet.add(na);
+      }
+    }
+  }
+  const otherRepoPathSet = new Set<string>();
+  for (const r of rawRepos) {
+    if (matchedRepo && r === matchedRepo) continue;
+    const rp = normalizeWorktreePath(r.path);
+    if (rp && !projectPathSet.has(rp)) otherRepoPathSet.add(rp);
+    for (const a of r.aliasPaths ?? []) {
+      const na = normalizeWorktreePath(a);
+      if (na && !projectPathSet.has(na)) otherRepoPathSet.add(na);
+    }
+  }
+
+  const projectName = hostMatchesActiveWt
+    ? matchedRepo?.name || (activeRepoRootNorm ? worktreeLeafName(activeRepoRootNorm) : activeWt!.displayName)
+    : "";
+
+  const projectSlugs = new Set<string>();
+  if (hostMatchesActiveWt && snap) {
+    for (const r of snap.reviewers) {
+      const rn = normalizeWorktreePath(r.worktreePath);
+      if (rn && projectPathSet.has(rn) && r.repo.trim()) projectSlugs.add(r.repo.trim().toLowerCase());
+    }
+    for (const o of snap.oracles) {
+      const on = normalizeWorktreePath(o.worktreePath);
+      if (on && projectPathSet.has(on) && o.repo?.trim()) projectSlugs.add(o.repo.trim().toLowerCase());
+    }
+  }
+
+  const matchesWorktree = (row: { readonly worktreePath: string }): boolean =>
+    Boolean(activeWorktreeNorm && row.worktreePath && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm);
+
+  const matchesProject = (row: { readonly worktreePath: string; readonly repo?: string }): boolean => {
+    if (!hostMatchesActiveWt) return false;
+    const rowNorm = normalizeWorktreePath(row.worktreePath);
+    if (rowNorm && projectPathSet.has(rowNorm)) return true;
+    if (rowNorm && otherRepoPathSet.has(rowNorm)) return false;
+    const repoLower = row.repo?.trim().toLowerCase() ?? "";
+    if (!repoLower) return false;
+    if (projectSlugs.size > 0) return projectSlugs.has(repoLower);
+    const pnLower = projectName.trim().toLowerCase();
+    return Boolean(pnLower && (repoLower === pnLower || repoLower.endsWith(`/${pnLower}`)));
+  };
+
+  const renderScopeBar = (counts: { readonly worktree: number; readonly project: number; readonly all: number }) => {
+    const wtBranchShort = hostMatchesActiveWt ? shortBranchName(activeWt?.branch) : "";
+    const leftContext =
+      effectiveScope === "worktree" && hostMatchesActiveWt
+        ? wtBranchShort
+          ? `${activeWt!.displayName} · ${wtBranchShort}`
+          : activeWt!.displayName
+        : effectiveScope === "project" && hostMatchesActiveWt
+          ? `项目 · ${projectName || activeWt!.displayName}`
+          : `全部 · ${hostLabel}`;
+    const scopeSelectOptions = [
+      {
+        value: "worktree",
+        label: hostMatchesActiveWt ? `工作区 · ${activeWt!.displayName}（${counts.worktree}）` : "工作区（未匹配当前主机）",
+        ...(!hostMatchesActiveWt ? { disabled: true } : {}),
+      },
+      {
+        value: "project",
+        label: hostMatchesActiveWt
+          ? `项目 · ${projectName || activeWt!.displayName}（${counts.project}）`
+          : "项目（未匹配当前主机）",
+        ...(!hostMatchesActiveWt ? { disabled: true } : {}),
+      },
+      {
+        value: "all",
+        label: `全部 · ${hostLabel}（${counts.all}）`,
+      },
+    ];
     return (
       <SplitRow>
-        <Grow><Muted truncate>{`当前：${activeWt.displayName}`}</Muted></Grow>
-        <NoShrink>
-          <Btn onPress={() => set(showAllWorktreesAtom, !showAllWorktrees)}>
-            {showAllWorktrees ? "仅看当前" : `查看全部（${totalCount}）`}
-          </Btn>
-        </NoShrink>
+        <Grow><Muted truncate>{leftContext}</Muted></Grow>
+        <Box maxWidth={184} shrink={false}>
+          <Select
+            label="筛选范围"
+            labelHidden
+            value={effectiveScope}
+            options={scopeSelectOptions}
+            onChange={(v: string) => set(listScopeAtom, normalizeListScope(v))}
+          />
+        </Box>
       </SplitRow>
     );
   };
 
   const renderReviewerTab = () => {
     const allRows = snap?.reviewers ?? [];
-    const rows =
-      worktreeFilterActive && !showAllWorktrees
-        ? allRows.filter((row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm)
-        : allRows;
+    const wtRows = hostMatchesActiveWt ? allRows.filter(matchesWorktree) : [];
+    const projRows = hostMatchesActiveWt ? allRows.filter(matchesProject) : [];
+    const counts = { worktree: wtRows.length, project: projRows.length, all: allRows.length };
+    const rows = effectiveScope === "worktree" ? wtRows : effectiveScope === "project" ? projRows : allRows;
     if (rows.length === 0) {
-      if (worktreeFilterActive && !showAllWorktrees && allRows.length > 0) {
+      if (effectiveScope !== "all" && allRows.length > 0) {
+        const scopeLabel = effectiveScope === "worktree" ? "工作区" : "项目";
         return (
           <Stack gap="xs">
-            {renderWorktreeContextBar(allRows.length)}
+            {renderScopeBar(counts)}
             <EmptyState
               icon="check"
-              title={`当前工作区暂无审查记录（该主机共有 ${allRows.length} 条其他记录）`}
-              description="点击下方按钮可临时查看该主机的全部审查记录。"
+              title={`当前${scopeLabel}暂无审查记录（该主机共有 ${allRows.length} 条其他记录）`}
+              description="可切换上方筛选范围，或点击下方按钮查看该主机的全部审查记录。"
             />
-            <Row justify="center">
-              <Btn v="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
+            <Row justify="center" gap="xs">
+              {effectiveScope === "worktree" && projRows.length > 0 ? (
+                <Btn v="outline" onPress={() => set(listScopeAtom, "project")}>
+                  {`查看当前项目（${projRows.length}）`}
+                </Btn>
+              ) : null}
+              <Btn v="solid" tone="accent" onPress={() => set(listScopeAtom, "all")}>
                 {`查看该主机全部（${allRows.length}）`}
               </Btn>
             </Row>
@@ -3347,64 +3514,104 @@ export default function Panel() {
       }
       return (
         <Stack gap="xs">
-          {renderWorktreeContextBar(allRows.length)}
+          {renderScopeBar(counts)}
           <EmptyState icon="check" title="暂无审查记录" description="在 Orca 终端运行 owlgate review 启动代码审查。" />
         </Stack>
       );
     }
     return (
       <Stack gap="xs">
-        {renderWorktreeContextBar(allRows.length)}
-        <List label="Reviewer 记录">
-          {rows.map((row) => {
-            const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-            const rowIcon =
-              row.status === "skipped"
-                ? OWLGATE_ICON_PATH
-                : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
-            const metaText = formatRowMeta(row, models);
-            return RecordListRow({
-              key: row.caseId,
-              icon: rowIcon,
-              badgeTone: row.running ? "accent" : statusTone(row.status),
-              badgeLabel: formatReviewerBadge(row),
-              onPress: () => void handleJump(row),
-              content: (
-                <Stack gap="xs">
-                  <Text size="sm" weight="medium" truncate>{row.branch}</Text>
-                  <HRow>
-                    <KindTag label={`R${row.round}`} />
-                    {row.arbitrated ? <KindTag label="仲裁" tone="warning" /> : null}
-                    {row.sameFamily ? <KindTag label="同家族" tone="warning" /> : null}
-                    {metaText ? <Grow><Muted truncate>{metaText}</Muted></Grow> : null}
-                  </HRow>
-                </Stack>
-              ),
-            });
-          })}
-        </List>
+        {renderScopeBar(counts)}
+        {rows.map((row) => {
+          const parsed = parseAgentAndModel(row.agent, row.modelLabel);
+          const isSkipped = row.status === "skipped";
+          const rowIcon = isSkipped
+            ? OWLGATE_ICON_PATH
+            : (modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH);
+          const branchShort = shortBranchName(row.branch) || row.branch;
+          const primaryTitle =
+            !row.running && !isSkipped && row.summary?.trim()
+              ? row.summary.trim()
+              : isSkipped
+                ? row.reason?.trim() || (row.userSkipped ? "用户跳过" : "策略跳过")
+                : row.running
+                  ? `正在审查 · ${branchShort}`
+                  : branchShort;
+          const branchPrefix = effectiveScope !== "worktree" ? branchShort : undefined;
+          const shortSha = row.lastReviewedSha?.trim() ? row.lastReviewedSha.trim().slice(0, 7) : "";
+          const metaText = isSkipped
+            ? [branchPrefix, shortSha].filter(Boolean).join(" · ")
+            : formatRowMeta(row, models, branchPrefix);
+          const updatedMs = Date.parse(row.updatedAt);
+          const cardBorder: boolean | Tone = row.running
+            ? "accent"
+            : row.status === "block" || row.status === "error" || row.status === "tampered"
+              ? "danger"
+              : true;
+          return RecordCard({
+            key: row.caseId,
+            listLabel: "Reviewer 记录",
+            border: cardBorder,
+            onPress: () => void handleJump(row),
+            children: (
+              <Stack gap="xs">
+                <SplitRow align="start" gap="sm">
+                  <Grow>
+                    <Row gap="sm" align="start">
+                      <Box paddingY="xs" shrink={false}><BrandIcon src={rowIcon} size={16} /></Box>
+                      <Grow><Text size="sm" weight="medium" truncate>{primaryTitle}</Text></Grow>
+                    </Row>
+                  </Grow>
+                  <StatusPill tone={row.running ? "accent" : statusTone(row.status)} label={formatReviewerBadge(row)} />
+                </SplitRow>
+                <SplitRow align="center" gap="sm">
+                  <Grow>
+                    <HRow>
+                      <KindTag label={`R${row.round}`} />
+                      {row.openFindings && row.openFindings > 0 ? (
+                        <KindTag label={`${row.openFindings} 待修`} tone="danger" />
+                      ) : null}
+                      {row.arbitrated ? <KindTag label="仲裁" tone="warning" /> : null}
+                      {row.sameFamily ? <KindTag label="同家族" tone="warning" /> : null}
+                      {metaText ? <Grow><Muted truncate>{metaText}</Muted></Grow> : null}
+                    </HRow>
+                  </Grow>
+                  {Number.isFinite(updatedMs) ? (
+                    <NoShrink><RelativeTime at={updatedMs} format="short" muted /></NoShrink>
+                  ) : null}
+                </SplitRow>
+              </Stack>
+            ),
+          });
+        })}
       </Stack>
     );
   };
 
   const renderOracleTab = () => {
     const allRows = snap?.oracles ?? [];
-    const rows =
-      worktreeFilterActive && !showAllWorktrees
-        ? allRows.filter((row) => Boolean(row.worktreePath) && normalizeWorktreePath(row.worktreePath) === activeWorktreeNorm)
-        : allRows;
+    const wtRows = hostMatchesActiveWt ? allRows.filter(matchesWorktree) : [];
+    const projRows = hostMatchesActiveWt ? allRows.filter(matchesProject) : [];
+    const counts = { worktree: wtRows.length, project: projRows.length, all: allRows.length };
+    const rows = effectiveScope === "worktree" ? wtRows : effectiveScope === "project" ? projRows : allRows;
     if (rows.length === 0) {
-      if (worktreeFilterActive && !showAllWorktrees && allRows.length > 0) {
+      if (effectiveScope !== "all" && allRows.length > 0) {
+        const scopeLabel = effectiveScope === "worktree" ? "工作区" : "项目";
         return (
           <Stack gap="xs">
-            {renderWorktreeContextBar(allRows.length)}
+            {renderScopeBar(counts)}
             <EmptyState
               icon="bot"
-              title={`当前工作区暂无 Oracle 记录（该主机共有 ${allRows.length} 条其他记录）`}
-              description="点击下方按钮可临时查看该主机的全部 Oracle 记录。"
+              title={`当前${scopeLabel}暂无 Oracle 记录（该主机共有 ${allRows.length} 条其他记录）`}
+              description="可切换上方筛选范围，或点击下方按钮查看该主机的全部 Oracle 记录。"
             />
-            <Row justify="center">
-              <Btn v="solid" tone="accent" onPress={() => set(showAllWorktreesAtom, true)}>
+            <Row justify="center" gap="xs">
+              {effectiveScope === "worktree" && projRows.length > 0 ? (
+                <Btn v="outline" onPress={() => set(listScopeAtom, "project")}>
+                  {`查看当前项目（${projRows.length}）`}
+                </Btn>
+              ) : null}
+              <Btn v="solid" tone="accent" onPress={() => set(listScopeAtom, "all")}>
                 {`查看该主机全部（${allRows.length}）`}
               </Btn>
             </Row>
@@ -3413,7 +3620,7 @@ export default function Panel() {
       }
       return (
         <Stack gap="xs">
-          {renderWorktreeContextBar(allRows.length)}
+          {renderScopeBar(counts)}
           <EmptyState
             icon="bot"
             title="暂无 Oracle 记录"
@@ -3424,28 +3631,49 @@ export default function Panel() {
     }
     return (
       <Stack gap="xs">
-        {renderWorktreeContextBar(allRows.length)}
-        <List label="Oracle 记录">
-          {rows.map((row) => {
-            const parsed = parseAgentAndModel(row.agent, row.modelLabel);
-            return RecordListRow({
-              key: row.caseId,
-              icon: modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH,
-              badgeTone: row.running ? "accent" : statusTone(row.status),
-              badgeLabel: formatOracleBadge(row),
-              onPress: () => void handleJump(row),
-              content: (
-                <Stack gap="xs">
-                  <HRow>
-                    <KindTag label={row.kindLabel} tone={oracleKindTone(row.kind)} />
-                    <Grow><Text size="sm" weight="medium" truncate>{formatOracleTitle(row)}</Text></Grow>
-                  </HRow>
-                  <Muted truncate>{oracleSubtitle(row, models)}</Muted>
-                </Stack>
-              ),
-            });
-          })}
-        </List>
+        {renderScopeBar(counts)}
+        {rows.map((row) => {
+          const parsed = parseAgentAndModel(row.agent, row.modelLabel);
+          const rowIcon = modelIconPath(parsed.agent, parsed.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
+          const summaryText = row.summary?.trim() || null;
+          const wtLeaf = effectiveScope !== "worktree" ? worktreeLeafName(row.worktreePath) : "";
+          const roundLabel = row.kind === "plan" && row.round && row.round > 0 ? `R${row.round}` : "";
+          const rowMeta = formatRowMeta(row, models);
+          const metaLine = [wtLeaf, roundLabel, rowMeta].filter(Boolean).join(" · ") || row.kindLabel;
+          const updatedMs = Date.parse(row.updatedAt);
+          const cardBorder: boolean | Tone = row.running
+            ? "accent"
+            : row.status === "revise" || row.status === "error"
+              ? "danger"
+              : true;
+          return RecordCard({
+            key: row.caseId,
+            listLabel: "Oracle 记录",
+            border: cardBorder,
+            onPress: () => void handleJump(row),
+            children: (
+              <Stack gap="xs">
+                <SplitRow align="start" gap="sm">
+                  <Grow>
+                    <Row gap="sm" align="center">
+                      <BrandIcon src={rowIcon} size={16} />
+                      <KindTag label={row.kindLabel} tone={oracleKindTone(row.kind)} />
+                      <Grow><Text size="sm" weight="medium" truncate>{formatOracleTitle(row)}</Text></Grow>
+                    </Row>
+                  </Grow>
+                  <StatusPill tone={row.running ? "accent" : statusTone(row.status)} label={formatOracleBadge(row)} />
+                </SplitRow>
+                {summaryText ? <Muted truncate>{summaryText}</Muted> : null}
+                <SplitRow align="center" gap="sm">
+                  <Grow><Muted truncate>{metaLine}</Muted></Grow>
+                  {Number.isFinite(updatedMs) ? (
+                    <NoShrink><RelativeTime at={updatedMs} format="short" muted /></NoShrink>
+                  ) : null}
+                </SplitRow>
+              </Stack>
+            ),
+          });
+        })}
       </Stack>
     );
   };
@@ -3620,7 +3848,7 @@ export default function Panel() {
     );
   };
 
-  const renderSystemTab = (locked: boolean, diagnostics: readonly string[]) => {
+  const renderSystemTab = (diagnostics: readonly string[]) => {
     const isLocal = hostId === "local";
     const stats = snap?.connectionStats;
     const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
@@ -3638,11 +3866,6 @@ export default function Panel() {
       ? "本机 CLI"
       : `${chKind}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
     const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
-    const modeBadge: { readonly tone: Tone; readonly label: string } = snap?.paused
-      ? { tone: "warning", label: "已暂停" }
-      : snap?.presence === "resting"
-        ? { tone: "accent", label: "托管中" }
-        : { tone: "success", label: "在线" };
     const manualUpgradeCmd = buildManualUpgradeCmd(
       isLocal,
       connPlatform,
@@ -3666,7 +3889,19 @@ export default function Panel() {
 
     return (
       <Stack gap="sm">
-        <SysCard title="主机连接" right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}>
+        <SysCard
+          title="主机连接"
+          right={
+            <HRow>
+              {!isLocal ? (
+                <Btn v="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>
+                  {pending === "ping" ? "测速中…" : "测速"}
+                </Btn>
+              ) : null}
+              <StatusPill tone={connBadge.tone} label={connBadge.label} />
+            </HRow>
+          }
+        >
           {connFailed ? (
             <Stack gap="none">
               <Text size="xs" tone="warning">
@@ -3700,35 +3935,19 @@ export default function Panel() {
               isLoading ? (
                 <Skeleton shape="text" lines={1} label="读取上次成功时间" />
               ) : connLastOkAtMs != null ? (
-                <RelativeTime at={connLastOkAtMs} />
+                <RelativeTime at={connLastOkAtMs} format="short" />
               ) : (
                 <Muted>—</Muted>
               )
             }
           />
           <SysRow label="通道" right={connChannel} />
-          {!isLocal ? (
-            <Row gap="xs">
-              <Btn v="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>
-                {pending === "ping" ? "测速中…" : "测速"}
-              </Btn>
-            </Row>
-          ) : null}
         </SysCard>
 
-        <SysCard title="运行模式" right={<StatusPill tone={modeBadge.tone} label={modeBadge.label} />}>
-          <Select
-            label="休息托管"
-            value={snap?.presence ?? "online"}
-            options={PRESENCE_OPTIONS}
-            disabled={locked}
-            onChange={(v: string) => handleSetPresence(v === "resting" ? "resting" : "online")}
-          />
-          <Switch label="暂停自动派发" checked={Boolean(snap?.paused)} disabled={locked} onChange={handleSetPaused} />
-          <Separator />
+        <SysCard title="工作区联动">
           <Stack gap="none">
             <Switch
-              label="跟随左侧工作区"
+              label="跟随左侧自动切主机"
               checked={followWorkspace}
               onChange={(checked: boolean) => {
                 set(followWorkspaceAtom, checked);
@@ -3736,12 +3955,10 @@ export default function Panel() {
                   void syncFollowWorkspaceNow();
                 } else {
                   workspaceLookupSeq += 1;
-                  set(activeWorktreeAtom, null);
-                  set(showAllWorktreesAtom, false);
                 }
               }}
             />
-            <Muted>关闭时保持手动切换；开启后点击左侧工作区自动切主机，列表仅展示当前 worktree 记录</Muted>
+            <Muted>关闭时仍自动感知工作区筛选，仅不抢占手动选中的主机</Muted>
           </Stack>
         </SysCard>
 
@@ -3779,7 +3996,7 @@ export default function Panel() {
             </Btn>
             {snap && !snap.cliMissing ? (
               <Btn icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>
-                {pending === "reinstall-cli" ? "重装中…" : "重装"}
+                {pending === "reinstall-cli" ? "重装中…" : "重装 CLI"}
               </Btn>
             ) : null}
           </Row>
@@ -3837,7 +4054,7 @@ export default function Panel() {
             />
             <SysRow
               label="上次读取"
-              right={catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} /> : <Muted>—</Muted>}
+              right={catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} format="short" /> : <Muted>—</Muted>}
             />
             <SysRow label="告警" right={`${catalogWarnings} 条`} />
           </Stack>
@@ -3872,19 +4089,38 @@ export default function Panel() {
     const canSave = Boolean(
       isDirty && activePol && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot),
     );
+    const hasRepoOverride = Boolean(
+      !isGlobalScope &&
+        activePol &&
+        (activePol.layers !== undefined ? Boolean(activePol.layers.repo) : activePol.source === "repo"),
+    );
+    const scopeStatusPill: { readonly tone: Tone; readonly label: string } = isDirty
+      ? { tone: "accent", label: "未保存" }
+      : hasRepoOverride
+        ? { tone: "accent", label: "项目覆盖" }
+        : { tone: "neutral", label: "全局默认" };
+    const sysConnPill: { readonly tone: Tone; readonly label: string } = !snap
+      ? { tone: "warning", label: "连接中…" }
+      : snap.cliMissing || isStaleSnapshot || (hostId !== "local" && Boolean(lastFetchErr ?? snap.hostError))
+        ? { tone: "danger", label: "失败" }
+        : { tone: "success", label: "已连接" };
 
     return (
       <Stack gap="sm">
         <SplitRow>
           <Toolbar label="设置项" gap="xs">
             <Btn v={sTab === "review" ? "solid" : "ghost"} onPress={() => selectSettingsTab("review")}>
-              {isDirty ? "审查 •" : "审查"}
+              {isDirty ? "策略 •" : "策略"}
             </Btn>
-            <Btn v={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>系统</Btn>
+            <Btn v={sTab === "system" ? "solid" : "ghost"} onPress={() => selectSettingsTab("system")}>主机与系统</Btn>
           </Toolbar>
           <HRow>
             {read(configSaveInFlightAtom) > 0 ? <StatusPill tone="neutral" label="同步中…" /> : null}
-            {isDirty ? <StatusPill tone="accent" label="未保存" /> : null}
+            {sTab === "review" ? (
+              <StatusPill tone={scopeStatusPill.tone} label={scopeStatusPill.label} />
+            ) : (
+              <StatusPill tone={sysConnPill.tone} label={sysConnPill.label} />
+            )}
           </HRow>
         </SplitRow>
 
@@ -3914,6 +4150,18 @@ export default function Panel() {
               </Box>
             ) : null}
 
+            <Box {...SYSTEM_CARD}>
+              <Field {...fieldProps("推送防线", "enforce", draft.enforce ? "未过审拦截推送（可用 --skip 跳过）" : "仅提示未审查，不阻止推送")}>
+                <Switch
+                  label="未过审禁止推送"
+                  checked={draft.enforce}
+                  disabled={locked}
+                  onChange={(c: boolean) => patchDraft({ enforce: c })}
+                />
+              </Field>
+              {renderFieldActions(["enforce"], locked)}
+            </Box>
+
             <SplitRow>
               <Muted>{mState.loading ? "读取模型中…" : `${models.length} 个模型`}</Muted>
               <GhostIcon
@@ -3925,27 +4173,18 @@ export default function Panel() {
               />
             </SplitRow>
             {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? (
-              <Muted>未读取到可用模型，详情见「系统」中的排查日志。</Muted>
+              <Muted>未读取到可用模型，详情见「主机与系统」中的排查日志。</Muted>
             ) : null}
 
             {renderCandidateEditor("reviewer", "Reviewer")}
             <Separator />
             {renderCandidateEditor("oracle", "Oracle")}
-            <Separator />
 
-            <Stack gap="xs">
-              <Field {...fieldProps("推送防线", "enforce", draft.enforce ? "未过审拦截推送（可用 --skip 跳过）" : "仅提示未审查，不阻止推送")}>
-                <Switch
-                  label="未过审禁止推送"
-                  checked={draft.enforce}
-                  disabled={locked}
-                  onChange={(c: boolean) => patchDraft({ enforce: c })}
-                />
-              </Field>
-              {renderFieldActions(["enforce"], locked)}
-            </Stack>
-
-            <Collapsible title="高级：循环控制" defaultOpen={false}>
+            <Collapsible
+              title="高级：循环与轮换"
+              description={`${draft.arbitrateAfter || "3"} 轮仲裁 · 上限 ${draft.maxRounds || "6"} 轮`}
+              defaultOpen={false}
+            >
               <Stack gap="xs">
                 <Text size="xs" muted>
                   {[
@@ -4006,7 +4245,7 @@ export default function Panel() {
             ) : null}
           </Stack>
         ) : (
-          renderSystemTab(locked, diagnostics)
+          renderSystemTab(diagnostics)
         )}
       </Stack>
     );

@@ -876,7 +876,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           raw
         );
       }
-      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
+      const idToken = raw.startsWith("runtime:")
+        ? raw.slice(8)
+        : raw.startsWith("ssh:")
+          ? raw.slice(4)
+          : raw;
       return (
         entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId ??
         entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ??
@@ -1001,7 +1005,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const wsId = ctx?.workspaceId?.trim() || null;
         const displayName =
           typeof ctx?.displayName === "string" && ctx.displayName.trim() ? ctx.displayName.trim() : null;
-        if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null };
+        const branch = typeof ctx?.branch === "string" && ctx.branch.trim() ? ctx.branch.trim() : null;
+        if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null, ...(branch ? { branch } : {}) };
         const parsedRepoId = extractRepoIdFromWorktreeId(wsId);
         const parsedRawPath = extractPathFromWorktreeId(wsId);
         const normRawPath = normalizeWorktreePath(parsedRawPath);
@@ -1029,6 +1034,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             repoRoot,
             ...(worktreePath ? { worktreePath } : {}),
             ...(displayName ? { displayName } : {}),
+            ...(branch ? { branch } : {}),
           });
 
         let hostEntriesCache: readonly OrcaCliHostEntry[] | undefined = opts.preloadedHosts;
@@ -1122,6 +1128,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           repoRoot: parsedRawPath,
           ...(parsedRawPath ? { worktreePath: parsedRawPath } : {}),
           ...(displayName ? { displayName } : {}),
+          ...(branch ? { branch } : {}),
           unresolved: true,
         };
       } catch {
@@ -2757,11 +2764,43 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return { ok: true };
     });
 
+    const resolveWorkspaceIdForHost = async (targetHost: string, worktreePath: string): Promise<string | null> => {
+      const targetNorm = normalizeWorktreePath(worktreePath);
+      if (!targetNorm) return null;
+      await ensureCacheHydrated();
+      const loadEntries = async (): Promise<readonly OrcaCliHostEntry[]> => {
+        if (targetHost === "local") return [];
+        const discovered = await discoverHostsFn({ force: false }).catch(() => ({
+          hosts: [] as readonly OrcaCliHostEntry[],
+        }));
+        indexDiscoveredHostIds(discovered.hosts);
+        return discovered.hosts;
+      };
+      const scanMaps = (entries: readonly OrcaCliHostEntry[]): string | null => {
+        for (const [id, rawPath] of workspacePathById.entries()) {
+          if (normalizeWorktreePath(rawPath) !== targetNorm) continue;
+          const canonHost = canonicalizeWorkspaceHost(workspaceHostById.get(id), entries);
+          if (canonHost === targetHost) return id;
+        }
+        for (const [id, host] of indexByWorktreeId.entries()) {
+          if (host !== targetHost) continue;
+          const rawPath = indexPathByWorktreeId.get(id) ?? extractPathFromWorktreeId(id);
+          if (rawPath && normalizeWorktreePath(rawPath) === targetNorm) return id;
+        }
+        return null;
+      };
+      let entries = await loadEntries();
+      const hit = scanMaps(entries);
+      if (hit) return hit;
+      await refreshWorkspaceIndex();
+      if (targetHost !== "local" && entries.length === 0) entries = await loadEntries();
+      return scanMaps(entries);
+    };
+
     on<V1JumpRequest & { readonly hostId?: string }, V1JumpResult>("v1.jump", async (req) => {
-      const parsed = parseHostKey(resolveTargetHost(req?.hostId));
-      return parsed.kind === "paired"
-        ? { ok: false, mode: "workspace_fallback", message: `远端主机 ${parsed.envName} 的会话请在对应 Orca 远程工作区中查看。` }
-        : jumpToV1Session(orca, req);
+      const targetHost = resolveTargetHost(req?.hostId);
+      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "");
+      return jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
     });
 
     on<{ readonly hostId?: string; readonly repoRoot?: string }, PolicyTestView>("v1.policyTest", async (req) => {
