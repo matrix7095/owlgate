@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -276,6 +276,43 @@ export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: str
 
 export function isCommitAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): boolean {
   return tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
+}
+
+export function localBranchExists(repoRoot: string, branch: string): boolean {
+  if (!branch || branch === "HEAD") return false;
+  const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+    cwd: repoRoot,
+    stdio: "ignore",
+  });
+  return !res.error && res.status === 0;
+}
+
+export function tryGetCommitMergeBase(repoRoot: string, commitA: string, commitB: string): string | null {
+  return tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
+}
+
+export type MergeTreeWriteResult =
+  | { readonly ok: true; readonly treeOid: string; readonly conflictedPaths: readonly string[] }
+  | { readonly ok: false };
+
+export function runMergeTreeWriteTree(repoRoot: string, branch1: string, branch2: string): MergeTreeWriteResult {
+  const res = spawnSync(
+    "git",
+    ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  if (res.error || (res.status !== 0 && res.status !== 1)) return { ok: false };
+  const stdout = typeof res.stdout === "string" ? res.stdout : "";
+  const tokens = stdout.split("\0");
+  const treeOid = tokens[0]?.trim() ?? "";
+  if (!/^[0-9a-f]{40,64}$/i.test(treeOid)) return { ok: false };
+  const conflictedPaths = res.status === 1 ? tokens.slice(1).filter((p) => p.length > 0) : [];
+  return { ok: true, treeOid, conflictedPaths };
 }
 
 function pickPreferredLocalOrRemote<T>(
