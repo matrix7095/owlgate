@@ -1,524 +1,249 @@
 export const OWLGATE_OPENCODE_PLUGIN_FILENAME = "owlgate-guidance.js";
 export const OWLGATE_OPENCODE_PLUGIN_MARKER = "// owlgate-guidance-plugin";
 
-const PLUGIN_SOURCE_LINES: readonly string[] = [
-  "// owlgate-guidance-plugin:v1",
-  "// Managed by OwlGate (`owlgate guidance`). Do not edit by hand.",
-  'import { execFile } from "node:child_process";',
-  'import { existsSync, realpathSync } from "node:fs";',
-  'import { homedir } from "node:os";',
-  'import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";',
-  "",
-  'const PLUGIN_ID = "owlgate-guidance";',
-  'const PRIMER_KEY = "owlgate-guidance:primer";',
-  'const TURN_KEY = "owlgate-guidance:turn";',
-  "const REMIND_TIMEOUT_MS = 5000;",
-  "const MAX_SESSIONS = 256;",
-  'const WIN32_UNSAFE_CMD_CHARS_RE = /["&|<>^%!\\r\\n]/;',
-  "",
-  "function boundedSetAdd(set, value) {",
-  "  set.delete(value);",
-  "  set.add(value);",
-  "  if (set.size > MAX_SESSIONS) set.delete(set.values().next().value);",
-  "}",
-  "",
-  "function boundedMapSet(map, key, value) {",
-  "  map.delete(key);",
-  "  map.set(key, value);",
-  "  if (map.size > MAX_SESSIONS) map.delete(map.keys().next().value);",
-  "}",
-  "",
-  "function isServeProcess() {",
-  '  return Array.isArray(process.argv) && process.argv.includes("serve");',
-  "}",
-  "",
-  "function buildChildEnv(serveMode) {",
-  "  if (!serveMode) return process.env;",
-  "  const next = { ...process.env };",
-  "  delete next.OWLGATE_ACTIVE;",
-  "  delete next.ORCA_TERMINAL_HANDLE;",
-  "  return next;",
-  "}",
-  "",
-  "function normalizePathForCompare(p) {",
-  '  return resolvePath(p).replace(/[\\\\/]+$/, "").toLowerCase();',
-  "}",
-  "",
-  "function isSameOrInsideDir(candidateDir, blockedDir) {",
-  "  if (!blockedDir) return false;",
-  "  const cand = normalizePathForCompare(candidateDir);",
-  "  const blocked = normalizePathForCompare(blockedDir);",
-  '  return cand === blocked || cand.startsWith(blocked + "\\\\") || cand.startsWith(blocked + "/");',
-  "}",
-  "",
-  "function findGitRoot(startDir) {",
-  "  if (!startDir) return null;",
-  "  const roots = [resolvePath(startDir)];",
-  "  try {",
-  "    const real = realpathSync(startDir);",
-  "    if (real !== roots[0]) roots.push(real);",
-  "  } catch {}",
-  "  for (const rootStart of roots) {",
-  "    for (let dir = rootStart; ; ) {",
-  "      try {",
-  '        if (existsSync(join(dir, ".git"))) return dir;',
-  "      } catch {}",
-  "      const parent = dirname(dir);",
-  "      if (parent === dir) break;",
-  "      dir = parent;",
-  "    }",
-  "  }",
-  "  return null;",
-  "}",
-  "",
-  "function isUntrustedWinDir(dir, sessionCwd, workCwd) {",
-  "  if (findGitRoot(dir)) return true;",
-  "  if (sessionCwd && isSameOrInsideDir(dir, sessionCwd)) return true;",
-  "  if (workCwd && normalizePathForCompare(dir) === normalizePathForCompare(workCwd)) return true;",
-  "  return false;",
-  "}",
-  "",
-  "function buildRemindInvocations(eventName, sessionCwd) {",
-  '  const baseArgs = ["remind", "--client", "opencode", "--event", eventName];',
-  "  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir();",
-  '  if (process.platform === "win32") {',
-  '    const comspec = process.env.ComSpec?.trim() || "cmd.exe";',
-  '    let workCwd = "";',
-  "    try { workCwd = process.cwd(); } catch {}",
-  "    const seen = new Set();",
-  "    const candidates = [];",
-  "    const addCandidate = (p) => {",
-  "      if (!p || !isAbsolute(p)) return;",
-  "      const key = p.toLowerCase();",
-  "      if (seen.has(key)) return;",
-  "      try {",
-  "        if (!existsSync(p)) return;",
-  "      } catch {",
-  "        return;",
-  "      }",
-  "      seen.add(key);",
-  "      candidates.push(p);",
-  "    };",
-  "    const localAppData = process.env.LOCALAPPDATA?.trim();",
-  '    if (localAppData) addCandidate(join(localAppData, "owlgate", "owlgate.cmd"));',
-  '    addCandidate(join(home, ".local", "bin", "owlgate.cmd"));',
-  '    const rawPath = process.env.PATH || process.env.Path || "";',
-  "    for (const rawEntry of rawPath.split(delimiter)) {",
-  '      const dir = rawEntry.trim().replace(/^"+|"+$/g, "");',
-  "      if (!dir || !isAbsolute(dir)) continue;",
-  "      if (isUntrustedWinDir(dir, sessionCwd, workCwd)) continue;",
-  '      for (const name of ["owlgate.exe", "owlgate.cmd", "owlgate.bat"]) {',
-  "        addCandidate(join(dir, name));",
-  "      }",
-  "    }",
-  "    const out = [];",
-  "    for (const candidate of candidates) {",
-  "      const safeCwd = dirname(candidate);",
-  '      if (candidate.toLowerCase().endsWith(".exe")) {',
-  "        out.push({ file: candidate, args: baseArgs, cwd: safeCwd, verbatim: false });",
-  "        continue;",
-  "      }",
-  "      if (WIN32_UNSAFE_CMD_CHARS_RE.test(candidate)) continue;",
-  '      const cmdLine = \'""\' + candidate + \'" \' + baseArgs.join(" ") + \'"\';',
-  '      out.push({ file: comspec, args: ["/d", "/s", "/c", cmdLine], cwd: safeCwd, verbatim: true });',
-  "    }",
-  "    return out;",
-  "  }",
-  '  const out = [{ file: "owlgate", args: baseArgs, cwd: undefined, verbatim: false }];',
-  '  const localShim = join(home, ".local", "bin", "owlgate");',
-  "  try {",
-  "    if (existsSync(localShim)) out.push({ file: localShim, args: baseArgs, cwd: undefined, verbatim: false });",
-  "  } catch {}",
-  "  return out;",
-  "}",
-  "",
-  "function parseRemindStdout(stdout) {",
-  '  const trimmed = typeof stdout === "string" ? stdout.trim() : "";',
-  "  if (!trimmed) return { ok: true, text: null, disabled: false };",
-  "  try {",
-  "    const parsed = JSON.parse(trimmed);",
-  '    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {',
-  "      return { ok: true, text: null, disabled: false };",
-  "    }",
-  "    const disabled = parsed.disabled === true;",
-  '    const text = typeof parsed.text === "string" && parsed.text.trim() ? parsed.text.trim() : null;',
-  "    return { ok: true, text, disabled };",
-  "  } catch {",
-  "    return { ok: false, text: null, disabled: false };",
-  "  }",
-  "}",
-  "",
-  "function execRemindOnce(inv, stdinJson, env) {",
-  "  return new Promise((resolve) => {",
-  "    let settled = false;",
-  "    const done = (result) => {",
-  "      if (settled) return;",
-  "      settled = true;",
-  "      resolve(result);",
-  "    };",
-  "    try {",
-  "      const child = execFile(",
-  "        inv.file,",
-  "        inv.args,",
-  "        {",
-  "          timeout: REMIND_TIMEOUT_MS,",
-  "          maxBuffer: 256 * 1024,",
-  "          windowsHide: true,",
-  "          env,",
-  "          ...(inv.cwd ? { cwd: inv.cwd } : {}),",
-  "          ...(inv.verbatim ? { windowsVerbatimArguments: true } : {}),",
-  "        },",
-  "        (err, stdout) => {",
-  "          if (err) {",
-  '            const code = err && typeof err.code === "string" ? err.code : "";',
-  "            const retryable =",
-  '              code === "ENOENT" || code === "EINVAL" || code === "EACCES" || process.platform === "win32";',
-  '            done({ ok: false, retryable, stdout: "" });',
-  "            return;",
-  "          }",
-  '          done({ ok: true, retryable: false, stdout: typeof stdout === "string" ? stdout : "" });',
-  "        },",
-  "      );",
-  "      if (child.stdin) {",
-  '        child.stdin.on("error", () => {});',
-  "        child.stdin.end(stdinJson);",
-  "      }",
-  "    } catch (err) {",
-  '      const code = err && typeof err.code === "string" ? err.code : "";',
-  '      const retryable = code === "ENOENT" || code === "EINVAL" || code === "EACCES";',
-  '      done({ ok: false, retryable, stdout: "" });',
-  "    }",
-  "  });",
-  "}",
-  "",
-  "async function runRemind(eventName, payload, serveMode) {",
-  '  if (!serveMode && process.env.OWLGATE_ACTIVE === "1") {',
-  "    return { ok: true, text: null, disabled: false };",
-  "  }",
-  '  const stdinJson = JSON.stringify(payload) + "\\n";',
-  "  const env = buildChildEnv(serveMode);",
-  '  const invocations = buildRemindInvocations(eventName, typeof payload?.cwd === "string" ? payload.cwd : "");',
-  "  for (const inv of invocations) {",
-  "    const res = await execRemindOnce(inv, stdinJson, env);",
-  "    if (res.ok) return parseRemindStdout(res.stdout);",
-  "    if (!res.retryable) break;",
-  "  }",
-  "  return { ok: false, text: null, disabled: false };",
-  "}",
-  "",
-  "function extractPromptTextFromParts(parts) {",
-  '  if (!Array.isArray(parts)) return "";',
-  "  const chunks = [];",
-  "  for (const part of parts) {",
-  '    if (part && part.type === "text" && part.synthetic !== true && typeof part.text === "string" && part.text) {',
-  "      chunks.push(part.text);",
-  "    }",
-  "  }",
-  '  return chunks.join("\\n");',
-  "}",
-  "",
-  "function isOpenCode2TuiContext(ctx) {",
-  '  return typeof ctx?.ui?.router?.current === "function" && typeof ctx?.data?.listen === "function";',
-  "}",
-  "",
-  "async function setupOpenCode2Guidance(ctx) {",
-  "  const noop = async () => {};",
-  "  try {",
-  '    if (!ctx || typeof ctx.session?.hook !== "function" || isOpenCode2TuiContext(ctx)) return noop;',
-  "    let disposed = false;",
-  "    const serveMode = isServeProcess();",
-  "    const primedSessions = new Set();",
-  "    const compactedSessions = new Set();",
-  "    const activePrimerKeySessions = new Set();",
-  "    const activeTurnKeySessions = new Set();",
-  "    const pendingBySession = new Map();",
-  '    const hasInstructionsPut = typeof ctx.session?.instructions?.entry?.put === "function";',
-  '    const hasInstructionsRemove = typeof ctx.session?.instructions?.entry?.remove === "function";',
-  "",
-  "    const removeInstructionKey = async (sessionID, key, trackingSet) => {",
-  "      trackingSet.delete(sessionID);",
-  "      if (!hasInstructionsRemove) return;",
-  "      try {",
-  "        await ctx.session.instructions.entry.remove({ sessionID, key });",
-  "      } catch {}",
-  "    };",
-  "",
-  "    const clearAllSessionKeys = async (sessionID) => {",
-  "      primedSessions.delete(sessionID);",
-  "      pendingBySession.delete(sessionID);",
-  "      await removeInstructionKey(sessionID, PRIMER_KEY, activePrimerKeySessions);",
-  "      await removeInstructionKey(sessionID, TURN_KEY, activeTurnKeySessions);",
-  "    };",
-  "",
-  "    const forgetSession = (sessionID) => {",
-  "      primedSessions.delete(sessionID);",
-  "      compactedSessions.delete(sessionID);",
-  "      activePrimerKeySessions.delete(sessionID);",
-  "      activeTurnKeySessions.delete(sessionID);",
-  "      pendingBySession.delete(sessionID);",
-  "    };",
-  "",
-  '    const promptRegistration = await ctx.session.hook("prompt", async (event) => {',
-  "      if (disposed) return;",
-  '      if (!serveMode && process.env.OWLGATE_ACTIVE === "1") return;',
-  '      const sessionID = typeof event?.sessionID === "string" ? event.sessionID : "";',
-  "      if (!sessionID) return;",
-  '      const promptText = typeof event?.prompt?.text === "string" ? event.prompt.text : "";',
-  "      let session = null;",
-  '      if (typeof ctx.session?.get === "function") {',
-  "        try {",
-  "          const raw = await ctx.session.get({ sessionID });",
-  '          session = raw && typeof raw.id === "string" ? raw : (raw?.data ?? null);',
-  "        } catch {}",
-  "      }",
-  "      if (session?.parentID) return;",
-  '      const cwd = session?.location?.directory || session?.directory || session?.worktree || "";',
-  "      if (!cwd) return;",
-  "",
-  "      const wasCompacted = compactedSessions.has(sessionID);",
-  "      const needPrimer = !primedSessions.has(sessionID) || wasCompacted;",
-  "      let primerRes = { ok: true, text: null, disabled: false };",
-  "      if (needPrimer) {",
-  '        primerRes = await runRemind("session_start", {',
-  "          cwd,",
-  "          session_id: sessionID,",
-  '          source: wasCompacted ? "compact" : "startup",',
-  "          prompt: promptText,",
-  "        }, serveMode);",
-  "        if (disposed) return;",
-  "        if (primerRes.disabled) {",
-  "          await clearAllSessionKeys(sessionID);",
-  "          return;",
-  "        }",
-  "        if (primerRes.ok) {",
-  "          boundedSetAdd(primedSessions, sessionID);",
-  "          compactedSessions.delete(sessionID);",
-  "        }",
-  "      }",
-  "",
-  '      const turnRes = await runRemind("turn_start", {',
-  "        cwd,",
-  "        session_id: sessionID,",
-  "        prompt: promptText,",
-  "      }, serveMode);",
-  "      if (disposed) return;",
-  "      if (turnRes.disabled) {",
-  "        await clearAllSessionKeys(sessionID);",
-  "        return;",
-  "      }",
-  "",
-  "      if (hasInstructionsPut) {",
-  "        if (primerRes.text) {",
-  "          try {",
-  "            await ctx.session.instructions.entry.put({ sessionID, key: PRIMER_KEY, value: primerRes.text });",
-  "            boundedSetAdd(activePrimerKeySessions, sessionID);",
-  "          } catch {}",
-  "        }",
-  "        if (turnRes.text) {",
-  "          try {",
-  "            await ctx.session.instructions.entry.put({ sessionID, key: TURN_KEY, value: turnRes.text });",
-  "            boundedSetAdd(activeTurnKeySessions, sessionID);",
-  "          } catch {}",
-  "        } else {",
-  "          await removeInstructionKey(sessionID, TURN_KEY, activeTurnKeySessions);",
-  "        }",
-  "      } else {",
-  '        const combined = [primerRes.text, turnRes.text].filter(Boolean).join("\\n\\n");',
-  "        if (combined) boundedMapSet(pendingBySession, sessionID, combined);",
-  "        else pendingBySession.delete(sessionID);",
-  "      }",
-  "    });",
-  "",
-  "    let compactionRegistration = null;",
-  "    try {",
-  '      compactionRegistration = await ctx.session.hook("compaction", (event) => {',
-  '        if (!disposed && typeof event?.sessionID === "string" && event.sessionID) {',
-  "          boundedSetAdd(compactedSessions, event.sessionID);",
-  "        }",
-  "      });",
-  "    } catch {}",
-  "",
-  "    let contextRegistration = null;",
-  "    if (!hasInstructionsPut) {",
-  "      try {",
-  '        contextRegistration = await ctx.session.hook("context", (event) => {',
-  '          if (disposed || typeof event?.sessionID !== "string" || !event.sessionID) return;',
-  "          const pending = pendingBySession.get(event.sessionID);",
-  "          if (!pending) return;",
-  "          pendingBySession.delete(event.sessionID);",
-  "          if (Array.isArray(event.system)) {",
-  '            event.system.push({ type: "text", text: pending });',
-  "          }",
-  "        });",
-  "      } catch {}",
-  "    }",
-  "",
-  "    const controller = new AbortController();",
-  "    let consuming = Promise.resolve();",
-  '    if (typeof ctx.event?.subscribe === "function") {',
-  "      consuming = (async () => {",
-  "        try {",
-  "          for await (const input of ctx.event.subscribe({ signal: controller.signal })) {",
-  "            if (controller.signal.aborted || disposed) break;",
-  '            const type = typeof input?.type === "string" ? input.type : "";',
-  '            const sid = typeof input?.data?.sessionID === "string" ? input.data.sessionID : (typeof input?.data?.id === "string" ? input.data.id : "");',
-  "            if (!sid) continue;",
-  '            if (type === "session.compacted") boundedSetAdd(compactedSessions, sid);',
-  '            else if (type === "session.deleted" || type === "session.archived") forgetSession(sid);',
-  "          }",
-  "        } catch {}",
-  "      })();",
-  "    }",
-  "",
-  "    return async () => {",
-  "      if (disposed) return;",
-  "      disposed = true;",
-  "      try { controller.abort(); } catch {}",
-  "      if (hasInstructionsRemove) {",
-  "        const cleanups = [];",
-  "        for (const sid of Array.from(activePrimerKeySessions)) {",
-  "          cleanups.push(removeInstructionKey(sid, PRIMER_KEY, activePrimerKeySessions));",
-  "        }",
-  "        for (const sid of Array.from(activeTurnKeySessions)) {",
-  "          cleanups.push(removeInstructionKey(sid, TURN_KEY, activeTurnKeySessions));",
-  "        }",
-  "        await Promise.allSettled(cleanups);",
-  "      }",
-  "      try { await promptRegistration?.dispose?.(); } catch {}",
-  "      try { await compactionRegistration?.dispose?.(); } catch {}",
-  "      try { await contextRegistration?.dispose?.(); } catch {}",
-  "      try { await consuming; } catch {}",
-  "      primedSessions.clear();",
-  "      compactedSessions.clear();",
-  "      activePrimerKeySessions.clear();",
-  "      activeTurnKeySessions.clear();",
-  "      pendingBySession.clear();",
-  "    };",
-  "  } catch {",
-  "    return noop;",
-  "  }",
-  "}",
-  "",
-  "async function isV1ChildSession(client, sessionID) {",
-  "  if (!client?.session) return false;",
-  '  if (typeof client.session.get === "function") {',
-  "    for (const arg of [{ path: { id: sessionID } }, { sessionID }]) {",
-  "      try {",
-  "        const raw = await client.session.get(arg);",
-  '        const rec = raw && typeof raw.id === "string" ? raw : (raw?.data ?? null);',
-  "        if (rec && rec.id === sessionID) return Boolean(rec.parentID);",
-  "      } catch {}",
-  "    }",
-  "  }",
-  '  if (typeof client.session.list === "function") {',
-  "    try {",
-  "      const raw = await client.session.list({});",
-  "      const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);",
-  "      const rec = list.find((s) => s && s.id === sessionID);",
-  "      if (rec) return Boolean(rec.parentID);",
-  "    } catch {}",
-  "  }",
-  "  return false;",
-  "}",
-  "",
-  "async function OwlgateGuidanceV1Plugin(input) {",
-  '  const cwd = input?.worktree || input?.directory || "";',
-  "  const client = input?.client;",
-  "  const serveMode = isServeProcess();",
-  "  const primedSessions = new Set();",
-  "  const compactedSessions = new Set();",
-  "  const pendingBySession = new Map();",
-  "  let disposed = false;",
-  "  return {",
-  '    "chat.message": async (msgInput, output) => {',
-  "      if (disposed || !cwd) return;",
-  '      if (!serveMode && process.env.OWLGATE_ACTIVE === "1") return;',
-  '      const sessionID = typeof msgInput?.sessionID === "string" ? msgInput.sessionID : "";',
-  "      if (!sessionID) return;",
-  "      if (await isV1ChildSession(client, sessionID)) return;",
-  "      if (disposed) return;",
-  "      const promptText = extractPromptTextFromParts(output?.parts);",
-  "      const wasCompacted = compactedSessions.has(sessionID);",
-  "      const needPrimer = !primedSessions.has(sessionID) || wasCompacted;",
-  "      let primerRes = { ok: true, text: null, disabled: false };",
-  "      if (needPrimer) {",
-  '        primerRes = await runRemind("session_start", {',
-  "          cwd,",
-  "          session_id: sessionID,",
-  '          source: wasCompacted ? "compact" : "startup",',
-  "          prompt: promptText,",
-  "        }, serveMode);",
-  "        if (disposed) return;",
-  "        if (primerRes.disabled) {",
-  "          primedSessions.delete(sessionID);",
-  "          pendingBySession.delete(sessionID);",
-  "          return;",
-  "        }",
-  "        if (primerRes.ok) {",
-  "          boundedSetAdd(primedSessions, sessionID);",
-  "          compactedSessions.delete(sessionID);",
-  "        }",
-  "      }",
-  '      const turnRes = await runRemind("turn_start", {',
-  "        cwd,",
-  "        session_id: sessionID,",
-  "        prompt: promptText,",
-  "      }, serveMode);",
-  "      if (disposed) return;",
-  "      if (turnRes.disabled) {",
-  "        primedSessions.delete(sessionID);",
-  "        pendingBySession.delete(sessionID);",
-  "        return;",
-  "      }",
-  '      const combined = [primerRes.text, turnRes.text].filter(Boolean).join("\\n\\n");',
-  "      if (combined) boundedMapSet(pendingBySession, sessionID, combined);",
-  "      else pendingBySession.delete(sessionID);",
-  "    },",
-  '    "experimental.chat.system.transform": async (transformInput, output) => {',
-  '      if (disposed || typeof transformInput?.sessionID !== "string" || !transformInput.sessionID) return;',
-  "      const pending = pendingBySession.get(transformInput.sessionID);",
-  "      if (!pending) return;",
-  "      pendingBySession.delete(transformInput.sessionID);",
-  "      if (Array.isArray(output?.system)) output.system.push(pending);",
-  "    },",
-  '    "experimental.session.compacting": async (compactInput) => {',
-  '      if (!disposed && typeof compactInput?.sessionID === "string" && compactInput.sessionID) {',
-  "        boundedSetAdd(compactedSessions, compactInput.sessionID);",
-  "      }",
-  "    },",
-  "    dispose: async () => {",
-  "      disposed = true;",
-  "      primedSessions.clear();",
-  "      compactedSessions.clear();",
-  "      pendingBySession.clear();",
-  "    },",
-  "  };",
-  "}",
-  "",
-  'export default process.env.ORCA_OPENCODE_PLUGIN_API === "v1"',
-  "  ? OwlgateGuidanceV1Plugin",
-  "  : {",
-  "      id: PLUGIN_ID,",
-  "      server: OwlgateGuidanceV1Plugin,",
-  "      setup: setupOpenCode2Guidance,",
-  "    };",
-  "",
-];
+const BUILT_PLUGIN_SOURCE = `// owlgate-guidance-plugin:v1
+// Managed by OwlGate (\`owlgate guidance\`). Do not edit by hand.
+import { execFile } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 
-const BUILT_PLUGIN_SOURCE = PLUGIN_SOURCE_LINES.join("\n");
+const PLUGIN_ID = "owlgate-guidance", PRIMER_KEY = "owlgate-guidance:primer", TURN_KEY = "owlgate-guidance:turn";
+const REMIND_TIMEOUT_MS = 5000, MAX_SESSIONS = 256, WIN32_UNSAFE_CMD_CHARS_RE = /["&|<>^%!\\r\\n]/;
+const boundedAdd = (s, v) => { s.delete(v); s.add(v); if (s.size > MAX_SESSIONS) s.delete(s.values().next().value); };
+const boundedSet = (m, k, v) => { m.delete(k); m.set(k, v); if (m.size > MAX_SESSIONS) m.delete(m.keys().next().value); };
+const isServe = () => Array.isArray(process.argv) && process.argv.includes("serve");
+const normCmp = (p) => resolvePath(p).replace(/[\\\\/]+$/, "").toLowerCase();
+const isSameOrInside = (c, b) => { if (!b) return false; const cn = normCmp(c), bn = normCmp(b); return cn === bn || cn.startsWith(bn + "\\\\") || cn.startsWith(bn + "/"); };
+const buildChildEnv = (serve) => { if (!serve) return process.env; const n = { ...process.env }; delete n.OWLGATE_ACTIVE; delete n.ORCA_TERMINAL_HANDLE; return n; };
 
-export function buildOpenCodeGuidancePluginSource(): string {
-  return BUILT_PLUGIN_SOURCE;
+function findGitRoot(startDir) {
+  if (!startDir) return null;
+  const roots = [resolvePath(startDir)];
+  try { const real = realpathSync(startDir); if (real !== roots[0]) roots.push(real); } catch {}
+  for (const r of roots) {
+    for (let dir = r; ; ) {
+      try { if (existsSync(join(dir, ".git"))) return dir; } catch {}
+      const parent = dirname(dir); if (parent === dir) break; dir = parent;
+    }
+  }
+  return null;
 }
 
-export function inspectOpenCodePluginSource(raw: string): {
-  readonly installed: boolean;
-  readonly owned: boolean;
-} {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  const owned = normalized.includes(OWLGATE_OPENCODE_PLUGIN_MARKER);
+const isUntrustedWinDir = (d, sCwd, wCwd) => Boolean(findGitRoot(d)) || (Boolean(sCwd) && isSameOrInside(d, sCwd)) || (Boolean(wCwd) && normCmp(d) === normCmp(wCwd));
+
+function buildRemindInvocations(eventName, sessionCwd) {
+  const baseArgs = ["remind", "--client", "opencode", "--event", eventName];
+  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir();
+  if (process.platform === "win32") {
+    const comspec = process.env.ComSpec?.trim() || "cmd.exe", seen = new Set(), cands = [];
+    let workCwd = ""; try { workCwd = process.cwd(); } catch {}
+    const add = (p) => {
+      if (!p || !isAbsolute(p)) return;
+      const k = p.toLowerCase(); if (seen.has(k)) return;
+      try { if (!existsSync(p)) return; } catch { return; }
+      seen.add(k); cands.push(p);
+    };
+    const lad = process.env.LOCALAPPDATA?.trim(); if (lad) add(join(lad, "owlgate", "owlgate.cmd"));
+    add(join(home, ".local", "bin", "owlgate.cmd"));
+    for (const raw of (process.env.PATH || process.env.Path || "").split(delimiter)) {
+      const dir = raw.trim().replace(/^"+|"+$/g, "");
+      if (!dir || !isAbsolute(dir) || isUntrustedWinDir(dir, sessionCwd, workCwd)) continue;
+      for (const name of ["owlgate.exe", "owlgate.cmd", "owlgate.bat"]) add(join(dir, name));
+    }
+    const out = [];
+    for (const c of cands) {
+      const safeCwd = dirname(c);
+      if (c.toLowerCase().endsWith(".exe")) { out.push({ file: c, args: baseArgs, cwd: safeCwd, verbatim: false }); continue; }
+      if (!WIN32_UNSAFE_CMD_CHARS_RE.test(c)) out.push({ file: comspec, args: ["/d", "/s", "/c", '""' + c + '" ' + baseArgs.join(" ") + '"'], cwd: safeCwd, verbatim: true });
+    }
+    return out;
+  }
+  const out = [{ file: "owlgate", args: baseArgs, cwd: undefined, verbatim: false }];
+  const localShim = join(home, ".local", "bin", "owlgate");
+  try { if (existsSync(localShim)) out.push({ file: localShim, args: baseArgs, cwd: undefined, verbatim: false }); } catch {}
+  return out;
+}
+
+function parseRemindStdout(stdout) {
+  const t = typeof stdout === "string" ? stdout.trim() : "";
+  if (!t) return { ok: true, text: null, disabled: false };
+  try {
+    const p = JSON.parse(t);
+    if (!p || typeof p !== "object" || Array.isArray(p)) return { ok: true, text: null, disabled: false };
+    return { ok: true, text: typeof p.text === "string" && p.text.trim() ? p.text.trim() : null, disabled: p.disabled === true };
+  } catch { return { ok: false, text: null, disabled: false }; }
+}
+
+function execRemindOnce(inv, stdinJson, env) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+    try {
+      const child = execFile(inv.file, inv.args, {
+        timeout: REMIND_TIMEOUT_MS, maxBuffer: 256 * 1024, windowsHide: true, env,
+        ...(inv.cwd ? { cwd: inv.cwd } : {}), ...(inv.verbatim ? { windowsVerbatimArguments: true } : {}),
+      }, (err, stdout) => {
+        if (err) {
+          const code = err && typeof err.code === "string" ? err.code : "";
+          done({ ok: false, retryable: code === "ENOENT" || code === "EINVAL" || code === "EACCES" || process.platform === "win32", stdout: "" });
+        } else done({ ok: true, retryable: false, stdout: typeof stdout === "string" ? stdout : "" });
+      });
+      if (child.stdin) { child.stdin.on("error", () => {}); child.stdin.end(stdinJson); }
+    } catch (err) {
+      const code = err && typeof err.code === "string" ? err.code : "";
+      done({ ok: false, retryable: code === "ENOENT" || code === "EINVAL" || code === "EACCES", stdout: "" });
+    }
+  });
+}
+
+async function runRemind(eventName, payload, serveMode) {
+  if (!serveMode && process.env.OWLGATE_ACTIVE === "1") return { ok: true, text: null, disabled: false };
+  const stdinJson = JSON.stringify(payload) + "\\n", env = buildChildEnv(serveMode);
+  for (const inv of buildRemindInvocations(eventName, typeof payload?.cwd === "string" ? payload.cwd : "")) {
+    const res = await execRemindOnce(inv, stdinJson, env);
+    if (res.ok) return parseRemindStdout(res.stdout);
+    if (!res.retryable) break;
+  }
+  return { ok: false, text: null, disabled: false };
+}
+
+async function runSessionPromptReminds(opts) {
+  const { cwd, sessionID, promptText, serveMode, primed, compacted, isDisposed, onDisabled } = opts;
+  const wasCompacted = compacted.has(sessionID);
+  let primerRes = { ok: true, text: null, disabled: false };
+  if (!primed.has(sessionID) || wasCompacted) {
+    primerRes = await runRemind("session_start", { cwd, session_id: sessionID, source: wasCompacted ? "compact" : "startup", prompt: promptText }, serveMode);
+    if (isDisposed()) return null;
+    if (primerRes.disabled) { await onDisabled(sessionID); return null; }
+    if (primerRes.ok) { boundedAdd(primed, sessionID); compacted.delete(sessionID); }
+  }
+  const turnRes = await runRemind("turn_start", { cwd, session_id: sessionID, prompt: promptText }, serveMode);
+  if (isDisposed()) return null;
+  if (turnRes.disabled) { await onDisabled(sessionID); return null; }
+  return { primerRes, turnRes };
+}
+
+const extractPromptText = (parts) => Array.isArray(parts) ? parts.filter((p) => p && p.type === "text" && p.synthetic !== true && typeof p.text === "string" && p.text).map((p) => p.text).join("\\n") : "";
+const isOpenCode2Tui = (ctx) => typeof ctx?.ui?.router?.current === "function" && typeof ctx?.data?.listen === "function";
+
+async function setupOpenCode2Guidance(ctx) {
+  const noop = async () => {};
+  try {
+    if (!ctx || typeof ctx.session?.hook !== "function" || isOpenCode2Tui(ctx)) return noop;
+    let disposed = false;
+    const serveMode = isServe(), primed = new Set(), compacted = new Set(), activePrimer = new Set(), activeTurn = new Set(), pending = new Map();
+    const hasPut = typeof ctx.session?.instructions?.entry?.put === "function", hasRemove = typeof ctx.session?.instructions?.entry?.remove === "function";
+    const removeKey = async (sessionID, key, set) => { set.delete(sessionID); if (hasRemove) try { await ctx.session.instructions.entry.remove({ sessionID, key }); } catch {} };
+    const clearAll = async (sid) => { primed.delete(sid); pending.delete(sid); await removeKey(sid, PRIMER_KEY, activePrimer); await removeKey(sid, TURN_KEY, activeTurn); };
+    const forget = (sid) => { primed.delete(sid); compacted.delete(sid); activePrimer.delete(sid); activeTurn.delete(sid); pending.delete(sid); };
+
+    const promptReg = await ctx.session.hook("prompt", async (event) => {
+      if (disposed || (!serveMode && process.env.OWLGATE_ACTIVE === "1")) return;
+      const sessionID = typeof event?.sessionID === "string" ? event.sessionID : "";
+      if (!sessionID) return;
+      let session = null;
+      if (typeof ctx.session?.get === "function") try { const r = await ctx.session.get({ sessionID }); session = r && typeof r.id === "string" ? r : (r?.data ?? null); } catch {}
+      if (session?.parentID) return;
+      const cwd = session?.location?.directory || session?.directory || session?.worktree || "";
+      if (!cwd) return;
+      const res = await runSessionPromptReminds({ cwd, sessionID, promptText: typeof event?.prompt?.text === "string" ? event.prompt.text : "", serveMode, primed, compacted, isDisposed: () => disposed, onDisabled: clearAll });
+      if (!res) return;
+      if (hasPut) {
+        if (res.primerRes.text) try { await ctx.session.instructions.entry.put({ sessionID, key: PRIMER_KEY, value: res.primerRes.text }); boundedAdd(activePrimer, sessionID); } catch {}
+        if (res.turnRes.text) try { await ctx.session.instructions.entry.put({ sessionID, key: TURN_KEY, value: res.turnRes.text }); boundedAdd(activeTurn, sessionID); } catch {}
+        else await removeKey(sessionID, TURN_KEY, activeTurn);
+      } else {
+        const combined = [res.primerRes.text, res.turnRes.text].filter(Boolean).join("\\n\\n");
+        if (combined) boundedSet(pending, sessionID, combined); else pending.delete(sessionID);
+      }
+    });
+
+    let compReg = null, ctxReg = null;
+    try { compReg = await ctx.session.hook("compaction", (e) => { if (!disposed && typeof e?.sessionID === "string" && e.sessionID) boundedAdd(compacted, e.sessionID); }); } catch {}
+    if (!hasPut) {
+      try {
+        ctxReg = await ctx.session.hook("context", (e) => {
+          if (disposed || typeof e?.sessionID !== "string" || !e.sessionID) return;
+          const p = pending.get(e.sessionID); if (!p) return;
+          pending.delete(e.sessionID);
+          if (Array.isArray(e.system)) e.system.push({ type: "text", text: p });
+        });
+      } catch {}
+    }
+
+    const controller = new AbortController();
+    let consuming = Promise.resolve();
+    if (typeof ctx.event?.subscribe === "function") {
+      consuming = (async () => {
+        try {
+          for await (const inp of ctx.event.subscribe({ signal: controller.signal })) {
+            if (controller.signal.aborted || disposed) break;
+            const type = typeof inp?.type === "string" ? inp.type : "", sid = typeof inp?.data?.sessionID === "string" ? inp.data.sessionID : (typeof inp?.data?.id === "string" ? inp.data.id : "");
+            if (!sid) continue;
+            if (type === "session.compacted") boundedAdd(compacted, sid);
+            else if (type === "session.deleted" || type === "session.archived") forget(sid);
+          }
+        } catch {}
+      })();
+    }
+
+    return async () => {
+      if (disposed) return; disposed = true;
+      try { controller.abort(); } catch {}
+      if (hasRemove) await Promise.allSettled([...Array.from(activePrimer, (s) => removeKey(s, PRIMER_KEY, activePrimer)), ...Array.from(activeTurn, (s) => removeKey(s, TURN_KEY, activeTurn))]);
+      for (const r of [promptReg, compReg, ctxReg]) try { await r?.dispose?.(); } catch {}
+      try { await consuming; } catch {}
+      primed.clear(); compacted.clear(); activePrimer.clear(); activeTurn.clear(); pending.clear();
+    };
+  } catch { return noop; }
+}
+
+async function isV1ChildSession(client, sessionID) {
+  if (!client?.session) return false;
+  if (typeof client.session.get === "function") {
+    for (const arg of [{ path: { id: sessionID } }, { sessionID }]) {
+      try { const raw = await client.session.get(arg), rec = raw && typeof raw.id === "string" ? raw : (raw?.data ?? null); if (rec?.id === sessionID) return Boolean(rec.parentID); } catch {}
+    }
+  }
+  if (typeof client.session.list === "function") {
+    try { const raw = await client.session.list({}), list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []), rec = list.find((s) => s?.id === sessionID); if (rec) return Boolean(rec.parentID); } catch {}
+  }
+  return false;
+}
+
+async function OwlgateGuidanceV1Plugin(input) {
+  const cwd = input?.worktree || input?.directory || "", client = input?.client, serveMode = isServe();
+  const primed = new Set(), compacted = new Set(), pending = new Map();
+  let disposed = false;
   return {
-    owned,
-    installed: owned && normalized === BUILT_PLUGIN_SOURCE,
+    "chat.message": async (msgInput, output) => {
+      if (disposed || !cwd || (!serveMode && process.env.OWLGATE_ACTIVE === "1")) return;
+      const sessionID = typeof msgInput?.sessionID === "string" ? msgInput.sessionID : "";
+      if (!sessionID || (await isV1ChildSession(client, sessionID)) || disposed) return;
+      const res = await runSessionPromptReminds({ cwd, sessionID, promptText: extractPromptText(output?.parts), serveMode, primed, compacted, isDisposed: () => disposed, onDisabled: async (s) => { primed.delete(s); pending.delete(s); } });
+      if (!res) return;
+      const combined = [res.primerRes.text, res.turnRes.text].filter(Boolean).join("\\n\\n");
+      if (combined) boundedSet(pending, sessionID, combined); else pending.delete(sessionID);
+    },
+    "experimental.chat.system.transform": async (tInput, output) => {
+      if (disposed || typeof tInput?.sessionID !== "string" || !tInput.sessionID) return;
+      const p = pending.get(tInput.sessionID); if (!p) return;
+      pending.delete(tInput.sessionID);
+      if (Array.isArray(output?.system)) output.system.push(p);
+    },
+    "experimental.session.compacting": async (cInput) => { if (!disposed && typeof cInput?.sessionID === "string" && cInput.sessionID) boundedAdd(compacted, cInput.sessionID); },
+    dispose: async () => { disposed = true; primed.clear(); compacted.clear(); pending.clear(); },
   };
+}
+
+export default process.env.ORCA_OPENCODE_PLUGIN_API === "v1"
+  ? OwlgateGuidanceV1Plugin
+  : { id: PLUGIN_ID, server: OwlgateGuidanceV1Plugin, setup: setupOpenCode2Guidance };
+`;
+
+export const buildOpenCodeGuidancePluginSource = (): string => BUILT_PLUGIN_SOURCE;
+export function inspectOpenCodePluginSource(raw: string): { readonly installed: boolean; readonly owned: boolean } {
+  const normalized = raw.replace(/\r\n/g, "\n"), owned = normalized.includes(OWLGATE_OPENCODE_PLUGIN_MARKER);
+  return { owned, installed: owned && normalized === BUILT_PLUGIN_SOURCE };
 }

@@ -5,12 +5,7 @@ import { errorOutput, okOutput, parseCliArgs } from "./args.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
 import { handleGuidance } from "./commands/guidance-cmd.js";
-import {
-  handleOracle,
-  handleV1Dispute,
-  handleV1PauseResume,
-  handleV1Presence,
-} from "./commands/oracle-cmd.js";
+import { handleOracle, handleV1Dispute, handleV1PauseResume, handleV1Presence } from "./commands/oracle-cmd.js";
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
@@ -19,9 +14,7 @@ import type { CliRuntimeContext } from "./context.js";
 
 export const CLI_VERSION = "1.11.0";
 
-export const CLI_COMMANDS: Readonly<
-  Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>
-> = {
+export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
   init: { stability: "stable", summary: "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check" },
   doctor: { stability: "stable", summary: "Check Orca version, available models, candidate chains, forge permissions, and hooks" },
   review: { stability: "stable", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)" },
@@ -41,102 +34,37 @@ export const CLI_COMMANDS: Readonly<
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
-export interface CliExecutionResult {
-  readonly exitCode: number;
-  readonly output: CliOutput;
-  readonly plainText?: string;
-}
+export interface CliExecutionResult { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string; }
 
-export async function dispatchCli(
-  argv: readonly string[],
-  ctx: CliRuntimeContext,
-): Promise<CliExecutionResult> {
-  const envDbPath =
-    !ctx.v1DbPath && ctx.env && (ctx.env["OWLGATE_V1_DB_PATH"]?.trim() || ctx.env["OWLGATE_STATE_DIR"]?.trim())
-      ? defaultV1DbPath(ctx.env)
-      : undefined;
-  const runtimeCtx: CliRuntimeContext = {
-    ...ctx,
-    ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }),
-    ...(envDbPath ? { v1DbPath: envDbPath } : {}),
-  };
-  const parsed = parseCliArgs(argv);
-  const command = parsed.positionals[0] ?? "help";
-
+export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContext): Promise<CliExecutionResult> {
+  const envDbPath = !ctx.v1DbPath && (ctx.env?.["OWLGATE_V1_DB_PATH"]?.trim() || ctx.env?.["OWLGATE_STATE_DIR"]?.trim()) ? defaultV1DbPath(ctx.env) : undefined;
+  const rCtx: CliRuntimeContext = { ...ctx, ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }), ...(envDbPath ? { v1DbPath: envDbPath } : {}) };
+  const parsed = parseCliArgs(argv), cmd = parsed.positionals[0] ?? "help";
   try {
-    const versionRes = () =>
-      okOutput("version", {
-        version: CLI_VERSION,
-        protocolVersion: PROTOCOL_VERSION,
-        protocolRange: PROTOCOL_RANGE,
-        nodeVersion: process.version,
-      });
+    const versionRes = () => okOutput("version", { version: CLI_VERSION, protocolVersion: PROTOCOL_VERSION, protocolRange: PROTOCOL_RANGE, nodeVersion: process.version });
     const helpRes = () => okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
     const handlers: Readonly<Record<string, () => Promise<CliExecutionResult> | CliExecutionResult>> = {
-      version: versionRes,
-      "--version": versionRes,
-      "-v": versionRes,
-      help: helpRes,
-      "--help": helpRes,
-      "-h": helpRes,
-      init: () => handleV1Init(parsed, runtimeCtx),
-      doctor: () => handleV1Doctor(parsed, runtimeCtx),
-      config: () => handleConfig(parsed, runtimeCtx),
-      guidance: () => handleGuidance(parsed, runtimeCtx),
-      remind: () => handleRemind(parsed, runtimeCtx),
-      policy: () => handlePolicy(parsed, runtimeCtx),
-      why: () => handleWhy(parsed, runtimeCtx),
-      review: () => handleReview(parsed, runtimeCtx),
-      oracle: () => handleOracle(parsed, runtimeCtx),
-      dispute: () => handleV1Dispute(parsed, runtimeCtx),
-      status: () => handleV1Status(parsed, runtimeCtx, runtimeCtx.cliVersion ?? CLI_VERSION),
-      report: () => handleV1Report(parsed, runtimeCtx),
-      "check-push": () => handleCheckPush(parsed, runtimeCtx),
-      presence: () => handleV1Presence(parsed, runtimeCtx),
-      pause: () => handleV1PauseResume("pause", runtimeCtx),
-      resume: () => handleV1PauseResume("resume", runtimeCtx),
+      version: versionRes, "--version": versionRes, "-v": versionRes, help: helpRes, "--help": helpRes, "-h": helpRes,
+      init: () => handleV1Init(parsed, rCtx), doctor: () => handleV1Doctor(parsed, rCtx),
+      config: () => handleConfig(parsed, rCtx), guidance: () => handleGuidance(parsed, rCtx),
+      remind: () => handleRemind(parsed, rCtx), policy: () => handlePolicy(parsed, rCtx),
+      why: () => handleWhy(parsed, rCtx), review: () => handleReview(parsed, rCtx),
+      oracle: () => handleOracle(parsed, rCtx), dispute: () => handleV1Dispute(parsed, rCtx),
+      status: () => handleV1Status(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
+      "check-push": () => handleCheckPush(parsed, rCtx), presence: () => handleV1Presence(parsed, rCtx),
+      pause: () => handleV1PauseResume("pause", rCtx), resume: () => handleV1PauseResume("resume", rCtx),
     };
-    const handler = Object.hasOwn(handlers, command) ? handlers[command] : undefined;
-    let res: CliExecutionResult;
-    if (handler) {
-      res = await handler();
-    } else {
-      const msg = `未知命令 "${command}"。`;
-      const errRes = errorOutput(command || "unknown", "UNKNOWN_COMMAND", msg, 1, "owlgate help --json");
-      res = { ...errRes, plainText: `${msg} 请运行 \`owlgate help\` 查看命令列表。\n` };
-    }
-    return {
-      exitCode: res.exitCode,
-      output: res.output,
-      ...(command === "remind" && res.plainText !== undefined
-        ? { plainText: res.plainText }
-        : !parsed.json && res.plainText
-          ? { plainText: res.plainText }
-          : {}),
-    };
+    const res = Object.hasOwn(handlers, cmd)
+      ? await handlers[cmd]!()
+      : { ...errorOutput(cmd || "unknown", "UNKNOWN_COMMAND", `未知命令 "${cmd}"。`, 1, "owlgate help --json"), plainText: `未知命令 "${cmd}"。 请运行 \`owlgate help\` 查看命令列表。\n` };
+    const keepPlain = cmd === "remind" ? res.plainText !== undefined : !parsed.json && Boolean(res.plainText);
+    return { exitCode: res.exitCode, output: res.output, ...(keepPlain ? { plainText: res.plainText } : {}) };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const isReview = command === "review";
-    const res = errorOutput(
-      command || "unknown",
-      "COMMAND_ERROR",
-      msg,
-      isReview ? 10 : 1,
-      isReview ? 'owlgate review --skip --reason "<原因>"' : undefined,
-    );
-    return {
-      exitCode: res.exitCode,
-      output: res.output,
-      ...(isReview && !parsed.json
-        ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<原因>"\n` }
-        : {}),
-    };
+    const msg = err instanceof Error ? err.message : String(err), isReview = cmd === "review";
+    const res = errorOutput(cmd || "unknown", "COMMAND_ERROR", msg, isReview ? 10 : 1, isReview ? 'owlgate review --skip --reason "<原因>"' : undefined);
+    return { ...res, ...(isReview && !parsed.json ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<原因>"\n` } : {}) };
   }
 }
 
-export function formatCliStdout(result: CliExecutionResult): string {
-  if (result.plainText !== undefined) {
-    return result.plainText;
-  }
-  return `${JSON.stringify(result.output)}\n`;
-}
+export const formatCliStdout = (result: CliExecutionResult): string =>
+  result.plainText !== undefined ? result.plainText : `${JSON.stringify(result.output)}\n`;

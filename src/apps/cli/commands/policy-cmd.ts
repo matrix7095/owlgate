@@ -1,357 +1,128 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
+import { getMergeBase, resolveDefaultBranch, resolveDefaultTargetRef, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
 import {
-  getMergeBase,
-  resolveDefaultBranch,
-  resolveDefaultTargetRef,
-  resolveRepoRoot,
-  runGitRaw,
-} from "../../../adapters/git/index.js";
-import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import {
-  decide,
-  pickOracleModel,
-  resolveCrossFamilyConfig,
-  totalLinesChanged,
-  type ChangedFileStat,
-  type PolicyDecision,
-  type PolicyEvent,
+  decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
+  type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import {
-  parseNumstatZ,
-  resolveAuthor,
-  resolveAvailableModelsFromCtx,
-  resolvePreviewPolicyDiff,
+  collectDirtyFileStats, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, withV1Store,
 } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 
-function countFileLines(filePath: string): number {
-  try {
-    const buf = readFileSync(filePath);
-    if (buf.length === 0) return 0;
-    let count = 1;
-    for (let i = 0; i < buf.length; i++) {
-      if (buf[i] === 0) return 0;
-      if (buf[i] === 0x0a) count += 1;
-    }
-    return buf[buf.length - 1] === 0x0a ? count - 1 : count;
-  } catch {
-    return 0;
-  }
-}
-
 export function collectChangedFileStats(repoRoot: string): readonly ChangedFileStat[] {
-  const statusRaw = runGitRaw(repoRoot, ["status", "--porcelain"]).trim();
-  if (statusRaw.length > 0) {
-    const byPath = new Map<string, { added: number; deleted: number }>();
-    let trackedRaw = "";
-    try {
-      trackedRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "HEAD"]);
-    } catch {
-      try {
-        trackedRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", "--cached"]);
-      } catch {
-        trackedRaw = "";
-      }
-    }
-    for (const stat of parseNumstatZ(trackedRaw)) {
-      const prev = byPath.get(stat.path);
-      byPath.set(stat.path, {
-        added: (prev?.added ?? 0) + stat.added,
-        deleted: (prev?.deleted ?? 0) + stat.deleted,
-      });
-    }
-
-    try {
-      const untrackedRaw = runGitRaw(repoRoot, [
-        "ls-files",
-        "-z",
-        "--others",
-        "--exclude-standard",
-      ]);
-      for (const relPath of untrackedRaw.split("\0").filter(Boolean)) {
-        if (!byPath.has(relPath)) {
-          byPath.set(relPath, { added: countFileLines(join(repoRoot, relPath)), deleted: 0 });
-        }
-      }
-    } catch {
-    }
-
-    return Array.from(byPath.entries()).map(([path, stats]) => ({
-      path,
-      added: stats.added,
-      deleted: stats.deleted,
-    }));
-  }
-
+  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return collectDirtyFileStats(repoRoot);
   try {
-    const defaultBranch = resolveDefaultBranch(repoRoot);
-    const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
-    const baseSha = getMergeBase(repoRoot, targetRef, "HEAD");
-    const diffRaw = runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
-    return parseNumstatZ(diffRaw);
-  } catch {
-    return [];
-  }
+    const base = getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD");
+    return parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", base, "HEAD"]));
+  } catch { return []; }
 }
 
-function decisionToPayloadFields(decision: PolicyDecision): Record<string, unknown> {
-  if (decision.action === "review" || decision.action === "arbitrate") {
+function decisionFields(d: PolicyDecision): Record<string, unknown> {
+  if (d.action === "review" || d.action === "arbitrate") {
     return {
-      action: decision.action,
-      role: decision.role,
-      ruleIndex: decision.action === "review" ? decision.ruleIndex : null,
-      reason: decision.reason,
-      agent: decision.pick.agent,
-      model: decision.pick.model,
-      effort: decision.pick.effort,
-      family: decision.pick.family,
-      crossFamily: decision.pick.crossFamily,
-      ...(decision.action === "review" ? { reuseSession: decision.reuseSession } : {}),
+      action: d.action, role: d.role, ruleIndex: d.action === "review" ? d.ruleIndex : null, reason: d.reason,
+      agent: d.pick.agent, model: d.pick.model, effort: d.pick.effort, family: d.pick.family, crossFamily: d.pick.crossFamily,
+      ...(d.action === "review" ? { reuseSession: d.reuseSession } : {}),
     };
   }
-  if (decision.action === "no_model") {
-    return { action: decision.action, role: decision.role, ruleIndex: decision.ruleIndex ?? null, reason: decision.reason };
-  }
-  return { action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason };
+  return d.action === "no_model"
+    ? { action: d.action, role: d.role, ruleIndex: d.ruleIndex ?? null, reason: d.reason }
+    : { action: d.action, ruleIndex: d.ruleIndex, reason: d.reason };
 }
 
 function buildHumanSummary(data: Record<string, unknown>): string {
-  const action = typeof data["action"] === "string" ? data["action"] : "unknown";
-  const ruleIndex =
-    typeof data["ruleIndex"] === "number"
-      ? data["ruleIndex"] >= 0
-        ? `#${data["ruleIndex"]}`
-        : action === "human"
-          ? "内核L2强制"
-          : "默认规则"
-      : "无";
-  const reason = typeof data["reason"] === "string" ? data["reason"] : "";
-  const agent = typeof data["agent"] === "string" ? data["agent"] : null;
-  const model = typeof data["model"] === "string" ? data["model"] : null;
-  const effort = typeof data["effort"] === "string" ? data["effort"] : null;
-  const family = typeof data["family"] === "string" ? data["family"] : null;
-  const cf = data["crossFamily"];
-  const parts: string[] = [`决策: ${action}（规则 ${ruleIndex}）`];
+  const str = (k: string) => (typeof data[k] === "string" ? (data[k] as string) : null);
+  const action = str("action") ?? "unknown", idx = data["ruleIndex"];
+  const ruleIndex = typeof idx === "number" ? (idx >= 0 ? `#${idx}` : action === "human" ? "内核L2强制" : "默认规则") : "无";
+  const parts = [`决策: ${action}（规则 ${ruleIndex}）`];
+  const agent = str("agent"), model = str("model"), effort = str("effort"), family = str("family"), reason = str("reason");
   if (agent && model) {
-    const famLabel = cf === true ? "跨家族" : cf === false ? "同家族" : "家族未定";
-    parts.push(`模型: ${agent}/${model}${effort ? ` (${effort})` : ""}${family ? ` [${family}, ${famLabel}]` : ""}`);
+    const cf = data["crossFamily"];
+    parts.push(`模型: ${agent}/${model}${effort ? ` (${effort})` : ""}${family ? ` [${family}, ${cf === true ? "跨家族" : cf === false ? "同家族" : "家族未定"}]` : ""}`);
   }
   if (reason) parts.push(`原因: ${reason}`);
   return parts.join(" | ");
 }
 
-async function evaluatePolicyForRepo(
-  event: PolicyEvent,
-  ctx: CliRuntimeContext,
-  commandName: string,
-  repoRootOverride?: string,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd);
-  const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
-  if (!loaded.ok) {
-    return errorOutput(commandName, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, {
-      path: loaded.path,
-      source: loaded.source,
-      issues: loaded.issues,
-    });
-  }
-
-  const changedFiles = collectChangedFileStats(repoRoot);
-  const glob = new PicomatchGlobMatcher();
-  const l2Rules = loadBundledL2Rules(repoRoot);
-  const policyDiff = resolvePreviewPolicyDiff(
-    repoRoot,
-    loaded.policy,
-    ctx.env ? { env: ctx.env } : undefined,
-  );
-  const riskAssessment = assessRisk(
-    { changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) },
-    l2Rules,
-    glob,
-  );
-  const available = await resolveAvailableModelsFromCtx(ctx);
-  const { authorAgent, authorFamily } = await resolveAuthor(ctx);
-
-  const decision = decide(
-    loaded.policy,
-    {
-      event,
-      changedFiles,
-      risk: riskAssessment.tier,
-      authorAgent,
-      authorFamily,
-      available,
-      reviewState: null,
-    },
-    glob,
-  );
-
-  const oraclePick = pickOracleModel(loaded.policy, available, { authorFamily });
-  const oracleMode = resolveCrossFamilyConfig(loaded.policy).oracle;
-  const oracle = oraclePick
-    ? {
-        agent: oraclePick.agent,
-        model: oraclePick.model,
-        effort: oraclePick.effort,
-        family: oraclePick.family,
-        crossFamily: oraclePick.crossFamily,
-      }
+async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext, cmd: string, repoRootOverride?: string) {
+  const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd), envOpt = ctx.env ? { env: ctx.env } : undefined;
+  const loaded = loadPolicy(repoRoot, envOpt);
+  if (!loaded.ok) return errorOutput(cmd, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, { path: loaded.path, source: loaded.source, issues: loaded.issues });
+  const changedFiles = collectChangedFileStats(repoRoot), glob = new PicomatchGlobMatcher();
+  const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy, envOpt);
+  const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) }, loadBundledL2Rules(repoRoot), glob);
+  const available = await resolveAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
+  const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, reviewState: null }, glob);
+  const oPick = pickOracleModel(loaded.policy, available, { authorFamily });
+  const oracle = oPick
+    ? { agent: oPick.agent, model: oPick.model, effort: oPick.effort, family: oPick.family, crossFamily: oPick.crossFamily }
     : {
-        action: "no_model",
-        role: "oracle",
-        reason:
-          oracleMode === "require_cross" && authorFamily
-            ? `cross_family.oracle=require_cross，无可用跨家族 Oracle 模型（作者家族：${authorFamily}）`
-            : "候选表中无可用 Oracle 模型",
+        action: "no_model", role: "oracle",
+        reason: resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" && authorFamily
+          ? `cross_family.oracle=require_cross，无可用跨家族 Oracle 模型（作者家族：${authorFamily}）` : "候选表中无可用 Oracle 模型",
       };
-
-  const data: Record<string, unknown> = {
-    policySource: loaded.source,
-    policyPath: loaded.path,
-    policyLayers: loaded.layers,
-    fieldSources: loaded.fieldSources,
-    enforce: loaded.policy.enforce ?? true,
-    event,
-    risk: riskAssessment.tier,
-    riskRuleIds: riskAssessment.matchedRuleIds,
-    changedFilesCount: changedFiles.length,
-    totalLinesChanged: totalLinesChanged(changedFiles),
-    changedFiles: changedFiles.map((f) => f.path),
-    authorAgent,
-    authorFamily,
-    ...decisionToPayloadFields(decision),
-    oracle,
-  };
-
-  return okOutput(commandName, data, loaded.warnings);
+  return okOutput(cmd, {
+    policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
+    enforce: loaded.policy.enforce ?? true, event, risk: risk.tier, riskRuleIds: risk.matchedRuleIds,
+    changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
+    changedFiles: changedFiles.map((f) => f.path), authorAgent, authorFamily, ...decisionFields(decision), oracle,
+  }, loaded.warnings);
 }
 
-function requireEventFlag(
-  args: ParsedArgs,
-  cmd: string,
-):
-  | { readonly ok: true; readonly event: PolicyEvent }
-  | { readonly ok: false; readonly res: { readonly exitCode: number; readonly output: CliOutput } } {
+const requireEvent = (args: ParsedArgs, cmd: string) => {
   const raw = stringFlag(args.flags, "event") ?? "manual";
-  if (VALID_POLICY_EVENTS.has(raw as PolicyEvent)) return { ok: true, event: raw as PolicyEvent };
-  return {
-    ok: false,
-    res: errorOutput(
-      cmd,
-      "INVALID_EVENT",
-      `Invalid --event "${raw}". Expected one of: push, pr_create, pr_merge, manual.`,
-      2,
-    ),
-  };
-}
+  return VALID_POLICY_EVENTS.has(raw as PolicyEvent)
+    ? { ok: true as const, event: raw as PolicyEvent }
+    : { ok: false as const, res: errorOutput(cmd, "INVALID_EVENT", `Invalid --event "${raw}". Expected one of: push, pr_create, pr_merge, manual.`, 2) };
+};
 
-export async function handlePolicy(
-  args: ParsedArgs,
-  ctx: CliRuntimeContext,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const sub = args.positionals[1];
-  if (sub !== "test") {
-    return errorOutput(
-      "policy",
-      "INVALID_SUBCOMMAND",
-      `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--json]`,
-      2,
-      "owlgate policy test --json",
-    );
-  }
-  const ev = requireEventFlag(args, "policy test");
-  if (!ev.ok) return ev.res;
-  return evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"));
+  if (sub !== "test") return errorOutput("policy", "INVALID_SUBCOMMAND", `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--json]`, 2, "owlgate policy test --json");
+  const ev = requireEvent(args, "policy test");
+  return ev.ok ? evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root")) : ev.res;
 }
 
-function extractPolicyTestPayload(stdinText: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(stdinText);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const obj = parsed as Record<string, unknown>;
-    const cand =
-      obj["data"] && typeof obj["data"] === "object" && !Array.isArray(obj["data"])
-        ? (obj["data"] as Record<string, unknown>)
-        : obj;
-    return typeof cand["action"] === "string" && typeof cand["reason"] === "string" ? cand : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function handleWhy(
-  args: ParsedArgs,
-  ctx: CliRuntimeContext,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const target = args.positionals[1];
-  const stdin = ctx.stdinText?.trim();
+export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const target = args.positionals[1], stdin = ctx.stdinText?.trim();
   if (stdin) {
-    const payload = extractPolicyTestPayload(stdin);
-    if (!payload) {
-      return errorOutput(
-        "why",
-        "INVALID_POLICY_TEST_INPUT",
-        "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.",
-        2,
-      );
-    }
+    let payload: Record<string, unknown> | null = null;
+    try {
+      const p = JSON.parse(stdin) as Record<string, unknown>;
+      if (p && typeof p === "object" && !Array.isArray(p)) {
+        const cand = p["data"] && typeof p["data"] === "object" && !Array.isArray(p["data"]) ? (p["data"] as Record<string, unknown>) : p;
+        if (typeof cand["action"] === "string" && typeof cand["reason"] === "string") payload = cand;
+      }
+    } catch {}
+    if (!payload) return errorOutput("why", "INVALID_POLICY_TEST_INPUT", "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.", 2);
     return okOutput("why", { source: "policy_test_stdin", ...payload, summary: buildHumanSummary(payload) });
   }
 
   if (target) {
-    const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
-    try {
-      const found = store.findByShaOrCaseId(target);
-      if (found) {
-        const { caseRecord: c, round } = found;
-        const payload: Record<string, unknown> = {
-          source: "store",
-          caseId: c.caseId,
-          role: c.role,
-          kind: c.kind,
-          repo: c.repo,
-          branch: c.branch,
-          status: c.status,
-          round: round?.round ?? c.round,
-          headSha: round?.headSha ?? c.lastReviewedSha,
-          action: c.status,
-          ruleIndex: round?.ruleIndex ?? null,
-          reason: round?.reason ?? "",
-          ...(round?.agent ? { agent: round.agent } : {}),
-          ...(round?.model ? { model: round.model } : {}),
-          ...(round?.effort ? { effort: round.effort } : {}),
-          ...(round?.family ? { family: round.family } : {}),
-        };
-        return okOutput("why", { ...payload, summary: buildHumanSummary(payload) });
-      }
-    } finally {
-      store.close();
+    const found = withV1Store(ctx, (s) => s.findByShaOrCaseId(target));
+    if (found) {
+      const { caseRecord: c, round: r } = found;
+      const payload: Record<string, unknown> = {
+        source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status: c.status,
+        round: r?.round ?? c.round, headSha: r?.headSha ?? c.lastReviewedSha, action: c.status,
+        ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
+        ...(r?.agent ? { agent: r.agent } : {}), ...(r?.model ? { model: r.model } : {}),
+        ...(r?.effort ? { effort: r.effort } : {}), ...(r?.family ? { family: r.family } : {}),
+      };
+      return okOutput("why", { ...payload, summary: buildHumanSummary(payload) });
     }
   }
 
-  const ev = requireEventFlag(args, "why");
+  const ev = requireEvent(args, "why");
   if (!ev.ok) return ev.res;
   const evaluated = await evaluatePolicyForRepo(ev.event, ctx, "why", stringFlag(args.flags, "repo-root"));
   if (evaluated.exitCode !== 0 || !evaluated.output.data) return evaluated;
-  const warnings = target
-    ? [`未在本地台账中找到 "${target}" 的记录，已回退展示当前工作区策略评估。`]
-    : undefined;
-  return okOutput(
-    "why",
-    {
-      source: "policy_test",
-      ...(target ? { requestedRef: target } : {}),
-      ...evaluated.output.data,
-      summary: buildHumanSummary(evaluated.output.data),
-    },
-    warnings,
-  );
+  return okOutput("why", { source: "policy_test", ...(target ? { requestedRef: target } : {}), ...evaluated.output.data, summary: buildHumanSummary(evaluated.output.data) },
+    target ? [`未在本地台账中找到 "${target}" 的记录，已回退展示当前工作区策略评估。`] : undefined);
 }

@@ -1,299 +1,141 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
-import {
-  OWLGATE_REVIEW_CONTEXT,
-  resolveRepoForgePort,
-} from "../../../adapters/forge/status-port.js";
+import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
-import {
-  installPrePushHook,
-  resolveDefaultBranch,
-  resolveGitDir,
-  resolvePrimaryRepoRoot,
-  resolveRepoRoot,
-  runGit,
-} from "../../../adapters/git/index.js";
-import {
-  getOrcaVersion,
-  isOrcaVersionSupported,
-  MIN_ORCA_VERSION,
-} from "../../../adapters/orca-cli/index.js";
+import { installPrePushHook, resolveDefaultBranch, resolveGitDir, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
+import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
 import { pickModel } from "../../../kernel/policy.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
+import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { detectRedundantRepoKeys, resolveAvailableModelsFromCtx } from "./review-helpers.js";
 
 const ZERO_SHA = "0000000000000000000000000000000000000000";
-
-export interface PushRefUpdate {
-  readonly localRef: string;
-  readonly localSha: string;
-  readonly remoteRef: string;
-  readonly remoteSha: string;
-}
-
-function parsePrePushStdin(stdinText: string | undefined): readonly PushRefUpdate[] {
-  if (!stdinText) return [];
-  return stdinText
-    .split(/\r?\n/)
-    .map((l) => l.trim().split(/\s+/))
-    .filter((p) => p.length >= 4)
-    .map((p) => ({ localRef: p[0]!, localSha: p[1]!, remoteRef: p[2]!, remoteSha: p[3]! }));
-}
+export interface PushRefUpdate { readonly localRef: string; readonly localSha: string; readonly remoteRef: string; readonly remoteSha: string; }
 
 const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
   ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true }) : resolveRepoForgePort(repoRoot);
 
 export function handleCheckPush(
-  args: ParsedArgs,
-  ctx: CliRuntimeContext,
+  args: ParsedArgs, ctx: CliRuntimeContext,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  const updates = parsePrePushStdin(ctx.stdinText);
-  const nonDeleteUpdates = updates.filter((u) => u.localSha !== ZERO_SHA);
+  const updates: PushRefUpdate[] = !ctx.stdinText ? [] : ctx.stdinText.split(/\r?\n/).map((l) => l.trim().split(/\s+/))
+    .filter((p) => p.length >= 4).map((p) => ({ localRef: p[0]!, localSha: p[1]!, remoteRef: p[2]!, remoteSha: p[3]! }));
+  const nonDel = updates.filter((u) => u.localSha !== ZERO_SHA);
+  if (updates.length > 0 && nonDel.length === 0) return okOutput("check-push", { allowed: true, reason: "branch_deletion_only" });
 
-  if (updates.length > 0 && nonDeleteUpdates.length === 0) {
-    return okOutput("check-push", {
-      allowed: true,
-      reason: "branch_deletion_only",
-    });
-  }
-
-  const peelCommit = (sha: string): string | null => {
-    try {
-      return runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]);
-    } catch {
-      return null;
-    }
-  };
+  const peel = (sha: string): string | null => { try { return runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]); } catch { return null; } };
   const targetRemote = args.positionals[1]?.trim() || undefined;
-  const targets: Array<{
-    targetHeadSha?: string;
-    targetBaseSha?: string;
-    targetBranch?: string;
-    targetRemote?: string;
-    isNewRemoteRef?: boolean;
-  }> = [];
-  if (nonDeleteUpdates.length > 0) {
-    for (const u of nonDeleteUpdates) {
-      const peeledHead = peelCommit(u.localSha);
+  const targets: Array<{ targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
+  if (nonDel.length > 0) {
+    for (const u of nonDel) {
+      const peeledHead = peel(u.localSha);
       if (!peeledHead && u.localRef.startsWith("refs/tags/")) continue;
-      const targetBranch = u.localRef.startsWith("refs/heads/")
-        ? u.localRef.slice("refs/heads/".length)
-        : undefined;
+      const targetBranch = u.localRef.startsWith("refs/heads/") ? u.localRef.slice("refs/heads/".length) : undefined;
       const isNewRemoteRef = u.remoteSha === ZERO_SHA;
-      const targetBaseSha =
-        u.remoteSha && !isNewRemoteRef ? (peelCommit(u.remoteSha) ?? u.remoteSha) : undefined;
+      const targetBaseSha = u.remoteSha && !isNewRemoteRef ? (peel(u.remoteSha) ?? u.remoteSha) : undefined;
       targets.push({
-        targetHeadSha: peeledHead ?? u.localSha,
-        ...(targetBaseSha ? { targetBaseSha } : {}),
-        ...(targetBranch ? { targetBranch } : {}),
-        ...(targetRemote ? { targetRemote } : {}),
-        ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
+        targetHeadSha: peeledHead ?? u.localSha, ...(targetBaseSha ? { targetBaseSha } : {}),
+        ...(targetBranch ? { targetBranch } : {}), ...(targetRemote ? { targetRemote } : {}), ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
       });
     }
-    if (targets.length === 0) {
-      return okOutput("check-push", { allowed: true, reason: "non_commit_tags_only" });
-    }
-  } else {
-    targets.push({});
-  }
+    if (targets.length === 0) return okOutput("check-push", { allowed: true, reason: "non_commit_tags_only" });
+  } else targets.push({});
 
   const warnings: string[] = [];
   let lastGate: ReturnType<typeof evaluateLocalReviewGate> | null = null;
   for (const t of targets) {
-    const gate = evaluateLocalReviewGate({
-      repoRoot,
-      event: "push",
-      ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
-      ...(ctx.env ? { env: ctx.env } : {}),
-      ...t,
-    });
+    const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...t });
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
     if (gate.decision !== "allow") {
       const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
-      const err = errorOutput(
-        "check-push",
-        "UNREVIEWED_HEAD",
-        msg,
-        1,
-        'owlgate review --skip --reason "<原因>"',
-        {
-          ...(gate.headSha ? { headSha: gate.headSha } : {}),
-          ...(warnings.length > 0 ? { warnings } : {}),
-          elapsedMs: gate.elapsedMs,
-        },
-      );
       return {
-        ...err,
+        ...errorOutput("check-push", "UNREVIEWED_HEAD", msg, 1, 'owlgate review --skip --reason "<原因>"', {
+          ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs,
+        }),
         plainText: `${[...warnings, msg].join("\n")}\n`,
       };
     }
     lastGate = gate;
   }
-
   const gate = lastGate!;
-  const ok = okOutput(
-    "check-push",
-    {
-      allowed: true,
-      reason: gate.reason,
-      ...(gate.headSha ? { headSha: gate.headSha } : {}),
-      ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
-      ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
-      elapsedMs: gate.elapsedMs,
-    },
-    warnings,
-  );
-  return {
-    ...ok,
-    ...(warnings.length > 0 ? { plainText: `${warnings.join("\n")}\n` } : {}),
-  };
+  const ok = okOutput("check-push", {
+    allowed: true, reason: gate.reason, ...(gate.headSha ? { headSha: gate.headSha } : {}),
+    ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
+    ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}), elapsedMs: gate.elapsedMs,
+  }, warnings);
+  return { ...ok, ...(warnings.length ? { plainText: `${warnings.join("\n")}\n` } : {}) };
 }
 
-function buildMinimalRepoOverlayTemplate(): string {
-  return [
-    "# OwlGate repository policy overlay.",
-    "# Unset fields inherit from global (~/.config/owlgate/policy.yaml) and built-in defaults.",
-    "# Run `owlgate config show` to inspect merged values and field sources.",
-    "version: 1",
-    "",
-  ].join("\n");
-}
-
-export async function handleV1Init(
-  args: ParsedArgs,
-  ctx: CliRuntimeContext,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  const defaultBranch = resolveDefaultBranch(repoRoot);
-  const ownPolicyPath = join(repoRoot, POLICY_REL_PATH);
-  const primaryRoot = resolvePrimaryRepoRoot(repoRoot);
-  const primaryPolicyPath = primaryRoot ? join(primaryRoot, POLICY_REL_PATH) : null;
-  let policyPath = ownPolicyPath;
-  let policyCreated = false;
+  const defaultBranch = resolveDefaultBranch(repoRoot), ownPath = join(repoRoot, POLICY_REL_PATH);
+  const primaryRoot = resolvePrimaryRepoRoot(repoRoot), primaryPath = primaryRoot ? join(primaryRoot, POLICY_REL_PATH) : null;
+  let policyPath = ownPath, policyCreated = false;
   const warnings: string[] = [];
 
-  if (!existsSync(ownPolicyPath)) {
-    if (primaryPolicyPath && existsSync(primaryPolicyPath)) {
-      policyPath = primaryPolicyPath;
-      warnings.push(
-        `已在主仓检测到策略文件 ${primaryPolicyPath}，当前工作树自动继承；如需本分支独立覆盖，请手动创建 ${ownPolicyPath}。`,
-      );
+  if (!existsSync(ownPath)) {
+    if (primaryPath && existsSync(primaryPath)) {
+      policyPath = primaryPath;
+      warnings.push(`已在主仓检测到策略文件 ${primaryPath}，当前工作树自动继承；如需本分支独立覆盖，请手动创建 ${ownPath}。`);
     } else {
       mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
-      writeFileSync(ownPolicyPath, buildMinimalRepoOverlayTemplate(), "utf8");
+      writeFileSync(ownPath, "# OwlGate repository policy overlay.\n# Unset fields inherit from global (~/.config/owlgate/policy.yaml) and built-in defaults.\n# Run `owlgate config show` to inspect merged values and field sources.\nversion: 1\n", "utf8");
       policyCreated = true;
     }
   }
 
-  const hook = installPrePushHook(repoRoot);
-  const forgeRes = await resolveForge(repoRoot, ctx);
+  const hook = installPrePushHook(repoRoot), forgeRes = await resolveForge(repoRoot, ctx);
   const reqStatus = await forgeRes.forge.requireStatus(defaultBranch, OWLGATE_REVIEW_CONTEXT);
   if (!reqStatus.configured && reqStatus.manualSteps.length > 0) warnings.push(...reqStatus.manualSteps);
-  return okOutput(
-    "init",
-    {
-      repoRoot,
-      defaultBranch,
-      policyPath,
-      policyCreated,
-      prePushHook: hook,
-      forgeKind: forgeRes.forge.kind,
-      requiredStatusContext: OWLGATE_REVIEW_CONTEXT,
-      requiredStatusConfigured: reqStatus.configured,
-      manualSteps: reqStatus.manualSteps,
-    },
-    warnings,
-  );
+  return okOutput("init", {
+    repoRoot, defaultBranch, policyPath, policyCreated, prePushHook: hook, forgeKind: forgeRes.forge.kind,
+    requiredStatusContext: OWLGATE_REVIEW_CONTEXT, requiredStatusConfigured: reqStatus.configured, manualSteps: reqStatus.manualSteps,
+  }, warnings);
 }
 
-export async function handleV1Doctor(
-  args: ParsedArgs,
-  ctx: CliRuntimeContext,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  const warnings: string[] = [];
-  const checks: Record<string, unknown> = {};
+  const warnings: string[] = [], checks: Record<string, unknown> = {};
 
   const orcaVersion = ctx.orca?.version ? await ctx.orca.version() : getOrcaVersion();
   const orcaOk = Boolean(orcaVersion && isOrcaVersionSupported(orcaVersion));
   checks["orca"] = { version: orcaVersion, minimum: MIN_ORCA_VERSION, ok: orcaOk };
-  if (!orcaOk) {
-    warnings.push(`Orca CLI >= ${MIN_ORCA_VERSION} is required (detected: ${orcaVersion ?? "none"}).`);
-  }
+  if (!orcaOk) warnings.push(`Orca CLI >= ${MIN_ORCA_VERSION} is required (detected: ${orcaVersion ?? "none"}).`);
 
   const inOrcaTerminal = Boolean(process.env["ORCA_TERMINAL_HANDLE"]?.trim());
   checks["orcaTerminal"] = { active: inOrcaTerminal };
-  if (!inOrcaTerminal) {
-    warnings.push(
-      "ORCA_TERMINAL_HANDLE is not set: `owlgate review` must run inside an Orca terminal (or pass `--from <handle>`).",
-    );
-  }
+  if (!inOrcaTerminal) warnings.push("ORCA_TERMINAL_HANDLE is not set: `owlgate review` must run inside an Orca terminal (or pass `--from <handle>`).");
 
-  const loadedPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
-  checks["policy"] = loadedPolicy.ok
-    ? {
-        ok: true,
-        source: loadedPolicy.source,
-        path: loadedPolicy.path,
-        layers: loadedPolicy.layers,
-        enforce: loadedPolicy.policy.enforce ?? true,
-      }
-    : { ok: false, path: loadedPolicy.path, error: loadedPolicy.error };
-  if (!loadedPolicy.ok) {
-    warnings.push(loadedPolicy.error);
-  } else {
-    warnings.push(...loadedPolicy.warnings);
-    const redundant = detectRedundantRepoKeys(repoRoot, loadedPolicy.layers, ctx.env);
-    if (redundant.length > 0) {
-      warnings.push(
-        `Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`,
-      );
-    }
+  const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
+  checks["policy"] = loaded.ok
+    ? { ok: true, source: loaded.source, path: loaded.path, layers: loaded.layers, enforce: loaded.policy.enforce ?? true }
+    : { ok: false, path: loaded.path, error: loaded.error };
+  if (!loaded.ok) warnings.push(loaded.error);
+  else {
+    warnings.push(...loaded.warnings);
+    const redundant = detectRedundantRepoKeys(repoRoot, loaded.layers, ctx.env);
+    if (redundant.length) warnings.push(`Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`);
   }
 
   const available = await resolveAvailableModelsFromCtx(ctx);
-
-  if (loadedPolicy.ok) {
-    const oraclePick = pickModel(loadedPolicy.policy.roles.oracle, available, null, "xhigh");
-    const reviewerPick = pickModel(loadedPolicy.policy.roles.reviewer, available, null, "high");
-    checks["models"] = {
-      availableCount: available.length,
-      oracleAvailable: Boolean(oraclePick),
-      reviewerAvailable: Boolean(reviewerPick),
-    };
+  if (loaded.ok) {
+    const oraclePick = pickModel(loaded.policy.roles.oracle, available, null, "xhigh");
+    const reviewerPick = pickModel(loaded.policy.roles.reviewer, available, null, "high");
+    checks["models"] = { availableCount: available.length, oracleAvailable: Boolean(oraclePick), reviewerAvailable: Boolean(reviewerPick) };
     if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
     if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
-
-    const primaryReviewerEffort =
-      loadedPolicy.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";
-    const effortOverrides: string[] = [];
-    loadedPolicy.policy.rules.forEach((rule, idx) => {
-      if (rule.then.action === "review" && rule.then.effort && rule.then.effort !== primaryReviewerEffort) {
-        effortOverrides.push(`#${idx}(${rule.then.effort})`);
-      }
-    });
-    if (effortOverrides.length > 0) {
-      warnings.push(
-        `Policy rules ${effortOverrides.join(", ")} in ${loadedPolicy.path} override Reviewer candidate effort (${primaryReviewerEffort}); remove rule-level \`effort\` to follow the model effort setting.`,
-      );
-    }
+    const primaryEffort = loaded.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";
+    const overrides = loaded.policy.rules.map((r, i) => (r.then.action === "review" && r.then.effort && r.then.effort !== primaryEffort ? `#${i}(${r.then.effort})` : null)).filter(Boolean);
+    if (overrides.length) warnings.push(`Policy rules ${overrides.join(", ")} in ${loaded.path} override Reviewer candidate effort (${primaryEffort}); remove rule-level \`effort\` to follow the model effort setting.`);
   }
 
   const forgeRes = await resolveForge(repoRoot, ctx);
-  checks["forge"] = {
-    kind: forgeRes.forge.kind,
-    hasToken: forgeRes.hasToken,
-    softOnly: forgeRes.forge.kind === "generic-git",
-  };
-  if (forgeRes.forge.kind === "generic-git") {
-    warnings.push("纯 git 远端（generic-git）不支持平台必需状态检查，只能软拦截（依赖本地 pre-push）。");
-  } else if (!forgeRes.hasToken) {
-    warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
-  }
+  checks["forge"] = { kind: forgeRes.forge.kind, hasToken: forgeRes.hasToken, softOnly: forgeRes.forge.kind === "generic-git" };
+  if (forgeRes.forge.kind === "generic-git") warnings.push("纯 git 远端（generic-git）不支持平台必需状态检查，只能软拦截（依赖本地 pre-push）。");
+  else if (!forgeRes.hasToken) warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
 
   const hookPath = join(resolveGitDir(repoRoot), "hooks", "pre-push");
   const hookInstalled = existsSync(hookPath) && readFileSync(hookPath, "utf8").includes("owlgate check-push");
