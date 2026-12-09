@@ -13323,6 +13323,43 @@ function canCarryForwardCleanSync(input) {
   }
   return { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
 }
+function evaluateMergeTreeCleanSync(input) {
+  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  const prev = partitionRawEntries(input.prevRaw);
+  const curr = partitionRawEntries(input.currRaw);
+  const postMerge = partitionRawEntries(input.postMergeDiffRaw);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normalizeComparePath(e.path)));
+  const sc = curr.source.size;
+  if (sc === 0 || prev.source.size === 0) {
+    return { ok: false, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
+  }
+  for (const rawPath of input.conflictedPaths) {
+    const p = normalizeComparePath(rawPath);
+    if (p && !isGeneratedArtifactPath(p)) {
+      return { ok: false, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
+    }
+  }
+  for (const [p] of postMerge.source) {
+    return { ok: false, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  }
+  for (const [p] of postMerge.gen) {
+    if (!upstreamPaths.has(p)) {
+      return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
+    }
+  }
+  for (const [label, left, right] of [
+    ["unexpected_generated_change", curr.gen, prev.gen],
+    ["unexpected_generated_removal", prev.gen, curr.gen]
+  ]) {
+    for (const [p, entry] of left) {
+      const other = right.get(p);
+      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) {
+        return { ok: false, reason: `${label}:${p}`, sourceFileCount: sc };
+      }
+    }
+  }
+  return { ok: true, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
+}
 
 // src/kernel/index.ts
 var PROTOCOL_VERSION = 1;
@@ -14033,7 +14070,7 @@ import { homedir as homedir3 } from "node:os";
 import { join as join6, posix, win32 } from "node:path";
 
 // src/adapters/git/index.ts
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync as chmodSync2, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, realpathSync as realpathSync4, statSync as statSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { basename as basename2, dirname as dirname4, join as join4, resolve as resolve2 } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -14271,6 +14308,36 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 }
 function isCommitAncestor(repoRoot, ancestorRef, descendantRef) {
   return tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
+}
+function localBranchExists(repoRoot, branch) {
+  if (!branch || branch === "HEAD") return false;
+  const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+    cwd: repoRoot,
+    stdio: "ignore"
+  });
+  return !res.error && res.status === 0;
+}
+function tryGetCommitMergeBase(repoRoot, commitA, commitB) {
+  return tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
+}
+function runMergeTreeWriteTree(repoRoot, branch1, branch2) {
+  const res = spawnSync(
+    "git",
+    ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+      stdio: ["ignore", "pipe", "pipe"]
+    }
+  );
+  if (res.error || res.status !== 0 && res.status !== 1) return { ok: false };
+  const stdout = typeof res.stdout === "string" ? res.stdout : "";
+  const tokens = stdout.split("\0");
+  const treeOid = tokens[0]?.trim() ?? "";
+  if (!/^[0-9a-f]{40,64}$/i.test(treeOid)) return { ok: false };
+  const conflictedPaths = res.status === 1 ? tokens.slice(1).filter((p) => p.length > 0) : [];
+  return { ok: true, treeOid, conflictedPaths };
 }
 function pickPreferredLocalOrRemote(repoRoot, localSha, remoteSha, localVal, remoteVal) {
   if (localSha === remoteSha) return localVal;
@@ -14748,7 +14815,7 @@ function loadBundledL2Rules(repoRoot) {
 }
 
 // src/adapters/orca-cli/index.ts
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync6 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join7 } from "node:path";
@@ -14797,7 +14864,7 @@ function resolveOrcaCliBin(platform = process.platform, homeDir = homedir4()) {
   return candidates.find((p) => existsSync6(p)) ?? "orca";
 }
 function defaultOrcaExec(args) {
-  const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
+  const res = spawnSync2(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
   if (res.status !== 0 || !res.stdout) return null;
   return res.stdout.trim();
 }
@@ -16009,6 +16076,18 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
 }
 
 // src/apps/shared/clean-sync.ts
+function isRenamedWorktreeLineage(repoRoot, candidate, headSha) {
+  if (!headSha || !candidate.branch || candidate.branch === "HEAD" || !candidate.lastReviewedSha) return false;
+  return !localBranchExists(repoRoot, candidate.branch) && isCommitAncestor(repoRoot, candidate.lastReviewedSha, headSha);
+}
+var isEffectiveReviewCase = (c) => !(c.status === "error" && !c.lastReviewedSha);
+function findEffectiveLatestReviewCase(store, repoRoot, query) {
+  const byBranch = store.listCases({ role: "reviewer", kind: "review", repo: query.repo, branch: query.branch, limit: 10 }).find(isEffectiveReviewCase) ?? null;
+  if (byBranch) return byBranch;
+  if (!query.worktreePath) return null;
+  const byWt = store.listCases({ role: "reviewer", kind: "review", repo: query.repo, worktreePath: query.worktreePath, limit: 10 }).find(isEffectiveReviewCase) ?? null;
+  return byWt && isRenamedWorktreeLineage(repoRoot, byWt, query.headSha) ? byWt : null;
+}
 function parseRawDiffZ(raw) {
   if (!raw) return [];
   const tokens = raw.split("\0");
@@ -16046,11 +16125,11 @@ function findCleanSyncPassedCase(input) {
     if (input.riskTier === "L2" || input.usedRollingParentFallback || input.hasExplicitBase || !input.branch || input.branch === "HEAD") {
       return null;
     }
-    const latest = input.store.findLatestCase({
-      role: "reviewer",
-      kind: "review",
+    const latest = findEffectiveLatestReviewCase(input.store, input.repoRoot, {
       repo: input.repo,
-      branch: input.branch
+      branch: input.branch,
+      ...input.worktreePath ? { worktreePath: input.worktreePath } : {},
+      headSha: input.headSha
     });
     if (!latest || latest.status !== "pass" || !latest.baseSha || !latest.lastReviewedSha || latest.lastReviewedSha === input.headSha) {
       return null;
@@ -16060,15 +16139,36 @@ function findCleanSyncPassedCase(input) {
     }
     const gitDiff = (flags, a, b) => runGitRaw(input.repoRoot, ["diff", "--no-renames", "--no-ext-diff", ...flags, a, b]);
     const rawDiff = (a, b) => parseRawDiffZ(gitDiff(["--raw", "-z"], a, b));
+    const prevRaw = rawDiff(latest.baseSha, latest.lastReviewedSha);
+    const currRaw = rawDiff(input.baseSha, input.headSha);
+    const upstreamRaw = latest.baseSha === input.baseSha ? [] : rawDiff(latest.baseSha, input.baseSha);
+    if (latest.baseSha !== input.baseSha && isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha) && tryGetCommitMergeBase(input.repoRoot, latest.lastReviewedSha, input.baseSha) === latest.baseSha) {
+      const mt = runMergeTreeWriteTree(input.repoRoot, latest.lastReviewedSha, input.baseSha);
+      if (mt.ok) {
+        const mtCheck = evaluateMergeTreeCleanSync({
+          prevRaw,
+          currRaw,
+          upstreamRaw,
+          conflictedPaths: mt.conflictedPaths,
+          postMergeDiffRaw: rawDiff(mt.treeOid, input.headSha)
+        });
+        if (mtCheck.ok) {
+          return { passedCase: latest, sourceFileCount: mtCheck.sourceFileCount, reason: mtCheck.reason };
+        }
+        if (mtCheck.reason !== "generated_only_requires_blob_check") {
+          return null;
+        }
+      }
+    }
     const binPaths = (a, b) => parseBinaryPathsFromNumstatZ(gitDiff(["-z", "--numstat"], a, b));
     const binaryPaths = /* @__PURE__ */ new Set([
       ...binPaths(latest.baseSha, latest.lastReviewedSha),
       ...binPaths(input.baseSha, input.headSha)
     ]);
     const check = canCarryForwardCleanSync({
-      prevRaw: rawDiff(latest.baseSha, latest.lastReviewedSha),
-      currRaw: rawDiff(input.baseSha, input.headSha),
-      upstreamRaw: latest.baseSha === input.baseSha ? [] : rawDiff(latest.baseSha, input.baseSha),
+      prevRaw,
+      currRaw,
+      upstreamRaw,
       prevUnifiedDiff: gitDiff(["-U3"], latest.baseSha, latest.lastReviewedSha),
       currUnifiedDiff: gitDiff(["-U3"], input.baseSha, input.headSha),
       binaryPaths
@@ -16298,6 +16398,7 @@ function evaluateLocalReviewGate(input) {
             store: st1,
             repo,
             branch,
+            worktreePath: normalizeWorktreePath(repoRoot),
             baseSha: carryBase.baseSha,
             headSha,
             riskTier: carryRiskTier,

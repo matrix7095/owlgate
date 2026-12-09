@@ -36,7 +36,12 @@ import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/for
 import type { CaseRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { findCleanSyncPassedCase } from "../../shared/clean-sync.js";
+import {
+  computeIncrementalDeltaSinceReviewed,
+  findCleanSyncPassedCase,
+  findEffectiveLatestReviewCase,
+  isRenamedWorktreeLineage,
+} from "../../shared/clean-sync.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
@@ -87,9 +92,13 @@ function failReview(
 
 function collectBranchOverruledContext(
   store: SqliteV1Store,
+  repoRoot: string,
   repo: string,
   branch: string,
+  worktreePath: string,
   baseSha: string,
+  headSha: string,
+  hasExplicitBase: boolean,
   reusableCaseId: string | null,
   changedPathSet: ReadonlySet<string>,
 ): {
@@ -125,15 +134,29 @@ function collectBranchOverruledContext(
       pushFinding(ctx);
     }
   }
-  const branchCases = store.listCases({
+  const byBranch = store.listCases({
     role: "reviewer",
     kind: "review",
     repo,
     branch,
     limit: MAX_BRANCH_CASES_FOR_OVERRULED,
   });
+  const seenCaseIds = new Set(byBranch.map((c) => c.caseId));
+  const renamedWtCases = store
+    .listCases({
+      role: "reviewer",
+      kind: "review",
+      repo,
+      worktreePath,
+      limit: MAX_BRANCH_CASES_FOR_OVERRULED,
+    })
+    .filter((c) => !seenCaseIds.has(c.caseId) && isRenamedWorktreeLineage(repoRoot, c, headSha));
+  const branchCases = [...byBranch, ...renamedWtCases];
   for (const prevCase of branchCases) {
-    if (prevCase.caseId === reusableCaseId || prevCase.baseSha !== baseSha) continue;
+    const sameOrAncestorBase =
+      prevCase.baseSha === baseSha ||
+      (!hasExplicitBase && Boolean(prevCase.baseSha && isCommitAncestor(repoRoot, prevCase.baseSha, baseSha)));
+    if (prevCase.caseId === reusableCaseId || !sameOrAncestorBase) continue;
     const updatedMs = Date.parse(prevCase.updatedAt);
     if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) continue;
     for (const f of store.listFindings(prevCase.caseId, "overruled")) {
@@ -359,7 +382,12 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       return failReview("INVALID_TIMEOUT", `Invalid --timeout "${timeoutRaw ?? ""}".`, 2);
     }
 
-    const latestBranchCase = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+    const latestBranchCase = findEffectiveLatestReviewCase(store, repoRoot, {
+      repo,
+      branch,
+      worktreePath,
+      headSha,
+    });
     const hasExplicitBase = Boolean(explicitBase);
     let reusableCase: CaseRecord | null = null;
     let baseSha = resolvedBaseSha;
@@ -368,13 +396,12 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         reusableCase = latestBranchCase;
       } else if (
         !hasExplicitBase &&
-        usedRollingParentFallback &&
         latestBranchCase.lastReviewedSha &&
         isCommitAncestor(repoRoot, latestBranchCase.baseSha, resolvedBaseSha) &&
         isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)
       ) {
         reusableCase = latestBranchCase;
-        baseSha = latestBranchCase.baseSha;
+        baseSha = usedRollingParentFallback ? latestBranchCase.baseSha : resolvedBaseSha;
       }
     }
     if (latestBranchCase?.status === "block" && !reusableCase) {
@@ -529,6 +556,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         store,
         repo,
         branch,
+        worktreePath,
         baseSha,
         headSha,
         riskTier: riskAssessment.tier,
@@ -608,13 +636,22 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const activePrior = allReusable.filter((f) => f.status === "open" || f.status === "upheld");
     const { overruledContext, caseOverruledIds, caseOverruledById } = collectBranchOverruledContext(
       store,
+      repoRoot,
       repo,
       branch,
+      worktreePath,
       baseSha,
+      headSha,
+      hasExplicitBase,
       reusableCase?.caseId ?? null,
       changedPathSet,
     );
-    const approvedPlan = store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" });
+    const approvedPlan =
+      store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
+      store
+        .listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 })
+        .find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ??
+      null;
     const planAdvisoryWatchpoints = approvedPlan
       ? store
           .listFindings(approvedPlan.caseId, "open")
@@ -689,17 +726,71 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const stateDir = ctx.stateDir ?? defaultV1StateDir();
     const template = loadReviewerPromptTemplate(repoRoot);
     let initialDiff: string | null = null;
-    if (!reusableCase) {
+    let incrementalDiff: string | null = null;
+    let incrementalChangedFiles: readonly string[] = [];
+    let incrementalScope = false;
+    let effectiveLastReviewedSha: string | null = reusableCase?.lastReviewedSha ?? null;
+
+    if (reusableCase) {
+      const hasInc = Boolean(reusableCase.lastReviewedSha && reusableCase.lastReviewedSha !== headSha);
+      if (hasInc && reusableCase.lastReviewedSha) {
+        if (reusableCase.baseSha && reusableCase.baseSha !== baseSha) {
+          const delta = computeIncrementalDeltaSinceReviewed(
+            repoRoot,
+            reusableCase.baseSha,
+            reusableCase.lastReviewedSha,
+            baseSha,
+            headSha,
+          );
+          if (delta.ok) {
+            incrementalDiff = delta.diff;
+            incrementalChangedFiles = delta.nonGeneratedFiles;
+          } else {
+            incrementalDiff = runPinnedUnifiedDiff(repoRoot, reusableCase.lastReviewedSha, headSha);
+            incrementalChangedFiles = collectRangeChangedFiles(repoRoot, reusableCase.lastReviewedSha, headSha).map(
+              (f) => f.path,
+            );
+          }
+        } else {
+          incrementalDiff = runPinnedUnifiedDiff(repoRoot, reusableCase.lastReviewedSha, headSha);
+          incrementalChangedFiles = collectRangeChangedFiles(repoRoot, reusableCase.lastReviewedSha, headSha).map(
+            (f) => f.path,
+          );
+        }
+      }
+    } else if (
+      !forceReview &&
+      !hasExplicitBase &&
+      !usedRollingParentFallback &&
+      riskAssessment.tier !== "L2" &&
+      latestBranchCase?.status === "pass" &&
+      latestBranchCase.baseSha &&
+      latestBranchCase.lastReviewedSha &&
+      latestBranchCase.lastReviewedSha !== headSha &&
+      isCommitAncestor(repoRoot, latestBranchCase.baseSha, baseSha) &&
+      isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)
+    ) {
+      const delta = computeIncrementalDeltaSinceReviewed(
+        repoRoot,
+        latestBranchCase.baseSha,
+        latestBranchCase.lastReviewedSha,
+        baseSha,
+        headSha,
+      );
+      if (delta.ok && delta.nonGeneratedFiles.length > 0 && delta.diff.trim().length > 0) {
+        incrementalScope = true;
+        effectiveLastReviewedSha = latestBranchCase.lastReviewedSha;
+        incrementalDiff = delta.diff;
+        incrementalChangedFiles = delta.nonGeneratedFiles;
+      }
+    }
+
+    if (!reusableCase && !incrementalScope) {
       try {
         initialDiff = runPinnedUnifiedDiff(repoRoot, baseSha, headSha);
       } catch {
       }
     }
-    const hasInc = Boolean(reusableCase?.lastReviewedSha && reusableCase.lastReviewedSha !== headSha);
-    const incrementalDiff = hasInc ? runPinnedUnifiedDiff(repoRoot, reusableCase!.lastReviewedSha!, headSha) : null;
-    const incrementalChangedFiles = hasInc
-      ? collectRangeChangedFiles(repoRoot, reusableCase!.lastReviewedSha!, headSha).map((f) => f.path)
-      : [];
     const priorOpenBlockers = activePrior
       .filter((f) => f.severity === "blocker")
       .map((f) => ({
@@ -776,9 +867,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           round,
           baseSha,
           headSha,
-          lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
+          lastReviewedSha: effectiveLastReviewedSha,
+          ...(incrementalScope ? { incrementalScope: true } : {}),
           changedFiles: changedPaths,
-          ...(reusableCase?.lastReviewedSha ? { incrementalChangedFiles } : {}),
+          ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}),
           conclusionPath,
           approvedPlanPath: caseBaseRecord.planPath,
           ...(planAdvisoryWatchpoints.length > 0 ? { planAdvisoryWatchpoints } : {}),
@@ -799,7 +891,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     if (!session.ok) {
       const endIso = new Date().toISOString();
       if (session.kind === "dispatch_failed") {
-        store.upsertCase({ ...caseBaseRecord, status: "error", updatedAt: endIso });
+        store.upsertCase(
+          reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: "error", updatedAt: endIso },
+        );
         return failReview(
           "ORCA_DISPATCH_FAILED",
           session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`,
@@ -856,7 +950,11 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] },
         },
       }[session.kind];
-      store.upsertCase({ ...caseBaseRecord, status: failSpec.status, updatedAt: endIso });
+      store.upsertCase(
+        reusableCase && session.kind === "timeout"
+          ? { ...reusableCase, updatedAt: endIso }
+          : { ...caseBaseRecord, status: failSpec.status, updatedAt: endIso },
+      );
       store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: failSpec.reason });
       if (failSpec.close) {
         const settled = session.kind === "invalid";
@@ -880,14 +978,15 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }
 
     const activeTerminal = session.terminalHandle;
-    const sameReviewedSha = reusableCase?.lastReviewedSha === headSha;
+    const sameReviewedSha = effectiveLastReviewedSha === headSha;
     const filtered = filterAlreadyOverruledFindings(session.conclusion, caseOverruledIds, priorOpenBlockers, {
       sameReviewedSha,
       overruledById: caseOverruledById,
     });
     const frozen = enforceRoundConvergenceFreeze(filtered.conclusion, {
       round,
-      lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
+      lastReviewedSha: effectiveLastReviewedSha,
+      ...(incrementalScope ? { incrementalScope: true } : {}),
       sameReviewedSha,
       incrementalDiff,
       incrementalChangedFiles,

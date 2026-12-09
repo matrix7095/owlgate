@@ -1342,4 +1342,207 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+
+  it("returns idempotent APPROVE on unchanged approved plans, continues plan rounds across renamed branches while blocking sibling-branch leakage, and filters generated bundles from arbitration diffs", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "owlgate-oracle-mw-"));
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-oracle-mw-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    const globalPolicyPath = join(stateDir, "global-policy.yaml");
+
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+      writeFileSync(join(repo, "src.ts"), "export const x = 1;\n", "utf8");
+      writeFileSync(join(repo, "app.bundle.mjs"), "const BUNDLE_MARKER = 'base';\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "-b", "matrix7095/orca-fish"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(join(repo, "src.ts"), "export const x = 2;\n", "utf8");
+      writeFileSync(join(repo, "app.bundle.mjs"), `${"const BUNDLE_NOISE = 1;\n".repeat(100)}`, "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "feat change"], { cwd: repo, stdio: "ignore" });
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      let mode: "plan_revise" | "plan_approve" | "arb_overrule" = "plan_revise";
+      const startSpecs: string[] = [];
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [{ id: "claude", name: "Claude" }],
+        listModels: async () => [{ agent: "claude", model: "claude-opus-5-5", family: "anthropic" }],
+        listAgents: async () => [],
+        showTerminal: async () => ({ handle: "term_o", status: "open", paneKey: "p1" }),
+        closeTerminal: async (handle) => ({ ok: true, handle }),
+        workerRead: async (req) => ({
+          ok: true,
+          dispatchId: req.dispatchId,
+          workerState: "succeeded",
+          dispatchState: "completed",
+          activity: "done",
+          outcome: "succeeded",
+          attention: [],
+        }),
+        workerStart: async (req) => {
+          const spec = readFileSync(req.specPath, "utf8");
+          startSpecs.push(spec);
+          const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+          if (mode === "plan_revise") {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                kind: "plan",
+                result: "REVISE",
+                findings: [
+                  {
+                    id: "P1",
+                    severity: "blocker",
+                    section: "1. Design",
+                    claim: "Clarify rollback step",
+                    acceptance_criteria: "Document rollback step in section 1.",
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+          } else if (mode === "plan_approve") {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                kind: "plan",
+                result: "APPROVE",
+                findings: [],
+                resolved_prior_ids: ["P1"],
+              }),
+              "utf8",
+            );
+          } else {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                kind: "arbitrate",
+                result: "RULED",
+                rulings: [{ finding_id: "F1", ruling: "overruled", reason: "Source diff is sound." }],
+              }),
+              "utf8",
+            );
+          }
+          return {
+            ok: true,
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: "run_o",
+            taskId: `t_${startSpecs.length}`,
+            dispatchId: `d_${startSpecs.length}`,
+            terminal: "term_o",
+            notes: [],
+          };
+        },
+      };
+      const fakeForge: ForgePort = {
+        kind: "github",
+        setCommitStatus: async () => ({ ok: true, state: "success", context: "owlgate/review" }),
+        getCommitStatus: async () => null,
+        requireStatus: async () => ({ configured: true, manualSteps: [] }),
+        getPullRequest: async () => null,
+      };
+      const ctx = {
+        cwd: repo,
+        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath },
+        v1DbPath: dbPath,
+        stateDir,
+        pollIntervalMs: 5,
+        orca: fakeOrca,
+        forge: fakeForge,
+      };
+
+      const planFile = join(stateDir, "multi-wt-plan.md");
+      writeFileSync(planFile, "# Plan\n## 1. Design\nInitial.\n", "utf8");
+
+      mode = "plan_revise";
+      const r1 = await runCli(["oracle", "plan", planFile, "--json"], ctx);
+      expect(r1.exitCode).toBe(1);
+      const caseId = String(r1.output.data?.["caseId"]);
+      expect(startSpecs.length).toBe(1);
+
+      execFileSync("git", ["checkout", "-b", "matrix7095/sibling-other"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(planFile, "# Plan\n## 1. Design\nSibling edit.\n", "utf8");
+      mode = "plan_approve";
+      const sibPlan = await runCli(["oracle", "plan", planFile, "--json"], ctx);
+      expect(sibPlan.exitCode).toBe(0);
+      expect(sibPlan.output.data?.["caseId"]).not.toBe(caseId);
+      expect(sibPlan.output.data?.["round"]).toBe(1);
+      expect(startSpecs.length).toBe(2);
+
+      execFileSync("git", ["checkout", "matrix7095/orca-fish"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["branch", "-m", "matrix7095/orca-fish", "matrix7095/renamed-topic"], { cwd: repo });
+      writeFileSync(planFile, "# Plan\n## 1. Design\nAdded rollback step.\n", "utf8");
+      mode = "plan_approve";
+      const r2 = await runCli(["oracle", "plan", planFile, "--json"], ctx);
+      expect(r2.exitCode).toBe(0);
+      expect(r2.output.data?.["caseId"]).toBe(caseId);
+      expect(r2.output.data?.["round"]).toBe(2);
+      expect(startSpecs.length).toBe(3);
+
+      const cached = await runCli(["oracle", "plan", planFile, "--json"], ctx);
+      expect(cached.exitCode).toBe(0);
+      expect(cached.output.data?.["caseId"]).toBe(caseId);
+      expect(cached.output.data?.["alreadyApproved"]).toBe(true);
+      expect(startSpecs.length).toBe(3);
+
+      const forced = await runCli(["oracle", "plan", planFile, "--force", "--json"], ctx);
+      expect(forced.exitCode).toBe(0);
+      expect(forced.output.data?.["alreadyApproved"]).toBeUndefined();
+      expect(startSpecs.length).toBe(4);
+
+      const arbStore = new SqliteV1Store(dbPath);
+      try {
+        const slug = `local/${repo.split("/").pop() ?? "repo"}`;
+        arbStore.upsertCase({
+          caseId: "rev-arb-filter",
+          role: "reviewer",
+          kind: "review",
+          repo: slug,
+          branch: "matrix7095/renamed-topic",
+          worktreePath: repo,
+          status: "block",
+          round: 1,
+          baseSha,
+          lastReviewedSha: headSha,
+          planPath: null,
+          planHash: null,
+          createdAt: "2026-12-08T01:00:00Z",
+          updatedAt: "2026-12-08T01:00:00Z",
+        });
+        arbStore.upsertFinding({
+          caseId: "rev-arb-filter",
+          findingId: "F1",
+          firstRound: 1,
+          lastRound: 1,
+          severity: "blocker",
+          file: "src.ts",
+          line: 1,
+          claim: "Check x value",
+          acceptanceCriteria: "Verify x.",
+          status: "open",
+          dispute: "x = 2 is expected",
+          rulingReason: null,
+        });
+      } finally {
+        arbStore.close();
+      }
+      mode = "arb_overrule";
+      const arb = await runCli(["oracle", "arbitrate", "rev-arb-filter", "--json"], ctx);
+      expect(arb.exitCode).toBe(0);
+      const arbSpec = startSpecs[startSpecs.length - 1]!;
+      expect(arbSpec).toContain("export const x = 2;");
+      expect(arbSpec).not.toContain("BUNDLE_NOISE");
+      expect(arbSpec).toContain("Omitted generated artifact diff(s): app.bundle.mjs");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
 });

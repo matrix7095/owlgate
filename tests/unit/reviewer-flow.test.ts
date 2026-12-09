@@ -1977,11 +1977,12 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       reviewCall = 2;
       const rFeatAfterMerge = await runCli(["review", "--json"], ctx);
       expect(rFeatAfterMerge.exitCode).toBe(0);
-      expect(String(rFeatAfterMerge.output.data?.["caseId"])).not.toBe(featCaseId);
+      expect(String(rFeatAfterMerge.output.data?.["caseId"])).toBe(featCaseId);
+      expect(rFeatAfterMerge.output.data?.["round"]).toBe(2);
       expect(reviewSpecs[reviewSpecs.length - 1]).toContain(`base_sha: \`${updatedMainSha}\``);
       expect(reviewSpecs[reviewSpecs.length - 1]).not.toContain("`upstream.ts`");
 
-      const staleArb = await runCli(["oracle", "arbitrate", featCaseId, "--json"], ctx);
+      const staleArb = await runCli(["oracle", "arbitrate", blockedCaseId, "--json"], ctx);
       expect(staleArb.exitCode).toBe(2);
       expect(staleArb.output.error?.message).toContain("superseded");
 
@@ -2206,4 +2207,282 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+
+  it("preserves block continuity and overruled rulings across origin/main merge, restores block on dispatch_failed, scopes post-PASS follow-ups incrementally, and honors renamed-branch lineage guard", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-multi-wt-"));
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-multi-wt-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+      writeFileSync(join(dir, "feature.ts"), "export const v = 1;\n", "utf8");
+      writeFileSync(join(dir, "passed.ts"), "export const p = 1;\n", "utf8");
+      writeFileSync(join(dir, "upstream.ts"), "export const up = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+      const base1 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "-b", "matrix7095/fish-temp"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "feature.ts"), "export const v = 2;\n", "utf8");
+      writeFileSync(join(dir, "passed.ts"), "export const p = 2;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "feat initial"], { cwd: dir, stdio: "ignore" });
+      const feat1 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      const repoSlug = `local/${dir.split("/").pop() ?? "repo"}`;
+      const planFile = join(stateDir, "approved-plan.md");
+      writeFileSync(planFile, "# Plan\n## 1. Scope\nShip deterministic gate.\n", "utf8");
+      const seedStore = new SqliteV1Store(dbPath);
+      try {
+        seedStore.upsertCase({
+          caseId: "plan-appr-wt",
+          role: "oracle",
+          kind: "plan",
+          repo: repoSlug,
+          branch: "matrix7095/fish-temp",
+          worktreePath: dir,
+          status: "approve",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: base1,
+          planPath: planFile,
+          planHash: "abc123",
+          createdAt: "2026-12-08T00:00:00Z",
+          updatedAt: "2026-12-08T00:00:30Z",
+        });
+        seedStore.upsertCase({
+          caseId: "rev-old-ov",
+          role: "reviewer",
+          kind: "review",
+          repo: repoSlug,
+          branch: "matrix7095/fish-temp",
+          worktreePath: dir,
+          status: "pass",
+          round: 1,
+          baseSha: base1,
+          lastReviewedSha: feat1,
+          planPath: planFile,
+          planHash: "abc123",
+          createdAt: "2026-12-08T00:01:00Z",
+          updatedAt: "2026-12-08T00:01:30Z",
+        });
+        seedStore.upsertFinding({
+          caseId: "rev-old-ov",
+          findingId: "F99",
+          firstRound: 1,
+          lastRound: 1,
+          severity: "blocker",
+          file: "feature.ts",
+          line: 1,
+          claim: "Style preference on feature constant",
+          acceptanceCriteria: null,
+          status: "overruled",
+          dispute: "Intended behavior",
+          rulingReason: "Not a bug",
+        });
+      } finally {
+        seedStore.close();
+      }
+
+      let mode: "block_r1" | "dispatch_fail" | "pass_r2" | "followup_untouched_block" = "block_r1";
+      const specs: string[] = [];
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
+        listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+        listAgents: async () => [{ agent: "claude", model: "claude-opus-5-5", state: "working", paneKey: "p1" }],
+        showTerminal: async () => ({ handle: "term_mw", status: "open", paneKey: "p1" }),
+        closeTerminal: async (handle) => ({ ok: true, handle }),
+        workerRead: async (req) => ({
+          ok: true,
+          dispatchId: req.dispatchId,
+          outcome: "succeeded",
+          workerState: "succeeded",
+          attention: [],
+        }),
+        workerStart: async (req: OrcaWorkerStartRequest) => {
+          const spec = readFileSync(req.specPath, "utf8");
+          specs.push(spec);
+          if (mode === "dispatch_fail") {
+            return {
+              ok: false,
+              status: "failed",
+              recoverableStartUnknown: false,
+              notes: ["transient spawn error"],
+              errorMessage: "transient spawn error",
+            };
+          }
+          const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+          if (mode === "block_r1") {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                verdict: "BLOCK",
+                head_sha: curHead,
+                summary: "Fix feature.ts value",
+                findings: [
+                  {
+                    id: "F1",
+                    severity: "blocker",
+                    file: "feature.ts",
+                    line: 1,
+                    claim: "Wrong value in feature.ts",
+                    evidence: "Expected 3",
+                    repro: null,
+                    acceptance_criteria: "Set v = 3 in feature.ts.",
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+          } else if (mode === "pass_r2") {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                verdict: "PASS",
+                head_sha: curHead,
+                summary: "F1 resolved cleanly",
+                findings: [],
+                resolved_prior_ids: ["F1"],
+              }),
+              "utf8",
+            );
+          } else {
+            writeFileSync(
+              conclusionPath,
+              JSON.stringify({
+                verdict: "BLOCK",
+                head_sha: curHead,
+                summary: "Tried to block untouched passed.ts",
+                findings: [
+                  {
+                    id: "F7",
+                    severity: "blocker",
+                    file: "passed.ts",
+                    line: 1,
+                    claim: "Late nitpick on untouched already-passed file",
+                    evidence: "Not touched in follow-up commit",
+                    repro: null,
+                    acceptance_criteria: "Edit passed.ts.",
+                    prior_id: null,
+                  },
+                ],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+          }
+          return {
+            ok: true,
+            status: "ready",
+            recoverableStartUnknown: false,
+            runId: "run_mw",
+            taskId: `t_${specs.length}`,
+            dispatchId: `d_${specs.length}`,
+            terminal: "term_mw",
+            notes: [],
+          };
+        },
+      };
+
+      const ctx = {
+        cwd: dir,
+        v1DbPath: dbPath,
+        stateDir,
+        pollIntervalMs: 1,
+        orca: fakeOrca,
+        env: { ...process.env, OWLGATE_ACTIVE: undefined, ORCA_TERMINAL_HANDLE: "term_author" },
+      };
+
+      execFileSync("git", ["branch", "-m", "matrix7095/fish-temp", "matrix7095/feat-deterministic"], { cwd: dir });
+      writeFileSync(join(dir, "feature.ts"), "export const v = 20;\n", "utf8");
+      execFileSync("git", ["add", "feature.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "update feature after branch rename"], { cwd: dir, stdio: "ignore" });
+
+      mode = "block_r1";
+      const r1 = await runCli(["review", "--json"], ctx);
+      expect(r1.exitCode).toBe(1);
+      const caseId = String(r1.output.data?.["caseId"]);
+      expect(specs[0]).toContain("Incremental Follow-Up Review");
+      expect(specs[0]).toContain("review EVERY incremental hunk below in full");
+      expect(specs[0]).toContain(`approved_plan_path: \`${planFile}\``);
+      expect(specs[0]).toContain("Style preference on feature constant");
+
+      execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "upstream.ts"), "export const up = 99;\n", "utf8");
+      execFileSync("git", ["add", "upstream.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "other worktree PR"], { cwd: dir, stdio: "ignore" });
+      const base2 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "matrix7095/feat-deterministic"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "feature.ts"), "export const v = 3;\n", "utf8");
+      execFileSync("git", ["add", "feature.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix F1 after main merge"], { cwd: dir, stdio: "ignore" });
+
+      mode = "dispatch_fail";
+      const r2Fail = await runCli(["review", "--json"], ctx);
+      expect(r2Fail.exitCode).toBe(10);
+      const midStore = new SqliteV1Store(dbPath);
+      try {
+        const restored = midStore.getCase(caseId);
+        expect(restored?.status).toBe("block");
+        expect(restored?.round).toBe(1);
+        expect(restored?.baseSha).toBe(base1);
+      } finally {
+        midStore.close();
+      }
+
+      mode = "pass_r2";
+      const r2 = await runCli(["review", "--json"], ctx);
+      expect(r2.exitCode).toBe(0);
+      expect(r2.output.data?.["caseId"]).toBe(caseId);
+      expect(r2.output.data?.["round"]).toBe(2);
+      const r2Spec = specs[specs.length - 1]!;
+      expect(r2Spec).toContain("Re-Review Mode (Round 2 — Strict Checklist)");
+      expect(r2Spec).toContain("`feature.ts`");
+      expect(r2Spec).not.toContain("upstream.ts");
+      expect(r2Spec).toContain("Style preference on feature constant");
+
+      const afterR2Store = new SqliteV1Store(dbPath);
+      try {
+        expect(afterR2Store.getCase(caseId)?.baseSha).toBe(base2);
+      } finally {
+        afterR2Store.close();
+      }
+
+      writeFileSync(join(dir, "feature.ts"), "export const v = 4;\n", "utf8");
+      execFileSync("git", ["add", "feature.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "follow-up tweak to feature.ts only"], { cwd: dir, stdio: "ignore" });
+
+      mode = "followup_untouched_block";
+      const rFollow = await runCli(["review", "--json"], ctx);
+      expect(rFollow.exitCode).toBe(0);
+      expect(rFollow.output.data?.["verdict"]).toBe("PASS");
+      const followSpec = specs[specs.length - 1]!;
+      expect(followSpec).toContain("Incremental Follow-Up Review");
+      expect(followSpec).toContain("review EVERY incremental hunk below in full");
+      expect(followSpec).toContain("`feature.ts`");
+      expect(followSpec).not.toContain("`passed.ts`");
+      expect(followSpec).not.toContain("export const p = 2;");
+
+      execFileSync("git", ["checkout", "-b", "matrix7095/new-sibling-branch", base2], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "upstream.ts"), "export const up = 100;\n", "utf8");
+      execFileSync("git", ["add", "upstream.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "independent sibling branch"], { cwd: dir, stdio: "ignore" });
+      mode = "pass_r2";
+      const rSib = await runCli(["review", "--json"], ctx);
+      expect(rSib.exitCode).toBe(0);
+      const sibSpec = specs[specs.length - 1]!;
+      expect(sibSpec).not.toContain("Incremental Follow-Up Review");
+      expect(sibSpec).not.toContain("Style preference on feature constant");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
