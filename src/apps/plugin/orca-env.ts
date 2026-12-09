@@ -12,7 +12,7 @@ import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
 
-export const DEFAULT_RELEASE_TAG = "v1.10.3";
+export const DEFAULT_RELEASE_TAG = "v1.10.4";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;

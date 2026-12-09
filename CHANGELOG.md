@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.10.4
+
+### Patch Changes
+
+- 0948351: fix(plugin): persist panel state via plugin scope for zero-flash reopen, reuse host-level cache and dedupe paired snapshots, async-cache local guidance and single-probe subprocess models, debounce events/diagnostics, and auto-repair stale managed CLI shims
+
 ## 1.10.3
 
 ### Patch Changes
