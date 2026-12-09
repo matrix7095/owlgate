@@ -238,6 +238,43 @@ function syncAssetsIntoDir(targetDir: string): { readonly ok: true; readonly fil
   }
 }
 
+export function buildNpmUpgradeInvocation(
+  platform: NodeJS.Platform,
+  targetVersion: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): { readonly command: string; readonly args: readonly string[] } {
+  const pkgSpec = `owlgate@${targetVersion}`;
+  if (platform === "win32") {
+    const comspec = env["ComSpec"]?.trim() || env["COMSPEC"]?.trim() || "cmd.exe";
+    return { command: comspec, args: ["/d", "/s", "/c", "npm.cmd", "install", "-g", pkgSpec] };
+  }
+  return { command: "npm", args: ["install", "-g", pkgSpec] };
+}
+
+export function buildActiveCliVersionInvocation(
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): { readonly command: string; readonly args: readonly string[] } {
+  if (platform === "win32") {
+    const comspec = env["ComSpec"]?.trim() || env["COMSPEC"]?.trim() || "cmd.exe";
+    return { command: comspec, args: ["/d", "/s", "/c", "owlgate", "version", "--json"] };
+  }
+  return { command: "owlgate", args: ["version", "--json"] };
+}
+
+function parseVersionProbeOutput(stdout: string | null | undefined): string | null {
+  if (!stdout) return null;
+  try {
+    const parsed = JSON.parse(stdout.trim()) as { readonly ok?: boolean; readonly data?: { readonly version?: unknown } };
+    if (parsed?.ok && typeof parsed.data?.version === "string") {
+      return normalizeSemver(parsed.data.version);
+    }
+  } catch {
+    // Caller treats null as failed probe.
+  }
+  return null;
+}
+
 function swapFileAtomic(src: string, dst: string, bak: string): { readonly hadPrev: boolean } {
   let hadPrev = false;
   if (existsSync(dst)) {
@@ -366,8 +403,8 @@ export async function handleV1Upgrade(
   }
 
   if (method === "npm") {
-    const npmBin = isWin ? "npm.cmd" : "npm";
-    const npmRes = runSpawn(npmBin, ["install", "-g", `owlgate@${targetVersion}`], {
+    const npmInv = buildNpmUpgradeInvocation(platform, targetVersion, env);
+    const npmRes = runSpawn(npmInv.command, npmInv.args, {
       encoding: "utf8",
       timeout: 120_000,
       env: { ...process.env, ...env },
@@ -376,12 +413,27 @@ export async function handleV1Upgrade(
       const detail = (npmRes.stderr || npmRes.stdout || npmRes.error?.message || "npm install failed").trim();
       return errorOutput("upgrade", "UPGRADE_DOWNLOAD_FAILED", `npm 升级失败：${detail}`, 1);
     }
+    const activeInv = buildActiveCliVersionInvocation(platform, env);
+    const activeProbe = runSpawn(activeInv.command, activeInv.args, {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, ...env, NODE_USE_ENV_PROXY: "1" },
+    });
+    const activeVersion = !activeProbe.error && activeProbe.status === 0 ? parseVersionProbeOutput(activeProbe.stdout) : null;
+    if (activeVersion !== targetVersion) {
+      return errorOutput(
+        "upgrade",
+        "UPGRADE_VERIFY_FAILED",
+        `npm 安装已退出，但当前生效的 owlgate CLI 版本不匹配（预期 v${targetVersion}，实际 ${activeVersion ? `v${activeVersion}` : "无法解析"}）。请检查 PATH 中是否被其他 shim 覆盖。`,
+        1,
+      );
+    }
     const msg = `已通过 npm 升级至 v${targetVersion}。`;
     return {
       ...okOutput("upgrade", {
         previousVersion: currentVersion,
         targetVersion,
-        installedVersion: targetVersion,
+        installedVersion: activeVersion,
         method: "npm",
         updated: true,
       }),
@@ -448,6 +500,11 @@ export async function handleV1Upgrade(
   const bundleDst = join(binDir, "owlgate.bundle.mjs");
   const bundleTmp = join(binDir, `.owlgate.tmp-${suffix}.mjs`);
   const bundleBak = join(binDir, `.owlgate.bak-${suffix}.mjs`);
+  const shimTmp = join(shimDir, `.owlgate-shim-${suffix}`);
+  const shimBak = join(shimDir, `.owlgate-shim-bak-${suffix}`);
+  const swappedSteps: Array<{ readonly dst: string; readonly bak: string; readonly hadPrev: boolean }> = [];
+  let committed = false;
+  let restoreFailed = false;
   let shimPreserved = false;
 
   try {
@@ -455,24 +512,46 @@ export async function handleV1Upgrade(
     mkdirSync(binDir, { recursive: true });
     assertNotSymlink(bundleDst, "file", `目标文件不是普通文件：${bundleDst}`);
 
+    const shimPath = join(shimDir, isWin ? "owlgate.cmd" : "owlgate");
+    const marker = isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER;
+    let shimExists = false;
+    let shimManaged = true;
+    let existingShimContent = "";
+    try {
+      const st = lstatSync(shimPath);
+      shimExists = true;
+      if (!st.isSymbolicLink() && st.isFile()) {
+        existingShimContent = readFileSync(shimPath, "utf8");
+        shimManaged = hasExactShimMarker(existingShimContent, marker, isWin);
+      } else {
+        shimManaged = false;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        shimExists = true;
+        shimManaged = false;
+      }
+    }
+    const preserveElectronNodeMode =
+      isWin ||
+      env["ELECTRON_RUN_AS_NODE"] === "1" ||
+      process.env["ELECTRON_RUN_AS_NODE"] === "1" ||
+      /\bELECTRON_RUN_AS_NODE=1\b/i.test(existingShimContent);
+
     writeFileSync(bundleTmp, bundleBuf);
 
+    const probeEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...env,
+      NODE_USE_ENV_PROXY: "1",
+      ...(preserveElectronNodeMode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+    };
     const probe = runSpawn(nodeBin, [bundleTmp, "version", "--json"], {
       encoding: "utf8",
       timeout: 15_000,
-      env: { ...process.env, ...env, NODE_USE_ENV_PROXY: "1" },
+      env: probeEnv,
     });
-    let probedVersion: string | null = null;
-    if (!probe.error && probe.status === 0 && probe.stdout) {
-      try {
-        const parsed = JSON.parse(probe.stdout.trim()) as { readonly ok?: boolean; readonly data?: { readonly version?: unknown } };
-        if (parsed?.ok && typeof parsed.data?.version === "string") {
-          probedVersion = normalizeSemver(parsed.data.version);
-        }
-      } catch {
-        // Handled below.
-      }
-    }
+    const probedVersion = !probe.error && probe.status === 0 ? parseVersionProbeOutput(probe.stdout) : null;
     if (probedVersion !== targetVersion) {
       return errorOutput(
         "upgrade",
@@ -483,46 +562,36 @@ export async function handleV1Upgrade(
     }
 
     const swapped = swapFileAtomic(bundleTmp, bundleDst, bundleBak);
-    if (swapped.hadPrev) rmSync(bundleBak, { force: true });
+    swappedSteps.push({ dst: bundleDst, bak: bundleBak, hadPrev: swapped.hadPrev });
 
-    if (!isWin) {
-      assertNotSymlink(shimDir, "dir", `Shim 目录不是普通目录：${shimDir}`);
-      mkdirSync(shimDir, { recursive: true });
-    }
-    const shimPath = join(shimDir, isWin ? "owlgate.cmd" : "owlgate");
-    const marker = isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER;
-    let shimExists = false;
-    let shimManaged = true;
-    try {
-      const st = lstatSync(shimPath);
-      shimExists = true;
-      shimManaged = !st.isSymbolicLink() && st.isFile() && hasExactShimMarker(readFileSync(shimPath, "utf8"), marker, isWin);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        shimExists = true;
-        shimManaged = false;
-      }
-    }
     if (shimExists && !shimManaged) {
       shimPreserved = true;
     } else {
+      if (!isWin) {
+        assertNotSymlink(shimDir, "dir", `Shim 目录不是普通目录：${shimDir}`);
+        mkdirSync(shimDir, { recursive: true });
+      }
       const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+      const unixEnvPrefix = preserveElectronNodeMode ? "ELECTRON_RUN_AS_NODE=1 NODE_USE_ENV_PROXY=1" : "NODE_USE_ENV_PROXY=1";
       const desiredShim = isWin
-        ? `@echo off\r\n${marker}\r\nsetlocal\r\nset "NODE_USE_ENV_PROXY=1"\r\n"${nodeBin}" "${bundleDst}" %*\r\n`
-        : `#!/bin/sh\n${marker}\nNODE_USE_ENV_PROXY=1 exec ${q(nodeBin)} ${q(bundleDst)} "$@"\n`;
-      const shimTmp = join(shimDir, `.owlgate-shim-${suffix}`);
-      const shimBak = join(shimDir, `.owlgate-shim-bak-${suffix}`);
+        ? `@echo off\r\n${marker}\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\nset "NODE_USE_ENV_PROXY=1"\r\n"${nodeBin}" "${bundleDst}" %*\r\n`
+        : `#!/bin/sh\n${marker}\n${unixEnvPrefix} exec ${q(nodeBin)} ${q(bundleDst)} "$@"\n`;
       writeFileSync(shimTmp, desiredShim, isWin ? "utf8" : { encoding: "utf8", mode: 0o755 });
       if (!isWin) chmodSync(shimTmp, 0o755);
       const shimSwapped = swapFileAtomic(shimTmp, shimPath, shimBak);
-      if (shimSwapped.hadPrev) rmSync(shimBak, { force: true });
+      swappedSteps.push({ dst: shimPath, bak: shimBak, hadPrev: shimSwapped.hadPrev });
+    }
+
+    committed = true;
+    for (const step of swappedSteps) {
+      if (step.hadPrev) rmSync(step.bak, { force: true });
     }
 
     // Best-effort sync of embedded policy/prompts assets from the newly installed bundle.
     runSpawn(nodeBin, [bundleDst, "upgrade", "--sync-assets", installRoot, "--json"], {
       encoding: "utf8",
       timeout: 15_000,
-      env: { ...process.env, ...env },
+      env: probeEnv,
     });
 
     const msg = `已升级至 v${targetVersion}（${bundleDst}）${shimPreserved ? "，已保留现有非插件管理 shim" : ""}。`;
@@ -539,9 +608,35 @@ export async function handleV1Upgrade(
       plainText: `${msg}\n`,
     };
   } catch (err) {
-    return errorOutput("upgrade", "UPGRADE_INSTALL_FAILED", err instanceof Error ? err.message : String(err), 1);
+    if (!committed) {
+      for (let i = swappedSteps.length - 1; i >= 0; i -= 1) {
+        const step = swappedSteps[i]!;
+        if (step.hadPrev) {
+          try {
+            renameSync(step.bak, step.dst);
+          } catch {
+            try {
+              rmSync(step.dst, { force: true });
+              renameSync(step.bak, step.dst);
+            } catch {
+              restoreFailed = true;
+            }
+          }
+        } else {
+          rmSync(step.dst, { force: true });
+        }
+      }
+    }
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const msg = restoreFailed ? `${baseMsg}（部分回滚失败，备份保留在原目录）` : baseMsg;
+    return errorOutput("upgrade", "UPGRADE_INSTALL_FAILED", msg, 1);
   } finally {
     rmSync(bundleTmp, { force: true });
+    rmSync(shimTmp, { force: true });
+    if (committed || !restoreFailed) {
+      rmSync(bundleBak, { force: true });
+      rmSync(shimBak, { force: true });
+    }
     rmSync(lockFile, { force: true });
   }
 }

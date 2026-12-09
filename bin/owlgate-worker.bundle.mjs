@@ -22772,10 +22772,18 @@ async function runRemoteSimpleCmd(envName, args, failMsg, ops = {}) {
 }
 var setRemotePresence = (envName, mode, ops = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "\u5207\u6362\u6258\u7BA1\u72B6\u6001\u5931\u8D25", ops);
 var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", ops);
-var isUpgradeTimeoutOrLockError = (res) => {
+var isAllowedSelfUpgradeFallback = (res) => {
+  if (res.cliMissing) return true;
   const code = res.output?.error?.code ?? "";
+  return code === "UNKNOWN_COMMAND" || code === "UPGRADE_DOWNLOAD_FAILED";
+};
+var isUncertainSelfUpgradeOutcome = (res) => {
+  if (res.cliMissing) return false;
+  const code = res.output?.error?.code ?? "";
+  if (code === "INSTALL_LOCKED") return true;
+  if (res.output === null) return true;
   const msg = `${res.error ?? ""} ${res.output?.error?.message ?? ""}`;
-  return code === "INSTALL_LOCKED" || /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg);
+  return /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg);
 };
 async function installRemoteCli(envName, ops = {}, installOpts = {}) {
   const hostId = `env:${envName}`;
@@ -22802,26 +22810,29 @@ async function installRemoteCli(envName, ops = {}, installOpts = {}) {
         message: shimPreserved ? `${envName} CLI \u5DF2\u81EA\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}\uFF08\u5DF2\u4FDD\u7559\u73B0\u6709\u7684\u975E\u63D2\u4EF6\u7BA1\u7406 shim\uFF09` : `${envName} CLI \u5DF2\u81EA\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}`
       };
     }
-    if (isUpgradeTimeoutOrLockError(selfRes)) {
+    if (isAllowedSelfUpgradeFallback(selfRes)) {
+      ops.onDiag?.(
+        "info",
+        "remote.upgrade",
+        hostId,
+        `self-upgrade fallback to bundled push: ${selfRes.cliMissing ? "CLI_MISSING" : selfRes.output?.error?.code ?? "ERR"} ${selfRes.error ?? ""}`.trim()
+      );
+      return runFallback();
+    }
+    if (isUncertainSelfUpgradeOutcome(selfRes)) {
       const probe = await runUpgrade(["version"], 12e3).catch(() => null);
       const probedVer = normalizeVersion(asStr(probe?.output?.data?.["version"]));
       if (probedVer === PLUGIN_VERSION) {
         closeSyncTerminalForEnv(envName);
         return { ok: true, message: `${envName} CLI \u5DF2\u5B8C\u6210\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}` };
       }
-      const errMsg2 = selfRes.error ?? `${envName} \u81EA\u5347\u7EA7\u8D85\u65F6\u6216\u6B63\u5728\u8FDB\u884C\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u5237\u65B0\u72B6\u6001\u3002`;
-      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade timed out or locked without fallback: ${errMsg2}`);
-      return { ok: false, message: errMsg2 };
+      const errMsg3 = selfRes.error ?? `${envName} \u81EA\u5347\u7EA7\u7ED3\u679C\u672A\u786E\u8BA4\uFF08\u8D85\u65F6\u3001\u901A\u4FE1\u4E2D\u65AD\u6216\u6B63\u5728\u8FDB\u884C\u4E2D\uFF09\uFF0C\u8BF7\u7A0D\u540E\u5237\u65B0\u72B6\u6001\u3002`;
+      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade uncertain outcome without fallback: ${errMsg3}`);
+      return { ok: false, message: errMsg3 };
     }
-    if (selfRes.output?.error?.code === "DOWNGRADE_BLOCKED") {
-      return { ok: false, message: selfRes.error ?? `${envName} \u8FDC\u7AEF CLI \u7248\u672C\u9AD8\u4E8E\u63D2\u4EF6 v${PLUGIN_VERSION}` };
-    }
-    ops.onDiag?.(
-      "info",
-      "remote.upgrade",
-      hostId,
-      `self-upgrade fallback to bundled push: ${selfRes.output?.error?.code ?? "ERR"} ${selfRes.error ?? ""}`.trim()
-    );
+    const errMsg2 = selfRes.output?.error?.message ?? selfRes.error ?? `${envName} CLI \u81EA\u5347\u7EA7\u5931\u8D25`;
+    ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade failed without fallback (${selfRes.output?.error?.code ?? "ERR"}): ${errMsg2}`);
+    return { ok: false, message: errMsg2 };
   }
   return runFallback();
 }

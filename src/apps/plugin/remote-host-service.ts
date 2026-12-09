@@ -935,13 +935,19 @@ export interface RemoteInstallOptions {
   readonly skipSelfUpgrade?: boolean;
 }
 
-const isUpgradeTimeoutOrLockError = (res: RemoteCliResult): boolean => {
+const isAllowedSelfUpgradeFallback = (res: RemoteCliResult): boolean => {
+  if (res.cliMissing) return true;
   const code = res.output?.error?.code ?? "";
+  return code === "UNKNOWN_COMMAND" || code === "UPGRADE_DOWNLOAD_FAILED";
+};
+
+const isUncertainSelfUpgradeOutcome = (res: RemoteCliResult): boolean => {
+  if (res.cliMissing) return false;
+  const code = res.output?.error?.code ?? "";
+  if (code === "INSTALL_LOCKED") return true;
+  if (res.output === null) return true;
   const msg = `${res.error ?? ""} ${res.output?.error?.message ?? ""}`;
-  return (
-    code === "INSTALL_LOCKED" ||
-    /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg)
-  );
+  return /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg);
 };
 
 export async function installRemoteCli(
@@ -981,28 +987,31 @@ export async function installRemoteCli(
       };
     }
 
-    if (isUpgradeTimeoutOrLockError(selfRes)) {
+    if (isAllowedSelfUpgradeFallback(selfRes)) {
+      ops.onDiag?.(
+        "info",
+        "remote.upgrade",
+        hostId,
+        `self-upgrade fallback to bundled push: ${selfRes.cliMissing ? "CLI_MISSING" : (selfRes.output?.error?.code ?? "ERR")} ${selfRes.error ?? ""}`.trim(),
+      );
+      return runFallback();
+    }
+
+    if (isUncertainSelfUpgradeOutcome(selfRes)) {
       const probe = await runUpgrade(["version"], 12_000).catch(() => null);
       const probedVer = normalizeVersion(asStr(probe?.output?.data?.["version"]));
       if (probedVer === PLUGIN_VERSION) {
         closeSyncTerminalForEnv(envName);
         return { ok: true, message: `${envName} CLI 已完成升级至 v${PLUGIN_VERSION}` };
       }
-      const errMsg = selfRes.error ?? `${envName} 自升级超时或正在进行中，请稍后刷新状态。`;
-      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade timed out or locked without fallback: ${errMsg}`);
+      const errMsg = selfRes.error ?? `${envName} 自升级结果未确认（超时、通信中断或正在进行中），请稍后刷新状态。`;
+      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade uncertain outcome without fallback: ${errMsg}`);
       return { ok: false, message: errMsg };
     }
 
-    if (selfRes.output?.error?.code === "DOWNGRADE_BLOCKED") {
-      return { ok: false, message: selfRes.error ?? `${envName} 远端 CLI 版本高于插件 v${PLUGIN_VERSION}` };
-    }
-
-    ops.onDiag?.(
-      "info",
-      "remote.upgrade",
-      hostId,
-      `self-upgrade fallback to bundled push: ${selfRes.output?.error?.code ?? "ERR"} ${selfRes.error ?? ""}`.trim(),
-    );
+    const errMsg = selfRes.output?.error?.message ?? selfRes.error ?? `${envName} CLI 自升级失败`;
+    ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade failed without fallback (${selfRes.output?.error?.code ?? "ERR"}): ${errMsg}`);
+    return { ok: false, message: errMsg };
   }
 
   return runFallback();

@@ -1,10 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { handleV1Upgrade } from "../../src/apps/cli/commands/upgrade-cmd.js";
+import { buildNpmUpgradeInvocation, handleV1Upgrade } from "../../src/apps/cli/commands/upgrade-cmd.js";
 
 const tempDirs: string[] = [];
 
@@ -220,23 +221,102 @@ describe("owlgate upgrade command", () => {
     }
   });
 
-  it("supports --source npm and --sync-assets directly", async () => {
+  it("supports --source npm (verifying active CLI version, F1/F2) and --sync-assets directly", async () => {
     const root = makeTempDir("owlgate-upg-npm-");
+
+    // F1: Windows npm invocation uses ComSpec /d /s /c npm.cmd install -g owlgate@<ver>.
+    const winInv = buildNpmUpgradeInvocation("win32", "1.12.0", { ComSpec: "C:\\Windows\\System32\\cmd.exe" });
+    expect(winInv.command).toBe("C:\\Windows\\System32\\cmd.exe");
+    expect(winInv.args).toEqual(["/d", "/s", "/c", "npm.cmd", "install", "-g", "owlgate@1.12.0"]);
+
+    // F1 real spawn test: point ComSpec to a real executable fixture and verify args reach it without mocking spawnSync.
+    if (process.platform !== "win32") {
+      const logFile = join(root, "win-comspec-calls.json");
+      const fakeComspec = join(root, "fake-comspec.sh");
+      writeFileSync(
+        fakeComspec,
+        [
+          "#!/bin/sh",
+          `node -e 'const fs=require("fs"); const f=${JSON.stringify(logFile)}; const prev=fs.existsSync(f)?JSON.parse(fs.readFileSync(f,"utf8")):[]; prev.push(process.argv.slice(1)); fs.writeFileSync(f,JSON.stringify(prev));' "$@"`,
+          `if echo "$@" | grep -q "version --json"; then echo '{"schema_version":1,"ok":true,"command":"version","protocol_version":1,"data":{"version":"1.12.0"}}'; fi`,
+        ].join("\n"),
+        { encoding: "utf8", mode: 0o755 },
+      );
+      chmodSync(fakeComspec, 0o755);
+      const winRealRes = await handleV1Upgrade(
+        parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
+        { cwd: root, env: { ...process.env, ComSpec: fakeComspec } },
+        "1.11.0",
+        { platform: "win32" },
+      );
+      expect(winRealRes.exitCode).toBe(0);
+      expect(winRealRes.output.data?.["installedVersion"]).toBe("1.12.0");
+      const seen = JSON.parse(readFileSync(logFile, "utf8")) as string[][];
+      expect(seen[0]).toEqual(["/d", "/s", "/c", "npm.cmd", "install", "-g", "owlgate@1.12.0"]);
+      expect(seen[1]).toEqual(["/d", "/s", "/c", "owlgate", "version", "--json"]);
+    }
+
+    // F2: npm exits 0, active CLI matches target -> succeeds.
     const calls: Array<{ cmd: string; args: readonly string[] }> = [];
     const npmRes = await handleV1Upgrade(
       parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
       { cwd: root },
       "1.11.0",
       {
+        platform: "linux",
         spawnSyncFn: (cmd, args) => {
           calls.push({ cmd, args });
+          if (cmd === "owlgate") {
+            return {
+              status: 0,
+              stdout: JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.12.0" } }),
+              stderr: "",
+            };
+          }
           return { status: 0, stdout: "", stderr: "" };
         },
       },
     );
     expect(npmRes.exitCode).toBe(0);
     expect(npmRes.output.data?.["method"]).toBe("npm");
+    expect(npmRes.output.data?.["installedVersion"]).toBe("1.12.0");
     expect(calls[0]?.args).toEqual(["install", "-g", "owlgate@1.12.0"]);
+    expect(calls[1]?.args).toEqual(["version", "--json"]);
+
+    // F2: npm exits 0, but older active shim on PATH still reports 1.11.0 -> fails closed.
+    const staleShimRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
+      { cwd: root },
+      "1.11.0",
+      {
+        platform: "linux",
+        spawnSyncFn: (cmd) => {
+          if (cmd === "owlgate") {
+            return {
+              status: 0,
+              stdout: JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.11.0" } }),
+              stderr: "",
+            };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+    );
+    expect(staleShimRes.exitCode).toBe(1);
+    expect(staleShimRes.output.error?.code).toBe("UPGRADE_VERIFY_FAILED");
+
+    // F2: npm exits 0, active CLI version probe fails -> fails closed.
+    const probeFailRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "npm", "--json"]),
+      { cwd: root },
+      "1.11.0",
+      {
+        platform: "linux",
+        spawnSyncFn: (cmd) => (cmd === "owlgate" ? { status: 1, stdout: "", stderr: "not found" } : { status: 0, stdout: "", stderr: "" }),
+      },
+    );
+    expect(probeFailRes.exitCode).toBe(1);
+    expect(probeFailRes.output.error?.code).toBe("UPGRADE_VERIFY_FAILED");
 
     const syncDir = join(root, "assets");
     const syncRes = await handleV1Upgrade(
@@ -247,5 +327,134 @@ describe("owlgate upgrade command", () => {
     expect(syncRes.exitCode).toBe(0);
     expect(existsSync(join(syncDir, "policy", "l2-rules.yaml"))).toBe(true);
     expect(existsSync(join(syncDir, "prompts", "reviewer.md"))).toBe(true);
+  });
+
+  it("preserves ELECTRON_RUN_AS_NODE=1 on Electron-backed shims (F3) and rolls back bundle swap when shim write fails (F5)", async () => {
+    const root = makeTempDir("owlgate-upg-f3f5-");
+    const base = "https://releases.test/download";
+    const v12Body = makeFakeBundleScript("1.12.0");
+    const v12Sha = createHash("sha256").update(v12Body, "utf8").digest("hex");
+    const fetcher = makeMockFetch({
+      [`${base}/v1.12.0/owlgate-1.12.0.mjs`]: { status: 200, body: v12Body },
+      [`${base}/v1.12.0/owlgate-1.12.0.mjs.sha256`]: { status: 200, body: `${v12Sha}  dist/owlgate-1.12.0.mjs\n` },
+    });
+
+    // F3 (Windows): generated managed .cmd shim sets ELECTRON_RUN_AS_NODE=1.
+    const winInstRoot = join(root, "win-install");
+    const winRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "1.12.0", "--source", "github", "--json"]),
+      { cwd: root },
+      "1.11.0",
+      {
+        fetcher,
+        platform: "win32",
+        nodeBin: "C:\\Program Files\\Orca\\Orca.exe",
+        installRoot: winInstRoot,
+        shimDir: winInstRoot,
+        releaseBaseUrl: base,
+        spawnSyncFn: (_cmd, args) => {
+          if (args.includes("version")) {
+            return {
+              status: 0,
+              stdout: JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.12.0" } }),
+              stderr: "",
+            };
+          }
+          return { status: 0, stdout: "{}", stderr: "" };
+        },
+      },
+    );
+    expect(winRes.exitCode).toBe(0);
+    const winShimText = readFileSync(join(winInstRoot, "owlgate.cmd"), "utf8");
+    expect(winShimText).toContain('set "ELECTRON_RUN_AS_NODE=1"');
+
+    // F3 (POSIX): Electron-like binary requires ELECTRON_RUN_AS_NODE=1; fresh shell invocation without it succeeds.
+    if (process.platform !== "win32") {
+      const electronFake = join(root, "fake-electron");
+      writeFileSync(
+        electronFake,
+        `#!/bin/sh\nif [ "$ELECTRON_RUN_AS_NODE" != "1" ]; then echo "GUI mode rejected" >&2; exit 42; fi\nexec '${process.execPath}' "$@"\n`,
+        { encoding: "utf8", mode: 0o755 },
+      );
+      chmodSync(electronFake, 0o755);
+
+      const eInst = join(root, "electron-install");
+      const eShimDir = join(root, "electron-bin");
+      mkdirSync(eShimDir, { recursive: true });
+      writeFileSync(
+        join(eShimDir, "owlgate"),
+        `#!/bin/sh\n# owlgate-plugin-shim\nELECTRON_RUN_AS_NODE=1 NODE_USE_ENV_PROXY=1 exec '${electronFake}' '${join(eInst, "bin", "owlgate.bundle.mjs")}' "$@"\n`,
+        { encoding: "utf8", mode: 0o755 },
+      );
+      const eRes = await handleV1Upgrade(
+        parseCliArgs(["upgrade", "--version", "1.12.0", "--json"]),
+        { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
+        "1.11.0",
+        { fetcher, installRoot: eInst, shimDir: eShimDir, nodeBin: electronFake, releaseBaseUrl: base },
+      );
+      expect(eRes.exitCode).toBe(0);
+      const freshEnv = { ...process.env };
+      delete freshEnv["ELECTRON_RUN_AS_NODE"];
+      const runFresh = spawnSync(join(eShimDir, "owlgate"), ["version", "--json"], {
+        env: freshEnv,
+        encoding: "utf8",
+      });
+      expect(runFresh.status).toBe(0);
+      expect(JSON.parse(runFresh.stdout).data.version).toBe("1.12.0");
+
+      // F5: Shim write failure after bundle swap rolls back existing v1.11.0 bundle and releases .install.lock.
+      if (process.getuid?.() !== 0) {
+        const rbInst = join(root, "rb-install");
+        const rbShimDir = join(root, "rb-bin");
+        mkdirSync(join(rbInst, "bin"), { recursive: true });
+        mkdirSync(rbShimDir, { recursive: true });
+        const v11Body = makeFakeBundleScript("1.11.0");
+        const rbBundle = join(rbInst, "bin", "owlgate.bundle.mjs");
+        writeFileSync(rbBundle, v11Body, "utf8");
+        writeFileSync(
+          join(rbShimDir, "owlgate"),
+          `#!/bin/sh\n# owlgate-plugin-shim\nNODE_USE_ENV_PROXY=1 exec '${process.execPath}' '${rbBundle}' "$@"\n`,
+          { encoding: "utf8", mode: 0o755 },
+        );
+        chmodSync(rbShimDir, 0o555);
+        try {
+          const failRes = await handleV1Upgrade(
+            parseCliArgs(["upgrade", "--version", "1.12.0", "--json"]),
+            { cwd: root },
+            "1.11.0",
+            { fetcher, installRoot: rbInst, shimDir: rbShimDir, releaseBaseUrl: base },
+          );
+          expect(failRes.exitCode).toBe(1);
+          expect(failRes.output.error?.code).toBe("UPGRADE_INSTALL_FAILED");
+          // Original v1.11.0 bundle must be restored and runnable, and .install.lock released.
+          expect(readFileSync(rbBundle, "utf8")).toBe(v11Body);
+          const origRun = spawnSync(process.execPath, [rbBundle, "version", "--json"], { encoding: "utf8" });
+          expect(origRun.status).toBe(0);
+          expect(JSON.parse(origRun.stdout).data.version).toBe("1.11.0");
+          expect(existsSync(join(rbInst, ".install.lock"))).toBe(false);
+        } finally {
+          chmodSync(rbShimDir, 0o755);
+        }
+
+        // F5 first-time install rollback: newly created bundle is removed on shim failure and lock is released.
+        const firstInst = join(root, "first-install");
+        const firstShimDir = join(root, "first-bin");
+        mkdirSync(firstShimDir, { recursive: true });
+        chmodSync(firstShimDir, 0o555);
+        try {
+          const firstFail = await handleV1Upgrade(
+            parseCliArgs(["upgrade", "--version", "1.12.0", "--json"]),
+            { cwd: root },
+            "1.11.0",
+            { fetcher, installRoot: firstInst, shimDir: firstShimDir, releaseBaseUrl: base },
+          );
+          expect(firstFail.exitCode).toBe(1);
+          expect(existsSync(join(firstInst, "bin", "owlgate.bundle.mjs"))).toBe(false);
+          expect(existsSync(join(firstInst, ".install.lock"))).toBe(false);
+        } finally {
+          chmodSync(firstShimDir, 0o755);
+        }
+      }
+    }
   });
 });

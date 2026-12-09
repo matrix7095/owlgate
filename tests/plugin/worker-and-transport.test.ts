@@ -7629,8 +7629,46 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(timeoutCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
       expect(fallbackCalls).toBe(0);
 
-      // Network error falls back cleanly to Tier 2 bundled push.
-      const tier2Fallback = await installRemoteCli("GcpOffline", {
+      // F4: Digest mismatch (UPGRADE_VERIFY_FAILED) surfaces directly with ZERO fallback calls.
+      const verifyFailRes = await installRemoteCli("GcpVerifyFail", {
+        runRemote: async () => ({
+          ok: false,
+          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UPGRADE_VERIFY_FAILED", message: "SHA-256 mismatch" } },
+          error: "SHA-256 mismatch",
+        }),
+        installCli: async () => {
+          fallbackCalls += 1;
+          return { ok: true, message: "should-not-run" };
+        },
+      });
+      expect(verifyFailRes.ok).toBe(false);
+      expect(verifyFailRes.message).toContain("SHA-256 mismatch");
+      expect(fallbackCalls).toBe(0);
+
+      // F4: Lost reply / terminal.read failure re-probes version and reports uncertain outcome with ZERO fallback calls.
+      const lostReplyCalls: string[][] = [];
+      const lostReplyRes = await installRemoteCli("GcpLostReply", {
+        runRemote: async (_env, args) => {
+          lostReplyCalls.push([...args]);
+          if (args[0] === "upgrade") {
+            return { ok: false, output: null, error: "Host API terminal.read 失败: connection reset" };
+          }
+          return {
+            ok: true,
+            output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.10.4" } },
+          };
+        },
+        installCli: async () => {
+          fallbackCalls += 1;
+          return { ok: true, message: "should-not-run" };
+        },
+      });
+      expect(lostReplyRes.ok).toBe(false);
+      expect(lostReplyCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
+      expect(fallbackCalls).toBe(0);
+
+      // F4: Allowed fallback #1 (UPGRADE_DOWNLOAD_FAILED), #2 (UNKNOWN_COMMAND), #3 (cliMissing).
+      const tier2Download = await installRemoteCli("GcpOffline", {
         runRemote: async () => ({
           ok: false,
           output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UPGRADE_DOWNLOAD_FAILED", message: "offline" } },
@@ -7641,9 +7679,39 @@ if (args[0] === "worktree" && args[1] === "list") {
           return { ok: true, message: "bundled-push-ok" };
         },
       });
-      expect(tier2Fallback.ok).toBe(true);
-      expect(tier2Fallback.message).toBe("bundled-push-ok");
+      expect(tier2Download.ok).toBe(true);
+      expect(tier2Download.message).toBe("bundled-push-ok");
       expect(fallbackCalls).toBe(1);
+
+      const tier2Unknown = await installRemoteCli("GcpLegacy", {
+        runRemote: async () => ({
+          ok: false,
+          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UNKNOWN_COMMAND", message: '未知命令 "upgrade"' } },
+          error: '未知命令 "upgrade"',
+        }),
+        installCli: async () => {
+          fallbackCalls += 1;
+          return { ok: true, message: "legacy-push-ok" };
+        },
+      });
+      expect(tier2Unknown.ok).toBe(true);
+      expect(fallbackCalls).toBe(2);
+
+      const tier2Missing = await installRemoteCli(
+        "GcpMissing",
+        {
+          runRemote: async () => {
+            throw new Error("should not call runRemote when cliMissing");
+          },
+          installCli: async () => {
+            fallbackCalls += 1;
+            return { ok: true, message: "missing-push-ok" };
+          },
+        },
+        { cliMissing: true },
+      );
+      expect(tier2Missing.ok).toBe(true);
+      expect(fallbackCalls).toBe(3);
     }
 
     // 5. Worker hydratePersistentCache & decorateSnapshot never latch cliUpdateAvailable when cliVersion >= PLUGIN_VERSION.
