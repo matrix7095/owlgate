@@ -970,6 +970,7 @@ async function findRunningTerminalIdSafe(
     readonly workspaceId: string | null;
     readonly worktreePath: string;
     readonly agent: string | null;
+    readonly sessionId?: string | null;
     readonly workspacePathsById: ReadonlyMap<string, string>;
     readonly requireAgentMatch?: boolean;
   },
@@ -978,7 +979,13 @@ async function findRunningTerminalIdSafe(
     const raw = await orca.host.call("terminal.list", opts.workspaceId ? { workspaceId: opts.workspaceId } : {});
     const targetPath = normalizeWorktreePath(opts.worktreePath);
     const targetAgent = opts.agent?.trim().toLowerCase() ?? "";
-    const matching: { readonly id: string; readonly agent: string; readonly title: string }[] = [];
+    const targetSessionId = opts.sessionId?.trim().toLowerCase() ?? "";
+    const matching: {
+      readonly id: string;
+      readonly agent: string;
+      readonly title: string;
+      readonly sessionId: string;
+    }[] = [];
     for (const item of extractList(raw, "terminals")) {
       if (!item || typeof item !== "object") continue;
       const t = item as Record<string, unknown>;
@@ -995,12 +1002,20 @@ async function findRunningTerminalIdSafe(
         id,
         agent: firstStr(t, "agent", "agentIdentity").toLowerCase(),
         title: typeof t["title"] === "string" ? t["title"].toLowerCase() : "",
+        sessionId: firstStr(t, "sessionId", "session").toLowerCase(),
       });
     }
     if (matching.length === 0) return null;
+    if (targetSessionId) {
+      const bySession = matching.filter(
+        (t) => t.sessionId === targetSessionId || t.title.includes(targetSessionId),
+      );
+      if (bySession.length === 1) return bySession[0]!.id;
+    }
     if (targetAgent) {
-      const byAgent = matching.find((t) => t.agent === targetAgent || t.title.includes(targetAgent));
-      if (byAgent) return byAgent.id;
+      const byAgent = matching.filter((t) => t.agent === targetAgent || t.title.includes(targetAgent));
+      if (byAgent.length === 1) return byAgent[0]!.id;
+      if (byAgent.length > 1) return null;
       if (opts.requireAgentMatch) return null;
     }
     return matching.length === 1 ? matching[0]!.id : null;
@@ -1047,6 +1062,7 @@ export async function jumpToV1Session(
           workspaceId,
           worktreePath: req.worktreePath,
           agent: agent || null,
+          sessionId: sessionId || null,
           workspacePathsById,
           requireAgentMatch: Boolean(agent),
         });
@@ -1124,6 +1140,7 @@ export async function jumpToV1Session(
         workspaceId,
         worktreePath: req.worktreePath,
         agent: matched.agent || req.agent || null,
+        sessionId: matched.sessionId || req.sessionId || null,
         workspacePathsById: cachedWsPaths ?? new Map(),
       });
       if (activeTid) {

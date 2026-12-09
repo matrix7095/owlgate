@@ -7390,4 +7390,188 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("F1/F3 regressions: never focuses wrong same-agent terminal (paired & local, with/without sessionId) and ignores same-named ssh: workspace before runtime: paired workspace", async () => {
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-f1-f3-")));
+    const dbPath = join(tmpDir, "v1.sqlite");
+    try {
+      // F1a: Paired host with 2 Codex terminals, clicking session-B (with sessionId) must NOT focus terminal A
+      {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const orca = makeFakeOrcaApi(async (method, params) => {
+          calls.push({ method, ...(params ? { params } : {}) });
+          if (method === "terminal.list") {
+            return { terminals: [{ id: "A", title: "Codex A" }, { id: "B", title: "Codex B" }] };
+          }
+          if (method === "agent.resume") {
+            throw new Error("resume_unavailable");
+          }
+          return { focused: true };
+        });
+        const res = await jumpToV1Session(
+          orca,
+          { sessionId: "session-B", worktreePath: "/repo", agent: "codex", running: true },
+          { hostId: "env:Gcp", workspaceIdHint: "ws-gcp" },
+        );
+        expect(calls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "A")).toBe(false);
+        expect(calls.some((c) => c.method === "agent.resume" && c.params?.["sessionId"] === "session-B")).toBe(true);
+        expect(calls.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "ws-gcp")).toBe(true);
+        expect(res).toEqual(
+          expect.objectContaining({ ok: true, mode: "workspace_focused", message: expect.stringContaining("resume_unavailable") }),
+        );
+      }
+
+      // F1b: Paired host with 2 Codex terminals and NO sessionId must NOT focus terminal A; opens workspace with message
+      {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const orca = makeFakeOrcaApi(async (method, params) => {
+          calls.push({ method, ...(params ? { params } : {}) });
+          if (method === "terminal.list") {
+            return { terminals: [{ id: "A", title: "Codex A" }, { id: "B", title: "Codex B" }] };
+          }
+          return { focused: true };
+        });
+        const res = await jumpToV1Session(
+          orca,
+          { sessionId: null, worktreePath: "/repo", agent: "codex", running: true },
+          { hostId: "env:Gcp", workspaceIdHint: "ws-gcp" },
+        );
+        expect(calls.some((c) => c.method === "terminal.focus")).toBe(false);
+        expect(calls.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "ws-gcp")).toBe(true);
+        expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
+      }
+
+      // F1c: Local host with 2 Codex terminals returning only { id, title } must NOT focus terminal A; opens workspace
+      {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const orca = makeFakeOrcaApi(async (method, params) => {
+          calls.push({ method, ...(params ? { params } : {}) });
+          if (method === "agent.listSessions") {
+            return {
+              sessions: [{ sessionId: "session-B", agent: "codex", workspaceId: "ws-local", running: true }],
+            };
+          }
+          if (method === "terminal.list") {
+            return { terminals: [{ id: "A", title: "Codex A" }, { id: "B", title: "Codex B" }] };
+          }
+          return { focused: true };
+        });
+        const res = await jumpToV1Session(orca, {
+          sessionId: "session-B",
+          terminalHandle: null,
+          worktreePath: "/repo",
+          agent: "codex",
+          running: true,
+        });
+        expect(calls.some((c) => c.method === "terminal.focus")).toBe(false);
+        expect(calls.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "ws-local")).toBe(true);
+        expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
+      }
+
+      // F3: ssh:box listed BEFORE runtime:rt-1 for same /srv/app must NOT hijack paired env:box in v1.jump, v1.workspaceHost, or workspace.changed
+      {
+        const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+        const workerEvents = new Map<string, () => Promise<void>>();
+        const postedEvents: Array<{ event: string; payload: unknown }> = [];
+        const hostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        let activeWsId = "ws-ssh-box";
+
+        const worker = createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:box", label: "box", kind: "environment", envName: "box", runtimeId: "rt-1" },
+            ],
+          }),
+        });
+        worker({
+          log: () => {},
+          host: {
+            call: async (method, params) => {
+              hostCalls.push({ method, ...(params ? { params } : {}) });
+              if (method === "workspace.list") {
+                return {
+                  workspaces: [
+                    { id: "ws-ssh-box", path: "/srv/app", hostId: "ssh:box" },
+                    { id: "ws-rt-box", path: "/srv/app", hostId: "runtime:rt-1" },
+                  ],
+                };
+              }
+              if (method === "workspace.readContext") {
+                return { workspaceId: activeWsId, displayName: "app", branch: "main", terminals: [] };
+              }
+              if (method === "agent.resume") {
+                return { terminalId: "term-rt-1", started: true };
+              }
+              return { ok: true };
+            },
+          },
+          panels: {
+            handle: (m, h) => {
+              workerHandlers.set(m, h as (req?: unknown) => Promise<unknown>);
+            },
+            post: (event, payload) => {
+              postedEvents.push({ event, payload });
+            },
+          },
+          hooks: { on: () => {} },
+          events: {
+            on: (ev, cb) => {
+              workerEvents.set(ev, cb as () => Promise<void>);
+            },
+          },
+          storage: { get: async () => null, set: async () => {} },
+        });
+
+        const jump = workerHandlers.get("v1.jump")!;
+        const jumpRes = await jump({
+          hostId: "env:box",
+          worktreePath: "/srv/app",
+          agent: "codex",
+          sessionId: "sess-rt",
+          running: false,
+        });
+        expect(jumpRes).toEqual({ ok: true, mode: "resumed" });
+        expect(
+          hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-rt-box"),
+        ).toBe(true);
+        expect(
+          hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-box"),
+        ).toBe(false);
+
+        const wsHost = workerHandlers.get("v1.workspaceHost")!;
+        const sshActive = await wsHost({});
+        expect(sshActive).toEqual(
+          expect.objectContaining({
+            hostId: null,
+            workspaceId: "ws-ssh-box",
+            unresolved: true,
+          }),
+        );
+
+        postedEvents.length = 0;
+        await workerEvents.get("workspace.changed")?.();
+        const wsChanged = postedEvents.find((e) => e.event === "v1.workspaceHost.changed");
+        expect(wsChanged?.payload).toEqual(
+          expect.objectContaining({
+            hostId: null,
+            workspaceId: "ws-ssh-box",
+            unresolved: true,
+          }),
+        );
+
+        activeWsId = "ws-rt-box";
+        const rtActive = await wsHost({});
+        expect(rtActive).toEqual(
+          expect.objectContaining({
+            hostId: "env:box",
+            workspaceId: "ws-rt-box",
+          }),
+        );
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

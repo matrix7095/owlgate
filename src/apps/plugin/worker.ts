@@ -865,7 +865,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
     };
 
-    const canonicalizeWorkspaceHost = (rawHostId: string | null | undefined, entries: readonly OrcaCliHostEntry[]): string => {
+    const canonicalizeWorkspaceHost = (
+      rawHostId: string | null | undefined,
+      entries: readonly OrcaCliHostEntry[],
+    ): string | null => {
       const raw = (rawHostId ?? "").trim();
       if (!raw || raw === "local") return "local";
       if (raw.startsWith("env:")) {
@@ -876,11 +879,19 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           raw
         );
       }
-      const idToken = raw.startsWith("runtime:")
-        ? raw.slice(8)
-        : raw.startsWith("ssh:")
-          ? raw.slice(4)
-          : raw;
+      if (raw.startsWith("ssh:")) {
+        const sshName = raw.slice(4).toLowerCase();
+        return (
+          entries.find(
+            (e) =>
+              e.kind === "environment" &&
+              !e.runtimeId &&
+              !e.envId &&
+              e.envName?.toLowerCase() === sshName,
+          )?.hostId ?? null
+        );
+      }
+      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
       return (
         entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId ??
         entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ??
@@ -1049,6 +1060,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             return buildWorkspaceHostResponse("local", wsPath, canonicalizeLocalWorktreePath(wsPath));
           }
           const resolvedHost = canonicalizeWorkspaceHost(rawHost, hostEntries);
+          if (!resolvedHost) return null;
           return buildWorkspaceHostResponse(resolvedHost, wsPath, wsPath);
         };
 
@@ -1076,7 +1088,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           hostEntries: readonly OrcaCliHostEntry[],
         ): V1WorkspaceHostResponse | null => {
           const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate, hostEntries);
-          if (resolvedHost === "local") return null;
+          if (!resolvedHost || resolvedHost === "local") return null;
           return buildWorkspaceHostResponse(resolvedHost, parsedRawPath, parsedRawPath);
         };
 
@@ -1097,10 +1109,22 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         };
 
         if (workspaceHostById.has(wsId)) {
-          const hostEntries =
-            workspaceHostById.get(wsId) === "local" ? [] : (hostEntriesCache ??= await loadHostEntries());
+          const rawHost = workspaceHostById.get(wsId)!;
+          const hostEntries = rawHost === "local" ? [] : (hostEntriesCache ??= await loadHostEntries());
           const fromWorkspaceList = resolveFromWorkspaceList(hostEntries);
           if (fromWorkspaceList) return fromWorkspaceList;
+          if (rawHost.startsWith("ssh:")) {
+            const sshPath = workspacePathById.get(wsId) ?? parsedRawPath;
+            return {
+              hostId: null,
+              workspaceId: wsId,
+              repoRoot: sshPath,
+              ...(sshPath ? { worktreePath: sshPath } : {}),
+              ...(displayName ? { displayName } : {}),
+              ...(branch ? { branch } : {}),
+              unresolved: true,
+            };
+          }
         }
 
         const fromFastIndex =

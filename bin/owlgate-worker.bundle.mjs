@@ -19825,6 +19825,7 @@ async function findRunningTerminalIdSafe(orca, opts) {
     const raw = await orca.host.call("terminal.list", opts.workspaceId ? { workspaceId: opts.workspaceId } : {});
     const targetPath = normalizeWorktreePath(opts.worktreePath);
     const targetAgent = opts.agent?.trim().toLowerCase() ?? "";
+    const targetSessionId = opts.sessionId?.trim().toLowerCase() ?? "";
     const matching = [];
     for (const item of extractList(raw, "terminals")) {
       if (!item || typeof item !== "object") continue;
@@ -19838,13 +19839,21 @@ async function findRunningTerminalIdSafe(orca, opts) {
       matching.push({
         id,
         agent: firstStr(t, "agent", "agentIdentity").toLowerCase(),
-        title: typeof t["title"] === "string" ? t["title"].toLowerCase() : ""
+        title: typeof t["title"] === "string" ? t["title"].toLowerCase() : "",
+        sessionId: firstStr(t, "sessionId", "session").toLowerCase()
       });
     }
     if (matching.length === 0) return null;
+    if (targetSessionId) {
+      const bySession = matching.filter(
+        (t) => t.sessionId === targetSessionId || t.title.includes(targetSessionId)
+      );
+      if (bySession.length === 1) return bySession[0].id;
+    }
     if (targetAgent) {
-      const byAgent = matching.find((t) => t.agent === targetAgent || t.title.includes(targetAgent));
-      if (byAgent) return byAgent.id;
+      const byAgent = matching.filter((t) => t.agent === targetAgent || t.title.includes(targetAgent));
+      if (byAgent.length === 1) return byAgent[0].id;
+      if (byAgent.length > 1) return null;
       if (opts.requireAgentMatch) return null;
     }
     return matching.length === 1 ? matching[0].id : null;
@@ -19878,6 +19887,7 @@ async function jumpToV1Session(orca, req, opts = {}) {
           workspaceId: workspaceId2,
           worktreePath: req.worktreePath,
           agent: agent || null,
+          sessionId: sessionId || null,
           workspacePathsById,
           requireAgentMatch: Boolean(agent)
         });
@@ -19945,6 +19955,7 @@ async function jumpToV1Session(orca, req, opts = {}) {
         workspaceId: workspaceId3,
         worktreePath: req.worktreePath,
         agent: matched.agent || req.agent || null,
+        sessionId: matched.sessionId || req.sessionId || null,
         workspacePathsById: cachedWsPaths ?? /* @__PURE__ */ new Map()
       });
       if (activeTid) {
@@ -21431,7 +21442,13 @@ function createPluginWorker(deps = {}) {
         const name = raw.slice(4).toLowerCase();
         return entries.find((e) => e.hostId === raw)?.hostId ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === name)?.hostId ?? raw;
       }
-      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw.startsWith("ssh:") ? raw.slice(4) : raw;
+      if (raw.startsWith("ssh:")) {
+        const sshName = raw.slice(4).toLowerCase();
+        return entries.find(
+          (e) => e.kind === "environment" && !e.runtimeId && !e.envId && e.envName?.toLowerCase() === sshName
+        )?.hostId ?? null;
+      }
+      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
       return entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? "local";
     };
     const indexDiscoveredHostIds = (entries) => {
@@ -21563,6 +21580,7 @@ function createPluginWorker(deps = {}) {
             return buildWorkspaceHostResponse("local", wsPath, canonicalizeLocalWorktreePath(wsPath));
           }
           const resolvedHost = canonicalizeWorkspaceHost(rawHost, hostEntries);
+          if (!resolvedHost) return null;
           return buildWorkspaceHostResponse(resolvedHost, wsPath, wsPath);
         };
         const resolveFromLocalRepoId = () => {
@@ -21583,7 +21601,7 @@ function createPluginWorker(deps = {}) {
         };
         const resolveFromExplicitRemoteHostPrefix = (explicitHostCandidate2, hostEntries) => {
           const resolvedHost = canonicalizeWorkspaceHost(explicitHostCandidate2, hostEntries);
-          if (resolvedHost === "local") return null;
+          if (!resolvedHost || resolvedHost === "local") return null;
           return buildWorkspaceHostResponse(resolvedHost, parsedRawPath, parsedRawPath);
         };
         const resolveFromUniqueNormalizedPath = () => {
@@ -21601,9 +21619,22 @@ function createPluginWorker(deps = {}) {
           return buildWorkspaceHostResponse("local", parsedRawPath, localWtPath);
         };
         if (workspaceHostById.has(wsId)) {
-          const hostEntries = workspaceHostById.get(wsId) === "local" ? [] : hostEntriesCache ??= await loadHostEntries();
+          const rawHost = workspaceHostById.get(wsId);
+          const hostEntries = rawHost === "local" ? [] : hostEntriesCache ??= await loadHostEntries();
           const fromWorkspaceList = resolveFromWorkspaceList(hostEntries);
           if (fromWorkspaceList) return fromWorkspaceList;
+          if (rawHost.startsWith("ssh:")) {
+            const sshPath = workspacePathById.get(wsId) ?? parsedRawPath;
+            return {
+              hostId: null,
+              workspaceId: wsId,
+              repoRoot: sshPath,
+              ...sshPath ? { worktreePath: sshPath } : {},
+              ...displayName ? { displayName } : {},
+              ...branch ? { branch } : {},
+              unresolved: true
+            };
+          }
         }
         const fromFastIndex = resolveFromLocalRepoId() ?? resolveFromIndexedWorktreeId() ?? resolveFromIndexedRepoId();
         if (fromFastIndex) return fromFastIndex;
