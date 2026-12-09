@@ -82,6 +82,28 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     const r2 = resolveGuidanceLauncher({ platform: "linux", execPath: interp, electron: true, moduleFile: worker, ...common });
     expect(r2).toEqual({ ok: true, launcher: { interp: realpathSync(interp), entry: realpathSync(bundle), electron: true, path } });
 
+    const versionedBin = join(root, "orca", "plugins", "matrix7095.owlgate", "a1b2c3d4e5f6", "bin");
+    const versionedWorker = file(join(versionedBin, "owlgate-worker.bundle.mjs"));
+    const versionedBundle = file(join(versionedBin, "owlgate.bundle.mjs"));
+    const r2Versioned = resolveGuidanceLauncher({
+      platform: "linux",
+      execPath: interp,
+      electron: true,
+      moduleFile: versionedWorker,
+      ...common,
+    });
+    expect(r2Versioned).toEqual({
+      ok: true,
+      launcher: { interp: realpathSync(interp), entry: realpathSync(versionedBundle), electron: true, path },
+    });
+
+    const tooDeepBin = join(root, "orca", "plugins", "matrix7095.owlgate", "a1b2c3d4e5f6", "nested", "bin");
+    const tooDeepWorker = file(join(tooDeepBin, "owlgate-worker.bundle.mjs"));
+    file(join(tooDeepBin, "owlgate.bundle.mjs"));
+    expect(
+      resolveGuidanceLauncher({ platform: "linux", execPath: interp, electron: true, moduleFile: tooDeepWorker, ...common }).ok,
+    ).toBe(false);
+
     const r3 = resolveGuidanceLauncher(npmGlobalFixture(root));
     expect(r3.ok).toBe(true);
   });

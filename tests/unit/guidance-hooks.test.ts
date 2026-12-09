@@ -163,6 +163,46 @@ enabled = true
     expect(codexSlotsTrust("/home/dev/.codex/hooks.json", [{ ...ss, groupIdx: 9 }], state, hashOf)).toBe("untrusted");
   });
 
+  it("parses Codex v0.172.0 quoted TOML headers, single-quoted segments, spaced dots, and inline hook state tables", () => {
+    const toml = `
+["hooks"."state"."/Users/lin/.codex/hooks.json:session_start:0:0"]
+trusted_hash = "sha256:b0315c94aa11"
+
+["hooks"."state"."/Users/lin/.codex/hooks.json:user_prompt_submit:0:0"]
+trusted_hash = "sha256:c1426da5bb22"
+
+[ 'hooks' . "state" . '/Users/lin/.codex/hooks.json:post_tool_use:2:0' ] # trailing comment
+enabled = false
+trusted_hash = 'sha256:d2537eb6cc33'
+
+["hooks"."state"]
+"/Users/lin/.codex/hooks.json:session_start:1:0" = { enabled = true, trusted_hash = "sha256:inline1" }
+'/Users/lin/.codex/hooks.json:user_prompt_submit:1:0' = { trusted_hash = 'sha256:inline2' }
+
+[other.table]
+"/Users/lin/.codex/hooks.json:session_start:9:0" = { trusted_hash = "sha256:ignored" }
+`;
+    const state = parseCodexHookTrustState(toml);
+    expect(state.get("/Users/lin/.codex/hooks.json:session_start:0:0")).toEqual({
+      trustedHash: "sha256:b0315c94aa11",
+    });
+    expect(state.get("/Users/lin/.codex/hooks.json:user_prompt_submit:0:0")).toEqual({
+      trustedHash: "sha256:c1426da5bb22",
+    });
+    expect(state.get("/Users/lin/.codex/hooks.json:post_tool_use:2:0")).toEqual({
+      enabled: false,
+      trustedHash: "sha256:d2537eb6cc33",
+    });
+    expect(state.get("/Users/lin/.codex/hooks.json:session_start:1:0")).toEqual({
+      enabled: true,
+      trustedHash: "sha256:inline1",
+    });
+    expect(state.get("/Users/lin/.codex/hooks.json:user_prompt_submit:1:0")).toEqual({
+      trustedHash: "sha256:inline2",
+    });
+    expect(state.has("/Users/lin/.codex/hooks.json:session_start:9:0")).toBe(false);
+  });
+
   it("computes the Codex trust identity exactly as Codex/Orca hash it", async () => {
     const handler = {
       type: "command",
