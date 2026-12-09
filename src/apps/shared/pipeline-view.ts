@@ -232,3 +232,90 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
   }
   return groups.sort((a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath));
 }
+
+const COMPACT_MAX_PIPELINES = 20;
+const COMPACT_MAX_STEPS = 16;
+const COMPACT_MAX_TEXT_CHARS = 400;
+
+function truncateCompactText(text: string | null, maxChars = COMPACT_MAX_TEXT_CHARS): string | null {
+  if (text === null) return null;
+  return text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+export interface CompactPipelinesOptions {
+  readonly activeRepoRoot?: string | null;
+  readonly maxPipelines?: number;
+  readonly maxStepsPerPipeline?: number;
+  readonly maxTextChars?: number;
+}
+
+export function compactWorktreePipelines(
+  pipelines: readonly WorktreePipelineView[],
+  options: CompactPipelinesOptions = {},
+): readonly WorktreePipelineView[] {
+  const maxPipelines = options.maxPipelines ?? COMPACT_MAX_PIPELINES;
+  const maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS;
+  const maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS;
+  const activeNorm = options.activeRepoRoot ? normalizeWorktreePath(options.activeRepoRoot) : "";
+  const isPinned = (p: WorktreePipelineView): boolean => {
+    if (p.state === "running" || p.state === "human") return true;
+    if (!activeNorm) return false;
+    const wtNorm = normalizeWorktreePath(p.worktreePath), repoNorm = normalizeWorktreePath(p.repo);
+    return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
+  };
+
+  let keptPipelines: WorktreePipelineView[];
+  if (pipelines.length <= maxPipelines) {
+    keptPipelines = [...pipelines];
+  } else {
+    const pinned: WorktreePipelineView[] = [], rest: WorktreePipelineView[] = [];
+    for (const p of pipelines) (isPinned(p) ? pinned : rest).push(p);
+    const selectedSet = new Set<WorktreePipelineView>([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
+    keptPipelines = pipelines.filter((p) => selectedSet.has(p));
+  }
+
+  return keptPipelines.map((p) => {
+    let keptSteps: readonly PipelineStepView[];
+    if (p.steps.length <= maxSteps) {
+      keptSteps = p.steps;
+    } else {
+      const urgent = p.steps.filter((s) => s.verdict === "running" || s.verdict === "human");
+      const urgentSet = new Set(urgent);
+      const nonUrgent = p.steps.filter((s) => !urgentSet.has(s));
+      const selected = new Set<PipelineStepView>([...urgent, ...nonUrgent.slice(0, Math.max(0, maxSteps - urgent.length))]);
+      keptSteps = p.steps.filter((s) => selected.has(s));
+    }
+
+    const referencedFindingIds = new Set<string>();
+    const compactSteps = keptSteps.map((s) => {
+      for (const id of s.raised) referencedFindingIds.add(`${s.caseId}:${id}`);
+      for (const id of s.resolved) referencedFindingIds.add(`${s.caseId}:${id}`);
+      if (s.ruledFindingIds) {
+        const targetCase = s.targetCaseId ?? s.caseId;
+        for (const id of s.ruledFindingIds) {
+          referencedFindingIds.add(`${targetCase}:${id}`);
+          referencedFindingIds.add(`${s.caseId}:${id}`);
+        }
+      }
+      const trimmedReason = truncateCompactText(s.trigger.reason, maxText) ?? "";
+      return {
+        ...s,
+        summary: truncateCompactText(s.summary, maxText),
+        trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
+        ...(s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, maxText) ?? "" })) } : {}),
+      };
+    });
+
+    const compactFindings = p.findings
+      .filter((f) => f.status === "open" || f.status === "upheld" || Boolean(f.caseId && referencedFindingIds.has(`${f.caseId}:${f.id}`)) || referencedFindingIds.has(`:${f.id}`))
+      .map((f) => ({
+        ...f,
+        claim: truncateCompactText(f.claim, maxText) ?? f.claim,
+        acceptanceCriteria: truncateCompactText(f.acceptanceCriteria, maxText),
+        dispute: truncateCompactText(f.dispute, maxText),
+        rulingReason: truncateCompactText(f.rulingReason, maxText),
+      }));
+
+    return { ...p, steps: compactSteps, findings: compactFindings };
+  });
+}

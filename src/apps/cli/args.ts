@@ -2,7 +2,7 @@ import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { PROTOCOL_VERSION } from "../../kernel/index.js";
 
 export interface ParsedArgs { readonly positionals: readonly string[]; readonly flags: ReadonlyMap<string, string | boolean>; readonly json: boolean; }
-const BOOLEAN_FLAGS = new Set(["stdin"]);
+const BOOLEAN_FLAGS = new Set(["stdin", "compact", "all", "include-policy", "check", "force"]);
 
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [], flags = new Map<string, string | boolean>();

@@ -25,7 +25,10 @@ async function readOptionalStdin(argv: readonly string[]): Promise<string | unde
 export async function runCliMain(): Promise<void> {
   const argv = process.argv.slice(2), stdinText = await readOptionalStdin(argv);
   const res = await runCli(argv, { cwd: process.cwd(), ...(stdinText !== undefined ? { stdinText } : {}) });
-  process.stdout.write(formatCliStdout(res));
+  const stdoutText = formatCliStdout(res);
+  await new Promise<void>((resolveWrite) => {
+    process.stdout.write(stdoutText, () => resolveWrite());
+  });
   process.exit(res.exitCode);
 }
 

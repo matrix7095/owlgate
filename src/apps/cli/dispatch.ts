@@ -10,6 +10,7 @@ import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
+import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
 export const CLI_VERSION = "1.11.0";
@@ -31,6 +32,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
   remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },
+  upgrade: { stability: "stable", summary: "Self-upgrade OwlGate CLI to a pinned or latest verified release (`--version`, `--check`, `--force`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
@@ -53,6 +55,7 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
       status: () => handleV1Status(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
       "check-push": () => handleCheckPush(parsed, rCtx), presence: () => handleV1Presence(parsed, rCtx),
       pause: () => handleV1PauseResume("pause", rCtx), resume: () => handleV1PauseResume("resume", rCtx),
+      upgrade: () => handleV1Upgrade(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION),
     };
     const res = Object.hasOwn(handlers, cmd)
       ? await handlers[cmd]!()

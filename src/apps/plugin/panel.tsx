@@ -19,6 +19,28 @@ export { normalizeWorktreePath };
 type PanelTab = "timeline" | "settings";
 type SettingsTab = "review" | "system";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
+
+const SEMVER_LOCAL_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
+
+function compareSemverLocal(a: string, b: string): number {
+  const ma = SEMVER_LOCAL_RE.exec(a.trim()), mb = SEMVER_LOCAL_RE.exec(b.trim());
+  if (!ma || !mb) return a.localeCompare(b);
+  for (let i = 1; i <= 3; i += 1) { const d = Number.parseInt(ma[i]!, 10) - Number.parseInt(mb[i]!, 10); if (d !== 0) return d; }
+  const [pa, pb] = [ma[4] ? ma[4].split(".") : [], mb[4] ? mb[4].split(".") : []];
+  if (pa.length === 0 && pb.length === 0) return 0;
+  if (pa.length === 0) return 1;
+  if (pb.length === 0) return -1;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const [ai, bi] = [pa[i], pb[i]];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+    const [an, bn] = [/^\d+$/.test(ai), /^\d+$/.test(bi)];
+    if (an && bn) return Number.parseInt(ai, 10) - Number.parseInt(bi, 10);
+    return an ? -1 : bn ? 1 : ai.localeCompare(bi);
+  }
+  return 0;
+}
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
 type RoleKey = "reviewer" | "oracle";
@@ -1263,6 +1285,8 @@ export default function Panel() {
   const draft = read(draftAtom), picker = read(pickerAtom);
   const repoPath = read(selectedRepoAtom) || snap?.repoRoot || "";
   const targetCliVersion = snap?.pluginVersion ?? null;
+  const cliIsOutdated = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemverLocal(targetCliVersion, snap.cliVersion) > 0);
+  const cliIsNewer = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemverLocal(snap.cliVersion, targetCliVersion) > 0);
   const isDarkTheme = env?.theme?.colorScheme !== "light";
 
   const hosts = snap?.hosts?.length ? snap.hosts : read(knownHostsAtom);
@@ -1288,7 +1312,7 @@ export default function Panel() {
   const activePol = isDirty && scopedMatches(draft.baseline, hostId, scopeKey) ? draft.baseline.policy : livePol;
   const isStaleSnapshot = Boolean(read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)));
   const lastFetchErr = read(lastFetchErrorAtom), hostReady = Boolean(snap && !snap.cliMissing && !isStaleSnapshot);
-  const cliUpgradeReady = Boolean(snap && !isRefreshing && read(liveSnapshotAtom) && (snap.cliMissing || (snap.cliUpdateAvailable && currentHost?.reachable !== false && !currentHost?.stale)));
+  const cliUpgradeReady = Boolean(snap && !isRefreshing && read(liveSnapshotAtom) && (snap.cliMissing || (cliIsOutdated && currentHost?.reachable !== false && !currentHost?.stale)));
   const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
 
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
@@ -2008,7 +2032,9 @@ export default function Panel() {
     const isLocal = hostId === "local", stats = snap?.connectionStats;
     const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
     const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
-    const connLastOkAtMs = stats?.lastOkAt ?? (Number.isFinite(parsedLastOk) ? parsedLastOk : null);
+    const snapLastOkAtMs = Number.isFinite(parsedLastOk) ? parsedLastOk : null;
+    const connLastOkAtMs = stats?.lastOkAt ?? snapLastOkAtMs;
+    const syncLastOkAtMs = snapLastOkAtMs ?? connLastOkAtMs;
     const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
     const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
     const connBadge: { readonly tone: Tone; readonly label: string } = !snap ? { tone: "neutral", label: "连接中" }
@@ -2025,7 +2051,10 @@ export default function Panel() {
     const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
     const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
     const cliVersionText = snap?.cliMissing ? "未安装"
-      : snap?.cliVersion ? `v${snap.cliVersion}${snap.cliUpdateAvailable && targetCliVersion ? ` → v${targetCliVersion}` : ""}` : "—";
+      : snap?.cliVersion
+        ? cliIsOutdated && targetCliVersion ? `v${snap.cliVersion} → v${targetCliVersion}`
+          : cliIsNewer && targetCliVersion ? `v${snap.cliVersion}（高于插件 v${targetCliVersion}）` : `v${snap.cliVersion}`
+        : "—";
     const diagCount = diag.hostId === hostId ? diag.count : 0;
     const diagWarnCount = (diag.hostId === hostId ? diag.warnCount : 0) + diagnostics.length;
     const diagDesc = diagCount > 0 || diagWarnCount > 0 ? `${diagCount} 条${diagWarnCount > 0 ? ` · ${diagWarnCount} 条警告` : ""} · 最近在上` : "暂无记录";
@@ -2035,7 +2064,7 @@ export default function Panel() {
         <SysCard title="连接" right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}>
           {connFailed ? (
             <Stack gap="none">
-              <Text size="xs" tone="warning">{connLastOkAtMs != null ? `未更新 · 最后成功 ${formatClockTime(new Date(connLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
+              <Text size="xs" tone="warning">{syncLastOkAtMs != null ? `未更新 · 最后同步 ${formatClockTime(new Date(syncLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
               <Text size="xs" tone="danger" truncate>{connError}</Text>
             </Stack>
           ) : null}
@@ -2043,22 +2072,22 @@ export default function Panel() {
           <SysRow label="延时" right={isLocal ? <Text size="xs">本机</Text>
             : isLoading || (isRefreshing && !hasLatency) ? <Skeleton shape="text" lines={1} label="读取延时" />
               : <HRow><Text size="xs">{hasLatency ? (stats?.medianRoundTripMs != null ? `最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats.medianRoundTripMs)}` : `${formatLatencySec(stats?.lastRoundTripMs)}`) : "—"}</Text><Button variant="ghost" tone="accent" size="xs" disabled={isBusy || isRefreshing || isPinging} onPress={() => void handlePing()}>{isPinging ? "测速中…" : "测速"}</Button></HRow>} />
-          <SysRow label="上次成功" right={isLoading ? <Skeleton shape="text" lines={1} label="读取上次成功时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} format="short" /> : <Muted>—</Muted>} />
+          <SysRow label="最近通信" right={isLoading ? <Skeleton shape="text" lines={1} label="读取最近通信时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} format="short" /> : <Muted>—</Muted>} />
           <SysRow label="通道" right={connChannel} />
           <Separator />
           <Switch label="跟随 Orca 自动切主机" checked={followWorkspace} onChange={(c: boolean) => { set(followWorkspaceAtom, c); if (c) void syncFollowWorkspaceNow(); else seqs.workspaceLookup += 1; }} />
         </SysCard>
         {renderGuidanceCard()}
-        <SysCard title="版本" right={snap && !snap.cliMissing ? <StatusPill tone={snap.cliUpdateAvailable ? "warning" : "success"} label={snap.cliUpdateAvailable ? "版本过旧" : "最新"} /> : null}>
+        <SysCard title="版本" right={cliIsOutdated ? <StatusPill tone="warning" label="版本过旧" /> : cliIsNewer ? <StatusPill tone="neutral" label="CLI 较新" /> : snap && !snap.cliMissing ? <StatusPill tone="success" label="最新" /> : null}>
           <SysRow label="插件" right={`v${snap?.pluginVersion ?? "—"}`} />
           <SysRow label="CLI" right={cliVersionText} />
           {snap?.localCliPath ? renderCopyPathRow("路径", snap.localCliPath, "—", "复制 CLI 路径", "CLI 路径已复制") : null}
-          {snap && !snap.cliMissing && snap.cliUpdateAvailable ? (
+          {cliIsOutdated ? (
             <SplitRow><Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow><GhostIcon icon="copy" label="复制升级命令" onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")} /></SplitRow>
           ) : null}
           <Row gap="xs" wrap>
             {snap?.cliMissing ? <Btn v="solid" tone="accent" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装 CLI"}</Btn>
-              : snap?.cliUpdateAvailable && targetCliVersion ? <Btn v="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Btn> : null}
+              : cliIsOutdated && targetCliVersion ? <Btn v="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Btn> : null}
             <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={() => void handleCheckUpdate()}>{isCheckingUpdate ? "检查中…" : "检查更新"}</Btn>
             {snap && !snap.cliMissing ? <Btn icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? "重装中…" : "重装 CLI"}</Btn> : null}
           </Row>
@@ -2226,7 +2255,7 @@ export default function Panel() {
   const isOverOneMinuteStale = Boolean(snap && isStaleSnapshot && Number.isFinite(staleSinceMs) && Date.now() - staleSinceMs > STALE_RED_BANNER_MS);
   const staleClock = formatClockTime(staleSinceIso), staleErr = lastFetchErr ?? snap?.hostError ?? null;
   const staleTitle = hasPriorSuccess ? `未更新 · 最后成功 ${staleClock}` : "未更新 · 尚未连接成功";
-  const staleUpgradeAction = cliUpgradeReady && snap?.cliUpdateAvailable ? buildUpgradeAction() : undefined;
+  const staleUpgradeAction = cliUpgradeReady && cliIsOutdated ? buildUpgradeAction() : undefined;
   const staleLead = hasPriorSuccess ? `数据自 ${staleClock} 起已超过 1 分钟未更新` : `自 ${staleClock} 起超过 1 分钟尚未连接成功`;
   const staleNotice = isOverOneMinuteStale ? {
     tone: "danger" as const, title: staleTitle, text: staleErr ? `${staleLead}：${staleErr}` : `${staleLead}，正在连接 ${hostLabel}…`,
@@ -2267,8 +2296,8 @@ export default function Panel() {
     text: snap.hostError ?? "安装后即可在该主机查看记录并保存策略。",
     action: { label: pending === "install-cli" ? "安装中…" : "一键安装 CLI", icon: "download", onPress: () => handleInstallCli() },
   } : snap?.hostError ? {
-    tone: "warning", title: snap.cliUpdateAvailable ? `${hostLabel} CLI 需要升级` : `主机 ${hostLabel} 连接异常`,
-    text: snap.hostError, ...(snap.cliUpdateAvailable ? { action: buildUpgradeAction() } : {}),
+    tone: "warning", title: cliIsOutdated ? `${hostLabel} CLI 需要升级` : `主机 ${hostLabel} 连接异常`,
+    text: snap.hostError, ...(cliIsOutdated ? { action: buildUpgradeAction() } : {}),
   } : snap?.policy?.error ? { tone: "danger", title: "策略配置错误", text: snap.policy.error } : null);
 
   return (
@@ -2303,7 +2332,7 @@ export default function Panel() {
                   <Muted truncate>{`v${snap.pluginVersion}`}</Muted><StatusPill tone="danger" label="CLI 未装" />
                   <Btn v="solid" icon="download" tip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装"}</Btn>
                 </HRow>
-              ) : snap?.cliVersion && snap.cliUpdateAvailable ? (
+              ) : snap?.cliVersion && cliIsOutdated ? (
                 <HRow>
                   <Muted truncate>{`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}</Muted>
                   <Btn v="solid" tone="accent" icon="upload" tip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : "升级"}</Btn>

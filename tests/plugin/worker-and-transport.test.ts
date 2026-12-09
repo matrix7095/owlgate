@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
@@ -12,14 +12,19 @@ import { computeMedianMs, HostTimingTracker } from "../../src/apps/plugin/diagno
 import { hostKeyLabel, parseHostKey, toHostKey } from "../../src/apps/plugin/host-key.js";
 import {
   activateSyncTerminals,
+  buildChunkCleanupCommand,
+  buildChunkSliceCommand,
   buildCliInstallCommand,
   buildPairedEnvCommand,
   clearOrcaEnvCaches,
   clearSyncTerminals,
   collapseWorktreesToProjects,
+  decodeEncodedCliJson,
   DNS_RESULT_ORDER_FLAG,
   ensureLocalCliAutoInstalled,
   environmentsConfigFingerprint,
+  extractChunkedManifest,
+  extractChunkSlice,
   extractMarkedCliJson,
   HAPPY_EYEBALLS_TIMEOUT_FLAG,
   installCliOnPairedEnv,
@@ -44,7 +49,7 @@ import {
   type HostApiBridge,
   type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
-import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
+import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, installRemoteCli, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
 import {
   loadLocalScopedPolicy,
   mergeScopedPolicyOverlays,
@@ -54,6 +59,7 @@ import {
 } from "../../src/apps/plugin/policy-scope-store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { handleV1Upgrade } from "../../src/apps/cli/commands/upgrade-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import {
   buildV1PanelSnapshot,
@@ -353,6 +359,19 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                 },
               };
             }
+            if (args[0] === "upgrade") {
+              return {
+                ok: false,
+                output: {
+                  schema_version: 1,
+                  ok: false,
+                  command: "upgrade",
+                  protocol_version: 1,
+                  error: { code: "UNKNOWN_COMMAND", message: '未知命令 "upgrade"。' },
+                },
+                error: '未知命令 "upgrade"。',
+              };
+            }
             return {
               ok: true,
               output: { schema_version: 1, ok: true, command: args[0] ?? "ok", protocol_version: 1, data: {} },
@@ -433,6 +452,9 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(gcpInstall.ok).toBe(true);
       expect(gcpInstall.message).toContain(`v${PLUGIN_VERSION}`);
       expect(gcpInstall.message).not.toContain("v9.9.9-untrusted");
+      expect(
+        remoteCommands.some((c) => c.envName === "Gcp" && c.args[0] === "upgrade" && c.args.includes(PLUGIN_VERSION)),
+      ).toBe(true);
       expect(remoteInstallCalls).toEqual([{ envName: "Gcp", extraArgs: 0 }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1217,14 +1239,24 @@ if (args[0] === "worktree" && args[1] === "list") {
     let failNextSend: string | null = null;
     let failNextRead = false;
 
-    const makeOkPayload = (n: number) => {
+    let lastNonce = "";
+    const extractNonceFromArgs = (args: readonly string[]) => {
+      const cIdx = args.indexOf("--command");
+      const tIdx = args.indexOf("--text");
+      const raw = cIdx >= 0 ? (args[cIdx + 1] ?? "") : tIdx >= 0 ? (args[tIdx + 1] ?? "") : "";
+      const m = /-END:([0-9a-f]+)/.exec(raw);
+      if (m?.[1]) lastNonce = m[1];
+    };
+    const makeOkPayload = (n: number, nonce = "") => {
+      const sfx = nonce ? `:${nonce}` : "";
       const json = JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { n, reviewers: [], oracles: [] } });
-      return ["@@OG-BEGIN-B64", Buffer.from(json, "utf8").toString("base64"), "@@OG-END 0"];
+      return [`@@OG-BEGIN-B64${sfx}`, Buffer.from(json, "utf8").toString("base64"), `@@OG-END${sfx} 0`];
     };
     const fakeRunJson = async (_bin: string, args: readonly string[]) => {
       calls.push([...args]);
       if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/owlgate" }] } };
       if (args[0] === "terminal" && args[1] === "create") {
+        extractNonceFromArgs(args);
         activeCalls += 1; maxConcurrent = Math.max(maxConcurrent, activeCalls);
         await new Promise((r) => setTimeout(r, 15));
         activeCalls -= 1; termSeq += 1; cursor = 0; cmdNum += 1;
@@ -1232,13 +1264,14 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
       if (args[0] === "terminal" && args[1] === "send") {
         if (failNextSend) { const out = failNextSend; failNextSend = null; throw Object.assign(new Error("Command failed"), { code: 1, stdout: out }); }
+        extractNonceFromArgs(args);
         cmdNum += 1;
         return { ok: true };
       }
       if (args[0] === "terminal" && args[1] === "read") {
         if (failNextRead) { failNextRead = false; throw new Error("read timed out"); }
         cursor += 3;
-        return { ok: true, result: { terminal: { tail: makeOkPayload(cmdNum), nextCursor: String(cursor), latestCursor: String(cursor) } } };
+        return { ok: true, result: { terminal: { tail: makeOkPayload(cmdNum, lastNonce), nextCursor: String(cursor), latestCursor: String(cursor) } } };
       }
       return { ok: true };
     };
@@ -1290,10 +1323,22 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       const queueDiags: RemoteExecDiag[] = [];
       let qCursor = 0;
+      let qNonce = "";
       const slowQueueRun: typeof fakeRunJson = async (_bin, args) => {
         if (args[1] === "list") return { ok: true, result: { worktrees: [{ id: "repo::/w", path: "/w" }] } };
-        if (args[1] === "create") { await new Promise((r) => setTimeout(r, 40)); return { ok: true, result: { terminal: { handle: "t-q" } } }; }
-        if (args[1] === "read") { qCursor += 3; return { ok: true, result: { terminal: { tail: makeOkPayload(qCursor), nextCursor: String(qCursor), latestCursor: String(qCursor) } } }; }
+        if (args[1] === "create" || args[1] === "send") {
+          const cIdx = args.indexOf("--command");
+          const tIdx = args.indexOf("--text");
+          const raw = cIdx >= 0 ? (args[cIdx + 1] ?? "") : tIdx >= 0 ? (args[tIdx + 1] ?? "") : "";
+          const m = /-END:([0-9a-f]+)/.exec(raw);
+          if (m?.[1]) qNonce = m[1];
+          if (args[1] === "create") {
+            await new Promise((r) => setTimeout(r, 40));
+            return { ok: true, result: { terminal: { handle: "t-q" } } };
+          }
+          return { ok: true };
+        }
+        if (args[1] === "read") { qCursor += 3; return { ok: true, result: { terminal: { tail: makeOkPayload(qCursor, qNonce), nextCursor: String(qCursor), latestCursor: String(qCursor) } } }; }
         return { ok: true };
       };
       await Promise.all([
@@ -1631,7 +1676,10 @@ if (args[0] === "worktree" && args[1] === "list") {
       return [`@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`];
     };
     const appendCommandOutput = (tid: string, cmd: string) => {
-      const m = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd);
+      const decoded = cmd.includes("-EncodedCommand ")
+        ? Buffer.from(cmd.split("-EncodedCommand ")[1]!.trim(), "base64").toString("utf16le")
+        : cmd;
+      const m = /-BEGIN-(?:GZ)?B64:([0-9a-f]+)/.exec(decoded);
       const nonce = m?.[1] ?? "";
       const existing = termLines.get(tid) ?? [];
       const nextLines =
@@ -1769,6 +1817,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           throw new Error("not_permitted: terminal:send denied");
         },
       };
+      let fbNonce = "";
       const fbRes = await runCliOnPairedEnv("FallbackHost", ["version"], {
         hostApi: rejectedHostApi,
         pollIntervalMs: 1,
@@ -1777,9 +1826,17 @@ if (args[0] === "worktree" && args[1] === "list") {
         runJson: async (_bin, args) => {
           cliCalls.push([...args]);
           if (args[0] === "worktree") return { ok: true, result: { worktrees: [{ id: "wt-fb", path: "/home/dev/owlgate" }] } };
-          if (args[0] === "terminal" && args[1] === "create") return { ok: true, result: { terminal: { handle: "t-fb-1" } } };
+          if (args[0] === "terminal" && (args[1] === "create" || args[1] === "send")) {
+            const cIdx = args.indexOf("--command");
+            const tIdx = args.indexOf("--text");
+            const raw = cIdx >= 0 ? (args[cIdx + 1] ?? "") : tIdx >= 0 ? (args[tIdx + 1] ?? "") : "";
+            const m = /-END:([0-9a-f]+)/.exec(raw);
+            if (m?.[1]) fbNonce = m[1];
+            return args[1] === "create" ? { ok: true, result: { terminal: { handle: "t-fb-1" } } } : { ok: true };
+          }
           if (args[0] === "terminal" && args[1] === "read") {
-            return { ok: true, result: { terminal: { tail: ["@@OG-BEGIN-B64", okPayloadB64, "@@OG-END 0"], nextCursor: 3, latestCursor: 3, oldestCursor: 0 } } };
+            const sfx = fbNonce ? `:${fbNonce}` : "";
+            return { ok: true, result: { terminal: { tail: [`@@OG-BEGIN-B64${sfx}`, okPayloadB64, `@@OG-END${sfx} 0`], nextCursor: 3, latestCursor: 3, oldestCursor: 0 } } };
           }
           return { ok: true };
         },
@@ -1840,7 +1897,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               winHostCommands.push(cmd);
               const enc = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(cmd)?.[1] ?? "";
               const decodedPs = Buffer.from(enc, "base64").toString("utf16le");
-              const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
+              const nonce = /-BEGIN-(?:GZ)?B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
               termLines.set("hterm-win", makeB64Lines(nonce, { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }));
             }
             return { terminalId: "hterm-win" };
@@ -1850,7 +1907,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             winHostCommands.push(cmd);
             const enc = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(cmd)?.[1] ?? "";
             const decodedPs = Buffer.from(enc, "base64").toString("utf16le");
-            const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
+            const nonce = /-BEGIN-(?:GZ)?B64:([0-9a-f]+)/.exec(decodedPs)?.[1] ?? "";
             termLines.set("hterm-win", makeB64Lines(nonce, { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.2.0" } }));
             return { accepted: true };
           }
@@ -1910,7 +1967,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       })(auditFake.api);
       await auditFake.handlers.get("v1.snapshot")!({ hostId: "env:Flaky" });
-      expect(remoteArgsSeen).toEqual([["status", "--all", "--include-policy", "--repo-root", "/r"]]);
+      expect(remoteArgsSeen).toEqual([["status", "--all", "--include-policy", "--compact", "--repo-root", "/r"]]);
       const m1 = (await auditFake.handlers.get("v1.models.list")!({ hostId: "env:Flaky" })) as { models: readonly unknown[] };
       expect(m1.models).toHaveLength(0);
       clockNow += 1_000;
@@ -2881,12 +2938,24 @@ if (args[0] === "worktree" && args[1] === "list") {
         const envName = isWin ? "WinRawCr" : "PosixRawCr";
         const wtPath = isWin ? "C:\\Users\\admin\\owlgate" : "/home/admin/owlgate";
         const okJson = JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.9.0" } });
-        const payload = ["@@OG-BEGIN-B64", Buffer.from(okJson, "utf8").toString("base64"), "@@OG-END 0"];
+        let lastCrNonce = "";
+        const grabNonce = (args: readonly string[]) => {
+          const cIdx = args.indexOf("--command");
+          const tIdx = args.indexOf("--text");
+          const raw = cIdx >= 0 ? (args[cIdx + 1] ?? "") : tIdx >= 0 ? (args[tIdx + 1] ?? "") : "";
+          const m = /-END:([0-9a-f]+)/.exec(raw);
+          if (m?.[1]) lastCrNonce = m[1];
+        };
         const runJson = async (_bin: string, args: readonly string[]) => {
           if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: `r::${wtPath}`, path: wtPath }] } };
-          if (args[0] === "terminal" && args[1] === "create") { cursor = 0; return { ok: true, result: { terminal: { handle: "t-cr-1" } } }; }
-          if (args[0] === "terminal" && args[1] === "send") { sendCalls.push([...args]); return { ok: true }; }
-          if (args[0] === "terminal" && args[1] === "read") { cursor += 3; return { ok: true, result: { terminal: { tail: payload, nextCursor: String(cursor), latestCursor: String(cursor) } } }; }
+          if (args[0] === "terminal" && args[1] === "create") { grabNonce(args); cursor = 0; return { ok: true, result: { terminal: { handle: "t-cr-1" } } }; }
+          if (args[0] === "terminal" && args[1] === "send") { grabNonce(args); sendCalls.push([...args]); return { ok: true }; }
+          if (args[0] === "terminal" && args[1] === "read") {
+            cursor += 3;
+            const sfx = lastCrNonce ? `:${lastCrNonce}` : "";
+            const payload = [`@@OG-BEGIN-B64${sfx}`, Buffer.from(okJson, "utf8").toString("base64"), `@@OG-END${sfx} 0`];
+            return { ok: true, result: { terminal: { tail: payload, nextCursor: String(cursor), latestCursor: String(cursor) } } };
+          }
           return { ok: true };
         };
         const rFirst = await runCliOnPairedEnv(envName, ["version"], { runJson });
@@ -2921,11 +2990,24 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
       const shortCircuitLogs: Array<{ level: string; detail: string }> = [];
       let scCursor = 0;
+      let scNonce = "";
       const scOkJson = JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.9.0" } });
       const scRunJson = async (_bin: string, args: readonly string[]) => {
         if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "g::/home/g/r", path: "/home/g/r" }] } };
-        if (args[0] === "terminal" && args[1] === "create") { scCursor = 0; return { ok: true, result: { terminal: { handle: "t-sc" } } }; }
-        if (args[0] === "terminal" && args[1] === "read") { scCursor += 3; return { ok: true, result: { terminal: { tail: ["@@OG-BEGIN-B64", Buffer.from(scOkJson, "utf8").toString("base64"), "@@OG-END 0"], nextCursor: String(scCursor), latestCursor: String(scCursor) } } }; }
+        if (args[0] === "terminal" && (args[1] === "create" || args[1] === "send")) {
+          const cIdx = args.indexOf("--command");
+          const tIdx = args.indexOf("--text");
+          const raw = cIdx >= 0 ? (args[cIdx + 1] ?? "") : tIdx >= 0 ? (args[tIdx + 1] ?? "") : "";
+          const m = /-END:([0-9a-f]+)/.exec(raw);
+          if (m?.[1]) scNonce = m[1];
+          if (args[1] === "create") { scCursor = 0; return { ok: true, result: { terminal: { handle: "t-sc" } } }; }
+          return { ok: true };
+        }
+        if (args[0] === "terminal" && args[1] === "read") {
+          scCursor += 3;
+          const sfx = scNonce ? `:${scNonce}` : "";
+          return { ok: true, result: { terminal: { tail: [`@@OG-BEGIN-B64${sfx}`, Buffer.from(scOkJson, "utf8").toString("base64"), `@@OG-END${sfx} 0`], nextCursor: String(scCursor), latestCursor: String(scCursor) } } };
+        }
         return { ok: true };
       };
       await runCliOnPairedEnv("GcpSc", ["version"], { hostApi: localOnlyHostApi, runJson: scRunJson, onDiag: (level, detail) => shortCircuitLogs.push({ level, detail }) });
@@ -7360,4 +7442,317 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("keeps Windows Host API EncodedCommand under 3500 chars, supports gzip + paged @@OG-CHUNKED transport, Tier 1/2 remote upgrade, and never latches cliUpdateAvailable", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const longWinRepo = "C:\\Users\\Administrator\\orca\\workspaces\\my-org-long-repo-name\\very-long-feature-worktree-name-0123456789";
+    const winStatusCmd = buildPairedEnvCommand(
+      ["status", "--all", "--include-policy", "--compact", "--repo-root", longWinRepo],
+      true,
+      { nonce: "a1b2c3d4" },
+    );
+    const wrappedStatus = wrapWindowsHostApiCommand(winStatusCmd);
+    expect(wrappedStatus).not.toBeNull();
+    expect(wrappedStatus!.length).toBeLessThanOrEqual(3_500);
+    expect(winStatusCmd).toContain("@@OG");
+    expect(winStatusCmd).toContain("-CHUNKED:a1b2c3d4");
+    expect(winStatusCmd).toContain('-match "^v(\\d+)"');
+
+    const winSliceCmd = buildChunkSliceCommand("0123456789abcdef0123456789abcdef", 90_000, 90_000, true, {
+      nonce: "11223344",
+      cleanup: true,
+    });
+    const wrappedSlice = wrapWindowsHostApiCommand(winSliceCmd);
+    expect(wrappedSlice).not.toBeNull();
+    expect(wrappedSlice!.length).toBeLessThanOrEqual(3_500);
+    expect(wrapWindowsHostApiCommand(buildChunkCleanupCommand("0123456789abcdef0123456789abcdef", true, { nonce: "55667788" }))).not.toBeNull();
+
+    const hugeWinRepo = `C:\\Users\\Administrator\\${"a".repeat(260)}`;
+    expect(
+      wrapWindowsHostApiCommand(
+        buildPairedEnvCommand(["status", "--all", "--include-policy", "--compact", "--repo-root", hugeWinRepo], true, { nonce: "deadbeef" }),
+      ),
+    ).toBeNull();
+
+    let fellBackToSubprocess = false;
+    let subNonce = "";
+    const hostApiOnlyWin: HostApiBridge = {
+      has: () => true,
+      call: async (method) => {
+        if (method === "workspace.list") {
+          return { workspaces: [{ id: "win-ws-1", hostId: "env:WinCap", path: "C:\\Users\\Administrator\\repo" }] };
+        }
+        throw new Error(`unexpected host api call ${method}`);
+      },
+    };
+    const overCapRes = await runCliOnPairedEnv(
+      "WinCap",
+      ["status", "--all", "--include-policy", "--compact", "--repo-root", hugeWinRepo],
+      {
+        hostApi: hostApiOnlyWin,
+        runJson: async (_bin, args) => {
+          if (args[0] === "worktree" && args[1] === "list") {
+            return { ok: true, result: { worktrees: [{ id: "w::C:\\Users\\Administrator\\repo", path: "C:\\Users\\Administrator\\repo" }] } };
+          }
+          if (args[0] === "terminal" && args[1] === "create") {
+            fellBackToSubprocess = true;
+            const m = /-END:([0-9a-f]+)/.exec(args[args.indexOf("--command") + 1] ?? "");
+            subNonce = m?.[1] ?? "";
+            return { ok: true, result: { terminal: { handle: "t-overcap" } } };
+          }
+          if (args[0] === "terminal" && args[1] === "read") {
+            const gzB64 = gzipSync(
+              Buffer.from(JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.11.0" } }), "utf8"),
+            ).toString("base64");
+            return {
+              ok: true,
+              result: {
+                terminal: {
+                  tail: [`@@OG-BEGIN-GZB64:${subNonce}`, gzB64, `@@OG-END:${subNonce} 0`],
+                  nextCursor: "3",
+                  latestCursor: "3",
+                },
+              },
+            };
+          }
+          return { ok: true };
+        },
+      },
+    );
+    expect(fellBackToSubprocess).toBe(true);
+    expect(overCapRes.ok).toBe(true);
+    expect(overCapRes.output?.data?.["cliVersion"]).toBe("1.11.0");
+
+    const sampleJson = JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.11.0" } });
+    const sampleGzB64 = gzipSync(Buffer.from(sampleJson, "utf8")).toString("base64");
+    const gzExtracted = extractMarkedCliJson([`@@OG-BEGIN-GZB64:aa11bb22`, sampleGzB64, `@@OG-END:aa11bb22 0`], { nonce: "aa11bb22" });
+    expect(gzExtracted.ok).toBe(true);
+    if (gzExtracted.ok) expect(JSON.parse(gzExtracted.jsonText)).toEqual(JSON.parse(sampleJson));
+
+    expect(
+      extractChunkedManifest(["@@OG-CHUNKED:cc33dd44 123456 0 gzb64 0123456789abcdef", "@@OG-END:cc33dd44 0"], { nonce: "cc33dd44" }),
+    ).toEqual({ totalChars: 123456, exitCode: 0, encoding: "gzb64", token: "0123456789abcdef" });
+    const sliceRes = extractChunkSlice(["@@OG-SLICE:ee55ff66", sampleGzB64.slice(0, 10), sampleGzB64.slice(10), "@@OG-END:ee55ff66 0"], { nonce: "ee55ff66" });
+    expect(sliceRes.ok).toBe(true);
+    if (sliceRes.ok) expect(decodeEncodedCliJson(sliceRes.data, "gzb64", 0).ok).toBe(true);
+
+    if (process.platform !== "win32") {
+      const shDir = mkdtempSync(join(tmpdir(), "owlgate-chunk-e2e-"));
+      try {
+        const fakeHome = join(shDir, "home"), fakeTmp = join(shDir, "tmp"), fakeBin = join(fakeHome, ".local", "bin");
+        mkdirSync(fakeBin, { recursive: true });
+        mkdirSync(fakeTmp, { recursive: true });
+        const { randomBytes: rb } = await import("node:crypto");
+        const blob = rb(95_000).toString("base64");
+        const payloadFile = join(shDir, "huge.json");
+        writeFileSync(payloadFile, JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { blob, count: blob.length } }), "utf8");
+        const fakeOwlgate = join(fakeBin, "owlgate");
+        writeFileSync(fakeOwlgate, `#!/bin/sh\ncat '${payloadFile}'\n`, { encoding: "utf8", mode: 0o755 });
+        chmodSync(fakeOwlgate, 0o755);
+
+        let lastLines: string[] = [];
+        let cursor = 0;
+        const observedCmds: string[] = [];
+        const runRealSh = (cmd: string) => {
+          observedCmds.push(cmd);
+          const out = spawnSync("sh", ["-c", cmd], {
+            env: { ...process.env, HOME: fakeHome, TMPDIR: fakeTmp, PATH: `${fakeBin}:${process.env["PATH"] ?? ""}` },
+            encoding: "utf8",
+            maxBuffer: 10 * 1024 * 1024,
+          });
+          expect(out.status).toBe(0);
+          lastLines = out.stdout.split(/\r?\n/);
+        };
+
+        const chunkedRes = await runCliOnPairedEnv("PosixChunked", ["status", "--all"], {
+          runJson: async (_bin, args) => {
+            if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "r::/tmp/wt", path: "/tmp/wt" }] } };
+            if (args[0] === "terminal" && args[1] === "create") { runRealSh(args[args.indexOf("--command") + 1]!); cursor = 0; return { ok: true, result: { terminal: { handle: "t-chunk-1" } } }; }
+            if (args[0] === "terminal" && args[1] === "send") { runRealSh(args[args.indexOf("--text") + 1]!.replace(/\r$/, "")); return { ok: true }; }
+            if (args[0] === "terminal" && args[1] === "read") { cursor += lastLines.length; return { ok: true, result: { terminal: { tail: lastLines, nextCursor: String(cursor), latestCursor: String(cursor) } } }; }
+            return { ok: true };
+          },
+        });
+        expect(chunkedRes.ok).toBe(true);
+        expect(chunkedRes.output?.data?.["count"]).toBe(blob.length);
+        expect(observedCmds.length).toBeGreaterThanOrEqual(3);
+        expect(readdirSync(fakeTmp).filter((f) => f.startsWith("og-c-"))).toEqual([]);
+      } finally {
+        rmSync(shDir, { recursive: true, force: true });
+      }
+    }
+
+    // Tier 1 / Tier 2 remote upgrade & F4 producer-to-consumer classification tests.
+    {
+      let fallbackCalls = 0;
+      const tier1Ok = await installRemoteCli("GcpSelf", {
+        runRemote: async (_env, args) => {
+          expect(args).toEqual(["upgrade", "--version", PLUGIN_VERSION]);
+          return { ok: true, output: { schema_version: 1, ok: true, command: "upgrade", protocol_version: 1, data: { installedVersion: PLUGIN_VERSION, updated: true } } };
+        },
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "fallback" }; },
+      });
+      expect(tier1Ok.ok).toBe(true);
+      expect(tier1Ok.message).toContain("自升级");
+      expect(fallbackCalls).toBe(0);
+
+      const timeoutCalls: string[][] = [];
+      const tier1Timeout = await installRemoteCli("GcpTimeout", {
+        runRemote: async (_env, args) => {
+          timeoutCalls.push([...args]);
+          if (args[0] === "upgrade") return { ok: false, output: null, error: "未收到远端 CLI 结束标记。" };
+          return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: PLUGIN_VERSION } } };
+        },
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "fallback" }; },
+      });
+      expect(tier1Timeout.ok).toBe(true);
+      expect(timeoutCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
+      expect(fallbackCalls).toBe(0);
+
+      const verifyFailRes = await installRemoteCli("GcpVerifyFail", {
+        runRemote: async () => ({
+          ok: false,
+          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UPGRADE_VERIFY_FAILED", message: "SHA-256 mismatch" } },
+          error: "SHA-256 mismatch",
+        }),
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "should-not-run" }; },
+      });
+      expect(verifyFailRes.ok).toBe(false);
+      expect(verifyFailRes.message).toContain("SHA-256 mismatch");
+      expect(fallbackCalls).toBe(0);
+
+      const lostReplyCalls: string[][] = [];
+      const lostReplyRes = await installRemoteCli("GcpLostReply", {
+        runRemote: async (_env, args) => {
+          lostReplyCalls.push([...args]);
+          if (args[0] === "upgrade") return { ok: false, output: null, error: "Host API terminal.read 失败: connection reset" };
+          return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.10.4" } } };
+        },
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "should-not-run" }; },
+      });
+      expect(lostReplyRes.ok).toBe(false);
+      expect(lostReplyCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
+      expect(fallbackCalls).toBe(0);
+
+      const npmEaccesRemote = await installRemoteCli("GcpNpmEacces", {
+        runRemote: async (_env, args) => {
+          const cliRes = await handleV1Upgrade(parseCliArgs([...args, "--source", "npm", "--json"]), { cwd: process.cwd() }, "1.10.4", {
+            platform: "linux",
+            spawnSyncFn: () => ({ status: 1, stdout: "", stderr: "npm error code EACCES\nnpm error syscall mkdir\nnpm error errno -13" }),
+          });
+          return { ok: cliRes.output.ok, output: cliRes.output, ...(cliRes.output.error?.message ? { error: cliRes.output.error.message } : {}) };
+        },
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "should-not-run-on-eacces" }; },
+      });
+      expect(npmEaccesRemote.ok).toBe(false);
+      expect(npmEaccesRemote.message).toContain("EACCES");
+      expect(fallbackCalls).toBe(0);
+
+      const npmNetRemote = await installRemoteCli("GcpNpmNetErr", {
+        runRemote: async (_env, args) => {
+          const cliRes = await handleV1Upgrade(parseCliArgs([...args, "--source", "npm", "--json"]), { cwd: process.cwd() }, "1.10.4", {
+            platform: "linux",
+            spawnSyncFn: () => ({ status: 1, stdout: "", stderr: "npm error code ENOTFOUND\nnpm error request to https://registry.npmjs.org/owlgate failed" }),
+          });
+          return { ok: cliRes.output.ok, output: cliRes.output, ...(cliRes.output.error?.message ? { error: cliRes.output.error.message } : {}) };
+        },
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "npm-net-fallback-ok" }; },
+      });
+      expect(npmNetRemote.ok).toBe(true);
+      expect(fallbackCalls).toBe(1);
+
+      const tier2Download = await installRemoteCli("GcpOffline", {
+        runRemote: async () => ({
+          ok: false,
+          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UPGRADE_DOWNLOAD_FAILED", message: "offline" } },
+          error: "offline",
+        }),
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "bundled-push-ok" }; },
+      });
+      expect(tier2Download.ok).toBe(true);
+      expect(fallbackCalls).toBe(2);
+
+      const tier2Unknown = await installRemoteCli("GcpLegacy", {
+        runRemote: async () => ({
+          ok: false,
+          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UNKNOWN_COMMAND", message: '未知命令 "upgrade"' } },
+          error: '未知命令 "upgrade"',
+        }),
+        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "legacy-push-ok" }; },
+      });
+      expect(tier2Unknown.ok).toBe(true);
+      expect(fallbackCalls).toBe(3);
+
+      const tier2Missing = await installRemoteCli(
+        "GcpMissing",
+        {
+          runRemote: async () => { throw new Error("should not call runRemote when cliMissing"); },
+          installCli: async () => { fallbackCalls += 1; return { ok: true, message: "missing-push-ok" }; },
+        },
+        { cliMissing: true },
+      );
+      expect(tier2Missing.ok).toBe(true);
+      expect(fallbackCalls).toBe(4);
+    }
+
+    // Worker cache hydration never latches stale cliUpdateAvailable when cliVersion >= PLUGIN_VERSION.
+    {
+      const fake = createFakeOrca({ storage: new Map() });
+      await fake.api.storage.set("snapshotCache:v1", {
+        "env:Gcp": {
+          hostId: "env:Gcp",
+          hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+          pluginVersion: "1.10.3",
+          cliVersion: PLUGIN_VERSION,
+          cliMissing: false,
+          cliUpdateAvailable: true,
+          localCliPath: null,
+          connection: "配对环境 Gcp",
+          refreshedAt: "2026-12-09T00:00:00.000Z",
+          lastSuccessAt: "2026-12-09T00:00:00.000Z",
+          repos: [],
+          repoRoot: "/remote/repo",
+          presence: "online",
+          paused: false,
+          hostError: null,
+          pipelines: [],
+          policy: {
+            source: "default",
+            path: "policy/default.yaml",
+            enforce: true,
+            crossFamily: { reviewer: "prefer_cross", oracle: "any" },
+            review: { arbitrateAfter: 3, maxRounds: 6, rotateAfterRounds: null, rotateAfterTokens: null },
+            oracleCandidates: [],
+            reviewerCandidates: [],
+            rules: [],
+            warnings: [],
+          },
+        },
+      });
+      createPluginWorker({
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [],
+          runRemote: async () => ({ ok: false, output: null, error: "offline" }),
+        },
+      })(fake.api);
+      await Promise.resolve();
+      const cachedSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as {
+        pluginVersion: string;
+        cliVersion: string;
+        cliUpdateAvailable: boolean;
+      };
+      expect(cachedSnap.pluginVersion).toBe(PLUGIN_VERSION);
+      expect(cachedSnap.cliVersion).toBe(PLUGIN_VERSION);
+      expect(cachedSnap.cliUpdateAvailable).toBe(false);
+    }
+  }, 30_000);
 });

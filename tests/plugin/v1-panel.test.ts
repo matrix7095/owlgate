@@ -9848,4 +9848,91 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(liveSnapCalls).toContain("env:Gcp");
     assertSettingsUsable();
   });
+
+  it("never renders 版本过旧 or vX → vX when cliVersion === pluginVersion, renders CLI 较新 when cliVersion > pluginVersion, and distinguishes sync vs channel timestamps", async () => {
+    const basePolicy = {
+      source: "default" as const,
+      path: "policy/default.yaml",
+      enforce: true,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
+      review: { arbitrateAfter: 3, maxRounds: 6, rotateAfterRounds: null, rotateAfterTokens: null },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+      warnings: [],
+    };
+    const syncIso = "2026-12-09T06:11:00.000Z";
+    const channelMs = Date.parse("2026-12-09T12:15:00.000Z");
+
+    const sameVerSnap = {
+      hostId: "env:Gcp",
+      hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: false, stale: true }],
+      pluginVersion: "1.10.4",
+      cliVersion: "1.10.4",
+      cliMissing: false,
+      cliUpdateAvailable: true,
+      localCliPath: null,
+      connection: "配对环境 Gcp",
+      refreshedAt: "2026-12-09T12:16:00.000Z",
+      lastSuccessAt: syncIso,
+      dataStale: true,
+      hostError: "未收到远端 CLI 起始标记（输出可能已被截断）。",
+      connectionStats: {
+        transport: "orca_subprocess" as const,
+        spawnsPerCall: 2,
+        lastRoundTripMs: 6300,
+        medianRoundTripMs: 10900,
+        lastOkAt: channelMs,
+        lastError: "未收到远端 CLI 起始标记（输出可能已被截断）。",
+      },
+      repos: [],
+      repoRoot: "/remote/repo",
+      presence: "online" as const,
+      paused: false,
+      pipelines: [],
+      policy: basePolicy,
+    };
+    const hSame = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: null, repoRoot: "/remote/repo", worktreePath: null }),
+        "v1.snapshot": () => sameVerSnap,
+        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: false, agents: [] } }),
+      },
+      { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "system", followWorkspace: false } },
+    );
+    hSame.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    const sameTxt = collectText(hSame.Panel());
+    expect(sameTxt).not.toContain("版本过旧");
+    expect(sameTxt).not.toContain("v1.10.4 → v1.10.4");
+    expect(sameTxt).toContain("最新");
+    expect(sameTxt).toContain("最后同步");
+    expect(sameTxt).toContain("最近通信");
+
+    const newerCliSnap = {
+      ...sameVerSnap,
+      cliVersion: "1.11.0",
+      cliUpdateAvailable: false,
+      dataStale: false,
+      hostError: null,
+      hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false }],
+    };
+    const hNewer = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: null, repoRoot: "/remote/repo", worktreePath: null }),
+        "v1.snapshot": () => newerCliSnap,
+        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: false, agents: [] } }),
+      },
+      { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "system", followWorkspace: false } },
+    );
+    hNewer.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    const newerTxt = collectText(hNewer.Panel());
+    expect(newerTxt).toContain("CLI 较新");
+    expect(newerTxt).toContain("v1.11.0（高于插件 v1.10.4）");
+    expect(newerTxt).not.toContain("版本过旧");
+    expect(newerTxt).not.toContain("升级至 v1.10.4");
+  });
 });

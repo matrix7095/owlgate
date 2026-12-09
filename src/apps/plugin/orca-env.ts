@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { parseWorktreeAgents, resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
@@ -23,6 +23,9 @@ const ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\
 const GATE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 const FALLBACK_GATE_AGENTS = ["claude", "codex"] as const;
 const [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [120_000, 60_000, 1_800, 3_500, 20_000];
+const [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [100_000, 90_000, 40];
+const CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
+const LARGE_OUTPUT_COMMANDS = new Set(["status", "report"]);
 const [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"];
 const [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9._:-]{1,160}$/];
 const ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
@@ -1043,20 +1046,67 @@ export const wrapWindowsHostApiCommand = (psScript: string): string | null => {
 export function buildPairedEnvCommand(args: readonly string[], isWindows: boolean, opts: { readonly nonce?: string } = {}): string {
   const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const [beginSuffix, endSuffix, errSuffix] = [`-BEGIN-B64${suffix}`, `-END${suffix}`, `-ERR${suffix}`];
+  const [beginSuffix, beginGzSuffix, chunkedSuffix, endSuffix, errSuffix] = [
+    `-BEGIN-B64${suffix}`, `-BEGIN-GZB64${suffix}`, `-CHUNKED${suffix}`, `-END${suffix}`, `-ERR${suffix}`,
+  ];
   if (isWindows) {
-    const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(", ");
-    return `$og="$env:LOCALAPPDATA\\owlgate";if(($env:PATH -split ';')[0] -ne $og){$env:PATH="$og;$env:PATH"};$env:ELECTRON_RUN_AS_NODE="1";$env:NODE_USE_ENV_PROXY="1";$ogArgs=@(${psArgs});Write-Output("@@OG"+"${beginSuffix}");$b="$og\\bin\\owlgate.bundle.mjs";$ok=$false;if(Test-Path -LiteralPath $b){if($script:_ogN -and (Test-Path -LiteralPath $script:_ogN)){$ok=$true}elseif($nc=Get-Command node -ErrorAction SilentlyContinue){try{if([int](& $nc.Source -p "process.versions.node.split('.')[0]" 2>$null) -ge 24){$script:_ogN=$nc.Source;$ok=$true}}catch{}}};$raw=$null;$rc=127;if($ok){$raw=(& $script:_ogN $b @ogArgs|Out-String);$rc=$LASTEXITCODE}elseif(Get-Command owlgate -ErrorAction SilentlyContinue){$raw=(& owlgate @ogArgs|Out-String);$rc=$LASTEXITCODE};if($null -ne $raw){$b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw));for($i=0;$i -lt $b64.Length;$i+=100){Write-Output $b64.Substring($i,[Math]::Min(100,$b64.Length-$i))};Write-Output("@@OG"+"${endSuffix} "+$rc)}else{Write-Output("@@OG"+"${errSuffix} 127")}`;
+    const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(",");
+    const allowChunk = LARGE_OUTPUT_COMMANDS.has(args[0] ?? "");
+    const emitBlock = allowChunk
+      ? `if($z.Length -le ${CHUNK_INLINE_MAX_B64_CHARS}){"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"}else{$k=[Guid]::NewGuid().ToString("N");[IO.File]::WriteAllText("$env:TEMP\\og-c-$k.b64",$z);"@@OG"+"${chunkedSuffix} $($z.Length) $rc gzb64 $k";"@@OG"+"${endSuffix} $rc"}`
+      : `"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"`;
+    return [
+      `$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};`,
+      `$a=@(${psArgs});$x=Test-Path $b;$r=$null;$rc=127;`,
+      `if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n -and ((& $n -v 2>$null) -match "^v(\\d+)" -and [int]$Matches[1] -ge 24)){$script:_ogN=$n}};`,
+      `if($x -and $script:_ogN){$r=& $script:_ogN $b @a|Out-String;$rc=$LASTEXITCODE}elseif(gcm owlgate -EA 0){$r=& owlgate @a|Out-String;$rc=$LASTEXITCODE};`,
+      `if($null -eq $r){"@@OG"+"${errSuffix} 127";return};`,
+      `$m=[IO.MemoryStream]::new();$g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Compress);$u=[Text.Encoding]::UTF8.GetBytes($r);$g.Write($u,0,$u.Length);$g.Close();$z=[Convert]::ToBase64String($m.ToArray());`,
+      emitBlock,
+    ].join("");
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return [
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"`,
     `if [ -f "$_OG_B" ] && { [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
     `if [ -f "$_OG_B" ] && [ -n "\${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi`,
-    `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); set -- ${shArgs}`,
+    `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$"); set -- ${shArgs}`,
     `if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
-    `printf '\\n%s%s\\n' '@@OG' '${beginSuffix}'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
+    `if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=gzb64; _OG_BG='${beginGzSuffix}'; else base64 <"$_OG_T" | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=b64; _OG_BG='${beginSuffix}'; fi; rm -f "$_OG_T"`,
+    `_OG_LEN=$(wc -c <"$_OG_F" | tr -d ' \\t\\r\\n')`,
+    `if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then printf '\\n%s%s\\n' '@@OG' "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"`,
+    `else _OG_D="\${TMPDIR:-/tmp}"; find "$_OG_D" -maxdepth 1 -name 'og-c-*.b64' -mmin +10 -delete 2>/dev/null || true; _OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \\n'); [ -n "$_OG_K" ] || _OG_K=$(printf '%08x%08x' "$$" "$(date +%s 2>/dev/null || echo 1)"); if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then printf '\\n%s%s %s %s %s %s\\n%s%s %s\\n' '@@OG' '${chunkedSuffix}' "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" '@@OG' '${endSuffix}' "$_OG_RC"; else rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; fi; fi`,
+    `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
   ].join("\n");
+}
+
+export function buildChunkSliceCommand(
+  token: string, offset: number, length: number, isWindows: boolean,
+  opts: { readonly nonce?: string; readonly cleanup?: boolean } = {},
+): string {
+  if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
+  const [safeOff, safeLen] = [Math.max(0, Math.floor(offset)), Math.max(1, Math.floor(length))];
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const [sliceSuffix, endSuffix, errSuffix] = [`-SLICE${suffix}`, `-END${suffix}`, `-ERR${suffix}`];
+  if (isWindows) {
+    const clean = opts.cleanup
+      ? `;Remove-Item $f -Force -EA 0;Get-ChildItem "$env:TEMP\\og-c-*.b64" -EA 0|Where-Object{$_.LastWriteTime -lt (Get-Date).AddMinutes(-10)}|Remove-Item -Force -EA 0`
+      : "";
+    return `$f="$env:TEMP\\og-c-${token}.b64";if(!(Test-Path $f)){"@@OG"+"${errSuffix} 404";return};$s=[IO.File]::ReadAllText($f);$c=$s.Substring(${safeOff},[Math]::Min(${safeLen},[Math]::Max(0,$s.Length-${safeOff})));"@@OG"+"${sliceSuffix}";($c -split "(.{100})") -ne "";"@@OG"+"${endSuffix} 0"${clean}`;
+  }
+  const clean = opts.cleanup ? 'rm -f "$_OG_F"; ' : "";
+  return [
+    `_OG_F="\${TMPDIR:-/tmp}/og-c-${token}.b64"`,
+    `if [ ! -f "$_OG_F" ]; then printf '\\n%s%s 404\\n' '@@OG' '${errSuffix}'; else printf '\\n%s%s\\n' '@@OG' '${sliceSuffix}'; tail -c +${safeOff + 1} "$_OG_F" | head -c ${safeLen} | fold -w 100; ${clean}printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'; fi`,
+  ].join("\n");
+}
+
+export function buildChunkCleanupCommand(token: string, isWindows: boolean, opts: { readonly nonce?: string } = {}): string {
+  if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
+  const endSuffix = `-END${opts.nonce ? `:${opts.nonce}` : ""}`;
+  return isWindows
+    ? `Remove-Item "$env:TEMP\\og-c-${token}.b64" -Force -EA 0;"@@OG"+"${endSuffix} 0"`
+    : `rm -f "\${TMPDIR:-/tmp}/og-c-${token}.b64"; printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'`;
 }
 
 function tryExtractJsonObject(rawText: string): string | null {
@@ -1071,13 +1121,62 @@ function isMarkedCommandDone(rawLines: readonly string[], nonce?: string): boole
   return rawLines.some((raw) => { const t = cleanTerminalLine(raw).trim(); return endRe.test(t) || errRe.test(t); });
 }
 
+export interface RemoteChunkManifest { readonly totalChars: number; readonly exitCode: number; readonly encoding: "gzb64" | "b64"; readonly token: string; }
+
+export function extractChunkedManifest(rawLines: readonly string[], opts: { readonly nonce?: string } = {}): RemoteChunkManifest | null {
+  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const m = re.exec(lines[i]!.trim());
+    if (!m) continue;
+    const [totalChars, exitCode, encoding, token] = [Number.parseInt(m[1]!, 10), Number.parseInt(m[2]!, 10), m[3] as "gzb64" | "b64", m[4]!];
+    if (Number.isSafeInteger(totalChars) && totalChars > 0 && CHUNK_TOKEN_RE.test(token)) return { totalChars, exitCode, encoding, token };
+  }
+  return null;
+}
+
+export function extractChunkSlice(rawLines: readonly string[], opts: { readonly nonce?: string } = {}): { readonly ok: true; readonly data: string } | { readonly ok: false; readonly error: string } {
+  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp(suffix);
+  const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "远端分页临时文件已丢失，无法读取分片。" };
+  let endIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) if (endRe.test(lines[i]!.trim())) { endIdx = i; break; }
+  if (endIdx < 0) return { ok: false, error: "未收到远端分片结束标记。" };
+  let startIdx = -1;
+  for (let i = endIdx - 1; i >= 0; i -= 1) if (lines[i]!.trim() === sliceMarker) { startIdx = i; break; }
+  if (startIdx < 0) return { ok: false, error: "未收到远端分片起始标记。" };
+  return { ok: true, data: lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "") };
+}
+
+export function decodeEncodedCliJson(
+  rawB64: string, encoding: "gzb64" | "b64", exitCode: number, truncated = false,
+): { readonly ok: true; readonly jsonText: string; readonly exitCode: number } | { readonly ok: false; readonly truncated?: boolean; readonly error: string } {
+  const b64 = rawB64.replace(/[^A-Za-z0-9+/=]/g, "");
+  if (b64.length > 0) {
+    try {
+      const buf = Buffer.from(b64, "base64");
+      const jsonText = tryExtractJsonObject((encoding === "gzb64" ? gunzipSync(buf) : buf).toString("utf8").trim());
+      if (jsonText) return { ok: true, jsonText, exitCode };
+    } catch {}
+  }
+  return {
+    ok: false, ...(truncated ? { truncated: true } : {}),
+    error: truncated
+      ? `远端输出超过 2000 行上限被截断，无法完整解析 JSON（exit=${exitCode}）。`
+      : encoding === "gzb64" ? `远端 CLI 压缩输出解压或解析失败（exit=${exitCode}）。` : `远端 CLI Base64 输出未包含有效 JSON（exit=${exitCode}）。`,
+  };
+}
+
 export function extractMarkedCliJson(
   rawLines: readonly string[], opts: { readonly nonce?: string; readonly truncated?: boolean } = {},
 ): { readonly ok: true; readonly jsonText: string; readonly exitCode: number } | { readonly ok: false; readonly cliMissing?: boolean; readonly truncated?: boolean; readonly error: string } {
   const lines = rawLines.map(cleanTerminalLine);
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
   const esc = escapeRegExp(suffix);
-  const [errRe, endRe, beginB64, beginPlain] = [new RegExp(`^@@OG-ERR${esc}\\s+127\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-BEGIN-B64${suffix}`, `@@OG-BEGIN${suffix}`];
+  const [errRe, endRe, beginGzB64, beginB64, beginPlain] = [
+    new RegExp(`^@@OG-ERR${esc}\\s+127\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
+    `@@OG-BEGIN-GZB64${suffix}`, `@@OG-BEGIN-B64${suffix}`, `@@OG-BEGIN${suffix}`,
+  ];
   if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "远端主机尚未安装 owlgate CLI。" };
   let [endIdx, exitCode] = [-1, 0];
   for (let i = lines.length - 1; i >= 0; i -= 1) { const m = endRe.exec(lines[i]!.trim()); if (m) { endIdx = i; exitCode = Number.parseInt(m[1]!, 10); break; } }
@@ -1085,18 +1184,21 @@ export function extractMarkedCliJson(
     const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
     return { ok: false, ...(notFound ? { cliMissing: true } : {}), error: notFound ? "远端主机尚未安装 owlgate CLI。" : "未收到远端 CLI 结束标记。" };
   }
-  let [beginIdx, isBase64] = [-1, false];
-  for (let i = endIdx - 1; i >= 0; i -= 1) { const t = lines[i]!.trim(); if (t === beginB64 || t === beginPlain) { beginIdx = i; isBase64 = t === beginB64; break; } }
+  let beginIdx = -1;
+  let mode: "gzb64" | "b64" | "plain" = "plain";
+  for (let i = endIdx - 1; i >= 0; i -= 1) {
+    const t = lines[i]!.trim();
+    if (t === beginGzB64 || t === beginB64 || t === beginPlain) {
+      beginIdx = i;
+      mode = t === beginGzB64 ? "gzb64" : t === beginB64 ? "b64" : "plain";
+      break;
+    }
+  }
   if (beginIdx < 0) {
     return { ok: false, ...(opts.truncated ? { truncated: true } : {}), error: opts.truncated ? "远端输出超过 2000 行上限被截断，起始标记丢失，无法解析 JSON。" : "未收到远端 CLI 起始标记（输出可能已被截断）。" };
   }
   const bodyLines = lines.slice(beginIdx + 1, endIdx);
-  if (isBase64) {
-    const b64 = bodyLines.join("").replace(/[^A-Za-z0-9+/=]/g, "");
-    const jsonText = b64.length > 0 ? tryExtractJsonObject(Buffer.from(b64, "base64").toString("utf8").trim()) : null;
-    if (jsonText) return { ok: true, jsonText, exitCode };
-    return { ok: false, ...(opts.truncated ? { truncated: true } : {}), error: opts.truncated ? `远端输出超过 2000 行上限被截断，无法完整解析 JSON（exit=${exitCode}）。` : `远端 CLI Base64 输出未包含有效 JSON（exit=${exitCode}）。` };
-  }
+  if (mode === "gzb64" || mode === "b64") return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
   for (const cand of [bodyLines.join("\n").trim(), bodyLines.join("").trim()]) { const jsonText = tryExtractJsonObject(cand); if (jsonText) return { ok: true, jsonText, exitCode }; }
   return { ok: false, error: `远端 CLI 未返回有效 JSON（exit=${exitCode}）。` };
 }
@@ -1160,8 +1262,9 @@ async function pollSubprocessTerminal(opts: {
   readonly accumulated: string[]; readonly state: { cursor: number | null; rewound: boolean }; readonly rewindInitialCursor: number | null;
   readonly isDone: (lines: readonly string[]) => boolean; readonly deadline: number; readonly pollIntervalMs: number;
   readonly sleepStep: (attempt: number) => number; readonly checkAborted?: () => void; readonly onRead?: (elapsedMs: number) => void;
-}): Promise<{ readonly done: boolean; readonly hasCursors: boolean }> {
+}): Promise<{ readonly done: boolean; readonly hasCursors: boolean; readonly truncated: boolean }> {
   let pollAttempt = 0;
+  let truncated = false;
   while (true) {
     opts.checkAborted?.();
     const tRead = Date.now();
@@ -1176,18 +1279,22 @@ async function pollSubprocessTerminal(opts: {
     const [nextCur, oldestCur, latestCur] = [parseTerminalCursor(term?.nextCursor), parseTerminalCursor(term?.oldestCursor), parseTerminalCursor(term?.latestCursor)];
     const hasCursors = nextCur !== null;
     if (opts.state.cursor === opts.rewindInitialCursor && !opts.state.rewound && term?.limited && oldestCur !== null && (opts.rewindInitialCursor === null || oldestCur > 0) && Date.now() < opts.deadline) {
+      if (opts.rewindInitialCursor === 0 && oldestCur > 0) truncated = true;
       opts.state.rewound = true; opts.accumulated.length = 0; opts.state.cursor = oldestCur; continue;
     }
     const prevCursor = opts.state.cursor;
+    if (oldestCur !== null && ((prevCursor !== null && oldestCur > prevCursor) || (opts.rewindInitialCursor === 0 && oldestCur > 0 && !opts.state.rewound))) {
+      truncated = true;
+    }
     if (!hasCursors) opts.accumulated.length = 0;
     const base = prevCursor ?? oldestCur;
     const sliceCount = opts.rewindInitialCursor === 0 && hasCursors && base !== null && nextCur >= base && tail.length > nextCur - base ? nextCur - base : tail.length;
     for (let i = 0; i < sliceCount && opts.accumulated.length < MAX_TERMINAL_LINES; i += 1) opts.accumulated.push(tail[i]!);
     if (hasCursors) opts.state.cursor = nextCur;
-    if (opts.isDone(opts.accumulated)) return { done: true, hasCursors };
-    if (Date.now() >= opts.deadline) return { done: false, hasCursors };
+    if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
+    if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) continue;
-    if (opts.pollIntervalMs <= 0) return { done: false, hasCursors };
+    if (opts.pollIntervalMs <= 0) return { done: false, hasCursors, truncated };
     await sleep(opts.sleepStep(pollAttempt++));
   }
 }
@@ -1300,13 +1407,13 @@ function runPairedTerminalOnce(
       poll: async (handle) => {
         const accumulated: string[] = [];
         try {
-          const { done, hasCursors } = await pollSubprocessTerminal({
+          const { done, hasCursors, truncated } = await pollSubprocessTerminal({
             orcaBin, envName, handle, runJson, accumulated, state: pollState, rewindInitialCursor: 0, isDone: opts.isDone,
             deadline: Date.now() + opts.timeoutMs, pollIntervalMs: opts.pollIntervalMs,
             sleepStep: (a) => (a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs),
             onRead: (ms) => { ctx.addSpawn(); ctx.addRead(ms); },
           });
-          return { ok: true, lines: accumulated, truncated: false, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
+          return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
         } catch (err) { return { ok: false, fallback: false, error: err instanceof Error ? err.message : String(err) }; }
       },
       saveReusable: (handle) => { inFlightSyncTerminals.delete(handle); envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor }); },
@@ -1415,14 +1522,48 @@ function runPairedTerminalViaHostApi(
   });
 }
 
+async function fetchChunkedRemotePayload(
+  manifest: RemoteChunkManifest, isWindows: boolean,
+  runStep: (rawCmd: string, nonce: string) => Promise<{ readonly ok: true; readonly lines: readonly string[] } | { readonly ok: false; readonly error: string }>,
+): Promise<ReturnType<typeof extractMarkedCliJson>> {
+  const totalSlices = Math.ceil(manifest.totalChars / CHUNK_SLICE_CHARS);
+  if (totalSlices > CHUNK_MAX_SLICES) {
+    const cleanNonce = randomBytes(4).toString("hex");
+    await runStep(buildChunkCleanupCommand(manifest.token, isWindows, { nonce: cleanNonce }), cleanNonce).catch(() => {});
+    return { ok: false, error: `远端输出过大（${manifest.totalChars} 字符，超出 ${CHUNK_MAX_SLICES} 分片上限）。` };
+  }
+  const parts: string[] = [];
+  let cleaned = false;
+  try {
+    for (let idx = 0; idx < totalSlices; idx += 1) {
+      const offset = idx * CHUNK_SLICE_CHARS, len = Math.min(CHUNK_SLICE_CHARS, manifest.totalChars - offset), isLast = idx === totalSlices - 1;
+      const sliceNonce = randomBytes(4).toString("hex");
+      const stepRes = await runStep(buildChunkSliceCommand(manifest.token, offset, len, isWindows, { nonce: sliceNonce, cleanup: isLast }), sliceNonce);
+      if (!stepRes.ok) return { ok: false, error: stepRes.error };
+      if (isLast) cleaned = true;
+      const slice = extractChunkSlice(stepRes.lines, { nonce: sliceNonce });
+      if (!slice.ok) return { ok: false, error: slice.error };
+      parts.push(slice.data);
+    }
+  } finally {
+    if (!cleaned) {
+      const cleanNonce = randomBytes(4).toString("hex");
+      await runStep(buildChunkCleanupCommand(manifest.token, isWindows, { nonce: cleanNonce }), cleanNonce).catch(() => {});
+    }
+  }
+  const combined = parts.join("");
+  if (combined.length !== manifest.totalChars) {
+    return { ok: false, error: `远端分页输出长度不一致（预期 ${manifest.totalChars}，实际 ${combined.length}）。` };
+  }
+  return decodeEncodedCliJson(combined, manifest.encoding, manifest.exitCode, false);
+}
+
 async function runMarkedHostApiCommand(opts: {
   readonly hostApi: HostApiBridge; readonly envName: string; readonly wt: HostApiPairedWorktree; readonly buildCmd: (nonce: string) => string;
   readonly timeoutMs: number; readonly createTimeoutMs?: number | undefined; readonly pollIntervalMs: number;
   readonly startEpoch: number; readonly isReadOnly: boolean; readonly enqueue?: boolean; readonly abortMsg?: string;
 }): Promise<{ readonly hostRun: UnifiedTermResult; readonly extracted: ReturnType<typeof extractMarkedCliJson> | null } | null> {
-  const attempt = async () => {
-    const nonce = randomBytes(4).toString("hex");
-    const rawCmd = opts.buildCmd(nonce);
+  const runSingleHostStep = async (rawCmd: string, nonce: string): Promise<UnifiedTermResult | null> => {
     const hostCmd = opts.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
     if (!hostCmd) return null;
     const run = (): Promise<UnifiedTermResult> =>
@@ -1432,8 +1573,23 @@ async function runMarkedHostApiCommand(opts: {
             timeoutMs: opts.timeoutMs, ...(opts.createTimeoutMs !== undefined ? { createTimeoutMs: opts.createTimeoutMs } : {}),
             pollIntervalMs: opts.pollIntervalMs, startEpoch: opts.startEpoch, isReadOnly: opts.isReadOnly, reuse: true, isDone: (lines) => isMarkedCommandDone(lines, nonce),
           });
-    const hostRun = await (opts.enqueue ? enqueueEnvCommand(opts.envName, run) : run());
-    return { hostRun, extracted: hostRun.ok ? extractMarkedCliJson(hostRun.lines, { nonce, truncated: hostRun.truncated }) : null };
+    return opts.enqueue ? enqueueEnvCommand(opts.envName, run) : run();
+  };
+  const attempt = async () => {
+    const nonce = randomBytes(4).toString("hex");
+    const hostRun = await runSingleHostStep(opts.buildCmd(nonce), nonce);
+    if (!hostRun) return null;
+    if (!hostRun.ok) return { hostRun, extracted: null };
+    const manifest = extractChunkedManifest(hostRun.lines, { nonce });
+    if (manifest) {
+      const extracted = await fetchChunkedRemotePayload(manifest, opts.wt.isWindows, async (sliceRawCmd, sliceNonce) => {
+        const sRun = await runSingleHostStep(sliceRawCmd, sliceNonce);
+        if (!sRun) return { ok: false as const, error: "远端分片读取命令超出长度上限。" };
+        return sRun.ok ? { ok: true as const, lines: sRun.lines } : { ok: false as const, error: sRun.error };
+      });
+      return { hostRun, extracted };
+    }
+    return { hostRun, extracted: extractMarkedCliJson(hostRun.lines, { nonce, truncated: hostRun.truncated }) };
   };
   let res = await attempt();
   if (!res) return null;
@@ -1493,10 +1649,24 @@ export async function runCliOnPairedEnv(
       opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
-    const run = await runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate · sync]", buildPairedEnvCommand(args, wt.isWindows), { timeoutMs: opts.timeoutMs ?? 20_000, pollIntervalMs: opts.pollIntervalMs ?? 250, reuse: true, runJson, startEpoch, isDone: (lines) => isMarkedCommandDone(lines) });
-    const report = (ok: boolean, error?: string) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns, ok, ...(error ? { error } : {}) });
+    const subNonce = randomBytes(4).toString("hex");
+    let extraSpawns = 0;
+    const runSubStep = (stepCmd: string, stepNonce: string) =>
+      runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate · sync]", stepCmd, {
+        timeoutMs: opts.timeoutMs ?? 20_000, pollIntervalMs: opts.pollIntervalMs ?? 250, reuse: true, runJson, startEpoch, isDone: (lines) => isMarkedCommandDone(lines, stepNonce),
+      });
+    const run = await runSubStep(buildPairedEnvCommand(args, wt.isWindows, { nonce: subNonce }), subNonce);
+    const report = (ok: boolean, error?: string) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns + extraSpawns, ok, ...(error ? { error } : {}) });
     if (!run.ok) { report(false, run.error); return { ok: false, output: null, error: run.error }; }
-    return finalizeRemoteCliOutput(extractMarkedCliJson(run.lines), report);
+    const manifest = extractChunkedManifest(run.lines, { nonce: subNonce });
+    const extracted = manifest
+      ? await fetchChunkedRemotePayload(manifest, wt.isWindows, async (sliceCmd, sliceNonce) => {
+          const sRun = await runSubStep(sliceCmd, sliceNonce);
+          extraSpawns += sRun.metrics.spawns;
+          return sRun.ok ? { ok: true as const, lines: sRun.lines } : { ok: false as const, error: sRun.error };
+        })
+      : extractMarkedCliJson(run.lines, { nonce: subNonce, truncated: run.truncated });
+    return finalizeRemoteCliOutput(extracted, report);
   });
 }
 

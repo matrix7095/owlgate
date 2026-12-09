@@ -7,7 +7,7 @@ import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
-import { buildWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { countFileLines, parseNumstatZ, withV1Store } from "./review-helpers.js";
@@ -61,7 +61,7 @@ export function handleV1Status(
   args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   return withV1Store(ctx, (store) => {
-    const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy");
+    const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
     let resolvedRepoRoot: string | null = null, repoFilter: string | null = null;
     try {
@@ -121,10 +121,12 @@ export function handleV1Status(
       ...(oracles.length ? oracles.map((o) => `  - [${o["kind"]}] ${(o["planPath"] as string | null) ?? (o["branch"] as string | null) ?? o["caseId"]} -> ${o["status"]} ${(o["model"] as string | null) ?? "-"} (${o["caseId"]})`) : ["  (none)"]),
     ];
     const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
+    const rawPipelines = buildWorktreePipelines(pipelineInputs);
+    const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
       ...okOutput("status", {
         ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, repoRoot: resolvedRepoRoot, presence, paused,
-        reviewers, oracles, pipelines: buildWorktreePipelines(pipelineInputs),
+        reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
       }),

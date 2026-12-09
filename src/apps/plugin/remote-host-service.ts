@@ -1,6 +1,6 @@
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
 import {
-  compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
+  closeSyncTerminalForEnv, compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
 } from "./orca-env.js";
 import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "./policy-scope-store.js";
@@ -180,7 +180,7 @@ export async function buildPairedEnvSnapshot(
   const ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
   const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
 
-  const statusRes = await runRemote(envName, ["status", "--all", "--include-policy", ...(targetRepo ? ["--repo-root", targetRepo] : [])]);
+  const statusRes = await runRemote(envName, ["status", "--all", "--include-policy", "--compact", ...(targetRepo ? ["--repo-root", targetRepo] : [])]);
   const nowIso = new Date().toISOString();
   const baseSnap = (hostPatch: Partial<HostOptionView>) => ({
     hostId: options.hostId, hosts: options.hosts.map((h) => (h.hostId === options.hostId ? { ...h, ...hostPatch } : h)),
@@ -351,7 +351,75 @@ const runRemoteSimpleCmd = async (envName: string, args: readonly string[], fail
 };
 export const setRemotePresence = (envName: string, mode: "online" | "resting", ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "切换托管状态失败", ops);
 export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "切换暂停状态失败", ops);
-export const installRemoteCli = (envName: string, ops: RemoteHostOps = {}) => (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+export interface RemoteInstallOptions {
+  readonly reinstall?: boolean;
+  readonly cliMissing?: boolean;
+  readonly skipSelfUpgrade?: boolean;
+}
+
+const isAllowedSelfUpgradeFallback = (res: RemoteCliResult): boolean => {
+  if (res.cliMissing) return true;
+  const code = res.output?.error?.code ?? "";
+  return code === "UNKNOWN_COMMAND" || code === "UPGRADE_DOWNLOAD_FAILED";
+};
+
+const isUncertainSelfUpgradeOutcome = (res: RemoteCliResult): boolean => {
+  if (res.cliMissing) return false;
+  const code = res.output?.error?.code ?? "";
+  if (code === "INSTALL_LOCKED" || res.output === null) return true;
+  const msg = `${res.error ?? ""} ${res.output?.error?.message ?? ""}`;
+  return /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg);
+};
+
+export async function installRemoteCli(
+  envName: string, ops: RemoteHostOps = {}, installOpts: RemoteInstallOptions = {},
+): Promise<{ readonly ok: boolean; readonly message: string }> {
+  const hostId = `env:${envName}`;
+  const runFallback = () => (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+  if (!installOpts.skipSelfUpgrade && !installOpts.cliMissing) {
+    const runUpgrade = (args: readonly string[], timeoutMs: number) =>
+      ops.runRemote
+        ? ops.runRemote(envName, args)
+        : runCliOnPairedEnv(envName, args, {
+            timeoutMs,
+            ...(ops.hostApi ? { hostApi: ops.hostApi } : {}), ...(ops.resolveEnvId ? { envId: ops.resolveEnvId(envName) } : {}),
+            ...(ops.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(envName) } : {}), ...(ops.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
+            ...(ops.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.upgrade", hostId, detail) } : {}),
+            ...(ops.onWorktrees ? { onWorktrees: ops.onWorktrees } : {}),
+          });
+    const upgradeArgs = ["upgrade", "--version", PLUGIN_VERSION, ...(installOpts.reinstall ? ["--force"] : [])];
+    const selfRes = await runUpgrade(upgradeArgs, 60_000).catch(
+      (err): RemoteCliResult => ({ ok: false, output: null, error: err instanceof Error ? err.message : String(err) }),
+    );
+    if (selfRes.ok) {
+      closeSyncTerminalForEnv(envName);
+      const shimPreserved = selfRes.output?.data?.["shimPreserved"] === true;
+      return {
+        ok: true,
+        message: shimPreserved ? `${envName} CLI 已自升级至 v${PLUGIN_VERSION}（已保留现有的非插件管理 shim）` : `${envName} CLI 已自升级至 v${PLUGIN_VERSION}`,
+      };
+    }
+    if (isAllowedSelfUpgradeFallback(selfRes)) {
+      ops.onDiag?.("info", "remote.upgrade", hostId, `self-upgrade fallback to bundled push: ${selfRes.cliMissing ? "CLI_MISSING" : (selfRes.output?.error?.code ?? "ERR")} ${selfRes.error ?? ""}`.trim());
+      return runFallback();
+    }
+    if (isUncertainSelfUpgradeOutcome(selfRes)) {
+      const probe = await runUpgrade(["version"], 12_000).catch(() => null);
+      const probedVer = normalizeVersion(asStr(probe?.output?.data?.["version"]));
+      if (probedVer === PLUGIN_VERSION) {
+        closeSyncTerminalForEnv(envName);
+        return { ok: true, message: `${envName} CLI 已完成升级至 v${PLUGIN_VERSION}` };
+      }
+      const errMsg = selfRes.error ?? `${envName} 自升级结果未确认（超时、通信中断或正在进行中），请稍后刷新状态。`;
+      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade uncertain outcome without fallback: ${errMsg}`);
+      return { ok: false, message: errMsg };
+    }
+    const errMsg = selfRes.output?.error?.message ?? selfRes.error ?? `${envName} CLI 自升级失败`;
+    ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade failed without fallback (${selfRes.output?.error?.code ?? "ERR"}): ${errMsg}`);
+    return { ok: false, message: errMsg };
+  }
+  return runFallback();
+}
 
 function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusPayload | null {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
