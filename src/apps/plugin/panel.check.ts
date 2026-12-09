@@ -341,10 +341,19 @@ const SAMPLE_GUIDANCE_AGENTS = [
   {
     id: "opencode",
     name: "OpenCode",
+    supported: true,
+    state: "active",
+    reason: "已生效（会话启动、压缩后与每轮开始按需提醒）",
+    actionHint: null,
+    configPaths: [{ path: "/home/dev/.config/opencode/plugins/owlgate-guidance.js", exists: true, installed: true, validJson: true, trusted: null }],
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
     supported: false,
     state: "unsupported",
-    reason: "当前版本暂不支持该 Agent 的自动提醒钩子",
-    actionHint: "请通过 owlgate skill 手动执行方案评审与代码审查。",
+    reason: "该 Agent 暂不支持自动提醒（可配合全局 owlgate Skill 与推送防线使用）",
+    actionHint: null,
     configPaths: [],
   },
 ];

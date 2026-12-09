@@ -1,5 +1,14 @@
-export type GuidanceAgentId = "claude" | "antigravity" | "codex";
-export type GuidanceClient = "claude" | "codex" | "agy";
+export {
+  buildOpenCodeGuidancePluginSource,
+  inspectOpenCodePluginSource,
+  OWLGATE_OPENCODE_PLUGIN_FILENAME,
+  OWLGATE_OPENCODE_PLUGIN_ID,
+  OWLGATE_OPENCODE_PLUGIN_MARKER,
+  OWLGATE_OPENCODE_PLUGIN_VERSION,
+} from "./opencode-guidance-plugin.js";
+
+export type GuidanceAgentId = "claude" | "antigravity" | "codex" | "opencode";
+export type GuidanceClient = "claude" | "codex" | "agy" | "opencode";
 export type GuidanceEvent = "session_start" | "turn_start";
 
 export type GuidanceAgentState =
@@ -65,7 +74,7 @@ export interface CodexTrustReceipt {
 
 export type CodexSlotsTrust = "trusted" | "untrusted" | "disabled";
 
-export const SUPPORTED_GUIDANCE_AGENTS: readonly GuidanceAgentId[] = ["claude", "antigravity", "codex"];
+export const SUPPORTED_GUIDANCE_AGENTS: readonly GuidanceAgentId[] = ["claude", "antigravity", "codex", "opencode"];
 export const OWLGATE_GUIDANCE_HOOK_KEY = "owlgate-guidance";
 export const OWLGATE_GUIDANCE_TIMEOUT_SEC = 5;
 export const CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed";
@@ -85,7 +94,7 @@ const HOOK_EVENT_SPECS: readonly {
 ];
 
 export const isSupportedGuidanceAgent = (id: string): id is GuidanceAgentId =>
-  id === "claude" || id === "antigravity" || id === "codex";
+  id === "claude" || id === "antigravity" || id === "codex" || id === "opencode";
 
 export function normalizeGuidanceAgentId(raw: string): string {
   const lower = raw.trim().toLowerCase();
@@ -678,6 +687,9 @@ export function buildUnreviewedCommitsReminderText(branch: string | null, headSh
 
 export function formatHookRemindOutput(client: GuidanceClient, event: GuidanceEvent, text: string | null): string {
   if (!text || !text.trim()) return "{}\n";
+  if (client === "opencode") {
+    return `${JSON.stringify({ text })}\n`;
+  }
   if (client === "agy") {
     return `${JSON.stringify({
       injectSteps: [{ systemMessage: { systemMessage: text } }],

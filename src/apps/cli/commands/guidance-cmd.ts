@@ -4,6 +4,7 @@ import {
   discoverAntigravityHookPaths,
   discoverClaudeSettingsPaths,
   discoverCodexHookLocations,
+  discoverOpenCodePluginPaths,
   inspectClientGuidanceHooks,
   installClientGuidanceHooks,
   trustInstalledCodexHooks,
@@ -39,6 +40,7 @@ const DISPLAY_NAMES: Readonly<Record<GuidanceAgentId, string>> = {
   claude: "Claude",
   antigravity: "Antigravity",
   codex: "Codex",
+  opencode: "OpenCode",
 };
 
 export interface GuidanceRuntimeOptions extends ClientHooksOptions {
@@ -127,6 +129,9 @@ function discoverInstalledAgentsForGuidance(
   }
   if (discoverCodexHookLocations(opts).present) {
     fallback.push({ id: "codex", name: DISPLAY_NAMES.codex });
+  }
+  if (discoverOpenCodePluginPaths(opts).length > 0) {
+    fallback.push({ id: "opencode", name: DISPLAY_NAMES.opencode });
   }
   return fallback;
 }
@@ -306,7 +311,7 @@ export async function handleGuidance(
   return errorOutput(
     "guidance",
     "INVALID_SUBCOMMAND",
-    `未知子命令 "${sub}"。用法：owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex>]`,
+    `未知子命令 "${sub}"。用法：owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`,
     2,
   );
 }
