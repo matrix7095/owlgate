@@ -15118,8 +15118,15 @@ async function handleGuidance(args, ctx, extraOpts) {
     ...extraOpts?.launcherInput ? { launcherInput: extraOpts.launcherInput } : {},
     ...extraOpts?.openCodexSession ? { openCodexSession: extraOpts.openCodexSession } : {}
   };
+  let resolvedInstalledAgents = baseOpts.installedAgents;
+  const getInstalledAgents = () => {
+    if (resolvedInstalledAgents === void 0) {
+      resolvedInstalledAgents = discoverInstalledAgentsForGuidance(baseOpts);
+    }
+    return resolvedInstalledAgents;
+  };
   const renderResult = (extraData = {}, warnings, extraLines = []) => {
-    const status = buildGuidanceStatus(baseOpts);
+    const status = buildGuidanceStatus({ ...baseOpts, installedAgents: getInstalledAgents() });
     return {
       ...okOutput("guidance", { ...extraData, ...status }, warnings),
       plainText: `${formatGuidanceStatusText(status)}${extraLines.length > 0 ? `${extraLines.join("\n")}
@@ -15132,10 +15139,7 @@ async function handleGuidance(args, ctx, extraOpts) {
     return renderResult({ action: sub });
   }
   if (sub === "install" || sub === "uninstall") {
-    const targetRes = resolveTargetAgents(
-      stringFlag(args.flags, "agent"),
-      discoverInstalledAgentsForGuidance(baseOpts)
-    );
+    const targetRes = resolveTargetAgents(stringFlag(args.flags, "agent"), getInstalledAgents());
     if (!targetRes.ok) return errorOutput("guidance", "UNSUPPORTED_AGENT", targetRes.error, 2);
     const updatedPaths = [];
     const warnings = [];
@@ -16584,7 +16588,7 @@ var WIN_SHIM_MARKER = "rem owlgate-plugin-shim";
 var SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 var LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
 var LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"([^"]+)"\s+%\*$/i;
-var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*[\\/]bin[\\/]owlgate\.mjs$/i;
+var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 var BUNDLED_CLI_REQUIRED_FILES = [
   "bin/owlgate.mjs",
   "bin/owlgate.bundle.mjs",
@@ -16860,6 +16864,81 @@ ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
     return { installedPath: shimPath, created: true };
   } catch (err) {
     return { installedPath: null, created: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+function unquotePosixArg(raw) {
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
+    return raw.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    return raw.slice(1, -1).replace(/\\(["\\])/g, "$1");
+  }
+  return raw;
+}
+function extractManagedShimEntry(content, isWin) {
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (isWin) {
+      const localMatch = /^"([^"]+)"\s+"([^"]+)"\s+%\*$/i.exec(line);
+      if (localMatch?.[2]) return localMatch[2];
+      const remoteMatch = /^node\s+"([^"]+)"\s+%\*$/i.exec(line);
+      if (remoteMatch?.[1]) return remoteMatch[1];
+      continue;
+    }
+    const unixMatch = /(?:^|\s)exec\s+('(?:[^']|'\\'')*'|"(?:[^"\\]|\\.)*"|\S+)\s+('(?:[^']|'\\'')*'|"(?:[^"\\]|\\.)*"|\S+)\s+"\$@"$/.exec(
+      line
+    );
+    if (unixMatch?.[2]) return unquotePosixArg(unixMatch[2]);
+  }
+  return null;
+}
+function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform, nodeExec = process.execPath) {
+  const entry = resolveBundledCliEntry(pluginRoot);
+  if (!entry) return { repaired: false, installedPath: null, reason: "no_entry" };
+  const isWin = platform === "win32";
+  const binDir = isWin ? join10(process.env["LOCALAPPDATA"] ?? join10(homeDir, "AppData", "Local"), "owlgate") : join10(homeDir, ".local", "bin");
+  const shimPath = join10(binDir, isWin ? "owlgate.cmd" : "owlgate");
+  const existing = inspectExistingShim(
+    shimPath,
+    isWin ? "win32" : "unix",
+    isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join10(binDir, "bin", "owlgate.mjs") } : {}
+  );
+  if (!existing.exists) return { repaired: false, installedPath: null, reason: "absent" };
+  if (!existing.managed || !existing.content) return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
+  const targetEntry = extractManagedShimEntry(existing.content, isWin);
+  const norm = (p) => isWin ? normalizeWinPath(p) : p.replace(/\/+$/, "");
+  const targetMissing = !targetEntry || !existsSync13(targetEntry);
+  const targetStalePlugin = Boolean(
+    targetEntry && ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry)
+  );
+  if (!targetMissing && !targetStalePlugin) {
+    return { repaired: false, installedPath: shimPath, reason: "up_to_date" };
+  }
+  const res = ensureLocalCliAutoInstalled(pluginRoot, homeDir, platform, nodeExec);
+  if (!res.installedPath || res.error) {
+    return {
+      repaired: false,
+      installedPath: res.installedPath,
+      reason: "error",
+      ...res.error ? { error: res.error } : {}
+    };
+  }
+  return { repaired: res.created, installedPath: res.installedPath, reason: res.created ? "repaired" : "up_to_date" };
+}
+async function listInstalledOrcaAgentsAsync(orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync) {
+  try {
+    const raw = await runJson(orcaBin, ["agent", "installed"], 1e4);
+    if (!raw?.ok || !Array.isArray(raw.result?.agents)) return [];
+    const out = [];
+    for (const a of raw.result.agents) {
+      if (typeof a?.id === "string" && typeof a?.name === "string" && a.id.trim()) {
+        out.push({ id: a.id.trim(), name: a.name.trim() || a.id.trim() });
+      }
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
@@ -17922,10 +18001,26 @@ function buildRemoteModelsProbeCommand(isWindows, nonce) {
     `if [ -z "$_OG_M" ]; then printf '\\n%s%s 127\\n' '@@OG' '${errTag}'; else _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-models-$$"); "$_OG_M" -e '${qJs}' >"$_OG_T"; _OG_RC=$?; printf '\\n%s%s\\n' '@@OG' '${beginTag}'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '${endTag}' "$_OG_RC"; fi; fi`
   ].join("\n");
 }
+function parseRemoteModelsProbeJson(jsonText) {
+  try {
+    const parsed = JSON.parse(jsonText);
+    if (!parsed || typeof parsed !== "object") return null;
+    const warnings = parsed.instErr ? [formatModelCatalogWarning("orca", parsed.instErr)] : [];
+    const models = [];
+    for (const agent of parsed.agents ?? []) {
+      const raw = parsed.modelsByAgent?.[agent];
+      if (!raw?.ok) warnings.push(formatModelCatalogWarning(agent, rawModelErrorText(raw?.error)));
+      else models.push(...parseOrcaModelList(agent, raw));
+    }
+    return warnings.length === 0 ? { models } : { models, warnings, error: warnings.join("; ") };
+  } catch {
+    return null;
+  }
+}
 async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}) {
+  const startEpoch = syncTerminalEpoch;
   if (environment && hostCtx.hostApi) {
     if (syncTransportDeactivated) return { models: [] };
-    const startEpoch = syncTerminalEpoch;
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, environment, hostCtx.envId, 1e4, {
       runtimeId: hostCtx.runtimeId ?? null
     });
@@ -17946,23 +18041,40 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
       if (probed) {
         if (!probed.hostRun.ok && !probed.hostRun.fallback && isSyncAborted(startEpoch)) return { models: [] };
         if (probed.hostRun.ok && probed.extracted?.ok) {
-          try {
-            const parsed = JSON.parse(probed.extracted.jsonText);
-            const warnings2 = parsed.instErr ? [formatModelCatalogWarning("orca", parsed.instErr)] : [];
-            const models2 = [];
-            for (const agent of parsed.agents ?? []) {
-              const raw = parsed.modelsByAgent?.[agent];
-              if (!raw?.ok) warnings2.push(formatModelCatalogWarning(agent, rawModelErrorText(raw?.error)));
-              else models2.push(...parseOrcaModelList(agent, raw));
-            }
-            return warnings2.length === 0 ? { models: models2 } : { models: models2, warnings: warnings2, error: warnings2.join("; ") };
-          } catch {
-          }
+          const parsedRes = parseRemoteModelsProbeJson(probed.extracted.jsonText);
+          if (parsedRes) return parsedRes;
         }
       }
     }
   }
-  if (syncTransportDeactivated) return { models: [] };
+  if (syncTransportDeactivated || isSyncAborted(startEpoch)) return { models: [] };
+  if (environment) {
+    const probedSub = await enqueueEnvCommand(environment, async () => {
+      if (isSyncAborted(startEpoch)) return null;
+      const wt = await resolvePairedEnvWorktreeAsync(orcaBin, environment, runJson);
+      if (!wt || isSyncAborted(startEpoch)) return null;
+      const nonce = randomBytes3(4).toString("hex");
+      const cmd = buildRemoteModelsProbeCommand(wt.isWindows, nonce);
+      const run = await runPairedTerminalOnce(orcaBin, environment, wt, "[owlgate \xB7 sync]", cmd, {
+        timeoutMs: 6e4,
+        pollIntervalMs: 250,
+        reuse: true,
+        runJson,
+        startEpoch,
+        isDone: (lines) => isMarkedCommandDone(lines, nonce)
+      });
+      if (!run.ok) return null;
+      const extracted = extractMarkedCliJson(run.lines, { nonce });
+      if (!extracted.ok) {
+        if (!extracted.cliMissing) closeSyncTerminalForEnv(environment);
+        return null;
+      }
+      return parseRemoteModelsProbeJson(extracted.jsonText);
+    }).catch(() => null);
+    if (isSyncAborted(startEpoch)) return { models: [] };
+    if (probedSub) return probedSub;
+  }
+  if (syncTransportDeactivated || isSyncAborted(startEpoch)) return { models: [] };
   const envArgs = environment ? ["--environment", environment] : [];
   let targetAgents = FALLBACK_GATE_AGENTS;
   const warnings = [];
@@ -20896,8 +21008,61 @@ var PERSISTED_SNAPSHOT_MAX_ITEMS = 50;
 var DIAG_COPY_MAX_CHARS = 256e3;
 var MODEL_CACHE_TTL_MS = 10 * 6e4;
 var GUIDANCE_CACHE_TTL_MS = 10 * 6e4;
+var AGENT_STATUS_DEBOUNCE_MS = 500;
+var DIAG_FLUSH_DEBOUNCE_MS = 1e3;
 var FAILURE_COOLDOWN_MS = 6e4;
 var MAX_FAILURE_BACKOFF_MS = 5 * 6e4;
+var PROTECTED_STORAGE_KEYS = /* @__PURE__ */ new Set([
+  ACTIVE_HOST_KEY,
+  DIAG_LOGS_KEY,
+  SNAPSHOT_CACHE_KEY,
+  MODEL_CACHE_KEY,
+  WORKTREE_HOST_INDEX_KEY,
+  SCOPED_POLICY_CACHE_KEY,
+  GUIDANCE_CACHE_KEY,
+  "followWorkspace",
+  "panelTab",
+  "settingsOpen",
+  "settingsTab",
+  "settingsScope",
+  "listScope"
+]);
+var LEGACY_EXACT_STORAGE_KEYS = /* @__PURE__ */ new Set(["diagnostics:logs", "knownHosts", "host"]);
+var LOCAL_AGENT_DISPLAY_NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode"
+};
+function isLegacyDeprecatedStorageKey(key) {
+  if (PROTECTED_STORAGE_KEYS.has(key) || key.startsWith("panel.")) return false;
+  return LEGACY_EXACT_STORAGE_KEYS.has(key) || key.startsWith("snapshot:") || key.startsWith("models:");
+}
+function flipGuidanceStatusEnabled(prev, enabled) {
+  return {
+    enabled,
+    agents: prev.agents.map((a) => {
+      if (a.state === "active" && !enabled) {
+        return {
+          ...a,
+          state: "paused_by_switch",
+          reason: "\u94A9\u5B50\u5DF2\u5B89\u88C5\uFF0C\u4F46\u5168\u5C40\u63D0\u9192\u5F00\u5173\u5DF2\u5173\u95ED",
+          actionHint: "\u6253\u5F00\u300C\u542F\u7528\u81EA\u52A8\u63D0\u9192\u300D\u5F00\u5173\u6216\u8FD0\u884C owlgate guidance on"
+        };
+      }
+      if (a.state === "paused_by_switch" && enabled) {
+        return {
+          ...a,
+          state: "active",
+          reason: "\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09",
+          actionHint: null
+        };
+      }
+      return a;
+    })
+  };
+}
+var activeWorkerCleanups = /* @__PURE__ */ new Set();
 function mergePolicySavePatch(base, next) {
   const merged = { ...base };
   if (next.enforce !== void 0) merged["enforce"] = next.enforce;
@@ -20987,6 +21152,10 @@ function createPluginWorker(deps = {}) {
     const hostPlatformById = /* @__PURE__ */ new Map();
     const execDiagSeqByHost = /* @__PURE__ */ new Map();
     let diagHydrated = false;
+    let diagDirty = false;
+    let diagFlushTimer = null;
+    let agentStatusTimer = null;
+    let localInstalledAgentsCache = null;
     let cacheHydrated = false;
     let cacheHydratePromise = null;
     let snapshotPersistChain = Promise.resolve();
@@ -21006,6 +21175,8 @@ function createPluginWorker(deps = {}) {
       runtimeId: env ? runtimeIdByName.get(env.toLowerCase()) ?? null : null
     }));
     const installLocalCliFn = deps.installLocalCli ?? (() => ensureLocalCliAutoInstalled());
+    const repairLocalCliShimFn = deps.repairLocalCliShim ?? (() => repairStaleManagedLocalCliShim());
+    const listInstalledAgentsFn = deps.listInstalledAgents ?? (() => listInstalledOrcaAgentsAsync());
     const fetchLatestTagFn = deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag());
     const copyClipboardFn = deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text));
     const resolveTargetHost = (hostId) => toHostKey(hostId ?? activeHostId);
@@ -21304,11 +21475,74 @@ function createPluginWorker(deps = {}) {
       } catch {
       }
     };
-    const logDiag = (entry) => {
-      diagBuffer.record({ source: entry.source ?? "worker", ...entry });
-      void orca.storage.set(DIAG_LOGS_KEY, diagBuffer.list()).catch(() => {
+    const flushDiagToStorage = async () => {
+      if (diagFlushTimer !== null) {
+        clearTimeout(diagFlushTimer);
+        diagFlushTimer = null;
+      }
+      if (!diagDirty) return;
+      diagDirty = false;
+      await orca.storage.set(DIAG_LOGS_KEY, diagBuffer.list()).catch(() => {
       });
     };
+    const logDiag = (entry) => {
+      diagBuffer.record({ source: entry.source ?? "worker", ...entry });
+      diagDirty = true;
+      if (diagFlushTimer !== null) clearTimeout(diagFlushTimer);
+      diagFlushTimer = setTimeout(() => {
+        diagFlushTimer = null;
+        void flushDiagToStorage();
+      }, DIAG_FLUSH_DEBOUNCE_MS);
+      if (typeof diagFlushTimer === "object" && diagFlushTimer !== null && "unref" in diagFlushTimer) {
+        diagFlushTimer.unref?.();
+      }
+    };
+    const cleanupLegacyStorageKeys = async () => {
+      if (typeof orca.storage.keys !== "function" || typeof orca.storage.delete !== "function") return;
+      try {
+        const keys = await orca.storage.keys();
+        if (!Array.isArray(keys)) return;
+        for (const key of keys) {
+          if (typeof key === "string" && isLegacyDeprecatedStorageKey(key)) {
+            await orca.storage.delete(key).catch(() => {
+            });
+          }
+        }
+      } catch {
+      }
+    };
+    const resolveLocalInstalledAgentsAsync = async (force = false) => {
+      if (!force && localInstalledAgentsCache && nowFn() - localInstalledAgentsCache.atMs >= 0 && nowFn() - localInstalledAgentsCache.atMs < MODEL_CACHE_TTL_MS) {
+        return localInstalledAgentsCache.agents;
+      }
+      if (!force && !deps.listInstalledAgents) {
+        const mc = modelCacheByHost.get("local");
+        if (mc && mc.ttlMs > 0 && nowFn() - mc.atMs >= 0 && nowFn() - mc.atMs < mc.ttlMs && mc.models.length > 0 && !mc.error && !mc.warnings?.length) {
+          const seen = /* @__PURE__ */ new Set();
+          const derived = [];
+          for (const m of mc.models) {
+            const id = m.agent.trim().toLowerCase();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            derived.push({ id, name: LOCAL_AGENT_DISPLAY_NAMES[id] ?? m.agent });
+          }
+          if (derived.length > 0) {
+            localInstalledAgentsCache = { atMs: nowFn(), agents: derived };
+            return derived;
+          }
+        }
+      }
+      const agents = await listInstalledAgentsFn().catch(() => []);
+      localInstalledAgentsCache = { atMs: nowFn(), agents };
+      return agents;
+    };
+    activeWorkerCleanups.add(async () => {
+      if (agentStatusTimer !== null) {
+        clearTimeout(agentStatusTimer);
+        agentStatusTimer = null;
+      }
+      await flushDiagToStorage();
+    });
     const describeHostConnection = (hostId) => {
       const parsed = parseHostKey(hostId);
       return parsed.kind === "paired" ? `\u914D\u5BF9\u73AF\u5883 ${parsed.envName}` : "\u672C\u673A CLI";
@@ -21711,12 +21945,59 @@ function createPluginWorker(deps = {}) {
       }
     };
     const matchCachedRepoSnap = (targetHost, base, repo) => repo && base.repoRoot !== repo ? lastGoodByHostRepo.get(`${targetHost}\0${repo}`) : base;
+    const applyCachedRepoOverlay = (targetHost, base, requestedRepo, opts = {}) => {
+      if (!requestedRepo || base.repoRoot === requestedRepo) {
+        return { exact: true, snapshot: base };
+      }
+      const scopedEntry = lastScopedPolicyByHostRepo.get(`${targetHost}\0${requestedRepo}`);
+      const policyFresh = opts.maxPolicyAgeMs === void 0 || scopedEntry !== void 0 && nowFn() - scopedEntry.fetchedAtMs >= 0 && nowFn() - scopedEntry.fetchedAtMs < opts.maxPolicyAgeMs;
+      const { prompts: _dropPrompts, ...rest } = base;
+      if (scopedEntry && scopedEntry.policy.source !== "error" && policyFresh) {
+        return {
+          exact: true,
+          snapshot: {
+            ...rest,
+            repoRoot: requestedRepo,
+            policy: scopedEntry.policy,
+            overlay: true
+          }
+        };
+      }
+      return {
+        exact: false,
+        snapshot: {
+          ...rest,
+          repoRoot: requestedRepo,
+          policy: emptyPolicySummary("default", ""),
+          overlay: true,
+          policyPlaceholder: true
+        }
+      };
+    };
+    const resolveOverlayPolicyForRepo = async (targetHost, parsed, hostSnap, effectiveRepo) => {
+      if (parsed.kind === "local") {
+        const pol = loadLocalScopedPolicy("repo", effectiveRepo);
+        if (pol.source === "error") return null;
+        storeScopedPolicyCache(targetHost, "repo", effectiveRepo, pol);
+        const { prompts: _dropPrompts2, ...rest2 } = hostSnap;
+        return { ...rest2, repoRoot: effectiveRepo, policy: pol, overlay: true };
+      }
+      await ensurePairedHostIdentity(parsed);
+      const res = await loadRemoteScopedPolicy(parsed.envName, "repo", effectiveRepo, effectiveRemoteOps).catch(() => null);
+      if (!res?.ok || !res.policy || res.policy.source === "error") return null;
+      storeScopedPolicyCache(targetHost, "repo", effectiveRepo, res.policy);
+      const { prompts: _dropPrompts, ...rest } = hostSnap;
+      return { ...rest, repoRoot: effectiveRepo, policy: res.policy, overlay: true };
+    };
     const retainLastGoodOnFailure = (targetHost, requestedRepo, rawSnap, errMsg2) => {
       const prevGood = lastGoodSnapshotByHost.get(targetHost);
       if (!prevGood || rawSnap.cliMissing) return rawSnap;
       const repoMatch = matchCachedRepoSnap(targetHost, prevGood, requestedRepo);
+      const crossRepo = Boolean(requestedRepo && prevGood.repoRoot !== requestedRepo);
+      const { prompts: prevPrompts, ...prevRest } = prevGood;
       return {
-        ...prevGood,
+        ...prevRest,
+        ...!crossRepo && prevPrompts !== void 0 ? { prompts: prevPrompts } : {},
         repoRoot: requestedRepo ?? prevGood.repoRoot,
         policy: repoMatch ? repoMatch.policy : rawSnap.policy,
         hosts: rawSnap.hosts,
@@ -21817,10 +22098,22 @@ function createPluginWorker(deps = {}) {
       const effectiveRepo = req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
       const dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
       if (!req.force && typeof req.maxAgeMs === "number" && req.maxAgeMs > 0) {
-        const cached = effectiveRepo ? lastGoodByHostRepo.get(dedupeKey) ?? (lastGoodSnapshotByHost.get(targetHost)?.repoRoot === effectiveRepo ? lastGoodSnapshotByHost.get(targetHost) : void 0) : lastGoodSnapshotByHost.get(targetHost);
-        const lastOkAt = effectiveRepo ? lastLiveSuccessAtMsByHostRepo.get(dedupeKey) ?? (lastGoodSnapshotByHost.get(targetHost)?.repoRoot === effectiveRepo ? lastLiveSuccessAtMsByHost.get(targetHost) : void 0) : lastLiveSuccessAtMsByHost.get(targetHost);
-        if (cached && !cached.dataStale && !cached.cliMissing && !cached.hostError && lastOkAt !== void 0 && nowFn() - lastOkAt >= 0 && nowFn() - lastOkAt < req.maxAgeMs) {
-          return cached;
+        const exactCached = effectiveRepo ? lastGoodByHostRepo.get(dedupeKey) : lastGoodSnapshotByHost.get(targetHost);
+        const exactOkAt = effectiveRepo ? lastLiveSuccessAtMsByHostRepo.get(dedupeKey) : lastLiveSuccessAtMsByHost.get(targetHost);
+        if (exactCached && !exactCached.dataStale && !exactCached.cliMissing && !exactCached.hostError && exactOkAt !== void 0 && nowFn() - exactOkAt >= 0 && nowFn() - exactOkAt < req.maxAgeMs) {
+          return exactCached;
+        }
+        if (effectiveRepo) {
+          const hostCached = lastGoodSnapshotByHost.get(targetHost);
+          const hostOkAt = lastLiveSuccessAtMsByHost.get(targetHost);
+          if (hostCached && !hostCached.dataStale && !hostCached.cliMissing && !hostCached.hostError && hostOkAt !== void 0 && nowFn() - hostOkAt >= 0 && nowFn() - hostOkAt < req.maxAgeMs) {
+            const overlaid = applyCachedRepoOverlay(targetHost, hostCached, effectiveRepo, {
+              maxPolicyAgeMs: req.maxAgeMs
+            });
+            if (overlaid.exact) return overlaid.snapshot;
+            const resolved = await resolveOverlayPolicyForRepo(targetHost, parsed, hostCached, effectiveRepo);
+            if (resolved) return resolved;
+          }
         }
       }
       if (parsed.kind === "paired" && !req.force) {
@@ -21831,9 +22124,12 @@ function createPluginWorker(deps = {}) {
         if (bo && nowFn() < bo.nextRetryAtMs && cached) {
           const repoMatch = matchCachedRepoSnap(targetHost, cached, effectiveRepo);
           const liveLegacy = Boolean(bo.reachableLegacyCli && latestSnap?.cliUpdateAvailable);
+          const crossRepo = Boolean(effectiveRepo && cached.repoRoot !== effectiveRepo);
+          const { prompts: cachedPrompts, ...cachedRest } = cached;
           return decorateSnapshot(
             {
-              ...cached,
+              ...cachedRest,
+              ...!crossRepo && cachedPrompts !== void 0 ? { prompts: cachedPrompts } : {},
               repoRoot: effectiveRepo ?? cached.repoRoot,
               policy: repoMatch ? repoMatch.policy : emptyPolicySummary("error", "", bo.lastError),
               cliVersion: liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
@@ -21850,7 +22146,32 @@ function createPluginWorker(deps = {}) {
         }
       }
       if (parsed.kind === "paired" && req.force) invalidatePairedEnvRepos(parsed.envName);
-      return dedupeInFlight(inFlightSnapshot, `${targetHost}\0${effectiveRepo ?? ""}`, Boolean(req.force), () => {
+      if (parsed.kind === "paired") {
+        if (!req.force) {
+          const existingHostTask = inFlightSnapshot.get(targetHost);
+          if (existingHostTask) {
+            const baseSnap = await existingHostTask;
+            const overlaid = applyCachedRepoOverlay(targetHost, baseSnap, effectiveRepo);
+            if (overlaid.exact) return overlaid.snapshot;
+            if (effectiveRepo) {
+              const resolved = await resolveOverlayPolicyForRepo(targetHost, parsed, baseSnap, effectiveRepo);
+              if (resolved) return resolved;
+              return dedupeInFlight(inFlightSnapshot, dedupeKey, false, () => {
+                const fetchSeq = (hostFetchSeq.get(targetHost) ?? 0) + 1;
+                hostFetchSeq.set(targetHost, fetchSeq);
+                return fetchSnapshotForHost(targetHost, parsed, req, fetchSeq);
+              });
+            }
+            return overlaid.snapshot;
+          }
+        }
+        return dedupeInFlight(inFlightSnapshot, targetHost, Boolean(req.force), () => {
+          const fetchSeq = (hostFetchSeq.get(targetHost) ?? 0) + 1;
+          hostFetchSeq.set(targetHost, fetchSeq);
+          return fetchSnapshotForHost(targetHost, parsed, req, fetchSeq);
+        });
+      }
+      return dedupeInFlight(inFlightSnapshot, dedupeKey, Boolean(req.force), () => {
         const fetchSeq = (hostFetchSeq.get(targetHost) ?? 0) + 1;
         hostFetchSeq.set(targetHost, fetchSeq);
         return fetchSnapshotForHost(targetHost, parsed, req, fetchSeq);
@@ -21876,11 +22197,37 @@ function createPluginWorker(deps = {}) {
     };
     void refreshWorkspaceIndex();
     void ensureCacheHydrated().then(async () => {
+      void cleanupLegacyStorageKeys();
       const discovered = await discoverHostsFn({ force: false }).catch(() => ({
         hosts: []
       }));
       indexDiscoveredHostIds(discovered.hosts);
       await warmUnindexedPairedHosts(discovered.hosts);
+    });
+    void Promise.resolve().then(() => {
+      const res = repairLocalCliShimFn();
+      if (res.repaired) {
+        logDiag({
+          level: "info",
+          event: "localCli.repair",
+          hostId: "local",
+          detail: `repaired stale managed shim at ${res.installedPath ?? "default"}`
+        });
+      } else if (res.reason === "error" && res.error) {
+        logDiag({
+          level: "warn",
+          event: "localCli.repair",
+          hostId: "local",
+          detail: res.error
+        });
+      }
+    }).catch((err) => {
+      logDiag({
+        level: "warn",
+        event: "localCli.repair",
+        hostId: "local",
+        detail: errText(err)
+      });
     });
     void orca.storage.get(ACTIVE_HOST_KEY).then((saved) => {
       if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) activeHostId = toHostKey(saved);
@@ -21928,10 +22275,11 @@ function createPluginWorker(deps = {}) {
         if (req.repoRoot) {
           const exact = lastGoodByHostRepo.get(`${targetHost}\0${req.repoRoot}`);
           if (exact) return exact;
-          const latest = lastSnapshotByHost.get(targetHost);
-          return latest && latest.repoRoot === req.repoRoot ? latest : null;
+          const hostBase = lastGoodSnapshotByHost.get(targetHost) ?? lastSnapshotByHost.get(targetHost);
+          if (!hostBase) return null;
+          return applyCachedRepoOverlay(targetHost, hostBase, req.repoRoot).snapshot;
         }
-        return lastSnapshotByHost.get(targetHost) ?? null;
+        return lastGoodSnapshotByHost.get(targetHost) ?? lastSnapshotByHost.get(targetHost) ?? null;
       }
       return buildSnapshotForHost(req ?? {});
     });
@@ -22814,18 +23162,25 @@ function createPluginWorker(deps = {}) {
         if (req?.cachedOnly) {
           return cached ? { ok: true, hostId: targetHost, status: cached.status, cached: true } : { ok: false, hostId: targetHost, cached: false };
         }
-        if (parsed.kind === "local") {
-          try {
-            const status = buildGuidanceStatus(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {});
-            guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status });
-            return { ok: true, hostId: targetHost, status };
-          } catch (err) {
-            return { ok: false, hostId: targetHost, error: errText(err, "\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25") };
-          }
-        }
         const force = Boolean(req?.force);
         if (!force && cached && nowFn() - cached.atMs >= 0 && nowFn() - cached.atMs < GUIDANCE_CACHE_TTL_MS) {
           return { ok: true, hostId: targetHost, status: cached.status, cached: true };
+        }
+        if (parsed.kind === "local") {
+          return dedupeInFlight(inFlightGuidance, targetHost, force, async () => {
+            try {
+              const installedAgents = await resolveLocalInstalledAgentsAsync(force);
+              const status = buildGuidanceStatus({
+                ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {},
+                installedAgents
+              });
+              guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status });
+              persistGuidanceCache();
+              return { ok: true, hostId: targetHost, status };
+            } catch (err) {
+              return { ok: false, hostId: targetHost, error: errText(err, "\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25") };
+            }
+          });
         }
         return dedupeInFlight(inFlightGuidance, targetHost, force, async () => {
           await ensurePairedHostIdentity(parsed);
@@ -22859,17 +23214,44 @@ function createPluginWorker(deps = {}) {
       const parsed = parseHostKey(targetHost);
       if (parsed.kind === "local") {
         try {
-          const res = await handleGuidance(parseCliArgs(["guidance", action, ...agent ? ["--agent", agent] : []]), {
-            cwd: process.cwd(),
-            ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}
-          });
+          await ensureCacheHydrated();
+          if (action === "on" || action === "off") {
+            const dbPath = deps.v1DbPath ?? defaultV1DbPath();
+            const store = new SqliteV1Store(dbPath);
+            try {
+              store.setSetting("guidance", action === "on" ? "1" : "0");
+            } finally {
+              store.close();
+            }
+            const existingCached = guidanceCacheByHost.get(targetHost);
+            const status2 = existingCached ? flipGuidanceStatusEnabled(existingCached.status, action === "on") : buildGuidanceStatus({
+              ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {},
+              installedAgents: await resolveLocalInstalledAgentsAsync(false)
+            });
+            guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status: status2 });
+            persistGuidanceCache();
+            return { ok: true, hostId: targetHost, status: status2, message: okLabel };
+          }
+          const installedAgents = await resolveLocalInstalledAgentsAsync(false);
+          const res = await handleGuidance(
+            parseCliArgs(["guidance", action, ...agent ? ["--agent", agent] : []]),
+            {
+              cwd: process.cwd(),
+              ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}
+            },
+            { installedAgents }
+          );
           if (res.exitCode !== 0 || !res.output.ok) {
             return { ok: false, hostId: targetHost, error: res.output.error?.message ?? "\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u914D\u7F6E\u5931\u8D25" };
           }
           const warnings2 = res.output.warnings ?? [];
           const data = res.output.data;
-          const status = buildGuidanceStatus(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {});
+          const status = data && typeof data["enabled"] === "boolean" && Array.isArray(data["agents"]) ? { enabled: data["enabled"], agents: data["agents"] } : buildGuidanceStatus({
+            ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {},
+            installedAgents
+          });
           guidanceCacheByHost.set(targetHost, { atMs: nowFn(), status });
+          persistGuidanceCache();
           return {
             ok: true,
             hostId: targetHost,
@@ -23006,6 +23388,11 @@ function createPluginWorker(deps = {}) {
       await ensureDiagHydrated();
       if (req?.hostId) diagBuffer.clearHost(req.hostId);
       else diagBuffer.clear();
+      if (diagFlushTimer !== null) {
+        clearTimeout(diagFlushTimer);
+        diagFlushTimer = null;
+      }
+      diagDirty = false;
       void orca.storage.set(DIAG_LOGS_KEY, diagBuffer.list()).catch(() => {
       });
       return { ok: true };
@@ -23084,7 +23471,17 @@ function createPluginWorker(deps = {}) {
       });
     });
     let workspaceChangedSeq = 0;
-    orca.events?.on("agent.status.changed", pushSnapshotUpdate);
+    const scheduleAgentStatusPush = () => {
+      if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
+      agentStatusTimer = setTimeout(() => {
+        agentStatusTimer = null;
+        void pushSnapshotUpdate();
+      }, AGENT_STATUS_DEBOUNCE_MS);
+      if (typeof agentStatusTimer === "object" && agentStatusTimer !== null && "unref" in agentStatusTimer) {
+        agentStatusTimer.unref?.();
+      }
+    };
+    orca.events?.on("agent.status.changed", scheduleAgentStatusPush);
     orca.events?.on("workspace.changed", async () => {
       const seq = ++workspaceChangedSeq;
       await refreshWorkspaceIndex();
@@ -23101,6 +23498,9 @@ function createPluginWorker(deps = {}) {
   };
 }
 async function deactivate() {
+  const cleanups = Array.from(activeWorkerCleanups);
+  activeWorkerCleanups.clear();
+  await Promise.allSettled(cleanups.map((fn) => Promise.resolve(fn())));
   await clearSyncTerminals({ deactivate: true });
 }
 var worker_default = createPluginWorker();

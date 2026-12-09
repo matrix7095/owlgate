@@ -30,6 +30,7 @@ import {
   Tabs,
   Text,
   Toolbar,
+  type Atom,
   type PanelContext,
   type ReadonlyAtom,
 } from "orca";
@@ -117,6 +118,9 @@ const PANEL_MODEL_TTL_MS = 10 * 60_000;
 const PANEL_GUIDANCE_TTL_MS = 10 * 60_000;
 const STALE_RED_BANNER_MS = 60_000;
 const SNAPSHOT_FRESHNESS_TTL_MS = 45_000;
+const LOADING_INDICATOR_DELAY_MS = 150;
+const PANEL_HOST_CACHE_MAX = 6;
+const PANEL_SCOPED_POLICY_CACHE_MAX = 16;
 const AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const VISIBLE_KEEPALIVE_MS = 60_000;
 
@@ -176,17 +180,22 @@ const EMPTY_DRAFT: DraftState = {
 };
 const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 
-const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
-const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
-const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
-const followWorkspaceAtom = atom<boolean>("followWorkspace", false, { persist: "storage" });
-const activeWorktreeAtom = atom<{
+interface ActiveWorktreeView {
   readonly hostId: string;
   readonly path: string;
   readonly repoRoot?: string | null;
   readonly displayName: string;
   readonly branch?: string | null;
-} | null>(null);
+}
+interface PanelHostCacheEntry {
+  readonly snapshot: V1PanelSnapshot;
+  readonly liveAtMs: number | null;
+}
+const activeTab = atom<string>("panelTab", "reviewer", { persist: "storage" });
+const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
+const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
+const followWorkspaceAtom = atom<boolean>("followWorkspace", false, { persist: "storage" });
+const activeWorktreeAtom = atom<ActiveWorktreeView | null>("panel.activeWorktree", null, { persist: "plugin" });
 const listScopeAtom = atom<ListScope>("listScope", "worktree", { persist: "storage" });
 const conflictRetryAtom = atom<{
   readonly hostId: string;
@@ -199,14 +208,17 @@ const scopedLoadingAtom = atom<boolean>(false);
 const scopedPolicyAtom = atom<ScopedPolicyEntry | null>(null);
 const selectedRepoAtom = atom<string>("");
 const knownHostsAtom = atom<readonly HostOptionView[]>(DEFAULT_HOSTS);
-const snapshotAtom = atom<V1PanelSnapshot | null>(null);
-const loadingAtom = atom<boolean>(true);
+const snapshotAtom = atom<V1PanelSnapshot | null>("panel.snapshot", null, { persist: "plugin" });
+const loadingAtom = atom<boolean>(false);
 const refreshingAtom = atom<boolean>(false);
 const staleSnapshotAtom = atom<boolean>(false);
 const liveSnapshotAtom = atom<boolean>(false);
 const staleClockTickAtom = atom<number>(0);
 const lastFetchErrorAtom = atom<string | null>(null);
 const pendingActionAtom = atom<string | null>(null);
+const guidanceBusyAtom = atom<string | null>(null);
+const pingingAtom = atom<boolean>(false);
+const checkingUpdateAtom = atom<boolean>(false);
 const configSaveInFlightAtom = atom<number>(0);
 const noticeAtom = atom<NoticeView | null>(null);
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
@@ -257,7 +269,81 @@ const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false
 const draftAtom = atom<DraftState>(EMPTY_DRAFT);
 const pickerAtom = atom<PickerState>(CLOSED_PICKER);
 
+const panelHostCacheAtom = atom<Record<string, PanelHostCacheEntry>>("panel.hostCache", {}, { persist: "plugin" });
+const guidanceCacheAtom = atom<Record<string, CachedGuidanceEntry>>("panel.guidanceCache", {}, { persist: "plugin" });
+const scopedPolicyCacheAtom = atom<Record<string, CachedScopedPolicy>>("panel.scopedPolicyCache", {}, { persist: "plugin" });
+const modelsCacheAtom = atom<Record<string, CachedModelsEntry>>("panel.modelsCache", {}, { persist: "plugin" });
+
+function putBoundedRecord<V>(
+  targetAtom: Atom<Record<string, V>>,
+  key: string,
+  value: V,
+  maxEntries: number,
+): void {
+  const cur = read(targetAtom);
+  const next: Record<string, V> = {};
+  for (const [k, v] of Object.entries(cur)) {
+    if (k !== key) next[k] = v;
+  }
+  next[key] = value;
+  const keys = Object.keys(next);
+  if (keys.length > maxEntries) {
+    const trimmed: Record<string, V> = {};
+    for (const k of keys.slice(keys.length - maxEntries)) trimmed[k] = next[k]!;
+    set(targetAtom, trimmed);
+    return;
+  }
+  set(targetAtom, next);
+}
+
+function deleteRecordKey<V>(targetAtom: Atom<Record<string, V>>, key: string): void {
+  const cur = read(targetAtom);
+  if (!Object.prototype.hasOwnProperty.call(cur, key)) return;
+  const next: Record<string, V> = {};
+  for (const [k, v] of Object.entries(cur)) {
+    if (k !== key) next[k] = v;
+  }
+  set(targetAtom, next);
+}
+
+const getHostCache = (hostId: string): PanelHostCacheEntry | undefined => read(panelHostCacheAtom)[hostId];
+const setHostCache = (hostId: string, entry: PanelHostCacheEntry): void =>
+  putBoundedRecord(panelHostCacheAtom, hostId, entry, PANEL_HOST_CACHE_MAX);
+const getGuidanceCache = (hostId: string): CachedGuidanceEntry | undefined => read(guidanceCacheAtom)[hostId];
+const setGuidanceCache = (hostId: string, entry: CachedGuidanceEntry): void =>
+  putBoundedRecord(guidanceCacheAtom, hostId, entry, PANEL_HOST_CACHE_MAX);
+const deleteGuidanceCache = (hostId: string): void => deleteRecordKey(guidanceCacheAtom, hostId);
+const getModelsCache = (hostId: string): CachedModelsEntry | undefined => read(modelsCacheAtom)[hostId];
+const setModelsCache = (hostId: string, entry: CachedModelsEntry): void =>
+  putBoundedRecord(modelsCacheAtom, hostId, entry, PANEL_HOST_CACHE_MAX);
+
+function applyOptimisticGuidanceEnabled(prev: GuidanceStatusPayload, enabled: boolean): GuidanceStatusPayload {
+  return {
+    enabled,
+    agents: prev.agents.map((a) => {
+      if (a.state === "active" && !enabled) {
+        return {
+          ...a,
+          state: "paused_by_switch",
+          reason: "钩子已安装，但全局提醒开关已关闭",
+          actionHint: "打开「启用自动提醒」开关或运行 owlgate guidance on",
+        };
+      }
+      if (a.state === "paused_by_switch" && enabled) {
+        return {
+          ...a,
+          state: "active",
+          reason: "已生效（会话启动、压缩后与每轮开始按需提醒）",
+          actionHint: null,
+        };
+      }
+      return a;
+    }),
+  };
+}
+
 let staleDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+let delayedLoadingTimer: ReturnType<typeof setTimeout> | null = null;
 let snapshotSeq = 0;
 let hostSwitchSeq = 0;
 let workspaceLookupSeq = 0;
@@ -274,6 +360,8 @@ const presenceRollbackBaselineByHost = new Map<string, "online" | "resting">();
 const pauseRollbackBaselineByHost = new Map<string, boolean>();
 const presenceOptimisticTargetByHost = new Map<string, "online" | "resting">();
 const pauseOptimisticTargetByHost = new Map<string, boolean>();
+const guidanceToggleSeqByHost = new Map<string, number>();
+const guidanceRollbackByHost = new Map<string, GuidanceStatusPayload>();
 const configSaveSeqByLane = new Map<string, number>();
 const configInFlightCountByLane = new Map<string, number>();
 const configInFlightEntriesByLane = new Map<string, InFlightConfigSaveEntry[]>();
@@ -283,8 +371,6 @@ const configRollbackByLane = new Map<
 >();
 const configOptimisticPolicyByLane = new Map<string, PolicySummaryView>();
 const repoFallbackInvalidatedHosts = new Set<string>();
-const cachedScopedPolicyByKey = new Map<string, CachedScopedPolicy>();
-const cachedGuidanceByHost = new Map<string, CachedGuidanceEntry>();
 let autoFollowRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingAutoFollowRefresh: {
   readonly hostId: string;
@@ -296,13 +382,27 @@ let pendingAutoFollowRefresh: {
 let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
 
-const panelSnapshotCacheByHost = new Map<
-  string,
-  {
-    readonly snapshot: V1PanelSnapshot;
-    readonly liveAtMs: number | null;
+function clearDelayedLoadingTimer(): void {
+  if (delayedLoadingTimer !== null) {
+    clearTimeout(delayedLoadingTimer);
+    delayedLoadingTimer = null;
   }
->();
+}
+
+function scheduleDelayedLoading(seq: number, hostId: string): void {
+  clearDelayedLoadingTimer();
+  const cur = read(snapshotAtom);
+  if (cur && (!cur.hostId || cur.hostId === hostId)) return;
+  delayedLoadingTimer = setTimeout(() => {
+    delayedLoadingTimer = null;
+    if (seq !== snapshotSeq || curHost() !== hostId) return;
+    const latest = read(snapshotAtom);
+    if (!latest || (latest.hostId && latest.hostId !== hostId)) set(loadingAtom, true);
+  }, LOADING_INDICATOR_DELAY_MS);
+  if (typeof delayedLoadingTimer === "object" && delayedLoadingTimer !== null && "unref" in delayedLoadingTimer) {
+    (delayedLoadingTimer as { unref?: () => void }).unref?.();
+  }
+}
 
 function clearAutoFollowRefreshTimer(): void {
   if (autoFollowRefreshTimer !== null) {
@@ -367,7 +467,6 @@ function resolveWorktreeDisplayName(
   return parts[parts.length - 1] ?? path;
 }
 
-const cachedModelsByHost = new Map<string, CachedModelsEntry>();
 const cachedDiagByHost = new Map<string, { readonly count: number; readonly reportText: string }>();
 
 const curHost = (): string => read(selectedHostAtom) || "local";
@@ -754,18 +853,24 @@ function rememberScopedPolicy(
   fetchedAtMs = Date.now(),
 ): void {
   if (!policy || policy.source === "error") return;
-  cachedScopedPolicyByKey.set(scopedCacheKey(hostId, scopeKey), { policy, fetchedAtMs });
+  putBoundedRecord(scopedPolicyCacheAtom, scopedCacheKey(hostId, scopeKey), { policy, fetchedAtMs }, PANEL_SCOPED_POLICY_CACHE_MAX);
 }
 
 function invalidateHostRepoScopedCache(hostId: string, exceptScopeKey?: string): void {
   const prefix = `${hostId}\0`;
   const globalKey = `${prefix}${GLOBAL_SCOPE}`;
   const keepKey = exceptScopeKey ? scopedCacheKey(hostId, exceptScopeKey) : null;
-  for (const key of Array.from(cachedScopedPolicyByKey.keys())) {
-    if (!key.startsWith(prefix) || key === globalKey) continue;
-    if (keepKey && key === keepKey) continue;
-    cachedScopedPolicyByKey.delete(key);
+  const cur = read(scopedPolicyCacheAtom);
+  let changed = false;
+  const next: Record<string, CachedScopedPolicy> = {};
+  for (const [key, val] of Object.entries(cur)) {
+    if (key.startsWith(prefix) && key !== globalKey && (!keepKey || key !== keepKey)) {
+      changed = true;
+      continue;
+    }
+    next[key] = val;
   }
+  if (changed) set(scopedPolicyCacheAtom, next);
 }
 
 function lookupCachedScopedPolicy(
@@ -773,7 +878,7 @@ function lookupCachedScopedPolicy(
   scopeKey: string,
   snap?: V1PanelSnapshot | null,
 ): CachedScopedPolicy | null {
-  const cached = cachedScopedPolicyByKey.get(scopedCacheKey(hostId, scopeKey));
+  const cached = read(scopedPolicyCacheAtom)[scopedCacheKey(hostId, scopeKey)];
   if (cached) return cached;
   if (scopeKey === GLOBAL_SCOPE) {
     if (snap && (!snap.hostId || snap.hostId === hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error") {
@@ -1034,8 +1139,9 @@ function applySnapshot(
       };
     }
   }
+  const isOverlaySnap = Boolean(effectiveNext.overlay || effectiveNext.policyPlaceholder);
   const snapIsValid = !isStale && !effectiveNext.cliMissing && !effectiveNext.dataStale && !effectiveNext.hostError;
-  if (!opts.fromCache && snapIsValid && !optGlobalPol) {
+  if (!opts.fromCache && !isOverlaySnap && snapIsValid && !optGlobalPol) {
     repoFallbackInvalidatedHosts.delete(nextHost);
   }
   const parsedSnapAtMs = Date.parse(effectiveNext.lastSuccessAt ?? effectiveNext.refreshedAt ?? "");
@@ -1048,42 +1154,52 @@ function applySnapshot(
     if (effectiveNext.globalPolicy && !optGlobalPol) {
       rememberScopedPolicy(nextHost, GLOBAL_SCOPE, effectiveNext.globalPolicy, effectiveSnapAtMs);
     }
-    if (effectiveNext.repoRoot && effectiveNext.policy && !optGlobalPol && !optRepoPol) {
+    if (
+      !effectiveNext.policyPlaceholder &&
+      effectiveNext.repoRoot &&
+      effectiveNext.policy &&
+      !optGlobalPol &&
+      !optRepoPol
+    ) {
       const canonicalRepo = canonicalizeScopeKey(effectiveNext.repoRoot, effectiveNext.repos ?? [], effectiveNext.hiddenRepoPaths);
       for (const candidateScope of [effectiveNext.repoRoot, canonicalRepo]) {
         if (!candidateScope || candidateScope === GLOBAL_SCOPE) continue;
         const cKey = scopedCacheKey(nextHost, candidateScope);
-        const existingCached = cachedScopedPolicyByKey.get(cKey);
+        const existingCached = read(scopedPolicyCacheAtom)[cKey];
         if (existingCached) {
           const prevHash = existingCached.policy.hashes?.repo ?? null;
           const nextHash = effectiveNext.policy.hashes?.repo ?? null;
           const prevGHash = existingCached.policy.hashes?.global ?? null;
           const nextGHash = effectiveNext.policy.hashes?.global ?? null;
           if (prevHash !== nextHash || prevGHash !== nextGHash) {
-            cachedScopedPolicyByKey.delete(cKey);
+            deleteRecordKey(scopedPolicyCacheAtom, cKey);
           }
         }
       }
     }
   }
-  const prevCache = panelSnapshotCacheByHost.get(nextHost);
-  if (!opts.fromCache && snapIsValid) {
-    panelSnapshotCacheByHost.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
-  } else if (!prevCache || prevCache.liveAtMs === null) {
-    const persistedLiveAt = opts.fromCache && snapIsValid && Number.isFinite(parsedSnapAtMs) ? parsedSnapAtMs : null;
-    panelSnapshotCacheByHost.set(nextHost, { snapshot: effectiveNext, liveAtMs: prevCache?.liveAtMs ?? persistedLiveAt });
+  const prevCache = getHostCache(nextHost);
+  if (!isOverlaySnap) {
+    if (!opts.fromCache && snapIsValid) {
+      setHostCache(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
+    } else if (!prevCache || prevCache.liveAtMs === null) {
+      const persistedLiveAt = opts.fromCache && snapIsValid && Number.isFinite(parsedSnapAtMs) ? parsedSnapAtMs : null;
+      setHostCache(nextHost, { snapshot: effectiveNext, liveAtMs: prevCache?.liveAtMs ?? persistedLiveAt });
+    }
   }
   if (fromPush && nextHost !== curHost()) return;
+  clearDelayedLoadingTimer();
   const prevSnap = read(snapshotAtom);
   const hostChanged = !prevSnap || prevSnap.hostId !== nextHost;
   const contextChanged = hostChanged || prevSnap.repoRoot !== effectiveNext.repoRoot;
   set(snapshotAtom, effectiveNext);
   set(staleSnapshotAtom, isStale);
-  set(liveSnapshotAtom, !isStale && opts.fromCache !== true);
+  set(liveSnapshotAtom, !isStale && opts.fromCache !== true && !effectiveNext.policyPlaceholder);
   if (!isStale) set(lastFetchErrorAtom, null);
   scheduleStaleDeadline(effectiveNext, isStale);
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
-  set(selectedRepoAtom, effectiveNext.repoRoot ?? "");
+  if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot);
+  else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);
 
   const rawScope = curScopeRaw();
@@ -1120,6 +1236,7 @@ function applySnapshot(
     }
     return;
   }
+  if (effectiveNext.policyPlaceholder) return;
   const repoPolicyMatchesScope =
     curScope === GLOBAL_SCOPE ||
     Boolean(
@@ -1180,10 +1297,9 @@ function buildFallbackDiagText(hostId: string, snap: V1PanelSnapshot | null, war
 
 async function loadGuidanceStatus(force = false): Promise<void> {
   const hostId = curHost();
-  const cached = cachedGuidanceByHost.get(hostId);
+  const cached = getGuidanceCache(hostId);
   if (
     !force &&
-    hostId !== "local" &&
     cached &&
     Date.now() - cached.fetchedAtMs >= 0 &&
     Date.now() - cached.fetchedAtMs < PANEL_GUIDANCE_TTL_MS
@@ -1206,7 +1322,7 @@ async function loadGuidanceStatus(force = false): Promise<void> {
       { timeoutMs: REQ_TIMEOUT_MS },
     );
     if (res?.ok && res.status) {
-      cachedGuidanceByHost.set(hostId, { status: res.status, fetchedAtMs: Date.now() });
+      setGuidanceCache(hostId, { status: res.status, fetchedAtMs: Date.now() });
     }
     if (seq !== guidanceSeq || curHost() !== hostId) return;
     set(
@@ -1243,7 +1359,7 @@ async function loadModels(force = false): Promise<void> {
     const warnings = parseCatalogWarnings(res);
     const fetchedAt = Date.now();
     const error = warnings.length > 0 ? warnings.join("; ") : null;
-    cachedModelsByHost.set(hostId, { models: list, fetchedAt, warnings, error });
+    setModelsCache(hostId, { models: list, fetchedAt, warnings, error });
     set(modelsAtom, list);
     set(modelsStateAtom, { hostId, loading: false, fetchedAt, warnings, error });
   } catch (err) {
@@ -1279,7 +1395,7 @@ function hydrateSettingsAfterLiveSnap(hostId: string, liveSnap: V1PanelSnapshot 
     );
     void loadScopedPolicy(curScope, { preserveDirty: true, ...(preserveSilent ? { silent: true } : {}) });
   }
-  hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, true);
+  hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, false);
 }
 
 async function refreshSnapshot(
@@ -1292,7 +1408,9 @@ async function refreshSnapshot(
   const seq = ++snapshotSeq;
   set(refreshingAtom, true);
   const existing = read(snapshotAtom);
-  if (!opts.silent && (!existing || (existing.hostId && existing.hostId !== hostId))) set(loadingAtom, true);
+  if (!opts.silent && (!existing || (existing.hostId && existing.hostId !== hostId))) {
+    scheduleDelayedLoading(seq, hostId);
+  }
   try {
     const repoRoot = repoOverride !== undefined ? repoOverride : read(selectedRepoAtom) || null;
     const snap = await plugin.request<V1PanelSnapshot>(
@@ -1306,7 +1424,10 @@ async function refreshSnapshot(
       { timeoutMs: REQ_TIMEOUT_MS },
     );
     if (seq !== snapshotSeq || curHost() !== hostId) return null;
-    if (snap) applySnapshot(snap, false);
+    if (snap) {
+      applySnapshot(snap, false);
+      if (repoRoot && snap.repoRoot !== repoRoot) set(selectedRepoAtom, repoRoot);
+    }
     if (force && isSettingsTabActive()) {
       const curScope = curScopeRaw();
       if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) {
@@ -1331,6 +1452,7 @@ async function refreshSnapshot(
     return null;
   } finally {
     if (seq === snapshotSeq) {
+      clearDelayedLoadingTimer();
       set(loadingAtom, false);
       set(refreshingAtom, false);
     }
@@ -1379,7 +1501,7 @@ function runPostHostSwitchSync(
       } else {
         set(scopedLoadingAtom, false);
       }
-      hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), target, true);
+      hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), target, false);
     } else if (read(scopedLoadingAtom)) {
       set(scopedLoadingAtom, false);
     }
@@ -1409,7 +1531,7 @@ function applyPassiveWorktree(wsHost: V1WorkspaceHostResponse | null | undefined
   if (!wtPath) return;
   const curSnap = read(snapshotAtom);
   const hintSnap =
-    curSnap?.hostId === wsHost.hostId ? curSnap : (panelSnapshotCacheByHost.get(wsHost.hostId)?.snapshot ?? null);
+    curSnap?.hostId === wsHost.hostId ? curSnap : (getHostCache(wsHost.hostId)?.snapshot ?? null);
   set(activeWorktreeAtom, {
     hostId: wsHost.hostId,
     path: wtPath,
@@ -1455,7 +1577,7 @@ async function switchHost(
 
   if (opts.auto) {
     if (wtPath) {
-      const hintSnap = curSnap?.hostId === target ? curSnap : (panelSnapshotCacheByHost.get(target)?.snapshot ?? null);
+      const hintSnap = curSnap?.hostId === target ? curSnap : (getHostCache(target)?.snapshot ?? null);
       set(activeWorktreeAtom, {
         hostId: target,
         path: wtPath,
@@ -1617,7 +1739,7 @@ async function switchHost(
   set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
   set(pickerAtom, CLOSED_PICKER);
 
-  const cModels = cachedModelsByHost.get(target);
+  const cModels = getModelsCache(target);
   set(modelsAtom, cModels?.models ?? []);
   set(
     modelsStateAtom,
@@ -1630,7 +1752,7 @@ async function switchHost(
     diagStateAtom,
     cDiag ? { hostId: target, loading: false, ...cDiag } : { hostId: target, loading: false, count: 0, reportText: "" },
   );
-  const cGuidance = cachedGuidanceByHost.get(target);
+  const cGuidance = getGuidanceCache(target);
   set(
     guidanceStateAtom,
     cGuidance
@@ -1638,7 +1760,7 @@ async function switchHost(
       : { hostId: target, loading: false, status: null, error: null },
   );
 
-  const panelCachedEntry = panelSnapshotCacheByHost.get(target);
+  const panelCachedEntry = getHostCache(target);
   const repoPolicyMustMatch = Boolean(inSettings && nextScope !== GLOBAL_SCOPE && opts.repoRoot);
   const panelCacheFresh = Boolean(
     panelCachedEntry &&
@@ -1720,12 +1842,12 @@ async function switchHost(
   if (cachedModelsRes?.cached && Array.isArray(cachedModelsRes.models)) {
     const warnings = parseCatalogWarnings(cachedModelsRes);
     const error = warnings.length > 0 ? warnings.join("; ") : null;
-    cachedModelsByHost.set(target, { models: cachedModelsRes.models, fetchedAt: null, warnings, error });
+    setModelsCache(target, { models: cachedModelsRes.models, fetchedAt: null, warnings, error });
     set(modelsAtom, cachedModelsRes.models);
     set(modelsStateAtom, { hostId: target, loading: false, fetchedAt: null, warnings, error });
   }
   if (!warmNonStalePanelSnap) {
-    if (cached && (!opts.repoRoot || cached.repoRoot === opts.repoRoot)) {
+    if (cached && (!cached.hostId || cached.hostId === target)) {
       const cachedValid = !cached.cliMissing && !cached.dataStale && !cached.hostError;
       applySnapshot(cached, false, { stale: !cachedValid, fromCache: true });
       if (opts.repoRoot) set(selectedRepoAtom, opts.repoRoot);
@@ -1733,10 +1855,14 @@ async function switchHost(
       const cachedAtMs = Date.parse(cached.lastSuccessAt ?? cached.refreshedAt ?? "");
       const persistedFresh =
         cachedValid &&
+        !cached.overlay &&
+        !cached.policyPlaceholder &&
         Number.isFinite(cachedAtMs) &&
         Date.now() - cachedAtMs >= 0 &&
         Date.now() - cachedAtMs < SNAPSHOT_FRESHNESS_TTL_MS &&
-        (!repoPolicyMustMatch || cached.repoRoot === opts.repoRoot);
+        (!repoPolicyMustMatch ||
+          cached.repoRoot === opts.repoRoot ||
+          Boolean(lookupCachedScopedPolicy(target, nextScope, null)));
       if (persistedFresh) {
         set(refreshingAtom, false);
         clearAutoFollowRefreshTimer();
@@ -1752,7 +1878,7 @@ async function switchHost(
       }
     } else {
       set(snapshotAtom, null);
-      set(loadingAtom, true);
+      scheduleDelayedLoading(seq, target);
     }
   }
   if (inSettings && sTab === "system") {
@@ -1969,9 +2095,47 @@ async function syncFollowWorkspaceNow(): Promise<void> {
   }
 }
 
+function hydrateHostViewFromPluginCaches(hostId: string): void {
+  const existingSnap = read(snapshotAtom);
+  if (!existingSnap || (existingSnap.hostId && existingSnap.hostId !== hostId)) {
+    const cachedHost = getHostCache(hostId);
+    if (cachedHost) {
+      applySnapshot(cachedHost.snapshot, false, { stale: Boolean(cachedHost.snapshot.dataStale), fromCache: true });
+    }
+  } else {
+    if (existingSnap.repoRoot && !read(selectedRepoAtom)) set(selectedRepoAtom, existingSnap.repoRoot);
+    if (Array.isArray(existingSnap.hosts) && existingSnap.hosts.length > 0) set(knownHostsAtom, existingSnap.hosts);
+    const curScope = curScopeRaw();
+    const curScoped = read(scopedPolicyAtom);
+    if (!(curScoped && curScoped.hostId === hostId && curScoped.scopeKey === curScope)) {
+      const hit = lookupCachedScopedPolicy(hostId, curScope, existingSnap);
+      if (hit) {
+        set(scopedPolicyAtom, { hostId, scopeKey: curScope, policy: hit.policy });
+        if (!read(draftAtom).dirty) syncDraftFromPolicy(hit.policy, curScope, hostId);
+      }
+    }
+  }
+  const cModels = getModelsCache(hostId);
+  if (cModels && read(modelsStateAtom).hostId !== hostId) {
+    set(modelsAtom, cModels.models);
+    set(modelsStateAtom, {
+      hostId,
+      loading: false,
+      fetchedAt: cModels.fetchedAt,
+      warnings: cModels.warnings,
+      error: cModels.error,
+    });
+  }
+  const cGuidance = getGuidanceCache(hostId);
+  if (cGuidance && read(guidanceStateAtom).hostId !== hostId) {
+    set(guidanceStateAtom, { hostId, loading: false, status: cGuidance.status, error: null });
+  }
+}
+
 async function initPanel(): Promise<void> {
   const initLookupSeq = ++workspaceLookupSeq;
   const initSwitchSeq = hostSwitchAppliedSeq;
+  hydrateHostViewFromPluginCaches(curHost());
   let initRepoRoot: string | null = null;
   if (read(followWorkspaceAtom)) {
     try {
@@ -1986,7 +2150,10 @@ async function initPanel(): Promise<void> {
         if (read(followWorkspaceAtom)) {
           const prevHost = curHost();
           const hostChanged = wsHost.hostId !== prevHost;
-          if (hostChanged) set(selectedHostAtom, wsHost.hostId);
+          if (hostChanged) {
+            set(selectedHostAtom, wsHost.hostId);
+            hydrateHostViewFromPluginCaches(wsHost.hostId);
+          }
           if (wsHost.repoRoot) {
             initRepoRoot = wsHost.repoRoot;
             set(selectedRepoAtom, wsHost.repoRoot);
@@ -2012,23 +2179,67 @@ async function initPanel(): Promise<void> {
   }
   if (initSwitchSeq !== hostSwitchAppliedSeq) return;
   const initHost = curHost();
-  if (initHost !== "local") {
+  const hostCached = getHostCache(initHost);
+  let cachedSnap: V1PanelSnapshot | null = hostCached?.snapshot ?? null;
+  let cachedAgeMs = Number.POSITIVE_INFINITY;
+  if (hostCached) {
+    const refMs = hostCached.liveAtMs ?? Date.parse(hostCached.snapshot.lastSuccessAt ?? hostCached.snapshot.refreshedAt ?? "");
+    if (Number.isFinite(refMs)) cachedAgeMs = Date.now() - refMs;
+  }
+  const hostCacheValid = Boolean(
+    cachedSnap && !cachedSnap.cliMissing && !cachedSnap.dataStale && !cachedSnap.hostError && !cachedSnap.policyPlaceholder,
+  );
+  if (!hostCacheValid) {
     try {
-      const cached = await plugin.request<V1PanelSnapshot | null>(
+      const workerCached = await plugin.request<V1PanelSnapshot | null>(
         "v1.snapshot",
         { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true },
         { timeoutMs: 3_000 },
       );
       if (initSwitchSeq !== hostSwitchAppliedSeq) return;
-      if (cached && curHost() === initHost && (!initRepoRoot || cached.repoRoot === initRepoRoot)) {
-        const cachedValid = !cached.cliMissing && !cached.dataStale && !cached.hostError;
-        applySnapshot(cached, false, { stale: !cachedValid, fromCache: true });
+      if (workerCached && curHost() === initHost && (!workerCached.hostId || workerCached.hostId === initHost)) {
+        cachedSnap = workerCached;
+        const refMs = Date.parse(workerCached.lastSuccessAt ?? workerCached.refreshedAt ?? "");
+        cachedAgeMs = Number.isFinite(refMs) ? Date.now() - refMs : Number.POSITIVE_INFINITY;
       }
     } catch {
       if (initSwitchSeq !== hostSwitchAppliedSeq) return;
     }
   }
-  if (initSwitchSeq !== hostSwitchAppliedSeq) return;
+  if (initSwitchSeq !== hostSwitchAppliedSeq || curHost() !== initHost) return;
+  if (cachedSnap) {
+    const cachedValid = !cachedSnap.cliMissing && !cachedSnap.dataStale && !cachedSnap.hostError;
+    applySnapshot(cachedSnap, false, { stale: !cachedValid, fromCache: true });
+    if (initRepoRoot) set(selectedRepoAtom, initRepoRoot);
+    if (cachedValid) {
+      const repoPolicyMissing = Boolean(
+        initRepoRoot &&
+          cachedSnap.repoRoot !== initRepoRoot &&
+          !lookupCachedScopedPolicy(initHost, initRepoRoot, null),
+      );
+      const isFresh =
+        !cachedSnap.overlay &&
+        !cachedSnap.policyPlaceholder &&
+        !repoPolicyMissing &&
+        cachedAgeMs >= 0 &&
+        cachedAgeMs < SNAPSHOT_FRESHNESS_TTL_MS;
+      if (isFresh) {
+        if (isSettingsTabActive()) {
+          hydrateScopeFromCache(initHost, curScopeRaw(), cachedSnap, { preserveDirty: true });
+          hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), initHost, false);
+        }
+        return;
+      }
+      const liveSnap = await refreshSnapshot(
+        curHost() === initHost ? (initRepoRoot ?? undefined) : undefined,
+        false,
+        { silent: true, maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS },
+      );
+      if (initSwitchSeq !== hostSwitchAppliedSeq) return;
+      hydrateSettingsAfterLiveSnap(curHost(), liveSnap);
+      return;
+    }
+  }
   const liveSnap = await refreshSnapshot(curHost() === initHost ? (initRepoRoot ?? undefined) : undefined, false);
   if (initSwitchSeq !== hostSwitchAppliedSeq) return;
   hydrateSettingsAfterLiveSnap(curHost(), liveSnap);
@@ -2190,6 +2401,7 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(snapSub, hostSub, {
     dispose: () => {
       clearStaleDeadlineTimer();
+      clearDelayedLoadingTimer();
       clearAutoFollowRefreshTimer();
       clearKeepAliveTimer();
       panelVisibleAtom = null;
@@ -2266,7 +2478,9 @@ export default function Panel() {
   const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
 
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
-    ? { tone: "warning", text: "连接中…" }
+    ? isLoading
+      ? { tone: "warning", text: "连接中…" }
+      : { tone: "neutral", text: "—" }
     : snap.cliMissing
       ? { tone: "danger", text: "未连接" }
       : isStaleSnapshot
@@ -2363,7 +2577,7 @@ export default function Panel() {
       if (res?.ok) {
         if (isPromote) {
           invalidateHostRepoScopedCache(actionHost, actionScope);
-          cachedScopedPolicyByKey.delete(scopedCacheKey(actionHost, GLOBAL_SCOPE));
+          deleteRecordKey(scopedPolicyCacheAtom, scopedCacheKey(actionHost, GLOBAL_SCOPE));
           if (res.snapshot?.globalPolicy) rememberScopedPolicy(actionHost, GLOBAL_SCOPE, res.snapshot.globalPolicy);
         } else if (actionScope === GLOBAL_SCOPE) {
           invalidateHostRepoScopedCache(actionHost);
@@ -2509,9 +2723,9 @@ export default function Panel() {
     if (curSnap && (!curSnap.hostId || curSnap.hostId === actionHost)) {
       const optimisticSnap = patchSnapshotForPolicy(curSnap, optimisticPol);
       set(snapshotAtom, optimisticSnap);
-      const prevCache = panelSnapshotCacheByHost.get(actionHost);
+      const prevCache = getHostCache(actionHost);
       if (prevCache) {
-        panelSnapshotCacheByHost.set(actionHost, {
+        setHostCache(actionHost, {
           ...prevCache,
           snapshot: patchSnapshotForPolicy(prevCache.snapshot, optimisticPol),
         });
@@ -2538,9 +2752,9 @@ export default function Panel() {
       if (rollback) {
         rememberScopedPolicy(actionHost, actionScope, rollback.policy);
         if (actionIsGlobal) repoFallbackInvalidatedHosts.delete(actionHost);
-        const prevCache = panelSnapshotCacheByHost.get(actionHost);
+        const prevCache = getHostCache(actionHost);
         if (prevCache) {
-          panelSnapshotCacheByHost.set(actionHost, {
+          setHostCache(actionHost, {
             ...prevCache,
             snapshot: patchSnapshotForPolicy(prevCache.snapshot, rollback.policy),
           });
@@ -2611,9 +2825,9 @@ export default function Panel() {
             applySnapshot(nextSnap, !stillOnHost);
           }
         } else if (pol) {
-          const prevCache = panelSnapshotCacheByHost.get(actionHost);
+          const prevCache = getHostCache(actionHost);
           if (prevCache) {
-            panelSnapshotCacheByHost.set(actionHost, {
+            setHostCache(actionHost, {
               ...prevCache,
               snapshot: patchSnapshotForPolicy(prevCache.snapshot, pol),
             });
@@ -2633,8 +2847,8 @@ export default function Panel() {
         if (lastConflict.snapshot) {
           const curDraftPre = read(draftAtom);
           if (stillOnHost && sameScope && curDraftPre.dirty && curDraftPre.scope === scopeBeforeSnap) {
-            const prevCache = panelSnapshotCacheByHost.get(actionHost);
-            if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: lastConflict.snapshot });
+            const prevCache = getHostCache(actionHost);
+            if (prevCache) setHostCache(actionHost, { ...prevCache, snapshot: lastConflict.snapshot });
             set(snapshotAtom, lastConflict.snapshot);
           } else {
             applySnapshot(lastConflict.snapshot, !stillOnHost);
@@ -2860,10 +3074,36 @@ export default function Panel() {
       if (isSettingsTabActive() && normalizeSettingsTab(read(settingsTabAtom)) === "system") void loadDiagnostics();
     });
   };
-  const handleCheckUpdate = () =>
-    void runHostAction("check-update", "v1.checkUpdate", repoPath ? { repoRoot: repoPath } : {}, "检查完成").then(
-      () => void loadDiagnostics(),
-    );
+  const isPinging = read(pingingAtom);
+  const isCheckingUpdate = read(checkingUpdateAtom);
+
+  const handleCheckUpdate = async () => {
+    const actionHost = curHost();
+    set(checkingUpdateAtom, true);
+    set(noticeAtom, null);
+    try {
+      const res = await plugin.request<V1ActionResult>(
+        "v1.checkUpdate",
+        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { timeoutMs: REQ_TIMEOUT_MS },
+      );
+      if (curHost() !== actionHost) {
+        if (res?.snapshot) applySnapshot(res.snapshot, true);
+        return;
+      }
+      if (res?.snapshot) applySnapshot(res.snapshot, false);
+      if (res?.ok) {
+        set(noticeAtom, { tone: "success", text: res.message ?? "检查完成" });
+      } else {
+        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "检查更新失败" });
+      }
+    } catch (err) {
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "检查更新失败") });
+    } finally {
+      set(checkingUpdateAtom, false);
+      if (curHost() === actionHost) void loadDiagnostics();
+    }
+  };
   const getCurrentDiagText = () =>
     (diag.hostId === hostId && diag.reportText ? diag.reportText : "") ||
     buildFallbackDiagText(hostId, snap, mState.warnings);
@@ -2879,7 +3119,7 @@ export default function Panel() {
 
   const handlePing = async () => {
     const targetHost = curHost();
-    set(pendingActionAtom, "ping");
+    set(pingingAtom, true);
     try {
       const res = await plugin.request<V1PingResult>("v1.ping", { hostId: targetHost }, { timeoutMs: REQ_TIMEOUT_MS });
       if (curHost() !== targetHost) return;
@@ -2891,7 +3131,7 @@ export default function Panel() {
     } catch (err) {
       if (curHost() === targetHost) set(noticeAtom, { tone: "danger", text: `测速失败：${errMsg(err, String(err))}` });
     } finally {
-      if (read(pendingActionAtom) === "ping") set(pendingActionAtom, null);
+      set(pingingAtom, false);
     }
   };
 
@@ -2957,15 +3197,15 @@ export default function Panel() {
     if (prevSnap && (!prevSnap.hostId || prevSnap.hostId === actionHost)) {
       const optimistic = opts.patchField(prevSnap, opts.value);
       set(snapshotAtom, optimistic);
-      const prevCache = panelSnapshotCacheByHost.get(actionHost);
-      if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: optimistic });
+      const prevCache = getHostCache(actionHost);
+      if (prevCache) setHostCache(actionHost, { ...prevCache, snapshot: optimistic });
     }
     set(noticeAtom, null);
     const applyRollback = (rollbackVal: T | null, text: string) => {
       if (rollbackVal !== null) {
-        const prevCache = panelSnapshotCacheByHost.get(actionHost);
+        const prevCache = getHostCache(actionHost);
         if (prevCache) {
-          panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: opts.patchField(prevCache.snapshot, rollbackVal) });
+          setHostCache(actionHost, { ...prevCache, snapshot: opts.patchField(prevCache.snapshot, rollbackVal) });
         }
       }
       if (curHost() !== actionHost) return;
@@ -2998,9 +3238,9 @@ export default function Panel() {
           if (res.snapshot) {
             applySnapshot(res.snapshot, !stillOnHost);
           } else {
-            const prevCache = panelSnapshotCacheByHost.get(actionHost);
+            const prevCache = getHostCache(actionHost);
             if (prevCache) {
-              panelSnapshotCacheByHost.set(actionHost, {
+              setHostCache(actionHost, {
                 ...prevCache,
                 snapshot: opts.patchField(prevCache.snapshot, opts.value),
               });
@@ -3483,7 +3723,15 @@ export default function Panel() {
   };
 
   const renderReviewerTab = () => {
-    const allRows = snap?.reviewers ?? [];
+    if (!snap) {
+      return (
+        <Stack gap="xs">
+          {hostMatchesActiveWt ? <Muted truncate>{activeWt!.displayName}</Muted> : null}
+          <Skeleton shape="text" lines={2} label="加载审查记录" />
+        </Stack>
+      );
+    }
+    const allRows = snap.reviewers ?? [];
     const wtRows = hostMatchesActiveWt ? allRows.filter(matchesWorktree) : [];
     const projRows = hostMatchesActiveWt ? allRows.filter(matchesProject) : [];
     const counts = { worktree: wtRows.length, project: projRows.length, all: allRows.length };
@@ -3589,7 +3837,15 @@ export default function Panel() {
   };
 
   const renderOracleTab = () => {
-    const allRows = snap?.oracles ?? [];
+    if (!snap) {
+      return (
+        <Stack gap="xs">
+          {hostMatchesActiveWt ? <Muted truncate>{activeWt!.displayName}</Muted> : null}
+          <Skeleton shape="text" lines={2} label="加载 Oracle 记录" />
+        </Stack>
+      );
+    }
+    const allRows = snap.oracles ?? [];
     const wtRows = hostMatchesActiveWt ? allRows.filter(matchesWorktree) : [];
     const projRows = hostMatchesActiveWt ? allRows.filter(matchesProject) : [];
     const counts = { worktree: wtRows.length, project: projRows.length, all: allRows.length };
@@ -3740,10 +3996,76 @@ export default function Panel() {
                   ? { tone: "warning", label: `${activeCount}/${supportedCount} 已生效` }
                   : { tone: "neutral", label: "未安装" };
 
-    const runGuidance = async (action: "install" | "uninstall" | "on" | "off", agent?: string) => {
+    const gBusy = read(guidanceBusyAtom);
+    const toggleGuidanceEnabled = (nextEnabled: boolean) => {
+      const actionHost = hostId;
+      const curState = read(guidanceStateAtom);
+      const baseStatus =
+        (curState.hostId === actionHost ? curState.status : null) ?? getGuidanceCache(actionHost)?.status ?? null;
+      if (!baseStatus) return;
+      const reqSeq = (guidanceToggleSeqByHost.get(actionHost) ?? 0) + 1;
+      guidanceToggleSeqByHost.set(actionHost, reqSeq);
+      if (!guidanceRollbackByHost.has(actionHost)) guidanceRollbackByHost.set(actionHost, baseStatus);
+      const optimistic = applyOptimisticGuidanceEnabled(baseStatus, nextEnabled);
+      setGuidanceCache(actionHost, { status: optimistic, fetchedAtMs: Date.now() });
+      set(guidanceStateAtom, { hostId: actionHost, loading: false, status: optimistic, error: null });
+      set(noticeAtom, null);
+      void plugin
+        .request<V1GuidanceActionResponse>(
+          "v1.guidance.action",
+          { hostId: actionHost, action: nextEnabled ? "on" : "off" },
+          { timeoutMs: REQ_TIMEOUT_MS },
+        )
+        .then((res) => {
+          if (guidanceToggleSeqByHost.get(actionHost) !== reqSeq) return;
+          const rollback = guidanceRollbackByHost.get(actionHost);
+          guidanceRollbackByHost.delete(actionHost);
+          if (res?.ok) {
+            if (res.status) {
+              setGuidanceCache(actionHost, { status: res.status, fetchedAtMs: Date.now() });
+              if (curHost() === actionHost) {
+                set(guidanceStateAtom, { hostId: actionHost, loading: false, status: res.status, error: null });
+              }
+            }
+            if (curHost() === actionHost) {
+              const hasWarn = Array.isArray(res.warnings) && res.warnings.length > 0;
+              set(noticeAtom, {
+                tone: hasWarn ? "warning" : "success",
+                text: res.message ?? (nextEnabled ? "已开启自动提醒" : "已关闭自动提醒"),
+              });
+            }
+            return;
+          }
+          if (rollback) {
+            setGuidanceCache(actionHost, { status: rollback, fetchedAtMs: Date.now() });
+            if (curHost() === actionHost) {
+              set(guidanceStateAtom, { hostId: actionHost, loading: false, status: rollback, error: null });
+            }
+          }
+          if (curHost() === actionHost) {
+            set(noticeAtom, { tone: "danger", text: res?.error ?? "更新 Agent 自动提醒失败" });
+          }
+        })
+        .catch((err) => {
+          if (guidanceToggleSeqByHost.get(actionHost) !== reqSeq) return;
+          const rollback = guidanceRollbackByHost.get(actionHost);
+          guidanceRollbackByHost.delete(actionHost);
+          if (rollback) {
+            setGuidanceCache(actionHost, { status: rollback, fetchedAtMs: Date.now() });
+            if (curHost() === actionHost) {
+              set(guidanceStateAtom, { hostId: actionHost, loading: false, status: rollback, error: null });
+            }
+          }
+          if (curHost() === actionHost) {
+            set(noticeAtom, { tone: "danger", text: errMsg(err, "更新 Agent 自动提醒失败") });
+          }
+        });
+    };
+
+    const runGuidance = async (action: "install" | "uninstall", agent?: string) => {
       const actionHost = hostId;
       const pKey = `guidance-${action}-${agent ?? "all"}`;
-      set(pendingActionAtom, pKey);
+      set(guidanceBusyAtom, pKey);
       set(noticeAtom, null);
       try {
         const res = await plugin.request<V1GuidanceActionResponse>(
@@ -3754,10 +4076,10 @@ export default function Panel() {
         if (curHost() !== actionHost) return;
         if (res?.ok) {
           if (res.status) {
-            cachedGuidanceByHost.set(actionHost, { status: res.status, fetchedAtMs: Date.now() });
+            setGuidanceCache(actionHost, { status: res.status, fetchedAtMs: Date.now() });
             set(guidanceStateAtom, { hostId: actionHost, loading: false, status: res.status, error: null });
           } else {
-            cachedGuidanceByHost.delete(actionHost);
+            deleteGuidanceCache(actionHost);
             void loadGuidanceStatus(true);
           }
           const hasWarn = Array.isArray(res.warnings) && res.warnings.length > 0;
@@ -3768,10 +4090,10 @@ export default function Panel() {
       } catch (err) {
         if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "更新 Agent 自动提醒失败") });
       } finally {
-        if (read(pendingActionAtom) === pKey) set(pendingActionAtom, null);
+        if (read(guidanceBusyAtom) === pKey) set(guidanceBusyAtom, null);
       }
     };
-    const gDisabled = isBusy || gLoading || !hostReady;
+    const gDisabled = isBusy || gBusy !== null || gLoading || !hostReady;
 
     return (
       <SysCard
@@ -3799,14 +4121,14 @@ export default function Panel() {
               label="启用自动提醒"
               checked={gStatus.enabled}
               disabled={gDisabled}
-              onChange={(c: boolean) => void runGuidance(c ? "on" : "off")}
+              onChange={(c: boolean) => toggleGuidanceEnabled(c)}
             />
             <Row gap="xs" wrap>
               <Btn v="outline" disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("install")}>
-                {pending === "guidance-install-all" ? "安装中…" : "一键安装"}
+                {gBusy === "guidance-install-all" ? "安装中…" : "一键安装"}
               </Btn>
               <Btn disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("uninstall")}>
-                {pending === "guidance-uninstall-all" ? "移除中…" : "全部移除"}
+                {gBusy === "guidance-uninstall-all" ? "移除中…" : "全部移除"}
               </Btn>
             </Row>
             {gAgents.length === 0 ? (
@@ -3894,8 +4216,8 @@ export default function Panel() {
           right={
             <HRow>
               {!isLocal ? (
-                <Btn v="outline" icon="zap" disabled={isBusy || isRefreshing} onPress={() => void handlePing()}>
-                  {pending === "ping" ? "测速中…" : "测速"}
+                <Btn v="outline" icon="zap" disabled={isBusy || isRefreshing || isPinging} onPress={() => void handlePing()}>
+                  {isPinging ? "测速中…" : "测速"}
                 </Btn>
               ) : null}
               <StatusPill tone={connBadge.tone} label={connBadge.label} />
@@ -3991,8 +4313,8 @@ export default function Panel() {
                 {pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}
               </Btn>
             ) : null}
-            <Btn v="outline" disabled={isBusy} onPress={handleCheckUpdate}>
-              {pending === "check-update" ? "检查中…" : "检查更新"}
+            <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={() => void handleCheckUpdate()}>
+              {isCheckingUpdate ? "检查中…" : "检查更新"}
             </Btn>
             {snap && !snap.cliMissing ? (
               <Btn icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>

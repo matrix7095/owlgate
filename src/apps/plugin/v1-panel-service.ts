@@ -313,6 +313,8 @@ export interface V1PanelSnapshot {
   readonly connectionStats?: HostTimingSnapshot;
   readonly modelCatalog?: ModelCatalogSummaryView;
   readonly dataStale?: boolean;
+  readonly policyPlaceholder?: boolean;
+  readonly overlay?: boolean;
   readonly lastSuccessAt?: string | null;
   readonly refreshedAt: string;
 }

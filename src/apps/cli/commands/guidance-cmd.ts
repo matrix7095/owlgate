@@ -238,12 +238,19 @@ export async function handleGuidance(
     ...(extraOpts?.launcherInput ? { launcherInput: extraOpts.launcherInput } : {}),
     ...(extraOpts?.openCodexSession ? { openCodexSession: extraOpts.openCodexSession } : {}),
   };
+  let resolvedInstalledAgents: readonly { readonly id: string; readonly name: string }[] | undefined = baseOpts.installedAgents;
+  const getInstalledAgents = (): readonly { readonly id: string; readonly name: string }[] => {
+    if (resolvedInstalledAgents === undefined) {
+      resolvedInstalledAgents = discoverInstalledAgentsForGuidance(baseOpts);
+    }
+    return resolvedInstalledAgents;
+  };
   const renderResult = (
     extraData: Record<string, unknown> = {},
     warnings?: readonly string[],
     extraLines: readonly string[] = [],
   ) => {
-    const status = buildGuidanceStatus(baseOpts);
+    const status = buildGuidanceStatus({ ...baseOpts, installedAgents: getInstalledAgents() });
     return {
       ...okOutput("guidance", { ...extraData, ...status }, warnings),
       plainText: `${formatGuidanceStatusText(status)}${extraLines.length > 0 ? `${extraLines.join("\n")}\n` : ""}`,
@@ -256,10 +263,7 @@ export async function handleGuidance(
     return renderResult({ action: sub });
   }
   if (sub === "install" || sub === "uninstall") {
-    const targetRes = resolveTargetAgents(
-      stringFlag(args.flags, "agent"),
-      discoverInstalledAgentsForGuidance(baseOpts),
-    );
+    const targetRes = resolveTargetAgents(stringFlag(args.flags, "agent"), getInstalledAgents());
     if (!targetRes.ok) return errorOutput("guidance", "UNSUPPORTED_AGENT", targetRes.error, 2);
 
     const updatedPaths: string[] = [];
