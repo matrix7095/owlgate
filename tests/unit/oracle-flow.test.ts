@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
@@ -1499,7 +1499,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
 
       const arbStore = new SqliteV1Store(dbPath);
       try {
-        const slug = `local/${repo.split("/").pop() ?? "repo"}`;
+        const slug = `local/${basename(repo)}`;
         arbStore.upsertCase({
           caseId: "rev-arb-filter",
           role: "reviewer",

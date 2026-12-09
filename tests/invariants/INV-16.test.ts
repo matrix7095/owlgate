@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { findCleanSyncPassedCase } from "../../src/apps/shared/clean-sync.js";
@@ -67,7 +67,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
     const { dir, baseSha, featSha } = initSyncRepo();
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-inv16-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
-    const repoSlug = `local/${dir.split("/").pop() ?? "repo"}`;
+    const repoSlug = `local/${basename(dir)}`;
 
     try {
       const store = new SqliteV1Store(dbPath);
@@ -336,7 +336,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
     const dir = mkdtempSync(join(tmpdir(), "owlgate-inv16-mt-"));
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-inv16-mt-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
-    const repoSlug = `local/${dir.split("/").pop() ?? "repo"}`;
+    const repoSlug = `local/${basename(dir)}`;
 
     try {
       execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildWorkerStartArgs,
@@ -2231,7 +2231,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       execFileSync("git", ["commit", "-m", "feat initial"], { cwd: dir, stdio: "ignore" });
       const feat1 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
-      const repoSlug = `local/${dir.split("/").pop() ?? "repo"}`;
+      const repoSlug = `local/${basename(dir)}`;
       const planFile = join(stateDir, "approved-plan.md");
       writeFileSync(planFile, "# Plan\n## 1. Scope\nShip deterministic gate.\n", "utf8");
       const seedStore = new SqliteV1Store(dbPath);
