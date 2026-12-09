@@ -6678,4 +6678,206 @@ if (args[0] === "worktree" && args[1] === "list") {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("rev-429222a1 F4: promoting from repo B while snapshot is on repo A does not repopulate stale repo A policy in-memory or after worker restart (in-place & reload fallback)", async () => {
+    for (const promotePath of ["in-place", "reload-fallback"] as const) {
+      const tmpDir = mkdtempSync(join(tmpdir(), `owlgate-worker-f4-${promotePath}-`));
+      try {
+        const storage = new Map<string, unknown>();
+        let nowMs = 1_700_000_000_000;
+        let globalEnforce = true;
+        let repoBEnforceOverride: boolean | undefined = false;
+        let globalHash = "GH1";
+        let repoAHash = "RHA1";
+        let repoBHash = "RHB1";
+
+        const makeRepoPolObj = (isB: boolean) => ({
+          version: 1,
+          enforce: isB ? (repoBEnforceOverride ?? globalEnforce) : globalEnforce,
+          review: {
+            reviewer_family: "prefer_cross",
+            arbitrate_after: 3,
+            max_rounds: 6,
+            rotate_after_rounds: 3,
+            rotate_after_tokens: 400_000,
+            timeout_minutes: 30,
+          },
+          cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+          roles: { oracle: [], reviewer: [] },
+          rules: [{ default: null, then: { action: "review" } }],
+        });
+
+        const startWorker = () => {
+          const fake = createFakeOrca({ storage });
+          createPluginWorker({
+            v1DbPath: join(tmpDir, "v1.sqlite"),
+            now: () => nowMs,
+            discoverHosts: async () => ({
+              hosts: [
+                { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+                { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-gcp", runtimeId: "rt-gcp", platform: "linux" },
+              ],
+            }),
+            remoteOps: {
+              listRepos: async () => [
+                { path: "/gcp/repoA", name: "repoA" },
+                { path: "/gcp/repoB", name: "repoB" },
+              ],
+              runRemote: async (_env, args) => {
+                const rrIdx = args.indexOf("--repo-root");
+                const repoRoot = rrIdx >= 0 ? (args[rrIdx + 1] ?? "/gcp/repoA") : "/gcp/repoA";
+                const isB = repoRoot === "/gcp/repoB";
+                if (args[0] === "status") {
+                  return {
+                    ok: true,
+                    output: {
+                      schema_version: 1,
+                      ok: true,
+                      command: "status",
+                      protocol_version: 1,
+                      data: {
+                        cliVersion: "1.10.1",
+                        presence: "online",
+                        paused: false,
+                        reviewers: [],
+                        oracles: [],
+                        policy: {
+                          ok: true,
+                          source: "repo",
+                          path: `${repoRoot}/.owlgate/policy.yaml`,
+                          hashes: { global: globalHash, repo: isB ? repoBHash : repoAHash },
+                          fieldSources: { enforce: isB && repoBEnforceOverride !== undefined ? "repo" : "global" },
+                          policy: makeRepoPolObj(isB),
+                        },
+                        globalPolicy: {
+                          ok: true,
+                          scope: "global",
+                          path: "/home/dev/.config/owlgate/policy.yaml",
+                          exists: true,
+                          hash: globalHash,
+                          hashes: { global: globalHash, repo: null },
+                          layer: { enforce: globalEnforce },
+                        },
+                      },
+                    },
+                  };
+                }
+                if (args[0] === "config" && args[1] === "show") {
+                  return {
+                    ok: true,
+                    output: {
+                      schema_version: 1,
+                      ok: true,
+                      command: "config",
+                      protocol_version: 1,
+                      data: {
+                        scope: "repo",
+                        source: "repo",
+                        path: `${repoRoot}/.owlgate/policy.yaml`,
+                        hashes: { global: globalHash, repo: isB ? repoBHash : repoAHash },
+                        fieldSources: { enforce: isB && repoBEnforceOverride !== undefined ? "repo" : "global" },
+                        policy: makeRepoPolObj(isB),
+                      },
+                    },
+                  };
+                }
+                if (args[0] === "config" && args[1] === "promote") {
+                  globalEnforce = false;
+                  repoBEnforceOverride = undefined;
+                  globalHash = "GH2";
+                  repoBHash = "RHB2";
+                  return {
+                    ok: true,
+                    output: {
+                      schema_version: 1,
+                      ok: true,
+                      command: "config",
+                      protocol_version: 1,
+                      data: {
+                        repoPath: "/gcp/repoB/.owlgate/policy.yaml",
+                        globalPath: "/home/dev/.config/owlgate/policy.yaml",
+                        repoHash: repoBHash,
+                        globalHash,
+                        ...(promotePath === "in-place" ? { policy: makeRepoPolObj(true) } : { policy: { invalid: true } }),
+                      },
+                    },
+                  };
+                }
+                return { ok: false, output: null, error: `unexpected: ${args.join(" ")}` };
+              },
+            },
+          })(fake.api);
+          return fake;
+        };
+
+        const w1 = startWorker();
+        await w1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/gcp/repoA" });
+        const showB = (await w1.handlers.get("v1.config.show")!({
+          hostId: "env:Gcp",
+          scope: "repo",
+          repoRoot: "/gcp/repoB",
+        })) as V1ConfigShowResponse;
+        expect(showB.policy.enforce).toBe(false);
+
+        const promRes = (await w1.handlers.get("v1.config.promote")!({
+          hostId: "env:Gcp",
+          repoRoot: "/gcp/repoB",
+          keys: ["enforce"],
+          expectRepoHash: "RHB1",
+          expectGlobalHash: "GH1",
+        })) as V1ActionResult;
+        expect(promRes.ok).toBe(true);
+
+        const cachedShowA = (await w1.handlers.get("v1.config.show")!({
+          hostId: "env:Gcp",
+          scope: "repo",
+          repoRoot: "/gcp/repoA",
+          cachedOnly: true,
+        })) as V1ConfigShowResponse;
+        expect(cachedShowA.cached).toBe(false);
+        expect(cachedShowA.ok).toBe(false);
+
+        const cachedSnapA = (await w1.handlers.get("v1.snapshot")!({
+          hostId: "env:Gcp",
+          repoRoot: "/gcp/repoA",
+          cachedOnly: true,
+        })) as V1PanelSnapshot | null;
+        expect(cachedSnapA).toBeNull();
+
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        const wRestart = startWorker();
+        const restartCachedShowA = (await wRestart.handlers.get("v1.config.show")!({
+          hostId: "env:Gcp",
+          scope: "repo",
+          repoRoot: "/gcp/repoA",
+          cachedOnly: true,
+        })) as V1ConfigShowResponse;
+        expect(restartCachedShowA.cached).toBe(false);
+        const restartCachedSnapA = (await wRestart.handlers.get("v1.snapshot")!({
+          hostId: "env:Gcp",
+          repoRoot: "/gcp/repoA",
+          cachedOnly: true,
+        })) as V1PanelSnapshot | null;
+        expect(restartCachedSnapA).toBeNull();
+
+        const freshShowA = (await wRestart.handlers.get("v1.config.show")!({
+          hostId: "env:Gcp",
+          scope: "repo",
+          repoRoot: "/gcp/repoA",
+          maxAgeMs: 45_000,
+        })) as V1ConfigShowResponse;
+        expect(freshShowA.ok).toBe(true);
+        expect(freshShowA.policy.enforce).toBe(false);
+
+        const freshSnapA = (await wRestart.handlers.get("v1.snapshot")!({
+          hostId: "env:Gcp",
+          repoRoot: "/gcp/repoA",
+          maxAgeMs: 45_000,
+        })) as V1PanelSnapshot;
+        expect(freshSnapA.policy.enforce).toBe(false);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  });
 });

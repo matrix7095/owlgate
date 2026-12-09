@@ -6068,4 +6068,340 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(guidanceCalls).toHaveLength(2);
     expect(guidanceCalls[1]?.force).toBe(true);
   });
+
+  it("rev-429222a1 F1/F2/F3/F5/F6: preserves edits on conflict retry, delayed unset, partial rapid save failures (both reply orders), startup repo reload, and clears scopedLoading when silent read supersedes blocking read", async () => {
+    const flush = async (n = 12) => {
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    };
+    const mkPol = (
+      source: "global" | "repo",
+      path: string,
+      globalHash: string,
+      repoHash: string | null,
+      enforce: boolean,
+      maxRounds: number,
+      enforceSource: "global" | "repo" = source,
+    ): PolicySummaryView => ({
+      source,
+      path,
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoHash ? path : null },
+      hashes: { global: globalHash, repo: repoHash },
+      fieldSources: {
+        enforce: enforceSource,
+        "review.max_rounds": source === "repo" ? "repo" : "global",
+      },
+      enforce,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: maxRounds,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+    ];
+    const nowIso = new Date().toISOString();
+    const mkSnap = (pol: PolicySummaryView, gPol: PolicySummaryView): V1PanelSnapshot => ({
+      hostId: "env:Gcp",
+      hosts,
+      repos: [{ path: "/gcp/repoA", name: "repoA", hasOverride: true }],
+      repoRoot: "/gcp/repoA",
+      pluginVersion: "1.10.1",
+      cliVersion: "1.10.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: pol,
+      globalPolicy: gPol,
+      refreshedAt: nowIso,
+      lastSuccessAt: nowIso,
+      dataStale: false,
+      hostError: null,
+    });
+
+    const getEnforce = (Panel: () => unknown) =>
+      findNodes(Panel() as never, (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    const getMaxRounds = (Panel: () => unknown) =>
+      findNodes(Panel() as never, (n) => (n.type === "Input" || n.type === "TextInput") && n.props["label"] === "轮数上限（轮）")[0]!;
+
+    {
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6);
+      const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.snapshot": () => mkSnap(rPol, gPol),
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.config.show": (p) => ({
+            ok: true,
+            scope: (p as { scope?: string })?.scope ?? "repo",
+            policy: (p as { scope?: string })?.scope === "global" ? gPol : rPol,
+          }),
+          "v1.config.save": (p) => new Promise((resolve) => { saveReqs.push({ req: (p ?? {}) as Record<string, unknown>, resolve }); }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("10");
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("15");
+      await flush();
+      const serverPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", true, 7);
+      saveReqs[0]!.resolve({ ok: false, conflict: true, error: "外部已修改", policy: serverPol });
+      await flush();
+      const retryBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "用我的修改覆盖")[0]!;
+      (retryBtn.props["onPress"] as () => void)();
+      await flush(4);
+      expect(saveReqs).toHaveLength(2);
+      expect(saveReqs[1]!.req).toEqual(
+        expect.objectContaining({
+          expectHash: "RH-EXT",
+          patch: { review: { max_rounds: 15 } },
+        }),
+      );
+      const saved15 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-15", true, 15);
+      saveReqs[1]!.resolve({ ok: true, policy: saved15, snapshot: mkSnap(saved15, gPol) });
+      await flush();
+      expect(getMaxRounds(h.Panel).props["value"]).toBe("15");
+
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("16");
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      saveReqs[2]!.resolve({ ok: false, conflict: true, conflictKind: "target_path", error: "目标文件已变更", policy: saved15 });
+      await flush();
+      expect(findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "用我的修改覆盖")).toHaveLength(0);
+    }
+
+    for (const order of ["first-then-second", "second-then-first"] as const) {
+      const gPol1 = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+      const gPol2 = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH2", null, false, 6);
+      const rPolOld = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6, "global");
+      const rPolNew = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH2", "RH1", false, 6, "global");
+      const showResolvers: Array<(v: unknown) => void> = [];
+      const saveResolvers: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.snapshot": () => mkSnap(rPolOld, gPol1),
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.config.show": () => new Promise((resolve) => { showResolvers.push(resolve); }),
+          "v1.config.save": (p) => new Promise((resolve) => { saveResolvers.push({ req: (p ?? {}) as Record<string, unknown>, resolve }); }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "__global__" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+
+      (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/gcp/repoA");
+      await flush(4);
+      expect(showResolvers).toHaveLength(1);
+      expect(getMaxRounds(h.Panel).props["disabled"]).toBe(true);
+
+      saveResolvers[0]!.resolve({ ok: true, policy: gPol2, snapshot: mkSnap(rPolNew, gPol2) });
+      await flush(4);
+      expect(showResolvers).toHaveLength(2);
+
+      if (order === "first-then-second") {
+        showResolvers[0]!({ ok: true, scope: "repo", policy: rPolOld });
+        await flush(4);
+        showResolvers[1]!({ ok: true, scope: "repo", policy: rPolNew });
+      } else {
+        showResolvers[1]!({ ok: true, scope: "repo", policy: rPolNew });
+        await flush(4);
+        showResolvers[0]!({ ok: true, scope: "repo", policy: rPolOld });
+      }
+      await flush();
+      expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+      expect(getMaxRounds(h.Panel).props["disabled"]).toBeFalsy();
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("8");
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      expect(saveResolvers).toHaveLength(2);
+      expect(saveResolvers[1]!.req).toEqual(expect.objectContaining({ scope: "repo", patch: { review: { max_rounds: 8 } } }));
+    }
+
+    for (const outcome of ["ok", "conflict"] as const) {
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", false, 6, "repo");
+      const unsetResolvers: Array<(v: unknown) => void> = [];
+      const saveReqs: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.snapshot": () => mkSnap(rPol, gPol),
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.config.show": () => ({ ok: true, scope: "repo", policy: rPol }),
+          "v1.config.unset": () => new Promise((resolve) => { unsetResolvers.push(resolve); }),
+          "v1.config.save": (p) => {
+            saveReqs.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true, policy: rPol, snapshot: mkSnap(rPol, gPol) };
+          },
+        },
+        { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+
+      const unsetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
+      (unsetBtn.props["onPress"] as () => void)();
+      await flush(4);
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("11");
+      await flush();
+
+      if (outcome === "ok") {
+        const afterUnset = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 6, "global");
+        unsetResolvers[0]!({ ok: true, policy: afterUnset, snapshot: mkSnap(afterUnset, gPol) });
+        await flush();
+        expect(getEnforce(h.Panel).props["checked"]).toBe(true);
+        expect(getMaxRounds(h.Panel).props["value"]).toBe("11");
+        expect(collectText(h.Panel())).toContain("未保存");
+        (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+        await flush();
+        expect(saveReqs[0]).toEqual(
+          expect.objectContaining({
+            expectHash: "RH2",
+            patch: { review: { max_rounds: 11 } },
+          }),
+        );
+      } else {
+        const conflictPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", false, 6, "repo");
+        unsetResolvers[0]!({ ok: false, conflict: true, error: "恢复继承冲突", policy: conflictPol });
+        await flush();
+        expect(getMaxRounds(h.Panel).props["value"]).toBe("11");
+        expect(collectText(h.Panel())).toContain("未保存");
+        expect(collectText(h.Panel())).toContain("恢复继承冲突");
+      }
+    }
+
+    for (const scenario of ["first-fails-second-succeeds", "first-succeeds-second-fails"] as const) {
+      for (const replyOrder of ["in-order", "reverse-order"] as const) {
+        const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+        const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", true, 6, "repo");
+        const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
+        const h = loadV1PanelHarness(
+          {
+            "v1.snapshot": () => mkSnap(rPol0, gPol),
+            "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+            "v1.config.show": () => ({ ok: true, scope: "repo", policy: rPol0 }),
+            "v1.config.save": (p) => new Promise((resolve) => { saveReqs.push({ req: (p ?? {}) as Record<string, unknown>, resolve }); }),
+          },
+          { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
+        );
+        h.setup({ subscriptions: [] });
+        await flush();
+
+        (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+        await flush();
+        (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+        await flush(4);
+        (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("9");
+        await flush();
+        (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+        await flush(4);
+        expect(saveReqs).toHaveLength(2);
+
+        const res1 =
+          scenario === "first-fails-second-succeeds"
+            ? { ok: false, error: "save-1-err" }
+            : {
+                ok: true,
+                policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", false, 6, "repo"),
+                snapshot: mkSnap(mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", false, 6, "repo"), gPol),
+              };
+        const res2 =
+          scenario === "first-fails-second-succeeds"
+            ? {
+                ok: true,
+                policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 9, "repo"),
+                snapshot: mkSnap(mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 9, "repo"), gPol),
+              }
+            : { ok: false, error: "save-2-err" };
+
+        if (replyOrder === "in-order") {
+          saveReqs[0]!.resolve(res1);
+          await flush(4);
+          saveReqs[1]!.resolve(res2);
+        } else {
+          saveReqs[1]!.resolve(res2);
+          await flush(4);
+          saveReqs[0]!.resolve(res1);
+        }
+        await flush();
+
+        if (scenario === "first-fails-second-succeeds") {
+          expect(getMaxRounds(h.Panel).props["value"]).toBe("9");
+          expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+          expect(collectText(h.Panel())).toContain("未保存");
+          expect(collectText(h.Panel())).toContain("save-1-err");
+          (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+          await flush(4);
+          expect(saveReqs[2]!.req).toEqual(expect.objectContaining({ expectHash: "RH2", patch: { enforce: false } }));
+        } else {
+          expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+          expect(getMaxRounds(h.Panel).props["value"]).toBe("6");
+          expect(collectText(h.Panel())).toContain("save-2-err");
+        }
+      }
+    }
+
+    {
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6, "repo");
+      let resolveLiveSnap: ((s: V1PanelSnapshot) => void) | null = null;
+      let resolveScopedShow: ((v: unknown) => void) | null = null;
+      const saveReqs: Array<Record<string, unknown>> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.snapshot": (p) => {
+            if ((p as { cachedOnly?: boolean })?.cachedOnly) return mkSnap(rPol, gPol);
+            return new Promise<V1PanelSnapshot>((r) => { resolveLiveSnap = r; });
+          },
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.config.show": () => new Promise((r) => { resolveScopedShow = r; }),
+          "v1.config.save": (p) => {
+            saveReqs.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true, policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 14, "repo") };
+          },
+        },
+        { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush(6);
+      expect(getMaxRounds(h.Panel).props["disabled"]).toBeFalsy();
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("14");
+      await flush();
+
+      resolveLiveSnap!(mkSnap(rPol, gPol));
+      await flush(6);
+      expect(resolveScopedShow).not.toBeNull();
+      resolveScopedShow!({ ok: true, scope: "repo", policy: rPol });
+      await flush();
+      expect(getMaxRounds(h.Panel).props["value"]).toBe("14");
+      expect(collectText(h.Panel())).toContain("未保存");
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush();
+      expect(saveReqs[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/gcp/repoA", patch: { review: { max_rounds: 14 } } }));
+    }
+  });
 });

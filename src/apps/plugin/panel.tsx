@@ -231,6 +231,19 @@ interface CachedGuidanceEntry {
   readonly status: GuidanceStatusPayload;
   readonly fetchedAtMs: number;
 }
+interface InFlightConfigSaveEntry {
+  readonly seq: number;
+  readonly patch: PolicySavePatch;
+  readonly fallbackOk: string;
+  settled: boolean;
+  ok?: boolean;
+  conflict?: boolean;
+  conflictKind?: "content_hash" | "target_path";
+  error?: string;
+  message?: string;
+  policy?: PolicySummaryView;
+  snapshot?: V1PanelSnapshot;
+}
 type CachedModelsEntry = Omit<ModelsHostState, "hostId" | "loading"> & { readonly models: readonly ModelOptionView[] };
 
 const modelsStateAtom = atom<ModelsHostState>({
@@ -263,8 +276,8 @@ const pauseRollbackBaselineByHost = new Map<string, boolean>();
 const presenceOptimisticTargetByHost = new Map<string, "online" | "resting">();
 const pauseOptimisticTargetByHost = new Map<string, boolean>();
 const configSaveSeqByLane = new Map<string, number>();
-const configConfirmedSeqByLane = new Map<string, number>();
 const configInFlightCountByLane = new Map<string, number>();
+const configInFlightEntriesByLane = new Map<string, InFlightConfigSaveEntry[]>();
 const configRollbackByLane = new Map<
   string,
   { readonly policy: PolicySummaryView; readonly snapshot: V1PanelSnapshot | null }
@@ -575,9 +588,17 @@ function oracleSubtitle(row: OracleRowView, catalog: readonly ModelOptionView[])
   return formatRowMeta(row, catalog, optId || undefined) || row.kindLabel;
 }
 
-function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string, hostId?: string): void {
-  const effectiveScope = scopeKey ?? curScopeRaw();
-  const effectiveHost = hostId ?? curHost();
+function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
+  return {
+    ...base,
+    ...(next.enforce !== undefined ? { enforce: next.enforce } : {}),
+    ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
+    ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
+    ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
+  };
+}
+
+function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: string): DraftState {
   const toDraft = (list: readonly PolicyCandidateView[], fallback: Effort): CandidateDraft[] =>
     list.map((c) => ({
       agent: c.agent,
@@ -585,10 +606,10 @@ function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string, hostId?:
       effort: normalizeEffort(c.effort, fallback),
       ...(c.enabled === false ? { enabled: false } : {}),
     }));
-  set(draftAtom, {
+  return {
     dirty: false,
-    scope: effectiveScope,
-    baseline: { hostId: effectiveHost, scopeKey: effectiveScope, policy: pol },
+    scope: scopeKey,
+    baseline: { hostId, scopeKey, policy: pol },
     enforce: pol.enforce,
     reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer ?? pol.review?.reviewer_family ?? pol.reviewerFamily),
     oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle ?? "prefer_cross"),
@@ -598,7 +619,54 @@ function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string, hostId?:
     rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
     oracle: toDraft(pol.oracleCandidates, "xhigh"),
     reviewer: toDraft(pol.reviewerCandidates, "high"),
-  });
+  };
+}
+
+function rebaseDraftAfterUnset(
+  curDraft: DraftState,
+  nextPol: PolicySummaryView,
+  unsetKeys: readonly string[],
+  hostId: string,
+  scopeKey: string,
+): DraftState {
+  const oldPol = curDraft.baseline?.policy;
+  const oldBaseDraft = oldPol ? buildDraftFromPolicy(oldPol, scopeKey, hostId) : null;
+  const nextBaseDraft = buildDraftFromPolicy(nextPol, scopeKey, hostId);
+  const keySet = new Set(unsetKeys);
+  const takeNextIfUnedited = <K extends keyof DraftState>(key: string, field: K): DraftState[K] => {
+    if (!keySet.has(key)) return curDraft[field];
+    if (!oldBaseDraft) return nextBaseDraft[field];
+    if (field === "oracle" || field === "reviewer") {
+      return sameCandidates(
+        curDraft[field] as readonly CandidateDraft[],
+        oldBaseDraft[field] as readonly CandidateDraft[],
+      )
+        ? nextBaseDraft[field]
+        : curDraft[field];
+    }
+    return curDraft[field] === oldBaseDraft[field] ? nextBaseDraft[field] : curDraft[field];
+  };
+  return {
+    ...curDraft,
+    dirty: true,
+    scope: scopeKey,
+    baseline: { hostId, scopeKey, policy: nextPol },
+    enforce: takeNextIfUnedited("enforce", "enforce"),
+    reviewerFamily: takeNextIfUnedited("cross_family.reviewer", "reviewerFamily"),
+    oracleFamily: takeNextIfUnedited("cross_family.oracle", "oracleFamily"),
+    arbitrateAfter: takeNextIfUnedited("review.arbitrate_after", "arbitrateAfter"),
+    maxRounds: takeNextIfUnedited("review.max_rounds", "maxRounds"),
+    rotateRounds: takeNextIfUnedited("review.rotate_after_rounds", "rotateRounds"),
+    rotateTokens: takeNextIfUnedited("review.rotate_after_tokens", "rotateTokens"),
+    oracle: takeNextIfUnedited("roles.oracle", "oracle"),
+    reviewer: takeNextIfUnedited("roles.reviewer", "reviewer"),
+  };
+}
+
+function syncDraftFromPolicy(pol: PolicySummaryView, scopeKey?: string, hostId?: string): void {
+  const effectiveScope = scopeKey ?? curScopeRaw();
+  const effectiveHost = hostId ?? curHost();
+  set(draftAtom, buildDraftFromPolicy(pol, effectiveScope, effectiveHost));
 }
 
 function scopedCacheKey(hostId: string, scopeKey: string): string {
@@ -771,7 +839,7 @@ async function loadScopedPolicy(
     }
   } catch {
   } finally {
-    if (!opts.silent && seq === scopedSeq) set(scopedLoadingAtom, false);
+    if (seq === scopedSeq) set(scopedLoadingAtom, false);
   }
   const snap = read(snapshotAtom);
   const fallback = isGlobal
@@ -1129,7 +1197,13 @@ function hydrateSettingsAfterLiveSnap(hostId: string, liveSnap: V1PanelSnapshot 
     !liveSnap.dataStale &&
     !(curScope === GLOBAL_SCOPE && liveSnap.globalPolicy)
   ) {
-    void loadScopedPolicy(curScope);
+    const curDraft = read(draftAtom);
+    const curScoped = read(scopedPolicyAtom);
+    const preserveSilent = Boolean(
+      (curDraft.dirty && curDraft.scope === curScope) ||
+        (curScoped && curScoped.hostId === hostId && curScoped.scopeKey === curScope),
+    );
+    void loadScopedPolicy(curScope, { preserveDirty: true, ...(preserveSilent ? { silent: true } : {}) });
   }
   hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, true);
 }
@@ -2224,15 +2298,19 @@ export default function Panel() {
       const sameScope = scopeBeforeSnap === actionScope && (curAfter === actionScope || curAfter === resolvedScope);
       if (res?.conflict) {
         if (sameScope) {
-          set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
+          const curDraft = read(draftAtom);
+          const preserveDirty = Boolean(opts.nonBlocking && curDraft.dirty && curDraft.scope === curAfter);
+          if (!preserveDirty) {
+            set(draftAtom, { ...curDraft, dirty: false, baseline: null });
+          }
           set(pendingScopeAtom, null);
           if (curAfter !== resolvedScope) set(settingsScopeAtom, resolvedScope);
           set(conflictRetryAtom, null);
           if (nextPol) {
             rememberScopedPolicy(actionHost, resolvedScope, nextPol);
             set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: nextPol });
-            syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
-          } else {
+            if (!preserveDirty) syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
+          } else if (!preserveDirty) {
             set(scopedPolicyAtom, null);
             void loadScopedPolicy(resolvedScope, { skipCache: true });
           }
@@ -2243,13 +2321,22 @@ export default function Panel() {
       if (res?.ok) {
         set(conflictRetryAtom, null);
         if (sameScope) {
+          const curDraft = read(draftAtom);
+          const preserveDirty = Boolean(opts.nonBlocking && curDraft.dirty && curDraft.scope === curAfter);
           if (nextPol) {
             set(scopedPolicyAtom, { hostId: actionHost, scopeKey: actionScope, policy: nextPol });
-            syncDraftFromPolicy(nextPol, actionScope, actionHost);
-          } else {
-            set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null });
+            if (preserveDirty) {
+              const unsetKeys = Array.isArray(payload["keys"])
+                ? payload["keys"].filter((k): k is string => typeof k === "string")
+                : [];
+              set(draftAtom, rebaseDraftAfterUnset(curDraft, nextPol, unsetKeys, actionHost, actionScope));
+            } else {
+              syncDraftFromPolicy(nextPol, actionScope, actionHost);
+            }
+          } else if (!preserveDirty) {
+            set(draftAtom, { ...curDraft, dirty: false, baseline: null });
           }
-          set(pickerAtom, { ...read(pickerAtom), open: null });
+          if (!preserveDirty) set(pickerAtom, { ...read(pickerAtom), open: null });
         }
         set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
         return true;
@@ -2295,6 +2382,10 @@ export default function Panel() {
     const reqSeq = (configSaveSeqByLane.get(laneKey) ?? 0) + 1;
     configSaveSeqByLane.set(laneKey, reqSeq);
     configInFlightCountByLane.set(laneKey, (configInFlightCountByLane.get(laneKey) ?? 0) + 1);
+    const entry: InFlightConfigSaveEntry = { seq: reqSeq, patch, fallbackOk, settled: false };
+    const laneEntries = configInFlightEntriesByLane.get(laneKey) ?? [];
+    laneEntries.push(entry);
+    configInFlightEntriesByLane.set(laneKey, laneEntries);
     const curSnap = read(snapshotAtom);
     if (!configRollbackByLane.has(laneKey)) {
       configRollbackByLane.set(laneKey, {
@@ -2382,6 +2473,190 @@ export default function Panel() {
       set(noticeAtom, { tone: "danger", text: errTextMsg });
     };
 
+    const finalizeLaneBatch = () => {
+      const entries = configInFlightEntriesByLane.get(laneKey);
+      if (!entries || !entries.every((e) => e.settled)) return;
+      configInFlightEntriesByLane.delete(laneKey);
+      const rollback = configRollbackByLane.get(laneKey);
+      configRollbackByLane.delete(laneKey);
+      configOptimisticPolicyByLane.delete(laneKey);
+
+      const ordered = [...entries].sort((a, b) => a.seq - b.seq);
+      const confirmed = ordered.filter((e) => e.ok === true);
+      const conflicts = ordered.filter((e) => e.conflict === true);
+      const ordinaryFails = ordered.filter((e) => !e.ok && !e.conflict);
+      const lastConfirmed = confirmed[confirmed.length - 1];
+      const lastConflict = conflicts[conflicts.length - 1];
+
+      const stillOnHost = curHost() === actionHost;
+      const scopeBeforeSnap = curScopeRaw();
+      const refSnap = lastConflict?.snapshot ?? lastConfirmed?.snapshot ?? read(snapshotAtom);
+      const nextRepos = refSnap?.repos ?? [];
+      const nextHidden = refSnap?.hiddenRepoPaths;
+      const resolvedScope = canonicalizeScopeKey(actionScope, nextRepos, nextHidden);
+      const sameScope =
+        stillOnHost &&
+        (scopeBeforeSnap === actionScope ||
+          scopeBeforeSnap === resolvedScope ||
+          sameScopePath(scopeBeforeSnap, resolvedScope));
+
+      const applyConfirmedPolicyAndSnap = (pol: PolicySummaryView | undefined, nextSnap: V1PanelSnapshot | undefined) => {
+        if (actionIsGlobal) {
+          invalidateHostRepoScopedCache(actionHost);
+          repoFallbackInvalidatedHosts.delete(actionHost);
+        }
+        if (pol) rememberScopedPolicy(actionHost, resolvedScope, pol);
+        if (nextSnap) {
+          if (stillOnHost && nextSnap.dataStale && !pol) {
+            set(staleSnapshotAtom, true);
+            set(liveSnapshotAtom, false);
+            if (nextSnap.hostError) set(lastFetchErrorAtom, nextSnap.hostError);
+          } else {
+            applySnapshot(nextSnap, !stillOnHost);
+          }
+        } else if (pol) {
+          const prevCache = panelSnapshotCacheByHost.get(actionHost);
+          if (prevCache) {
+            panelSnapshotCacheByHost.set(actionHost, {
+              ...prevCache,
+              snapshot: patchSnapshotForPolicy(prevCache.snapshot, pol),
+            });
+          }
+          if (stillOnHost) {
+            const liveCur = read(snapshotAtom);
+            if (liveCur && (!liveCur.hostId || liveCur.hostId === actionHost)) {
+              set(snapshotAtom, patchSnapshotForPolicy(liveCur, pol));
+            }
+          }
+        }
+      };
+
+      if (lastConflict) {
+        if (actionIsGlobal) repoFallbackInvalidatedHosts.delete(actionHost);
+        if (lastConflict.policy) rememberScopedPolicy(actionHost, resolvedScope, lastConflict.policy);
+        if (lastConflict.snapshot) {
+          const curDraftPre = read(draftAtom);
+          if (stillOnHost && sameScope && curDraftPre.dirty && curDraftPre.scope === scopeBeforeSnap) {
+            const prevCache = panelSnapshotCacheByHost.get(actionHost);
+            if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: lastConflict.snapshot });
+            set(snapshotAtom, lastConflict.snapshot);
+          } else {
+            applySnapshot(lastConflict.snapshot, !stillOnHost);
+          }
+        }
+        if (!stillOnHost) return;
+        if (sameScope) {
+          const curDraft = read(draftAtom);
+          const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeRaw());
+          set(pendingScopeAtom, null);
+          if (lastConflict.conflictKind !== "target_path") {
+            let combinedPatch = lastConflict.patch;
+            for (const f of ordered) {
+              if (!f.ok && f.seq !== lastConflict.seq) {
+                combinedPatch =
+                  f.seq < lastConflict.seq
+                    ? mergePatchForPanel(f.patch, combinedPatch)
+                    : mergePatchForPanel(combinedPatch, f.patch);
+              }
+            }
+            set(conflictRetryAtom, { hostId: actionHost, scopeKey: resolvedScope, patch: combinedPatch });
+          } else {
+            set(conflictRetryAtom, null);
+          }
+          if (lastConflict.policy) {
+            set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: lastConflict.policy });
+            if (!hasNewDirtyDraft) syncDraftFromPolicy(lastConflict.policy, resolvedScope, actionHost);
+          } else if (!hasNewDirtyDraft) {
+            set(scopedPolicyAtom, null);
+            void loadScopedPolicy(resolvedScope, { skipCache: true });
+          }
+        }
+        set(noticeAtom, { tone: "warning", text: lastConflict.error ?? "文件已被其他地方修改，已重新读取" });
+        return;
+      }
+
+      if (lastConfirmed && ordinaryFails.length === 0) {
+        applyConfirmedPolicyAndSnap(lastConfirmed.policy, lastConfirmed.snapshot);
+        if (!stillOnHost) return;
+        set(conflictRetryAtom, null);
+        const curScopeNow = curScopeRaw();
+        const curDraft = read(draftAtom);
+        const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeNow);
+        if (sameScope) {
+          if (lastConfirmed.policy) {
+            set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: lastConfirmed.policy });
+            if (hasNewDirtyDraft && curDraft.baseline) {
+              set(draftAtom, {
+                ...curDraft,
+                baseline: {
+                  ...curDraft.baseline,
+                  policy: {
+                    ...curDraft.baseline.policy,
+                    ...(lastConfirmed.policy.hashes ? { hashes: lastConfirmed.policy.hashes } : {}),
+                    ...(lastConfirmed.policy.layers ? { layers: lastConfirmed.policy.layers } : {}),
+                    path: lastConfirmed.policy.path,
+                  },
+                },
+              });
+            } else if (!hasNewDirtyDraft) {
+              syncDraftFromPolicy(lastConfirmed.policy, resolvedScope, actionHost);
+            }
+          }
+        } else if (actionIsGlobal && isSettingsTabActive() && curScopeNow !== GLOBAL_SCOPE) {
+          void loadScopedPolicy(curScopeNow, { silent: true, preserveDirty: true, skipCache: true });
+        }
+        set(noticeAtom, { tone: "success", text: lastConfirmed.message ?? lastConfirmed.fallbackOk });
+        return;
+      }
+
+      if (lastConfirmed && ordinaryFails.length > 0) {
+        applyConfirmedPolicyAndSnap(lastConfirmed.policy, lastConfirmed.snapshot);
+        const failedSummary = ordinaryFails
+          .map((e) => e.error ?? "操作失败")
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+          .join("；");
+        if (!stillOnHost) return;
+        set(conflictRetryAtom, null);
+        const curScopeNow = curScopeRaw();
+        const curDraft = read(draftAtom);
+        const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeNow);
+        if (sameScope && lastConfirmed.policy) {
+          set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: lastConfirmed.policy });
+          const failedBeforeConfirmed = ordinaryFails.filter((e) => e.seq < lastConfirmed.seq);
+          if (hasNewDirtyDraft) {
+            set(draftAtom, {
+              ...curDraft,
+              baseline: { hostId: actionHost, scopeKey: curScopeNow, policy: lastConfirmed.policy },
+            });
+          } else if (failedBeforeConfirmed.length > 0) {
+            let unpersistedPatch: PolicySavePatch = {};
+            for (const f of failedBeforeConfirmed) {
+              unpersistedPatch = mergePatchForPanel(unpersistedPatch, f.patch);
+            }
+            const recoveredPol = applyPatchOptimistically(lastConfirmed.policy, unpersistedPatch, layerScope);
+            set(draftAtom, {
+              ...buildDraftFromPolicy(recoveredPol, resolvedScope, actionHost),
+              dirty: true,
+              baseline: { hostId: actionHost, scopeKey: resolvedScope, policy: lastConfirmed.policy },
+            });
+          } else {
+            syncDraftFromPolicy(lastConfirmed.policy, resolvedScope, actionHost);
+          }
+        } else if (actionIsGlobal && isSettingsTabActive() && curScopeNow !== GLOBAL_SCOPE) {
+          void loadScopedPolicy(curScopeNow, { silent: true, preserveDirty: true, skipCache: true });
+        }
+        const msg =
+          ordinaryFails.some((e) => e.seq < lastConfirmed.seq)
+            ? `部分配置保存失败（${failedSummary}），未保存的改动已保留在草稿中`
+            : failedSummary;
+        set(noticeAtom, { tone: "danger", text: msg });
+        return;
+      }
+
+      const lastErr = ordinaryFails[ordinaryFails.length - 1]?.error ?? "操作失败";
+      restoreRollback(rollback, lastErr);
+    };
+
     void plugin
       .request<V1ActionResult>(
         "v1.config.save",
@@ -2407,135 +2682,22 @@ export default function Panel() {
                 ? res?.snapshot?.policy
                 : undefined
             : undefined);
-
-        if (configSaveSeqByLane.get(laneKey) !== reqSeq) {
-          if (res?.ok && reqSeq > (configConfirmedSeqByLane.get(laneKey) ?? 0)) {
-            configConfirmedSeqByLane.set(laneKey, reqSeq);
-            if (nextPol) {
-              configRollbackByLane.set(laneKey, {
-                policy: nextPol,
-                snapshot: res.snapshot ?? configRollbackByLane.get(laneKey)?.snapshot ?? null,
-              });
-            }
-          }
-          return;
-        }
-
-        const rollback = configRollbackByLane.get(laneKey);
-        configRollbackByLane.delete(laneKey);
-        configOptimisticPolicyByLane.delete(laneKey);
-
-        const stillOnHost = curHost() === actionHost;
-        const scopeBeforeSnap = curScopeRaw();
-        const nextRepos = res?.snapshot?.repos ?? read(snapshotAtom)?.repos ?? [];
-        const nextHidden = res?.snapshot?.hiddenRepoPaths ?? read(snapshotAtom)?.hiddenRepoPaths;
-        const resolvedScope = canonicalizeScopeKey(actionScope, nextRepos, nextHidden);
-        const sameScope =
-          stillOnHost &&
-          (scopeBeforeSnap === actionScope ||
-            scopeBeforeSnap === resolvedScope ||
-            sameScopePath(scopeBeforeSnap, resolvedScope));
-
-        if (res?.conflict) {
-          if (actionIsGlobal) repoFallbackInvalidatedHosts.delete(actionHost);
-          if (nextPol) rememberScopedPolicy(actionHost, resolvedScope, nextPol);
-          if (res.snapshot) {
-            const curDraftPre = read(draftAtom);
-            if (stillOnHost && sameScope && curDraftPre.dirty && curDraftPre.scope === scopeBeforeSnap) {
-              const prevCache = panelSnapshotCacheByHost.get(actionHost);
-              if (prevCache) panelSnapshotCacheByHost.set(actionHost, { ...prevCache, snapshot: res.snapshot });
-              set(snapshotAtom, res.snapshot);
-            } else {
-              applySnapshot(res.snapshot, !stillOnHost);
-            }
-          }
-          if (!stillOnHost) return;
-          if (sameScope) {
-            const curDraft = read(draftAtom);
-            const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeRaw());
-            set(pendingScopeAtom, null);
-            if (res.conflictKind !== "target_path") {
-              set(conflictRetryAtom, { hostId: actionHost, scopeKey: resolvedScope, patch });
-            } else {
-              set(conflictRetryAtom, null);
-            }
-            if (nextPol) {
-              set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: nextPol });
-              if (!hasNewDirtyDraft) syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
-            } else if (!hasNewDirtyDraft) {
-              set(scopedPolicyAtom, null);
-              void loadScopedPolicy(resolvedScope, { skipCache: true });
-            }
-          }
-          set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
-          return;
-        }
-
-        if (res?.ok) {
-          if (reqSeq > (configConfirmedSeqByLane.get(laneKey) ?? 0)) configConfirmedSeqByLane.set(laneKey, reqSeq);
-          if (actionIsGlobal) {
-            invalidateHostRepoScopedCache(actionHost);
-            repoFallbackInvalidatedHosts.delete(actionHost);
-          }
-          if (nextPol) rememberScopedPolicy(actionHost, resolvedScope, nextPol);
-          if (res.snapshot) {
-            if (stillOnHost && res.snapshot.dataStale && !res.policy) {
-              set(staleSnapshotAtom, true);
-              set(liveSnapshotAtom, false);
-              if (res.snapshot.hostError) set(lastFetchErrorAtom, res.snapshot.hostError);
-            } else {
-              applySnapshot(res.snapshot, !stillOnHost);
-            }
-          } else if (nextPol) {
-            const prevCache = panelSnapshotCacheByHost.get(actionHost);
-            if (prevCache) {
-              panelSnapshotCacheByHost.set(actionHost, {
-                ...prevCache,
-                snapshot: patchSnapshotForPolicy(prevCache.snapshot, nextPol),
-              });
-            }
-          }
-          if (!stillOnHost) return;
-          set(conflictRetryAtom, null);
-          const curScopeNow = curScopeRaw();
-          const curDraft = read(draftAtom);
-          const hasNewDirtyDraft = Boolean(curDraft.dirty && curDraft.scope === curScopeNow);
-          if (sameScope) {
-            if (nextPol) {
-              set(scopedPolicyAtom, { hostId: actionHost, scopeKey: resolvedScope, policy: nextPol });
-              if (hasNewDirtyDraft && curDraft.baseline) {
-                set(draftAtom, {
-                  ...curDraft,
-                  baseline: {
-                    ...curDraft.baseline,
-                    policy: {
-                      ...curDraft.baseline.policy,
-                      ...(nextPol.hashes ? { hashes: nextPol.hashes } : {}),
-                      ...(nextPol.layers ? { layers: nextPol.layers } : {}),
-                      path: nextPol.path,
-                    },
-                  },
-                });
-              } else if (!hasNewDirtyDraft) {
-                syncDraftFromPolicy(nextPol, resolvedScope, actionHost);
-              }
-            }
-          } else if (actionIsGlobal && isSettingsTabActive() && curScopeNow !== GLOBAL_SCOPE) {
-            void loadScopedPolicy(curScopeNow, { silent: true, preserveDirty: true, skipCache: true });
-          }
-          set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
-          return;
-        }
-
-        restoreRollback(rollback, res?.error ?? res?.message ?? "操作失败");
+        entry.settled = true;
+        entry.ok = Boolean(res?.ok);
+        entry.conflict = Boolean(res?.conflict);
+        if (res?.conflictKind) entry.conflictKind = res.conflictKind;
+        if (res?.error) entry.error = res.error;
+        if (res?.message) entry.message = res.message;
+        if (nextPol) entry.policy = nextPol;
+        if (res?.snapshot) entry.snapshot = res.snapshot;
+        finalizeLaneBatch();
       })
       .catch((err) => {
         releaseLaneCounts();
-        if (configSaveSeqByLane.get(laneKey) !== reqSeq) return;
-        const rollback = configRollbackByLane.get(laneKey);
-        configRollbackByLane.delete(laneKey);
-        configOptimisticPolicyByLane.delete(laneKey);
-        restoreRollback(rollback, errMsg(err, "操作失败"));
+        entry.settled = true;
+        entry.ok = false;
+        entry.error = errMsg(err, "操作失败");
+        finalizeLaneBatch();
       });
   };
 
@@ -3874,6 +4036,21 @@ export default function Panel() {
                 onPress: () => {
                   const baseForRetry = livePol ?? activePol;
                   if (!baseForRetry) return;
+                  if (isDirty) {
+                    const retryCheck = validateConfigDraft(baseForRetry);
+                    if (!retryCheck.ok) {
+                      set(noticeAtom, { tone: "warning", text: retryCheck.reason });
+                      return;
+                    }
+                    if (!retryCheck.hasChanges) {
+                      set(conflictRetryAtom, null);
+                      syncDraftFromPolicy(baseForRetry, scopeKey, hostId);
+                      set(noticeAtom, { tone: "success", text: "配置已与最新内容一致" });
+                      return;
+                    }
+                    runOptimisticConfigSave(retryCheck.patch, baseForRetry, "配置已覆盖保存");
+                    return;
+                  }
                   runOptimisticConfigSave(conflictRetry.patch, baseForRetry, "配置已覆盖保存");
                 },
               },

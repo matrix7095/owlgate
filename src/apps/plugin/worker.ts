@@ -1674,10 +1674,17 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       opts: { readonly invalidateGlobalPolicy: boolean; readonly nowIso: string },
     ): V1PanelSnapshot => {
       const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+      const promoteCrossRepo = Boolean(
+        opts.invalidateGlobalPolicy && targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot,
+      );
       const nextSnap = decorateSnapshot(
         {
           ...baseWithoutGlobal,
-          ...(targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {}),
+          ...(promoteCrossRepo
+            ? { repoRoot: targetRepoRoot, policy: nextRepoPolicy }
+            : targetRepoRoot && baseSnap.repoRoot === targetRepoRoot
+              ? { policy: nextRepoPolicy }
+              : {}),
           ...(!opts.invalidateGlobalPolicy && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {}),
           refreshedAt: opts.nowIso,
           lastSuccessAt: opts.nowIso,
@@ -1686,7 +1693,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         },
         true,
       );
-      if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot) {
+      if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot && !promoteCrossRepo) {
         lastGoodByHostRepo.set(`${targetHost}\0${targetRepoRoot}`, {
           ...nextSnap,
           repoRoot: targetRepoRoot,
@@ -2262,8 +2269,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
-      if (kind === "promote") await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]);
-      else await waitConfigLaneIdle(laneKey);
+      if (kind === "promote") {
+        invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
+        await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]);
+      } else {
+        await waitConfigLaneIdle(laneKey);
+      }
       const res = await exec(ctx, req.keys);
       const result = await finishConfigMutation(ctx, res, okMsg, failMsg, { kind, keys: req.keys });
       if (res.ok) {
