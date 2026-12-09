@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.3
+
+### Patch Changes
+
+- 139b010: fix(guidance): parse Codex v0.172.0 quoted hook trust TOML headers and recognize versioned Orca plugin directories for Codex hook auto-trust
+- e53d8f8: Redesign OwlGate plugin across all 4 tab views with unified 3-tier scope filtering (worktree / project / all), zero-schema-change Reviewer/Oracle summary display, passive workspace awareness decoupled from auto host switching, and direct session jump fallback chain for paired remote hosts.
+
 ## 1.10.2
 
 ### Patch Changes
