@@ -582,10 +582,8 @@ export async function handleV1Upgrade(
     if (shimExists && !shimManaged) {
       shimPreserved = true;
     } else {
-      if (!isWin) {
-        assertNotSymlink(shimDir, "dir", `Shim 目录不是普通目录：${shimDir}`);
-        mkdirSync(shimDir, { recursive: true });
-      }
+      assertNotSymlink(shimDir, "dir", `Shim 目录不是普通目录：${shimDir}`);
+      mkdirSync(shimDir, { recursive: true });
       const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
       const unixEnvPrefix = preserveElectronNodeMode ? "ELECTRON_RUN_AS_NODE=1 NODE_USE_ENV_PROXY=1" : "NODE_USE_ENV_PROXY=1";
       const desiredShim = isWin

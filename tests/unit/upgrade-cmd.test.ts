@@ -111,7 +111,7 @@ describe("owlgate upgrade command", () => {
       },
     );
 
-    expect(res.exitCode).toBe(0);
+    expect(res.exitCode, JSON.stringify(res.output)).toBe(0);
     expect(res.output.ok).toBe(true);
     expect(res.output.data?.["updated"]).toBe(true);
     expect(res.output.data?.["installedVersion"]).toBe("1.12.0");

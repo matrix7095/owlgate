@@ -1053,15 +1053,15 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
     const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(",");
     const allowChunk = LARGE_OUTPUT_COMMANDS.has(args[0] ?? "");
     const emitBlock = allowChunk
-      ? `if($z.Length -le ${CHUNK_INLINE_MAX_B64_CHARS}){"@@OG"+"${beginGzSuffix}";$z -split "(.{100})" -ne "";"@@OG"+"${endSuffix} $rc"}else{$k=[Guid]::NewGuid().ToString("N");[IO.File]::WriteAllText("$env:TEMP\\og-c-$k.b64",$z);"@@OG"+"${chunkedSuffix} $($z.Length) $rc gzb64 $k";"@@OG"+"${endSuffix} $rc"}`
-      : `"@@OG"+"${beginGzSuffix}";$z -split "(.{100})" -ne "";"@@OG"+"${endSuffix} $rc"`;
+      ? `if($z.Length -le ${CHUNK_INLINE_MAX_B64_CHARS}){"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"}else{$k=[Guid]::NewGuid().ToString("N");[IO.File]::WriteAllText("$env:TEMP\\og-c-$k.b64",$z);"@@OG"+"${chunkedSuffix} $($z.Length) $rc gzb64 $k";"@@OG"+"${endSuffix} $rc"}`
+      : `"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"`;
     return [
       `$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};`,
       `$a=@(${psArgs});$x=Test-Path $b;$r=$null;$rc=127;`,
       `if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n -and ((& $n -v 2>$null) -match "^v(\\d+)" -and [int]$Matches[1] -ge 24)){$script:_ogN=$n}};`,
       `if($x -and $script:_ogN){$r=& $script:_ogN $b @a|Out-String;$rc=$LASTEXITCODE}elseif(gcm owlgate -EA 0){$r=& owlgate @a|Out-String;$rc=$LASTEXITCODE};`,
       `if($null -eq $r){"@@OG"+"${errSuffix} 127";return};`,
-      `$m=[IO.MemoryStream]::new();$g=[IO.Compression.GZipStream]::new($m,1);$u=[Text.Encoding]::UTF8.GetBytes($r);$g.Write($u,0,$u.Length);$g.Close();$z=[Convert]::ToBase64String($m.ToArray());`,
+      `$m=[IO.MemoryStream]::new();$g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Compress);$u=[Text.Encoding]::UTF8.GetBytes($r);$g.Write($u,0,$u.Length);$g.Close();$z=[Convert]::ToBase64String($m.ToArray());`,
       emitBlock,
     ].join("");
   }
@@ -1092,7 +1092,7 @@ export function buildChunkSliceCommand(
     const clean = opts.cleanup
       ? `;Remove-Item $f -Force -EA 0;Get-ChildItem "$env:TEMP\\og-c-*.b64" -EA 0|Where-Object{$_.LastWriteTime -lt (Get-Date).AddMinutes(-10)}|Remove-Item -Force -EA 0`
       : "";
-    return `$f="$env:TEMP\\og-c-${token}.b64";if(!(Test-Path $f)){"@@OG"+"${errSuffix} 404";return};$s=[IO.File]::ReadAllText($f);$c=$s.Substring(${safeOff},[Math]::Min(${safeLen},[Math]::Max(0,$s.Length-${safeOff})));"@@OG"+"${sliceSuffix}";$c -split "(.{100})" -ne "";"@@OG"+"${endSuffix} 0"${clean}`;
+    return `$f="$env:TEMP\\og-c-${token}.b64";if(!(Test-Path $f)){"@@OG"+"${errSuffix} 404";return};$s=[IO.File]::ReadAllText($f);$c=$s.Substring(${safeOff},[Math]::Min(${safeLen},[Math]::Max(0,$s.Length-${safeOff})));"@@OG"+"${sliceSuffix}";($c -split "(.{100})") -ne "";"@@OG"+"${endSuffix} 0"${clean}`;
   }
   const clean = opts.cleanup ? 'rm -f "$_OG_F"; ' : "";
   return [
