@@ -39,7 +39,7 @@ import {
 } from "./orca-env.js";
 import {
   loadLocalScopedPolicy,
-  parsePolicyObjectCompat,
+  parsePolicyObject,
   promoteLocalPolicyKeys,
   saveLocalScopedPolicyPatch,
   unsetLocalPolicyKeys,
@@ -49,17 +49,14 @@ import {
   buildPairedEnvSnapshot,
   defaultRunRemote,
   installRemoteCli,
-  LAYERED_POLICY_MIN_CLI_VERSION,
   loadRemoteGuidanceStatus,
   loadRemoteScopedPolicy,
   promoteRemotePolicyKeys,
-  ROLE_CROSS_FAMILY_MIN_CLI_VERSION,
   runRemoteGuidanceAction,
   runRemotePolicyTest,
   saveRemotePolicyPatch,
   setRemotePaused,
   setRemotePresence,
-  toLegacyPolicyPatch,
   unsetRemotePolicyKeys,
   type RemoteConfigMutationResult,
   type RemoteHostOps,
@@ -115,33 +112,12 @@ const DIAG_FLUSH_DEBOUNCE_MS = 1_000;
 const FAILURE_COOLDOWN_MS = 60_000;
 const MAX_FAILURE_BACKOFF_MS = 5 * 60_000;
 
-const PROTECTED_STORAGE_KEYS = new Set<string>([
-  ACTIVE_HOST_KEY,
-  DIAG_LOGS_KEY,
-  SNAPSHOT_CACHE_KEY,
-  MODEL_CACHE_KEY,
-  WORKTREE_HOST_INDEX_KEY,
-  SCOPED_POLICY_CACHE_KEY,
-  GUIDANCE_CACHE_KEY,
-  "followWorkspace",
-  "panelTab",
-  "settingsOpen",
-  "settingsTab",
-  "settingsScope",
-  "listScope",
-]);
-const LEGACY_EXACT_STORAGE_KEYS = new Set<string>(["diagnostics:logs", "knownHosts", "host"]);
 const LOCAL_AGENT_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   claude: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
   opencode: "OpenCode",
 };
-
-function isLegacyDeprecatedStorageKey(key: string): boolean {
-  if (PROTECTED_STORAGE_KEYS.has(key) || key.startsWith("panel.")) return false;
-  return LEGACY_EXACT_STORAGE_KEYS.has(key) || key.startsWith("snapshot:") || key.startsWith("models:");
-}
 
 function flipGuidanceStatusEnabled(prev: GuidanceStatusPayload, enabled: boolean): GuidanceStatusPayload {
   return {
@@ -242,9 +218,7 @@ function patchedPolicyKeys(patch: PolicySavePatch): string[] {
   if (patch.roles?.reviewer !== undefined) keys.push("roles.reviewer");
   if (patch.roles?.oracle !== undefined) keys.push("roles.oracle");
   if (patch.review) {
-    for (const k of Object.keys(patch.review)) {
-      keys.push(k === "reviewer_family" ? "cross_family.reviewer" : `review.${k}`);
-    }
+    for (const k of Object.keys(patch.review)) keys.push(`review.${k}`);
   }
   return keys;
 }
@@ -349,7 +323,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const hostFetchSeq = new Map<string, number>();
     const hostBackoff = new Map<
       string,
-      { consecutiveFailures: number; nextRetryAtMs: number; lastError: string; reachableLegacyCli?: boolean }
+      { consecutiveFailures: number; nextRetryAtMs: number; lastError: string; reachableOutdatedCli?: boolean }
     >();
     const diagBuffer = new DiagnosticRingBuffer(150);
     const timingTracker = new HostTimingTracker(20);
@@ -414,8 +388,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       snapshotPersistChain = snapshotPersistChain.then(() =>
         persistBoundedMap(SNAPSHOT_CACHE_KEY, lastGoodSnapshotByHost, (snap) => ({
           ...snap,
-          reviewers: snap.reviewers.slice(0, PERSISTED_SNAPSHOT_MAX_ITEMS),
-          oracles: snap.oracles.slice(0, PERSISTED_SNAPSHOT_MAX_ITEMS),
+          pipelines: snap.pipelines.slice(0, PERSISTED_SNAPSHOT_MAX_ITEMS),
         })),
       );
     };
@@ -633,7 +606,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
                 typeof s.hostId !== "string" ||
                 typeof s.refreshedAt !== "string" ||
                 !isObj(s.policy) ||
-                ![s.reviewers, s.oracles, s.hosts, s.repos].every(Array.isArray)
+                ![s.pipelines, s.hosts, s.repos].every(Array.isArray)
               ) {
                 continue;
               }
@@ -763,20 +736,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
     };
 
-    const cleanupLegacyStorageKeys = async (): Promise<void> => {
-      if (typeof orca.storage.keys !== "function" || typeof orca.storage.delete !== "function") return;
-      try {
-        const keys = await orca.storage.keys();
-        if (!Array.isArray(keys)) return;
-        for (const key of keys) {
-          if (typeof key === "string" && isLegacyDeprecatedStorageKey(key)) {
-            await orca.storage.delete(key).catch(() => {});
-          }
-        }
-      } catch {
-      }
-    };
-
     const resolveLocalInstalledAgentsAsync = async (
       force = false,
     ): Promise<readonly { readonly id: string; readonly name: string }[]> => {
@@ -900,7 +859,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const decorated: V1PanelSnapshot = {
         ...snap,
         repos,
-        latestCliVersion: latestCliVer(),
         cliUpdateAvailable:
           snap.cliUpdateAvailable || Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0),
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
@@ -1355,12 +1313,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         (scopedEntry !== undefined &&
           nowFn() - scopedEntry.fetchedAtMs >= 0 &&
           nowFn() - scopedEntry.fetchedAtMs < opts.maxPolicyAgeMs);
-      const { prompts: _dropPrompts, ...rest } = base;
       if (scopedEntry && scopedEntry.policy.source !== "error" && policyFresh) {
         return {
           exact: true,
           snapshot: {
-            ...rest,
+            ...base,
             repoRoot: requestedRepo,
             policy: scopedEntry.policy,
             overlay: true,
@@ -1370,7 +1327,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return {
         exact: false,
         snapshot: {
-          ...rest,
+          ...base,
           repoRoot: requestedRepo,
           policy: emptyPolicySummary("default", ""),
           overlay: true,
@@ -1389,15 +1346,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const pol = loadLocalScopedPolicy("repo", effectiveRepo);
         if (pol.source === "error") return null;
         storeScopedPolicyCache(targetHost, "repo", effectiveRepo, pol);
-        const { prompts: _dropPrompts, ...rest } = hostSnap;
-        return { ...rest, repoRoot: effectiveRepo, policy: pol, overlay: true };
+        return { ...hostSnap, repoRoot: effectiveRepo, policy: pol, overlay: true };
       }
       await ensurePairedHostIdentity(parsed);
       const res = await loadRemoteScopedPolicy(parsed.envName, "repo", effectiveRepo, effectiveRemoteOps).catch(() => null);
       if (!res?.ok || !res.policy || res.policy.source === "error") return null;
       storeScopedPolicyCache(targetHost, "repo", effectiveRepo, res.policy);
-      const { prompts: _dropPrompts, ...rest } = hostSnap;
-      return { ...rest, repoRoot: effectiveRepo, policy: res.policy, overlay: true };
+      return { ...hostSnap, repoRoot: effectiveRepo, policy: res.policy, overlay: true };
     };
 
     const retainLastGoodOnFailure = (
@@ -1409,18 +1364,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const prevGood = lastGoodSnapshotByHost.get(targetHost);
       if (!prevGood || rawSnap.cliMissing) return rawSnap;
       const repoMatch = matchCachedRepoSnap(targetHost, prevGood, requestedRepo);
-      const crossRepo = Boolean(requestedRepo && prevGood.repoRoot !== requestedRepo);
-      const { prompts: prevPrompts, ...prevRest } = prevGood;
       return {
-        ...prevRest,
-        ...(!crossRepo && prevPrompts !== undefined ? { prompts: prevPrompts } : {}),
+        ...prevGood,
         repoRoot: requestedRepo ?? prevGood.repoRoot,
         policy: repoMatch ? repoMatch.policy : rawSnap.policy,
         hosts: rawSnap.hosts,
         cliVersion: rawSnap.cliVersion ?? prevGood.cliVersion,
         cliMissing: rawSnap.cliMissing,
         cliUpdateAvailable: rawSnap.cliVersion !== null ? rawSnap.cliUpdateAvailable : prevGood.cliUpdateAvailable,
-        latestCliVersion: rawSnap.latestCliVersion ?? prevGood.latestCliVersion ?? null,
         hostError: errMsg,
         dataStale: true,
         lastSuccessAt: prevGood.lastSuccessAt ?? prevGood.refreshedAt,
@@ -1467,7 +1418,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           event: "v1.snapshot",
           hostId: targetHost,
           durationMs: nowFn() - startedAt,
-          detail: `reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} repo=${snap.repoRoot ?? "none"}${polErr}`,
+          detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${polErr}`,
         });
         return snap;
       }
@@ -1492,7 +1443,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             consecutiveFailures: fails,
             nextRetryAtMs: nowFn() + Math.min(MAX_FAILURE_BACKOFF_MS, FAILURE_COOLDOWN_MS * 2 ** (fails - 1)),
             lastError: msg,
-            reachableLegacyCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale),
+            reachableOutdatedCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale),
           });
         }
         snap = decorateSnapshot(retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), latestNow);
@@ -1507,7 +1458,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         durationMs: nowFn() - startedAt,
         detail: snap.hostError
           ? snap.hostError
-          : `reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} cli=${snap.cliVersion ?? "missing"}`,
+          : `pipelines=${snap.pipelines.length} cli=${snap.cliVersion ?? "missing"}`,
       });
       return snap;
     };
@@ -1577,20 +1528,17 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const cached = prevGood ?? latestSnap;
         if (bo && nowFn() < bo.nextRetryAtMs && cached) {
           const repoMatch = matchCachedRepoSnap(targetHost, cached, effectiveRepo);
-          const liveLegacy = Boolean(bo.reachableLegacyCli && latestSnap?.cliUpdateAvailable);
-          const crossRepo = Boolean(effectiveRepo && cached.repoRoot !== effectiveRepo);
-          const { prompts: cachedPrompts, ...cachedRest } = cached;
+          const liveOutdated = Boolean(bo.reachableOutdatedCli && latestSnap?.cliUpdateAvailable);
           return decorateSnapshot(
             {
-              ...cachedRest,
-              ...(!crossRepo && cachedPrompts !== undefined ? { prompts: cachedPrompts } : {}),
+              ...cached,
               repoRoot: effectiveRepo ?? cached.repoRoot,
               policy: repoMatch ? repoMatch.policy : emptyPolicySummary("error", "", bo.lastError),
-              cliVersion: liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
-              cliUpdateAvailable: liveLegacy ? true : cached.cliUpdateAvailable,
+              cliVersion: liveOutdated && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
+              cliUpdateAvailable: liveOutdated ? true : cached.cliUpdateAvailable,
               hosts: cached.hosts.map((h) =>
                 h.hostId === targetHost
-                  ? { ...h, reachable: liveLegacy, stale: !liveLegacy, errorMessage: bo.lastError }
+                  ? { ...h, reachable: liveOutdated, stale: !liveOutdated, errorMessage: bo.lastError }
                   : h,
               ),
               hostError: bo.lastError,
@@ -1657,7 +1605,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     void refreshWorkspaceIndex();
     void ensureCacheHydrated().then(async () => {
-      void cleanupLegacyStorageKeys();
       const discovered = await discoverHostsFn({ force: false }).catch(() => ({
         hosts: [] as readonly OrcaCliHostEntry[],
       }));
@@ -1841,27 +1788,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       },
     );
 
-    const legacyRemoteCliVersion = (targetHost: string, parsed: ReturnType<typeof parseHostKey>): string | null => {
-      if (parsed.kind !== "paired") return null;
-      const ver = knownCliVersionFor(targetHost);
-      return ver && compareSemver(ver, LAYERED_POLICY_MIN_CLI_VERSION) < 0 ? ver : null;
-    };
-    const legacyLayeredErr = (envName: string, ver: string) =>
-      `远端 ${envName} CLI（v${ver}）不支持分层策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。`;
-
     const loadScopedPolicyForHost = async (
-      targetHost: string,
+      _targetHost: string,
       parsed: ReturnType<typeof parseHostKey>,
       scope: PolicyScope,
       repoRoot: string | null,
     ) => {
       if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) };
       await ensurePairedHostIdentity(parsed);
-      const legacyVer = legacyRemoteCliVersion(targetHost, parsed);
-      if (scope === "global" && legacyVer) {
-        const err = legacyLayeredErr(parsed.envName, legacyVer);
-        return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
-      }
       return loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
     };
 
@@ -1938,13 +1872,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const prevSources = repoPol.fieldSources;
       if (!prevSources) return null;
       const isRepoOwned = (k: string): boolean => prevSources[k] === "repo";
-      const revCfOwned = isRepoOwned("cross_family.reviewer") || isRepoOwned("review.reviewer_family");
-      const revCf = revCfOwned
-        ? (repoPol.crossFamily?.reviewer ?? repoPol.reviewerFamily)
-        : (globalPol.crossFamily?.reviewer ?? globalPol.reviewerFamily);
+      const revCf = isRepoOwned("cross_family.reviewer")
+        ? repoPol.crossFamily.reviewer
+        : globalPol.crossFamily.reviewer;
       const oraCf = isRepoOwned("cross_family.oracle")
-        ? (repoPol.crossFamily?.oracle ?? "prefer_cross")
-        : (globalPol.crossFamily?.oracle ?? "prefer_cross");
+        ? repoPol.crossFamily.oracle
+        : globalPol.crossFamily.oracle;
       const nextGlobalHasLayer = Boolean(globalPol.hashes?.global);
       const inheritedSource = (k: string): PolicyFieldSource =>
         globalPol.fieldSources?.[k] ?? (nextGlobalHasLayer ? "global" : "default");
@@ -1965,9 +1898,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         },
         crossFamily: { reviewer: revCf, oracle: oraCf },
         enforce: isRepoOwned("enforce") ? repoPol.enforce : globalPol.enforce,
-        reviewerFamily: revCf,
         review: {
-          reviewer_family: revCf,
           arbitrate_after: isRepoOwned("review.arbitrate_after")
             ? repoPol.review.arbitrate_after
             : globalPol.review.arbitrate_after,
@@ -2052,7 +1983,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         } else if (mutation.kind === "unset") {
           for (const k of mutation.keys) fieldSources[k] = "default";
         }
-        const parsedGlobal = parsePolicyObjectCompat(res.policy, nextHash ? "global" : "default", nextPath, {
+        const parsedGlobal = parsePolicyObject(res.policy, nextHash ? "global" : "default", nextPath, {
           layers: { global: nextHash ? nextPath : null, repo: null },
           ...(Object.keys(fieldSources).length > 0 ? { fieldSources } : {}),
           hashes: { global: nextHash, repo: null },
@@ -2124,7 +2055,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         for (const k of mutation.keys) fieldSources[k] = "global";
       }
       const source: "repo" | "global" | "default" = nextRepoHash ? "repo" : nextGlobalPath ? "global" : "default";
-      const parsedRepo = parsePolicyObjectCompat(res.policy, source, source === "repo" ? nextRepoPath : (nextGlobalPath ?? nextRepoPath), {
+      const parsedRepo = parsePolicyObject(res.policy, source, source === "repo" ? nextRepoPath : (nextGlobalPath ?? nextRepoPath), {
         layers: { global: nextGlobalPath, repo: nextRepoHash ? nextRepoPath : null },
         ...(Object.keys(fieldSources).length > 0 ? { fieldSources } : {}),
         hashes: { global: nextGlobalHash, repo: nextRepoHash },
@@ -2307,41 +2238,24 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       readonly writtenPath?: string;
       readonly conflict?: boolean;
     }> => {
-      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
       const startedAt = nowFn();
-      let saved: RemoteConfigMutationResult;
-      let detailLabel = `saved ${ctx.scope} policy`;
-      let appliedPatch = patch;
-      if (ctx.parsed.kind === "paired" && legacyVer) {
-        if (ctx.scope === "global") {
-          return { result: { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) }, writtenHash: null };
-        }
-        if (compareSemver(legacyVer, ROLE_CROSS_FAMILY_MIN_CLI_VERSION) < 0) {
-          const converted = toLegacyPolicyPatch(patch, ctx.parsed.envName, legacyVer);
-          if (!converted.ok) return { result: { ok: false, error: converted.error }, writtenHash: null };
-          appliedPatch = converted.patch;
-        }
-        saved = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, appliedPatch, effectiveRemoteOps);
-        detailLabel = "saved legacy repo policy";
-      } else {
-        const expectOpts = {
-          ...(expectHash !== undefined ? { expectHash } : {}),
-          ...(ctx.scope === "repo" && expectPath !== undefined ? { expectPath } : {}),
-        };
-        saved =
-          ctx.parsed.kind === "local"
-            ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectOpts })
-            : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, {
-                ...(reqScope ? { scope: ctx.scope } : {}),
-                ...expectOpts,
-              });
-      }
+      const expectOpts = {
+        ...(expectHash !== undefined ? { expectHash } : {}),
+        ...(ctx.scope === "repo" && expectPath !== undefined ? { expectPath } : {}),
+      };
+      const saved: RemoteConfigMutationResult =
+        ctx.parsed.kind === "local"
+          ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectOpts })
+          : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, {
+              ...(reqScope ? { scope: ctx.scope } : {}),
+              ...expectOpts,
+            });
       logDiag({
         level: saved.ok ? "info" : "error",
         event: "v1.config.save",
         hostId: ctx.targetHost,
         durationMs: nowFn() - startedAt,
-        detail: saved.ok ? detailLabel : (saved.error ?? "failed"),
+        detail: saved.ok ? `saved ${ctx.scope} policy` : (saved.error ?? "failed"),
       });
       const okMsg =
         ctx.scope === "global"
@@ -2349,7 +2263,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           : ctx.parsed.kind === "local"
             ? "策略配置已保存到 .owlgate/policy.yaml"
             : `${ctx.parsed.envName} 策略配置已保存`;
-      const result = await finishConfigMutation(ctx, saved, okMsg, "保存策略失败", { kind: "save", patch: appliedPatch });
+      const result = await finishConfigMutation(ctx, saved, okMsg, "保存策略失败", { kind: "save", patch });
       const resolvedHash = saved.ok && typeof saved.hash === "string" && saved.hash.trim() ? saved.hash : null;
       const resolvedPath = saved.ok && ctx.scope === "repo" ? (saved.repoPath ?? saved.path ?? undefined) : undefined;
       return {
@@ -2589,8 +2503,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区。" };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: emptyKeysErr };
-      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
-      if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
       if (kind === "promote") {
@@ -3070,22 +2982,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     on<{ readonly hostId?: string }, V1DiagnosticsListResponse>("diagnostics.list", async (req) => {
       await ensureDiagHydrated();
       return buildHostDiagReport(resolveTargetHost(req?.hostId));
-    });
-
-    on<
-      { readonly level?: DiagnosticLogEntry["level"]; readonly event?: string; readonly detail?: string; readonly hostId?: string },
-      { readonly ok: boolean }
-    >("diagnostics.record", async (req) => {
-      await ensureDiagHydrated();
-      if (!req?.event || !req?.detail) return { ok: false };
-      logDiag({
-        level: req.level ?? "error",
-        source: "panel",
-        event: req.event,
-        ...(req.hostId ? { hostId: req.hostId } : {}),
-        detail: req.detail,
-      });
-      return { ok: true };
     });
 
     on<{ readonly text?: string }, { readonly ok: boolean }>("diagnostics.copy", async (req) => {

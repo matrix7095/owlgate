@@ -1,7 +1,5 @@
 export const OWLGATE_OPENCODE_PLUGIN_FILENAME = "owlgate-guidance.js";
-export const OWLGATE_OPENCODE_PLUGIN_ID = "owlgate-guidance";
 export const OWLGATE_OPENCODE_PLUGIN_MARKER = "// owlgate-guidance-plugin";
-export const OWLGATE_OPENCODE_PLUGIN_VERSION = "v1";
 
 const PLUGIN_SOURCE_LINES: readonly string[] = [
   "// owlgate-guidance-plugin:v1",

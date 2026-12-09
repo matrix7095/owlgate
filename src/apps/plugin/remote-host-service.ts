@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import {
   parseCodexTrustReceipt,
   type CodexTrustReceipt,
@@ -9,7 +8,6 @@ import {
 import {
   compareSemver,
   installCliOnPairedEnv,
-  isNestedWorktreePath,
   listPairedEnvReposWithMetaAsync,
   normalizeVersion,
   normRepoPathKey,
@@ -22,16 +20,12 @@ import {
   type RemoteExecDiag,
   type RepoOptionView,
 } from "./orca-env.js";
-import { mergeScopedPolicyOverlays, parsePolicyObjectCompat, type PolicyScope } from "./policy-scope-store.js";
+import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "./policy-scope-store.js";
 import {
-  buildLegacyPipelinesFromRows,
   emptyPolicySummary,
-  formatReviewerVerdict,
-  normalizeSessions,
   policyHasRepoOverride,
   type FindingView,
   type HostOptionView,
-  type OracleRowView,
   type PipelineGroupState,
   type PipelineStepRulingView,
   type PipelineStepView,
@@ -40,15 +34,12 @@ import {
   type PolicySavePatch,
   type PolicySummaryView,
   type PolicyTestView,
-  type ReviewerRowView,
   type StepVerdict,
   type V1PanelSnapshot,
   type WorktreeDiffSummaryView,
   type WorktreePipelineView,
 } from "./v1-panel-service.js";
 
-export const ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
-export const LAYERED_POLICY_MIN_CLI_VERSION = "1.5.0";
 const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
 const REMOTE_TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
 const VALID_GUIDANCE_STATES = new Set<GuidanceAgentState>([
@@ -96,93 +87,10 @@ export function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: r
 }
 
 const asStr = (v: unknown): string | null => (typeof v === "string" && v.trim().length > 0 ? v : null);
-const asBool = (v: unknown): boolean => v === true;
 const asNumOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isPolicyConflict = (res: RemoteCliResult): boolean =>
   res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
-
-function fallbackDurationMs(
-  rawDuration: unknown,
-  status: string,
-  startedAt: string,
-  endedAt: string | null,
-  updatedAt: string,
-): number | null {
-  const explicit = asNumOrNull(rawDuration);
-  if (explicit !== null) return explicit >= 0 ? explicit : null;
-  if (status === "skipped" || status === "running") return null;
-  const sMs = Date.parse(startedAt);
-  const eMs = Date.parse(endedAt ?? updatedAt);
-  return Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs ? eMs - sMs : null;
-}
-
-function extractCommonRemoteRow(raw: Record<string, unknown>) {
-  const caseId = asStr(raw["caseId"]);
-  if (!caseId) return null;
-  const status = asStr(raw["status"]) ?? "unknown";
-  const modelLabel = asStr(raw["model"]) ?? "—";
-  const startedAt = asStr(raw["startedAt"]) ?? asStr(raw["updatedAt"]) ?? "";
-  const endedAt = asStr(raw["endedAt"]);
-  const updatedAt = asStr(raw["updatedAt"]) ?? "";
-  return {
-    caseId,
-    status,
-    worktreePath: asStr(raw["worktreePath"]) ?? "",
-    modelLabel,
-    agent: asStr(raw["agent"]) ?? (modelLabel.includes("/") ? modelLabel.split("/")[0]! : null),
-    totalTokens: asNumOrNull(raw["totalTokens"]),
-    durationMs: fallbackDurationMs(raw["durationMs"], status, startedAt, endedAt, updatedAt),
-    endedAt,
-    running: status === "running",
-    sessionId: asStr(raw["sessionId"]),
-    terminalHandle: asStr(raw["terminalHandle"]),
-    startedAt,
-    updatedAt,
-  };
-}
-
-function mapRemoteReviewer(raw: Record<string, unknown>): ReviewerRowView | null {
-  const base = extractCommonRemoteRow(raw);
-  if (!base) return null;
-  const sameFamily = asBool(raw["sameFamily"]);
-  const userSkipped = asBool(raw["userSkipped"]);
-  const openFindings = asNumOrNull(raw["openFindings"]);
-  return {
-    ...base,
-    repo: asStr(raw["repo"]) ?? "",
-    branch: asStr(raw["branch"]) ?? "(detached)",
-    verdictLabel: formatReviewerVerdict(base.status, sameFamily, userSkipped),
-    round: asNumOrNull(raw["round"]) ?? 0,
-    arbitrated: asBool(raw["arbitrated"]),
-    sameFamily,
-    userSkipped,
-    summary: asStr(raw["summary"]),
-    reason: asStr(raw["reason"]),
-    ...(openFindings !== null ? { openFindings } : {}),
-    lastReviewedSha: asStr(raw["lastReviewedSha"]),
-  };
-}
-
-function mapRemoteOracle(raw: Record<string, unknown>): OracleRowView | null {
-  const base = extractCommonRemoteRow(raw);
-  if (!base) return null;
-  const rawKind = asStr(raw["kind"]);
-  const kind: "plan" | "decide" | "arbitrate" = rawKind === "decide" || rawKind === "arbitrate" ? rawKind : "plan";
-  const planPath = asStr(raw["planPath"]);
-  return {
-    ...base,
-    repo: asStr(raw["repo"]) ?? "",
-    round: asNumOrNull(raw["round"]) ?? 0,
-    summary: asStr(raw["summary"]),
-    title:
-      asStr(raw["title"]) ??
-      (kind === "plan" && planPath ? basename(planPath) : kind === "arbitrate" && planPath ? `仲裁 ${planPath}` : asStr(raw["branch"]) ?? base.caseId),
-    kind,
-    kindLabel: kind === "plan" ? "方案" : kind === "decide" ? "决策" : "仲裁",
-    conclusion: asStr(raw["conclusion"]) ?? base.status.toUpperCase(),
-  };
-}
 
 const VALID_STEP_VERDICTS = new Set<StepVerdict>([
   "running",
@@ -358,7 +266,7 @@ function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
     };
   }
   const source: "repo" | "global" | "default" = raw["source"] === "repo" ? "repo" : raw["source"] === "global" ? "global" : "default";
-  return parsePolicyObjectCompat(raw["policy"], source, path, {
+  return parsePolicyObject(raw["policy"], source, path, {
     ...(layers ? { layers } : {}),
     ...(fieldSources ? { fieldSources } : {}),
     ...(hashes ? { hashes } : {}),
@@ -495,8 +403,7 @@ export async function buildPairedEnvSnapshot(
       presence: "online",
       paused: false,
       hostError: errText,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: emptyPolicySummary("default", "policy/default.yaml"),
       dataStale: !cliMissing,
       lastSuccessAt: null,
@@ -506,55 +413,16 @@ export async function buildPairedEnvSnapshot(
   const data = statusRes.output.data;
   const mapRows = <T,>(raw: unknown, fn: (r: Record<string, unknown>) => T | null): T[] =>
     (Array.isArray(raw) ? raw : []).filter(isPlainObj).map(fn).filter((x): x is T => x !== null);
-  let reviewers = mapRows(data["reviewers"], mapRemoteReviewer);
-  let oracles = mapRows(data["oracles"], mapRemoteOracle);
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
-  const parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
-
-  if (
-    options.ops?.hostApi &&
-    (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) ||
-      oracles.some((o) => o.sessionId && o.totalTokens === null))
-  ) {
-    try {
-      const rawSessions = await Promise.race([
-        options.ops.hostApi.call("agent.listSessions", { limit: 200 }),
-        new Promise<null>((r) => setTimeout(() => r(null), 1_500)),
-      ]);
-      const tokensBySession = new Map<string, number>();
-      for (const s of normalizeSessions(rawSessions)) {
-        if (s.totalTokens !== undefined && s.totalTokens > 0) tokensBySession.set(s.sessionId, s.totalTokens);
-      }
-      if (tokensBySession.size > 0) {
-        const hydrate = <T extends { readonly totalTokens: number | null; readonly sessionId: string | null }>(rows: T[]) =>
-          rows.map((row) =>
-            row.totalTokens === null && row.sessionId && tokensBySession.has(row.sessionId)
-              ? { ...row, totalTokens: tokensBySession.get(row.sessionId)! }
-              : row,
-          );
-        reviewers = hydrate(reviewers);
-        oracles = hydrate(oracles);
-      }
-    } catch {
-    }
-  }
+  const pipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : [];
 
   let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
-  let policy = parsePolicyPayload(data["policy"]);
+  const policy = parsePolicyPayload(data["policy"]);
   const globalPolicy = parseGlobalPolicyPayload(data["globalPolicy"]);
   if (!cliVersion) cliVersion = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
 
   const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
-  const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
-  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
-  if (!isLegacyV0Cli && !policy && effectiveRepo) {
-    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
-      options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    });
-    if (cfgRes?.ok && cfgRes.output?.data) policy = parsePolicyPayload({ ok: true, ...cfgRes.output.data });
-    else if (cfgRes && !cfgRes.ok && cfgRes.error) policy = emptyPolicySummary("error", `${effectiveRepo}/.owlgate/policy.yaml`, cfgRes.error);
-  }
+  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? pipelines[0]?.worktreePath ?? null;
 
   const activeRepoOverride = policyHasRepoOverride(policy);
   const activePolicyRepoPath = policyRepoPathOf(policy);
@@ -576,7 +444,7 @@ export async function buildPairedEnvSnapshot(
     markHiddenPath(effectiveRepo);
   }
 
-  if (repoDiscovery.fromWorkspaceFallback && !isLegacyV0Cli && repos.length > 0) {
+  if (repoDiscovery.fromWorkspaceFallback && repos.length > 0) {
     const normTarget = targetRepo ? normRepoPathKey(targetRepo) : "";
     const nowMs = Date.now();
     for (const r of repos) {
@@ -605,14 +473,7 @@ export async function buildPairedEnvSnapshot(
         continue;
       }
       const reportedRepoRoot = asStr(probe.output.data?.["repoRoot"]);
-      const reportedPath = asStr(probe.output.data?.["path"]);
-      const policyRoot = reportedPath ? reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "") : "";
-      const isLegacySubdir =
-        Boolean(policyRoot) &&
-        isStrictSubdirOf(r.path, policyRoot) &&
-        !isNestedWorktreePath(r.path) &&
-        !/[\\/]\.worktrees[\\/]/i.test(r.path);
-      const valid = reportedRepoRoot ? !isStrictSubdirOf(r.path, reportedRepoRoot) : !isLegacySubdir;
+      const valid = reportedRepoRoot ? !isStrictSubdirOf(r.path, reportedRepoRoot) : true;
       if (!valid) markHiddenPath(r.path);
       remoteRootProbeCache.set(cacheKey, { valid, atMs: nowMs });
     }
@@ -623,7 +484,6 @@ export async function buildPairedEnvSnapshot(
   let reconcileRepoOverride = activeRepoOverride;
   if (
     reconcileRepo &&
-    !isLegacyV0Cli &&
     (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))
   ) {
     reconcilePolicyRepoPath = null;
@@ -656,9 +516,10 @@ export async function buildPairedEnvSnapshot(
     );
   }
 
-  const pipelines = parsedRemotePipelines ?? buildLegacyPipelinesFromRows(reviewers, oracles);
-  const legacyPipelines = !hasRemotePipelines;
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
+  const hostError = !hasRemotePipelines
+    ? `远端主机 ${envName} CLI 版本过旧${cliVersion ? `（v${cliVersion}）` : ""}，缺少流水线数据，请升级至 v${PLUGIN_VERSION}。`
+    : null;
 
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
@@ -670,45 +531,13 @@ export async function buildPairedEnvSnapshot(
     cliUpdateAvailable,
     presence: data["presence"] === "resting" ? "resting" : "online",
     paused: data["paused"] === true,
-    hostError: isLegacyV0Cli ? `远端主机 ${envName} CLI 版本为 v${cliVersion}（v0），请升级至 v${PLUGIN_VERSION} 以启用 v1 面板。` : null,
-    reviewers,
-    oracles,
+    hostError,
     pipelines,
-    ...(legacyPipelines ? { legacyPipelines: true } : {}),
     ...(worktreeDiff ? { worktreeDiff } : {}),
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...(globalPolicy ? { globalPolicy } : {}),
     dataStale: false,
     lastSuccessAt: nowIso,
-  };
-}
-
-export function toLegacyPolicyPatch(
-  patch: PolicySavePatch,
-  envName: string,
-  cliVersion: string,
-): { readonly ok: true; readonly patch: PolicySavePatch } | { readonly ok: false; readonly error: string } {
-  if (patch.cross_family?.oracle !== undefined) {
-    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持 Oracle 跨家族策略，请在「系统」页升级 CLI 至 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+。` };
-  }
-  if ([...(patch.roles?.oracle ?? []), ...(patch.roles?.reviewer ?? [])].some((c) => c.enabled === false)) {
-    return { ok: false, error: `远端 ${envName} CLI（v${cliVersion}）不支持停用候选模型，请在「系统」页升级 CLI 至 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+。` };
-  }
-  const nextReview = patch.cross_family?.reviewer ? { ...(patch.review ?? {}), reviewer_family: patch.cross_family.reviewer } : patch.review;
-  return {
-    ok: true,
-    patch: {
-      ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
-      ...(patch.roles
-        ? {
-            roles: {
-              ...(patch.roles.oracle ? { oracle: patch.roles.oracle.map(({ enabled: _e, ...c }) => c) } : {}),
-              ...(patch.roles.reviewer ? { reviewer: patch.roles.reviewer.map(({ enabled: _e, ...c }) => c) } : {}),
-            },
-          }
-        : {}),
-      ...(nextReview ? { review: nextReview } : {}),
-    },
   };
 }
 
@@ -731,7 +560,7 @@ export async function loadRemoteScopedPolicy(
   if (scope === "global") {
     const parsedGlobal = parseGlobalPolicyPayload(d);
     if (!parsedGlobal) {
-      const err = `远端 ${envName} CLI 版本过旧，不支持全局默认策略，请在「系统」页升级 CLI 至 ${LAYERED_POLICY_MIN_CLI_VERSION}+。`;
+      const err = `远端 ${envName} CLI 版本过旧，不支持全局默认策略，请在「系统」页升级 CLI 至 v${PLUGIN_VERSION}。`;
       return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
     }
     return { ok: parsedGlobal.source !== "error", policy: parsedGlobal, ...(parsedGlobal.error ? { error: parsedGlobal.error } : {}) };

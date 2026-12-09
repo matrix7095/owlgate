@@ -13,7 +13,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate sidebar panel with Reviewer and Oracle tabs and Settings sub-views."
+    "alt": "OwlGate sidebar panel with worktree pipeline timeline and Settings views."
   },
   "engines": {
     "orca": ">=1.4.292"

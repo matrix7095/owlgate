@@ -4,7 +4,6 @@ import type {
   PipelineGroupState,
   PipelineStepView,
   PipelineTotals,
-  PolicySummaryView,
   StepVerdict,
   WorktreePipelineView,
 } from "../v1-panel-service.js";
@@ -253,16 +252,6 @@ export function formatWorktreeBriefSummary(p: WorktreePipelineView): string {
     return `${latest.label} · ${pipelineStateLabel(p.state, latest)} · ${p.totals.open} 待修`;
   }
   return `${latest.label} · ${pipelineStateLabel(p.state, latest)}`;
-}
-
-export function formatPolicyDigest(policy: PolicySummaryView | null | undefined, catalog: readonly ModelOptionView[]): string {
-  if (!policy) return "使用默认策略";
-  const rev = policy.reviewerCandidates[0];
-  const ora = policy.oracleCandidates[0];
-  const revName = rev ? resolveShortModelName(rev.agent, rev.model, catalog) || rev.model : "自动";
-  const oraName = ora ? resolveShortModelName(ora.agent, ora.model, catalog) || ora.model : "自动";
-  const gateText = policy.enforce ? "禁止未过审推送" : "仅提示未审查";
-  return `Reviewer ${revName} · Oracle ${oraName} · ${gateText}`;
 }
 
 export function localMidnightMs(nowMs = Date.now()): number {

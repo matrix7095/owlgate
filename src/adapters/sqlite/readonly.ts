@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { isRunningCaseFresh } from "../../kernel/review-loop.js";
 import { normalizeWorktreePath } from "../fs/path.js";
 
 export interface RemindDbQuery {
@@ -109,18 +108,4 @@ export function readRemindDbState(dbPath: string, query: RemindDbQuery): RemindD
     } catch {
     }
   }
-}
-
-export function isActiveWorkerTerminalInDb(
-  dbPath: string,
-  terminalHandle: string | null | undefined,
-  nowMs: number,
-  maxAgeMs: number,
-): boolean {
-  const handle = terminalHandle?.trim();
-  if (!handle) return false;
-  const state = readRemindDbState(dbPath, { terminalHandle: handle });
-  if (!state?.activeWorkerRound) return false;
-  const refTs = state.activeWorkerRound.updatedAt || state.activeWorkerRound.startedAt;
-  return isRunningCaseFresh(refTs, nowMs, maxAgeMs);
 }

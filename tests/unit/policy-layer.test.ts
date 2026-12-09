@@ -21,7 +21,6 @@ import { runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   decide,
-  decideArbitration,
   evaluateLinesChanged,
   inferAuthorFamily,
   isGeneratedArtifactPath,
@@ -34,7 +33,7 @@ import {
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
-import { buildV1PanelSnapshot, policyObjectToSummaryView, saveLocalPolicyPatch } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildV1PanelSnapshot, policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
 import { saveLocalScopedPolicyPatch } from "../../src/apps/plugin/policy-scope-store.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 
@@ -53,8 +52,11 @@ const BASE_POLICY: OwlGatePolicy = {
       { agent: "claude", model: "claude-opus-5-5", effort: "high" },
     ],
   },
+  cross_family: {
+    reviewer: "prefer_cross",
+    oracle: "prefer_cross",
+  },
   review: {
-    reviewer_family: "prefer_cross",
     arbitrate_after: 3,
     max_rounds: 6,
     rotate_after_rounds: 3,
@@ -464,10 +466,10 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
     }
   });
 
-  it("handles reviewer_family: require_cross and any", () => {
+  it("handles cross_family.reviewer: require_cross and any", () => {
     const requireCrossPolicy: OwlGatePolicy = {
       ...BASE_POLICY,
-      review: { ...BASE_POLICY.review, reviewer_family: "require_cross" },
+      cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
     };
     const blocked = decide(
       requireCrossPolicy,
@@ -486,7 +488,7 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
 
     const anyPolicy: OwlGatePolicy = {
       ...BASE_POLICY,
-      review: { ...BASE_POLICY.review, reviewer_family: "any" },
+      cross_family: { reviewer: "any", oracle: "prefer_cross" },
     };
     const anyRes = decide(
       anyPolicy,
@@ -553,8 +555,6 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
       family: "claude",
       crossFamily: null,
     });
-    const arb = decideArbitration(BASE_POLICY, BOTH_AVAILABLE, "reached arbitrate_after");
-    expect(arb.action).toBe("arbitrate");
 
     expect(shouldReuseSession(BASE_POLICY, null)).toBe(false);
     expect(
@@ -630,8 +630,8 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
           "roles:",
           "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
           "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
-          "review:",
-          "  reviewer_family: invalid_mode",
+          "cross_family:",
+          "  reviewer: invalid_mode",
           "rules:",
           "  - default:",
           "    then: { action: review }",
@@ -644,13 +644,13 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       if (!loaded.ok) {
         expect(loaded.path).toBe(badPath);
         expect(loaded.error).toContain(badPath);
-        expect(loaded.error).toContain("/review/reviewer_family");
+        expect(loaded.error).toContain("/cross_family/reviewer");
       }
 
       const hookRes = resolvePolicyForHook(repo);
       expect(hookRes.passThrough).toBe(true);
       if (hookRes.passThrough) {
-        expect(hookRes.notifyBody).toContain("/review/reviewer_family");
+        expect(hookRes.notifyBody).toContain("/cross_family/reviewer");
       }
     } finally {
       rmSync(repo, { recursive: true, force: true });
@@ -747,7 +747,6 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
       ...BASE_POLICY,
       roles: { ...BASE_POLICY.roles, oracle: [...BASE_POLICY.roles.oracle, { agent: "gemini", model: "gemini-3-pro", effort: "xhigh" }] },
       cross_family: { reviewer: "require_cross", oracle: "prefer_cross" },
-      review: { ...BASE_POLICY.review, reviewer_family: "any" },
     };
     expect(resolveCrossFamilyConfig(policy3).reviewer).toBe("require_cross");
     expect(pickOracleModel(policy3, threeFamilies, { authorFamily: "claude", avoidFamily: "openai" })).toEqual(expect.objectContaining({ agent: "gemini", crossFamily: true }));
@@ -758,11 +757,9 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
 
     const strictOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "require_cross" } };
     expect(pickOracleModel(strictOracle, onlyClaude, { authorFamily: "claude" })).toBeNull();
-    expect(decideArbitration(strictOracle, onlyClaude, "arb", { authorFamily: "claude" })).toEqual(expect.objectContaining({ action: "no_model", role: "oracle" }));
 
     const anyOracle: OwlGatePolicy = { ...policy3, cross_family: { reviewer: "prefer_cross", oracle: "any" } };
     expect(pickOracleModel(anyOracle, BOTH_AVAILABLE, { authorFamily: "claude" })).toEqual(expect.objectContaining({ agent: "claude", crossFamily: false }));
-    expect(decideArbitration(anyOracle, BOTH_AVAILABLE, "arb", { authorFamily: "claude" }).reason).not.toContain("无可用跨家族模型");
   });
 
   it("skips disabled candidates (including then.model pins), rotates session on model change, preserves enabled in panel summary, and attributes L2 accurately", () => {
@@ -887,7 +884,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       writeFileSync(
         globalPath,
-        "review:\n  reviewer_family: require_cross\n  max_rounds: 9\ncross_family:\n  oracle: any\n",
+        "review:\n  max_rounds: 9\ncross_family:\n  reviewer: require_cross\n  oracle: any\n",
         "utf8",
       );
       const globalOnly = loadPolicy(repo, { globalPolicyPath: globalPath });
@@ -906,7 +903,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         join(repo, ".owlgate", "policy.yaml"),
         [
           "cross_family: { reviewer: prefer_cross }",
-          "review: { reviewer_family: any, max_rounds: 4 }",
+          "review: { max_rounds: 4 }",
           "roles:",
           "  oracle: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
         ].join("\n"),
@@ -919,14 +916,12 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         expect(merged.layers.global).toBe(globalPath);
         expect(merged.layers.repo).toBe(join(repo, ".owlgate", "policy.yaml"));
         expect(merged.policy.cross_family).toEqual({ reviewer: "prefer_cross", oracle: "any" });
-        expect(merged.policy.review?.reviewer_family).toBeUndefined();
         expect(merged.policy.review?.max_rounds).toBe(4);
         expect(merged.policy.roles.oracle).toEqual([{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }]);
         expect(merged.fieldSources["cross_family.reviewer"]).toBe("repo");
         expect(merged.fieldSources["cross_family.oracle"]).toBe("global");
         expect(merged.fieldSources["roles.oracle"]).toBe("repo");
         expect(merged.fieldSources["roles.reviewer"]).toBe("default");
-        expect(merged.warnings.some((w) => w.includes("review.reviewer_family"))).toBe(true);
       }
 
       mkdirSync(join(repo, "policy"), { recursive: true });
@@ -1202,14 +1197,10 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         const initLoaded = loadPolicy(panelRepo);
         expect(initLoaded.ok).toBe(true);
         if (initLoaded.ok) {
-          const summary = policyObjectToSummaryView(initLoaded.policy, initLoaded.source, initLoaded.path);
-          const saveRes = saveLocalPolicyPatch(panelRepo, {
-            enforce: summary.enforce,
-            roles: {
-              oracle: initLoaded.policy.roles.oracle,
-              reviewer: initLoaded.policy.roles.reviewer,
-            },
-            review: { ...summary.review, rotate_after_rounds: 4 },
+          const saveRes = saveLocalScopedPolicyPatch({
+            scope: "repo",
+            repoRoot: panelRepo,
+            patch: { review: { rotate_after_rounds: 4 } },
           });
           expect(saveRes.ok).toBe(true);
           const panelWritten = readFileSync(join(panelRepo, ".owlgate", "policy.yaml"), "utf8");
@@ -1245,18 +1236,8 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         "cross_family:\n  reviewer: require_cross\nreview:\n  reviewer_family: any\n",
         "utf8",
       );
-      const showJson = await runCli(["config", "show", "--repo-root", panelRepo, "--json"], {
-        cwd: panelRepo,
-        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
-      });
-      expect(showJson.exitCode).toBe(0);
-      expect(showJson.output.warnings?.some((w) => w.includes("review.reviewer_family"))).toBe(true);
-      const showPlain = await runCli(["config", "show", "--repo-root", panelRepo], {
-        cwd: panelRepo,
-        env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
-      });
-      expect(showPlain.exitCode).toBe(0);
-      expect(showPlain.plainText ?? "").toContain("review.reviewer_family");
+      const badGlobal = loadPolicy(panelRepo, { globalPolicyPath: globalPath });
+      expect(badGlobal.ok).toBe(false);
 
       const standaloneBin = join(dir, "standalone-bin", "owlgate.mjs");
       mkdirSync(join(dir, "standalone-bin"), { recursive: true });

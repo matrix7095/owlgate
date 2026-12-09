@@ -326,9 +326,8 @@ const PLACEHOLDER_REPO_POLICY: PolicySummaryView = {
   source: "default",
   path: "",
   enforce: true,
-  reviewerFamily: "prefer_cross",
+  crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
   review: {
-    reviewer_family: "prefer_cross",
     arbitrate_after: 3,
     max_rounds: 6,
     rotate_after_rounds: 3,
@@ -373,17 +372,16 @@ function overlayHostCacheForRepo(
 ): V1PanelSnapshot {
   if (!requestedRepo || (base.repoRoot && sameScopePath(base.repoRoot, requestedRepo))) return base;
   const scopedHit = lookupCachedScopedPolicy(hostId, requestedRepo, null);
-  const { prompts: _dropPrompts, ...rest } = base;
   if (scopedHit && scopedHit.policy.source !== "error") {
     return {
-      ...rest,
+      ...base,
       repoRoot: requestedRepo,
       policy: scopedHit.policy,
       overlay: true,
     };
   }
   return {
-    ...rest,
+    ...base,
     repoRoot: requestedRepo,
     policy: PLACEHOLDER_REPO_POLICY,
     overlay: true,
@@ -549,7 +547,7 @@ const normalizeTab = (raw: string): PanelTab => (raw === "settings" ? "settings"
 const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
 const normalizeSettingsTab = (raw: string): SettingsTab => (raw === "system" ? "system" : "review");
 const normalizeListScope = (raw: unknown): ListScope =>
-  raw === "project" ? "project" : raw === "host" || raw === "all" ? "host" : "worktree";
+  raw === "project" ? "project" : raw === "host" ? "host" : "worktree";
 const normalizeEffort = (raw: string | undefined, fallback: Effort): Effort =>
   raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh" ? raw : fallback;
 const normalizeFamilyMode = (raw: string | undefined): ReviewerFamilyMode =>
@@ -644,8 +642,7 @@ function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): 
     const cf: Record<string, unknown> = {};
     if (
       failed.cross_family.reviewer !== undefined &&
-      supersededBy.cross_family?.reviewer === undefined &&
-      supersededBy.review?.reviewer_family === undefined
+      supersededBy.cross_family?.reviewer === undefined
     ) {
       cf["reviewer"] = failed.cross_family.reviewer;
     }
@@ -668,7 +665,6 @@ function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): 
     for (const [k, v] of Object.entries(failed.review)) {
       if (v === undefined) continue;
       if (supRev?.[k] !== undefined) continue;
-      if (k === "reviewer_family" && supersededBy.cross_family?.reviewer !== undefined) continue;
       rev[k] = v;
     }
     if (Object.keys(rev).length > 0) out["review"] = rev;
@@ -689,8 +685,8 @@ function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: 
     scope: scopeKey,
     baseline: { hostId, scopeKey, policy: pol },
     enforce: pol.enforce,
-    reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer ?? pol.review?.reviewer_family ?? pol.reviewerFamily),
-    oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle ?? "prefer_cross"),
+    reviewerFamily: normalizeFamilyMode(pol.crossFamily.reviewer),
+    oracleFamily: normalizeFamilyMode(pol.crossFamily.oracle),
     arbitrateAfter: String(pol.review?.arbitrate_after ?? 3),
     maxRounds: String(pol.review?.max_rounds ?? 6),
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3),
@@ -796,14 +792,8 @@ function applyPatchOptimistically(
   patch: PolicySavePatch,
   scope: "global" | "repo",
 ): PolicySummaryView {
-  const nextRevFam = normalizeFamilyMode(
-    patch.cross_family?.reviewer ??
-      patch.review?.reviewer_family ??
-      base.crossFamily?.reviewer ??
-      base.review?.reviewer_family ??
-      base.reviewerFamily,
-  );
-  const nextOraFam = normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily?.oracle ?? "prefer_cross");
+  const nextRevFam = normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily.reviewer);
+  const nextOraFam = normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily.oracle);
   const nextOracle = patch.roles?.oracle
     ? patch.roles.oracle.map((c) => ({
         agent: c.agent,
@@ -830,7 +820,7 @@ function applyPatchOptimistically(
   if (patch.roles?.oracle !== undefined) patchedKeys.push("roles.oracle");
   if (patch.review) {
     for (const k of Object.keys(patch.review)) {
-      patchedKeys.push(k === "reviewer_family" ? "cross_family.reviewer" : `review.${k}`);
+      patchedKeys.push(`review.${k}`);
     }
   }
   if (scope === "repo" || base.fieldSources) {
@@ -840,12 +830,10 @@ function applyPatchOptimistically(
     ...base,
     source: scope === "repo" ? "repo" : base.source === "default" ? "global" : base.source,
     enforce: patch.enforce !== undefined ? patch.enforce : base.enforce,
-    reviewerFamily: nextRevFam,
     crossFamily: { reviewer: nextRevFam, oracle: nextOraFam },
     review: {
       ...base.review,
       ...(patch.review ?? {}),
-      reviewer_family: nextRevFam,
     },
     oracleCandidates: nextOracle,
     reviewerCandidates: nextReviewer,
@@ -1915,10 +1903,8 @@ function validateConfigDraft(
   }
   if (maxRounds < arbitrateAfter) return { ok: false, reason: "轮数上限不能小于自动仲裁轮数" };
 
-  const baseRevFam = normalizeFamilyMode(
-    baseline?.crossFamily?.reviewer ?? baseline?.review?.reviewer_family ?? baseline?.reviewerFamily,
-  );
-  const baseOraFam = normalizeFamilyMode(baseline?.crossFamily?.oracle ?? "prefer_cross");
+  const baseRevFam = normalizeFamilyMode(baseline?.crossFamily.reviewer);
+  const baseOraFam = normalizeFamilyMode(baseline?.crossFamily.oracle);
   const mapCands = (list: readonly CandidateDraft[]): CandidateDraft[] =>
     list.map((c) => ({
       agent: c.agent.trim(),
@@ -1973,7 +1959,7 @@ function buildManualUpgradeCmd(isLocal: boolean, platform: string | null, versio
       'if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd";',
       "$i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue;",
       "$owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)",
-      "-and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' -or $_ -like '*\\owlgate\\bin\\owlgate.mjs*' }));",
+      "-and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' }));",
       'if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null;',
       '$t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd";',
       "[IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set \"NODE_USE_ENV_PROXY=1\"',",
@@ -1991,7 +1977,7 @@ function buildManualUpgradeCmd(isLocal: boolean, platform: string | null, versio
     `${npmUpgradeCmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate";`,
     '[ -x "$_g" ] && "$_g" version >/dev/null 2>&1 && {',
     'if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s";',
-    `elif [ -f "$_s" ] && [ ! -L "$_s" ] && (grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null || grep -Fq '/share/owlgate/bin/owlgate.mjs' "$_s" 2>/dev/null); then ln -sf "$_g" "$_s"; fi; }`,
+    `elif [ -f "$_s" ] && [ ! -L "$_s" ] && grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null; then ln -sf "$_g" "$_s"; fi; }`,
     '&& PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1 && rm -f ~/.local/share/owlgate/bin/owlgate.bundle.mjs; }',
   ].join(" ");
 }

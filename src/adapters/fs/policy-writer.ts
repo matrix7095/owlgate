@@ -85,8 +85,9 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
   const lowerReview = resolveReviewConfig(lowerPolicy);
   const lowerOracle = resolveOracleConfig(lowerPolicy);
   if (repoOverlay.enforce !== undefined && repoOverlay.enforce === (lowerPolicy.enforce ?? true)) out.push("enforce");
-  const repoRevCf = repoOverlay.cross_family?.reviewer ?? repoOverlay.review?.reviewer_family;
-  if (repoRevCf !== undefined && repoRevCf === lowerCf.reviewer) out.push("cross_family.reviewer");
+  if (repoOverlay.cross_family?.reviewer !== undefined && repoOverlay.cross_family.reviewer === lowerCf.reviewer) {
+    out.push("cross_family.reviewer");
+  }
   if (repoOverlay.cross_family?.oracle !== undefined && repoOverlay.cross_family.oracle === lowerCf.oracle) {
     out.push("cross_family.oracle");
   }
@@ -304,13 +305,7 @@ function writePolicyFileAtomic(filePath: string, content: string, repoRootForExc
 
 function normalizeWrittenLayer(obj: Record<string, unknown>): Record<string, unknown> {
   const next = structuredClone(obj);
-  if (isPlainObject(next["review"]) && next["review"]["reviewer_family"] !== undefined) {
-    const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
-    if (cf["reviewer"] === undefined) cf["reviewer"] = next["review"]["reviewer_family"];
-    next["cross_family"] = cf;
-    delete next["review"]["reviewer_family"];
-  }
-  for (const k of ["cross_family", "roles", "review"]) {
+  for (const k of ["cross_family", "roles", "review", "oracle"]) {
     if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   }
   if (next["version"] === undefined) next["version"] = 1;
@@ -526,13 +521,6 @@ export function applyPolicyPatch(
     mergeSection("roles");
     mergeSection("review");
     mergeSection("oracle");
-    const patchCf = isPlainObject(patch["cross_family"]) ? patch["cross_family"] : undefined;
-    if (isPlainObject(patch["review"]) && patch["review"]["reviewer_family"] !== undefined && patchCf?.["reviewer"] === undefined) {
-      const cf = isPlainObject(next["cross_family"]) ? { ...next["cross_family"] } : {};
-      cf["reviewer"] = patch["review"]["reviewer_family"];
-      next["cross_family"] = cf;
-      delete (next["review"] as Record<string, unknown>)["reviewer_family"];
-    }
     return null;
   });
 }
@@ -541,11 +529,9 @@ export function setPolicyKey(
   input: BaseWriteInput & { readonly key: string; readonly value: unknown },
 ): PolicyWriteResult {
   return withSingleLayerEdit(input, (next) => {
-    const canonical = input.key === "review.reviewer_family" ? "cross_family.reviewer" : input.key;
-    if (!setNested(next, canonical, input.value)) {
+    if (!setNested(next, input.key, input.value)) {
       return fail("INVALID_POLICY_VALUE", `Invalid policy key "${input.key}".`);
     }
-    if (input.key === "review.reviewer_family") deleteNested(next, "review.reviewer_family");
     return null;
   });
 }
@@ -558,12 +544,6 @@ export function unsetPolicyKeys(
     if (loaded.hash !== null) {
       for (const key of input.keys) {
         if (deleteNested(next, key)) deleted = true;
-        if (
-          (key === "cross_family.reviewer" || key === "review.reviewer_family") &&
-          (deleteNested(next, "cross_family.reviewer") || deleteNested(next, "review.reviewer_family"))
-        ) {
-          deleted = true;
-        }
       }
     }
     if (loaded.hash === null || !deleted) {
@@ -583,7 +563,7 @@ export function unsetPolicyKeys(
 }
 
 const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = {
-  review: [...REVIEW_SCALAR_KEYS, "reviewer_family"],
+  review: [...REVIEW_SCALAR_KEYS],
   oracle: [...ORACLE_SCALAR_KEYS],
   cross_family: ["reviewer", "oracle"],
   roles: ["oracle", "reviewer"],
@@ -637,38 +617,27 @@ export function promotePolicyKeys(input: {
     const nextGlobal = structuredClone(globalLoaded.data);
     const nextRepo = structuredClone(repoLoaded.data);
     const promoted: string[] = [];
-    const promoteSingleKey = (key: string, allowAliasLookup = true): WriteErr | null => {
+    const promoteSingleKey = (key: string): WriteErr | null => {
       if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
         const container = getNested(repoLoaded.data, key);
         if (!isPlainObject(container)) return null;
-        const hasCanonicalRev = getNested(repoLoaded.data, "cross_family.reviewer") !== undefined;
         for (const child of PROMOTABLE_CONTAINER_CHILDREN[key]!) {
           if (!Object.hasOwn(container, child)) continue;
-          if (key === "review" && child === "reviewer_family" && hasCanonicalRev) continue;
-          const childErr = promoteSingleKey(`${key}.${child}`, false);
+          const childErr = promoteSingleKey(`${key}.${child}`);
           if (childErr) return childErr;
         }
         return null;
       }
-      const isRevFam = key === "cross_family.reviewer" || key === "review.reviewer_family";
-      const val =
-        isRevFam && allowAliasLookup
-          ? (getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family"))
-          : getNested(repoLoaded.data, key);
+      const val = getNested(repoLoaded.data, key);
       if (val === undefined) return null;
       if (isPlainObject(val)) {
         return fail("INVALID_POLICY_VALUE", `Cannot promote container key "${key}" directly; specify concrete leaf keys.`);
       }
-      const canonical = isRevFam ? "cross_family.reviewer" : key;
-      if (!promoted.includes(canonical)) {
-        if (!setNested(nextGlobal, canonical, val)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`);
-        promoted.push(canonical);
+      if (!promoted.includes(key)) {
+        if (!setNested(nextGlobal, key, val)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`);
+        promoted.push(key);
       }
       deleteNested(nextRepo, key);
-      if (isRevFam) {
-        deleteNested(nextRepo, "cross_family.reviewer");
-        deleteNested(nextRepo, "review.reviewer_family");
-      }
       return null;
     };
 

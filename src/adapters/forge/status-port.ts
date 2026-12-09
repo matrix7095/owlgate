@@ -2,7 +2,6 @@ import type {
   CommitStatusInput,
   CommitStatusRecord,
   CommitStatusResult,
-  CommitStatusState,
   ForgeKind,
   ForgePort,
   PullRequestInfo,
@@ -387,5 +386,3 @@ export function formatReviewStatusDescription(
   const full = `${summary}${familySuffix} (${caseId})`;
   return full.length <= 140 ? full : `${full.slice(0, 137)}...`;
 }
-
-export type ReviewStatusState = CommitStatusState;

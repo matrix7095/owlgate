@@ -16,7 +16,7 @@ import {
 
 export type PolicyScope = "global" | "repo";
 
-export function parsePolicyObjectCompat(
+export function parsePolicyObject(
   raw: unknown,
   source: "repo" | "global" | "default",
   path: string,
@@ -32,7 +32,6 @@ export function parsePolicyObjectCompat(
   const cf = resolveCrossFamilyConfig(checked.value as OwlGatePolicy);
   return {
     ...base,
-    reviewerFamily: cf.reviewer,
     crossFamily: cf,
     ...(meta.layers ? { layers: meta.layers } : {}),
     ...(meta.fieldSources ? { fieldSources: meta.fieldSources } : {}),
@@ -73,9 +72,8 @@ export function mergeScopedPolicyOverlays(
     rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
   };
-  const warnings: string[] = [];
-  if (meta.globalExists) applyPolicyOverlayLayer(merged, fieldSources, warnings, globalOverlay, "global");
-  if (meta.repoExists) applyPolicyOverlayLayer(merged, fieldSources, warnings, repoOverlay, "repo");
+  if (meta.globalExists) applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global");
+  if (meta.repoExists) applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo");
   const source: "repo" | "global" | "default" = meta.repoExists
     ? "repo"
     : meta.globalExists
@@ -94,7 +92,7 @@ export function mergeScopedPolicyOverlays(
     repo: meta.repoExists && meta.repoPath ? meta.repoPath : null,
   };
   return (
-    parsePolicyObjectCompat(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ??
+    parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ??
     emptyPolicySummary("error", path, "合并策略配置失败")
   );
 }

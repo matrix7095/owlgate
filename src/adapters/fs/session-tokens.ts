@@ -242,11 +242,4 @@ export class LocalTranscriptTokenResolver {
     }
     return { caseTokens: found ? total : null, roundTokens };
   }
-
-  resolveCaseTokens(
-    worktreePath: string,
-    rounds: readonly Pick<RoundRecord, "agent" | "startedAt" | "endedAt" | "sessionId" | "terminalHandle">[],
-  ): number | null {
-    return this.resolveCaseRoundTokens(worktreePath, rounds).caseTokens;
-  }
 }

@@ -5,8 +5,7 @@ import { inferModelFamily, isProvenCrossFamily } from "./model-family.js";
 import type { GlobMatcher, RiskTier } from "./risk.js";
 
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
-export type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
-export type CrossFamilyMode = ReviewerFamilyMode;
+export type CrossFamilyMode = "prefer_cross" | "require_cross" | "any";
 
 export interface ResolvedCrossFamilyConfig {
   readonly reviewer: CrossFamilyMode;
@@ -80,7 +79,6 @@ export type PolicyDecision =
     };
 
 export interface ResolvedReviewConfig {
-  readonly reviewer_family: ReviewerFamilyMode;
   readonly arbitrate_after: number;
   readonly max_rounds: number;
   readonly rotate_after_rounds: number;
@@ -88,7 +86,6 @@ export interface ResolvedReviewConfig {
   readonly timeout_minutes: number;
 }
 export const DEFAULT_REVIEW_CONFIG: ResolvedReviewConfig = {
-  reviewer_family: "prefer_cross",
   arbitrate_after: 3,
   max_rounds: 6,
   rotate_after_rounds: 3,
@@ -105,14 +102,13 @@ export const resolveOracleConfig = (policy: OwlGatePolicy): ResolvedOracleConfig
 });
 
 export const resolveCrossFamilyConfig = (policy: OwlGatePolicy): ResolvedCrossFamilyConfig => ({
-  reviewer: policy.cross_family?.reviewer ?? policy.review?.reviewer_family ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
+  reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
   oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle,
 });
 
 export const resolveReviewConfig = (policy: OwlGatePolicy): ResolvedReviewConfig => {
   const r = policy.review;
   return {
-    reviewer_family: resolveCrossFamilyConfig(policy).reviewer,
     arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
     max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
     rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
@@ -333,7 +329,7 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
     case "human":
       return { action: "human", reason: baseReason, ruleIndex };
     case "review": {
-      const cfg = resolveReviewConfig(policy);
+      const reviewerMode = resolveCrossFamilyConfig(policy).reviewer;
       const candidates =
         thenAction.model !== undefined
           ? policy.roles.reviewer.filter((c) => c.model === thenAction.model)
@@ -367,17 +363,17 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
           ? reviewPick(p, null, `作者家族未知，按候选顺序选用 ${p.agent}/${p.model}`)
           : noModel("作者家族未知，且候选表中无可用 Reviewer 模型");
       }
-      if (cfg.reviewer_family === "any") {
+      if (reviewerMode === "any") {
         const p = pick(null);
         return p
-          ? reviewPick(p, isProvenCrossFamily(authorFamily, p.family), `reviewer_family=any，选用 ${p.agent}/${p.model}`)
+          ? reviewPick(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any，选用 ${p.agent}/${p.model}`)
           : noModel("候选表中无可用 Reviewer 模型");
       }
       const crossPick = pick(authorFamily);
-      if (cfg.reviewer_family === "require_cross") {
+      if (reviewerMode === "require_cross") {
         return crossPick
           ? reviewPick(crossPick, true, `跨家族选用 ${crossPick.agent}/${crossPick.model}`)
-          : noModel(`reviewer_family=require_cross，无可用跨家族模型（作者家族：${authorFamily}）`);
+          : noModel(`cross_family.reviewer=require_cross，无可用跨家族模型（作者家族：${authorFamily}）`);
       }
       if (crossPick) return reviewPick(crossPick, true, `优先跨家族选用 ${crossPick.agent}/${crossPick.model}`);
       const samePick = pick(null);
@@ -388,34 +384,4 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
     default:
       return assertNever(thenAction.action, "unknown policy rule action");
   }
-}
-
-export function decideArbitration(
-  policy: OwlGatePolicy,
-  available: readonly AvailableModel[],
-  reason: string,
-  options?: OraclePickOptions,
-): PolicyDecision {
-  const mode = resolveCrossFamilyConfig(policy).oracle;
-  const pick = pickOracleModel(policy, available, options);
-  if (!pick) {
-    const author = normalizeFamily(options?.authorFamily);
-    return {
-      action: "no_model",
-      role: "oracle",
-      reason:
-        mode === "require_cross" && author
-          ? `${reason}；cross_family.oracle=require_cross，无可用跨家族模型（作者家族：${author}）`
-          : `${reason}；候选表中无可用 Oracle 模型`,
-    };
-  }
-  const fullReason =
-    mode === "prefer_cross" && pick.crossFamily === false
-      ? `${reason}；${
-          pick.family === "unknown"
-            ? `未能确认跨家族，已选用未知家族 ${pick.model}`
-            : `无可用跨家族模型，已用同家族 ${pick.model}`
-        }`
-      : reason;
-  return { action: "arbitrate", role: "oracle", pick, reason: fullReason };
 }

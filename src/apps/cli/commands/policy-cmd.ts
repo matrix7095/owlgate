@@ -342,7 +342,7 @@ export async function handleWhy(
   const evaluated = await evaluatePolicyForRepo(ev.event, ctx, "why", stringFlag(args.flags, "repo-root"));
   if (evaluated.exitCode !== 0 || !evaluated.output.data) return evaluated;
   const warnings = target
-    ? [`Phase 2 \`why\` explains current \`policy test\` output; stored lookup for "${target}" lands in Phase 3.`]
+    ? [`未在本地台账中找到 "${target}" 的记录，已回退展示当前工作区策略评估。`]
     : undefined;
   return okOutput(
     "why",

@@ -32,8 +32,6 @@ export const HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attem
 const UNIX_SHIM_MARKER = "# owlgate-plugin-shim";
 const WIN_SHIM_MARKER = "rem owlgate-plugin-shim";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
-const LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"([^"]+)"\s+%\*$/i;
 const ORCA_PLUGINS_DIR_RE =
   /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 const BUNDLED_CLI_REQUIRED_FILES = [
@@ -509,39 +507,9 @@ function hasExactShimMarkerLine(content: string, marker: string, caseInsensitive
     .some((line) => (caseInsensitive ? line.trim().toLowerCase() : line.trim()) === expected);
 }
 
-function isLegacyManagedWindowsShim(
-  content: string,
-  opts: { readonly expectedLocalEntry?: string; readonly expectedRemoteEntry?: string } = {},
-): boolean {
-  const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (
-    lines.length === 4 &&
-    lines[0]!.toLowerCase() === "@echo off" &&
-    lines[1]!.toLowerCase() === "setlocal" &&
-    lines[2] === 'set "ELECTRON_RUN_AS_NODE=1"'
-  ) {
-    const target = LEGACY_WIN_LOCAL_SHIM_CMD_RE.exec(lines[3]!)?.[2];
-    if (
-      target &&
-      (ORCA_PLUGINS_DIR_RE.test(target) ||
-        (opts.expectedLocalEntry && normalizeWinPath(target) === normalizeWinPath(opts.expectedLocalEntry)))
-    ) {
-      return true;
-    }
-  }
-  if (lines.length === 2 && lines[0]!.toLowerCase() === "@echo off" && opts.expectedRemoteEntry) {
-    const target = LEGACY_WIN_REMOTE_SHIM_CMD_RE.exec(lines[1]!)?.[1];
-    if (target && !target.includes("%") && normalizeWinPath(target) === normalizeWinPath(opts.expectedRemoteEntry)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function inspectExistingShim(
   shimPath: string,
   platform: "unix" | "win32",
-  winOpts: { readonly expectedLocalEntry?: string; readonly expectedRemoteEntry?: string } = {},
 ): { readonly exists: boolean; readonly managed: boolean; readonly content?: string } {
   try {
     const st = lstatSync(shimPath);
@@ -549,7 +517,7 @@ function inspectExistingShim(
     const content = readFileSync(shimPath, "utf8");
     const managed =
       platform === "win32"
-        ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true) || isLegacyManagedWindowsShim(content, winOpts)
+        ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true)
         : hasExactShimMarkerLine(content, UNIX_SHIM_MARKER, false);
     return { exists: true, managed, content };
   } catch (err) {
@@ -574,11 +542,7 @@ export function ensureLocalCliAutoInstalled(
       : join(homeDir, ".local", "bin");
     mkdirSync(binDir, { recursive: true });
     const shimPath = join(binDir, isWin ? "owlgate.cmd" : "owlgate");
-    const existing = inspectExistingShim(
-      shimPath,
-      isWin ? "win32" : "unix",
-      isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join(binDir, "bin", "owlgate.mjs") } : {},
-    );
+    const existing = inspectExistingShim(shimPath, isWin ? "win32" : "unix");
     if (existing.exists && !existing.managed) return { installedPath: shimPath, created: false, preserved: true };
     const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
     const desired = isWin
@@ -645,11 +609,7 @@ export function repairStaleManagedLocalCliShim(
     ? join(process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local"), "owlgate")
     : join(homeDir, ".local", "bin");
   const shimPath = join(binDir, isWin ? "owlgate.cmd" : "owlgate");
-  const existing = inspectExistingShim(
-    shimPath,
-    isWin ? "win32" : "unix",
-    isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join(binDir, "bin", "owlgate.mjs") } : {},
-  );
+  const existing = inspectExistingShim(shimPath, isWin ? "win32" : "unix");
   if (!existing.exists) return { repaired: false, installedPath: null, reason: "absent" };
   const hasExplicitMarker = Boolean(
     existing.content &&
@@ -2036,15 +1996,6 @@ export async function listPairedEnvReposWithMetaAsync(
   return fallbackMeta;
 }
 
-export async function listPairedEnvReposAsync(
-  envName: string,
-  orcaBin = resolveOrcaCliBin(),
-  runJson: RunOrcaJsonFn = runOrcaJsonAsync,
-  hostCtx: HostApiRemoteContext = {},
-): Promise<readonly RepoOptionView[]> {
-  return (await listPairedEnvReposWithMetaAsync(envName, orcaBin, runJson, hostCtx)).repos;
-}
-
 export async function listWorktreeAgentsAsync(
   worktree = "current",
   orcaBin = resolveOrcaCliBin(),
@@ -3222,31 +3173,8 @@ const allowed = new Set([
   "prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md",
 ]);
 const required = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"];
-const LEGACY_WIN_LOCAL_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
-const LEGACY_WIN_REMOTE_RE = /^node\s+"([^"]+)"\s+%\*$/i;
-const LEGACY_POSIX_REMOTE_RE = /^exec\s+"[^"]+"\s+"([^"]+)"\s+"\$@"$/;
-const ORCA_PLUGINS_RE =
-  /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*[\\/]bin[\\/]owlgate\.mjs$/i;
-const normWin = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 const rm = (p, rec) => { try { fs.rmSync(p, rec ? { recursive: true, force: true } : { force: true }); } catch {} };
 const hasMarkerLine = (t, m, ci) => t.split(/\r?\n/).some((l) => (ci ? l.trim().toLowerCase() : l.trim()) === (ci ? m.toLowerCase() : m));
-const isLegacyShim = (text, expectedRemoteEntry) => {
-  const ls = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (!isWin) {
-    const m = ls.length === 2 && ls[0] === "#!/bin/sh" ? LEGACY_POSIX_REMOTE_RE.exec(ls[1]) : null;
-    return Boolean(m && m[1] === expectedRemoteEntry);
-  }
-  if (ls.length === 4 && ls[0].toLowerCase() === "@echo off" &&
-      ls[1].toLowerCase() === "setlocal" && ls[2] === 'set "ELECTRON_RUN_AS_NODE=1"') {
-    const m = LEGACY_WIN_LOCAL_RE.exec(ls[3]);
-    if (m && m[2] && ORCA_PLUGINS_RE.test(m[2])) return true;
-  }
-  if (ls.length === 2 && ls[0].toLowerCase() === "@echo off" && expectedRemoteEntry) {
-    const m = LEGACY_WIN_REMOTE_RE.exec(ls[1]);
-    if (m && m[1] && !m[1].includes("%") && normWin(m[1]) === normWin(expectedRemoteEntry)) return true;
-  }
-  return false;
-};
 const assertNotSymlink = (target, kind, msg) => {
   try {
     const st = fs.lstatSync(target);
@@ -3330,7 +3258,6 @@ try {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     swapIn(path.join(staging, ...parts), dst, path.join(backup, ...parts), false);
   }
-  const legacyEntry = path.join(installRoot, "bin", "owlgate.mjs");
   const bundle = path.join(installRoot, "bin", "owlgate.bundle.mjs");
   const shimDir = isWin ? installRoot : path.join(os.homedir(), ".local", "bin");
   if (!isWin) fs.mkdirSync(shimDir, { recursive: true });
@@ -3340,10 +3267,7 @@ try {
   try {
     const st = fs.lstatSync(shim);
     exists = true;
-    managed = !st.isSymbolicLink() && st.isFile() && (() => {
-      const cur = fs.readFileSync(shim, "utf8");
-      return hasMarkerLine(cur, marker, isWin) || isLegacyShim(cur, legacyEntry);
-    })();
+    managed = !st.isSymbolicLink() && st.isFile() && hasMarkerLine(fs.readFileSync(shim, "utf8"), marker, isWin);
   } catch (e) { if (!e || e.code !== "ENOENT") { exists = true; managed = false; } }
   if (exists && !managed) shimPreserved = true;
   else {

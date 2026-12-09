@@ -4,7 +4,6 @@ import { PROTOCOL_VERSION } from "../../kernel/index.js";
 export interface ParsedArgs {
   readonly positionals: readonly string[];
   readonly flags: ReadonlyMap<string, string | boolean>;
-  readonly framed: boolean;
   readonly json: boolean;
 }
 
@@ -13,15 +12,10 @@ const BOOLEAN_FLAGS = new Set(["stdin"]);
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags = new Map<string, string | boolean>();
-  let framed = false;
   let json = false;
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
-    if (token === "--frame") {
-      framed = true;
-      continue;
-    }
     if (token === "--json") {
       json = true;
       continue;
@@ -44,7 +38,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
     }
     positionals.push(token);
   }
-  return { positionals, flags, framed, json };
+  return { positionals, flags, json };
 }
 
 export function stringFlag(flags: ReadonlyMap<string, string | boolean>, name: string): string | undefined {
@@ -60,7 +54,6 @@ export function okOutput(
   command: string,
   data: Record<string, unknown>,
   warnings?: readonly string[],
-  nextCursor?: string,
 ): { readonly exitCode: number; readonly output: CliOutput } {
   const payload: CliOutput = {
     schema_version: 1,
@@ -69,7 +62,6 @@ export function okOutput(
     protocol_version: PROTOCOL_VERSION,
     data,
     ...(warnings && warnings.length > 0 ? { warnings: [...warnings] } : {}),
-    ...(nextCursor ? { next_cursor: nextCursor } : {}),
   };
   const checked = validateCliOutput(payload);
   if (!checked.ok) {

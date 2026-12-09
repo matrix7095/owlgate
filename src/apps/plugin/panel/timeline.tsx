@@ -25,7 +25,6 @@ import type {
   WorktreePipelineView,
 } from "../v1-panel-service.js";
 import { normalizeWorktreePath } from "../worktree-path.js";
-import { buildLegacyPipelinesFromRows } from "../../shared/pipeline-view.js";
 import {
   computeTodayTotals,
   findingSeverityLabel,
@@ -161,13 +160,11 @@ function StepDetailBox({
   step,
   worktreePath,
   findings,
-  legacyPipelines,
   onJumpStep,
 }: {
   readonly step: PipelineStepView;
   readonly worktreePath: string;
   readonly findings: readonly FindingView[];
-  readonly legacyPipelines: boolean;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
 }) {
   const findingById = new Map<string, FindingView>();
@@ -217,10 +214,6 @@ function StepDetailBox({
           <Text size="xs" muted>{`触发：${triggerParts.join(" · ") || step.trigger.kind}`}</Text>
           {sha ? <Code>{sha}</Code> : null}
         </Row>
-      ) : null}
-
-      {legacyPipelines ? (
-        <Text size="xs" muted>远程 CLI 版本较旧，升级后可查看每一轮的详情</Text>
       ) : null}
 
       {raisedItems.length > 0 ? (
@@ -324,8 +317,7 @@ export function TimelineView(props: TimelineViewProps) {
   }
 
   const hostMatchesActiveWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.path);
-  const pipelines = snap.pipelines ?? buildLegacyPipelinesFromRows(snap.reviewers ?? [], snap.oracles ?? []);
-  const legacyPipelines = Boolean(snap.legacyPipelines);
+  const pipelines = snap.pipelines ?? [];
   const repos = snap.repos ?? [];
 
   const targetWorktreePath = selectedWorktreePath || (hostMatchesActiveWt ? activeWt!.path : pipelines[0]?.worktreePath ?? null);
@@ -647,7 +639,6 @@ export function TimelineView(props: TimelineViewProps) {
                     step={step}
                     worktreePath={currentPipeline.worktreePath}
                     findings={currentPipeline.findings}
-                    legacyPipelines={legacyPipelines}
                     onJumpStep={onJumpStep}
                   />
                 ) : null}

@@ -72,7 +72,6 @@ describe("Orca plugin visual & UX contracts", () => {
         "timeline_worktree_empty",
         "timeline_project",
         "timeline_host",
-        "timeline_legacy_cli",
         "settings_policy",
         "settings_system",
         "cli_missing",
@@ -131,8 +130,6 @@ const snap = {
   connection: "本机 CLI",
   presence: "online",
   paused: false,
-  reviewers: [],
-  oracles: [],
   pipelines: [
     {
       worktreePath: "/repo",
@@ -172,9 +169,10 @@ const snap = {
     },
   ],
   policy: {
-    source: "default", path: "/repo/policy/default.yaml", enforce: true, reviewerFamily: "prefer_cross",
+    source: "default", path: "/repo/policy/default.yaml", enforce: true,
+    crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
     review: {
-      reviewer_family: "prefer_cross", arbitrate_after: 3, max_rounds: 6,
+      arbitrate_after: 3, max_rounds: 6,
       rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30,
     },
     oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],

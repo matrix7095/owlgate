@@ -2,9 +2,7 @@ export {
   buildOpenCodeGuidancePluginSource,
   inspectOpenCodePluginSource,
   OWLGATE_OPENCODE_PLUGIN_FILENAME,
-  OWLGATE_OPENCODE_PLUGIN_ID,
   OWLGATE_OPENCODE_PLUGIN_MARKER,
-  OWLGATE_OPENCODE_PLUGIN_VERSION,
 } from "./opencode-guidance-plugin.js";
 
 export type GuidanceAgentId = "claude" | "antigravity" | "codex" | "opencode";
@@ -100,9 +98,6 @@ export function normalizeGuidanceAgentId(raw: string): string {
   const lower = raw.trim().toLowerCase();
   return lower === "agy" || lower === "antigravity" ? "antigravity" : lower;
 }
-
-export const agentIdToRemindClient = (agentId: GuidanceAgentId): GuidanceClient =>
-  agentId === "antigravity" ? "agy" : agentId;
 
 export const isPosixSafeLauncherPath = (p: string): boolean => POSIX_SAFE_QUOTED_PATH_RE.test(p);
 
@@ -336,12 +331,6 @@ export function inspectCodexHooks(
   }
   return { installed: matchedEvents === HOOK_EVENT_SPECS.length, slots };
 }
-
-export const mergeCodexHooks = (
-  raw: unknown,
-  platform: string,
-  launcher?: GuidanceHookLauncher,
-): Record<string, unknown> => mergeCodexHooksWithSlots(raw, platform, launcher).next;
 
 export function mergeCodexHooksWithSlots(
   raw: unknown,

@@ -821,7 +821,7 @@ export async function handleOracle(
         promptHash: hashPromptTemplate(template),
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes,
         pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
-        validationContext: { kind: "plan", requireStructuredFindings: true },
+        validationContext: { kind: "plan" },
         hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
         renderSpec: (conclusionPath, retryErrors) =>
           buildOraclePlanSpec({
@@ -897,7 +897,7 @@ export async function handleOracle(
       const softTag = softLanded
         ? `, soft-landed at round ${round}/${planMaxRounds}`
         : `, round ${round}/${planMaxRounds}`;
-      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, legacyPoints: points });
+      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, points });
       const nextHint = !approved
         ? `\nNext: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` ` +
           `(optionally pass \`--note "<rationale>"\`).`

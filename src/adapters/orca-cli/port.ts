@@ -8,8 +8,6 @@ import type {
   OrcaInboxMessage,
   OrcaModelInfo,
   OrcaPort,
-  OrcaReplyMessageRequest,
-  OrcaReplyMessageResult,
   OrcaSendMessageRequest,
   OrcaSendMessageResult,
   OrcaTerminalInfo,
@@ -483,23 +481,6 @@ export class OrcaCliPort implements OrcaPort {
         errorMessage: err instanceof Error ? err.message : String(err),
       };
     }
-  }
-
-  async replyMessage(req: OrcaReplyMessageRequest): Promise<OrcaReplyMessageResult> {
-    return this.parseMessageOutcome(
-      await this.run([
-        "orchestration",
-        "reply",
-        "--id",
-        req.messageId,
-        "--body",
-        req.body,
-        "--run",
-        req.runId,
-        ...(req.fromTerminal ? ["--from", req.fromTerminal] : []),
-        "--json",
-      ]),
-    );
   }
 
   async showTerminal(terminal: string): Promise<OrcaTerminalInfo | null> {

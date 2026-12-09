@@ -5,7 +5,6 @@ import {
   OWLGATE_REVIEW_CONTEXT,
   resolveRepoForgePort,
 } from "../../../adapters/forge/status-port.js";
-import { defaultV1StateDir } from "../../../adapters/sqlite/store.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
 import {
   installPrePushHook,
@@ -301,10 +300,5 @@ export async function handleV1Doctor(
   checks["prePushHook"] = { installed: hookInstalled, path: hookPath };
   if (!hookInstalled) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
 
-  const legacyLedger = join(ctx.stateDir ?? defaultV1StateDir(), "ledger.v1.sqlite");
-  if (existsSync(legacyLedger)) {
-    checks["legacyLedger"] = { exists: true, path: legacyLedger };
-    warnings.push(`旧版台账 ${legacyLedger} 在 v1 中不再读取或迁移，可手动删除。`);
-  }
   return okOutput("doctor", { repoRoot, checks, ok: warnings.length === 0 }, warnings);
 }

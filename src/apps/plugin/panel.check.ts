@@ -7,7 +7,6 @@ import type {
   V1PanelSnapshot,
   WorktreePipelineView,
 } from "./v1-panel-service.js";
-import { buildLegacyPipelinesFromRows } from "../shared/pipeline-view.js";
 
 const SAMPLE_HOSTS: readonly HostOptionView[] = [
   { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
@@ -52,7 +51,6 @@ const SAMPLE_POLICY: PolicySummaryView = {
   source: "default",
   path: "/repo/policy/default.yaml",
   enforce: true,
-  reviewerFamily: "prefer_cross",
   crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
   fieldSources: {
     enforce: "global",
@@ -64,7 +62,6 @@ const SAMPLE_POLICY: PolicySummaryView = {
   },
   hashes: { global: "sha-global-1", repo: null },
   review: {
-    reviewer_family: "prefer_cross",
     arbitrate_after: 3,
     max_rounds: 6,
     rotate_after_rounds: 3,
@@ -373,8 +370,6 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   connection: "本机 CLI",
   presence: "online",
   paused: false,
-  reviewers: [],
-  oracles: [],
   pipelines: SAMPLE_PIPELINES,
   worktreeDiff: {
     worktreePath: "/repo/ratfish",
@@ -385,44 +380,6 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   },
   policy: SAMPLE_POLICY,
   refreshedAt: "2026-12-08T02:30:00.000Z",
-};
-
-const LEGACY_REVIEWERS = [
-  {
-    caseId: "rev-legacy-1",
-    repo: "matrix7095/owlgate",
-    branch: "fix/legacy-cli",
-    worktreePath: "/repo/ratfish",
-    status: "block",
-    verdictLabel: "BLOCK",
-    round: 2,
-    arbitrated: false,
-    sameFamily: false,
-    userSkipped: false,
-    modelLabel: "codex/gpt-6.2-astra",
-    agent: "codex",
-    totalTokens: 1_200_000,
-    durationMs: 95_000,
-    running: false,
-    sessionId: "s-leg-1",
-    terminalHandle: null,
-    startedAt: "2026-12-08T02:10:00.000Z",
-    updatedAt: "2026-12-08T02:11:35.000Z",
-    summary: "存在 1 项待修",
-    openFindings: 1,
-  },
-];
-
-const LEGACY_CLI_SNAPSHOT: V1PanelSnapshot = {
-  ...POPULATED_SNAPSHOT,
-  hostId: "env:Gcp",
-  cliVersion: "1.10.4",
-  cliUpdateAvailable: true,
-  connection: "配对环境 Gcp",
-  reviewers: LEGACY_REVIEWERS,
-  oracles: [],
-  pipelines: buildLegacyPipelinesFromRows(LEGACY_REVIEWERS, []),
-  legacyPipelines: true,
 };
 
 const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
@@ -579,7 +536,6 @@ export default defineCheck({
   ),
   timeline_project: mkScenario({ panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT),
   timeline_host: mkScenario({ panelTab: "timeline", listScope: "host", activeHost: "local" }, POPULATED_SNAPSHOT),
-  timeline_legacy_cli: mkScenario({ panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, LEGACY_CLI_SNAPSHOT),
   settings_policy: mkScenario(
     { panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" },
     { ...POPULATED_SNAPSHOT, policy: REPO_OVERRIDE_POLICY },

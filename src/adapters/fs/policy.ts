@@ -245,10 +245,8 @@ export function parsePolicyOverlayFile(filePath: string, source: "global" | "rep
 export function applyPolicyOverlayLayer(
   acc: Record<string, unknown>,
   fieldSources: Record<string, PolicyLayerSource>,
-  warnings: string[],
   layer: Record<string, unknown>,
   source: PolicyLayerSource,
-  layerPath?: string,
 ): void {
   if (typeof layer["enforce"] === "boolean") {
     acc["enforce"] = layer["enforce"];
@@ -258,23 +256,9 @@ export function applyPolicyOverlayLayer(
   const layerRev = isPlainObj(layer["review"]) ? layer["review"] : undefined;
   const cf = isPlainObj(acc["cross_family"])
     ? { ...acc["cross_family"] }
-    : {
-        reviewer:
-          isPlainObj(acc["review"]) && isValidFamily(acc["review"]["reviewer_family"])
-            ? acc["review"]["reviewer_family"]
-            : "prefer_cross",
-        oracle: "prefer_cross",
-      };
-  const newRevFam = isValidFamily(layerCf?.["reviewer"]) ? layerCf!["reviewer"] : undefined;
-  const oldRevFam = isValidFamily(layerRev?.["reviewer_family"]) ? layerRev!["reviewer_family"] : undefined;
-  if (newRevFam !== undefined && oldRevFam !== undefined && layerPath) {
-    warnings.push(
-      `策略层 ${source}（${layerPath}）同时设置了 cross_family.reviewer 与旧字段 review.reviewer_family，以 cross_family.reviewer 为准。`,
-    );
-  }
-  const effRevFam = newRevFam ?? oldRevFam;
-  if (effRevFam !== undefined) {
-    cf["reviewer"] = effRevFam;
+    : { reviewer: "prefer_cross", oracle: "prefer_cross" };
+  if (isValidFamily(layerCf?.["reviewer"])) {
+    cf["reviewer"] = layerCf!["reviewer"];
     fieldSources["cross_family.reviewer"] = source;
   }
   if (isValidFamily(layerCf?.["oracle"])) {
@@ -291,7 +275,6 @@ export function applyPolicyOverlayLayer(
         fieldSources[`review.${k}`] = source;
       }
     }
-    delete rev["reviewer_family"];
     acc["review"] = rev;
   }
   if (isPlainObj(layer["oracle"])) {
@@ -400,7 +383,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     const gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
     globalHash = gParsed.sha256;
-    applyPolicyOverlayLayer(acc, fieldSources, warnings, gParsed.overlay as Record<string, unknown>, "global", globalPath);
+    applyPolicyOverlayLayer(acc, fieldSources, gParsed.overlay as Record<string, unknown>, "global");
     const afterGlobal = validateOwlGatePolicy(acc);
     if (!afterGlobal.ok) {
       return failLoad(
@@ -448,7 +431,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
       return { ...repoParsed.err, ...(inheritedFromPrimary ? { inheritedFromPrimary: true } : {}) };
     }
     repoHash = repoParsed.sha256;
-    applyPolicyOverlayLayer(acc, fieldSources, warnings, repoParsed.overlay as Record<string, unknown>, "repo", repoPath);
+    applyPolicyOverlayLayer(acc, fieldSources, repoParsed.overlay as Record<string, unknown>, "repo");
     layers = { ...layers, repo: repoPath };
     topSource = "repo";
     topPath = repoPath;

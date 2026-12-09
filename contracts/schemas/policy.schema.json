@@ -49,10 +49,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "reviewer_family": {
-          "type": "string",
-          "enum": ["prefer_cross", "require_cross", "any"]
-        },
         "arbitrate_after": {
           "type": "integer",
           "minimum": 1

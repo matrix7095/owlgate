@@ -41,24 +41,6 @@ export const CLI_COMMANDS: Readonly<
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
-export const REMOVED_COMMAND_HINTS: Readonly<Record<string, string>> = {
-  submit: "owlgate review",
-  "plan-review": "owlgate oracle plan <file>",
-  decision: "owlgate oracle decide <file>",
-  show: "owlgate why <sha|case_id>",
-  dismiss: 'owlgate review --skip --reason "<原因>"',
-  "verify-push": "owlgate check-push --stdin",
-  attest: "owlgate review",
-  merge: "请在代码平台（GitHub/GitLab/Gitea）直接合并 PR（v1 不接管合并）",
-  audit: "owlgate status",
-  ketchup: "owlgate report --since <iso>",
-  trail: "owlgate report --since <iso>",
-  insights: "owlgate report --since <iso>",
-  key: "owlgate init（v1 已取消本地签名密钥，改用平台 owlgate/review 必需状态检查）",
-  forge: "owlgate init",
-  self: "npm update -g owlgate",
-};
-
 export interface CliExecutionResult {
   readonly exitCode: number;
   readonly output: CliOutput;
@@ -119,18 +101,9 @@ export async function dispatchCli(
     if (handler) {
       res = await handler();
     } else {
-      const replacement = Object.hasOwn(REMOVED_COMMAND_HINTS, command)
-        ? REMOVED_COMMAND_HINTS[command]
-        : undefined;
-      if (replacement) {
-        const msg = `未知命令 "${command}"（已在 v1 移除）。请改用：${replacement}`;
-        const errRes = errorOutput(command, "UNKNOWN_COMMAND", msg, 1, replacement);
-        res = { ...errRes, plainText: `${msg}\n` };
-      } else {
-        const msg = `未知命令 "${command}"。`;
-        const errRes = errorOutput(command || "unknown", "UNKNOWN_COMMAND", msg, 1, "owlgate help --json");
-        res = { ...errRes, plainText: `${msg} 请运行 \`owlgate help\` 查看 v1 命令列表。\n` };
-      }
+      const msg = `未知命令 "${command}"。`;
+      const errRes = errorOutput(command || "unknown", "UNKNOWN_COMMAND", msg, 1, "owlgate help --json");
+      res = { ...errRes, plainText: `${msg} 请运行 \`owlgate help\` 查看命令列表。\n` };
     }
     return {
       exitCode: res.exitCode,

@@ -9496,9 +9496,6 @@ var SqliteV1Store = class {
   setSetting(key, value) {
     this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
-  deleteSetting(key) {
-    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
-  }
   close() {
     this.db.close();
   }
@@ -10831,7 +10828,7 @@ function validate10(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateOwlGatePolicyOverlay = validate12;
-var schema15 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
+var schema15 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
 var schema16 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
 var schema20 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
 var schema21 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
@@ -11750,7 +11747,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
       let data18 = data.review;
       if (data18 && typeof data18 == "object" && !Array.isArray(data18)) {
         for (const key5 in data18) {
-          if (!(key5 === "reviewer_family" || key5 === "arbitrate_after" || key5 === "max_rounds" || key5 === "rotate_after_rounds" || key5 === "rotate_after_tokens" || key5 === "timeout_minutes")) {
+          if (!(key5 === "arbitrate_after" || key5 === "max_rounds" || key5 === "rotate_after_rounds" || key5 === "rotate_after_tokens" || key5 === "timeout_minutes")) {
             const err35 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key5 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
               vErrors = [err35];
@@ -11760,10 +11757,10 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
         }
-        if (data18.reviewer_family !== void 0) {
-          let data19 = data18.reviewer_family;
-          if (typeof data19 !== "string") {
-            const err36 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        if (data18.arbitrate_after !== void 0) {
+          let data19 = data18.arbitrate_after;
+          if (!(typeof data19 == "number" && (!(data19 % 1) && !isNaN(data19)) && isFinite(data19))) {
+            const err36 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err36];
             } else {
@@ -11771,20 +11768,22 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
             errors++;
           }
-          if (!(data19 === "prefer_cross" || data19 === "require_cross" || data19 === "any")) {
-            const err37 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema15.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
-            if (vErrors === null) {
-              vErrors = [err37];
-            } else {
-              vErrors.push(err37);
+          if (typeof data19 == "number" && isFinite(data19)) {
+            if (data19 < 1 || isNaN(data19)) {
+              const err37 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err37];
+              } else {
+                vErrors.push(err37);
+              }
+              errors++;
             }
-            errors++;
           }
         }
-        if (data18.arbitrate_after !== void 0) {
-          let data20 = data18.arbitrate_after;
+        if (data18.max_rounds !== void 0) {
+          let data20 = data18.max_rounds;
           if (!(typeof data20 == "number" && (!(data20 % 1) && !isNaN(data20)) && isFinite(data20))) {
-            const err38 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err38 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err38];
             } else {
@@ -11794,7 +11793,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data20 == "number" && isFinite(data20)) {
             if (data20 < 1 || isNaN(data20)) {
-              const err39 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err39 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err39];
               } else {
@@ -11804,10 +11803,10 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.max_rounds !== void 0) {
-          let data21 = data18.max_rounds;
+        if (data18.rotate_after_rounds !== void 0) {
+          let data21 = data18.rotate_after_rounds;
           if (!(typeof data21 == "number" && (!(data21 % 1) && !isNaN(data21)) && isFinite(data21))) {
-            const err40 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err40 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err40];
             } else {
@@ -11817,7 +11816,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data21 == "number" && isFinite(data21)) {
             if (data21 < 1 || isNaN(data21)) {
-              const err41 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err41 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err41];
               } else {
@@ -11827,10 +11826,10 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.rotate_after_rounds !== void 0) {
-          let data22 = data18.rotate_after_rounds;
+        if (data18.rotate_after_tokens !== void 0) {
+          let data22 = data18.rotate_after_tokens;
           if (!(typeof data22 == "number" && (!(data22 % 1) && !isNaN(data22)) && isFinite(data22))) {
-            const err42 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err42 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err42];
             } else {
@@ -11840,7 +11839,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data22 == "number" && isFinite(data22)) {
             if (data22 < 1 || isNaN(data22)) {
-              const err43 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err43 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err43];
               } else {
@@ -11850,10 +11849,10 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.rotate_after_tokens !== void 0) {
-          let data23 = data18.rotate_after_tokens;
+        if (data18.timeout_minutes !== void 0) {
+          let data23 = data18.timeout_minutes;
           if (!(typeof data23 == "number" && (!(data23 % 1) && !isNaN(data23)) && isFinite(data23))) {
-            const err44 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err44 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err44];
             } else {
@@ -11863,7 +11862,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data23 == "number" && isFinite(data23)) {
             if (data23 < 1 || isNaN(data23)) {
-              const err45 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err45 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err45];
               } else {
@@ -11873,78 +11872,84 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.timeout_minutes !== void 0) {
-          let data24 = data18.timeout_minutes;
-          if (!(typeof data24 == "number" && (!(data24 % 1) && !isNaN(data24)) && isFinite(data24))) {
-            const err46 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
-            if (vErrors === null) {
-              vErrors = [err46];
-            } else {
-              vErrors.push(err46);
-            }
-            errors++;
-          }
-          if (typeof data24 == "number" && isFinite(data24)) {
-            if (data24 < 1 || isNaN(data24)) {
-              const err47 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
-              if (vErrors === null) {
-                vErrors = [err47];
-              } else {
-                vErrors.push(err47);
-              }
-              errors++;
-            }
-          }
-        }
       } else {
-        const err48 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err46 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err48];
+          vErrors = [err46];
         } else {
-          vErrors.push(err48);
+          vErrors.push(err46);
         }
         errors++;
       }
     }
     if (data.oracle !== void 0) {
-      let data25 = data.oracle;
-      if (data25 && typeof data25 == "object" && !Array.isArray(data25)) {
-        for (const key6 in data25) {
+      let data24 = data.oracle;
+      if (data24 && typeof data24 == "object" && !Array.isArray(data24)) {
+        for (const key6 in data24) {
           if (!(key6 === "plan_max_rounds")) {
-            const err49 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
+            const err47 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
-              vErrors = [err49];
+              vErrors = [err47];
             } else {
-              vErrors.push(err49);
+              vErrors.push(err47);
             }
             errors++;
           }
         }
-        if (data25.plan_max_rounds !== void 0) {
-          let data26 = data25.plan_max_rounds;
-          if (!(typeof data26 == "number" && (!(data26 % 1) && !isNaN(data26)) && isFinite(data26))) {
-            const err50 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+        if (data24.plan_max_rounds !== void 0) {
+          let data25 = data24.plan_max_rounds;
+          if (!(typeof data25 == "number" && (!(data25 % 1) && !isNaN(data25)) && isFinite(data25))) {
+            const err48 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
-              vErrors = [err50];
+              vErrors = [err48];
             } else {
-              vErrors.push(err50);
+              vErrors.push(err48);
             }
             errors++;
           }
-          if (typeof data26 == "number" && isFinite(data26)) {
-            if (data26 < 1 || isNaN(data26)) {
-              const err51 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+          if (typeof data25 == "number" && isFinite(data25)) {
+            if (data25 < 1 || isNaN(data25)) {
+              const err49 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
-                vErrors = [err51];
+                vErrors = [err49];
               } else {
-                vErrors.push(err51);
+                vErrors.push(err49);
               }
               errors++;
             }
           }
         }
       } else {
-        const err52 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err50 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err50];
+        } else {
+          vErrors.push(err50);
+        }
+        errors++;
+      }
+    }
+    if (data.rules !== void 0) {
+      let data26 = data.rules;
+      if (Array.isArray(data26)) {
+        if (data26.length < 1) {
+          const err51 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+          if (vErrors === null) {
+            vErrors = [err51];
+          } else {
+            vErrors.push(err51);
+          }
+          errors++;
+        }
+        const len2 = data26.length;
+        for (let i2 = 0; i2 < len2; i2++) {
+          if (!validate13(data26[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data26, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate13.errors : vErrors.concat(validate13.errors);
+            errors = vErrors.length;
+          }
+        }
+      } else {
+        const err52 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
           vErrors = [err52];
         } else {
@@ -11953,41 +11958,12 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
     }
-    if (data.rules !== void 0) {
-      let data27 = data.rules;
-      if (Array.isArray(data27)) {
-        if (data27.length < 1) {
-          const err53 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
-          if (vErrors === null) {
-            vErrors = [err53];
-          } else {
-            vErrors.push(err53);
-          }
-          errors++;
-        }
-        const len2 = data27.length;
-        for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate13(data27[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data27, parentDataProperty: i2, rootData })) {
-            vErrors = vErrors === null ? validate13.errors : vErrors.concat(validate13.errors);
-            errors = vErrors.length;
-          }
-        }
-      } else {
-        const err54 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
-        if (vErrors === null) {
-          vErrors = [err54];
-        } else {
-          vErrors.push(err54);
-        }
-        errors++;
-      }
-    }
   } else {
-    const err55 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err53 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err55];
+      vErrors = [err53];
     } else {
-      vErrors.push(err55);
+      vErrors.push(err53);
     }
     errors++;
   }
@@ -11995,7 +11971,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateOwlGatePolicy = validate19;
-var schema24 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "reviewer_family": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
+var schema24 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
 var schema25 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
 var schema29 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
 var schema30 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
@@ -12958,7 +12934,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
       let data18 = data.review;
       if (data18 && typeof data18 == "object" && !Array.isArray(data18)) {
         for (const key5 in data18) {
-          if (!(key5 === "reviewer_family" || key5 === "arbitrate_after" || key5 === "max_rounds" || key5 === "rotate_after_rounds" || key5 === "rotate_after_tokens" || key5 === "timeout_minutes")) {
+          if (!(key5 === "arbitrate_after" || key5 === "max_rounds" || key5 === "rotate_after_rounds" || key5 === "rotate_after_tokens" || key5 === "timeout_minutes")) {
             const err40 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key5 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
               vErrors = [err40];
@@ -12968,10 +12944,10 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
         }
-        if (data18.reviewer_family !== void 0) {
-          let data19 = data18.reviewer_family;
-          if (typeof data19 !== "string") {
-            const err41 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        if (data18.arbitrate_after !== void 0) {
+          let data19 = data18.arbitrate_after;
+          if (!(typeof data19 == "number" && (!(data19 % 1) && !isNaN(data19)) && isFinite(data19))) {
+            const err41 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err41];
             } else {
@@ -12979,20 +12955,22 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             }
             errors++;
           }
-          if (!(data19 === "prefer_cross" || data19 === "require_cross" || data19 === "any")) {
-            const err42 = { instancePath: instancePath + "/review/reviewer_family", schemaPath: "#/properties/review/properties/reviewer_family/enum", keyword: "enum", params: { allowedValues: schema24.properties.review.properties.reviewer_family.enum }, message: "must be equal to one of the allowed values" };
-            if (vErrors === null) {
-              vErrors = [err42];
-            } else {
-              vErrors.push(err42);
+          if (typeof data19 == "number" && isFinite(data19)) {
+            if (data19 < 1 || isNaN(data19)) {
+              const err42 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              if (vErrors === null) {
+                vErrors = [err42];
+              } else {
+                vErrors.push(err42);
+              }
+              errors++;
             }
-            errors++;
           }
         }
-        if (data18.arbitrate_after !== void 0) {
-          let data20 = data18.arbitrate_after;
+        if (data18.max_rounds !== void 0) {
+          let data20 = data18.max_rounds;
           if (!(typeof data20 == "number" && (!(data20 % 1) && !isNaN(data20)) && isFinite(data20))) {
-            const err43 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err43 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err43];
             } else {
@@ -13002,7 +12980,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data20 == "number" && isFinite(data20)) {
             if (data20 < 1 || isNaN(data20)) {
-              const err44 = { instancePath: instancePath + "/review/arbitrate_after", schemaPath: "#/properties/review/properties/arbitrate_after/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err44 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err44];
               } else {
@@ -13012,10 +12990,10 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.max_rounds !== void 0) {
-          let data21 = data18.max_rounds;
+        if (data18.rotate_after_rounds !== void 0) {
+          let data21 = data18.rotate_after_rounds;
           if (!(typeof data21 == "number" && (!(data21 % 1) && !isNaN(data21)) && isFinite(data21))) {
-            const err45 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err45 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err45];
             } else {
@@ -13025,7 +13003,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data21 == "number" && isFinite(data21)) {
             if (data21 < 1 || isNaN(data21)) {
-              const err46 = { instancePath: instancePath + "/review/max_rounds", schemaPath: "#/properties/review/properties/max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err46 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err46];
               } else {
@@ -13035,10 +13013,10 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.rotate_after_rounds !== void 0) {
-          let data22 = data18.rotate_after_rounds;
+        if (data18.rotate_after_tokens !== void 0) {
+          let data22 = data18.rotate_after_tokens;
           if (!(typeof data22 == "number" && (!(data22 % 1) && !isNaN(data22)) && isFinite(data22))) {
-            const err47 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err47 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err47];
             } else {
@@ -13048,7 +13026,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data22 == "number" && isFinite(data22)) {
             if (data22 < 1 || isNaN(data22)) {
-              const err48 = { instancePath: instancePath + "/review/rotate_after_rounds", schemaPath: "#/properties/review/properties/rotate_after_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err48 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err48];
               } else {
@@ -13058,10 +13036,10 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.rotate_after_tokens !== void 0) {
-          let data23 = data18.rotate_after_tokens;
+        if (data18.timeout_minutes !== void 0) {
+          let data23 = data18.timeout_minutes;
           if (!(typeof data23 == "number" && (!(data23 % 1) && !isNaN(data23)) && isFinite(data23))) {
-            const err49 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+            const err49 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
               vErrors = [err49];
             } else {
@@ -13071,7 +13049,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
           }
           if (typeof data23 == "number" && isFinite(data23)) {
             if (data23 < 1 || isNaN(data23)) {
-              const err50 = { instancePath: instancePath + "/review/rotate_after_tokens", schemaPath: "#/properties/review/properties/rotate_after_tokens/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+              const err50 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
                 vErrors = [err50];
               } else {
@@ -13081,78 +13059,84 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             }
           }
         }
-        if (data18.timeout_minutes !== void 0) {
-          let data24 = data18.timeout_minutes;
-          if (!(typeof data24 == "number" && (!(data24 % 1) && !isNaN(data24)) && isFinite(data24))) {
-            const err51 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
-            if (vErrors === null) {
-              vErrors = [err51];
-            } else {
-              vErrors.push(err51);
-            }
-            errors++;
-          }
-          if (typeof data24 == "number" && isFinite(data24)) {
-            if (data24 < 1 || isNaN(data24)) {
-              const err52 = { instancePath: instancePath + "/review/timeout_minutes", schemaPath: "#/properties/review/properties/timeout_minutes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
-              if (vErrors === null) {
-                vErrors = [err52];
-              } else {
-                vErrors.push(err52);
-              }
-              errors++;
-            }
-          }
-        }
       } else {
-        const err53 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err51 = { instancePath: instancePath + "/review", schemaPath: "#/properties/review/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err53];
+          vErrors = [err51];
         } else {
-          vErrors.push(err53);
+          vErrors.push(err51);
         }
         errors++;
       }
     }
     if (data.oracle !== void 0) {
-      let data25 = data.oracle;
-      if (data25 && typeof data25 == "object" && !Array.isArray(data25)) {
-        for (const key6 in data25) {
+      let data24 = data.oracle;
+      if (data24 && typeof data24 == "object" && !Array.isArray(data24)) {
+        for (const key6 in data24) {
           if (!(key6 === "plan_max_rounds")) {
-            const err54 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
+            const err52 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
-              vErrors = [err54];
+              vErrors = [err52];
             } else {
-              vErrors.push(err54);
+              vErrors.push(err52);
             }
             errors++;
           }
         }
-        if (data25.plan_max_rounds !== void 0) {
-          let data26 = data25.plan_max_rounds;
-          if (!(typeof data26 == "number" && (!(data26 % 1) && !isNaN(data26)) && isFinite(data26))) {
-            const err55 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+        if (data24.plan_max_rounds !== void 0) {
+          let data25 = data24.plan_max_rounds;
+          if (!(typeof data25 == "number" && (!(data25 % 1) && !isNaN(data25)) && isFinite(data25))) {
+            const err53 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
             if (vErrors === null) {
-              vErrors = [err55];
+              vErrors = [err53];
             } else {
-              vErrors.push(err55);
+              vErrors.push(err53);
             }
             errors++;
           }
-          if (typeof data26 == "number" && isFinite(data26)) {
-            if (data26 < 1 || isNaN(data26)) {
-              const err56 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
+          if (typeof data25 == "number" && isFinite(data25)) {
+            if (data25 < 1 || isNaN(data25)) {
+              const err54 = { instancePath: instancePath + "/oracle/plan_max_rounds", schemaPath: "#/properties/oracle/properties/plan_max_rounds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 1 }, message: "must be >= 1" };
               if (vErrors === null) {
-                vErrors = [err56];
+                vErrors = [err54];
               } else {
-                vErrors.push(err56);
+                vErrors.push(err54);
               }
               errors++;
             }
           }
         }
       } else {
-        const err57 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err55 = { instancePath: instancePath + "/oracle", schemaPath: "#/properties/oracle/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err55];
+        } else {
+          vErrors.push(err55);
+        }
+        errors++;
+      }
+    }
+    if (data.rules !== void 0) {
+      let data26 = data.rules;
+      if (Array.isArray(data26)) {
+        if (data26.length < 1) {
+          const err56 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+          if (vErrors === null) {
+            vErrors = [err56];
+          } else {
+            vErrors.push(err56);
+          }
+          errors++;
+        }
+        const len2 = data26.length;
+        for (let i2 = 0; i2 < len2; i2++) {
+          if (!validate20(data26[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data26, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
+            errors = vErrors.length;
+          }
+        }
+      } else {
+        const err57 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
           vErrors = [err57];
         } else {
@@ -13161,41 +13145,12 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
     }
-    if (data.rules !== void 0) {
-      let data27 = data.rules;
-      if (Array.isArray(data27)) {
-        if (data27.length < 1) {
-          const err58 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
-          if (vErrors === null) {
-            vErrors = [err58];
-          } else {
-            vErrors.push(err58);
-          }
-          errors++;
-        }
-        const len2 = data27.length;
-        for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate20(data27[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data27, parentDataProperty: i2, rootData })) {
-            vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
-            errors = vErrors.length;
-          }
-        }
-      } else {
-        const err59 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
-        if (vErrors === null) {
-          vErrors = [err59];
-        } else {
-          vErrors.push(err59);
-        }
-        errors++;
-      }
-    }
   } else {
-    const err60 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err58 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err60];
+      vErrors = [err58];
     } else {
-      vErrors.push(err60);
+      vErrors.push(err58);
     }
     errors++;
   }
@@ -13411,7 +13366,6 @@ var DEFAULT_CROSS_FAMILY_CONFIG = {
   oracle: "prefer_cross"
 };
 var DEFAULT_REVIEW_CONFIG = {
-  reviewer_family: "prefer_cross",
   arbitrate_after: 3,
   max_rounds: 6,
   rotate_after_rounds: 3,
@@ -13419,13 +13373,12 @@ var DEFAULT_REVIEW_CONFIG = {
   timeout_minutes: 30
 };
 var resolveCrossFamilyConfig = (policy) => ({
-  reviewer: policy.cross_family?.reviewer ?? policy.review?.reviewer_family ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
+  reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
   oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle
 });
 var resolveReviewConfig = (policy) => {
   const r = policy.review;
   return {
-    reviewer_family: resolveCrossFamilyConfig(policy).reviewer,
     arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
     max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
     rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
@@ -13574,7 +13527,7 @@ function decide(policy, input, glob) {
     case "human":
       return { action: "human", reason: baseReason, ruleIndex };
     case "review": {
-      const cfg = resolveReviewConfig(policy);
+      const reviewerMode = resolveCrossFamilyConfig(policy).reviewer;
       const candidates = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
       const noModel = (detail) => ({
         action: "no_model",
@@ -13599,13 +13552,13 @@ function decide(policy, input, glob) {
         const p = pick(null);
         return p ? reviewPick(p, null, `\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${p.agent}/${p.model}`) : noModel("\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u4E14\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B");
       }
-      if (cfg.reviewer_family === "any") {
+      if (reviewerMode === "any") {
         const p = pick(null);
-        return p ? reviewPick(p, isProvenCrossFamily(authorFamily, p.family), `reviewer_family=any\uFF0C\u9009\u7528 ${p.agent}/${p.model}`) : noModel("\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B");
+        return p ? reviewPick(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any\uFF0C\u9009\u7528 ${p.agent}/${p.model}`) : noModel("\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B");
       }
       const crossPick = pick(authorFamily);
-      if (cfg.reviewer_family === "require_cross") {
-        return crossPick ? reviewPick(crossPick, true, `\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`) : noModel(`reviewer_family=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09`);
+      if (reviewerMode === "require_cross") {
+        return crossPick ? reviewPick(crossPick, true, `\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`) : noModel(`cross_family.reviewer=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09`);
       }
       if (crossPick) return reviewPick(crossPick, true, `\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`);
       const samePick = pick(null);
@@ -13707,11 +13660,7 @@ function detectPolicyRelaxation(diff, glob) {
     reasons.push("gate-relaxation: enforce disabled (true -> false)");
   }
   const familyChecks = [
-    [
-      "reviewer",
-      diff.previous.cross_family?.reviewer ?? diff.previous.review?.reviewer_family ?? "prefer_cross",
-      diff.next.cross_family?.reviewer ?? diff.next.review?.reviewer_family ?? "prefer_cross"
-    ],
+    ["reviewer", diff.previous.cross_family?.reviewer ?? "prefer_cross", diff.next.cross_family?.reviewer ?? "prefer_cross"],
     ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"]
   ];
   for (const [role, prevFam, nextFam] of familyChecks) {
@@ -13917,14 +13866,9 @@ var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin"]);
 function parseCliArgs(argv) {
   const positionals = [];
   const flags = /* @__PURE__ */ new Map();
-  let framed = false;
   let json = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
-    if (token === "--frame") {
-      framed = true;
-      continue;
-    }
     if (token === "--json") {
       json = true;
       continue;
@@ -13947,21 +13891,20 @@ function parseCliArgs(argv) {
     }
     positionals.push(token);
   }
-  return { positionals, flags, framed, json };
+  return { positionals, flags, json };
 }
 function stringFlag(flags, name) {
   const val = flags.get(name);
   return typeof val === "string" ? val : void 0;
 }
-function okOutput(command, data, warnings, nextCursor) {
+function okOutput(command, data, warnings) {
   const payload = {
     schema_version: 1,
     ok: true,
     command,
     protocol_version: PROTOCOL_VERSION,
     data,
-    ...warnings && warnings.length > 0 ? { warnings: [...warnings] } : {},
-    ...nextCursor ? { next_cursor: nextCursor } : {}
+    ...warnings && warnings.length > 0 ? { warnings: [...warnings] } : {}
   };
   const checked = validateCliOutput2(payload);
   if (!checked.ok) {
@@ -15084,7 +15027,7 @@ function resolveEffectiveRepoPolicyRoot(repoRoot) {
   return resolvePrimaryRepoRoot(repoRoot) ?? repoRoot;
 }
 var resolveEffectiveRepoPolicyPath = (repoRoot) => join6(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
-var getEmbeddedDefaultPolicyRaw = () => true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\nreview:\n  reviewer_family: prefer_cross\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
+var getEmbeddedDefaultPolicyRaw = () => true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
 function resolveGlobalPolicyPath(env, platform = process.platform) {
   const active = env ?? process.env;
   const override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
@@ -15169,27 +15112,16 @@ function parsePolicyOverlayFile(filePath, source) {
   const y = readYaml(filePath, source);
   return y.ok ? validateParsedOverlay(y.parsed, y.sha256, filePath, source) : y;
 }
-function applyPolicyOverlayLayer(acc, fieldSources, warnings, layer, source, layerPath) {
+function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
   if (typeof layer["enforce"] === "boolean") {
     acc["enforce"] = layer["enforce"];
     fieldSources["enforce"] = source;
   }
   const layerCf = isPlainObj(layer["cross_family"]) ? layer["cross_family"] : void 0;
   const layerRev = isPlainObj(layer["review"]) ? layer["review"] : void 0;
-  const cf = isPlainObj(acc["cross_family"]) ? { ...acc["cross_family"] } : {
-    reviewer: isPlainObj(acc["review"]) && isValidFamily(acc["review"]["reviewer_family"]) ? acc["review"]["reviewer_family"] : "prefer_cross",
-    oracle: "prefer_cross"
-  };
-  const newRevFam = isValidFamily(layerCf?.["reviewer"]) ? layerCf["reviewer"] : void 0;
-  const oldRevFam = isValidFamily(layerRev?.["reviewer_family"]) ? layerRev["reviewer_family"] : void 0;
-  if (newRevFam !== void 0 && oldRevFam !== void 0 && layerPath) {
-    warnings.push(
-      `\u7B56\u7565\u5C42 ${source}\uFF08${layerPath}\uFF09\u540C\u65F6\u8BBE\u7F6E\u4E86 cross_family.reviewer \u4E0E\u65E7\u5B57\u6BB5 review.reviewer_family\uFF0C\u4EE5 cross_family.reviewer \u4E3A\u51C6\u3002`
-    );
-  }
-  const effRevFam = newRevFam ?? oldRevFam;
-  if (effRevFam !== void 0) {
-    cf["reviewer"] = effRevFam;
+  const cf = isPlainObj(acc["cross_family"]) ? { ...acc["cross_family"] } : { reviewer: "prefer_cross", oracle: "prefer_cross" };
+  if (isValidFamily(layerCf?.["reviewer"])) {
+    cf["reviewer"] = layerCf["reviewer"];
     fieldSources["cross_family.reviewer"] = source;
   }
   if (isValidFamily(layerCf?.["oracle"])) {
@@ -15205,7 +15137,6 @@ function applyPolicyOverlayLayer(acc, fieldSources, warnings, layer, source, lay
         fieldSources[`review.${k}`] = source;
       }
     }
-    delete rev["reviewer_family"];
     acc["review"] = rev;
   }
   if (isPlainObj(layer["oracle"])) {
@@ -15305,7 +15236,7 @@ function loadPolicy(repoRoot, options) {
     const gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
     globalHash = gParsed.sha256;
-    applyPolicyOverlayLayer(acc, fieldSources, warnings, gParsed.overlay, "global", globalPath);
+    applyPolicyOverlayLayer(acc, fieldSources, gParsed.overlay, "global");
     const afterGlobal = validateOwlGatePolicy2(acc);
     if (!afterGlobal.ok) {
       return failLoad(
@@ -15352,7 +15283,7 @@ function loadPolicy(repoRoot, options) {
       return { ...repoParsed.err, ...inheritedFromPrimary ? { inheritedFromPrimary: true } : {} };
     }
     repoHash = repoParsed.sha256;
-    applyPolicyOverlayLayer(acc, fieldSources, warnings, repoParsed.overlay, "repo", repoPath);
+    applyPolicyOverlayLayer(acc, fieldSources, repoParsed.overlay, "repo");
     layers = { ...layers, repo: repoPath };
     topSource = "repo";
     topPath = repoPath;
@@ -16181,13 +16112,7 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
 }
 function normalizeWrittenLayer(obj) {
   const next = structuredClone(obj);
-  if (isPlainObject2(next["review"]) && next["review"]["reviewer_family"] !== void 0) {
-    const cf = isPlainObject2(next["cross_family"]) ? { ...next["cross_family"] } : {};
-    if (cf["reviewer"] === void 0) cf["reviewer"] = next["review"]["reviewer_family"];
-    next["cross_family"] = cf;
-    delete next["review"]["reviewer_family"];
-  }
-  for (const k of ["cross_family", "roles", "review"]) {
+  for (const k of ["cross_family", "roles", "review", "oracle"]) {
     if (isPlainObject2(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   }
   if (next["version"] === void 0) next["version"] = 1;
@@ -16351,13 +16276,6 @@ function applyPolicyPatch(input) {
     mergeSection("roles");
     mergeSection("review");
     mergeSection("oracle");
-    const patchCf = isPlainObject2(patch["cross_family"]) ? patch["cross_family"] : void 0;
-    if (isPlainObject2(patch["review"]) && patch["review"]["reviewer_family"] !== void 0 && patchCf?.["reviewer"] === void 0) {
-      const cf = isPlainObject2(next["cross_family"]) ? { ...next["cross_family"] } : {};
-      cf["reviewer"] = patch["review"]["reviewer_family"];
-      next["cross_family"] = cf;
-      delete next["review"]["reviewer_family"];
-    }
     return null;
   });
 }
@@ -16367,9 +16285,6 @@ function unsetPolicyKeys(input) {
     if (loaded.hash !== null) {
       for (const key of input.keys) {
         if (deleteNested(next, key)) deleted = true;
-        if ((key === "cross_family.reviewer" || key === "review.reviewer_family") && (deleteNested(next, "cross_family.reviewer") || deleteNested(next, "review.reviewer_family"))) {
-          deleted = true;
-        }
       }
     }
     if (loaded.hash === null || !deleted) {
@@ -16388,7 +16303,7 @@ function unsetPolicyKeys(input) {
   });
 }
 var PROMOTABLE_CONTAINER_CHILDREN = {
-  review: [...REVIEW_SCALAR_KEYS, "reviewer_family"],
+  review: [...REVIEW_SCALAR_KEYS],
   oracle: [...ORACLE_SCALAR_KEYS],
   cross_family: ["reviewer", "oracle"],
   roles: ["oracle", "reviewer"]
@@ -16420,35 +16335,27 @@ function promotePolicyKeys(input) {
     const nextGlobal = structuredClone(globalLoaded.data);
     const nextRepo = structuredClone(repoLoaded.data);
     const promoted = [];
-    const promoteSingleKey = (key, allowAliasLookup = true) => {
+    const promoteSingleKey = (key) => {
       if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
         const container = getNested(repoLoaded.data, key);
         if (!isPlainObject2(container)) return null;
-        const hasCanonicalRev = getNested(repoLoaded.data, "cross_family.reviewer") !== void 0;
         for (const child of PROMOTABLE_CONTAINER_CHILDREN[key]) {
           if (!Object.hasOwn(container, child)) continue;
-          if (key === "review" && child === "reviewer_family" && hasCanonicalRev) continue;
-          const childErr = promoteSingleKey(`${key}.${child}`, false);
+          const childErr = promoteSingleKey(`${key}.${child}`);
           if (childErr) return childErr;
         }
         return null;
       }
-      const isRevFam = key === "cross_family.reviewer" || key === "review.reviewer_family";
-      const val = isRevFam && allowAliasLookup ? getNested(repoLoaded.data, "cross_family.reviewer") ?? getNested(repoLoaded.data, "review.reviewer_family") : getNested(repoLoaded.data, key);
+      const val = getNested(repoLoaded.data, key);
       if (val === void 0) return null;
       if (isPlainObject2(val)) {
         return fail("INVALID_POLICY_VALUE", `Cannot promote container key "${key}" directly; specify concrete leaf keys.`);
       }
-      const canonical = isRevFam ? "cross_family.reviewer" : key;
-      if (!promoted.includes(canonical)) {
-        if (!setNested(nextGlobal, canonical, val)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`);
-        promoted.push(canonical);
+      if (!promoted.includes(key)) {
+        if (!setNested(nextGlobal, key, val)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`);
+        promoted.push(key);
       }
       deleteNested(nextRepo, key);
-      if (isRevFam) {
-        deleteNested(nextRepo, "cross_family.reviewer");
-        deleteNested(nextRepo, "review.reviewer_family");
-      }
       return null;
     };
     for (const key of input.keys) {
@@ -17186,8 +17093,6 @@ var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeou
 var UNIX_SHIM_MARKER = "# owlgate-plugin-shim";
 var WIN_SHIM_MARKER = "rem owlgate-plugin-shim";
 var SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-var LEGACY_WIN_LOCAL_SHIM_CMD_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
-var LEGACY_WIN_REMOTE_SHIM_CMD_RE = /^node\s+"([^"]+)"\s+%\*$/i;
 var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 var BUNDLED_CLI_REQUIRED_FILES = [
   "bin/owlgate.mjs",
@@ -17403,28 +17308,12 @@ function hasExactShimMarkerLine(content, marker, caseInsensitive = false) {
   const expected = caseInsensitive ? marker.toLowerCase() : marker;
   return content.split(/\r?\n/).some((line) => (caseInsensitive ? line.trim().toLowerCase() : line.trim()) === expected);
 }
-function isLegacyManagedWindowsShim(content, opts = {}) {
-  const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (lines.length === 4 && lines[0].toLowerCase() === "@echo off" && lines[1].toLowerCase() === "setlocal" && lines[2] === 'set "ELECTRON_RUN_AS_NODE=1"') {
-    const target = LEGACY_WIN_LOCAL_SHIM_CMD_RE.exec(lines[3])?.[2];
-    if (target && (ORCA_PLUGINS_DIR_RE.test(target) || opts.expectedLocalEntry && normalizeWinPath(target) === normalizeWinPath(opts.expectedLocalEntry))) {
-      return true;
-    }
-  }
-  if (lines.length === 2 && lines[0].toLowerCase() === "@echo off" && opts.expectedRemoteEntry) {
-    const target = LEGACY_WIN_REMOTE_SHIM_CMD_RE.exec(lines[1])?.[1];
-    if (target && !target.includes("%") && normalizeWinPath(target) === normalizeWinPath(opts.expectedRemoteEntry)) {
-      return true;
-    }
-  }
-  return false;
-}
-function inspectExistingShim(shimPath, platform, winOpts = {}) {
+function inspectExistingShim(shimPath, platform) {
   try {
     const st = lstatSync(shimPath);
     if (st.isSymbolicLink() || !st.isFile()) return { exists: true, managed: false };
     const content = readFileSync8(shimPath, "utf8");
-    const managed = platform === "win32" ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true) || isLegacyManagedWindowsShim(content, winOpts) : hasExactShimMarkerLine(content, UNIX_SHIM_MARKER, false);
+    const managed = platform === "win32" ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true) : hasExactShimMarkerLine(content, UNIX_SHIM_MARKER, false);
     return { exists: true, managed, content };
   } catch (err) {
     return err?.code === "ENOENT" ? { exists: false, managed: true } : { exists: true, managed: false };
@@ -17438,11 +17327,7 @@ function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir =
     const binDir = isWin ? join10(process.env["LOCALAPPDATA"] ?? join10(homeDir, "AppData", "Local"), "owlgate") : join10(homeDir, ".local", "bin");
     mkdirSync6(binDir, { recursive: true });
     const shimPath = join10(binDir, isWin ? "owlgate.cmd" : "owlgate");
-    const existing = inspectExistingShim(
-      shimPath,
-      isWin ? "win32" : "unix",
-      isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join10(binDir, "bin", "owlgate.mjs") } : {}
-    );
+    const existing = inspectExistingShim(shimPath, isWin ? "win32" : "unix");
     if (existing.exists && !existing.managed) return { installedPath: shimPath, created: false, preserved: true };
     const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
     const desired = isWin ? `@echo off\r
@@ -17499,11 +17384,7 @@ function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDi
   const isWin = platform === "win32";
   const binDir = isWin ? join10(process.env["LOCALAPPDATA"] ?? join10(homeDir, "AppData", "Local"), "owlgate") : join10(homeDir, ".local", "bin");
   const shimPath = join10(binDir, isWin ? "owlgate.cmd" : "owlgate");
-  const existing = inspectExistingShim(
-    shimPath,
-    isWin ? "win32" : "unix",
-    isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join10(binDir, "bin", "owlgate.mjs") } : {}
-  );
+  const existing = inspectExistingShim(shimPath, isWin ? "win32" : "unix");
   if (!existing.exists) return { repaired: false, installedPath: null, reason: "absent" };
   const hasExplicitMarker = Boolean(
     existing.content && hasExactShimMarkerLine(existing.content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin)
@@ -19487,31 +19368,8 @@ const allowed = new Set([
   "prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md",
 ]);
 const required = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"];
-const LEGACY_WIN_LOCAL_RE = /^"([A-Za-z]:[\\/][^"%*?]+)"\s+"([A-Za-z]:[\\/][^"%*?]+[\\/]bin[\\/]owlgate\.mjs)"\s+%\*$/i;
-const LEGACY_WIN_REMOTE_RE = /^node\s+"([^"]+)"\s+%\*$/i;
-const LEGACY_POSIX_REMOTE_RE = /^exec\s+"[^"]+"\s+"([^"]+)"\s+"\$@"$/;
-const ORCA_PLUGINS_RE =
-  /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*[\\/]bin[\\/]owlgate\.mjs$/i;
-const normWin = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 const rm = (p, rec) => { try { fs.rmSync(p, rec ? { recursive: true, force: true } : { force: true }); } catch {} };
 const hasMarkerLine = (t, m, ci) => t.split(/\r?\n/).some((l) => (ci ? l.trim().toLowerCase() : l.trim()) === (ci ? m.toLowerCase() : m));
-const isLegacyShim = (text, expectedRemoteEntry) => {
-  const ls = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (!isWin) {
-    const m = ls.length === 2 && ls[0] === "#!/bin/sh" ? LEGACY_POSIX_REMOTE_RE.exec(ls[1]) : null;
-    return Boolean(m && m[1] === expectedRemoteEntry);
-  }
-  if (ls.length === 4 && ls[0].toLowerCase() === "@echo off" &&
-      ls[1].toLowerCase() === "setlocal" && ls[2] === 'set "ELECTRON_RUN_AS_NODE=1"') {
-    const m = LEGACY_WIN_LOCAL_RE.exec(ls[3]);
-    if (m && m[2] && ORCA_PLUGINS_RE.test(m[2])) return true;
-  }
-  if (ls.length === 2 && ls[0].toLowerCase() === "@echo off" && expectedRemoteEntry) {
-    const m = LEGACY_WIN_REMOTE_RE.exec(ls[1]);
-    if (m && m[1] && !m[1].includes("%") && normWin(m[1]) === normWin(expectedRemoteEntry)) return true;
-  }
-  return false;
-};
 const assertNotSymlink = (target, kind, msg) => {
   try {
     const st = fs.lstatSync(target);
@@ -19595,7 +19453,6 @@ try {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     swapIn(path.join(staging, ...parts), dst, path.join(backup, ...parts), false);
   }
-  const legacyEntry = path.join(installRoot, "bin", "owlgate.mjs");
   const bundle = path.join(installRoot, "bin", "owlgate.bundle.mjs");
   const shimDir = isWin ? installRoot : path.join(os.homedir(), ".local", "bin");
   if (!isWin) fs.mkdirSync(shimDir, { recursive: true });
@@ -19605,10 +19462,7 @@ try {
   try {
     const st = fs.lstatSync(shim);
     exists = true;
-    managed = !st.isSymbolicLink() && st.isFile() && (() => {
-      const cur = fs.readFileSync(shim, "utf8");
-      return hasMarkerLine(cur, marker, isWin) || isLegacyShim(cur, legacyEntry);
-    })();
+    managed = !st.isSymbolicLink() && st.isFile() && hasMarkerLine(fs.readFileSync(shim, "utf8"), marker, isWin);
   } catch (e) { if (!e || e.code !== "ENOENT") { exists = true; managed = false; } }
   if (exists && !managed) shimPreserved = true;
   else {
@@ -19954,11 +19808,10 @@ import { tmpdir } from "node:os";
 import { join as join13 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
-var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync15, readFileSync as readFileSync10, realpathSync as realpathSync7 } from "node:fs";
+import { existsSync as existsSync15, realpathSync as realpathSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename as basename4, join as join12 } from "node:path";
+import { join as join12 } from "node:path";
 
 // src/adapters/fs/session-tokens.ts
 import { closeSync as closeSync2, existsSync as existsSync14, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync9, readSync, statSync as statSync6 } from "node:fs";
@@ -19967,22 +19820,6 @@ import { join as join11 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
 var CODEX_TAIL_BYTES = 131072;
-function computeRoundsDurationMs(rounds, opts = {}) {
-  let total = 0;
-  let hasMeasured = false;
-  const nowMs = opts.nowMs ?? Date.now();
-  for (let i = 0; i < rounds.length; i += 1) {
-    const r = rounds[i];
-    const startMs = Date.parse(r.startedAt);
-    if (!Number.isFinite(startMs)) continue;
-    const endMs = r.endedAt ? Date.parse(r.endedAt) : opts.running && i === rounds.length - 1 ? nowMs : Number.NaN;
-    if (Number.isFinite(endMs) && endMs > startMs) {
-      total += endMs - startMs;
-      hasMeasured = true;
-    }
-  }
-  return hasMeasured ? total : null;
-}
 function readSliceUtf8(filePath, offset, len) {
   if (len <= 0) return "";
   const fd = openSync2(filePath, "r");
@@ -20153,56 +19990,7 @@ var LocalTranscriptTokenResolver = class {
     }
     return { caseTokens: found ? total : null, roundTokens };
   }
-  resolveCaseTokens(worktreePath, rounds) {
-    return this.resolveCaseRoundTokens(worktreePath, rounds).caseTokens;
-  }
 };
-
-// src/kernel/case-summary.ts
-function parseRoundResultJson(raw) {
-  if (!raw) return null;
-  try {
-    const v = JSON.parse(raw);
-    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
-  } catch {
-    return null;
-  }
-}
-function nonEmptyString(v) {
-  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
-}
-function extractReviewerSummary(lastRound) {
-  const parsed = parseRoundResultJson(lastRound?.result);
-  return parsed ? nonEmptyString(parsed["summary"]) : null;
-}
-function extractOracleSummary(lastRound, findings) {
-  const parsed = parseRoundResultJson(lastRound?.result);
-  if (parsed && Array.isArray(parsed["points"])) {
-    const firstPoint = nonEmptyString(parsed["points"][0]);
-    if (firstPoint) return firstPoint;
-  }
-  for (const f of findings) {
-    if (f.status === "open" || f.status === "upheld") {
-      const claim = nonEmptyString(f.claim);
-      if (claim) return claim;
-    }
-  }
-  if (parsed && Array.isArray(parsed["findings"]) && parsed["findings"].length > 0) {
-    const first = parsed["findings"][0];
-    if (first && typeof first === "object" && !Array.isArray(first)) {
-      const claim = nonEmptyString(first["claim"]);
-      if (claim) return claim;
-    }
-  }
-  if (parsed && Array.isArray(parsed["rulings"]) && parsed["rulings"].length > 0) {
-    const first = parsed["rulings"][0];
-    if (first && typeof first === "object" && !Array.isArray(first)) {
-      const reason = nonEmptyString(first["reason"]);
-      if (reason) return reason;
-    }
-  }
-  return null;
-}
 
 // src/apps/plugin/policy-format.ts
 var DOC_ONLY_PATTERN_RE = /^(?:docs\/|\*\*\/\*\.md$|\*\.md$|\.changeset\/|readme|changelog|license)/i;
@@ -20281,6 +20069,52 @@ function formatPolicyRuleZh(rule) {
     actionLabel,
     actionTone
   };
+}
+
+// src/kernel/case-summary.ts
+function parseRoundResultJson(raw) {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+function nonEmptyString(v) {
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+}
+function extractReviewerSummary(lastRound) {
+  const parsed = parseRoundResultJson(lastRound?.result);
+  return parsed ? nonEmptyString(parsed["summary"]) : null;
+}
+function extractOracleSummary(lastRound, findings) {
+  const parsed = parseRoundResultJson(lastRound?.result);
+  if (parsed && Array.isArray(parsed["points"])) {
+    const firstPoint = nonEmptyString(parsed["points"][0]);
+    if (firstPoint) return firstPoint;
+  }
+  for (const f of findings) {
+    if (f.status === "open" || f.status === "upheld") {
+      const claim = nonEmptyString(f.claim);
+      if (claim) return claim;
+    }
+  }
+  if (parsed && Array.isArray(parsed["findings"]) && parsed["findings"].length > 0) {
+    const first = parsed["findings"][0];
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const claim = nonEmptyString(first["claim"]);
+      if (claim) return claim;
+    }
+  }
+  if (parsed && Array.isArray(parsed["rulings"]) && parsed["rulings"].length > 0) {
+    const first = parsed["rulings"][0];
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const reason = nonEmptyString(first["reason"]);
+      if (reason) return reason;
+    }
+  }
+  return null;
 }
 
 // src/apps/shared/pipeline-view.ts
@@ -20656,214 +20490,11 @@ function buildWorktreePipelines(inputs, options = {}) {
   );
   return groups;
 }
-function splitModelLabel(agent, modelLabel) {
-  const raw = modelLabel.trim();
-  if (!raw || raw === "\u2014") return { agent, model: null };
-  const slash = raw.indexOf("/");
-  if (slash > 0) {
-    return {
-      agent: agent || raw.slice(0, slash),
-      model: raw.slice(slash + 1) || null
-    };
-  }
-  return { agent, model: raw };
-}
-function buildLegacyPipelinesFromRows(reviewers, oracles) {
-  const buckets = /* @__PURE__ */ new Map();
-  const ensureBucket = (wtPath, repo, branch, updatedAt) => {
-    const norm = normalizeWorktreePath2(wtPath);
-    if (!norm) return null;
-    const ms = parseMs(updatedAt);
-    const existing = buckets.get(norm);
-    if (existing) {
-      if (!existing.repo && repo) existing.repo = repo;
-      if (ms > existing.updatedMs) {
-        existing.updatedMs = ms;
-        existing.updatedAt = updatedAt;
-        if (branch) existing.branch = branch;
-      } else if (!existing.branch && branch) {
-        existing.branch = branch;
-      }
-      return existing;
-    }
-    const created = {
-      worktreePath: wtPath,
-      repo,
-      branch,
-      steps: [],
-      cases: [],
-      updatedMs: ms,
-      updatedAt,
-      openTotal: 0
-    };
-    buckets.set(norm, created);
-    return created;
-  };
-  const latestBranchByWt = /* @__PURE__ */ new Map();
-  for (const r of reviewers) {
-    const norm = normalizeWorktreePath2(r.worktreePath);
-    if (!norm || !r.branch || r.branch === "(detached)") continue;
-    const ms = parseMs(r.updatedAt);
-    const cur = latestBranchByWt.get(norm);
-    if (!cur || ms > cur.ms) latestBranchByWt.set(norm, { branch: r.branch, ms });
-  }
-  for (const r of reviewers) {
-    const norm = normalizeWorktreePath2(r.worktreePath);
-    const activeBr = latestBranchByWt.get(norm)?.branch ?? null;
-    if (activeBr && r.branch && r.branch !== "(detached)" && r.branch !== activeBr) continue;
-    const b = ensureBucket(r.worktreePath, r.repo, r.branch !== "(detached)" ? r.branch : null, r.updatedAt);
-    if (!b) continue;
-    const parsed = splitModelLabel(r.agent, r.modelLabel);
-    const verdict = r.running ? "running" : normalizeStatusToVerdict(r.status, "review");
-    const round = Math.max(1, r.round || 1);
-    b.steps.push({
-      key: `${r.caseId}#${round}`,
-      caseId: r.caseId,
-      role: "reviewer",
-      kind: "review",
-      label: stepLabel("reviewer", "review", round),
-      round,
-      agent: parsed.agent,
-      model: parsed.model,
-      effort: null,
-      family: null,
-      startedAt: r.startedAt,
-      endedAt: r.endedAt ?? (r.running ? null : r.updatedAt),
-      durationMs: r.durationMs ?? null,
-      tokens: r.totalTokens,
-      verdict,
-      conclusion: r.status.toUpperCase(),
-      summary: r.summary?.trim() || r.reason?.trim() || null,
-      trigger: {
-        kind: "manual",
-        ruleIndex: null,
-        reason: r.reason?.trim() ?? "",
-        headSha: r.lastReviewedSha ?? null
-      },
-      raised: [],
-      resolved: [],
-      sessionId: r.sessionId,
-      terminalHandle: r.terminalHandle,
-      sessionAlive: r.running
-    });
-    b.cases.push({
-      role: "reviewer",
-      kind: "review",
-      status: r.running ? "running" : r.status,
-      updatedAtMs: parseMs(r.updatedAt) || parseMs(r.endedAt) || parseMs(r.startedAt),
-      running: r.running
-    });
-    if (verdict === "block" && typeof r.openFindings === "number" && r.openFindings > 0) {
-      b.openTotal += r.openFindings;
-    }
-  }
-  for (const o of oracles) {
-    const b = ensureBucket(o.worktreePath, o.repo ?? "", null, o.updatedAt);
-    if (!b) continue;
-    const parsed = splitModelLabel(o.agent, o.modelLabel);
-    const verdict = o.running ? "running" : normalizeStatusToVerdict(o.status, o.kind);
-    const round = Math.max(1, o.round || 1);
-    const optMatch = /^DECIDE\s+(.+)$/i.exec(o.conclusion.trim());
-    b.steps.push({
-      key: `${o.caseId}#${round}`,
-      caseId: o.caseId,
-      role: "oracle",
-      kind: o.kind,
-      label: stepLabel("oracle", o.kind, round),
-      round,
-      agent: parsed.agent,
-      model: parsed.model,
-      effort: null,
-      family: null,
-      startedAt: o.startedAt,
-      endedAt: o.endedAt ?? (o.running ? null : o.updatedAt),
-      durationMs: o.durationMs ?? null,
-      tokens: o.totalTokens,
-      verdict,
-      conclusion: optMatch ? optMatch[1].trim() : o.conclusion,
-      summary: o.summary?.trim() || o.title.trim() || null,
-      trigger: {
-        kind: "manual",
-        ruleIndex: null,
-        reason: o.title.trim(),
-        headSha: null
-      },
-      raised: [],
-      resolved: [],
-      sessionId: o.sessionId,
-      terminalHandle: o.terminalHandle,
-      sessionAlive: o.running
-    });
-    b.cases.push({
-      role: "oracle",
-      kind: o.kind,
-      status: o.running ? "running" : o.status,
-      updatedAtMs: parseMs(o.updatedAt) || parseMs(o.endedAt) || parseMs(o.startedAt),
-      running: o.running
-    });
-  }
-  const groups = [];
-  for (const b of buckets.values()) {
-    b.steps.sort(compareStepsDesc);
-    let durSum = 0;
-    let hasDur = false;
-    let tokSum = 0;
-    let hasTok = false;
-    for (const s of b.steps) {
-      if (s.durationMs !== null && s.durationMs > 0) {
-        durSum += s.durationMs;
-        hasDur = true;
-      }
-      if (s.tokens !== null && s.tokens > 0) {
-        tokSum += s.tokens;
-        hasTok = true;
-      }
-    }
-    groups.push({
-      worktreePath: b.worktreePath,
-      repo: b.repo,
-      branch: b.branch,
-      updatedAt: b.updatedAt,
-      state: deriveGroupStateFromCases(b.cases, b.steps),
-      totals: {
-        durationMs: hasDur ? durSum : null,
-        tokens: hasTok ? tokSum : null,
-        findings: b.openTotal,
-        resolved: 0,
-        open: b.openTotal
-      },
-      steps: b.steps,
-      findings: []
-    });
-  }
-  groups.sort(
-    (a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath)
-  );
-  return groups;
-}
 
 // src/apps/plugin/v1-panel-service.ts
 var SESSION_MISSING_MESSAGE = "\u4F1A\u8BDD\u5DF2\u4E0D\u5728 Orca \u5386\u53F2\u4E2D";
 var RUNNING_WORKSPACE_FOCUSED_MESSAGE = "\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230\u5BF9\u5E94\u5DE5\u4F5C\u533A";
 var RUNNING_UNREACHABLE_MESSAGE = "\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u4F46\u672A\u627E\u5230\u53EF\u805A\u7126\u7684\u7EC8\u7AEF\u6216\u5DE5\u4F5C\u533A";
-var PROMPT_TEMPLATE_SPECS = [
-  { id: "reviewer", file: "reviewer.md", role: "Reviewer", purpose: "\u72EC\u7ACB\u5BA1\u67E5 base..head \u5DEE\u5F02\u3001\u590D\u73B0\u963B\u65AD\u95EE\u9898\u5E76\u8F93\u51FA PASS/BLOCK" },
-  { id: "oracle-plan", file: "oracle-plan.md", role: "Oracle \xB7 \u65B9\u6848", purpose: "\u7F16\u7801\u524D\u65B9\u6848\u5BA1\u67E5\uFF08owlgate oracle plan\uFF09\uFF0C\u8F93\u51FA APPROVE/REVISE" },
-  { id: "oracle-decide", file: "oracle-decide.md", role: "Oracle \xB7 \u51B3\u7B56", purpose: "\u6258\u7BA1\u671F\u95F4\u4EE3\u7406\u53EF\u9006 L1 \u51B3\u7B56\uFF08owlgate oracle decide\uFF09" },
-  { id: "oracle-arbitrate", file: "oracle-arbitrate.md", role: "Oracle \xB7 \u4EF2\u88C1", purpose: "\u4E89\u8BAE\u6216\u8FDE\u7EED BLOCK \u4EF2\u88C1\uFF08owlgate oracle arbitrate\uFF09" }
-];
-function formatReviewerVerdict(status, sameFamily, userSkipped) {
-  const map = {
-    pass: sameFamily ? "PASS (\u540C\u5BB6\u65CF)" : "PASS",
-    block: "BLOCK",
-    running: "\u5BA1\u67E5\u4E2D",
-    skipped: userSkipped ? "\u7528\u6237\u8DF3\u8FC7" : "\u7B56\u7565\u8DF3\u8FC7",
-    human: "\u9700\u4EBA\u5DE5",
-    tampered: "\u5DE5\u4F5C\u533A\u88AB\u6539",
-    error: "\u5F02\u5E38"
-  };
-  return Object.hasOwn(map, status) ? map[status] : status.toUpperCase();
-}
 function policyHasRepoOverride(pol) {
   if (!pol) return void 0;
   return pol.layers !== void 0 ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : void 0;
@@ -21049,9 +20680,8 @@ function policyObjectToSummaryView(policy, source, path) {
     source,
     path,
     enforce: policy.enforce ?? true,
-    reviewerFamily: cf.reviewer,
     crossFamily: cf,
-    review: { ...cfg, reviewer_family: cf.reviewer },
+    review: { ...cfg },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"),
     reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
@@ -21074,37 +20704,16 @@ var emptyPolicySummary = (source, path, error) => ({
   path,
   ...error ? { error } : {},
   enforce: true,
-  reviewerFamily: DEFAULT_REVIEW_CONFIG.reviewer_family,
+  crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
   review: { ...DEFAULT_REVIEW_CONFIG },
   oracleCandidates: [],
   reviewerCandidates: [],
   rules: []
 });
-function buildPromptTemplatesSummary(repoRoot) {
-  return PROMPT_TEMPLATE_SPECS.map((spec) => {
-    const isRepo = Boolean(repoRoot && existsSync15(join12(repoRoot, ".owlgate", "prompts", spec.file)));
-    return {
-      ...spec,
-      source: isRepo ? "repo" : "bundled",
-      path: `${isRepo ? ".owlgate/" : ""}prompts/${spec.file}`
-    };
-  });
-}
 function buildPolicySummary(repoRoot) {
   if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
   const loaded = loadPolicy(repoRoot);
   return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path) : emptyPolicySummary("error", loaded.path, loaded.error);
-}
-function oracleConclusionLabel(c, lastRound) {
-  if (lastRound?.result) {
-    try {
-      const p = JSON.parse(lastRound.result);
-      if (p.result === "DECIDE" && p.option_id) return `DECIDE ${p.option_id}`;
-      if (p.result) return p.result;
-    } catch {
-    }
-  }
-  return c.status.toUpperCase();
 }
 async function buildV1PanelSnapshot(orca, options = {}) {
   const sessions = await listOrcaSessionsSafe(orca);
@@ -21113,9 +20722,6 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const allCases = store.listCases({ limit: 100 });
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
     const paused = store.getSetting("paused") === "1";
-    const arbitratedIds = new Set(
-      allCases.filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map((c) => c.planPath)
-    );
     const casesWithLast = allCases.map((c) => {
       const rounds = store.listRounds(c.caseId);
       return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null };
@@ -21132,8 +20738,6 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       hiddenRawPaths: [],
       ambiguousNames: /* @__PURE__ */ new Set()
     };
-    const reviewers = [];
-    const oracles = [];
     const pipelineInputs = [];
     for (const { c, rounds, lastRound } of casesWithLast) {
       const matched = matchOrcaSession(
@@ -21149,21 +20753,6 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       const running = matched?.running ?? c.status === "running";
       const tokInfo = c.status === "skipped" ? { caseTokens: null, roundTokens: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
       const caseTokens = c.status === "skipped" ? null : matched?.totalTokens ?? tokInfo.caseTokens;
-      const common = {
-        caseId: c.caseId,
-        status: c.status,
-        worktreePath: c.worktreePath,
-        modelLabel: lastRound?.agent && lastRound?.model ? `${lastRound.agent}/${lastRound.model}` : "\u2014",
-        agent: lastRound?.agent ?? null,
-        totalTokens: caseTokens,
-        durationMs: c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running }),
-        endedAt: lastRound?.endedAt ?? null,
-        running,
-        sessionId: matched?.sessionId ?? lastRound?.sessionId ?? null,
-        terminalHandle: lastRound?.terminalHandle ?? null,
-        startedAt: lastRound?.startedAt ?? c.createdAt,
-        updatedAt: c.updatedAt
-      };
       const findings = store.listFindings(c.caseId);
       const roundMatches = rounds.map(
         (r) => matchOrcaSession(
@@ -21188,39 +20777,6 @@ async function buildV1PanelSnapshot(orca, options = {}) {
         matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? rounds[idx]?.sessionId ?? null),
         repoRoot: resolvedPrimaryRepo
       });
-      if (c.role === "reviewer") {
-        const reason = lastRound?.reason ?? "";
-        const sameFamily = reason.includes("\u5DF2\u7528\u540C\u5BB6\u65CF");
-        const userSkipped = c.status === "skipped" && reason.startsWith("\u7528\u6237\u8DF3\u8FC7");
-        reviewers.push({
-          ...common,
-          repo: c.repo,
-          branch: c.branch ?? "(detached)",
-          verdictLabel: formatReviewerVerdict(c.status, sameFamily, userSkipped),
-          round: c.round,
-          arbitrated: arbitratedIds.has(c.caseId),
-          sameFamily,
-          userSkipped,
-          summary: extractReviewerSummary(lastRound),
-          reason: lastRound?.reason?.trim() || null,
-          openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
-          lastReviewedSha: c.lastReviewedSha
-        });
-      } else {
-        const kind = c.kind === "decide" || c.kind === "arbitrate" ? c.kind : "plan";
-        const kindLabel = kind === "plan" ? "\u65B9\u6848" : kind === "decide" ? "\u51B3\u7B56" : "\u4EF2\u88C1";
-        const title = kind === "plan" && c.planPath ? basename4(c.planPath) : kind === "arbitrate" && c.planPath ? `\u4EF2\u88C1 ${c.planPath}` : lastRound?.reason || c.caseId;
-        oracles.push({
-          ...common,
-          repo: c.repo,
-          round: c.round,
-          summary: extractOracleSummary(lastRound, findings),
-          title,
-          kind,
-          kindLabel,
-          conclusion: oracleConclusionLabel(c, lastRound)
-        });
-      }
     }
     const rawBaseRepos = options.repos ?? wsScan.repos;
     const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
@@ -21275,12 +20831,9 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       connection: "\u672C\u673A CLI",
       presence,
       paused,
-      reviewers,
-      oracles,
       pipelines: buildWorktreePipelines(pipelineInputs),
       ...worktreeDiff ? { worktreeDiff } : {},
       policy: buildPolicySummary(repoRoot),
-      prompts: buildPromptTemplatesSummary(repoRoot),
       refreshedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
   } finally {
@@ -21663,14 +21216,13 @@ async function runV1PolicyTest(repoPath, deps = {}) {
 }
 
 // src/apps/plugin/policy-scope-store.ts
-function parsePolicyObjectCompat(raw, source, path, meta = {}) {
+function parsePolicyObject(raw, source, path, meta = {}) {
   const checked = validateOwlGatePolicy2(raw);
   if (!checked.ok) return null;
   const base = policyObjectToSummaryView(checked.value, source, path);
   const cf = resolveCrossFamilyConfig(checked.value);
   return {
     ...base,
-    reviewerFamily: cf.reviewer,
     crossFamily: cf,
     ...meta.layers ? { layers: meta.layers } : {},
     ...meta.fieldSources ? { fieldSources: meta.fieldSources } : {},
@@ -21698,16 +21250,15 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
     rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"]))
   };
-  const warnings = [];
-  if (meta.globalExists) applyPolicyOverlayLayer(merged, fieldSources, warnings, globalOverlay, "global");
-  if (meta.repoExists) applyPolicyOverlayLayer(merged, fieldSources, warnings, repoOverlay, "repo");
+  if (meta.globalExists) applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global");
+  if (meta.repoExists) applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo");
   const source = meta.repoExists ? "repo" : meta.globalExists ? "global" : "default";
   const path = meta.repoExists && meta.repoPath ? meta.repoPath : meta.globalExists ? meta.globalPath : def.ok ? def.path : "policy/default.yaml";
   const layers = {
     global: meta.globalExists ? meta.globalPath : null,
     repo: meta.repoExists && meta.repoPath ? meta.repoPath : null
   };
-  return parsePolicyObjectCompat(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ?? emptyPolicySummary("error", path, "\u5408\u5E76\u7B56\u7565\u914D\u7F6E\u5931\u8D25");
+  return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ?? emptyPolicySummary("error", path, "\u5408\u5E76\u7B56\u7565\u914D\u7F6E\u5931\u8D25");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
   let resolvedRepo = join13(tmpdir(), "owlgate-global-only-nonexistent");
@@ -21779,9 +21330,6 @@ function promoteLocalPolicyKeys(opts) {
 }
 
 // src/apps/plugin/remote-host-service.ts
-import { basename as basename5 } from "node:path";
-var ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
-var LAYERED_POLICY_MIN_CLI_VERSION = "1.5.0";
 var REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1e3;
 var REMOTE_TARGET_CONFLICT_MESSAGE = "\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565";
 var VALID_GUIDANCE_STATES = /* @__PURE__ */ new Set([
@@ -21805,80 +21353,9 @@ function defaultRunRemote(ops) {
   }));
 }
 var asStr = (v) => typeof v === "string" && v.trim().length > 0 ? v : null;
-var asBool = (v) => v === true;
 var asNumOrNull = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
 var isPlainObj2 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var isPolicyConflict = (res) => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
-function fallbackDurationMs(rawDuration, status, startedAt, endedAt, updatedAt) {
-  const explicit = asNumOrNull(rawDuration);
-  if (explicit !== null) return explicit >= 0 ? explicit : null;
-  if (status === "skipped" || status === "running") return null;
-  const sMs = Date.parse(startedAt);
-  const eMs = Date.parse(endedAt ?? updatedAt);
-  return Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs ? eMs - sMs : null;
-}
-function extractCommonRemoteRow(raw) {
-  const caseId = asStr(raw["caseId"]);
-  if (!caseId) return null;
-  const status = asStr(raw["status"]) ?? "unknown";
-  const modelLabel = asStr(raw["model"]) ?? "\u2014";
-  const startedAt = asStr(raw["startedAt"]) ?? asStr(raw["updatedAt"]) ?? "";
-  const endedAt = asStr(raw["endedAt"]);
-  const updatedAt = asStr(raw["updatedAt"]) ?? "";
-  return {
-    caseId,
-    status,
-    worktreePath: asStr(raw["worktreePath"]) ?? "",
-    modelLabel,
-    agent: asStr(raw["agent"]) ?? (modelLabel.includes("/") ? modelLabel.split("/")[0] : null),
-    totalTokens: asNumOrNull(raw["totalTokens"]),
-    durationMs: fallbackDurationMs(raw["durationMs"], status, startedAt, endedAt, updatedAt),
-    endedAt,
-    running: status === "running",
-    sessionId: asStr(raw["sessionId"]),
-    terminalHandle: asStr(raw["terminalHandle"]),
-    startedAt,
-    updatedAt
-  };
-}
-function mapRemoteReviewer(raw) {
-  const base = extractCommonRemoteRow(raw);
-  if (!base) return null;
-  const sameFamily = asBool(raw["sameFamily"]);
-  const userSkipped = asBool(raw["userSkipped"]);
-  const openFindings = asNumOrNull(raw["openFindings"]);
-  return {
-    ...base,
-    repo: asStr(raw["repo"]) ?? "",
-    branch: asStr(raw["branch"]) ?? "(detached)",
-    verdictLabel: formatReviewerVerdict(base.status, sameFamily, userSkipped),
-    round: asNumOrNull(raw["round"]) ?? 0,
-    arbitrated: asBool(raw["arbitrated"]),
-    sameFamily,
-    userSkipped,
-    summary: asStr(raw["summary"]),
-    reason: asStr(raw["reason"]),
-    ...openFindings !== null ? { openFindings } : {},
-    lastReviewedSha: asStr(raw["lastReviewedSha"])
-  };
-}
-function mapRemoteOracle(raw) {
-  const base = extractCommonRemoteRow(raw);
-  if (!base) return null;
-  const rawKind = asStr(raw["kind"]);
-  const kind = rawKind === "decide" || rawKind === "arbitrate" ? rawKind : "plan";
-  const planPath = asStr(raw["planPath"]);
-  return {
-    ...base,
-    repo: asStr(raw["repo"]) ?? "",
-    round: asNumOrNull(raw["round"]) ?? 0,
-    summary: asStr(raw["summary"]),
-    title: asStr(raw["title"]) ?? (kind === "plan" && planPath ? basename5(planPath) : kind === "arbitrate" && planPath ? `\u4EF2\u88C1 ${planPath}` : asStr(raw["branch"]) ?? base.caseId),
-    kind,
-    kindLabel: kind === "plan" ? "\u65B9\u6848" : kind === "decide" ? "\u51B3\u7B56" : "\u4EF2\u88C1",
-    conclusion: asStr(raw["conclusion"]) ?? base.status.toUpperCase()
-  };
-}
 var VALID_STEP_VERDICTS = /* @__PURE__ */ new Set([
   "running",
   "block",
@@ -22031,7 +21508,7 @@ function parsePolicyPayload(raw) {
     };
   }
   const source = raw["source"] === "repo" ? "repo" : raw["source"] === "global" ? "global" : "default";
-  return parsePolicyObjectCompat(raw["policy"], source, path, {
+  return parsePolicyObject(raw["policy"], source, path, {
     ...layers ? { layers } : {},
     ...fieldSources ? { fieldSources } : {},
     ...hashes ? { hashes } : {}
@@ -22135,8 +21612,7 @@ async function buildPairedEnvSnapshot(envName, options) {
       presence: "online",
       paused: false,
       hostError: errText2,
-      reviewers: [],
-      oracles: [],
+      pipelines: [],
       policy: emptyPolicySummary("default", "policy/default.yaml"),
       dataStale: !cliMissing,
       lastSuccessAt: null
@@ -22144,45 +21620,14 @@ async function buildPairedEnvSnapshot(envName, options) {
   }
   const data = statusRes.output.data;
   const mapRows = (raw, fn) => (Array.isArray(raw) ? raw : []).filter(isPlainObj2).map(fn).filter((x) => x !== null);
-  let reviewers = mapRows(data["reviewers"], mapRemoteReviewer);
-  let oracles = mapRows(data["oracles"], mapRemoteOracle);
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
-  const parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
-  if (options.ops?.hostApi && (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) || oracles.some((o) => o.sessionId && o.totalTokens === null))) {
-    try {
-      const rawSessions = await Promise.race([
-        options.ops.hostApi.call("agent.listSessions", { limit: 200 }),
-        new Promise((r) => setTimeout(() => r(null), 1500))
-      ]);
-      const tokensBySession = /* @__PURE__ */ new Map();
-      for (const s of normalizeSessions(rawSessions)) {
-        if (s.totalTokens !== void 0 && s.totalTokens > 0) tokensBySession.set(s.sessionId, s.totalTokens);
-      }
-      if (tokensBySession.size > 0) {
-        const hydrate = (rows) => rows.map(
-          (row) => row.totalTokens === null && row.sessionId && tokensBySession.has(row.sessionId) ? { ...row, totalTokens: tokensBySession.get(row.sessionId) } : row
-        );
-        reviewers = hydrate(reviewers);
-        oracles = hydrate(oracles);
-      }
-    } catch {
-    }
-  }
+  const pipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : [];
   let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
-  let policy = parsePolicyPayload(data["policy"]);
+  const policy = parsePolicyPayload(data["policy"]);
   const globalPolicy = parseGlobalPolicyPayload(data["globalPolicy"]);
   if (!cliVersion) cliVersion = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
   const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
-  const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
-  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
-  if (!isLegacyV0Cli && !policy && effectiveRepo) {
-    const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
-      options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    });
-    if (cfgRes?.ok && cfgRes.output?.data) policy = parsePolicyPayload({ ok: true, ...cfgRes.output.data });
-    else if (cfgRes && !cfgRes.ok && cfgRes.error) policy = emptyPolicySummary("error", `${effectiveRepo}/.owlgate/policy.yaml`, cfgRes.error);
-  }
+  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? pipelines[0]?.worktreePath ?? null;
   const activeRepoOverride = policyHasRepoOverride(policy);
   const activePolicyRepoPath = policyRepoPathOf(policy);
   const effectiveHiddenPaths = new Set(hiddenPathsSet);
@@ -22200,7 +21645,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   if (effectiveRepo && (activeIsNonGitOrNestedSubdir || matchesHiddenPolicyPath(activePolicyRepoPath, hiddenPathsSet))) {
     markHiddenPath(effectiveRepo);
   }
-  if (repoDiscovery.fromWorkspaceFallback && !isLegacyV0Cli && repos.length > 0) {
+  if (repoDiscovery.fromWorkspaceFallback && repos.length > 0) {
     const normTarget = targetRepo ? normRepoPathKey(targetRepo) : "";
     const nowMs = Date.now();
     for (const r of repos) {
@@ -22229,10 +21674,7 @@ async function buildPairedEnvSnapshot(envName, options) {
         continue;
       }
       const reportedRepoRoot = asStr(probe.output.data?.["repoRoot"]);
-      const reportedPath = asStr(probe.output.data?.["path"]);
-      const policyRoot = reportedPath ? reportedPath.replace(/[\\/]\.owlgate[\\/]policy\.yaml$/i, "") : "";
-      const isLegacySubdir = Boolean(policyRoot) && isStrictSubdirOf(r.path, policyRoot) && !isNestedWorktreePath(r.path) && !/[\\/]\.worktrees[\\/]/i.test(r.path);
-      const valid = reportedRepoRoot ? !isStrictSubdirOf(r.path, reportedRepoRoot) : !isLegacySubdir;
+      const valid = reportedRepoRoot ? !isStrictSubdirOf(r.path, reportedRepoRoot) : true;
       if (!valid) markHiddenPath(r.path);
       remoteRootProbeCache.set(cacheKey, { valid, atMs: nowMs });
     }
@@ -22240,7 +21682,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const reconcileRepo = options.activeWorkspaceRepo ?? effectiveRepo;
   let reconcilePolicyRepoPath = activePolicyRepoPath;
   let reconcileRepoOverride = activeRepoOverride;
-  if (reconcileRepo && !isLegacyV0Cli && (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))) {
+  if (reconcileRepo && (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))) {
     reconcilePolicyRepoPath = null;
     reconcileRepoOverride = void 0;
     if (!repos.some((r) => normRepoPathKey(r.path) === normRepoPathKey(reconcileRepo))) {
@@ -22264,9 +21706,8 @@ async function buildPairedEnvSnapshot(envName, options) {
       (r) => normRepoPathKey(r.path) === normEff && r.hasOverride === void 0 ? { ...r, hasOverride: activeRepoOverride } : r
     );
   }
-  const pipelines = parsedRemotePipelines ?? buildLegacyPipelinesFromRows(reviewers, oracles);
-  const legacyPipelines = !hasRemotePipelines;
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
+  const hostError = !hasRemotePipelines ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} CLI \u7248\u672C\u8FC7\u65E7${cliVersion ? `\uFF08v${cliVersion}\uFF09` : ""}\uFF0C\u7F3A\u5C11\u6D41\u6C34\u7EBF\u6570\u636E\uFF0C\u8BF7\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}\u3002` : null;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos,
@@ -22277,38 +21718,13 @@ async function buildPairedEnvSnapshot(envName, options) {
     cliUpdateAvailable,
     presence: data["presence"] === "resting" ? "resting" : "online",
     paused: data["paused"] === true,
-    hostError: isLegacyV0Cli ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} CLI \u7248\u672C\u4E3A v${cliVersion}\uFF08v0\uFF09\uFF0C\u8BF7\u5347\u7EA7\u81F3 v${PLUGIN_VERSION} \u4EE5\u542F\u7528 v1 \u9762\u677F\u3002` : null,
-    reviewers,
-    oracles,
+    hostError,
     pipelines,
-    ...legacyPipelines ? { legacyPipelines: true } : {},
     ...worktreeDiff ? { worktreeDiff } : {},
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...globalPolicy ? { globalPolicy } : {},
     dataStale: false,
     lastSuccessAt: nowIso
-  };
-}
-function toLegacyPolicyPatch(patch, envName, cliVersion) {
-  if (patch.cross_family?.oracle !== void 0) {
-    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301 Oracle \u8DE8\u5BB6\u65CF\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+\u3002` };
-  }
-  if ([...patch.roles?.oracle ?? [], ...patch.roles?.reviewer ?? []].some((c) => c.enabled === false)) {
-    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI\uFF08v${cliVersion}\uFF09\u4E0D\u652F\u6301\u505C\u7528\u5019\u9009\u6A21\u578B\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${ROLE_CROSS_FAMILY_MIN_CLI_VERSION}+\u3002` };
-  }
-  const nextReview = patch.cross_family?.reviewer ? { ...patch.review ?? {}, reviewer_family: patch.cross_family.reviewer } : patch.review;
-  return {
-    ok: true,
-    patch: {
-      ...patch.enforce !== void 0 ? { enforce: patch.enforce } : {},
-      ...patch.roles ? {
-        roles: {
-          ...patch.roles.oracle ? { oracle: patch.roles.oracle.map(({ enabled: _e, ...c }) => c) } : {},
-          ...patch.roles.reviewer ? { reviewer: patch.roles.reviewer.map(({ enabled: _e, ...c }) => c) } : {}
-        }
-      } : {},
-      ...nextReview ? { review: nextReview } : {}
-    }
   };
 }
 async function loadRemoteScopedPolicy(envName, scope, repoRoot, ops = {}) {
@@ -22322,7 +21738,7 @@ async function loadRemoteScopedPolicy(envName, scope, repoRoot, ops = {}) {
   if (scope === "global") {
     const parsedGlobal = parseGlobalPolicyPayload(d);
     if (!parsedGlobal) {
-      const err = `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u4E0D\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002`;
+      const err = `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u4E0D\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 v${PLUGIN_VERSION}\u3002`;
       return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
     }
     return { ok: parsedGlobal.source !== "error", policy: parsedGlobal, ...parsedGlobal.error ? { error: parsedGlobal.error } : {} };
@@ -22508,32 +21924,12 @@ var AGENT_STATUS_DEBOUNCE_MS = 500;
 var DIAG_FLUSH_DEBOUNCE_MS = 1e3;
 var FAILURE_COOLDOWN_MS = 6e4;
 var MAX_FAILURE_BACKOFF_MS = 5 * 6e4;
-var PROTECTED_STORAGE_KEYS = /* @__PURE__ */ new Set([
-  ACTIVE_HOST_KEY,
-  DIAG_LOGS_KEY,
-  SNAPSHOT_CACHE_KEY,
-  MODEL_CACHE_KEY,
-  WORKTREE_HOST_INDEX_KEY,
-  SCOPED_POLICY_CACHE_KEY,
-  GUIDANCE_CACHE_KEY,
-  "followWorkspace",
-  "panelTab",
-  "settingsOpen",
-  "settingsTab",
-  "settingsScope",
-  "listScope"
-]);
-var LEGACY_EXACT_STORAGE_KEYS = /* @__PURE__ */ new Set(["diagnostics:logs", "knownHosts", "host"]);
 var LOCAL_AGENT_DISPLAY_NAMES = {
   claude: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
   opencode: "OpenCode"
 };
-function isLegacyDeprecatedStorageKey(key) {
-  if (PROTECTED_STORAGE_KEYS.has(key) || key.startsWith("panel.")) return false;
-  return LEGACY_EXACT_STORAGE_KEYS.has(key) || key.startsWith("snapshot:") || key.startsWith("models:");
-}
 function flipGuidanceStatusEnabled(prev, enabled) {
   return {
     enabled,
@@ -22575,9 +21971,7 @@ function patchedPolicyKeys(patch) {
   if (patch.roles?.reviewer !== void 0) keys.push("roles.reviewer");
   if (patch.roles?.oracle !== void 0) keys.push("roles.oracle");
   if (patch.review) {
-    for (const k of Object.keys(patch.review)) {
-      keys.push(k === "reviewer_family" ? "cross_family.reviewer" : `review.${k}`);
-    }
+    for (const k of Object.keys(patch.review)) keys.push(`review.${k}`);
   }
   return keys;
 }
@@ -22691,8 +22085,7 @@ function createPluginWorker(deps = {}) {
       snapshotPersistChain = snapshotPersistChain.then(
         () => persistBoundedMap(SNAPSHOT_CACHE_KEY, lastGoodSnapshotByHost, (snap) => ({
           ...snap,
-          reviewers: snap.reviewers.slice(0, PERSISTED_SNAPSHOT_MAX_ITEMS),
-          oracles: snap.oracles.slice(0, PERSISTED_SNAPSHOT_MAX_ITEMS)
+          pipelines: snap.pipelines.slice(0, PERSISTED_SNAPSHOT_MAX_ITEMS)
         }))
       );
     };
@@ -22880,7 +22273,7 @@ function createPluginWorker(deps = {}) {
           for (const [hostId, raw] of Object.entries(storedSnaps)) {
             if (!isObj(raw)) continue;
             const s = raw;
-            if (typeof s.hostId !== "string" || typeof s.refreshedAt !== "string" || !isObj(s.policy) || ![s.reviewers, s.oracles, s.hosts, s.repos].every(Array.isArray)) {
+            if (typeof s.hostId !== "string" || typeof s.refreshedAt !== "string" || !isObj(s.policy) || ![s.pipelines, s.hosts, s.repos].every(Array.isArray)) {
               continue;
             }
             const typed = s;
@@ -22993,20 +22386,6 @@ function createPluginWorker(deps = {}) {
         diagFlushTimer.unref?.();
       }
     };
-    const cleanupLegacyStorageKeys = async () => {
-      if (typeof orca.storage.keys !== "function" || typeof orca.storage.delete !== "function") return;
-      try {
-        const keys = await orca.storage.keys();
-        if (!Array.isArray(keys)) return;
-        for (const key of keys) {
-          if (typeof key === "string" && isLegacyDeprecatedStorageKey(key)) {
-            await orca.storage.delete(key).catch(() => {
-            });
-          }
-        }
-      } catch {
-      }
-    };
     const resolveLocalInstalledAgentsAsync = async (force = false) => {
       if (!force && localInstalledAgentsCache && nowFn() - localInstalledAgentsCache.atMs >= 0 && nowFn() - localInstalledAgentsCache.atMs < MODEL_CACHE_TTL_MS) {
         return localInstalledAgentsCache.agents;
@@ -23101,7 +22480,6 @@ function createPluginWorker(deps = {}) {
       const decorated = {
         ...snap,
         repos,
-        latestCliVersion: latestCliVer(),
         cliUpdateAvailable: snap.cliUpdateAvailable || Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0),
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
@@ -23447,12 +22825,11 @@ function createPluginWorker(deps = {}) {
       }
       const scopedEntry = lastScopedPolicyByHostRepo.get(`${targetHost}\0${requestedRepo}`);
       const policyFresh = opts.maxPolicyAgeMs === void 0 || scopedEntry !== void 0 && nowFn() - scopedEntry.fetchedAtMs >= 0 && nowFn() - scopedEntry.fetchedAtMs < opts.maxPolicyAgeMs;
-      const { prompts: _dropPrompts, ...rest } = base;
       if (scopedEntry && scopedEntry.policy.source !== "error" && policyFresh) {
         return {
           exact: true,
           snapshot: {
-            ...rest,
+            ...base,
             repoRoot: requestedRepo,
             policy: scopedEntry.policy,
             overlay: true
@@ -23462,7 +22839,7 @@ function createPluginWorker(deps = {}) {
       return {
         exact: false,
         snapshot: {
-          ...rest,
+          ...base,
           repoRoot: requestedRepo,
           policy: emptyPolicySummary("default", ""),
           overlay: true,
@@ -23475,32 +22852,26 @@ function createPluginWorker(deps = {}) {
         const pol = loadLocalScopedPolicy("repo", effectiveRepo);
         if (pol.source === "error") return null;
         storeScopedPolicyCache(targetHost, "repo", effectiveRepo, pol);
-        const { prompts: _dropPrompts2, ...rest2 } = hostSnap;
-        return { ...rest2, repoRoot: effectiveRepo, policy: pol, overlay: true };
+        return { ...hostSnap, repoRoot: effectiveRepo, policy: pol, overlay: true };
       }
       await ensurePairedHostIdentity(parsed);
       const res = await loadRemoteScopedPolicy(parsed.envName, "repo", effectiveRepo, effectiveRemoteOps).catch(() => null);
       if (!res?.ok || !res.policy || res.policy.source === "error") return null;
       storeScopedPolicyCache(targetHost, "repo", effectiveRepo, res.policy);
-      const { prompts: _dropPrompts, ...rest } = hostSnap;
-      return { ...rest, repoRoot: effectiveRepo, policy: res.policy, overlay: true };
+      return { ...hostSnap, repoRoot: effectiveRepo, policy: res.policy, overlay: true };
     };
     const retainLastGoodOnFailure = (targetHost, requestedRepo, rawSnap, errMsg2) => {
       const prevGood = lastGoodSnapshotByHost.get(targetHost);
       if (!prevGood || rawSnap.cliMissing) return rawSnap;
       const repoMatch = matchCachedRepoSnap(targetHost, prevGood, requestedRepo);
-      const crossRepo = Boolean(requestedRepo && prevGood.repoRoot !== requestedRepo);
-      const { prompts: prevPrompts, ...prevRest } = prevGood;
       return {
-        ...prevRest,
-        ...!crossRepo && prevPrompts !== void 0 ? { prompts: prevPrompts } : {},
+        ...prevGood,
         repoRoot: requestedRepo ?? prevGood.repoRoot,
         policy: repoMatch ? repoMatch.policy : rawSnap.policy,
         hosts: rawSnap.hosts,
         cliVersion: rawSnap.cliVersion ?? prevGood.cliVersion,
         cliMissing: rawSnap.cliMissing,
         cliUpdateAvailable: rawSnap.cliVersion !== null ? rawSnap.cliUpdateAvailable : prevGood.cliUpdateAvailable,
-        latestCliVersion: rawSnap.latestCliVersion ?? prevGood.latestCliVersion ?? null,
         hostError: errMsg2,
         dataStale: true,
         lastSuccessAt: prevGood.lastSuccessAt ?? prevGood.refreshedAt
@@ -23539,7 +22910,7 @@ function createPluginWorker(deps = {}) {
           event: "v1.snapshot",
           hostId: targetHost,
           durationMs: nowFn() - startedAt,
-          detail: `reviewers=${snap2.reviewers.length} oracles=${snap2.oracles.length} repo=${snap2.repoRoot ?? "none"}${polErr}`
+          detail: `pipelines=${snap2.pipelines.length} repo=${snap2.repoRoot ?? "none"}${polErr}`
         });
         return snap2;
       }
@@ -23563,7 +22934,7 @@ function createPluginWorker(deps = {}) {
             consecutiveFailures: fails,
             nextRetryAtMs: nowFn() + Math.min(MAX_FAILURE_BACKOFF_MS, FAILURE_COOLDOWN_MS * 2 ** (fails - 1)),
             lastError: msg,
-            reachableLegacyCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale)
+            reachableOutdatedCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale)
           });
         }
         snap = decorateSnapshot(retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), latestNow);
@@ -23576,7 +22947,7 @@ function createPluginWorker(deps = {}) {
         event: "v1.snapshot",
         hostId: targetHost,
         durationMs: nowFn() - startedAt,
-        detail: snap.hostError ? snap.hostError : `reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} cli=${snap.cliVersion ?? "missing"}`
+        detail: snap.hostError ? snap.hostError : `pipelines=${snap.pipelines.length} cli=${snap.cliVersion ?? "missing"}`
       });
       return snap;
     };
@@ -23619,19 +22990,16 @@ function createPluginWorker(deps = {}) {
         const cached = prevGood ?? latestSnap;
         if (bo && nowFn() < bo.nextRetryAtMs && cached) {
           const repoMatch = matchCachedRepoSnap(targetHost, cached, effectiveRepo);
-          const liveLegacy = Boolean(bo.reachableLegacyCli && latestSnap?.cliUpdateAvailable);
-          const crossRepo = Boolean(effectiveRepo && cached.repoRoot !== effectiveRepo);
-          const { prompts: cachedPrompts, ...cachedRest } = cached;
+          const liveOutdated = Boolean(bo.reachableOutdatedCli && latestSnap?.cliUpdateAvailable);
           return decorateSnapshot(
             {
-              ...cachedRest,
-              ...!crossRepo && cachedPrompts !== void 0 ? { prompts: cachedPrompts } : {},
+              ...cached,
               repoRoot: effectiveRepo ?? cached.repoRoot,
               policy: repoMatch ? repoMatch.policy : emptyPolicySummary("error", "", bo.lastError),
-              cliVersion: liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
-              cliUpdateAvailable: liveLegacy ? true : cached.cliUpdateAvailable,
+              cliVersion: liveOutdated && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
+              cliUpdateAvailable: liveOutdated ? true : cached.cliUpdateAvailable,
               hosts: cached.hosts.map(
-                (h) => h.hostId === targetHost ? { ...h, reachable: liveLegacy, stale: !liveLegacy, errorMessage: bo.lastError } : h
+                (h) => h.hostId === targetHost ? { ...h, reachable: liveOutdated, stale: !liveOutdated, errorMessage: bo.lastError } : h
               ),
               hostError: bo.lastError,
               dataStale: true,
@@ -23693,7 +23061,6 @@ function createPluginWorker(deps = {}) {
     };
     void refreshWorkspaceIndex();
     void ensureCacheHydrated().then(async () => {
-      void cleanupLegacyStorageKeys();
       const discovered = await discoverHostsFn({ force: false }).catch(() => ({
         hosts: []
       }));
@@ -23858,20 +23225,9 @@ function createPluginWorker(deps = {}) {
         });
       }
     );
-    const legacyRemoteCliVersion = (targetHost, parsed) => {
-      if (parsed.kind !== "paired") return null;
-      const ver = knownCliVersionFor(targetHost);
-      return ver && compareSemver(ver, LAYERED_POLICY_MIN_CLI_VERSION) < 0 ? ver : null;
-    };
-    const legacyLayeredErr = (envName, ver) => `\u8FDC\u7AEF ${envName} CLI\uFF08v${ver}\uFF09\u4E0D\u652F\u6301\u5206\u5C42\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 ${LAYERED_POLICY_MIN_CLI_VERSION}+\u3002`;
-    const loadScopedPolicyForHost = async (targetHost, parsed, scope, repoRoot) => {
+    const loadScopedPolicyForHost = async (_targetHost, parsed, scope, repoRoot) => {
       if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) };
       await ensurePairedHostIdentity(parsed);
-      const legacyVer = legacyRemoteCliVersion(targetHost, parsed);
-      if (scope === "global" && legacyVer) {
-        const err = legacyLayeredErr(parsed.envName, legacyVer);
-        return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
-      }
       return loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
     };
     const resolveCurrentRepoRoot = async () => {
@@ -23924,9 +23280,8 @@ function createPluginWorker(deps = {}) {
       const prevSources = repoPol.fieldSources;
       if (!prevSources) return null;
       const isRepoOwned = (k) => prevSources[k] === "repo";
-      const revCfOwned = isRepoOwned("cross_family.reviewer") || isRepoOwned("review.reviewer_family");
-      const revCf = revCfOwned ? repoPol.crossFamily?.reviewer ?? repoPol.reviewerFamily : globalPol.crossFamily?.reviewer ?? globalPol.reviewerFamily;
-      const oraCf = isRepoOwned("cross_family.oracle") ? repoPol.crossFamily?.oracle ?? "prefer_cross" : globalPol.crossFamily?.oracle ?? "prefer_cross";
+      const revCf = isRepoOwned("cross_family.reviewer") ? repoPol.crossFamily.reviewer : globalPol.crossFamily.reviewer;
+      const oraCf = isRepoOwned("cross_family.oracle") ? repoPol.crossFamily.oracle : globalPol.crossFamily.oracle;
       const nextGlobalHasLayer = Boolean(globalPol.hashes?.global);
       const inheritedSource = (k) => globalPol.fieldSources?.[k] ?? (nextGlobalHasLayer ? "global" : "default");
       const mergedSources = { ...globalPol.fieldSources ?? {} };
@@ -23946,9 +23301,7 @@ function createPluginWorker(deps = {}) {
         },
         crossFamily: { reviewer: revCf, oracle: oraCf },
         enforce: isRepoOwned("enforce") ? repoPol.enforce : globalPol.enforce,
-        reviewerFamily: revCf,
         review: {
-          reviewer_family: revCf,
           arbitrate_after: isRepoOwned("review.arbitrate_after") ? repoPol.review.arbitrate_after : globalPol.review.arbitrate_after,
           max_rounds: isRepoOwned("review.max_rounds") ? repoPol.review.max_rounds : globalPol.review.max_rounds,
           rotate_after_rounds: isRepoOwned("review.rotate_after_rounds") ? repoPol.review.rotate_after_rounds : globalPol.review.rotate_after_rounds,
@@ -24001,7 +23354,7 @@ function createPluginWorker(deps = {}) {
         } else if (mutation.kind === "unset") {
           for (const k of mutation.keys) fieldSources2[k] = "default";
         }
-        const parsedGlobal = parsePolicyObjectCompat(res.policy, nextHash ? "global" : "default", nextPath, {
+        const parsedGlobal = parsePolicyObject(res.policy, nextHash ? "global" : "default", nextPath, {
           layers: { global: nextHash ? nextPath : null, repo: null },
           ...Object.keys(fieldSources2).length > 0 ? { fieldSources: fieldSources2 } : {},
           hashes: { global: nextHash, repo: null }
@@ -24052,7 +23405,7 @@ function createPluginWorker(deps = {}) {
         for (const k of mutation.keys) fieldSources[k] = "global";
       }
       const source = nextRepoHash ? "repo" : nextGlobalPath ? "global" : "default";
-      const parsedRepo = parsePolicyObjectCompat(res.policy, source, source === "repo" ? nextRepoPath : nextGlobalPath ?? nextRepoPath, {
+      const parsedRepo = parsePolicyObject(res.policy, source, source === "repo" ? nextRepoPath : nextGlobalPath ?? nextRepoPath, {
         layers: { global: nextGlobalPath, repo: nextRepoHash ? nextRepoPath : null },
         ...Object.keys(fieldSources).length > 0 ? { fieldSources } : {},
         hashes: { global: nextGlobalHash, repo: nextRepoHash }
@@ -24207,41 +23560,24 @@ function createPluginWorker(deps = {}) {
       return { ok: true, message: okMsg, ...resolvedPolicy ? { policy: resolvedPolicy } : {}, snapshot: effectiveSnapshot };
     };
     const executeConfigSaveOnce = async (ctx, reqScope, patch, expectHash, expectPath) => {
-      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
       const startedAt = nowFn();
-      let saved;
-      let detailLabel = `saved ${ctx.scope} policy`;
-      let appliedPatch = patch;
-      if (ctx.parsed.kind === "paired" && legacyVer) {
-        if (ctx.scope === "global") {
-          return { result: { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) }, writtenHash: null };
-        }
-        if (compareSemver(legacyVer, ROLE_CROSS_FAMILY_MIN_CLI_VERSION) < 0) {
-          const converted = toLegacyPolicyPatch(patch, ctx.parsed.envName, legacyVer);
-          if (!converted.ok) return { result: { ok: false, error: converted.error }, writtenHash: null };
-          appliedPatch = converted.patch;
-        }
-        saved = await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, appliedPatch, effectiveRemoteOps);
-        detailLabel = "saved legacy repo policy";
-      } else {
-        const expectOpts = {
-          ...expectHash !== void 0 ? { expectHash } : {},
-          ...ctx.scope === "repo" && expectPath !== void 0 ? { expectPath } : {}
-        };
-        saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectOpts }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, {
-          ...reqScope ? { scope: ctx.scope } : {},
-          ...expectOpts
-        });
-      }
+      const expectOpts = {
+        ...expectHash !== void 0 ? { expectHash } : {},
+        ...ctx.scope === "repo" && expectPath !== void 0 ? { expectPath } : {}
+      };
+      const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectOpts }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, {
+        ...reqScope ? { scope: ctx.scope } : {},
+        ...expectOpts
+      });
       logDiag({
         level: saved.ok ? "info" : "error",
         event: "v1.config.save",
         hostId: ctx.targetHost,
         durationMs: nowFn() - startedAt,
-        detail: saved.ok ? detailLabel : saved.error ?? "failed"
+        detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed"
       });
       const okMsg = ctx.scope === "global" ? "\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58" : ctx.parsed.kind === "local" ? "\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml" : `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`;
-      const result = await finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch: appliedPatch });
+      const result = await finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch });
       const resolvedHash = saved.ok && typeof saved.hash === "string" && saved.hash.trim() ? saved.hash : null;
       const resolvedPath = saved.ok && ctx.scope === "repo" ? saved.repoPath ?? saved.path ?? void 0 : void 0;
       return {
@@ -24436,8 +23772,6 @@ function createPluginWorker(deps = {}) {
       const ctx = await resolveConfigContext(req);
       if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002" };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: emptyKeysErr };
-      const legacyVer = legacyRemoteCliVersion(ctx.targetHost, ctx.parsed);
-      if (ctx.parsed.kind === "paired" && legacyVer) return { ok: false, error: legacyLayeredErr(ctx.parsed.envName, legacyVer) };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot);
       const globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
       if (kind === "promote") {
@@ -24850,18 +24184,6 @@ function createPluginWorker(deps = {}) {
     on("diagnostics.list", async (req) => {
       await ensureDiagHydrated();
       return buildHostDiagReport(resolveTargetHost(req?.hostId));
-    });
-    on("diagnostics.record", async (req) => {
-      await ensureDiagHydrated();
-      if (!req?.event || !req?.detail) return { ok: false };
-      logDiag({
-        level: req.level ?? "error",
-        source: "panel",
-        event: req.event,
-        ...req.hostId ? { hostId: req.hostId } : {},
-        detail: req.detail
-      });
-      return { ok: true };
     });
     on("diagnostics.copy", async (req) => {
       const text = typeof req?.text === "string" ? req.text : "";

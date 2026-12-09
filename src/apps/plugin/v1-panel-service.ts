@@ -1,20 +1,18 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
-import { parse as parseYaml } from "yaml";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
-import { applyPolicyPatch } from "../../adapters/fs/policy-writer.js";
-import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
+import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
-import { extractOracleSummary, extractReviewerSummary } from "../../kernel/case-summary.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
 import {
+  DEFAULT_CROSS_FAMILY_CONFIG,
   DEFAULT_REVIEW_CONFIG,
   decide,
   inferAuthorFamily,
@@ -24,7 +22,6 @@ import {
 } from "../../kernel/policy.js";
 import { assessRisk } from "../../kernel/risk.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
-import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import { resolvePolicyDiffForRange } from "../cli/commands/review-helpers.js";
 import {
   collapseWorktreesToProjects,
@@ -41,7 +38,6 @@ import {
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
 import {
-  buildLegacyPipelinesFromRows,
   buildWorktreePipelines,
   type FindingView,
   type PipelineCaseInput,
@@ -57,7 +53,7 @@ import {
 
 export type { HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView };
 export type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload };
-export { buildLegacyPipelinesFromRows, buildWorktreePipelines };
+export { buildWorktreePipelines };
 export type {
   FindingView,
   PipelineGroupState,
@@ -84,7 +80,6 @@ export interface HostOptionView {
 }
 
 export interface PolicyReviewConfigView {
-  readonly reviewer_family: FamilyMode;
   readonly arbitrate_after: number;
   readonly max_rounds: number;
   readonly rotate_after_rounds: number;
@@ -116,7 +111,6 @@ export interface PolicySavePatch {
   readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
   readonly roles?: { readonly oracle?: readonly PatchCandidate[]; readonly reviewer?: readonly PatchCandidate[] };
   readonly review?: {
-    readonly reviewer_family?: FamilyMode;
     readonly arbitrate_after?: number;
     readonly max_rounds?: number;
     readonly rotate_after_rounds?: number;
@@ -161,15 +155,6 @@ export interface V1CheckUpdateResponse {
   readonly updateAvailable?: boolean;
   readonly message: string;
   readonly snapshot?: V1PanelSnapshot;
-}
-
-export interface PromptTemplateView {
-  readonly id: "reviewer" | "oracle-plan" | "oracle-decide" | "oracle-arbitrate";
-  readonly file: string;
-  readonly role: string;
-  readonly purpose: string;
-  readonly source: "repo" | "bundled";
-  readonly path: string;
 }
 
 export type PolicyConflictKind = "content_hash" | "target_path";
@@ -222,46 +207,6 @@ export interface OrcaSessionSummary {
   readonly updatedAt?: string | number;
 }
 
-interface BaseCaseRowView {
-  readonly caseId: string;
-  readonly status: string;
-  readonly worktreePath: string;
-  readonly modelLabel: string;
-  readonly agent: string | null;
-  readonly totalTokens: number | null;
-  readonly durationMs?: number | null;
-  readonly endedAt?: string | null;
-  readonly running: boolean;
-  readonly sessionId: string | null;
-  readonly terminalHandle: string | null;
-  readonly startedAt: string;
-  readonly updatedAt: string;
-}
-
-export interface ReviewerRowView extends BaseCaseRowView {
-  readonly repo: string;
-  readonly branch: string;
-  readonly verdictLabel: string;
-  readonly round: number;
-  readonly arbitrated: boolean;
-  readonly sameFamily: boolean;
-  readonly userSkipped: boolean;
-  readonly summary?: string | null;
-  readonly reason?: string | null;
-  readonly openFindings?: number;
-  readonly lastReviewedSha?: string | null;
-}
-
-export interface OracleRowView extends BaseCaseRowView {
-  readonly repo?: string;
-  readonly round?: number;
-  readonly summary?: string | null;
-  readonly title: string;
-  readonly kind: "plan" | "decide" | "arbitrate";
-  readonly kindLabel: "方案" | "决策" | "仲裁";
-  readonly conclusion: string;
-}
-
 export interface PolicyRuleSummaryView {
   readonly index: number;
   readonly when: string;
@@ -278,10 +223,9 @@ export interface PolicySummaryView {
   readonly layers?: { readonly global?: string | null; readonly repo?: string | null };
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
-  readonly crossFamily?: PolicyCrossFamilyView;
+  readonly crossFamily: PolicyCrossFamilyView;
   readonly error?: string;
   readonly enforce: boolean;
-  readonly reviewerFamily: FamilyMode;
   readonly review: PolicyReviewConfigView;
   readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[];
@@ -323,7 +267,6 @@ export interface V1PanelSnapshot {
   readonly repoRoot: string | null;
   readonly pluginVersion: string;
   readonly cliVersion: string | null;
-  readonly latestCliVersion?: string | null;
   readonly cliMissing: boolean;
   readonly cliUpdateAvailable: boolean;
   readonly localCliPath?: string | null;
@@ -331,14 +274,10 @@ export interface V1PanelSnapshot {
   readonly presence: "online" | "resting";
   readonly paused: boolean;
   readonly hostError?: string | null;
-  readonly reviewers: readonly ReviewerRowView[];
-  readonly oracles: readonly OracleRowView[];
-  readonly pipelines?: readonly WorktreePipelineView[];
-  readonly legacyPipelines?: boolean;
+  readonly pipelines: readonly WorktreePipelineView[];
   readonly worktreeDiff?: WorktreeDiffSummaryView | null;
   readonly policy: PolicySummaryView;
   readonly globalPolicy?: PolicySummaryView;
-  readonly prompts?: readonly PromptTemplateView[];
   readonly connectionStats?: HostTimingSnapshot;
   readonly modelCatalog?: ModelCatalogSummaryView;
   readonly dataStale?: boolean;
@@ -367,31 +306,6 @@ export interface V1JumpResult {
 export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
 const RUNNING_WORKSPACE_FOCUSED_MESSAGE = "会话运行中，已切换到对应工作区";
 const RUNNING_UNREACHABLE_MESSAGE = "会话运行中，但未找到可聚焦的终端或工作区";
-
-const PROMPT_TEMPLATE_SPECS: readonly {
-  readonly id: PromptTemplateView["id"];
-  readonly file: string;
-  readonly role: string;
-  readonly purpose: string;
-}[] = [
-  { id: "reviewer", file: "reviewer.md", role: "Reviewer", purpose: "独立审查 base..head 差异、复现阻断问题并输出 PASS/BLOCK" },
-  { id: "oracle-plan", file: "oracle-plan.md", role: "Oracle · 方案", purpose: "编码前方案审查（owlgate oracle plan），输出 APPROVE/REVISE" },
-  { id: "oracle-decide", file: "oracle-decide.md", role: "Oracle · 决策", purpose: "托管期间代理可逆 L1 决策（owlgate oracle decide）" },
-  { id: "oracle-arbitrate", file: "oracle-arbitrate.md", role: "Oracle · 仲裁", purpose: "争议或连续 BLOCK 仲裁（owlgate oracle arbitrate）" },
-];
-
-export function formatReviewerVerdict(status: string, sameFamily: boolean, userSkipped: boolean): string {
-  const map: Record<string, string> = {
-    pass: sameFamily ? "PASS (同家族)" : "PASS",
-    block: "BLOCK",
-    running: "审查中",
-    skipped: userSkipped ? "用户跳过" : "策略跳过",
-    human: "需人工",
-    tampered: "工作区被改",
-    error: "异常",
-  };
-  return Object.hasOwn(map, status) ? map[status]! : status.toUpperCase();
-}
 
 export function policyHasRepoOverride(pol: PolicySummaryView | null | undefined): boolean | undefined {
   if (!pol) return undefined;
@@ -642,9 +556,8 @@ export function policyObjectToSummaryView(
     source,
     path,
     enforce: policy.enforce ?? true,
-    reviewerFamily: cf.reviewer,
     crossFamily: cf,
-    review: { ...cfg, reviewer_family: cf.reviewer },
+    review: { ...cfg },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"),
     reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
@@ -668,23 +581,12 @@ export const emptyPolicySummary = (source: "default" | "error", path: string, er
   path,
   ...(error ? { error } : {}),
   enforce: true,
-  reviewerFamily: DEFAULT_REVIEW_CONFIG.reviewer_family,
+  crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
   review: { ...DEFAULT_REVIEW_CONFIG },
   oracleCandidates: [],
   reviewerCandidates: [],
   rules: [],
 });
-
-function buildPromptTemplatesSummary(repoRoot: string | null): readonly PromptTemplateView[] {
-  return PROMPT_TEMPLATE_SPECS.map((spec) => {
-    const isRepo = Boolean(repoRoot && existsSync(join(repoRoot, ".owlgate", "prompts", spec.file)));
-    return {
-      ...spec,
-      source: isRepo ? ("repo" as const) : ("bundled" as const),
-      path: `${isRepo ? ".owlgate/" : ""}prompts/${spec.file}`,
-    };
-  });
-}
 
 function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
   if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
@@ -692,95 +594,6 @@ function buildPolicySummary(repoRoot: string | null): PolicySummaryView {
   return loaded.ok
     ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path)
     : emptyPolicySummary("error", loaded.path, loaded.error);
-}
-
-export function saveLocalPolicyPatch(
-  repoPath: string,
-  patch: PolicySavePatch,
-): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
-  try {
-    const repoRoot = resolveRepoRoot(repoPath);
-    if (isNonExactLocalGitRoot(repoPath)) return { ok: false, error: `所选目录 ${repoPath} 不是独立的 Git 仓库根目录。` };
-    const policyPath = resolveEffectiveRepoPolicyPath(repoRoot);
-    const loaded = loadPolicy(repoRoot);
-    if (!loaded.ok) return { ok: false, error: loaded.error };
-
-    const asObj = (v: unknown): Record<string, unknown> =>
-      v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-    const baseObj = existsSync(policyPath) ? asObj(parseYaml(readFileSync(policyPath, "utf8"))) : {};
-    const currentReview = resolveReviewConfig(loaded.policy);
-    const sameCands = (a: readonly PatchCandidate[], b: readonly PatchCandidate[], def: string) =>
-      a.length === b.length &&
-      a.every((x, i) => {
-        const y = b[i]!;
-        return (
-          x.agent === y.agent &&
-          x.model === y.model &&
-          (x.effort ?? def) === (y.effort ?? def) &&
-          (x.enabled !== false) === (y.enabled !== false)
-        );
-      });
-
-    const filteredPatch: Record<string, unknown> = {};
-    if (
-      typeof patch.enforce === "boolean" &&
-      (baseObj["enforce"] !== undefined || patch.enforce !== (loaded.policy.enforce ?? true))
-    ) {
-      filteredPatch["enforce"] = patch.enforce;
-    }
-    if (patch.roles) {
-      const baseRoles = asObj(baseObj["roles"]);
-      const nextRoles: Record<string, unknown> = {};
-      for (const [role, defEffort] of [["oracle", "xhigh"], ["reviewer", "high"]] as const) {
-        const inc = patch.roles[role];
-        if (inc && (baseRoles[role] !== undefined || !sameCands(inc, loaded.policy.roles[role], defEffort))) {
-          nextRoles[role] = inc.map((c) => ({
-            agent: c.agent,
-            model: c.model,
-            ...(c.effort ? { effort: c.effort } : {}),
-            ...(c.enabled !== undefined ? { enabled: c.enabled } : {}),
-          }));
-        }
-      }
-      if (Object.keys(nextRoles).length > 0) filteredPatch["roles"] = nextRoles;
-    }
-    if (patch.review) {
-      const baseReview = asObj(baseObj["review"]);
-      const baseCf = asObj(baseObj["cross_family"]);
-      const nextReview: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(patch.review)) {
-        if (v === undefined || k === "reviewer_family") continue;
-        if (baseReview[k] !== undefined || v !== (currentReview as unknown as Record<string, unknown>)[k]) {
-          nextReview[k] = v;
-        }
-      }
-      if (
-        patch.review.reviewer_family !== undefined &&
-        (baseCf["reviewer"] !== undefined ||
-          baseReview["reviewer_family"] !== undefined ||
-          patch.review.reviewer_family !== currentReview.reviewer_family)
-      ) {
-        nextReview["reviewer_family"] = patch.review.reviewer_family;
-      }
-      if (Object.keys(nextReview).length > 0) filteredPatch["review"] = nextReview;
-    }
-    const written = applyPolicyPatch({ repoRoot, scope: "repo", patch: filteredPatch });
-    return written.ok ? { ok: true, path: written.path } : { ok: false, error: written.error };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-function oracleConclusionLabel(c: CaseRecord, lastRound: RoundRecord | null): string {
-  if (lastRound?.result) {
-    try {
-      const p = JSON.parse(lastRound.result) as { result?: string; option_id?: string };
-      if (p.result === "DECIDE" && p.option_id) return `DECIDE ${p.option_id}`;
-      if (p.result) return p.result;
-    } catch {
-    }
-  }
-  return c.status.toUpperCase();
 }
 
 export async function buildV1PanelSnapshot(
@@ -799,9 +612,6 @@ export async function buildV1PanelSnapshot(
     const allCases = store.listCases({ limit: 100 });
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
     const paused = store.getSetting("paused") === "1";
-    const arbitratedIds = new Set(
-      allCases.filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map((c) => c.planPath!),
-    );
     const casesWithLast = allCases.map((c) => {
       const rounds = store.listRounds(c.caseId);
       return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null };
@@ -823,8 +633,6 @@ export async function buildV1PanelSnapshot(
           ambiguousNames: new Set(),
         };
 
-    const reviewers: ReviewerRowView[] = [];
-    const oracles: OracleRowView[] = [];
     const pipelineInputs: PipelineCaseInput[] = [];
     for (const { c, rounds, lastRound } of casesWithLast) {
       const matched = matchOrcaSession(
@@ -843,21 +651,6 @@ export async function buildV1PanelSnapshot(
           ? { caseTokens: null, roundTokens: rounds.map(() => null) }
           : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
       const caseTokens = c.status === "skipped" ? null : (matched?.totalTokens ?? tokInfo.caseTokens);
-      const common: BaseCaseRowView = {
-        caseId: c.caseId,
-        status: c.status,
-        worktreePath: c.worktreePath,
-        modelLabel: lastRound?.agent && lastRound?.model ? `${lastRound.agent}/${lastRound.model}` : "—",
-        agent: lastRound?.agent ?? null,
-        totalTokens: caseTokens,
-        durationMs: c.status === "skipped" ? null : computeRoundsDurationMs(rounds, { running }),
-        endedAt: lastRound?.endedAt ?? null,
-        running,
-        sessionId: matched?.sessionId ?? lastRound?.sessionId ?? null,
-        terminalHandle: lastRound?.terminalHandle ?? null,
-        startedAt: lastRound?.startedAt ?? c.createdAt,
-        updatedAt: c.updatedAt,
-      };
       const findings = store.listFindings(c.caseId);
       const roundMatches = rounds.map((r) =>
         matchOrcaSession(
@@ -882,44 +675,6 @@ export async function buildV1PanelSnapshot(
         matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? rounds[idx]?.sessionId ?? null),
         repoRoot: resolvedPrimaryRepo,
       });
-      if (c.role === "reviewer") {
-        const reason = lastRound?.reason ?? "";
-        const sameFamily = reason.includes("已用同家族");
-        const userSkipped = c.status === "skipped" && reason.startsWith("用户跳过");
-        reviewers.push({
-          ...common,
-          repo: c.repo,
-          branch: c.branch ?? "(detached)",
-          verdictLabel: formatReviewerVerdict(c.status, sameFamily, userSkipped),
-          round: c.round,
-          arbitrated: arbitratedIds.has(c.caseId),
-          sameFamily,
-          userSkipped,
-          summary: extractReviewerSummary(lastRound),
-          reason: lastRound?.reason?.trim() || null,
-          openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
-          lastReviewedSha: c.lastReviewedSha,
-        });
-      } else {
-        const kind: "plan" | "decide" | "arbitrate" = c.kind === "decide" || c.kind === "arbitrate" ? c.kind : "plan";
-        const kindLabel = kind === "plan" ? "方案" : kind === "decide" ? "决策" : "仲裁";
-        const title =
-          kind === "plan" && c.planPath
-            ? basename(c.planPath)
-            : kind === "arbitrate" && c.planPath
-              ? `仲裁 ${c.planPath}`
-              : lastRound?.reason || c.caseId;
-        oracles.push({
-          ...common,
-          repo: c.repo,
-          round: c.round,
-          summary: extractOracleSummary(lastRound, findings),
-          title,
-          kind,
-          kindLabel,
-          conclusion: oracleConclusionLabel(c, lastRound),
-        });
-      }
     }
 
     const rawBaseRepos = options.repos ?? wsScan.repos;
@@ -989,12 +744,9 @@ export async function buildV1PanelSnapshot(
       connection: "本机 CLI",
       presence,
       paused,
-      reviewers,
-      oracles,
       pipelines: buildWorktreePipelines(pipelineInputs),
       ...(worktreeDiff ? { worktreeDiff } : {}),
       policy: buildPolicySummary(repoRoot),
-      prompts: buildPromptTemplatesSummary(repoRoot),
       refreshedAt: new Date().toISOString(),
     };
   } finally {

@@ -187,11 +187,7 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobM
     reasons.push("gate-relaxation: enforce disabled (true -> false)");
   }
   const familyChecks = [
-    [
-      "reviewer",
-      diff.previous.cross_family?.reviewer ?? diff.previous.review?.reviewer_family ?? "prefer_cross",
-      diff.next.cross_family?.reviewer ?? diff.next.review?.reviewer_family ?? "prefer_cross",
-    ],
+    ["reviewer", diff.previous.cross_family?.reviewer ?? "prefer_cross", diff.next.cross_family?.reviewer ?? "prefer_cross"],
     ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"],
   ] as const;
   for (const [role, prevFam, nextFam] of familyChecks) {

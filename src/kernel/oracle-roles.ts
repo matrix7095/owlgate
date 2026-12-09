@@ -5,7 +5,7 @@ import {
 } from "../contracts/index.js";
 
 export type OracleValidationContext =
-  | { readonly kind: "plan"; readonly requireStructuredFindings?: boolean }
+  | { readonly kind: "plan" }
   | { readonly kind: "decide"; readonly validOptionIds: readonly string[] }
   | { readonly kind: "arbitrate"; readonly openFindingIds: readonly string[] };
 
@@ -364,7 +364,7 @@ export function validateOracleConclusionSemantics(
       validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings, {
         checkDuplicateIds: true,
       });
-    } else if (c.result === "REVISE" && context.requireStructuredFindings === true) {
+    } else if (c.result === "REVISE") {
       errors.push(
         'plan "REVISE" must include structured "findings" array with at least one severity "blocker" and non-empty "acceptance_criteria"',
       );
@@ -757,9 +757,9 @@ export function buildOraclePlanSpec(input: OraclePlanSpecInput): string {
 
 export function formatPlanFindingsForDisplay(
   findings: readonly OraclePlanFinding[],
-  options?: { readonly softLanded?: boolean; readonly legacyPoints?: readonly string[] },
+  options?: { readonly softLanded?: boolean; readonly points?: readonly string[] },
 ): string {
-  if (findings.length === 0) return (options?.legacyPoints ?? []).map((p) => `- ${p}`).join("\n");
+  if (findings.length === 0) return (options?.points ?? []).map((p) => `- ${p}`).join("\n");
   const blockers = findings.filter((f) => f.severity === "blocker");
   const nonBlockers = findings.filter((f) => f.severity !== "blocker");
   const sections: string[] = [];

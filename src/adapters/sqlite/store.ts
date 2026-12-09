@@ -388,10 +388,6 @@ export class SqliteV1Store implements StorePort {
       .run(key, value);
   }
 
-  deleteSetting(key: string): void {
-    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
-  }
-
   close(): void {
     this.db.close();
   }

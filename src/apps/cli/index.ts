@@ -8,11 +8,10 @@ import {
   CLI_VERSION,
   dispatchCli,
   formatCliStdout,
-  REMOVED_COMMAND_HINTS,
   type CliExecutionResult,
 } from "./dispatch.js";
 
-export { CLI_COMMANDS, CLI_VERSION, formatCliStdout, REMOVED_COMMAND_HINTS, type CliExecutionResult };
+export { CLI_COMMANDS, CLI_VERSION, formatCliStdout, type CliExecutionResult };
 
 export async function runCli(
   argv: readonly string[],

@@ -180,28 +180,17 @@ export async function handleConfig(
       }
       const parsed = parsePolicyOverlayFile(targetPath, scope);
       if (!parsed.ok) return errOut("POLICY_CONFIG_ERROR", parsed.err.error, `检查 ${parsed.err.path}`);
-      const layerWarnings =
-        parsed.overlay.cross_family?.reviewer !== undefined && parsed.overlay.review?.reviewer_family !== undefined
-          ? [
-              `策略层 ${scope}（${targetPath}）同时设置了 cross_family.reviewer 与旧字段 review.reviewer_family，以 cross_family.reviewer 为准。`,
-            ]
-          : [];
-      const res = okOutput(
-        "config",
-        {
-          scope,
-          path: targetPath,
-          exists: true,
-          hash: parsed.sha256,
-          hashes: makeHashes(parsed.sha256),
-          layer: parsed.overlay,
-        },
-        layerWarnings,
-      );
-      const warnLines = layerWarnings.map((w) => `# warning: ${w}\n`).join("");
+      const res = okOutput("config", {
+        scope,
+        path: targetPath,
+        exists: true,
+        hash: parsed.sha256,
+        hashes: makeHashes(parsed.sha256),
+        layer: parsed.overlay,
+      });
       return {
         ...res,
-        plainText: `# scope: ${scope} (${targetPath})\n${warnLines}${stringifyYaml(parsed.overlay)}`,
+        plainText: `# scope: ${scope} (${targetPath})\n${stringifyYaml(parsed.overlay)}`,
       };
     }
 

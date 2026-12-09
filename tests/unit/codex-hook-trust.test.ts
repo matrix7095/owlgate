@@ -383,7 +383,7 @@ describe("owlgate guidance install on Windows", () => {
     mkdirSync(join(homeDir, ".codex"), { recursive: true });
     let opened = 0;
     const res = await handleGuidance(
-      { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
+      { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), json: false },
       { cwd: root, v1DbPath: join(root, "db.sqlite"), env: { HOME: homeDir } },
       {
         homeDir,
@@ -432,7 +432,7 @@ describe.skipIf(!posix)("owlgate guidance install (Codex auto-trust end to end)"
     let written: Record<string, { trusted_hash: string }> = {};
     let trustedNow = false;
     const res = await handleGuidance(
-      { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), framed: false, json: false },
+      { positionals: ["guidance", "install"], flags: new Map([["agent", "codex"]]), json: false },
       { cwd: root, v1DbPath: opts.v1DbPath, env },
       {
         ...opts,
