@@ -20,8 +20,17 @@ async function main(): Promise<void> {
   const outDir = join(ROOT, "dist");
   mkdirSync(outDir, { recursive: true });
   const embeddedDefaultPolicy = readFileSync(join(ROOT, "policy", "default.yaml"), "utf8");
+  const embeddedAssets: Record<string, string> = {
+    "policy/default.yaml": embeddedDefaultPolicy,
+    "policy/l2-rules.yaml": readFileSync(join(ROOT, "policy", "l2-rules.yaml"), "utf8"),
+    "prompts/reviewer.md": readFileSync(join(ROOT, "prompts", "reviewer.md"), "utf8"),
+    "prompts/oracle-plan.md": readFileSync(join(ROOT, "prompts", "oracle-plan.md"), "utf8"),
+    "prompts/oracle-decide.md": readFileSync(join(ROOT, "prompts", "oracle-decide.md"), "utf8"),
+    "prompts/oracle-arbitrate.md": readFileSync(join(ROOT, "prompts", "oracle-arbitrate.md"), "utf8"),
+  };
   const define = {
     __OWLGATE_EMBEDDED_DEFAULT_POLICY__: JSON.stringify(embeddedDefaultPolicy),
+    __OWLGATE_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets),
   };
 
   const common: esbuild.BuildOptions = {

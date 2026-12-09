@@ -7,6 +7,7 @@ import {
   type GuidanceStatusPayload,
 } from "../../kernel/guidance.js";
 import {
+  closeSyncTerminalForEnv,
   compareSemver,
   installCliOnPairedEnv,
   isNestedWorktreePath,
@@ -462,6 +463,7 @@ export async function buildPairedEnvSnapshot(
     "status",
     "--all",
     "--include-policy",
+    "--compact",
     ...(targetRepo ? ["--repo-root", targetRepo] : []),
   ]);
   const nowIso = new Date().toISOString();
@@ -509,12 +511,16 @@ export async function buildPairedEnvSnapshot(
   let reviewers = mapRows(data["reviewers"], mapRemoteReviewer);
   let oracles = mapRows(data["oracles"], mapRemoteOracle);
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
-  const parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
+  let parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
 
+  const needsPipelineTokenHydration = Boolean(
+    parsedRemotePipelines?.some((p) => p.steps.some((s) => s.verdict !== "skipped" && s.sessionId && s.tokens === null)),
+  );
   if (
     options.ops?.hostApi &&
     (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) ||
-      oracles.some((o) => o.sessionId && o.totalTokens === null))
+      oracles.some((o) => o.sessionId && o.totalTokens === null) ||
+      needsPipelineTokenHydration)
   ) {
     try {
       const rawSessions = await Promise.race([
@@ -534,6 +540,28 @@ export async function buildPairedEnvSnapshot(
           );
         reviewers = hydrate(reviewers);
         oracles = hydrate(oracles);
+        if (parsedRemotePipelines) {
+          parsedRemotePipelines = parsedRemotePipelines.map((p) => {
+            let changed = false;
+            const steps = p.steps.map((s) => {
+              if (s.verdict !== "skipped" && s.tokens === null && s.sessionId && tokensBySession.has(s.sessionId)) {
+                changed = true;
+                return { ...s, tokens: tokensBySession.get(s.sessionId)! };
+              }
+              return s;
+            });
+            if (!changed) return p;
+            const sum = steps.reduce((acc, s) => (s.tokens !== null && s.tokens > 0 ? acc + s.tokens : acc), 0);
+            return {
+              ...p,
+              steps,
+              totals: {
+                ...p.totals,
+                tokens: p.totals.tokens !== null && p.totals.tokens > 0 ? Math.max(p.totals.tokens, sum) : sum > 0 ? sum : null,
+              },
+            };
+          });
+        }
       }
     } catch {
     }
@@ -546,7 +574,8 @@ export async function buildPairedEnvSnapshot(
 
   const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
   const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
-  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
+  const effectiveRepo =
+    targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? parsedRemotePipelines?.[0]?.worktreePath ?? null;
   if (!isLegacyV0Cli && !policy && effectiveRepo) {
     const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
       options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -900,8 +929,84 @@ export const setRemotePresence = (envName: string, mode: "online" | "resting", o
 export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) =>
   runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "切换暂停状态失败", ops);
 
-export const installRemoteCli = (envName: string, ops: RemoteHostOps = {}) =>
-  (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+export interface RemoteInstallOptions {
+  readonly reinstall?: boolean;
+  readonly cliMissing?: boolean;
+  readonly skipSelfUpgrade?: boolean;
+}
+
+const isUpgradeTimeoutOrLockError = (res: RemoteCliResult): boolean => {
+  const code = res.output?.error?.code ?? "";
+  const msg = `${res.error ?? ""} ${res.output?.error?.message ?? ""}`;
+  return (
+    code === "INSTALL_LOCKED" ||
+    /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg)
+  );
+};
+
+export async function installRemoteCli(
+  envName: string,
+  ops: RemoteHostOps = {},
+  installOpts: RemoteInstallOptions = {},
+): Promise<{ readonly ok: boolean; readonly message: string }> {
+  const hostId = `env:${envName}`;
+  const runFallback = () => (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+
+  if (!installOpts.skipSelfUpgrade && !installOpts.cliMissing) {
+    const runUpgrade = (args: readonly string[], timeoutMs: number) =>
+      ops.runRemote
+        ? ops.runRemote(envName, args)
+        : runCliOnPairedEnv(envName, args, {
+            timeoutMs,
+            ...(ops.hostApi ? { hostApi: ops.hostApi } : {}),
+            ...(ops.resolveEnvId ? { envId: ops.resolveEnvId(envName) } : {}),
+            ...(ops.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(envName) } : {}),
+            ...(ops.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
+            ...(ops.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.upgrade", hostId, detail) } : {}),
+            ...(ops.onWorktrees ? { onWorktrees: ops.onWorktrees } : {}),
+          });
+
+    const upgradeArgs = ["upgrade", "--version", PLUGIN_VERSION, ...(installOpts.reinstall ? ["--force"] : [])];
+    const selfRes = await runUpgrade(upgradeArgs, 60_000).catch(
+      (err): RemoteCliResult => ({ ok: false, output: null, error: err instanceof Error ? err.message : String(err) }),
+    );
+    if (selfRes.ok) {
+      closeSyncTerminalForEnv(envName);
+      const shimPreserved = selfRes.output?.data?.["shimPreserved"] === true;
+      return {
+        ok: true,
+        message: shimPreserved
+          ? `${envName} CLI 已自升级至 v${PLUGIN_VERSION}（已保留现有的非插件管理 shim）`
+          : `${envName} CLI 已自升级至 v${PLUGIN_VERSION}`,
+      };
+    }
+
+    if (isUpgradeTimeoutOrLockError(selfRes)) {
+      const probe = await runUpgrade(["version"], 12_000).catch(() => null);
+      const probedVer = normalizeVersion(asStr(probe?.output?.data?.["version"]));
+      if (probedVer === PLUGIN_VERSION) {
+        closeSyncTerminalForEnv(envName);
+        return { ok: true, message: `${envName} CLI 已完成升级至 v${PLUGIN_VERSION}` };
+      }
+      const errMsg = selfRes.error ?? `${envName} 自升级超时或正在进行中，请稍后刷新状态。`;
+      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade timed out or locked without fallback: ${errMsg}`);
+      return { ok: false, message: errMsg };
+    }
+
+    if (selfRes.output?.error?.code === "DOWNGRADE_BLOCKED") {
+      return { ok: false, message: selfRes.error ?? `${envName} 远端 CLI 版本高于插件 v${PLUGIN_VERSION}` };
+    }
+
+    ops.onDiag?.(
+      "info",
+      "remote.upgrade",
+      hostId,
+      `self-upgrade fallback to bundled push: ${selfRes.output?.error?.code ?? "ERR"} ${selfRes.error ?? ""}`.trim(),
+    );
+  }
+
+  return runFallback();
+}
 
 function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusPayload | null {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;

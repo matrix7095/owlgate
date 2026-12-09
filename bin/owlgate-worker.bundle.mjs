@@ -13,6 +13,14 @@ var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require
   if (typeof require !== "undefined") return require.apply(this, arguments);
   throw Error('Dynamic require of "' + x + '" is not supported');
 });
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
+};
 var __commonJS = (cb, mod) => function __require2() {
   try {
     return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
@@ -37,10 +45,17 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// <define:__OWLGATE_EMBEDDED_ASSETS__>
+var init_define_OWLGATE_EMBEDDED_ASSETS = __esm({
+  "<define:__OWLGATE_EMBEDDED_ASSETS__>"() {
+  }
+});
+
 // node_modules/yaml/dist/nodes/identity.js
 var require_identity = __commonJS({
   "node_modules/yaml/dist/nodes/identity.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var ALIAS = /* @__PURE__ */ Symbol.for("yaml.alias");
     var DOC = /* @__PURE__ */ Symbol.for("yaml.document");
     var MAP = /* @__PURE__ */ Symbol.for("yaml.map");
@@ -98,6 +113,7 @@ var require_identity = __commonJS({
 var require_visit = __commonJS({
   "node_modules/yaml/dist/visit.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var BREAK = /* @__PURE__ */ Symbol("break visit");
     var SKIP = /* @__PURE__ */ Symbol("skip children");
@@ -256,6 +272,7 @@ var require_visit = __commonJS({
 var require_directives = __commonJS({
   "node_modules/yaml/dist/doc/directives.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var visit = require_visit();
     var escapeChars = {
@@ -427,6 +444,7 @@ var require_directives = __commonJS({
 var require_anchors = __commonJS({
   "node_modules/yaml/dist/doc/anchors.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var visit = require_visit();
     function anchorIsValid(anchor) {
@@ -497,6 +515,7 @@ var require_anchors = __commonJS({
 var require_applyReviver = __commonJS({
   "node_modules/yaml/dist/doc/applyReviver.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     function applyReviver(reviver, obj, key, val) {
       if (val && typeof val === "object") {
         if (Array.isArray(val)) {
@@ -547,6 +566,7 @@ var require_applyReviver = __commonJS({
 var require_toJS = __commonJS({
   "node_modules/yaml/dist/nodes/toJS.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     function toJS(value, arg, ctx) {
       if (Array.isArray(value))
@@ -577,6 +597,7 @@ var require_toJS = __commonJS({
 var require_Node = __commonJS({
   "node_modules/yaml/dist/nodes/Node.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var applyReviver = require_applyReviver();
     var identity = require_identity();
     var toJS = require_toJS();
@@ -618,6 +639,7 @@ var require_Node = __commonJS({
 var require_Alias = __commonJS({
   "node_modules/yaml/dist/nodes/Alias.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var anchors = require_anchors();
     var visit = require_visit();
     var identity = require_identity();
@@ -736,6 +758,7 @@ var require_Alias = __commonJS({
 var require_Scalar = __commonJS({
   "node_modules/yaml/dist/nodes/Scalar.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Node = require_Node();
     var toJS = require_toJS();
@@ -766,6 +789,7 @@ var require_Scalar = __commonJS({
 var require_createNode = __commonJS({
   "node_modules/yaml/dist/doc/createNode.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Alias = require_Alias();
     var identity = require_identity();
     var Scalar = require_Scalar();
@@ -841,6 +865,7 @@ var require_createNode = __commonJS({
 var require_Collection = __commonJS({
   "node_modules/yaml/dist/nodes/Collection.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var createNode = require_createNode();
     var identity = require_identity();
     var Node = require_Node();
@@ -984,6 +1009,7 @@ var require_Collection = __commonJS({
 var require_stringifyComment = __commonJS({
   "node_modules/yaml/dist/stringify/stringifyComment.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringifyComment = (str) => str.replace(/^(?!$)(?: $)?/gm, "#");
     function indentComment(comment, indent) {
       if (/^\n+$/.test(comment))
@@ -1001,6 +1027,7 @@ var require_stringifyComment = __commonJS({
 var require_foldFlowLines = __commonJS({
   "node_modules/yaml/dist/stringify/foldFlowLines.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var FOLD_FLOW = "flow";
     var FOLD_BLOCK = "block";
     var FOLD_QUOTED = "quoted";
@@ -1137,6 +1164,7 @@ ${indent}${text.slice(fold + 1, end2)}`;
 var require_stringifyString = __commonJS({
   "node_modules/yaml/dist/stringify/stringifyString.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var foldFlowLines = require_foldFlowLines();
     var getFoldOptions = (ctx, isBlock) => ({
@@ -1420,6 +1448,7 @@ ${indent}`);
 var require_stringify = __commonJS({
   "node_modules/yaml/dist/stringify/stringify.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var anchors = require_anchors();
     var identity = require_identity();
     var stringifyComment = require_stringifyComment();
@@ -1544,6 +1573,7 @@ ${ctx.indent}${str}`;
 var require_stringifyPair = __commonJS({
   "node_modules/yaml/dist/stringify/stringifyPair.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Scalar = require_Scalar();
     var stringify = require_stringify();
@@ -1677,6 +1707,7 @@ ${ctx.indent}`;
 var require_log = __commonJS({
   "node_modules/yaml/dist/log.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var node_process = __require("process");
     function debug(logLevel, ...messages) {
       if (logLevel === "debug")
@@ -1699,6 +1730,7 @@ var require_log = __commonJS({
 var require_merge = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/merge.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Scalar = require_Scalar();
     var MERGE_KEY = "<<";
@@ -1759,6 +1791,7 @@ var require_merge = __commonJS({
 var require_addPairToJSMap = __commonJS({
   "node_modules/yaml/dist/nodes/addPairToJSMap.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var log = require_log();
     var merge = require_merge();
     var stringify = require_stringify();
@@ -1823,6 +1856,7 @@ var require_addPairToJSMap = __commonJS({
 var require_Pair = __commonJS({
   "node_modules/yaml/dist/nodes/Pair.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var createNode = require_createNode();
     var stringifyPair = require_stringifyPair();
     var addPairToJSMap = require_addPairToJSMap();
@@ -1863,6 +1897,7 @@ var require_Pair = __commonJS({
 var require_stringifyCollection = __commonJS({
   "node_modules/yaml/dist/stringify/stringifyCollection.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var stringify = require_stringify();
     var stringifyComment = require_stringifyComment();
@@ -2014,6 +2049,7 @@ ${indent}${end}`;
 var require_YAMLMap = __commonJS({
   "node_modules/yaml/dist/nodes/YAMLMap.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringifyCollection = require_stringifyCollection();
     var addPairToJSMap = require_addPairToJSMap();
     var Collection = require_Collection();
@@ -2158,6 +2194,7 @@ var require_YAMLMap = __commonJS({
 var require_map = __commonJS({
   "node_modules/yaml/dist/schema/common/map.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var YAMLMap = require_YAMLMap();
     var map = {
@@ -2180,6 +2217,7 @@ var require_map = __commonJS({
 var require_YAMLSeq = __commonJS({
   "node_modules/yaml/dist/nodes/YAMLSeq.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var createNode = require_createNode();
     var stringifyCollection = require_stringifyCollection();
     var Collection = require_Collection();
@@ -2296,6 +2334,7 @@ var require_YAMLSeq = __commonJS({
 var require_seq = __commonJS({
   "node_modules/yaml/dist/schema/common/seq.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var YAMLSeq = require_YAMLSeq();
     var seq = {
@@ -2318,6 +2357,7 @@ var require_seq = __commonJS({
 var require_string = __commonJS({
   "node_modules/yaml/dist/schema/common/string.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringifyString = require_stringifyString();
     var string = {
       identify: (value) => typeof value === "string",
@@ -2337,6 +2377,7 @@ var require_string = __commonJS({
 var require_null = __commonJS({
   "node_modules/yaml/dist/schema/common/null.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var nullTag = {
       identify: (value) => value == null,
@@ -2355,6 +2396,7 @@ var require_null = __commonJS({
 var require_bool = __commonJS({
   "node_modules/yaml/dist/schema/core/bool.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var boolTag = {
       identify: (value) => typeof value === "boolean",
@@ -2379,6 +2421,7 @@ var require_bool = __commonJS({
 var require_stringifyNumber = __commonJS({
   "node_modules/yaml/dist/stringify/stringifyNumber.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     function stringifyNumber({ format, minFractionDigits, tag, value }) {
       if (typeof value === "bigint")
         return String(value);
@@ -2406,6 +2449,7 @@ var require_stringifyNumber = __commonJS({
 var require_float = __commonJS({
   "node_modules/yaml/dist/schema/core/float.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var stringifyNumber = require_stringifyNumber();
     var floatNaN = {
@@ -2452,6 +2496,7 @@ var require_float = __commonJS({
 var require_int = __commonJS({
   "node_modules/yaml/dist/schema/core/int.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringifyNumber = require_stringifyNumber();
     var intIdentify = (value) => typeof value === "bigint" || Number.isInteger(value);
     var intResolve = (str, offset, radix, { intAsBigInt }) => intAsBigInt ? BigInt(str) : parseInt(str.substring(offset), radix);
@@ -2497,6 +2542,7 @@ var require_int = __commonJS({
 var require_schema = __commonJS({
   "node_modules/yaml/dist/schema/core/schema.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var map = require_map();
     var _null = require_null();
     var seq = require_seq();
@@ -2525,6 +2571,7 @@ var require_schema = __commonJS({
 var require_schema2 = __commonJS({
   "node_modules/yaml/dist/schema/json/schema.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var map = require_map();
     var seq = require_seq();
@@ -2592,6 +2639,7 @@ var require_schema2 = __commonJS({
 var require_binary = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/binary.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var node_buffer = __require("buffer");
     var Scalar = require_Scalar();
     var stringifyString = require_stringifyString();
@@ -2658,6 +2706,7 @@ var require_binary = __commonJS({
 var require_pairs = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/pairs.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Pair = require_Pair();
     var Scalar = require_Scalar();
@@ -2736,6 +2785,7 @@ ${cn.comment}` : item.comment;
 var require_omap = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/omap.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var toJS = require_toJS();
     var YAMLMap = require_YAMLMap();
@@ -2814,6 +2864,7 @@ var require_omap = __commonJS({
 var require_bool2 = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/bool.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     function boolStringify({ value, source }, ctx) {
       const boolObj = value ? trueTag : falseTag;
@@ -2846,6 +2897,7 @@ var require_bool2 = __commonJS({
 var require_float2 = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/float.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var stringifyNumber = require_stringifyNumber();
     var floatNaN = {
@@ -2895,6 +2947,7 @@ var require_float2 = __commonJS({
 var require_int2 = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/int.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringifyNumber = require_stringifyNumber();
     var intIdentify = (value) => typeof value === "bigint" || Number.isInteger(value);
     function intResolve(str, offset, radix, { intAsBigInt }) {
@@ -2974,6 +3027,7 @@ var require_int2 = __commonJS({
 var require_set = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/set.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Pair = require_Pair();
     var YAMLMap = require_YAMLMap();
@@ -3063,6 +3117,7 @@ var require_set = __commonJS({
 var require_timestamp = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/timestamp.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringifyNumber = require_stringifyNumber();
     function parseSexagesimal(str, asBigInt) {
       const sign = str[0];
@@ -3151,6 +3206,7 @@ var require_timestamp = __commonJS({
 var require_schema3 = __commonJS({
   "node_modules/yaml/dist/schema/yaml-1.1/schema.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var map = require_map();
     var _null = require_null();
     var seq = require_seq();
@@ -3195,6 +3251,7 @@ var require_schema3 = __commonJS({
 var require_tags = __commonJS({
   "node_modules/yaml/dist/schema/tags.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var map = require_map();
     var _null = require_null();
     var seq = require_seq();
@@ -3289,6 +3346,7 @@ var require_tags = __commonJS({
 var require_Schema = __commonJS({
   "node_modules/yaml/dist/schema/Schema.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var map = require_map();
     var seq = require_seq();
@@ -3321,6 +3379,7 @@ var require_Schema = __commonJS({
 var require_stringifyDocument = __commonJS({
   "node_modules/yaml/dist/stringify/stringifyDocument.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var stringify = require_stringify();
     var stringifyComment = require_stringifyComment();
@@ -3401,6 +3460,7 @@ var require_stringifyDocument = __commonJS({
 var require_Document = __commonJS({
   "node_modules/yaml/dist/doc/Document.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Alias = require_Alias();
     var Collection = require_Collection();
     var identity = require_identity();
@@ -3710,6 +3770,7 @@ var require_Document = __commonJS({
 var require_errors = __commonJS({
   "node_modules/yaml/dist/errors.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var YAMLError = class extends Error {
       constructor(name, pos, code, message) {
         super();
@@ -3775,6 +3836,7 @@ ${pointer}
 var require_resolve_props = __commonJS({
   "node_modules/yaml/dist/compose/resolve-props.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     function resolveProps(tokens, { flow, indicator, next, offset, onError, parentIndent, startOnNewline }) {
       let spaceBefore = false;
       let atNewline = startOnNewline;
@@ -3909,6 +3971,7 @@ var require_resolve_props = __commonJS({
 var require_util_contains_newline = __commonJS({
   "node_modules/yaml/dist/compose/util-contains-newline.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     function containsNewline(key) {
       if (!key)
         return null;
@@ -3951,6 +4014,7 @@ var require_util_contains_newline = __commonJS({
 var require_util_flow_indent_check = __commonJS({
   "node_modules/yaml/dist/compose/util-flow-indent-check.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var utilContainsNewline = require_util_contains_newline();
     function flowIndentCheck(indent, fc, onError) {
       if (fc?.type === "flow-collection") {
@@ -3969,6 +4033,7 @@ var require_util_flow_indent_check = __commonJS({
 var require_util_map_includes = __commonJS({
   "node_modules/yaml/dist/compose/util-map-includes.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     function mapIncludes(ctx, items, search) {
       const { uniqueKeys } = ctx.options;
@@ -3985,6 +4050,7 @@ var require_util_map_includes = __commonJS({
 var require_resolve_block_map = __commonJS({
   "node_modules/yaml/dist/compose/resolve-block-map.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Pair = require_Pair();
     var YAMLMap = require_YAMLMap();
     var resolveProps = require_resolve_props();
@@ -4093,6 +4159,7 @@ var require_resolve_block_map = __commonJS({
 var require_resolve_block_seq = __commonJS({
   "node_modules/yaml/dist/compose/resolve-block-seq.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var YAMLSeq = require_YAMLSeq();
     var resolveProps = require_resolve_props();
     var utilFlowIndentCheck = require_util_flow_indent_check();
@@ -4144,6 +4211,7 @@ var require_resolve_block_seq = __commonJS({
 var require_resolve_end = __commonJS({
   "node_modules/yaml/dist/compose/resolve-end.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     function resolveEnd(end, offset, reqSpace, onError) {
       let comment = "";
       if (end) {
@@ -4187,6 +4255,7 @@ var require_resolve_end = __commonJS({
 var require_resolve_flow_collection = __commonJS({
   "node_modules/yaml/dist/compose/resolve-flow-collection.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Pair = require_Pair();
     var YAMLMap = require_YAMLMap();
@@ -4381,6 +4450,7 @@ var require_resolve_flow_collection = __commonJS({
 var require_compose_collection = __commonJS({
   "node_modules/yaml/dist/compose/compose-collection.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Scalar = require_Scalar();
     var YAMLMap = require_YAMLMap();
@@ -4446,6 +4516,7 @@ var require_compose_collection = __commonJS({
 var require_resolve_block_scalar = __commonJS({
   "node_modules/yaml/dist/compose/resolve-block-scalar.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     function resolveBlockScalar(ctx, scalar, onError) {
       const start = scalar.offset;
@@ -4629,6 +4700,7 @@ var require_resolve_block_scalar = __commonJS({
 var require_resolve_flow_scalar = __commonJS({
   "node_modules/yaml/dist/compose/resolve-flow-scalar.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Scalar = require_Scalar();
     var resolveEnd = require_resolve_end();
     function resolveFlowScalar(scalar, strict, onError) {
@@ -4850,6 +4922,7 @@ var require_resolve_flow_scalar = __commonJS({
 var require_compose_scalar = __commonJS({
   "node_modules/yaml/dist/compose/compose-scalar.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity();
     var Scalar = require_Scalar();
     var resolveBlockScalar = require_resolve_block_scalar();
@@ -4931,6 +5004,7 @@ var require_compose_scalar = __commonJS({
 var require_util_empty_scalar_position = __commonJS({
   "node_modules/yaml/dist/compose/util-empty-scalar-position.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     function emptyScalarPosition(offset, before, pos) {
       if (before) {
         pos ?? (pos = before.length);
@@ -4961,6 +5035,7 @@ var require_util_empty_scalar_position = __commonJS({
 var require_compose_node = __commonJS({
   "node_modules/yaml/dist/compose/compose-node.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Alias = require_Alias();
     var identity = require_identity();
     var composeCollection = require_compose_collection();
@@ -5067,6 +5142,7 @@ var require_compose_node = __commonJS({
 var require_compose_doc = __commonJS({
   "node_modules/yaml/dist/compose/compose-doc.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var Document = require_Document();
     var composeNode = require_compose_node();
     var resolveEnd = require_resolve_end();
@@ -5110,6 +5186,7 @@ var require_compose_doc = __commonJS({
 var require_composer = __commonJS({
   "node_modules/yaml/dist/compose/composer.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var node_process = __require("process");
     var directives = require_directives();
     var Document = require_Document();
@@ -5318,6 +5395,7 @@ ${end.comment}` : end.comment;
 var require_cst_scalar = __commonJS({
   "node_modules/yaml/dist/parse/cst-scalar.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var resolveBlockScalar = require_resolve_block_scalar();
     var resolveFlowScalar = require_resolve_flow_scalar();
     var errors = require_errors();
@@ -5503,6 +5581,7 @@ var require_cst_scalar = __commonJS({
 var require_cst_stringify = __commonJS({
   "node_modules/yaml/dist/parse/cst-stringify.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var stringify = (cst) => "type" in cst ? stringifyToken(cst) : stringifyItem(cst);
     function stringifyToken(token) {
       switch (token.type) {
@@ -5564,6 +5643,7 @@ var require_cst_stringify = __commonJS({
 var require_cst_visit = __commonJS({
   "node_modules/yaml/dist/parse/cst-visit.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var BREAK = /* @__PURE__ */ Symbol("break visit");
     var SKIP = /* @__PURE__ */ Symbol("skip children");
     var REMOVE = /* @__PURE__ */ Symbol("remove item");
@@ -5626,6 +5706,7 @@ var require_cst_visit = __commonJS({
 var require_cst = __commonJS({
   "node_modules/yaml/dist/parse/cst.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var cstScalar = require_cst_scalar();
     var cstStringify = require_cst_stringify();
     var cstVisit = require_cst_visit();
@@ -5728,6 +5809,7 @@ var require_cst = __commonJS({
 var require_lexer = __commonJS({
   "node_modules/yaml/dist/parse/lexer.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var cst = require_cst();
     function isEmpty(ch) {
       switch (ch) {
@@ -6317,6 +6399,7 @@ var require_lexer = __commonJS({
 var require_line_counter = __commonJS({
   "node_modules/yaml/dist/parse/line-counter.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var LineCounter = class {
       constructor() {
         this.lineStarts = [];
@@ -6348,6 +6431,7 @@ var require_line_counter = __commonJS({
 var require_parser = __commonJS({
   "node_modules/yaml/dist/parse/parser.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var node_process = __require("process");
     var cst = require_cst();
     var lexer = require_lexer();
@@ -7222,6 +7306,7 @@ var require_parser = __commonJS({
 var require_public_api = __commonJS({
   "node_modules/yaml/dist/public-api.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var composer = require_composer();
     var Document = require_Document();
     var errors = require_errors();
@@ -7319,6 +7404,7 @@ var require_public_api = __commonJS({
 var require_dist = __commonJS({
   "node_modules/yaml/dist/index.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var composer = require_composer();
     var Document = require_Document();
     var Schema = require_Schema();
@@ -7371,6 +7457,7 @@ var require_dist = __commonJS({
 var require_constants = __commonJS({
   "node_modules/picomatch/lib/constants.js"(exports, module) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
     var DEFAULT_MAX_EXTGLOB_RECURSION = 0;
@@ -7573,6 +7660,7 @@ var require_constants = __commonJS({
 var require_utils = __commonJS({
   "node_modules/picomatch/lib/utils.js"(exports) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var {
       REGEX_BACKSLASH,
       REGEX_REMOVE_BACKSLASH,
@@ -7637,6 +7725,7 @@ var require_utils = __commonJS({
 var require_scan = __commonJS({
   "node_modules/picomatch/lib/scan.js"(exports, module) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var utils = require_utils();
     var {
       CHAR_ASTERISK,
@@ -7975,6 +8064,7 @@ var require_scan = __commonJS({
 var require_parse = __commonJS({
   "node_modules/picomatch/lib/parse.js"(exports, module) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var constants = require_constants();
     var utils = require_utils();
     var {
@@ -8990,6 +9080,7 @@ var require_parse = __commonJS({
 var require_picomatch = __commonJS({
   "node_modules/picomatch/lib/picomatch.js"(exports, module) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var scan = require_scan();
     var parse = require_parse();
     var utils = require_utils();
@@ -9130,6 +9221,7 @@ var require_picomatch = __commonJS({
 var require_picomatch2 = __commonJS({
   "node_modules/picomatch/index.js"(exports, module) {
     "use strict";
+    init_define_OWLGATE_EMBEDDED_ASSETS();
     var pico = require_picomatch();
     var utils = require_utils();
     function picomatch2(glob, options, returnState = false) {
@@ -9144,17 +9236,20 @@ var require_picomatch2 = __commonJS({
 });
 
 // src/apps/plugin/worker.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync16, mkdirSync as mkdirSync7, realpathSync as realpathSync8, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { join as join14 } from "node:path";
 
 // src/adapters/sqlite/store.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // src/adapters/fs/path.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { realpathSync } from "node:fs";
 function normalizePathFormat(input) {
   if (!input) return "";
@@ -9504,7 +9599,11 @@ var SqliteV1Store = class {
   }
 };
 
+// src/kernel/guidance.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
 // src/kernel/opencode-guidance-plugin.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var OWLGATE_OPENCODE_PLUGIN_FILENAME = "owlgate-guidance.js";
 var OWLGATE_OPENCODE_PLUGIN_MARKER = "// owlgate-guidance-plugin";
 var PLUGIN_SOURCE_LINES = [
@@ -10483,7 +10582,17 @@ function summarizeAgentGuidanceStatus(input) {
   return mk("active", "\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09", null);
 }
 
+// src/apps/cli/args.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/contracts/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/contracts/types.generated.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
 // src/contracts/validators.generated.mjs
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var __getOwnPropNames2 = Object.getOwnPropertyNames;
 var __commonJS2 = (cb, mod) => function __require2() {
   try {
@@ -13232,12 +13341,17 @@ function validateOwlGatePolicy2(input) {
   return runValidator(validateOwlGatePolicy, input);
 }
 
+// src/kernel/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
 // src/kernel/assert-never.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 function assertNever(value, context = "unexpected value") {
   throw new Error(`${context}: ${JSON.stringify(value)}`);
 }
 
 // src/kernel/hook-match.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 function scanShell(input, mode) {
   const out = [];
   let cur = "";
@@ -13339,6 +13453,7 @@ function matchGatedShellCommand(command) {
 }
 
 // src/kernel/model-family.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
 var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
 function isSupportedGateAgent(agent) {
@@ -13405,7 +13520,11 @@ function isProvenCrossFamily(authorFamily, reviewerFamily) {
   return reviewerFamily !== authorFamily;
 }
 
+// src/kernel/oracle-roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
 // src/kernel/policy.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var DEFAULT_CROSS_FAMILY_CONFIG = {
   reviewer: "prefer_cross",
   oracle: "prefer_cross"
@@ -13617,9 +13736,11 @@ function decide(policy, input, glob) {
 }
 
 // src/kernel/review-loop.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
 
 // src/kernel/risk.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var TIER_RANK = { L0: 0, L1: 1, L2: 2 };
 var FAMILY_STRICTNESS = {
   any: 0,
@@ -13773,6 +13894,7 @@ function assessRisk(input, rules, glob) {
 }
 
 // src/kernel/roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var normalizeComparePath = (p) => p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
 var isBinaryDiffSection = (section) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(section);
 var rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
@@ -13913,7 +14035,7 @@ function evaluateMergeTreeCleanSync(input) {
 var PROTOCOL_VERSION = 1;
 
 // src/apps/cli/args.ts
-var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin"]);
+var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "compact", "all", "include-policy", "check", "force"]);
 function parseCliArgs(argv) {
   const positionals = [];
   const flags = /* @__PURE__ */ new Map();
@@ -13990,9 +14112,11 @@ function errorOutput(command, code, message, exitCode = 1, nextCommand, details)
 }
 
 // src/apps/cli/commands/guidance-cmd.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync8 } from "node:fs";
 
 // src/adapters/fs/client-hooks.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -14010,6 +14134,7 @@ import { homedir as homedir2 } from "node:os";
 import { dirname as dirname3, join as join3, resolve } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync as realpathSync2, statSync } from "node:fs";
@@ -14689,13 +14814,15 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 }
 
 // src/adapters/fs/policy.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync5 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync6 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join6, posix, win32 } from "node:path";
 
 // src/adapters/git/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync as chmodSync2, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, realpathSync as realpathSync4, statSync as statSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { basename as basename2, dirname as dirname4, join as join4, resolve as resolve2 } from "node:path";
@@ -15009,6 +15136,7 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
 }
 
 // src/adapters/fs/l2-rules.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_picomatch = __toESM(require_picomatch2(), 1);
 var import_yaml = __toESM(require_dist(), 1);
 import { readFileSync as readFileSync4 } from "node:fs";
@@ -15054,7 +15182,8 @@ function parseL2RulesYaml(raw, sourceLabel) {
 var loadL2RulesFromYaml = (filePath) => parseL2RulesYaml(readFileSync4(filePath, "utf8"), filePath);
 
 // src/adapters/fs/package-asset.ts
-import { existsSync as existsSync4 } from "node:fs";
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
 import { dirname as dirname5, join as join5, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var CURRENT_FILE = fileURLToPath2(import.meta.url);
@@ -15101,7 +15230,7 @@ function isOwlgateDevCheckout(repoRoot) {
   const pkgPath = join6(repoRoot, "package.json");
   if (!existsSync5(pkgPath)) return false;
   try {
-    return JSON.parse(readFileSync5(pkgPath, "utf8")).name === "owlgate";
+    return JSON.parse(readFileSync6(pkgPath, "utf8")).name === "owlgate";
   } catch {
     return false;
   }
@@ -15138,7 +15267,7 @@ function parseYamlRaw(raw, filePath, source) {
 function readYaml(filePath, source) {
   let buf;
   try {
-    buf = readFileSync5(filePath);
+    buf = readFileSync6(filePath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
@@ -15441,16 +15570,19 @@ function loadBundledL2Rules(repoRoot) {
 }
 
 // src/adapters/orca-cli/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync6 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join7 } from "node:path";
 
 // src/adapters/orca-cli/port.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile, spawn as spawn2 } from "node:child_process";
 import { promisify } from "node:util";
 
 // src/adapters/orca-cli/receipt.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash3 } from "node:crypto";
 
 // src/adapters/orca-cli/port.ts
@@ -15529,6 +15661,7 @@ function parseWorktreeAgents(jsonRaw) {
 }
 
 // src/adapters/sqlite/readonly.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync7 } from "node:fs";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 function readRemindDbState(dbPath, query) {
@@ -15784,6 +15917,7 @@ async function handleGuidance(args, ctx, extraOpts) {
 }
 
 // src/apps/plugin/diagnostics.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var MAX_DETAIL_CHARS = 600;
 var SENSITIVE_WORDS = "TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|PRIVATE[-_]?KEY|ACCESS[-_]?KEY|AUTH[-_]?KEY|CREDENTIAL|COOKIE|SESSION[-_]?ID|AUTHORIZATION";
 var SENSITIVE_KEY_RE = new RegExp(`(?:${SENSITIVE_WORDS})`, "i");
@@ -15931,6 +16065,7 @@ var HostTimingTracker = class {
 };
 
 // src/apps/plugin/host-key.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var PAIRED_ENV_PREFIX = "env:";
 function toHostKey(raw) {
   const trimmed = typeof raw === "string" ? raw.trim() : "";
@@ -15954,17 +16089,21 @@ function hostKeyLabel(raw) {
 }
 
 // src/apps/plugin/hook.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync12 } from "node:fs";
 
 // src/apps/shared/review-gate.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync11 } from "node:fs";
 
 // src/apps/cli/commands/review-helpers.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync7, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // src/adapters/fs/policy-writer.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
@@ -15975,7 +16114,7 @@ import {
   existsSync as existsSync9,
   mkdirSync as mkdirSync4,
   openSync,
-  readFileSync as readFileSync6,
+  readFileSync as readFileSync7,
   realpathSync as realpathSync5,
   renameSync as renameSync2,
   rmSync,
@@ -16043,7 +16182,7 @@ function isPidAlive(pid) {
 }
 function readLockOwner(lockPath) {
   try {
-    const p = JSON.parse(readFileSync6(lockPath, "utf8"));
+    const p = JSON.parse(readFileSync7(lockPath, "utf8"));
     return {
       ...typeof p.pid === "number" ? { pid: p.pid } : {},
       ...typeof p.token === "string" ? { token: p.token } : {}
@@ -16136,7 +16275,7 @@ function ensureRepoBackupExcluded(repoRoot) {
     const rel = execFileSync2("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim();
     const excludePath = resolve4(repoRoot, rel);
     mkdirSync4(dirname6(excludePath), { recursive: true });
-    const existing = existsSync9(excludePath) ? readFileSync6(excludePath, "utf8") : "";
+    const existing = existsSync9(excludePath) ? readFileSync7(excludePath, "utf8") : "";
     const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
     const missing = patterns.filter((p) => !lines.has(p));
     if (missing.length > 0) {
@@ -16220,7 +16359,7 @@ function loadLayerForEdit(input, targetPath) {
   const parsed = parsePolicyOverlayFile(targetPath, input.scope);
   if (!parsed.ok) {
     if (input.expectHash !== void 0) {
-      const actualHash = createHash4("sha256").update(readFileSync6(targetPath)).digest("hex");
+      const actualHash = createHash4("sha256").update(readFileSync7(targetPath)).digest("hex");
       const conflict2 = checkExpectedHashValue(targetPath, actualHash, input.expectHash);
       if (conflict2) return fail("POLICY_CONFLICT", conflict2);
     }
@@ -16571,7 +16710,7 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync10(packaged)) return { raw: readFileSync7(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync10(packaged)) return { raw: readFileSync8(packaged, "utf8"), path: packaged };
   const embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
@@ -16640,7 +16779,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync10(packaged) ? readFileSync7(packaged, "utf8") : null;
+  return packaged && existsSync10(packaged) ? readFileSync8(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let out = "";
@@ -16700,7 +16839,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return void 0;
   const workingL2Path = join9(repoRoot, "policy", "l2-rules.yaml");
-  const nextL2 = existsSync10(workingL2Path) ? readFileSync7(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const nextL2 = existsSync10(workingL2Path) ? readFileSync8(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const norm = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   return {
     previous: prevRes.policy,
@@ -16710,6 +16849,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
 }
 
 // src/apps/shared/clean-sync.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 function isRenamedWorktreeLineage(repoRoot, candidate, headSha) {
   if (!headSha || !candidate.branch || candidate.branch === "HEAD" || !candidate.lastReviewedSha) return false;
   return !localBranchExists(repoRoot, candidate.branch) && isCommitAncestor(repoRoot, candidate.lastReviewedSha, headSha);
@@ -17132,15 +17272,17 @@ function evaluateToolBeforeHook(event, options) {
 }
 
 // src/apps/plugin/orca-env.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync13, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync8, realpathSync as realpathSync6, statSync as statSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync13, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync9, realpathSync as realpathSync6, statSync as statSync5, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { dirname as dirname7, join as join10, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 // src/apps/plugin/worktree-path.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 function normalizeWorktreePath2(p) {
   if (typeof p !== "string") return "";
   let s = p.trim().replace(/\\/g, "/");
@@ -17181,6 +17323,11 @@ var HOST_API_WORKSPACES_TTL_MS = 6e4;
 var HOST_API_SCROLLBACK_ROTATE_LINES = 1800;
 var MAX_WIN_ENCODED_CMD_CHARS = 3500;
 var MAX_TERMINAL_LINES = 2e4;
+var CHUNK_INLINE_MAX_B64_CHARS = 1e5;
+var CHUNK_SLICE_CHARS = 9e4;
+var CHUNK_MAX_SLICES = 40;
+var CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
+var LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]);
 var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
 var UNIX_SHIM_MARKER = "# owlgate-plugin-shim";
@@ -17423,7 +17570,7 @@ function inspectExistingShim(shimPath, platform, winOpts = {}) {
   try {
     const st = lstatSync(shimPath);
     if (st.isSymbolicLink() || !st.isFile()) return { exists: true, managed: false };
-    const content = readFileSync8(shimPath, "utf8");
+    const content = readFileSync9(shimPath, "utf8");
     const managed = platform === "win32" ? hasExactShimMarkerLine(content, WIN_SHIM_MARKER, true) || isLegacyManagedWindowsShim(content, winOpts) : hasExactShimMarkerLine(content, UNIX_SHIM_MARKER, false);
     return { exists: true, managed, content };
   } catch (err) {
@@ -17577,7 +17724,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
       }
       const st = statSync5(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
-        const script = readFileSync8(resolvedFile, "utf8");
+        const script = readFileSync9(resolvedFile, "utf8");
         const unsetMatch = /^\s*unset\s+([^\n]+)$/m.exec(script);
         const execMatch = /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script);
         if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync13(execMatch[1]) && existsSync13(execMatch[2])) {
@@ -17663,7 +17810,7 @@ function orcaEnvironmentsFile(platform = process.platform, env = process.env, ho
 function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
     if (!existsSync13(filePath)) return null;
-    const parsed = JSON.parse(readFileSync8(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync9(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return null;
     const normalized = parsed.environments.filter((row) => Boolean(row && typeof row === "object")).map((row) => ({
       id: typeof row.id === "string" ? row.id.trim() : "",
@@ -17682,7 +17829,7 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
     if (!existsSync13(filePath)) return [];
-    const parsed = JSON.parse(readFileSync8(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync9(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return [];
     const out = [];
     for (const row of parsed.environments) {
@@ -18728,16 +18875,22 @@ function buildPairedEnvCommand(args, isWindows, opts = {}) {
   const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
   const beginSuffix = `-BEGIN-B64${suffix}`;
+  const beginGzSuffix = `-BEGIN-GZB64${suffix}`;
+  const chunkedSuffix = `-CHUNKED${suffix}`;
   const endSuffix = `-END${suffix}`;
   const errSuffix = `-ERR${suffix}`;
   if (isWindows) {
-    const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(", ");
+    const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(",");
+    const allowChunk = LARGE_OUTPUT_COMMANDS.has(args[0] ?? "");
+    const emitBlock = allowChunk ? `if($z.Length -le ${CHUNK_INLINE_MAX_B64_CHARS}){"@@OG"+"${beginGzSuffix}";$z -split "(.{100})" -ne "";"@@OG"+"${endSuffix} $rc"}else{$k=[Guid]::NewGuid().ToString("N");[IO.File]::WriteAllText("$env:TEMP\\og-c-$k.b64",$z);"@@OG"+"${chunkedSuffix} $($z.Length) $rc gzb64 $k";"@@OG"+"${endSuffix} $rc"}` : `"@@OG"+"${beginGzSuffix}";$z -split "(.{100})" -ne "";"@@OG"+"${endSuffix} $rc"`;
     return [
-      `$og="$env:LOCALAPPDATA\\owlgate";if(($env:PATH -split ';')[0] -ne $og){$env:PATH="$og;$env:PATH"};$env:ELECTRON_RUN_AS_NODE="1";$env:NODE_USE_ENV_PROXY="1";`,
-      `$ogArgs=@(${psArgs});Write-Output("@@OG"+"${beginSuffix}");$b="$og\\bin\\owlgate.bundle.mjs";$ok=$false;`,
-      `if(Test-Path -LiteralPath $b){if($script:_ogN -and (Test-Path -LiteralPath $script:_ogN)){$ok=$true}elseif($nc=Get-Command node -ErrorAction SilentlyContinue){try{if([int](& $nc.Source -p "process.versions.node.split('.')[0]" 2>$null) -ge 24){$script:_ogN=$nc.Source;$ok=$true}}catch{}}};`,
-      `$raw=$null;$rc=127;if($ok){$raw=(& $script:_ogN $b @ogArgs|Out-String);$rc=$LASTEXITCODE}elseif(Get-Command owlgate -ErrorAction SilentlyContinue){$raw=(& owlgate @ogArgs|Out-String);$rc=$LASTEXITCODE};`,
-      `if($null -ne $raw){$b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw));for($i=0;$i -lt $b64.Length;$i+=100){Write-Output $b64.Substring($i,[Math]::Min(100,$b64.Length-$i))};Write-Output("@@OG"+"${endSuffix} "+$rc)}else{Write-Output("@@OG"+"${errSuffix} 127")}`
+      `$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};`,
+      `$a=@(${psArgs});$x=Test-Path $b;$r=$null;$rc=127;`,
+      `if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n -and ((& $n -v 2>$null) -match "^v(\\d+)" -and [int]$Matches[1] -ge 24)){$script:_ogN=$n}};`,
+      `if($x -and $script:_ogN){$r=& $script:_ogN $b @a|Out-String;$rc=$LASTEXITCODE}elseif(gcm owlgate -EA 0){$r=& owlgate @a|Out-String;$rc=$LASTEXITCODE};`,
+      `if($null -eq $r){"@@OG"+"${errSuffix} 127";return};`,
+      `$m=[IO.MemoryStream]::new();$g=[IO.Compression.GZipStream]::new($m,1);$u=[Text.Encoding]::UTF8.GetBytes($r);$g.Write($u,0,$u.Length);$g.Close();$z=[Convert]::ToBase64String($m.ToArray());`,
+      emitBlock
     ].join("");
   }
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
@@ -18745,10 +18898,41 @@ function buildPairedEnvCommand(args, isWindows, opts = {}) {
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"`,
     `if [ -f "$_OG_B" ] && { [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
     `if [ -f "$_OG_B" ] && [ -n "\${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi`,
-    `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); set -- ${shArgs}`,
+    `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$"); set -- ${shArgs}`,
     `if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
-    `printf '\\n%s%s\\n' '@@OG' '${beginSuffix}'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`
+    `if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=gzb64; _OG_BG='${beginGzSuffix}'; else base64 <"$_OG_T" | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=b64; _OG_BG='${beginSuffix}'; fi; rm -f "$_OG_T"`,
+    `_OG_LEN=$(wc -c <"$_OG_F" | tr -d ' \\t\\r\\n')`,
+    `if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then printf '\\n%s%s\\n' '@@OG' "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"`,
+    `else _OG_D="\${TMPDIR:-/tmp}"; find "$_OG_D" -maxdepth 1 -name 'og-c-*.b64' -mmin +10 -delete 2>/dev/null || true; _OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \\n'); [ -n "$_OG_K" ] || _OG_K=$(printf '%08x%08x' "$$" "$(date +%s 2>/dev/null || echo 1)"); if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then printf '\\n%s%s %s %s %s %s\\n%s%s %s\\n' '@@OG' '${chunkedSuffix}' "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" '@@OG' '${endSuffix}' "$_OG_RC"; else rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; fi; fi`,
+    `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`
   ].join("\n");
+}
+function buildChunkSliceCommand(token, offset, length, isWindows, opts = {}) {
+  if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
+  const safeOff = Math.max(0, Math.floor(offset));
+  const safeLen = Math.max(1, Math.floor(length));
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const sliceSuffix = `-SLICE${suffix}`;
+  const endSuffix = `-END${suffix}`;
+  const errSuffix = `-ERR${suffix}`;
+  if (isWindows) {
+    const clean2 = opts.cleanup ? `;Remove-Item $f -Force -EA 0;Get-ChildItem "$env:TEMP\\og-c-*.b64" -EA 0|Where-Object{$_.LastWriteTime -lt (Get-Date).AddMinutes(-10)}|Remove-Item -Force -EA 0` : "";
+    return `$f="$env:TEMP\\og-c-${token}.b64";if(!(Test-Path $f)){"@@OG"+"${errSuffix} 404";return};$s=[IO.File]::ReadAllText($f);$c=$s.Substring(${safeOff},[Math]::Min(${safeLen},[Math]::Max(0,$s.Length-${safeOff})));"@@OG"+"${sliceSuffix}";$c -split "(.{100})" -ne "";"@@OG"+"${endSuffix} 0"${clean2}`;
+  }
+  const clean = opts.cleanup ? 'rm -f "$_OG_F"; ' : "";
+  return [
+    `_OG_F="\${TMPDIR:-/tmp}/og-c-${token}.b64"`,
+    `if [ ! -f "$_OG_F" ]; then printf '\\n%s%s 404\\n' '@@OG' '${errSuffix}'; else printf '\\n%s%s\\n' '@@OG' '${sliceSuffix}'; tail -c +${safeOff + 1} "$_OG_F" | head -c ${safeLen} | fold -w 100; ${clean}printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'; fi`
+  ].join("\n");
+}
+function buildChunkCleanupCommand(token, isWindows, opts = {}) {
+  if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const endSuffix = `-END${suffix}`;
+  if (isWindows) {
+    return `Remove-Item "$env:TEMP\\og-c-${token}.b64" -Force -EA 0;"@@OG"+"${endSuffix} 0"`;
+  }
+  return `rm -f "\${TMPDIR:-/tmp}/og-c-${token}.b64"; printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'`;
 }
 function tryExtractJsonObject(rawText) {
   const start = rawText.indexOf("{");
@@ -18772,12 +18956,77 @@ function isMarkedCommandDone(rawLines, nonce) {
     return endRe.test(t) || errRe.test(t);
   });
 }
+function extractChunkedManifest(rawLines, opts = {}) {
+  const lines = rawLines.map(cleanTerminalLine);
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const escSuffix = escapeRegExp(suffix);
+  const re = new RegExp(`^@@OG-CHUNKED${escSuffix}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const m = re.exec(lines[i].trim());
+    if (!m) continue;
+    const totalChars = Number.parseInt(m[1], 10);
+    const exitCode = Number.parseInt(m[2], 10);
+    const encoding = m[3];
+    const token = m[4];
+    if (Number.isSafeInteger(totalChars) && totalChars > 0 && CHUNK_TOKEN_RE.test(token)) {
+      return { totalChars, exitCode, encoding, token };
+    }
+  }
+  return null;
+}
+function extractChunkSlice(rawLines, opts = {}) {
+  const lines = rawLines.map(cleanTerminalLine);
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const escSuffix = escapeRegExp(suffix);
+  const errRe = new RegExp(`^@@OG-ERR${escSuffix}\\s+(\\d+)\\b`);
+  const endRe = new RegExp(`^@@OG-END${escSuffix}\\s+(-?\\d+)\\b`);
+  const sliceMarker = `@@OG-SLICE${suffix}`;
+  if (lines.some((l) => errRe.test(l.trim()))) {
+    return { ok: false, error: "\u8FDC\u7AEF\u5206\u9875\u4E34\u65F6\u6587\u4EF6\u5DF2\u4E22\u5931\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u5206\u7247\u3002" };
+  }
+  let endIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (endRe.test(lines[i].trim())) {
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx < 0) return { ok: false, error: "\u672A\u6536\u5230\u8FDC\u7AEF\u5206\u7247\u7ED3\u675F\u6807\u8BB0\u3002" };
+  let startIdx = -1;
+  for (let i = endIdx - 1; i >= 0; i -= 1) {
+    if (lines[i].trim() === sliceMarker) {
+      startIdx = i;
+      break;
+    }
+  }
+  if (startIdx < 0) return { ok: false, error: "\u672A\u6536\u5230\u8FDC\u7AEF\u5206\u7247\u8D77\u59CB\u6807\u8BB0\u3002" };
+  const data = lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "");
+  return { ok: true, data };
+}
+function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
+  const b64 = rawB64.replace(/[^A-Za-z0-9+/=]/g, "");
+  if (b64.length > 0) {
+    try {
+      const buf = Buffer.from(b64, "base64");
+      const text = (encoding === "gzb64" ? gunzipSync(buf) : buf).toString("utf8").trim();
+      const jsonText = tryExtractJsonObject(text);
+      if (jsonText) return { ok: true, jsonText, exitCode };
+    } catch {
+    }
+  }
+  return {
+    ok: false,
+    ...truncated ? { truncated: true } : {},
+    error: truncated ? `\u8FDC\u7AEF\u8F93\u51FA\u8D85\u8FC7 2000 \u884C\u4E0A\u9650\u88AB\u622A\u65AD\uFF0C\u65E0\u6CD5\u5B8C\u6574\u89E3\u6790 JSON\uFF08exit=${exitCode}\uFF09\u3002` : encoding === "gzb64" ? `\u8FDC\u7AEF CLI \u538B\u7F29\u8F93\u51FA\u89E3\u538B\u6216\u89E3\u6790\u5931\u8D25\uFF08exit=${exitCode}\uFF09\u3002` : `\u8FDC\u7AEF CLI Base64 \u8F93\u51FA\u672A\u5305\u542B\u6709\u6548 JSON\uFF08exit=${exitCode}\uFF09\u3002`
+  };
+}
 function extractMarkedCliJson(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine);
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
   const escSuffix = escapeRegExp(suffix);
   const errRe = new RegExp(`^@@OG-ERR${escSuffix}\\s+127\\b`);
   const endRe = new RegExp(`^@@OG-END${escSuffix}\\s+(-?\\d+)\\b`);
+  const beginGzB64 = `@@OG-BEGIN-GZB64${suffix}`;
   const beginB64 = `@@OG-BEGIN-B64${suffix}`;
   const beginPlain = `@@OG-BEGIN${suffix}`;
   if (lines.some((l) => errRe.test(l.trim()))) {
@@ -18802,12 +19051,12 @@ function extractMarkedCliJson(rawLines, opts = {}) {
     };
   }
   let beginIdx = -1;
-  let isBase64 = false;
+  let mode = "plain";
   for (let i = endIdx - 1; i >= 0; i -= 1) {
     const trimmed = lines[i].trim();
-    if (trimmed === beginB64 || trimmed === beginPlain) {
+    if (trimmed === beginGzB64 || trimmed === beginB64 || trimmed === beginPlain) {
       beginIdx = i;
-      isBase64 = trimmed === beginB64;
+      mode = trimmed === beginGzB64 ? "gzb64" : trimmed === beginB64 ? "b64" : "plain";
       break;
     }
   }
@@ -18819,17 +19068,8 @@ function extractMarkedCliJson(rawLines, opts = {}) {
     };
   }
   const bodyLines = lines.slice(beginIdx + 1, endIdx);
-  if (isBase64) {
-    const b64 = bodyLines.join("").replace(/[^A-Za-z0-9+/=]/g, "");
-    if (b64.length > 0) {
-      const jsonText = tryExtractJsonObject(Buffer.from(b64, "base64").toString("utf8").trim());
-      if (jsonText) return { ok: true, jsonText, exitCode };
-    }
-    return {
-      ok: false,
-      ...opts.truncated ? { truncated: true } : {},
-      error: opts.truncated ? `\u8FDC\u7AEF\u8F93\u51FA\u8D85\u8FC7 2000 \u884C\u4E0A\u9650\u88AB\u622A\u65AD\uFF0C\u65E0\u6CD5\u5B8C\u6574\u89E3\u6790 JSON\uFF08exit=${exitCode}\uFF09\u3002` : `\u8FDC\u7AEF CLI Base64 \u8F93\u51FA\u672A\u5305\u542B\u6709\u6548 JSON\uFF08exit=${exitCode}\uFF09\u3002`
-    };
+  if (mode === "gzb64" || mode === "b64") {
+    return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
   }
   for (const cand of [bodyLines.join("\n").trim(), bodyLines.join("").trim()]) {
     const jsonText = tryExtractJsonObject(cand);
@@ -18901,6 +19141,7 @@ async function createTrackedSubprocessTerminal(opts) {
 }
 async function pollSubprocessTerminal(opts) {
   let pollAttempt = 0;
+  let truncated = false;
   while (true) {
     opts.checkAborted?.();
     const readArgs = [
@@ -18936,6 +19177,9 @@ async function pollSubprocessTerminal(opts) {
       continue;
     }
     const prevCursor = opts.state.cursor;
+    if (oldestCur !== null && (prevCursor !== null && oldestCur > prevCursor || opts.rewindInitialCursor === 0 && oldestCur > 0 && !opts.state.rewound)) {
+      truncated = true;
+    }
     if (!hasCursors) opts.accumulated.length = 0;
     const completedBase = prevCursor !== null ? prevCursor : oldestCur;
     const sliceCount = opts.rewindInitialCursor === 0 && hasCursors && completedBase !== null && nextCur >= completedBase && tail.length > nextCur - completedBase ? nextCur - completedBase : tail.length;
@@ -18943,12 +19187,12 @@ async function pollSubprocessTerminal(opts) {
       if (opts.accumulated.length < MAX_TERMINAL_LINES) opts.accumulated.push(tail[i]);
     }
     if (hasCursors) opts.state.cursor = nextCur;
-    if (opts.isDone(opts.accumulated)) return { done: true, hasCursors };
-    if (Date.now() >= opts.deadline) return { done: false, hasCursors };
+    if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
+    if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) {
       continue;
     }
-    if (opts.pollIntervalMs <= 0) return { done: false, hasCursors };
+    if (opts.pollIntervalMs <= 0) return { done: false, hasCursors, truncated };
     await sleep(opts.sleepStep(pollAttempt));
     pollAttempt += 1;
   }
@@ -19038,7 +19282,7 @@ async function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts)
   const accumulated = [];
   let keepReusable = false;
   try {
-    const { done, hasCursors } = await pollSubprocessTerminal({
+    const { done, hasCursors, truncated } = await pollSubprocessTerminal({
       orcaBin,
       envName,
       handle,
@@ -19065,7 +19309,7 @@ async function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts)
       if (inFlightSyncTerminals.has(handle) || reusing) closeHandle(handle);
       keepReusable = true;
     }
-    return { ok: true, lines: accumulated, metrics: snapMetrics() };
+    return { ok: true, lines: accumulated, truncated, metrics: snapMetrics() };
   } catch (err) {
     if (reusing) envSyncTerminals.delete(envName);
     closeHandle(handle);
@@ -19307,10 +19551,51 @@ async function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command,
     }
   }
 }
+async function fetchChunkedRemotePayload(manifest, isWindows, runStep) {
+  const totalSlices = Math.ceil(manifest.totalChars / CHUNK_SLICE_CHARS);
+  if (totalSlices > CHUNK_MAX_SLICES) {
+    const cleanNonce = randomBytes3(4).toString("hex");
+    await runStep(buildChunkCleanupCommand(manifest.token, isWindows, { nonce: cleanNonce }), cleanNonce).catch(() => {
+    });
+    return {
+      ok: false,
+      error: `\u8FDC\u7AEF\u8F93\u51FA\u8FC7\u5927\uFF08${manifest.totalChars} \u5B57\u7B26\uFF0C\u8D85\u51FA ${CHUNK_MAX_SLICES} \u5206\u7247\u4E0A\u9650\uFF09\u3002`
+    };
+  }
+  const parts = [];
+  let cleaned = false;
+  try {
+    for (let idx = 0; idx < totalSlices; idx += 1) {
+      const offset = idx * CHUNK_SLICE_CHARS;
+      const len = Math.min(CHUNK_SLICE_CHARS, manifest.totalChars - offset);
+      const isLast = idx === totalSlices - 1;
+      const sliceNonce = randomBytes3(4).toString("hex");
+      const cmd = buildChunkSliceCommand(manifest.token, offset, len, isWindows, { nonce: sliceNonce, cleanup: isLast });
+      const stepRes = await runStep(cmd, sliceNonce);
+      if (!stepRes.ok) return { ok: false, error: stepRes.error };
+      if (isLast) cleaned = true;
+      const slice = extractChunkSlice(stepRes.lines, { nonce: sliceNonce });
+      if (!slice.ok) return { ok: false, error: slice.error };
+      parts.push(slice.data);
+    }
+  } finally {
+    if (!cleaned) {
+      const cleanNonce = randomBytes3(4).toString("hex");
+      await runStep(buildChunkCleanupCommand(manifest.token, isWindows, { nonce: cleanNonce }), cleanNonce).catch(() => {
+      });
+    }
+  }
+  const combined = parts.join("");
+  if (combined.length !== manifest.totalChars) {
+    return {
+      ok: false,
+      error: `\u8FDC\u7AEF\u5206\u9875\u8F93\u51FA\u957F\u5EA6\u4E0D\u4E00\u81F4\uFF08\u9884\u671F ${manifest.totalChars}\uFF0C\u5B9E\u9645 ${combined.length}\uFF09\u3002`
+    };
+  }
+  return decodeEncodedCliJson(combined, manifest.encoding, manifest.exitCode, false);
+}
 async function runMarkedHostApiCommand(opts) {
-  const attempt = async () => {
-    const nonce = randomBytes3(4).toString("hex");
-    const rawCmd = opts.buildCmd(nonce);
+  const runSingleHostStep = async (rawCmd, nonce) => {
     const hostCmd = opts.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
     if (!hostCmd) return null;
     const run = () => {
@@ -19332,8 +19617,23 @@ async function runMarkedHostApiCommand(opts) {
         isDone: (lines) => isMarkedCommandDone(lines, nonce)
       });
     };
-    const hostRun = await (opts.enqueue ? enqueueEnvCommand(opts.envName, run) : run());
-    const extracted = hostRun.ok ? extractMarkedCliJson(hostRun.lines, { nonce, truncated: hostRun.truncated }) : null;
+    return opts.enqueue ? enqueueEnvCommand(opts.envName, run) : run();
+  };
+  const attempt = async () => {
+    const nonce = randomBytes3(4).toString("hex");
+    const hostRun = await runSingleHostStep(opts.buildCmd(nonce), nonce);
+    if (!hostRun) return null;
+    if (!hostRun.ok) return { hostRun, extracted: null };
+    const manifest = extractChunkedManifest(hostRun.lines, { nonce });
+    if (manifest) {
+      const extracted2 = await fetchChunkedRemotePayload(manifest, opts.wt.isWindows, async (sliceRawCmd, sliceNonce) => {
+        const sRun = await runSingleHostStep(sliceRawCmd, sliceNonce);
+        if (!sRun) return { ok: false, error: "\u8FDC\u7AEF\u5206\u7247\u8BFB\u53D6\u547D\u4EE4\u8D85\u51FA\u957F\u5EA6\u4E0A\u9650\u3002" };
+        return sRun.ok ? { ok: true, lines: sRun.lines } : { ok: false, error: sRun.error };
+      });
+      return { hostRun, extracted: extracted2 };
+    }
+    const extracted = extractMarkedCliJson(hostRun.lines, { nonce, truncated: hostRun.truncated });
     return { hostRun, extracted };
   };
   let res = await attempt();
@@ -19389,7 +19689,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
           isReadOnly
         });
         if (res) {
-          const { hostRun, extracted } = res;
+          const { hostRun, extracted: extracted2 } = res;
           const reportHost = (ok, error) => opts.onExecDiag?.({
             envName,
             command: cmdLabel,
@@ -19400,7 +19700,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
             ok,
             ...error ? { error } : {}
           });
-          if (hostRun.ok && extracted) return finalizeRemoteCliOutput(extracted, reportHost);
+          if (hostRun.ok && extracted2) return finalizeRemoteCliOutput(extracted2, reportHost);
           if (!hostRun.ok) {
             if (!hostRun.fallback) {
               reportHost(false, hostRun.error);
@@ -19443,21 +19743,24 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       });
       return { ok: false, output: null, error };
     }
-    const run = await runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", buildPairedEnvCommand(args, wt.isWindows), {
+    const subNonce = randomBytes3(4).toString("hex");
+    let extraSpawns = 0;
+    const runSubStep = (stepCmd, stepNonce) => runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", stepCmd, {
       timeoutMs: opts.timeoutMs ?? 2e4,
       pollIntervalMs: opts.pollIntervalMs ?? 250,
       reuse: true,
       runJson,
       startEpoch,
-      isDone: (lines) => isMarkedCommandDone(lines)
+      isDone: (lines) => isMarkedCommandDone(lines, stepNonce)
     });
+    const run = await runSubStep(buildPairedEnvCommand(args, wt.isWindows, { nonce: subNonce }), subNonce);
     const report = (ok, error) => opts.onExecDiag?.({
       envName,
       command: cmdLabel,
       transport: "orca_subprocess",
       ...run.metrics,
       totalMs: Date.now() - tTotal,
-      spawns: run.metrics.spawns + wtSpawns,
+      spawns: run.metrics.spawns + wtSpawns + extraSpawns,
       ok,
       ...error ? { error } : {}
     });
@@ -19465,7 +19768,13 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       report(false, run.error);
       return { ok: false, output: null, error: run.error };
     }
-    return finalizeRemoteCliOutput(extractMarkedCliJson(run.lines), report);
+    const manifest = extractChunkedManifest(run.lines, { nonce: subNonce });
+    const extracted = manifest ? await fetchChunkedRemotePayload(manifest, wt.isWindows, async (sliceCmd, sliceNonce) => {
+      const sRun = await runSubStep(sliceCmd, sliceNonce);
+      extraSpawns += sRun.metrics.spawns;
+      return sRun.ok ? { ok: true, lines: sRun.lines } : { ok: false, error: sRun.error };
+    }) : extractMarkedCliJson(run.lines, { nonce: subNonce, truncated: run.truncated });
+    return finalizeRemoteCliOutput(extracted, report);
   });
 }
 function resolveInstallChunkSize(orcaBin, explicitChunkSize, platform = process.platform) {
@@ -19662,7 +19971,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
         if (req) return { ok: false, error: `\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u6587\u4EF6\uFF1A${rel}` };
         continue;
       }
-      files[rel] = readFileSync8(abs, "utf8");
+      files[rel] = readFileSync9(abs, "utf8");
       fileNames.push(rel);
     }
   }
@@ -19950,18 +20259,21 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 }
 
 // src/apps/plugin/policy-scope-store.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { tmpdir } from "node:os";
 import { join as join13 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync15, readFileSync as readFileSync10, realpathSync as realpathSync7 } from "node:fs";
+import { existsSync as existsSync15, readFileSync as readFileSync11, realpathSync as realpathSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename as basename4, join as join12 } from "node:path";
 
 // src/adapters/fs/session-tokens.ts
-import { closeSync as closeSync2, existsSync as existsSync14, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync9, readSync, statSync as statSync6 } from "node:fs";
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { closeSync as closeSync2, existsSync as existsSync14, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync10, readSync, statSync as statSync6 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join11 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
@@ -20027,7 +20339,7 @@ function parseClaudeUsageTokens(filePath) {
   try {
     const byMsgId = /* @__PURE__ */ new Map();
     let anonymousSum = 0;
-    for (const line of readFileSync9(filePath, "utf8").split("\n")) {
+    for (const line of readFileSync10(filePath, "utf8").split("\n")) {
       if (!line.includes('"usage"')) continue;
       let parsed;
       try {
@@ -20159,6 +20471,7 @@ var LocalTranscriptTokenResolver = class {
 };
 
 // src/kernel/case-summary.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 function parseRoundResultJson(raw) {
   if (!raw) return null;
   try {
@@ -20205,6 +20518,7 @@ function extractOracleSummary(lastRound, findings) {
 }
 
 // src/apps/plugin/policy-format.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 var DOC_ONLY_PATTERN_RE = /^(?:docs\/|\*\*\/\*\.md$|\*\.md$|\.changeset\/|readme|changelog|license)/i;
 var EVENT_LABELS = {
   review: "\u4EE3\u7801\u5BA1\u67E5",
@@ -20284,6 +20598,7 @@ function formatPolicyRuleZh(rule) {
 }
 
 // src/apps/shared/pipeline-view.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 function parseMs(iso) {
   if (!iso) return 0;
   const ms = Date.parse(iso);
@@ -21779,6 +22094,7 @@ function promoteLocalPolicyKeys(opts) {
 }
 
 // src/apps/plugin/remote-host-service.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 import { basename as basename5 } from "node:path";
 var ROLE_CROSS_FAMILY_MIN_CLI_VERSION = "1.3.0";
 var LAYERED_POLICY_MIN_CLI_VERSION = "1.5.0";
@@ -22105,6 +22421,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     "status",
     "--all",
     "--include-policy",
+    "--compact",
     ...targetRepo ? ["--repo-root", targetRepo] : []
   ]);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -22147,8 +22464,11 @@ async function buildPairedEnvSnapshot(envName, options) {
   let reviewers = mapRows(data["reviewers"], mapRemoteReviewer);
   let oracles = mapRows(data["oracles"], mapRemoteOracle);
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
-  const parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
-  if (options.ops?.hostApi && (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) || oracles.some((o) => o.sessionId && o.totalTokens === null))) {
+  let parsedRemotePipelines = hasRemotePipelines ? mapRows(data["pipelines"], mapRemotePipeline) : null;
+  const needsPipelineTokenHydration = Boolean(
+    parsedRemotePipelines?.some((p) => p.steps.some((s) => s.verdict !== "skipped" && s.sessionId && s.tokens === null))
+  );
+  if (options.ops?.hostApi && (reviewers.some((r) => r.status !== "skipped" && r.sessionId && r.totalTokens === null) || oracles.some((o) => o.sessionId && o.totalTokens === null) || needsPipelineTokenHydration)) {
     try {
       const rawSessions = await Promise.race([
         options.ops.hostApi.call("agent.listSessions", { limit: 200 }),
@@ -22164,6 +22484,28 @@ async function buildPairedEnvSnapshot(envName, options) {
         );
         reviewers = hydrate(reviewers);
         oracles = hydrate(oracles);
+        if (parsedRemotePipelines) {
+          parsedRemotePipelines = parsedRemotePipelines.map((p) => {
+            let changed = false;
+            const steps = p.steps.map((s) => {
+              if (s.verdict !== "skipped" && s.tokens === null && s.sessionId && tokensBySession.has(s.sessionId)) {
+                changed = true;
+                return { ...s, tokens: tokensBySession.get(s.sessionId) };
+              }
+              return s;
+            });
+            if (!changed) return p;
+            const sum = steps.reduce((acc, s) => s.tokens !== null && s.tokens > 0 ? acc + s.tokens : acc, 0);
+            return {
+              ...p,
+              steps,
+              totals: {
+                ...p.totals,
+                tokens: p.totals.tokens !== null && p.totals.tokens > 0 ? Math.max(p.totals.tokens, sum) : sum > 0 ? sum : null
+              }
+            };
+          });
+        }
       }
     } catch {
     }
@@ -22174,7 +22516,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   if (!cliVersion) cliVersion = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
   const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
   const isLegacyV0Cli = Boolean(cliVersion && compareSemver(cliVersion, "1.0.0") < 0);
-  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? null;
+  const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? reviewers[0]?.worktreePath ?? parsedRemotePipelines?.[0]?.worktreePath ?? null;
   if (!isLegacyV0Cli && !policy && effectiveRepo) {
     const cfgRes = await runRemote(envName, ["config", "show", "--repo-root", effectiveRepo]).catch((err) => {
       options.ops?.onDiag?.("warn", "remote.config", options.hostId, `config show fallback failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -22430,7 +22772,59 @@ async function runRemoteSimpleCmd(envName, args, failMsg, ops = {}) {
 }
 var setRemotePresence = (envName, mode, ops = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "\u5207\u6362\u6258\u7BA1\u72B6\u6001\u5931\u8D25", ops);
 var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", ops);
-var installRemoteCli = (envName, ops = {}) => (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+var isUpgradeTimeoutOrLockError = (res) => {
+  const code = res.output?.error?.code ?? "";
+  const msg = `${res.error ?? ""} ${res.output?.error?.message ?? ""}`;
+  return code === "INSTALL_LOCKED" || /Another OwlGate install is already in progress|timed out|ETIMEDOUT|未收到远端 CLI 结束标记/i.test(msg);
+};
+async function installRemoteCli(envName, ops = {}, installOpts = {}) {
+  const hostId = `env:${envName}`;
+  const runFallback = () => (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+  if (!installOpts.skipSelfUpgrade && !installOpts.cliMissing) {
+    const runUpgrade = (args, timeoutMs) => ops.runRemote ? ops.runRemote(envName, args) : runCliOnPairedEnv(envName, args, {
+      timeoutMs,
+      ...ops.hostApi ? { hostApi: ops.hostApi } : {},
+      ...ops.resolveEnvId ? { envId: ops.resolveEnvId(envName) } : {},
+      ...ops.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(envName) } : {},
+      ...ops.onExecDiag ? { onExecDiag: ops.onExecDiag } : {},
+      ...ops.onDiag ? { onDiag: (level, detail) => ops.onDiag(level, "remote.upgrade", hostId, detail) } : {},
+      ...ops.onWorktrees ? { onWorktrees: ops.onWorktrees } : {}
+    });
+    const upgradeArgs = ["upgrade", "--version", PLUGIN_VERSION, ...installOpts.reinstall ? ["--force"] : []];
+    const selfRes = await runUpgrade(upgradeArgs, 6e4).catch(
+      (err) => ({ ok: false, output: null, error: err instanceof Error ? err.message : String(err) })
+    );
+    if (selfRes.ok) {
+      closeSyncTerminalForEnv(envName);
+      const shimPreserved = selfRes.output?.data?.["shimPreserved"] === true;
+      return {
+        ok: true,
+        message: shimPreserved ? `${envName} CLI \u5DF2\u81EA\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}\uFF08\u5DF2\u4FDD\u7559\u73B0\u6709\u7684\u975E\u63D2\u4EF6\u7BA1\u7406 shim\uFF09` : `${envName} CLI \u5DF2\u81EA\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}`
+      };
+    }
+    if (isUpgradeTimeoutOrLockError(selfRes)) {
+      const probe = await runUpgrade(["version"], 12e3).catch(() => null);
+      const probedVer = normalizeVersion(asStr(probe?.output?.data?.["version"]));
+      if (probedVer === PLUGIN_VERSION) {
+        closeSyncTerminalForEnv(envName);
+        return { ok: true, message: `${envName} CLI \u5DF2\u5B8C\u6210\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}` };
+      }
+      const errMsg2 = selfRes.error ?? `${envName} \u81EA\u5347\u7EA7\u8D85\u65F6\u6216\u6B63\u5728\u8FDB\u884C\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u5237\u65B0\u72B6\u6001\u3002`;
+      ops.onDiag?.("warn", "remote.upgrade", hostId, `self-upgrade timed out or locked without fallback: ${errMsg2}`);
+      return { ok: false, message: errMsg2 };
+    }
+    if (selfRes.output?.error?.code === "DOWNGRADE_BLOCKED") {
+      return { ok: false, message: selfRes.error ?? `${envName} \u8FDC\u7AEF CLI \u7248\u672C\u9AD8\u4E8E\u63D2\u4EF6 v${PLUGIN_VERSION}` };
+    }
+    ops.onDiag?.(
+      "info",
+      "remote.upgrade",
+      hostId,
+      `self-upgrade fallback to bundled push: ${selfRes.output?.error?.code ?? "ERR"} ${selfRes.error ?? ""}`.trim()
+    );
+  }
+  return runFallback();
+}
 function parseGuidanceStatusData(data) {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
   const agents = [];
@@ -22677,6 +23071,7 @@ function createPluginWorker(deps = {}) {
     const copyClipboardFn = deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text));
     const resolveTargetHost = (hostId) => toHostKey(hostId ?? activeHostId);
     const latestCliVer = () => latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION;
+    const isCliOutdated = (cliVersion, cliMissing) => Boolean(!cliMissing && cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
     const persistBoundedMap = (key, map, mapVal) => ensureCacheHydrated().then(async () => {
       const out = {};
       for (const [k, v] of map) {
@@ -22883,7 +23278,12 @@ function createPluginWorker(deps = {}) {
             if (typeof s.hostId !== "string" || typeof s.refreshedAt !== "string" || !isObj(s.policy) || ![s.reviewers, s.oracles, s.hosts, s.repos].every(Array.isArray)) {
               continue;
             }
-            const typed = s;
+            const rawTyped = s;
+            const typed = {
+              ...rawTyped,
+              pluginVersion: PLUGIN_VERSION,
+              cliUpdateAvailable: isCliOutdated(rawTyped.cliVersion, rawTyped.cliMissing)
+            };
             if (!lastSnapshotByHost.has(hostId)) lastSnapshotByHost.set(hostId, typed);
             if (!lastGoodSnapshotByHost.has(hostId)) lastGoodSnapshotByHost.set(hostId, typed);
             if (typed.repoRoot && !lastGoodByHostRepo.has(`${hostId}\0${typed.repoRoot}`)) {
@@ -23100,9 +23500,10 @@ function createPluginWorker(deps = {}) {
       const cachedModels = modelCacheByHost.get(snap.hostId);
       const decorated = {
         ...snap,
+        pluginVersion: PLUGIN_VERSION,
         repos,
         latestCliVersion: latestCliVer(),
-        cliUpdateAvailable: snap.cliUpdateAvailable || Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0),
+        cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing),
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
         connectionStats: buildConnectionStats(snap.hostId, snap.hosts, snap),
@@ -23491,15 +23892,17 @@ function createPluginWorker(deps = {}) {
       const repoMatch = matchCachedRepoSnap(targetHost, prevGood, requestedRepo);
       const crossRepo = Boolean(requestedRepo && prevGood.repoRoot !== requestedRepo);
       const { prompts: prevPrompts, ...prevRest } = prevGood;
+      const resolvedCliVersion = rawSnap.cliVersion ?? prevGood.cliVersion;
       return {
         ...prevRest,
         ...!crossRepo && prevPrompts !== void 0 ? { prompts: prevPrompts } : {},
+        pluginVersion: PLUGIN_VERSION,
         repoRoot: requestedRepo ?? prevGood.repoRoot,
         policy: repoMatch ? repoMatch.policy : rawSnap.policy,
         hosts: rawSnap.hosts,
-        cliVersion: rawSnap.cliVersion ?? prevGood.cliVersion,
+        cliVersion: resolvedCliVersion,
         cliMissing: rawSnap.cliMissing,
-        cliUpdateAvailable: rawSnap.cliVersion !== null ? rawSnap.cliUpdateAvailable : prevGood.cliUpdateAvailable,
+        cliUpdateAvailable: isCliOutdated(resolvedCliVersion, rawSnap.cliMissing),
         latestCliVersion: rawSnap.latestCliVersion ?? prevGood.latestCliVersion ?? null,
         hostError: errMsg2,
         dataStale: true,
@@ -23576,7 +23979,7 @@ function createPluginWorker(deps = {}) {
         event: "v1.snapshot",
         hostId: targetHost,
         durationMs: nowFn() - startedAt,
-        detail: snap.hostError ? snap.hostError : `reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} cli=${snap.cliVersion ?? "missing"}`
+        detail: snap.hostError ? snap.hostError : `pipelines=${snap.pipelines?.length ?? 0} reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} cli=${snap.cliVersion ?? "missing"}`
       });
       return snap;
     };
@@ -23622,14 +24025,16 @@ function createPluginWorker(deps = {}) {
           const liveLegacy = Boolean(bo.reachableLegacyCli && latestSnap?.cliUpdateAvailable);
           const crossRepo = Boolean(effectiveRepo && cached.repoRoot !== effectiveRepo);
           const { prompts: cachedPrompts, ...cachedRest } = cached;
+          const resolvedCliVersion = liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion;
           return decorateSnapshot(
             {
               ...cachedRest,
               ...!crossRepo && cachedPrompts !== void 0 ? { prompts: cachedPrompts } : {},
+              pluginVersion: PLUGIN_VERSION,
               repoRoot: effectiveRepo ?? cached.repoRoot,
               policy: repoMatch ? repoMatch.policy : emptyPolicySummary("error", "", bo.lastError),
-              cliVersion: liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
-              cliUpdateAvailable: liveLegacy ? true : cached.cliUpdateAvailable,
+              cliVersion: resolvedCliVersion,
+              cliUpdateAvailable: isCliOutdated(resolvedCliVersion, cached.cliMissing),
               hosts: cached.hosts.map(
                 (h) => h.hostId === targetHost ? { ...h, reachable: liveLegacy, stale: !liveLegacy, errorMessage: bo.lastError } : h
               ),
@@ -24803,7 +25208,11 @@ function createPluginWorker(deps = {}) {
             snapshot
           };
         }
-        const res = await installRemoteCli(parsed.envName, effectiveRemoteOps);
+        const currentCachedSnap = lastSnapshotByHost.get(targetHost);
+        const res = await installRemoteCli(parsed.envName, effectiveRemoteOps, {
+          reinstall: req?.reinstall === true,
+          cliMissing: currentCachedSnap?.cliMissing === true
+        });
         logDiag({
           level: res.ok ? "info" : "error",
           event: "v1.installCli",

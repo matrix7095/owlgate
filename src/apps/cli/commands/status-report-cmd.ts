@@ -16,6 +16,7 @@ import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } fr
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import {
   buildWorktreePipelines,
+  compactWorktreePipelines,
   type PipelineCaseInput,
   type WorktreeDiffSummaryView,
 } from "../../shared/pipeline-view.js";
@@ -166,6 +167,7 @@ export function handleV1Status(
   try {
     const includeAll = boolFlag(args.flags, "all");
     const includePolicy = boolFlag(args.flags, "include-policy");
+    const compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
     let resolvedRepoRoot: string | null = null;
     let repoFilter: string | null = null;
@@ -279,7 +281,10 @@ export function handleV1Status(
           summary: extractOracleSummary(last, findings),
         };
       });
-    const pipelines = buildWorktreePipelines(pipelineInputs);
+    const rawPipelines = buildWorktreePipelines(pipelineInputs);
+    const pipelines = compact
+      ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot })
+      : rawPipelines;
 
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
     const paused = store.getSetting("paused") === "1";
@@ -334,8 +339,8 @@ export function handleV1Status(
       repoRoot: resolvedRepoRoot,
       presence,
       paused,
-      reviewers,
-      oracles,
+      reviewers: compact ? [] : reviewers,
+      oracles: compact ? [] : oracles,
       pipelines,
       ...(worktreeDiff ? { worktreeDiff } : {}),
       ...(policyPayload ? { policy: policyPayload } : {}),

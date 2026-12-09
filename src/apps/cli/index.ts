@@ -57,7 +57,10 @@ export async function runCliMain(): Promise<void> {
     cwd: process.cwd(),
     ...(stdinText !== undefined ? { stdinText } : {}),
   });
-  process.stdout.write(formatCliStdout(res));
+  const stdoutText = formatCliStdout(res);
+  await new Promise<void>((resolveWrite) => {
+    process.stdout.write(stdoutText, () => resolveWrite());
+  });
   process.exit(res.exitCode);
 }
 

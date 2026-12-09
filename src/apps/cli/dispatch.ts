@@ -15,6 +15,7 @@ import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
+import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
 export const CLI_VERSION = "1.11.0";
@@ -38,6 +39,7 @@ export const CLI_COMMANDS: Readonly<
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
   remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },
+  upgrade: { stability: "stable", summary: "Self-upgrade OwlGate CLI to a pinned or latest verified release (`--version`, `--check`, `--force`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
@@ -56,7 +58,7 @@ export const REMOVED_COMMAND_HINTS: Readonly<Record<string, string>> = {
   insights: "owlgate report --since <iso>",
   key: "owlgate init（v1 已取消本地签名密钥，改用平台 owlgate/review 必需状态检查）",
   forge: "owlgate init",
-  self: "npm update -g owlgate",
+  self: "owlgate upgrade",
 };
 
 export interface CliExecutionResult {
@@ -113,6 +115,7 @@ export async function dispatchCli(
       presence: () => handleV1Presence(parsed, runtimeCtx),
       pause: () => handleV1PauseResume("pause", runtimeCtx),
       resume: () => handleV1PauseResume("resume", runtimeCtx),
+      upgrade: () => handleV1Upgrade(parsed, runtimeCtx, runtimeCtx.cliVersion ?? CLI_VERSION),
     };
     const handler = Object.hasOwn(handlers, command) ? handlers[command] : undefined;
     let res: CliExecutionResult;

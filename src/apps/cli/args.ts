@@ -8,7 +8,7 @@ export interface ParsedArgs {
   readonly json: boolean;
 }
 
-const BOOLEAN_FLAGS = new Set(["stdin"]);
+const BOOLEAN_FLAGS = new Set(["stdin", "compact", "all", "include-policy", "check", "force"]);
 
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];

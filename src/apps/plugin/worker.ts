@@ -396,6 +396,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0
         ? latestRemoteVersion
         : PLUGIN_VERSION;
+    const isCliOutdated = (cliVersion: string | null | undefined, cliMissing?: boolean): boolean =>
+      Boolean(!cliMissing && cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
 
     const persistBoundedMap = <V, O>(key: string, map: Map<string, V>, mapVal: (v: V) => O | null) =>
       ensureCacheHydrated()
@@ -637,7 +639,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               ) {
                 continue;
               }
-              const typed = s as V1PanelSnapshot;
+              const rawTyped = s as V1PanelSnapshot;
+              const typed: V1PanelSnapshot = {
+                ...rawTyped,
+                pluginVersion: PLUGIN_VERSION,
+                cliUpdateAvailable: isCliOutdated(rawTyped.cliVersion, rawTyped.cliMissing),
+              };
               if (!lastSnapshotByHost.has(hostId)) lastSnapshotByHost.set(hostId, typed);
               if (!lastGoodSnapshotByHost.has(hostId)) lastGoodSnapshotByHost.set(hostId, typed);
               if (typed.repoRoot && !lastGoodByHostRepo.has(`${hostId}\0${typed.repoRoot}`)) {
@@ -899,10 +906,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const cachedModels = modelCacheByHost.get(snap.hostId);
       const decorated: V1PanelSnapshot = {
         ...snap,
+        pluginVersion: PLUGIN_VERSION,
         repos,
         latestCliVersion: latestCliVer(),
-        cliUpdateAvailable:
-          snap.cliUpdateAvailable || Boolean(snap.cliVersion && compareSemver(PLUGIN_VERSION, snap.cliVersion) > 0),
+        cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing),
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
         connectionStats: buildConnectionStats(snap.hostId, snap.hosts, snap),
@@ -1411,15 +1418,17 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const repoMatch = matchCachedRepoSnap(targetHost, prevGood, requestedRepo);
       const crossRepo = Boolean(requestedRepo && prevGood.repoRoot !== requestedRepo);
       const { prompts: prevPrompts, ...prevRest } = prevGood;
+      const resolvedCliVersion = rawSnap.cliVersion ?? prevGood.cliVersion;
       return {
         ...prevRest,
         ...(!crossRepo && prevPrompts !== undefined ? { prompts: prevPrompts } : {}),
+        pluginVersion: PLUGIN_VERSION,
         repoRoot: requestedRepo ?? prevGood.repoRoot,
         policy: repoMatch ? repoMatch.policy : rawSnap.policy,
         hosts: rawSnap.hosts,
-        cliVersion: rawSnap.cliVersion ?? prevGood.cliVersion,
+        cliVersion: resolvedCliVersion,
         cliMissing: rawSnap.cliMissing,
-        cliUpdateAvailable: rawSnap.cliVersion !== null ? rawSnap.cliUpdateAvailable : prevGood.cliUpdateAvailable,
+        cliUpdateAvailable: isCliOutdated(resolvedCliVersion, rawSnap.cliMissing),
         latestCliVersion: rawSnap.latestCliVersion ?? prevGood.latestCliVersion ?? null,
         hostError: errMsg,
         dataStale: true,
@@ -1507,7 +1516,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         durationMs: nowFn() - startedAt,
         detail: snap.hostError
           ? snap.hostError
-          : `reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} cli=${snap.cliVersion ?? "missing"}`,
+          : `pipelines=${snap.pipelines?.length ?? 0} reviewers=${snap.reviewers.length} oracles=${snap.oracles.length} cli=${snap.cliVersion ?? "missing"}`,
       });
       return snap;
     };
@@ -1580,14 +1589,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const liveLegacy = Boolean(bo.reachableLegacyCli && latestSnap?.cliUpdateAvailable);
           const crossRepo = Boolean(effectiveRepo && cached.repoRoot !== effectiveRepo);
           const { prompts: cachedPrompts, ...cachedRest } = cached;
+          const resolvedCliVersion = liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion;
           return decorateSnapshot(
             {
               ...cachedRest,
               ...(!crossRepo && cachedPrompts !== undefined ? { prompts: cachedPrompts } : {}),
+              pluginVersion: PLUGIN_VERSION,
               repoRoot: effectiveRepo ?? cached.repoRoot,
               policy: repoMatch ? repoMatch.policy : emptyPolicySummary("error", "", bo.lastError),
-              cliVersion: liveLegacy && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion,
-              cliUpdateAvailable: liveLegacy ? true : cached.cliUpdateAvailable,
+              cliVersion: resolvedCliVersion,
+              cliUpdateAvailable: isCliOutdated(resolvedCliVersion, cached.cliMissing),
               hosts: cached.hosts.map((h) =>
                 h.hostId === targetHost
                   ? { ...h, reachable: liveLegacy, stale: !liveLegacy, errorMessage: bo.lastError }
@@ -3012,7 +3023,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             snapshot,
           };
         }
-        const res = await installRemoteCli(parsed.envName, effectiveRemoteOps);
+        const currentCachedSnap = lastSnapshotByHost.get(targetHost);
+        const res = await installRemoteCli(parsed.envName, effectiveRemoteOps, {
+          reinstall: req?.reinstall === true,
+          cliMissing: currentCachedSnap?.cliMissing === true,
+        });
         logDiag({
           level: res.ok ? "info" : "error",
           event: "v1.installCli",
