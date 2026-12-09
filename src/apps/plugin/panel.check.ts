@@ -396,7 +396,7 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
 });
 
 const mkScenario = (
-  storage: Record<string, string>,
+  storage: Record<string, unknown>,
   snap: V1PanelSnapshot,
   extra?: Record<string, unknown>,
 ) => ({ storage, requests: baseRequests(snap, extra) });
@@ -429,5 +429,18 @@ export default defineCheck({
     { panelTab: "reviewer", activeHost: "local" },
     POPULATED_SNAPSHOT,
     { "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" } },
+  ),
+  follow_workspace: mkScenario(
+    { panelTab: "reviewer", activeHost: "local", followWorkspace: true },
+    POPULATED_SNAPSHOT,
+    {
+      "v1.workspaceHost": {
+        hostId: "local",
+        workspaceId: "repo-1::/repo",
+        repoRoot: "/repo",
+        worktreePath: "/repo",
+        displayName: "owlgate / main",
+      },
+    },
   ),
 });

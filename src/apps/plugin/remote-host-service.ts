@@ -17,6 +17,7 @@ import {
   reconcileActiveRepoIntoProjects,
   runCliOnPairedEnv,
   type HostApiBridge,
+  type PairedEnvWorktreeEntry,
   type RemoteCliResult,
   type RemoteExecDiag,
   type RepoOptionView,
@@ -54,12 +55,14 @@ const VALID_GUIDANCE_STATES = new Set<GuidanceAgentState>([
 export interface RemoteHostOps {
   readonly runRemote?: (envName: string, args: readonly string[]) => Promise<RemoteCliResult>;
   readonly listRepos?: (envName: string) => Promise<readonly RepoOptionView[]>;
+  readonly listWorktrees?: (envName: string, opts?: { readonly force?: boolean }) => Promise<readonly PairedEnvWorktreeEntry[]>;
   readonly installCli?: (envName: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
   readonly hostApi?: HostApiBridge;
   readonly resolveEnvId?: (envName: string) => string | null;
   readonly resolveRuntimeId?: (envName: string) => string | null;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
   readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
+  readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
 }
 
 const remoteRootProbeCache = new Map<string, { readonly valid: boolean; readonly atMs: number }>();
@@ -78,6 +81,7 @@ export function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: r
         ...(ops?.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(e) } : {}),
         ...(ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
         ...(ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.transport", `env:${e}`, detail) } : {}),
+        ...(ops?.onWorktrees ? { onWorktrees: ops.onWorktrees } : {}),
       }))
   );
 }
@@ -282,6 +286,7 @@ export async function buildPairedEnvSnapshot(
         ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
         ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {}),
         ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {}),
+        ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
       })
   ).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -566,13 +571,26 @@ export async function loadRemoteScopedPolicy(
   return parsed ? { ok: true, policy: parsed } : { ok: false, policy: emptyPolicySummary("error", "", parseErr), error: parseErr };
 }
 
+export interface RemoteConfigMutationResult {
+  readonly ok: boolean;
+  readonly conflict?: boolean;
+  readonly error?: string;
+  readonly hash?: string | null;
+  readonly globalHash?: string | null;
+  readonly repoHash?: string | null;
+  readonly path?: string | null;
+  readonly globalPath?: string | null;
+  readonly repoPath?: string | null;
+  readonly policy?: unknown;
+}
+
 async function runRemoteConfigMutation(
   envName: string,
   args: readonly string[],
   failMsg: string,
   ops: RemoteHostOps,
   expectTarget?: { readonly repoRoot: string | null; readonly expectPath: string | undefined },
-): Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }> {
+): Promise<RemoteConfigMutationResult> {
   if (expectTarget?.repoRoot && expectTarget.expectPath?.trim()) {
     const probeArgs = ["config", "path", "--scope", "repo", "--repo-root", expectTarget.repoRoot];
     const probe = await defaultRunRemote(ops)(envName, probeArgs).catch(() => null);
@@ -582,7 +600,19 @@ async function runRemoteConfigMutation(
     }
   }
   const res = await defaultRunRemote(ops)(envName, args);
-  if (res.ok) return { ok: true };
+  if (res.ok) {
+    const d = res.output?.data;
+    return {
+      ok: true,
+      ...(typeof d?.["hash"] === "string" ? { hash: d["hash"] } : {}),
+      ...(typeof d?.["globalHash"] === "string" ? { globalHash: d["globalHash"] } : {}),
+      ...(typeof d?.["repoHash"] === "string" || d?.["repoHash"] === null ? { repoHash: d["repoHash"] as string | null } : {}),
+      ...(typeof d?.["path"] === "string" ? { path: d["path"] } : {}),
+      ...(typeof d?.["globalPath"] === "string" ? { globalPath: d["globalPath"] } : {}),
+      ...(typeof d?.["repoPath"] === "string" ? { repoPath: d["repoPath"] } : {}),
+      ...(d?.["policy"] && typeof d["policy"] === "object" ? { policy: d["policy"] } : {}),
+    };
+  }
   return isPolicyConflict(res)
     ? {
         ok: false,

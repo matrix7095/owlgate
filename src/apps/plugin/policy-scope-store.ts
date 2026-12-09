@@ -126,7 +126,7 @@ export function loadLocalScopedPolicy(
 }
 
 type LocalMutationResult =
-  | { readonly ok: true; readonly path: string }
+  | { readonly ok: true; readonly path: string; readonly hash?: string }
   | { readonly ok: false; readonly conflict?: boolean; readonly error: string };
 
 function mapWriteError(res: { readonly code: string; readonly error: string }) {
@@ -182,7 +182,7 @@ function runScopedLocalWrite(
     ...(opts.env ? { env: opts.env } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
   });
-  return res.ok ? { ok: true, path: res.path } : mapWriteError(res);
+  return res.ok ? { ok: true, path: res.path, hash: res.hash } : mapWriteError(res);
 }
 
 export const saveLocalScopedPolicyPatch = (
