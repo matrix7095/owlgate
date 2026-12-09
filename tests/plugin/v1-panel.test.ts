@@ -1286,12 +1286,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(findNodes(midTree, (n) => n.type === "Spinner")).toHaveLength(0);
     const midText = collectText(midTree);
     expect(midText).toContain("feat/cached-gcp");
-    expect(midText).toContain("连接中…");
-    const redCallout = findNodes(midTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")[0];
-    expect(redCallout).toBeDefined();
-    expect(collectText(redCallout)).toContain("超过 1 分钟未更新");
-    const upgradeWhileStale = findNodes(midTree, (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI"))[0]!;
-    expect(upgradeWhileStale.props["disabled"]).toBe(true);
+    expect(midText).not.toContain("连接中…");
+    expect(midText).toContain("运行中");
 
     resolveLiveGcp!({ ...cachedGcpSnap, dataStale: true, hostError: "ssh timeout" });
     await Promise.resolve();
@@ -1300,7 +1296,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(errTree)).toContain("feat/cached-gcp");
     expect(collectText(errTree)).toContain("ssh timeout");
     expect(collectText(errTree)).toContain("未更新 · 最后成功");
-    expect(findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")).toHaveLength(1);
+    const redCallout = findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")[0];
+    expect(redCallout).toBeDefined();
+    expect(collectText(redCallout)).toContain("超过 1 分钟未更新");
+    const upgradeWhileStale = findNodes(errTree, (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI"))[0]!;
+    expect(upgradeWhileStale.props["disabled"]).toBe(true);
 
     const { Panel: NeverPanel, setup: neverSetup } = loadV1PanelHarness(
       {
@@ -1465,8 +1465,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         saveCalls.push(p);
         return { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取", policy: { ...repoPol, enforce: true, hashes: { global: "hash-g1", repo: "hash-r2" } } };
       },
-      "v1.config.unset": (p) => { unsetCalls.push(p); return { ok: true, message: "已恢复继承全局设置", policy: globalPol }; },
-      "v1.config.promote": (p) => { promoteCalls.push(p); return { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: globalPol }; },
+      "v1.config.unset": (p) => {
+        unsetCalls.push(p);
+        return {
+          ok: true,
+          message: "已恢复继承全局设置",
+          policy: { ...repoPol, fieldSources: { ...repoPol.fieldSources, "cross_family.reviewer": "global" as const } },
+        };
+      },
+      "v1.config.promote": (p) => {
+        promoteCalls.push(p);
+        return {
+          ok: true,
+          message: "已设为全局默认并清理仓库覆盖",
+          policy: { ...repoPol, fieldSources: { ...repoPol.fieldSources, enforce: "global" as const } },
+        };
+      },
     });
     h.setup({ subscriptions: [] });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
@@ -1539,11 +1553,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     expect("expectHash" in noHashCalls[0]!).toBe(false);
     (findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)("/repo-ov");
-    (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
     await Promise.resolve(); await Promise.resolve();
     (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
     releaseSave();
     await saveP;
+    await Promise.resolve(); await Promise.resolve();
     const afterRaceSwitch = findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
     expect(afterRaceSwitch.props["checked"]).toBe(true);
 
@@ -1708,7 +1722,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     hInit.setup({ subscriptions: [] });
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(findNodes(hInit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
-    expect(collectText(hInit.Panel())).toContain("连接中…");
+    expect(collectText(hInit.Panel())).not.toContain("连接中…");
+    expect(collectText(hInit.Panel())).toContain("运行中");
     resolveInitLive!(gcpSnap);
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     expect(collectText(hInit.Panel())).toContain("运行中");
@@ -2346,7 +2361,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hHit.setup({ subscriptions: [] });
       await flushMicrotasks();
       expect(findNodes(hHit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
-      expect(collectText(hHit.Panel())).toContain("连接中…");
+      expect(collectText(hHit.Panel())).not.toContain("连接中…");
+      expect(collectText(hHit.Panel())).toContain("运行中");
       releaseHitLive!();
       await flushMicrotasks();
       expect(workerHit.liveRepoRequests).toEqual(["/B"]);
@@ -4228,7 +4244,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
     await flush();
-    expect(collectText(h.Panel())).toContain("保存中…");
+    expect(collectText(h.Panel())).toContain("同步中…");
 
     resolveCheckUpdate!({
       ok: true,
@@ -4236,7 +4252,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false },
     });
     await flush();
-    expect(collectText(h.Panel())).toContain("保存中…");
+    expect(collectText(h.Panel())).toContain("同步中…");
     resolveLocalSave!({ ok: true, policy: mkPol(null, false), snapshot: { ...localSnap, globalPolicy: mkPol(null, false) } });
     await flush();
 
@@ -5742,5 +5758,314 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(snapReqs.some((r) => r.hostId === "env:Gcp" && !r.cachedOnly)).toBe(true);
       expect(collectText(h.Panel())).toContain("运行中");
     }
+  });
+
+  it("W1–W4 smoothness: optimistic non-blocking save (chain/rollback/conflict), warm & persisted cache switches without connecting flash, scoped policy cache + global invalidation, and guidance status caching", async () => {
+    const flush = async (n = 12) => {
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    };
+    const mkPol = (
+      source: "global" | "repo",
+      path: string,
+      globalHash: string,
+      repoHash: string | null,
+      enforce: boolean,
+      maxRounds = 6,
+      repoEnforceOverride = false,
+    ): PolicySummaryView => ({
+      source,
+      path,
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoHash ? path : null },
+      hashes: { global: globalHash, repo: repoHash },
+      fieldSources: {
+        enforce: repoEnforceOverride ? "repo" : "global",
+        "review.max_rounds": source === "repo" ? "repo" : "global",
+      },
+      enforce,
+      reviewerFamily: "prefer_cross",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: {
+        reviewer_family: "prefer_cross",
+        arbitrate_after: 3,
+        max_rounds: maxRounds,
+        rotate_after_rounds: 3,
+        rotate_after_tokens: 400_000,
+        timeout_minutes: 30,
+      },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    });
+
+    const freshIso = new Date().toISOString();
+    const staleIso = new Date(Date.now() - 90_000).toISOString();
+    const hosts = [
+      { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+      { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+      { hostId: "env:Mini", label: "Mini", kind: "environment" as const, reachable: true, stale: false },
+    ];
+    let gcpGlobalPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+    let gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6, false);
+    const localGlobalPol = mkPol("global", "/local/policy.yaml", "LGH1", null, true, 6);
+
+    const mkSnap = (hostId: string, repoRoot: string, refreshedAt = freshIso): V1PanelSnapshot => ({
+      hostId,
+      hosts,
+      repos:
+        hostId === "env:Gcp"
+          ? [
+              { path: "/gcp/repoA", name: "repoA", hasOverride: true },
+              { path: "/gcp/repoB", name: "repoB", hasOverride: false },
+            ]
+          : hostId === "env:Mini"
+            ? [{ path: "/mini/app", name: "app" }]
+            : [{ path: "/local/app", name: "local-app" }],
+      repoRoot,
+      pluginVersion: "1.10.1",
+      cliVersion: "1.10.1",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      reviewers: [],
+      oracles: [],
+      policy: hostId === "env:Gcp" ? gcpRepoAPol : localGlobalPol,
+      globalPolicy: hostId === "env:Gcp" ? gcpGlobalPol : localGlobalPol,
+      refreshedAt,
+      lastSuccessAt: refreshedAt,
+      dataStale: false,
+      hostError: null,
+    });
+
+    const saveResolvers: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
+    const configShowCalls: Array<Record<string, unknown>> = [];
+    const liveSnapCalls: Array<{ readonly hostId: string; readonly repoRoot?: string | null }> = [];
+    const guidanceCalls: Array<{ readonly hostId: string; readonly force?: boolean }> = [];
+    let failNextMiniLive = false;
+    let holdNextGcpLive = false;
+    const heldLiveGcpResolvers: Array<(s: V1PanelSnapshot) => void> = [];
+    let miniPersistedSnap: V1PanelSnapshot | null = mkSnap("env:Mini", "/mini/app", freshIso);
+
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "loc::/local/app", repoRoot: "/local/app" }),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; repoRoot?: string | null; cachedOnly?: boolean };
+          const hid = req.hostId ?? "local";
+          if (req.cachedOnly) {
+            if (hid === "env:Mini") return miniPersistedSnap;
+            return null;
+          }
+          liveSnapCalls.push({ hostId: hid, repoRoot: req.repoRoot ?? null });
+          if (hid === "env:Mini" && failNextMiniLive) {
+            return Promise.reject(new Error("mini ssh down"));
+          }
+          if (hid === "env:Gcp" && holdNextGcpLive) {
+            holdNextGcpLive = false;
+            return new Promise<V1PanelSnapshot>((r) => { heldLiveGcpResolvers.push(r); });
+          }
+          return mkSnap(hid, req.repoRoot ?? (hid === "env:Gcp" ? "/gcp/repoA" : hid === "env:Mini" ? "/mini/app" : "/local/app"));
+        },
+        "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
+        "diagnostics.list": () => ({ entries: [], reportText: "" }),
+        "v1.guidance.status": (p) => {
+          const req = (p ?? {}) as { hostId?: string; force?: boolean };
+          guidanceCalls.push({ hostId: req.hostId ?? "local", ...(req.force ? { force: true } : {}) });
+          return { ok: true, hostId: req.hostId ?? "local", status: { enabled: true, agents: [] } };
+        },
+        "v1.guidance.action": (p) => ({
+          ok: true,
+          hostId: (p as { hostId?: string })?.hostId ?? "local",
+          status: { enabled: false, agents: [] },
+          message: "已关闭自动提醒",
+        }),
+        "v1.config.show": (p) => {
+          const req = (p ?? {}) as Record<string, unknown>;
+          configShowCalls.push(req);
+          const scope = req["scope"] === "repo" ? "repo" : "global";
+          return { ok: true, scope, policy: scope === "repo" ? gcpRepoAPol : gcpGlobalPol };
+        },
+        "v1.config.save": (p) =>
+          new Promise((resolve) => {
+            saveResolvers.push({ req: (p ?? {}) as Record<string, unknown>, resolve });
+          }),
+      },
+      { initialStorage: { followWorkspace: true, panelTab: "settings", settingsTab: "review" } },
+    );
+
+    const selectHost = (hostId: string) => {
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(hostId);
+    };
+    const selectScope = (scopeVal: string) => {
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "作用范围")[0]!.props["onChange"] as (v: string) => void)(scopeVal);
+    };
+    const getEnforceSwitch = () =>
+      findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    const getMaxRoundsInput = () =>
+      findNodes(h.Panel(), (n) => (n.type === "Input" || n.type === "TextInput") && n.props["label"] === "轮数上限（轮）")[0]!;
+
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    liveSnapCalls.length = 0;
+    selectHost("env:Mini");
+    await flush();
+    expect(liveSnapCalls).toHaveLength(0);
+    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).not.toContain("连接中…");
+    expect(getEnforceSwitch().props["disabled"]).toBeFalsy();
+
+    miniPersistedSnap = mkSnap("env:Mini", "/mini/app", staleIso);
+    failNextMiniLive = true;
+    selectHost("local");
+    await flush();
+    const hErr = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "loc::/local/app", repoRoot: "/local/app" }),
+        "v1.snapshot": (p) => {
+          const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
+          if (req.hostId === "env:Mini" && req.cachedOnly) return mkSnap("env:Mini", "/mini/app", staleIso);
+          if (req.hostId === "env:Mini") return Promise.reject(new Error("mini ssh down"));
+          return mkSnap("local", "/local/app");
+        },
+        "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
+      },
+      { initialStorage: { panelTab: "settings", settingsTab: "review" } },
+    );
+    hErr.setup({ subscriptions: [] });
+    await flush();
+    (findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Mini");
+    await flush();
+    expect(collectText(hErr.Panel())).toContain("已离线");
+    expect(collectText(hErr.Panel())).toContain("mini ssh down");
+    const errSwitch = findNodes(hErr.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    expect(errSwitch.props["disabled"]).toBe(true);
+
+    selectHost("env:Gcp");
+    await flush();
+    selectScope("/gcp/repoA");
+    await flush();
+    expect(configShowCalls.length).toBe(1);
+
+    (getEnforceSwitch().props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    const saveBtn1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    (saveBtn1.props["onPress"] as () => void)();
+    await flush(4);
+    expect(saveResolvers).toHaveLength(1);
+    expect(collectText(h.Panel())).toContain("同步中…");
+    expect(collectText(h.Panel())).not.toContain("未保存");
+    expect(getEnforceSwitch().props["checked"]).toBe(false);
+    expect(getEnforceSwitch().props["disabled"]).toBeFalsy();
+    const unsetDuringSave = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "恢复继承")[0]!;
+    expect(unsetDuringSave.props["disabled"]).toBe(true);
+
+    (getMaxRoundsInput().props["onChange"] as (v: string) => void)("9");
+    await flush();
+    const saveBtn2 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    (saveBtn2.props["onPress"] as () => void)();
+    await flush(4);
+    expect(saveResolvers).toHaveLength(2);
+    expect(getMaxRoundsInput().props["value"]).toBe("9");
+    expect(collectText(h.Panel())).toContain("同步中…");
+
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", false, 6, true);
+    saveResolvers[0]!.resolve({ ok: true, policy: gcpRepoAPol, snapshot: mkSnap("env:Gcp", "/gcp/repoA") });
+    await flush();
+    expect(collectText(h.Panel())).toContain("同步中…");
+    expect(getMaxRoundsInput().props["value"]).toBe("9");
+
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH3", false, 9, true);
+    saveResolvers[1]!.resolve({ ok: true, policy: gcpRepoAPol, snapshot: mkSnap("env:Gcp", "/gcp/repoA") });
+    await flush();
+    expect(collectText(h.Panel())).not.toContain("同步中…");
+    expect(getEnforceSwitch().props["checked"]).toBe(false);
+    expect(getMaxRoundsInput().props["value"]).toBe("9");
+
+    (getMaxRoundsInput().props["onChange"] as (v: string) => void)("12");
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+    await flush(4);
+    expect(getMaxRoundsInput().props["value"]).toBe("12");
+    saveResolvers[2]!.resolve({ ok: false, error: "remote write failed" });
+    await flush();
+    expect(getMaxRoundsInput().props["value"]).toBe("9");
+    expect(collectText(h.Panel())).toContain("remote write failed");
+
+    (getMaxRoundsInput().props["onChange"] as (v: string) => void)("10");
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+    await flush(4);
+    (getMaxRoundsInput().props["onChange"] as (v: string) => void)("15");
+    await flush();
+    saveResolvers[3]!.resolve({
+      ok: false,
+      conflict: true,
+      error: "外部已修改",
+      policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", false, 7, true),
+    });
+    await flush();
+    expect(getMaxRoundsInput().props["value"]).toBe("15");
+    expect(collectText(h.Panel())).toContain("外部已修改");
+    expect(collectText(h.Panel())).toContain("未保存");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!.props["onPress"] as () => void)();
+    await flush();
+
+    configShowCalls.length = 0;
+    selectScope("__global__");
+    await flush();
+    selectScope("/gcp/repoA");
+    await flush();
+    expect(configShowCalls).toHaveLength(0);
+    expect(getMaxRoundsInput().props["disabled"]).toBeFalsy();
+
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", true, 7, false);
+    selectScope("__global__");
+    await flush();
+    (getEnforceSwitch().props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+    await flush(4);
+    const globalSaveIdx = saveResolvers.length - 1;
+    configShowCalls.length = 0;
+    selectScope("/gcp/repoA");
+    await flush(4);
+    expect(configShowCalls.length).toBe(1);
+    expect(configShowCalls[0]?.["maxAgeMs"]).toBeUndefined();
+    gcpGlobalPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH2", null, false, 6);
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH2", "RH-EXT", false, 7, false);
+    saveResolvers[globalSaveIdx]!.resolve({ ok: true, policy: gcpGlobalPol, snapshot: mkSnap("env:Gcp", "/gcp/repoA") });
+    await flush();
+    expect(getEnforceSwitch().props["checked"]).toBe(false);
+
+    selectHost("local");
+    await flush();
+    holdNextGcpLive = true;
+    h.emit("v1.workspaceHost.changed", {
+      hostId: "env:Gcp",
+      workspaceId: "gcp::/gcp/repoB",
+      repoRoot: "/gcp/repoB",
+      worktreePath: "/gcp/repoB",
+    });
+    await flush();
+    expect(collectText(h.Panel())).not.toContain("连接中…");
+    expect(collectText(h.Panel())).toContain("运行中");
+    heldLiveGcpResolvers.shift()?.(mkSnap("env:Gcp", "/gcp/repoB"));
+    await flush();
+
+    guidanceCalls.length = 0;
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+    await flush();
+    expect(guidanceCalls).toHaveLength(1);
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "审查")[0]!.props["onPress"] as () => void)();
+    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "系统")[0]!.props["onPress"] as () => void)();
+    await flush();
+    expect(guidanceCalls).toHaveLength(1);
+    const refreshGuidanceBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "刷新 Agent 提醒状态")[0]!;
+    (refreshGuidanceBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(guidanceCalls).toHaveLength(2);
+    expect(guidanceCalls[1]?.force).toBe(true);
   });
 });

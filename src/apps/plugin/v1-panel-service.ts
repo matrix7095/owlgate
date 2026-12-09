@@ -161,6 +161,7 @@ export interface V1ConfigShowResponse {
   readonly scope: "global" | "repo";
   readonly policy: PolicySummaryView;
   readonly error?: string;
+  readonly cached?: boolean;
 }
 
 export interface V1GuidanceStatusResponse {
@@ -168,6 +169,7 @@ export interface V1GuidanceStatusResponse {
   readonly hostId: string;
   readonly status?: GuidanceStatusPayload;
   readonly error?: string;
+  readonly cached?: boolean;
 }
 
 export interface V1GuidanceActionResponse {

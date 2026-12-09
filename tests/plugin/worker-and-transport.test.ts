@@ -60,6 +60,7 @@ import {
   runV1PolicyTest,
   type V1ActionResult,
   type V1ConfigShowResponse,
+  type V1GuidanceStatusResponse,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
@@ -68,6 +69,7 @@ function createFakeOrca(opts: {
   readonly workspaces?: readonly { readonly id: string; readonly path: string; readonly hostId?: string }[];
   readonly projects?: readonly { readonly id: string; readonly name: string; readonly kind: string; readonly hostId: string; readonly path: string }[];
   readonly activeWorkspaceId?: string;
+  readonly storage?: Map<string, unknown>;
 }) {
   const handlers = new Map<string, (req?: unknown) => unknown>();
   const hooks = new Map<string, (event: OrcaToolBeforeEvent) => unknown>();
@@ -114,8 +116,10 @@ function createFakeOrca(opts: {
       },
     },
     storage: {
-      get: async () => null,
-      set: async () => {},
+      get: async (k) => opts.storage?.get(k) ?? null,
+      set: async (k, v) => {
+        opts.storage?.set(k, v);
+      },
     },
   };
 
@@ -6272,6 +6276,405 @@ if (args[0] === "worktree" && args[1] === "list") {
       else process.env["APPDATA"] = prevAppData;
       if (prevGlobalPolicyEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalPolicyEnv;
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("W1/W3/W4 worker: chains 3 rapid optimistic saves with 0 conflicts, persists & invalidates scopedPolicyCache:v1 across global saves/restarts, and caches/dedupes/invalidates v1.guidance.status", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-worker-w134-"));
+    try {
+      const storage = new Map<string, unknown>();
+      let nowMs = 1_700_000_000_000;
+      let globalEnforce = true;
+      let repoAEnforce: boolean | undefined = undefined;
+      let repoAMaxRounds = 6;
+      let repoARevFam = "prefer_cross";
+      let globalHash = "GH0";
+      let repoAHash = "RH0";
+      let guidanceEnabled = true;
+      let guidanceStatusCliCalls = 0;
+      let configShowCliCalls = 0;
+      let configSaveCliCalls = 0;
+      let releaseFirstSave: (() => void) | null = null;
+      let holdFirstSave = false;
+      let releaseGlobalSave: (() => void) | null = null;
+      let holdGlobalSave = false;
+      let holdGuidanceStatus = false;
+      let releaseGuidanceStatus: (() => void) | null = null;
+      let omitGuidanceStatusOnNextAction = false;
+
+      const buildRemoteRepoPolicy = () => ({
+        version: 1,
+        enforce: repoAEnforce ?? globalEnforce,
+        review: {
+          reviewer_family: repoARevFam,
+          arbitrate_after: 3,
+          max_rounds: repoAMaxRounds,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        cross_family: { reviewer: repoARevFam, oracle: "prefer_cross" },
+        roles: { oracle: [], reviewer: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      });
+
+      const buildRemoteGlobalPolicy = () => ({
+        version: 1,
+        enforce: globalEnforce,
+        review: {
+          reviewer_family: "prefer_cross",
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        roles: { oracle: [], reviewer: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      });
+
+      const startWorker = () => {
+        const fake = createFakeOrca({ storage });
+        createPluginWorker({
+          v1DbPath: join(tmpDir, "v1.sqlite"),
+          now: () => nowMs,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", envId: "env-gcp", runtimeId: "rt-gcp", platform: "linux" },
+            ],
+          }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/gcp/repoA", name: "repoA" }],
+            runRemote: async (_env, args) => {
+              if (args[0] === "status") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "status",
+                    protocol_version: 1,
+                    data: {
+                      cliVersion: "1.10.1",
+                      presence: "online",
+                      paused: false,
+                      reviewers: [],
+                      oracles: [],
+                      policy: {
+                        ok: true,
+                        source: "repo",
+                        path: "/gcp/repoA/.owlgate/policy.yaml",
+                        hashes: { global: globalHash, repo: repoAHash },
+                        fieldSources: {
+                          enforce: repoAEnforce !== undefined ? "repo" : "global",
+                          "review.max_rounds": "repo",
+                          "cross_family.reviewer": "repo",
+                        },
+                        policy: buildRemoteRepoPolicy(),
+                      },
+                      globalPolicy: {
+                        ok: true,
+                        scope: "global",
+                        path: "/home/dev/.config/owlgate/policy.yaml",
+                        exists: true,
+                        hash: globalHash,
+                        hashes: { global: globalHash, repo: null },
+                        layer: { enforce: globalEnforce },
+                      },
+                    },
+                  },
+                };
+              }
+              if (args[0] === "config" && args[1] === "show") {
+                configShowCliCalls += 1;
+                const isGlobal = args.includes("--scope") && args[args.indexOf("--scope") + 1] === "global";
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "config",
+                    protocol_version: 1,
+                    data: isGlobal
+                      ? {
+                          scope: "global",
+                          path: "/home/dev/.config/owlgate/policy.yaml",
+                          exists: true,
+                          hash: globalHash,
+                          hashes: { global: globalHash, repo: null },
+                          layer: { enforce: globalEnforce },
+                          policy: buildRemoteGlobalPolicy(),
+                        }
+                      : {
+                          scope: "repo",
+                          source: "repo",
+                          path: "/gcp/repoA/.owlgate/policy.yaml",
+                          hashes: { global: globalHash, repo: repoAHash },
+                          fieldSources: {
+                            enforce: repoAEnforce !== undefined ? "repo" : "global",
+                            "review.max_rounds": "repo",
+                            "cross_family.reviewer": "repo",
+                          },
+                          policy: buildRemoteRepoPolicy(),
+                        },
+                  },
+                };
+              }
+              if (args[0] === "config" && args[1] === "set") {
+                configSaveCliCalls += 1;
+                const isGlobal = args.includes("--scope") && args[args.indexOf("--scope") + 1] === "global";
+                const expectIdx = args.indexOf("--expect-hash");
+                const expectHash = expectIdx >= 0 ? args[expectIdx + 1] : undefined;
+                const patchIdx = args.indexOf("--patch");
+                const patch = JSON.parse(patchIdx >= 0 ? (args[patchIdx + 1] ?? "{}") : "{}") as Record<string, unknown>;
+                if (isGlobal) {
+                  if (holdGlobalSave) {
+                    holdGlobalSave = false;
+                    await new Promise<void>((r) => { releaseGlobalSave = r; });
+                  }
+                  if (expectHash && expectHash !== globalHash) {
+                    return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } }, error: "hash mismatch" };
+                  }
+                  if (typeof patch["enforce"] === "boolean") globalEnforce = patch["enforce"];
+                  globalHash = `GH${configSaveCliCalls}`;
+                  return {
+                    ok: true,
+                    output: {
+                      schema_version: 1,
+                      ok: true,
+                      command: "config",
+                      protocol_version: 1,
+                      data: {
+                        path: "/home/dev/.config/owlgate/policy.yaml",
+                        hash: globalHash,
+                        policy: buildRemoteGlobalPolicy(),
+                      },
+                    },
+                  };
+                }
+                if (holdFirstSave) {
+                  holdFirstSave = false;
+                  await new Promise<void>((r) => { releaseFirstSave = r; });
+                }
+                if (expectHash && expectHash !== repoAHash) {
+                  return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: `expected ${repoAHash} got ${expectHash}` } }, error: "conflict" };
+                }
+                if (typeof patch["enforce"] === "boolean") repoAEnforce = patch["enforce"];
+                if (patch["review"] && typeof (patch["review"] as Record<string, unknown>)["max_rounds"] === "number") {
+                  repoAMaxRounds = (patch["review"] as Record<string, number>)["max_rounds"]!;
+                }
+                if (patch["cross_family"] && typeof (patch["cross_family"] as Record<string, unknown>)["reviewer"] === "string") {
+                  repoARevFam = (patch["cross_family"] as Record<string, string>)["reviewer"]!;
+                }
+                repoAHash = `RH${configSaveCliCalls}`;
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "config",
+                    protocol_version: 1,
+                    data: {
+                      path: "/gcp/repoA/.owlgate/policy.yaml",
+                      repoPath: "/gcp/repoA/.owlgate/policy.yaml",
+                      hash: repoAHash,
+                      repoHash: repoAHash,
+                      globalHash,
+                      policy: buildRemoteRepoPolicy(),
+                    },
+                  },
+                };
+              }
+              if (args[0] === "guidance" && args[1] === "status") {
+                guidanceStatusCliCalls += 1;
+                if (holdGuidanceStatus) {
+                  holdGuidanceStatus = false;
+                  await new Promise<void>((r) => { releaseGuidanceStatus = r; });
+                }
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "guidance",
+                    protocol_version: 1,
+                    data: { enabled: guidanceEnabled, agents: [] },
+                  },
+                };
+              }
+              if (args[0] === "guidance" && (args[1] === "off" || args[1] === "on")) {
+                guidanceEnabled = args[1] === "on";
+                const omit = omitGuidanceStatusOnNextAction;
+                omitGuidanceStatusOnNextAction = false;
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "guidance",
+                    protocol_version: 1,
+                    data: omit ? {} : { enabled: guidanceEnabled, agents: [] },
+                  },
+                };
+              }
+              return { ok: false, output: null, error: `unexpected args: ${args.join(" ")}` };
+            },
+          },
+        })(fake.api);
+        return fake;
+      };
+
+      const w1 = startWorker();
+      await w1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/gcp/repoA" });
+
+      holdFirstSave = true;
+      const pSave1 = w1.handlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        expectHash: "RH0",
+        patch: { enforce: false },
+      }) as Promise<V1ActionResult>;
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const pSave2 = w1.handlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        expectHash: "RH0",
+        patch: { review: { max_rounds: 9 } },
+      }) as Promise<V1ActionResult>;
+      const pSave3 = w1.handlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        expectHash: "RH0",
+        patch: { cross_family: { reviewer: "require_cross" } },
+      }) as Promise<V1ActionResult>;
+      releaseFirstSave!();
+      const [r1, r2, r3] = await Promise.all([pSave1, pSave2, pSave3]);
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      expect(r3.ok).toBe(true);
+      expect(r1.conflict).toBeFalsy();
+      expect(r2.conflict).toBeFalsy();
+      expect(r3.conflict).toBeFalsy();
+      expect(r3.policy?.enforce).toBe(false);
+      expect(r3.policy?.review.max_rounds).toBe(9);
+      expect(r3.policy?.crossFamily?.reviewer).toBe("require_cross");
+      expect(configSaveCliCalls).toBe(2);
+
+      repoAEnforce = undefined;
+      configShowCliCalls = 0;
+      const show1 = (await w1.handlers.get("v1.config.show")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+      })) as V1ConfigShowResponse;
+      expect(show1.ok).toBe(true);
+      expect(show1.policy.enforce).toBe(true);
+      expect(configShowCliCalls).toBe(1);
+
+      const showCached = (await w1.handlers.get("v1.config.show")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        maxAgeMs: 45_000,
+      })) as V1ConfigShowResponse;
+      expect(showCached.ok).toBe(true);
+      expect(showCached.cached).toBe(true);
+      expect(configShowCliCalls).toBe(1);
+
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      const w2 = startWorker();
+      const showAfterRestart = (await w2.handlers.get("v1.config.show")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        cachedOnly: true,
+      })) as V1ConfigShowResponse;
+      expect(showAfterRestart.ok).toBe(true);
+      expect(showAfterRestart.cached).toBe(true);
+      expect(showAfterRestart.policy.enforce).toBe(true);
+      expect(configShowCliCalls).toBe(1);
+
+      holdGlobalSave = true;
+      const pGlobalSave = w2.handlers.get("v1.config.save")!({
+        hostId: "env:Gcp",
+        scope: "global",
+        expectHash: globalHash,
+        patch: { enforce: false },
+      }) as Promise<V1ActionResult>;
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const pShowDuringGlobal = w2.handlers.get("v1.config.show")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        maxAgeMs: 45_000,
+      }) as Promise<V1ConfigShowResponse>;
+      releaseGlobalSave!();
+      const [gSaveRes, repoAfterGlobal] = await Promise.all([pGlobalSave, pShowDuringGlobal]);
+      expect(gSaveRes.ok).toBe(true);
+      expect(repoAfterGlobal.ok).toBe(true);
+      expect(repoAfterGlobal.cached).not.toBe(true);
+      expect(repoAfterGlobal.policy.enforce).toBe(false);
+
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      const w3 = startWorker();
+      const cachedAfterGlobalRestart = (await w3.handlers.get("v1.config.show")!({
+        hostId: "env:Gcp",
+        scope: "repo",
+        repoRoot: "/gcp/repoA",
+        cachedOnly: true,
+      })) as V1ConfigShowResponse;
+      expect(cachedAfterGlobalRestart.ok).toBe(true);
+      expect(cachedAfterGlobalRestart.policy.enforce).toBe(false);
+
+      guidanceStatusCliCalls = 0;
+      holdGuidanceStatus = true;
+      const [g1, g2] = await Promise.all([
+        w3.handlers.get("v1.guidance.status")!({ hostId: "env:Gcp" }) as Promise<V1GuidanceStatusResponse>,
+        (async () => {
+          for (let i = 0; i < 4; i += 1) await Promise.resolve();
+          const p = w3.handlers.get("v1.guidance.status")!({ hostId: "env:Gcp" }) as Promise<V1GuidanceStatusResponse>;
+          releaseGuidanceStatus!();
+          return p;
+        })(),
+      ]);
+      expect(g1.ok).toBe(true);
+      expect(g2.ok).toBe(true);
+      expect(guidanceStatusCliCalls).toBe(1);
+
+      nowMs += 5 * 60_000;
+      const g3 = (await w3.handlers.get("v1.guidance.status")!({ hostId: "env:Gcp" })) as V1GuidanceStatusResponse;
+      expect(g3.ok).toBe(true);
+      expect(g3.cached).toBe(true);
+      expect(guidanceStatusCliCalls).toBe(1);
+
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      const w4 = startWorker();
+      const gRestart = (await w4.handlers.get("v1.guidance.status")!({ hostId: "env:Gcp" })) as V1GuidanceStatusResponse;
+      expect(gRestart.ok).toBe(true);
+      expect(gRestart.cached).toBe(true);
+      expect(gRestart.status?.enabled).toBe(true);
+      expect(guidanceStatusCliCalls).toBe(1);
+
+      await w4.handlers.get("v1.guidance.action")!({ hostId: "env:Gcp", action: "off" });
+      const gAfterOff = (await w4.handlers.get("v1.guidance.status")!({ hostId: "env:Gcp" })) as V1GuidanceStatusResponse;
+      expect(gAfterOff.ok).toBe(true);
+      expect(gAfterOff.cached).toBe(true);
+      expect(gAfterOff.status?.enabled).toBe(false);
+      expect(guidanceStatusCliCalls).toBe(1);
+
+      omitGuidanceStatusOnNextAction = true;
+      await w4.handlers.get("v1.guidance.action")!({ hostId: "env:Gcp", action: "on" });
+      const gAfterOn = (await w4.handlers.get("v1.guidance.status")!({ hostId: "env:Gcp" })) as V1GuidanceStatusResponse;
+      expect(gAfterOn.ok).toBe(true);
+      expect(gAfterOn.status?.enabled).toBe(true);
+      expect(guidanceStatusCliCalls).toBe(2);
+    } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
