@@ -8797,7 +8797,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const dbPath = join(tmpDir, "v1.sqlite");
       const wtRaw = join(tmpDir, "wt-shared");
       mkdirSync(wtRaw, { recursive: true });
-      const wt = realpathSync(wtRaw);
+      const wt = realpathSync.native(wtRaw);
       store = new SqliteV1Store(dbPath);
 
       store.upsertCase({
@@ -9519,7 +9519,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const dbPath = join(tmpDir, "v1.sqlite");
       const wtRaw = join(tmpDir, "wt-f12");
       mkdirSync(wtRaw, { recursive: true });
-      const wt = realpathSync(wtRaw);
+      const wt = realpathSync.native(wtRaw);
       store = new SqliteV1Store(dbPath);
       store.upsertCase({
         caseId: "rev-f12",
