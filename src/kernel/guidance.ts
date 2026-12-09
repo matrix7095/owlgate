@@ -455,9 +455,23 @@ export function removeCodexHooks(
   return { next, changed, preservedInertSlots };
 }
 
+const HOOKS_STATE_ENTRY_HEADER_RE =
+  /^\[\s*(?:hooks|"hooks"|'hooks')\s*\.\s*(?:state|"state"|'state')\s*\.\s*(?:"((?:[^"\\]|\\.)+)"|'([^']+)')\s*\](?:\s*#.*)?$/;
+const HOOKS_STATE_TABLE_HEADER_RE =
+  /^\[\s*(?:hooks|"hooks"|'hooks')\s*\.\s*(?:state|"state"|'state')\s*\](?:\s*#.*)?$/;
+const INLINE_TRUST_ENTRY_RE = /^(?:"((?:[^"\\]|\\.)+)"|'([^']+)')\s*=\s*\{(.*)\}(?:\s*#.*)?$/;
+const INLINE_ENABLED_RE = /(?:^|,)\s*(?:enabled|"enabled"|'enabled')\s*=\s*(true|false)(?=\s*(?:,|$))/;
+const INLINE_TRUSTED_HASH_RE =
+  /(?:^|,)\s*(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')(?=\s*(?:,|$))/;
+
+function unescapeTomlBasicString(raw: string): string {
+  return raw.replace(/\\([\\"])/g, "$1");
+}
+
 export function parseCodexHookTrustState(tomlText: string): ReadonlyMap<string, CodexHookTrustEntry> {
   const out = new Map<string, CodexHookTrustEntry>();
   let currentKey: string | null = null;
+  let inHooksStateTable = false;
   let enabled: boolean | undefined;
   let trustedHash: string | undefined;
 
@@ -476,13 +490,31 @@ export function parseCodexHookTrustState(tomlText: string): ReadonlyMap<string, 
     if (trimmed.startsWith("[")) {
       flush();
       currentKey = null;
+      inHooksStateTable = false;
       enabled = undefined;
       trustedHash = undefined;
-      const basicMatch = trimmed.match(/^\[\s*hooks\.state\."((?:[^"\\]|\\.)+)"\s*\](?:\s*#.*)?$/);
-      if (basicMatch?.[1]) currentKey = basicMatch[1].replace(/\\([\\"])/g, "$1");
-      else {
-        const literalMatch = trimmed.match(/^\[\s*hooks\.state\.'([^']+)'\s*\](?:\s*#.*)?$/);
-        if (literalMatch?.[1]) currentKey = literalMatch[1];
+      const entryMatch = trimmed.match(HOOKS_STATE_ENTRY_HEADER_RE);
+      if (entryMatch) {
+        currentKey = entryMatch[1] !== undefined ? unescapeTomlBasicString(entryMatch[1]) : (entryMatch[2] ?? null);
+      } else if (HOOKS_STATE_TABLE_HEADER_RE.test(trimmed)) {
+        inHooksStateTable = true;
+      }
+      continue;
+    }
+    if (inHooksStateTable) {
+      const inlineMatch = trimmed.match(INLINE_TRUST_ENTRY_RE);
+      if (inlineMatch) {
+        const key = inlineMatch[1] !== undefined ? unescapeTomlBasicString(inlineMatch[1]) : inlineMatch[2];
+        const body = inlineMatch[3] ?? "";
+        if (key) {
+          const en = body.match(INLINE_ENABLED_RE);
+          const th = body.match(INLINE_TRUSTED_HASH_RE);
+          const parsedHash = th ? (th[1] !== undefined ? unescapeTomlBasicString(th[1]) : th[2]) : undefined;
+          out.set(key, {
+            ...(en ? { enabled: en[1] === "true" } : {}),
+            ...(parsedHash !== undefined ? { trustedHash: parsedHash } : {}),
+          });
+        }
       }
       continue;
     }
@@ -490,8 +522,10 @@ export function parseCodexHookTrustState(tomlText: string): ReadonlyMap<string, 
       const en = trimmed.match(/^(?:enabled|"enabled"|'enabled')\s*=\s*(true|false)(?:\s*#.*)?$/);
       if (en) enabled = en[1] === "true";
       else {
-        const th = trimmed.match(/^(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"([^"\\]*)"|'([^']*)')(?:\s*#.*)?$/);
-        if (th) trustedHash = th[1] ?? th[2];
+        const th = trimmed.match(
+          /^(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')(?:\s*#.*)?$/,
+        );
+        if (th) trustedHash = th[1] !== undefined ? unescapeTomlBasicString(th[1]) : th[2];
       }
     }
   }

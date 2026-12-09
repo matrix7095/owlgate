@@ -85,8 +85,10 @@ export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherRe
       return false;
     }
   };
+  const pluginsDir = join(input.orcaUserDataDir, "plugins");
   const isOrcaPlugin =
-    basename(entry) === "owlgate.bundle.mjs" && sameDir(dirname(root), join(input.orcaUserDataDir, "plugins"));
+    basename(entry) === "owlgate.bundle.mjs" &&
+    (sameDir(dirname(root), pluginsDir) || sameDir(dirname(dirname(root)), pluginsDir));
   const isManagedInstall = sameDir(root, join(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
   if (

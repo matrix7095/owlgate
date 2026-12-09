@@ -9804,9 +9804,18 @@ function removeCodexHooks(raw, platform) {
   }
   return { next, changed, preservedInertSlots };
 }
+var HOOKS_STATE_ENTRY_HEADER_RE = /^\[\s*(?:hooks|"hooks"|'hooks')\s*\.\s*(?:state|"state"|'state')\s*\.\s*(?:"((?:[^"\\]|\\.)+)"|'([^']+)')\s*\](?:\s*#.*)?$/;
+var HOOKS_STATE_TABLE_HEADER_RE = /^\[\s*(?:hooks|"hooks"|'hooks')\s*\.\s*(?:state|"state"|'state')\s*\](?:\s*#.*)?$/;
+var INLINE_TRUST_ENTRY_RE = /^(?:"((?:[^"\\]|\\.)+)"|'([^']+)')\s*=\s*\{(.*)\}(?:\s*#.*)?$/;
+var INLINE_ENABLED_RE = /(?:^|,)\s*(?:enabled|"enabled"|'enabled')\s*=\s*(true|false)(?=\s*(?:,|$))/;
+var INLINE_TRUSTED_HASH_RE = /(?:^|,)\s*(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')(?=\s*(?:,|$))/;
+function unescapeTomlBasicString(raw) {
+  return raw.replace(/\\([\\"])/g, "$1");
+}
 function parseCodexHookTrustState(tomlText) {
   const out = /* @__PURE__ */ new Map();
   let currentKey = null;
+  let inHooksStateTable = false;
   let enabled;
   let trustedHash;
   const flush = () => {
@@ -9823,13 +9832,31 @@ function parseCodexHookTrustState(tomlText) {
     if (trimmed.startsWith("[")) {
       flush();
       currentKey = null;
+      inHooksStateTable = false;
       enabled = void 0;
       trustedHash = void 0;
-      const basicMatch = trimmed.match(/^\[\s*hooks\.state\."((?:[^"\\]|\\.)+)"\s*\](?:\s*#.*)?$/);
-      if (basicMatch?.[1]) currentKey = basicMatch[1].replace(/\\([\\"])/g, "$1");
-      else {
-        const literalMatch = trimmed.match(/^\[\s*hooks\.state\.'([^']+)'\s*\](?:\s*#.*)?$/);
-        if (literalMatch?.[1]) currentKey = literalMatch[1];
+      const entryMatch = trimmed.match(HOOKS_STATE_ENTRY_HEADER_RE);
+      if (entryMatch) {
+        currentKey = entryMatch[1] !== void 0 ? unescapeTomlBasicString(entryMatch[1]) : entryMatch[2] ?? null;
+      } else if (HOOKS_STATE_TABLE_HEADER_RE.test(trimmed)) {
+        inHooksStateTable = true;
+      }
+      continue;
+    }
+    if (inHooksStateTable) {
+      const inlineMatch = trimmed.match(INLINE_TRUST_ENTRY_RE);
+      if (inlineMatch) {
+        const key = inlineMatch[1] !== void 0 ? unescapeTomlBasicString(inlineMatch[1]) : inlineMatch[2];
+        const body = inlineMatch[3] ?? "";
+        if (key) {
+          const en = body.match(INLINE_ENABLED_RE);
+          const th = body.match(INLINE_TRUSTED_HASH_RE);
+          const parsedHash = th ? th[1] !== void 0 ? unescapeTomlBasicString(th[1]) : th[2] : void 0;
+          out.set(key, {
+            ...en ? { enabled: en[1] === "true" } : {},
+            ...parsedHash !== void 0 ? { trustedHash: parsedHash } : {}
+          });
+        }
       }
       continue;
     }
@@ -9837,8 +9864,10 @@ function parseCodexHookTrustState(tomlText) {
       const en = trimmed.match(/^(?:enabled|"enabled"|'enabled')\s*=\s*(true|false)(?:\s*#.*)?$/);
       if (en) enabled = en[1] === "true";
       else {
-        const th = trimmed.match(/^(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"([^"\\]*)"|'([^']*)')(?:\s*#.*)?$/);
-        if (th) trustedHash = th[1] ?? th[2];
+        const th = trimmed.match(
+          /^(?:trusted_hash|"trusted_hash"|'trusted_hash')\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')(?:\s*#.*)?$/
+        );
+        if (th) trustedHash = th[1] !== void 0 ? unescapeTomlBasicString(th[1]) : th[2];
       }
     }
   }
@@ -13518,7 +13547,8 @@ function resolveGuidanceLauncher(input) {
       return false;
     }
   };
-  const isOrcaPlugin = basename(entry) === "owlgate.bundle.mjs" && sameDir(dirname2(root), join2(input.orcaUserDataDir, "plugins"));
+  const pluginsDir = join2(input.orcaUserDataDir, "plugins");
+  const isOrcaPlugin = basename(entry) === "owlgate.bundle.mjs" && (sameDir(dirname2(root), pluginsDir) || sameDir(dirname2(dirname2(root)), pluginsDir));
   const isManagedInstall = sameDir(root, join2(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
   if (basename(root) === "owlgate" && basename(dirname2(root)) === "node_modules" && sameDir(dirname2(root), join2(dirname2(dirname2(interp)), "lib", "node_modules"))) {
