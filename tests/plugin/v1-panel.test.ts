@@ -6531,5 +6531,61 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         }
       }
     }
+
+    for (const replyOrder of ["in-order", "reverse-order"] as const) {
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
+      const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", true, 6, "repo");
+      const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.snapshot": () => mkSnap(rPol0, gPol),
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.config.show": () => ({ ok: true, scope: "repo", policy: rPol0 }),
+          "v1.config.save": (p) => new Promise((resolve) => { saveReqs.push({ req: (p ?? {}) as Record<string, unknown>, resolve }); }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
+      );
+      h.setup({ subscriptions: [] });
+      await flush();
+
+      (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("9");
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("12");
+      await flush();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("14");
+      await flush();
+      expect(saveReqs).toHaveLength(2);
+
+      const pol12 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 12, "repo");
+      const res1 = { ok: false, error: "first-failed" };
+      const res2 = { ok: true, policy: pol12, snapshot: mkSnap(pol12, gPol) };
+      if (replyOrder === "in-order") {
+        saveReqs[0]!.resolve(res1);
+        await flush(4);
+        saveReqs[1]!.resolve(res2);
+      } else {
+        saveReqs[1]!.resolve(res2);
+        await flush(4);
+        saveReqs[0]!.resolve(res1);
+      }
+      await flush();
+
+      expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+      expect(getMaxRounds(h.Panel).props["value"]).toBe("14");
+      expect(collectText(h.Panel())).toContain("未保存");
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+      await flush(4);
+      expect(saveReqs[2]!.req).toEqual(
+        expect.objectContaining({
+          expectHash: "RH2",
+          patch: { enforce: false, review: { max_rounds: 14 } },
+        }),
+      );
+    }
   });
 });

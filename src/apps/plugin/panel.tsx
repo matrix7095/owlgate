@@ -2669,7 +2669,14 @@ export default function Panel() {
           }
           recoveredUnpersisted = Object.keys(unpersistedPatch).length > 0;
           if (hasNewDirtyDraft) {
-            set(draftAtom, rebaseDirtyDraftOntoPolicy(curDraft, lastConfirmed.policy, actionHost, curScopeNow));
+            const recoveredTarget = recoveredUnpersisted
+              ? applyPatchOptimistically(lastConfirmed.policy, unpersistedPatch, layerScope)
+              : lastConfirmed.policy;
+            const rebased = rebaseDirtyDraftOntoPolicy(curDraft, recoveredTarget, actionHost, curScopeNow);
+            set(draftAtom, {
+              ...rebased,
+              baseline: { hostId: actionHost, scopeKey: curScopeNow, policy: lastConfirmed.policy },
+            });
           } else if (recoveredUnpersisted) {
             const recoveredPol = applyPatchOptimistically(lastConfirmed.policy, unpersistedPatch, layerScope);
             set(draftAtom, {
