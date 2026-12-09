@@ -8990,29 +8990,71 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         endedAt: "2026-12-08T08:10:00.000Z",
       });
 
-      const fakeOrca = makeFakeOrcaApi(async () => ({ sessions: [], workspaces: [], projects: [] }));
-      const localSnap = await buildV1PanelSnapshot(fakeOrca, { v1DbPath: dbPath, repoRoot: wt });
-      const cliRes = handleV1Status(
-        { flags: new Map([["all", true]]), positionals: [], framed: false, json: false },
-        { cwd: wt, v1DbPath: dbPath },
-      );
-      const cliData = cliRes.output.data as Record<string, unknown>;
-      const remoteSnap = await buildPairedEnvSnapshot("Gcp", {
-        hostId: "env:Gcp",
-        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
-        ops: {
-          listRepos: async () => [{ path: wt, name: "wt-shared" }],
-          runRemote: async () => ({
-            ok: true,
-            output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: cliData },
-          }),
-        },
+      // Second arbitration on rev-target while still pending (result=null)
+      store.upsertCase({
+        caseId: "arb-target-2",
+        role: "oracle",
+        kind: "arbitrate",
+        repo: "matrix7095/owlgate",
+        branch: "feat/shared-wt",
+        worktreePath: wt,
+        status: "running",
+        round: 1,
+        baseSha: "aaa",
+        lastReviewedSha: "bbb",
+        planPath: "rev-target",
+        planHash: null,
+        createdAt: "2026-12-08T08:11:00.000Z",
+        updatedAt: "2026-12-08T08:11:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "arb-target-2",
+        round: 1,
+        headSha: "bbb",
+        trigger: "auto_arbitrate",
+        ruleIndex: null,
+        reason: "Oracle arbitration for rev-target (2nd)",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "claude",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: "s-arb-2",
+        result: null,
+        startedAt: "2026-12-08T08:11:00.000Z",
+        endedAt: null,
       });
 
-      for (const [label, snap] of [
-        ["local", localSnap],
-        ["remote", remoteSnap],
-      ] as const) {
+      const buildBothSnaps = async () => {
+        const fakeOrca = makeFakeOrcaApi(async () => ({ sessions: [], workspaces: [], projects: [] }));
+        const localSnap = await buildV1PanelSnapshot(fakeOrca, { v1DbPath: dbPath, repoRoot: wt });
+        const cliRes = handleV1Status(
+          { flags: new Map([["all", true]]), positionals: [], framed: false, json: false },
+          { cwd: wt, v1DbPath: dbPath },
+        );
+        const cliData = cliRes.output.data as Record<string, unknown>;
+        const remoteSnap = await buildPairedEnvSnapshot("Gcp", {
+          hostId: "env:Gcp",
+          hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+          ops: {
+            listRepos: async () => [{ path: wt, name: "wt-shared" }],
+            runRemote: async () => ({
+              ok: true,
+              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: cliData },
+            }),
+          },
+        });
+        return [
+          ["local", localSnap],
+          ["remote", remoteSnap],
+        ] as const;
+      };
+
+      const pendingSnaps = await buildBothSnaps();
+      for (const [label, snap] of pendingSnaps) {
         const hostId = snap.hostId ?? "local";
         const h = loadV1PanelHarness(
           {
@@ -9057,13 +9099,116 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(planTxt, `${label} plan`).toContain("plan-doc.md:12");
         expect(planTxt, `${label} plan`).not.toContain("REVIEW_ONLY_CLAIM");
 
-        // Expand arb-target (仲裁)
-        const arbItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("仲裁"))[0]!;
-        (arbItem.props["onPress"] as () => void)();
-        const arbTxt = getExpandedDetailText(h.Panel());
-        expect(arbTxt, `${label} arb`).toContain("TARGET_RULING");
-        expect(arbTxt, `${label} arb`).not.toContain("UNRELATED_DISPUTE");
-        expect(arbTxt, `${label} arb`).not.toContain("UNRELATED_RULING");
+        // Expand pending arb-target-2 (进行中): must NOT show prior arbitration's TARGET_RULING
+        const arbItems = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("仲裁"));
+        expect(arbItems).toHaveLength(2);
+        (arbItems[0]!.props["onPress"] as () => void)();
+        const pendingArbTxt = getExpandedDetailText(h.Panel());
+        expect(pendingArbTxt, `${label} pending arb-2`).not.toContain("TARGET_RULING");
+        expect(pendingArbTxt, `${label} pending arb-2`).not.toContain("UNRELATED_RULING");
+
+        // Expand completed arb-target (已裁决): shows TARGET_RULING only
+        (arbItems[1]!.props["onPress"] as () => void)();
+        const arb1Txt = getExpandedDetailText(h.Panel());
+        expect(arb1Txt, `${label} arb-1`).toContain("TARGET_RULING");
+        expect(arb1Txt, `${label} arb-1`).not.toContain("UNRELATED_DISPUTE");
+        expect(arb1Txt, `${label} arb-1`).not.toContain("UNRELATED_RULING");
+      }
+
+      // Now settle arb-target-2 with a DIFFERENT reason on F1 and update the mutable finding
+      store.upsertFinding({
+        caseId: "rev-target",
+        findingId: "F1",
+        firstRound: 1,
+        lastRound: 1,
+        severity: "blocker",
+        file: "src/target.ts",
+        line: 99,
+        claim: "REVIEW_ONLY_CLAIM",
+        status: "overruled",
+        dispute: "TARGET_DISPUTE",
+        rulingReason: "SECOND_ARB_RULING",
+      });
+      store.upsertRound({
+        caseId: "arb-target-2",
+        round: 1,
+        headSha: "bbb",
+        trigger: "auto_arbitrate",
+        ruleIndex: null,
+        reason: "Oracle arbitration for rev-target (2nd)",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "claude",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: "s-arb-2",
+        result: JSON.stringify({
+          result: "RULED",
+          rulings: [{ finding_id: "F1", ruling: "overruled", reason: "SECOND_ARB_RULING" }],
+        }),
+        startedAt: "2026-12-08T08:11:00.000Z",
+        endedAt: "2026-12-08T08:12:00.000Z",
+      });
+      store.upsertCase({
+        caseId: "arb-target-2",
+        role: "oracle",
+        kind: "arbitrate",
+        repo: "matrix7095/owlgate",
+        branch: "feat/shared-wt",
+        worktreePath: wt,
+        status: "decided",
+        round: 1,
+        baseSha: "aaa",
+        lastReviewedSha: "bbb",
+        planPath: "rev-target",
+        planHash: null,
+        createdAt: "2026-12-08T08:11:00.000Z",
+        updatedAt: "2026-12-08T08:12:00.000Z",
+      });
+
+      const settledSnaps = await buildBothSnaps();
+      for (const [label, snap] of settledSnaps) {
+        const hostId = snap.hostId ?? "local";
+        const h = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({
+              hostId,
+              workspaceId: `${hostId}::${wt}`,
+              repoRoot: wt,
+              worktreePath: wt,
+              displayName: "wt-shared",
+            }),
+            "v1.snapshot": () => snap,
+            "v1.models.list": () => ({ ok: true, hostId, models: [] }),
+          },
+          { initialStorage: { activeHost: hostId, panelTab: "timeline", listScope: "worktree", followWorkspace: false } },
+        );
+        h.setup({ subscriptions: [] });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+        const getExpandedDetailText = (tree: unknown): string => {
+          const box = findNodes(
+            tree,
+            (n) => n.type === "Box" && n.props["background"] === "muted" && collectText(n).includes("触发："),
+          )[0];
+          expect(box, `${label} settled detail box`).toBeDefined();
+          return collectText(box);
+        };
+        const arbItems = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("仲裁"));
+        expect(arbItems).toHaveLength(2);
+        // arb-target-2 (newest) shows SECOND_ARB_RULING only
+        (arbItems[0]!.props["onPress"] as () => void)();
+        const arb2Txt = getExpandedDetailText(h.Panel());
+        expect(arb2Txt, `${label} settled arb-2`).toContain("SECOND_ARB_RULING");
+        expect(arb2Txt, `${label} settled arb-2`).not.toContain("TARGET_RULING");
+        // arb-target (earlier) preserves its own TARGET_RULING (not overwritten by mutable finding)
+        (arbItems[1]!.props["onPress"] as () => void)();
+        const arb1Txt = getExpandedDetailText(h.Panel());
+        expect(arb1Txt, `${label} settled arb-1`).toContain("TARGET_RULING");
+        expect(arb1Txt, `${label} settled arb-1`).not.toContain("SECOND_ARB_RULING");
       }
 
       store.close();
@@ -9150,6 +9295,35 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(ambigRes.mode).toBe("workspace_fallback");
     expect(ambigCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
     expect(ambigCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
+
+    // 3b) Stale requested handle + null sessionId + one unrelated metadata-poor terminal (with and without agent)
+    for (const agentVal of ["codex", null] as const) {
+      const staleCalls: string[][] = [];
+      const staleRes = await jumpPairedEnvViaCli(
+        "Gcp",
+        { worktreePath: "/remote/wt", agent: agentVal, sessionId: null, terminalHandle: "t-stale", running: true, allowResume: false },
+        {
+          orcaBin: "orca",
+          runJson: async (_bin, args) => {
+            staleCalls.push([...args]);
+            if (args[0] === "terminal" && args[1] === "switch") return { ok: false, error: "not found" };
+            if (args[0] === "terminal" && args[1] === "list") {
+              return {
+                ok: true,
+                result: {
+                  terminals: [{ handle: "t-author", title: "codex", agentIdentity: "codex", worktreePath: "/remote/wt" }],
+                },
+              };
+            }
+            if (args[0] === "worktree" && args[1] === "activate") return { ok: true, result: { hostWindow: "win-1" } };
+            return { ok: false };
+          },
+        },
+      );
+      expect(staleRes.mode).toBe("workspace_focused");
+      expect(staleCalls.some((a) => a[0] === "terminal" && a[1] === "switch" && a.includes("t-author"))).toBe(false);
+      expect(staleCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
+    }
 
     // 4) Matching handle -> focuses exact handle with zero terminal create
     const matchCalls: string[][] = [];
@@ -9332,5 +9506,152 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const restoreBtn = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n).includes("恢复会话"))[0]!;
     await (restoreBtn.props["onPress"] as () => Promise<void>)();
     expect(jumpPayloads[2]).toMatchObject({ sessionId: "sess-closed", running: false, allowResume: true });
+  });
+
+  it("F12: worktree, project, and machine scope summaries surface human escalation even after a prior plan revision", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f12-human-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const wt = join(tmpDir, "wt-f12");
+      mkdirSync(wt, { recursive: true });
+      const store = new SqliteV1Store(dbPath);
+      store.upsertCase({
+        caseId: "rev-f12",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "feat/f12",
+        worktreePath: wt,
+        status: "pass",
+        round: 1,
+        baseSha: "aaa",
+        lastReviewedSha: "bbb",
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-08T00:55:00.000Z",
+        updatedAt: "2026-12-08T01:00:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "rev-f12",
+        round: 1,
+        headSha: "bbb",
+        trigger: "push",
+        ruleIndex: 1,
+        reason: "默认",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: null,
+        result: JSON.stringify({ verdict: "PASS", summary: "通过" }),
+        startedAt: "2026-12-08T00:55:00.000Z",
+        endedAt: "2026-12-08T01:00:00.000Z",
+      });
+      store.upsertCase({
+        caseId: "plan-f12",
+        role: "oracle",
+        kind: "plan",
+        repo: "matrix7095/owlgate",
+        branch: "feat/f12",
+        worktreePath: wt,
+        status: "revise",
+        round: 1,
+        baseSha: null,
+        lastReviewedSha: null,
+        planPath: "/tmp/p.md",
+        planHash: "h",
+        createdAt: "2026-12-08T01:55:00.000Z",
+        updatedAt: "2026-12-08T02:00:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "plan-f12",
+        round: 1,
+        headSha: null,
+        trigger: "manual",
+        ruleIndex: null,
+        reason: "p.md",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "claude",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: null,
+        result: JSON.stringify({ result: "REVISE", summary: "需修订" }),
+        startedAt: "2026-12-08T01:55:00.000Z",
+        endedAt: "2026-12-08T02:00:00.000Z",
+      });
+      store.upsertCase({
+        caseId: "dec-f12",
+        role: "oracle",
+        kind: "decide",
+        repo: "matrix7095/owlgate",
+        branch: "feat/f12",
+        worktreePath: wt,
+        status: "human",
+        round: 1,
+        baseSha: null,
+        lastReviewedSha: null,
+        planPath: null,
+        planHash: null,
+        createdAt: "2026-12-08T02:55:00.000Z",
+        updatedAt: "2026-12-08T03:00:00.000Z",
+      });
+      store.upsertRound({
+        caseId: "dec-f12",
+        round: 1,
+        headSha: null,
+        trigger: "manual",
+        ruleIndex: null,
+        reason: "options.yaml",
+        agent: "claude",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        family: "claude",
+        orcaRunId: null,
+        orcaTaskId: null,
+        orcaDispatchId: null,
+        terminalHandle: null,
+        sessionId: null,
+        result: JSON.stringify({ result: "ESCALATE_HUMAN", summary: "转人工拍板" }),
+        startedAt: "2026-12-08T02:55:00.000Z",
+        endedAt: "2026-12-08T03:00:00.000Z",
+      });
+
+      const fakeOrca = makeFakeOrcaApi(async () => ({ sessions: [], workspaces: [], projects: [] }));
+      const localSnap = await buildV1PanelSnapshot(fakeOrca, { v1DbPath: dbPath, repoRoot: wt });
+      expect(localSnap.pipelines![0]!.state).toBe("human");
+
+      for (const scope of ["worktree", "project", "host"] as const) {
+        const h = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({
+              hostId: "local",
+              workspaceId: `loc::${wt}`,
+              repoRoot: wt,
+              worktreePath: wt,
+              displayName: "wt-f12",
+            }),
+            "v1.snapshot": () => localSnap,
+            "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+          },
+          { initialStorage: { activeHost: "local", panelTab: "timeline", listScope: scope, followWorkspace: false } },
+        );
+        h.setup({ subscriptions: [] });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        const txt = collectText(h.Panel());
+        expect(txt, `scope=${scope}`).toContain("需人工");
+      }
+
+      store.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

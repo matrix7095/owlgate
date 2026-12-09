@@ -180,20 +180,30 @@ function StepDetailBox({
   }
   const raisedItems = step.raised.map((id) => findingById.get(id)).filter((f): f is FindingView => Boolean(f));
   const resolvedItems = step.resolved.map((id) => findingById.get(id)).filter((f): f is FindingView => Boolean(f));
-  const disputedItems =
+  const targetFindingsById =
+    step.kind === "arbitrate" && step.targetCaseId
+      ? new Map(findings.filter((f) => f.caseId === step.targetCaseId).map((f) => [f.id, f]))
+      : new Map<string, FindingView>();
+  const arbRulings = step.kind === "arbitrate" ? (step.rulings ?? []) : [];
+  const disputedItems: ReadonlyArray<{ readonly key: string; readonly dispute: string | null; readonly rulingReason: string | null }> =
     step.kind === "arbitrate"
-      ? step.targetCaseId
-        ? findings.filter(
-            (f) =>
-              f.caseId === step.targetCaseId &&
-              (step.ruledFindingIds?.length
-                ? step.ruledFindingIds.includes(f.id)
-                : Boolean(f.rulingReason || f.dispute)),
-          )
-        : findings.filter((f) => f.caseId === step.caseId && Boolean(f.dispute || f.rulingReason))
-      : Array.from(findingById.values()).filter(
-          (f) => (step.raised.includes(f.id) || step.resolved.includes(f.id)) && Boolean(f.dispute || f.rulingReason),
-        );
+      ? arbRulings
+          .map((r) => {
+            const linked = targetFindingsById.get(r.findingId);
+            return {
+              key: `${step.key}:${r.findingId}`,
+              dispute: linked?.dispute ?? null,
+              rulingReason: r.reason || null,
+            };
+          })
+          .filter((x) => Boolean(x.dispute || x.rulingReason))
+      : Array.from(findingById.values())
+          .filter((f) => (step.raised.includes(f.id) || step.resolved.includes(f.id)) && Boolean(f.dispute || f.rulingReason))
+          .map((f) => ({
+            key: `${f.caseId ?? step.caseId}:${f.id}`,
+            dispute: f.dispute,
+            rulingReason: f.rulingReason,
+          }));
   const sha = shortSha7(step.trigger.headSha);
   const triggerParts = [
     step.trigger.ruleIndex !== null ? `规则 #${step.trigger.ruleIndex}` : null,
@@ -251,7 +261,7 @@ function StepDetailBox({
       {disputedItems.length > 0 ? (
         <Stack gap="xs">
           {disputedItems.map((f) => (
-            <Stack key={`disp-${f.caseId ?? step.caseId}-${f.id}`} gap="none">
+            <Stack key={`disp-${f.key}`} gap="none">
               {f.dispute ? <Text size="xs" muted>{`争议：${f.dispute}`}</Text> : null}
               {f.rulingReason ? <Text size="xs">{`裁决：${f.rulingReason}`}</Text> : null}
             </Stack>

@@ -19884,20 +19884,9 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
     } catch {
     }
   }
-  if (liveTerms.length > 0) {
-    let pick = null;
-    if (targetSession) {
-      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
-      if (bySession.length === 1) pick = bySession[0];
-    } else if (isOpenOnly) {
-      const byAgent = targetAgent ? liveTerms.filter((t) => t.agent === targetAgent || t.title.toLowerCase().includes(targetAgent)) : [];
-      if (byAgent.length === 1 && !byAgent[0].sessionId) {
-        pick = byAgent[0];
-      } else if (!targetAgent && liveTerms.length === 1 && !liveTerms[0].sessionId) {
-        pick = liveTerms[0];
-      }
-    }
-    if (pick && await trySwitchTerminal(pick.handle)) {
+  if (targetSession && liveTerms.length > 0) {
+    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+    if (bySession.length === 1 && await trySwitchTerminal(bySession[0].handle)) {
       return { ok: true, mode: "focused" };
     }
   }
@@ -20365,14 +20354,19 @@ function extractArbitrationTargetCaseId(c, reason, parsed) {
   const m = /Oracle arbitration for\s+([^\s(（]+)/i.exec(reason);
   return m?.[1]?.trim() || null;
 }
-function extractRuledFindingIds(parsed) {
+function extractStepRulings(parsed) {
   if (!parsed || !Array.isArray(parsed["rulings"])) return [];
   const out = [];
+  const seen = /* @__PURE__ */ new Set();
   for (const item of parsed["rulings"]) {
     if (!item || typeof item !== "object") continue;
     const obj = item;
     const fid = typeof obj["finding_id"] === "string" ? obj["finding_id"].trim() : typeof obj["findingId"] === "string" ? obj["findingId"].trim() : "";
-    if (fid && !out.includes(fid)) out.push(fid);
+    if (!fid || seen.has(fid)) continue;
+    seen.add(fid);
+    const ruling = typeof obj["ruling"] === "string" ? obj["ruling"].trim() : "";
+    const reason = typeof obj["reason"] === "string" ? obj["reason"].trim() : "";
+    out.push({ findingId: fid, ruling, reason });
   }
   return out;
 }
@@ -20431,6 +20425,7 @@ function deriveGroupStateFromCases(cases, steps) {
   const latestArbitrate = latestCaseOfKind(cases, (c) => c.kind === "arbitrate");
   if (latestReview) {
     const revState = caseStatusToGroupState(latestReview.status, "review");
+    let blockedByNewerPlan = false;
     for (const oc of [latestPlan, latestDecide, latestArbitrate]) {
       if (!oc || oc.updatedAtMs < latestReview.updatedAtMs) continue;
       if (oc.kind === "arbitrate") {
@@ -20441,10 +20436,10 @@ function deriveGroupStateFromCases(cases, steps) {
       const ocState = caseStatusToGroupState(oc.status, oc.kind);
       if (ocState === "human") return "human";
       if (oc.kind === "plan" && ocState === "blocked" && revState === "pass" && oc.updatedAtMs > latestReview.updatedAtMs) {
-        return "blocked";
+        blockedByNewerPlan = true;
       }
     }
-    return revState;
+    return blockedByNewerPlan ? "blocked" : revState;
   }
   const activeOracles = [latestPlan, latestDecide, latestArbitrate].filter(
     (c) => c !== null
@@ -20518,7 +20513,8 @@ function buildStepsForCase(input, nowMs, hasLinkedArbitration) {
     const raised = findings.filter((f) => f.firstRound === r.round).map((f) => f.findingId);
     const resolved = findings.filter((f) => f.status === "resolved" && f.lastRound === r.round).map((f) => f.findingId);
     const targetCaseId = extractArbitrationTargetCaseId(c, r.reason, parsed);
-    const ruledFindingIds = c.kind === "arbitrate" ? extractRuledFindingIds(parsed) : [];
+    const rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [];
+    const ruledFindingIds = rulings.map((x) => x.findingId);
     return {
       key: `${c.caseId}#${r.round}`,
       caseId: c.caseId,
@@ -20547,6 +20543,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArbitration) {
       resolved,
       ...targetCaseId ? { targetCaseId } : {},
       ...ruledFindingIds.length > 0 ? { ruledFindingIds } : {},
+      ...rulings.length > 0 ? { rulings } : {},
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null,
       terminalHandle: r.terminalHandle ?? null,
       sessionAlive
@@ -21927,6 +21924,16 @@ function mapRemotePipelineStep(raw) {
   const verdict = verdictRaw && VALID_STEP_VERDICTS.has(verdictRaw) ? verdictRaw : "block";
   const trig = isPlainObj2(raw["trigger"]) ? raw["trigger"] : {};
   const strArr = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length > 0) : [];
+  const rawRulings = Array.isArray(raw["rulings"]) ? raw["rulings"].filter(isPlainObj2).map((r) => {
+    const findingId = asStr(r["findingId"]) ?? asStr(r["finding_id"]);
+    if (!findingId) return null;
+    return {
+      findingId,
+      ruling: asStr(r["ruling"]) ?? "",
+      reason: asStr(r["reason"]) ?? ""
+    };
+  }).filter((x) => x !== null) : [];
+  const ruledIds = strArr(raw["ruledFindingIds"]);
   return {
     key,
     caseId,
@@ -21954,7 +21961,8 @@ function mapRemotePipelineStep(raw) {
     raised: strArr(raw["raised"]),
     resolved: strArr(raw["resolved"]),
     ...asStr(raw["targetCaseId"]) ? { targetCaseId: asStr(raw["targetCaseId"]) } : {},
-    ...strArr(raw["ruledFindingIds"]).length > 0 ? { ruledFindingIds: strArr(raw["ruledFindingIds"]) } : {},
+    ...ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {},
+    ...rawRulings.length > 0 ? { rulings: rawRulings } : {},
     sessionId: asStr(raw["sessionId"]),
     terminalHandle: asStr(raw["terminalHandle"]),
     sessionAlive: raw["sessionAlive"] === true

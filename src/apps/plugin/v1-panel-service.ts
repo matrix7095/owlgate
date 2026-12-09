@@ -46,6 +46,7 @@ import {
   type FindingView,
   type PipelineCaseInput,
   type PipelineGroupState,
+  type PipelineStepRulingView,
   type PipelineStepTriggerView,
   type PipelineStepView,
   type PipelineTotals,
@@ -60,6 +61,7 @@ export { buildLegacyPipelinesFromRows, buildWorktreePipelines };
 export type {
   FindingView,
   PipelineGroupState,
+  PipelineStepRulingView,
   PipelineStepTriggerView,
   PipelineStepView,
   PipelineTotals,

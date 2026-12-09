@@ -625,5 +625,134 @@ describe("buildWorktreePipelines", () => {
       [],
     );
     expect(legacyRetry[0]!.state).toBe("pass");
+
+    // F12: passed review (01:00) + plan revise (02:00) + ESCALATE_HUMAN decide (03:00) -> human in current & legacy builders
+    const combinedCurrent = buildWorktreePipelines([
+      {
+        caseRecord: mkCase({
+          caseId: "rev-f12",
+          role: "reviewer",
+          kind: "review",
+          status: "pass",
+          round: 1,
+          worktreePath: "/repo/wt-f12",
+          updatedAt: "2026-12-08T01:00:00.000Z",
+        }),
+        rounds: [
+          mkRound({
+            caseId: "rev-f12",
+            round: 1,
+            startedAt: "2026-12-08T00:55:00.000Z",
+            endedAt: "2026-12-08T01:00:00.000Z",
+            result: JSON.stringify({ verdict: "PASS", summary: "通过" }),
+          }),
+        ],
+        findings: [],
+      },
+      {
+        caseRecord: mkCase({
+          caseId: "plan-f12",
+          role: "oracle",
+          kind: "plan",
+          status: "revise",
+          round: 1,
+          worktreePath: "/repo/wt-f12",
+          updatedAt: "2026-12-08T02:00:00.000Z",
+        }),
+        rounds: [
+          mkRound({
+            caseId: "plan-f12",
+            round: 1,
+            startedAt: "2026-12-08T01:55:00.000Z",
+            endedAt: "2026-12-08T02:00:00.000Z",
+            result: JSON.stringify({ result: "REVISE", summary: "需修订" }),
+          }),
+        ],
+        findings: [],
+      },
+      {
+        caseRecord: mkCase({
+          caseId: "dec-f12",
+          role: "oracle",
+          kind: "decide",
+          status: "human",
+          round: 1,
+          worktreePath: "/repo/wt-f12",
+          updatedAt: "2026-12-08T03:00:00.000Z",
+        }),
+        rounds: [
+          mkRound({
+            caseId: "dec-f12",
+            round: 1,
+            startedAt: "2026-12-08T02:55:00.000Z",
+            endedAt: "2026-12-08T03:00:00.000Z",
+            result: JSON.stringify({ result: "ESCALATE_HUMAN", summary: "转人工拍板" }),
+          }),
+        ],
+        findings: [],
+      },
+    ]);
+    expect(combinedCurrent[0]!.steps[0]!.verdict).toBe("human");
+    expect(combinedCurrent[0]!.state).toBe("human");
+
+    const combinedLegacy = buildLegacyPipelinesFromRows(
+      [
+        {
+          caseId: "rev-f12",
+          repo: "matrix7095/owlgate",
+          branch: "feat/f12",
+          worktreePath: "/repo/wt-f12",
+          status: "pass",
+          round: 1,
+          agent: "codex",
+          modelLabel: "codex/gpt-6.2-astra",
+          totalTokens: null,
+          startedAt: "2026-12-08T00:55:00.000Z",
+          updatedAt: "2026-12-08T01:00:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+        },
+      ],
+      [
+        {
+          caseId: "plan-f12",
+          repo: "matrix7095/owlgate",
+          worktreePath: "/repo/wt-f12",
+          status: "revise",
+          round: 1,
+          kind: "plan",
+          title: "plan.md",
+          conclusion: "REVISE",
+          agent: "claude",
+          modelLabel: "claude/claude-opus-5-5",
+          totalTokens: null,
+          startedAt: "2026-12-08T01:55:00.000Z",
+          updatedAt: "2026-12-08T02:00:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+        },
+        {
+          caseId: "dec-f12",
+          repo: "matrix7095/owlgate",
+          worktreePath: "/repo/wt-f12",
+          status: "human",
+          round: 1,
+          kind: "decide",
+          title: "decision",
+          conclusion: "ESCALATE_HUMAN",
+          agent: "claude",
+          modelLabel: "claude/claude-opus-5-5",
+          totalTokens: null,
+          startedAt: "2026-12-08T02:55:00.000Z",
+          updatedAt: "2026-12-08T03:00:00.000Z",
+          running: false,
+          sessionId: null,
+          terminalHandle: null,
+        },
+      ],
+    );
+    expect(combinedLegacy[0]!.state).toBe("human");
   });
 });

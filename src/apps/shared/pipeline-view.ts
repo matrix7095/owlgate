@@ -39,6 +39,12 @@ export interface PipelineStepTriggerView {
   readonly headSha: string | null;
 }
 
+export interface PipelineStepRulingView {
+  readonly findingId: string;
+  readonly ruling: string;
+  readonly reason: string;
+}
+
 export interface PipelineStepView {
   readonly key: string;
   readonly caseId: string;
@@ -62,6 +68,7 @@ export interface PipelineStepView {
   readonly resolved: readonly string[];
   readonly targetCaseId?: string | null;
   readonly ruledFindingIds?: readonly string[];
+  readonly rulings?: readonly PipelineStepRulingView[];
   readonly sessionId: string | null;
   readonly terminalHandle: string | null;
   readonly sessionAlive: boolean;
@@ -246,9 +253,10 @@ function extractArbitrationTargetCaseId(c: CaseRecord, reason: string, parsed: R
   return m?.[1]?.trim() || null;
 }
 
-function extractRuledFindingIds(parsed: Record<string, unknown> | null): readonly string[] {
+function extractStepRulings(parsed: Record<string, unknown> | null): readonly PipelineStepRulingView[] {
   if (!parsed || !Array.isArray(parsed["rulings"])) return [];
-  const out: string[] = [];
+  const out: PipelineStepRulingView[] = [];
+  const seen = new Set<string>();
   for (const item of parsed["rulings"]) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
@@ -258,7 +266,11 @@ function extractRuledFindingIds(parsed: Record<string, unknown> | null): readonl
         : typeof obj["findingId"] === "string"
           ? obj["findingId"].trim()
           : "";
-    if (fid && !out.includes(fid)) out.push(fid);
+    if (!fid || seen.has(fid)) continue;
+    seen.add(fid);
+    const ruling = typeof obj["ruling"] === "string" ? obj["ruling"].trim() : "";
+    const reason = typeof obj["reason"] === "string" ? obj["reason"].trim() : "";
+    out.push({ findingId: fid, ruling, reason });
   }
   return out;
 }
@@ -349,6 +361,7 @@ function deriveGroupStateFromCases(
 
   if (latestReview) {
     const revState = caseStatusToGroupState(latestReview.status, "review");
+    let blockedByNewerPlan = false;
     for (const oc of [latestPlan, latestDecide, latestArbitrate]) {
       if (!oc || oc.updatedAtMs < latestReview.updatedAtMs) continue;
       if (oc.kind === "arbitrate") {
@@ -359,10 +372,10 @@ function deriveGroupStateFromCases(
       const ocState = caseStatusToGroupState(oc.status, oc.kind);
       if (ocState === "human") return "human";
       if (oc.kind === "plan" && ocState === "blocked" && revState === "pass" && oc.updatedAtMs > latestReview.updatedAtMs) {
-        return "blocked";
+        blockedByNewerPlan = true;
       }
     }
-    return revState;
+    return blockedByNewerPlan ? "blocked" : revState;
   }
 
   const activeOracles = [latestPlan, latestDecide, latestArbitrate].filter(
@@ -450,7 +463,8 @@ function buildStepsForCase(
       .filter((f) => f.status === "resolved" && f.lastRound === r.round)
       .map((f) => f.findingId);
     const targetCaseId = extractArbitrationTargetCaseId(c, r.reason, parsed);
-    const ruledFindingIds = c.kind === "arbitrate" ? extractRuledFindingIds(parsed) : [];
+    const rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [];
+    const ruledFindingIds = rulings.map((x) => x.findingId);
     return {
       key: `${c.caseId}#${r.round}`,
       caseId: c.caseId,
@@ -479,6 +493,7 @@ function buildStepsForCase(
       resolved,
       ...(targetCaseId ? { targetCaseId } : {}),
       ...(ruledFindingIds.length > 0 ? { ruledFindingIds } : {}),
+      ...(rulings.length > 0 ? { rulings } : {}),
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null,
       terminalHandle: r.terminalHandle ?? null,
       sessionAlive,

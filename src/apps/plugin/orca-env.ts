@@ -3676,22 +3676,9 @@ export async function jumpPairedEnvViaCli(
     }
   }
 
-  if (liveTerms.length > 0) {
-    let pick: RemoteTermItem | null = null;
-    if (targetSession) {
-      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
-      if (bySession.length === 1) pick = bySession[0]!;
-    } else if (isOpenOnly) {
-      const byAgent = targetAgent
-        ? liveTerms.filter((t) => t.agent === targetAgent || t.title.toLowerCase().includes(targetAgent))
-        : [];
-      if (byAgent.length === 1 && !byAgent[0]!.sessionId) {
-        pick = byAgent[0]!;
-      } else if (!targetAgent && liveTerms.length === 1 && !liveTerms[0]!.sessionId) {
-        pick = liveTerms[0]!;
-      }
-    }
-    if (pick && (await trySwitchTerminal(pick.handle))) {
+  if (targetSession && liveTerms.length > 0) {
+    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+    if (bySession.length === 1 && (await trySwitchTerminal(bySession[0]!.handle))) {
       return { ok: true, mode: "focused" };
     }
   }

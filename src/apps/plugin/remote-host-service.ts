@@ -33,6 +33,7 @@ import {
   type HostOptionView,
   type OracleRowView,
   type PipelineGroupState,
+  type PipelineStepRulingView,
   type PipelineStepView,
   type PolicyConflictKind,
   type PolicyFieldSource,
@@ -234,6 +235,21 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
   const trig = isPlainObj(raw["trigger"]) ? raw["trigger"] : {};
   const strArr = (v: unknown): readonly string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+  const rawRulings = Array.isArray(raw["rulings"])
+    ? raw["rulings"]
+        .filter(isPlainObj)
+        .map((r): PipelineStepRulingView | null => {
+          const findingId = asStr(r["findingId"]) ?? asStr(r["finding_id"]);
+          if (!findingId) return null;
+          return {
+            findingId,
+            ruling: asStr(r["ruling"]) ?? "",
+            reason: asStr(r["reason"]) ?? "",
+          };
+        })
+        .filter((x): x is PipelineStepRulingView => x !== null)
+    : [];
+  const ruledIds = strArr(raw["ruledFindingIds"]);
   return {
     key,
     caseId,
@@ -261,7 +277,8 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     raised: strArr(raw["raised"]),
     resolved: strArr(raw["resolved"]),
     ...(asStr(raw["targetCaseId"]) ? { targetCaseId: asStr(raw["targetCaseId"])! } : {}),
-    ...(strArr(raw["ruledFindingIds"]).length > 0 ? { ruledFindingIds: strArr(raw["ruledFindingIds"]) } : {}),
+    ...(ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {}),
+    ...(rawRulings.length > 0 ? { rulings: rawRulings } : {}),
     sessionId: asStr(raw["sessionId"]),
     terminalHandle: asStr(raw["terminalHandle"]),
     sessionAlive: raw["sessionAlive"] === true,
