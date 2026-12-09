@@ -277,6 +277,7 @@ export interface PluginWorkerDeps {
     readonly error?: string;
   };
   readonly repairLocalCliShim?: () => ReturnType<typeof repairStaleManagedLocalCliShim>;
+  readonly autoRepairLocalCliShim?: boolean;
   readonly fetchLatestReleaseTag?: () => Promise<{
     readonly ok: boolean;
     readonly tag?: string;
@@ -383,7 +384,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           runtimeId: env ? (runtimeIdByName.get(env.toLowerCase()) ?? null) : null,
         }));
     const installLocalCliFn = deps.installLocalCli ?? (() => ensureLocalCliAutoInstalled());
-    const repairLocalCliShimFn = deps.repairLocalCliShim ?? (() => repairStaleManagedLocalCliShim());
+    const repairLocalCliShimFn =
+      deps.repairLocalCliShim ?? (deps.autoRepairLocalCliShim ? () => repairStaleManagedLocalCliShim() : null);
     const listInstalledAgentsFn = deps.listInstalledAgents ?? (() => listInstalledOrcaAgentsAsync());
     const fetchLatestTagFn = deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag());
     const copyClipboardFn = deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text));
@@ -1660,33 +1662,35 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       indexDiscoveredHostIds(discovered.hosts);
       await warmUnindexedPairedHosts(discovered.hosts);
     });
-    void Promise.resolve()
-      .then(() => {
-        const res = repairLocalCliShimFn();
-        if (res.repaired) {
-          logDiag({
-            level: "info",
-            event: "localCli.repair",
-            hostId: "local",
-            detail: `repaired stale managed shim at ${res.installedPath ?? "default"}`,
-          });
-        } else if (res.reason === "error" && res.error) {
+    if (repairLocalCliShimFn) {
+      void Promise.resolve()
+        .then(() => {
+          const res = repairLocalCliShimFn();
+          if (res.repaired) {
+            logDiag({
+              level: "info",
+              event: "localCli.repair",
+              hostId: "local",
+              detail: `repaired stale managed shim at ${res.installedPath ?? "default"}`,
+            });
+          } else if (res.reason === "error" && res.error) {
+            logDiag({
+              level: "warn",
+              event: "localCli.repair",
+              hostId: "local",
+              detail: res.error,
+            });
+          }
+        })
+        .catch((err) => {
           logDiag({
             level: "warn",
             event: "localCli.repair",
             hostId: "local",
-            detail: res.error,
+            detail: errText(err),
           });
-        }
-      })
-      .catch((err) => {
-        logDiag({
-          level: "warn",
-          event: "localCli.repair",
-          hostId: "local",
-          detail: errText(err),
         });
-      });
+    }
     void orca.storage
       .get(ACTIVE_HOST_KEY)
       .then((saved) => {
@@ -3246,4 +3250,4 @@ export async function deactivate(): Promise<void> {
   await clearSyncTerminals({ deactivate: true });
 }
 
-export default createPluginWorker();
+export default createPluginWorker({ autoRepairLocalCliShim: true });

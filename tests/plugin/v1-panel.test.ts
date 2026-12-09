@@ -7978,4 +7978,265 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(hLocalReopen.Panel())).not.toContain("查看全部");
     expect(collectText(hLocalReopen.Panel())).not.toContain("查看该主机全部");
   });
+
+  it("rev-1bf8d771 F1/F2/F3: syncs worker activeHost on fresh-cache reopen, keeps overlays out of persisted panel.snapshot/panel.hostCache across presence/pause, and never exposes repo A policy/path while following repo B", async () => {
+    const flush = async (n = 12) => {
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    };
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-panel-f123-"));
+    try {
+      const dbPath = join(tmpDir, "owlgate.v1.sqlite");
+      const store = new SqliteV1Store(dbPath);
+      const nowIso = new Date().toISOString();
+      const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const workerEvents = new Map<string, () => Promise<void> | void>();
+      const workerStorage = new Map<string, unknown>([["activeHost", "env:Gcp"]]);
+      let emitToPanel: ((ev: string, payload: unknown) => void) | null = null;
+      let localPushCount = 0;
+
+      const workerOrca: OrcaWorkerApi = {
+        log: () => {},
+        host: {
+          call: async (method) => {
+            if (method === "workspace.readContext") {
+              return { workspaceId: `loc::${tmpDir}`, branch: "main", displayName: "local-wt", terminals: [] };
+            }
+            if (method === "workspace.list") {
+              return {
+                workspaces: [{ id: `loc::${tmpDir}`, hostId: null, path: tmpDir, name: "local-wt", branch: "main" }],
+                projects: [{ id: "p-loc", name: "local-wt", kind: "git", hostId: null, path: tmpDir }],
+                activeWorkspaceId: `loc::${tmpDir}`,
+              };
+            }
+            return null;
+          },
+        },
+        panels: {
+          handle: (m, fn) => { workerHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: (ev, payload) => {
+            if (ev === "v1.snapshot.updated") localPushCount += 1;
+            emitToPanel?.(ev, payload);
+          },
+        },
+        hooks: { on: () => {} },
+        events: { on: (ev, fn) => { workerEvents.set(ev, fn as () => Promise<void> | void); } },
+        storage: {
+          get: async (k) => workerStorage.get(k),
+          set: async (k, v) => { workerStorage.set(k, v); },
+        },
+      };
+
+      let remoteStatusCount = 0;
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local", platform: "linux" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", platform: "linux" },
+          ],
+        }),
+        remoteOps: {
+          runRemote: async () => {
+            remoteStatusCount += 1;
+            return { ok: false, output: null, error: "should not call remote" };
+          },
+          listRepos: async () => [{ path: "/gcp/A", name: "A" }, { path: "/gcp/B", name: "B" }],
+        },
+      })(workerOrca);
+      await flush(16);
+
+      const localInitialSnap = (await workerHandlers.get("v1.snapshot")!({
+        hostId: "local",
+        repoRoot: tmpDir,
+      })) as V1PanelSnapshot;
+      await workerHandlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+
+      const f1PluginStore = new Map<string, unknown>([
+        ["panel.snapshot", localInitialSnap],
+        ["panel.hostCache", { local: { snapshot: localInitialSnap, liveAtMs: Date.now() } }],
+      ]);
+      const f1StorageStore = new Map<string, unknown>([
+        ["activeHost", "env:Gcp"],
+        ["followWorkspace", true],
+        ["panelTab", "reviewer"],
+        ["listScope", "all"],
+      ]);
+      const hReopenLocal = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => workerHandlers.get("v1.workspaceHost")!({}),
+          "v1.activeHost.set": (p) => workerHandlers.get("v1.activeHost.set")!(p),
+          "v1.snapshot": (p) => workerHandlers.get("v1.snapshot")!(p),
+        },
+        { pluginStore: f1PluginStore, storageStore: f1StorageStore },
+      );
+      emitToPanel = (ev, payload) => hReopenLocal.emit(ev, payload);
+      hReopenLocal.setup({ subscriptions: [] });
+      await flush(16);
+      expect(remoteStatusCount).toBe(0);
+      expect(workerStorage.get("activeHost")).toBe("local");
+
+      store.upsertCase({
+        caseId: "case-f1-reopen-local",
+        role: "reviewer",
+        kind: "review",
+        repo: "owlgate",
+        branch: "feat/f1-local-push",
+        worktreePath: tmpDir,
+        status: "running",
+        round: 1,
+        baseSha: "111",
+        lastReviewedSha: null,
+        planPath: null,
+        planHash: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 560));
+      await flush(16);
+      expect(collectText(hReopenLocal.Panel())).toContain("feat/f1-local-push");
+
+      const gcpRepoAPol: PolicySummaryView = {
+        source: "repo",
+        path: "/gcp/A/.owlgate/policy.yaml",
+        layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/A/.owlgate/policy.yaml" },
+        hashes: { global: "GH1", repo: "HASH-A" },
+        enforce: true,
+        reviewerFamily: "prefer_cross",
+        review: {
+          reviewer_family: "prefer_cross",
+          arbitrate_after: 3,
+          max_rounds: 6,
+          rotate_after_rounds: 3,
+          rotate_after_tokens: 400_000,
+          timeout_minutes: 30,
+        },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      };
+      const gcpRepoBPol: PolicySummaryView = {
+        ...gcpRepoAPol,
+        path: "/gcp/B/.owlgate/policy.yaml",
+        layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/B/.owlgate/policy.yaml" },
+        hashes: { global: "GH1", repo: "HASH-B" },
+        enforce: false,
+      };
+      const exactSnapA: V1PanelSnapshot = {
+        hostId: "env:Gcp",
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+        ],
+        repos: [
+          { path: "/gcp/A", name: "repoA", hasOverride: true },
+          { path: "/gcp/B", name: "repoB", hasOverride: true },
+        ],
+        repoRoot: "/gcp/A",
+        pluginVersion: "1.10.2",
+        cliVersion: "1.10.2",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        paused: false,
+        reviewers: [],
+        oracles: [],
+        policy: gcpRepoAPol,
+        globalPolicy: { ...gcpRepoAPol, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null } },
+        prompts: [{ id: "reviewer", file: "reviewer.md", role: "Reviewer", purpose: "repoA", source: "repo", path: "/gcp/A/prompts/reviewer.md" }],
+        refreshedAt: nowIso,
+        lastSuccessAt: nowIso,
+      };
+
+      f1PluginStore.set("panel.hostCache", {
+        local: { snapshot: localInitialSnap, liveAtMs: Date.now() },
+        "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() },
+      });
+      const hostSel = findNodes(hReopenLocal.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+      await flush(16);
+      expect(workerStorage.get("activeHost")).toBe("env:Gcp");
+      const pushesBeforeSuppressed = localPushCount;
+      await workerEvents.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 560));
+      await flush(16);
+      expect(localPushCount).toBe(pushesBeforeSuppressed);
+
+      for (const mode of ["fresh-with-scoped-B", "fresh-without-scoped-B", "stale-without-scoped-B"] as const) {
+        const isStale = mode === "stale-without-scoped-B";
+        const hasScopedB = mode === "fresh-with-scoped-B";
+        const cacheAt = isStale ? Date.now() - 60_000 : Date.now();
+        const cachedA = { ...exactSnapA, refreshedAt: new Date(cacheAt).toISOString(), lastSuccessAt: new Date(cacheAt).toISOString() };
+        const pStore = new Map<string, unknown>([
+          ["panel.snapshot", cachedA],
+          ["panel.hostCache", { "env:Gcp": { snapshot: cachedA, liveAtMs: cacheAt } }],
+        ]);
+        if (hasScopedB) {
+          pStore.set("panel.scopedPolicyCache", { "env:Gcp\0/gcp/B": { policy: gcpRepoBPol, fetchedAtMs: Date.now() } });
+        }
+        const sStore = new Map<string, unknown>([
+          ["activeHost", "env:Gcp"],
+          ["followWorkspace", true],
+          ["panelTab", "settings"],
+          ["settingsTab", "system"],
+        ]);
+        const copiedTexts: string[] = [];
+        const hOverlay = loadV1PanelHarness(
+          {
+            "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/B", repoRoot: "/gcp/B", worktreePath: "/gcp/B" }),
+            "v1.activeHost.set": () => ({ ok: true, hostId: "env:Gcp" }),
+            "v1.snapshot": () => new Promise<V1PanelSnapshot>(() => {}),
+            "v1.presence.set": () => new Promise(() => {}),
+            "v1.pause.set": () => new Promise(() => {}),
+            "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+            "diagnostics.list": () => ({ entries: [], reportText: "" }),
+            "diagnostics.copy": (p) => {
+              copiedTexts.push(String((p as { text?: string })?.text ?? ""));
+              return { ok: true };
+            },
+          },
+          { pluginStore: pStore, storageStore: sStore },
+        );
+        hOverlay.setup({ subscriptions: [] });
+        await flush(12);
+
+        const tree = hOverlay.Panel();
+        const text = collectText(tree);
+        expect(text).not.toContain("/gcp/A/.owlgate/policy.yaml");
+        if (hasScopedB) {
+          expect(text).toContain("/gcp/B/.owlgate/policy.yaml");
+        }
+        for (const btn of findNodes(tree, (n) => n.type === "IconButton" && String(n.props["label"]).includes("复制"))) {
+          (btn.props["onPress"] as () => void)();
+        }
+        await flush(4);
+        expect(copiedTexts.some((t) => t.includes("/gcp/A"))).toBe(false);
+
+        const presenceBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
+        (presenceBtn.props["onPress"] as () => void)();
+        const pauseBtn = findNodes(hOverlay.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+        (pauseBtn.props["onPress"] as () => void)();
+        await flush(4);
+
+        const persistedSnapAfter = pStore.get("panel.snapshot") as V1PanelSnapshot;
+        const persistedCacheAfter = pStore.get("panel.hostCache") as Record<string, { snapshot: V1PanelSnapshot }>;
+        expect(persistedSnapAfter.repoRoot).toBe("/gcp/A");
+        expect(persistedSnapAfter.overlay).toBeUndefined();
+        expect(persistedCacheAfter["env:Gcp"]!.snapshot.repoRoot).toBe("/gcp/A");
+        expect(persistedCacheAfter["env:Gcp"]!.snapshot.overlay).toBeUndefined();
+
+        const hRebuilt = loadV1PanelHarness({}, { pluginStore: pStore, storageStore: sStore });
+        expect((hRebuilt.atoms.get("panel.snapshot")?.value as V1PanelSnapshot)?.repoRoot).toBe("/gcp/A");
+        expect(
+          ((hRebuilt.atoms.get("panel.hostCache")?.value as Record<string, { snapshot: V1PanelSnapshot }>)?.["env:Gcp"])?.snapshot
+            .repoRoot,
+        ).toBe("/gcp/A");
+      }
+
+      store.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

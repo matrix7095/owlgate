@@ -238,9 +238,9 @@ export async function handleGuidance(
     ...(extraOpts?.launcherInput ? { launcherInput: extraOpts.launcherInput } : {}),
     ...(extraOpts?.openCodexSession ? { openCodexSession: extraOpts.openCodexSession } : {}),
   };
-  let resolvedInstalledAgents: readonly { readonly id: string; readonly name: string }[] | undefined = baseOpts.installedAgents;
+  let resolvedInstalledAgents: readonly { readonly id: string; readonly name: string }[] | null = null;
   const getInstalledAgents = (): readonly { readonly id: string; readonly name: string }[] => {
-    if (resolvedInstalledAgents === undefined) {
+    if (resolvedInstalledAgents === null) {
       resolvedInstalledAgents = discoverInstalledAgentsForGuidance(baseOpts);
     }
     return resolvedInstalledAgents;

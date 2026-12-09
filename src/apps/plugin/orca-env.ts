@@ -651,7 +651,13 @@ export function repairStaleManagedLocalCliShim(
     isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join(binDir, "bin", "owlgate.mjs") } : {},
   );
   if (!existing.exists) return { repaired: false, installedPath: null, reason: "absent" };
-  if (!existing.managed || !existing.content) return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
+  const hasExplicitMarker = Boolean(
+    existing.content &&
+      hasExactShimMarkerLine(existing.content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin),
+  );
+  if (!existing.managed || !hasExplicitMarker || !existing.content) {
+    return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
+  }
   const targetEntry = extractManagedShimEntry(existing.content, isWin);
   const norm = (p: string) => (isWin ? normalizeWinPath(p) : p.replace(/\/+$/, ""));
   const targetMissing = !targetEntry || !existsSync(targetEntry);

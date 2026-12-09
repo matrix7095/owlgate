@@ -15118,9 +15118,9 @@ async function handleGuidance(args, ctx, extraOpts) {
     ...extraOpts?.launcherInput ? { launcherInput: extraOpts.launcherInput } : {},
     ...extraOpts?.openCodexSession ? { openCodexSession: extraOpts.openCodexSession } : {}
   };
-  let resolvedInstalledAgents = baseOpts.installedAgents;
+  let resolvedInstalledAgents = null;
   const getInstalledAgents = () => {
-    if (resolvedInstalledAgents === void 0) {
+    if (resolvedInstalledAgents === null) {
       resolvedInstalledAgents = discoverInstalledAgentsForGuidance(baseOpts);
     }
     return resolvedInstalledAgents;
@@ -16905,7 +16905,12 @@ function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDi
     isWin ? { expectedLocalEntry: entry, expectedRemoteEntry: join10(binDir, "bin", "owlgate.mjs") } : {}
   );
   if (!existing.exists) return { repaired: false, installedPath: null, reason: "absent" };
-  if (!existing.managed || !existing.content) return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
+  const hasExplicitMarker = Boolean(
+    existing.content && hasExactShimMarkerLine(existing.content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin)
+  );
+  if (!existing.managed || !hasExplicitMarker || !existing.content) {
+    return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
+  }
   const targetEntry = extractManagedShimEntry(existing.content, isWin);
   const norm = (p) => isWin ? normalizeWinPath(p) : p.replace(/\/+$/, "");
   const targetMissing = !targetEntry || !existsSync13(targetEntry);
@@ -21175,7 +21180,7 @@ function createPluginWorker(deps = {}) {
       runtimeId: env ? runtimeIdByName.get(env.toLowerCase()) ?? null : null
     }));
     const installLocalCliFn = deps.installLocalCli ?? (() => ensureLocalCliAutoInstalled());
-    const repairLocalCliShimFn = deps.repairLocalCliShim ?? (() => repairStaleManagedLocalCliShim());
+    const repairLocalCliShimFn = deps.repairLocalCliShim ?? (deps.autoRepairLocalCliShim ? () => repairStaleManagedLocalCliShim() : null);
     const listInstalledAgentsFn = deps.listInstalledAgents ?? (() => listInstalledOrcaAgentsAsync());
     const fetchLatestTagFn = deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag());
     const copyClipboardFn = deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text));
@@ -22204,31 +22209,33 @@ function createPluginWorker(deps = {}) {
       indexDiscoveredHostIds(discovered.hosts);
       await warmUnindexedPairedHosts(discovered.hosts);
     });
-    void Promise.resolve().then(() => {
-      const res = repairLocalCliShimFn();
-      if (res.repaired) {
-        logDiag({
-          level: "info",
-          event: "localCli.repair",
-          hostId: "local",
-          detail: `repaired stale managed shim at ${res.installedPath ?? "default"}`
-        });
-      } else if (res.reason === "error" && res.error) {
+    if (repairLocalCliShimFn) {
+      void Promise.resolve().then(() => {
+        const res = repairLocalCliShimFn();
+        if (res.repaired) {
+          logDiag({
+            level: "info",
+            event: "localCli.repair",
+            hostId: "local",
+            detail: `repaired stale managed shim at ${res.installedPath ?? "default"}`
+          });
+        } else if (res.reason === "error" && res.error) {
+          logDiag({
+            level: "warn",
+            event: "localCli.repair",
+            hostId: "local",
+            detail: res.error
+          });
+        }
+      }).catch((err) => {
         logDiag({
           level: "warn",
           event: "localCli.repair",
           hostId: "local",
-          detail: res.error
+          detail: errText(err)
         });
-      }
-    }).catch((err) => {
-      logDiag({
-        level: "warn",
-        event: "localCli.repair",
-        hostId: "local",
-        detail: errText(err)
       });
-    });
+    }
     void orca.storage.get(ACTIVE_HOST_KEY).then((saved) => {
       if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) activeHostId = toHostKey(saved);
     }).catch(() => {
@@ -23503,7 +23510,7 @@ async function deactivate() {
   await Promise.allSettled(cleanups.map((fn) => Promise.resolve(fn())));
   await clearSyncTerminals({ deactivate: true });
 }
-var worker_default = createPluginWorker();
+var worker_default = createPluginWorker({ autoRepairLocalCliShim: true });
 export {
   createPluginWorker,
   deactivate,

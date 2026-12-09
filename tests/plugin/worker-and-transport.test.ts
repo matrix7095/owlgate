@@ -7213,6 +7213,112 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(untouched.repaired).toBe(false);
         expect(untouched.reason).toBe("unmanaged");
         expect(readFileSync(shimPath, "utf8")).toContain("custom-user-cli");
+
+        const symTarget = join(tmpDir, "user-custom-owlgate.sh");
+        writeFileSync(symTarget, "#!/bin/sh\necho symlink-cli\n", { encoding: "utf8", mode: 0o755 });
+        rmSync(shimPath, { force: true });
+        symlinkSync(symTarget, shimPath);
+        const symRes = repairStaleManagedLocalCliShim(process.cwd(), shimHome, "linux", process.execPath);
+        expect(symRes.repaired).toBe(false);
+        expect(symRes.reason).toBe("unmanaged");
+        expect(lstatSync(shimPath).isSymbolicLink()).toBe(true);
+      }
+
+      const winHome = join(tmpDir, "win-shim-home");
+      const prevLocalAppData = process.env["LOCALAPPDATA"];
+      process.env["LOCALAPPDATA"] = join(winHome, "AppData", "Local");
+      try {
+        const winBinDir = join(process.env["LOCALAPPDATA"], "owlgate");
+        const winShimPath = join(winBinDir, "owlgate.cmd");
+        mkdirSync(winBinDir, { recursive: true });
+        const existingOldPluginEntry = join(
+          winHome,
+          "AppData",
+          "Roaming",
+          "orca",
+          "plugins",
+          "matrix7095.owlgate",
+          "oldhash",
+          "bin",
+          "owlgate.mjs",
+        );
+        mkdirSync(join(existingOldPluginEntry, ".."), { recursive: true });
+        writeFileSync(existingOldPluginEntry, "// existing old plugin\n", "utf8");
+        const unmarkedLegacyWinShim =
+          `@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:\\Program Files\\Orca\\Orca.exe" "${existingOldPluginEntry}" %*\r\n`;
+        writeFileSync(winShimPath, unmarkedLegacyWinShim, "utf8");
+        const legacyRes = repairStaleManagedLocalCliShim(process.cwd(), winHome, "win32", "C:\\Node\\node.exe");
+        expect(legacyRes.repaired).toBe(false);
+        expect(legacyRes.reason).toBe("unmanaged");
+        expect(readFileSync(winShimPath, "utf8")).toBe(unmarkedLegacyWinShim);
+
+        const markedStaleWinShim =
+          `@echo off\r\nrem owlgate-plugin-shim\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:\\Node\\node.exe" "${existingOldPluginEntry}" %*\r\n`;
+        writeFileSync(winShimPath, markedStaleWinShim, "utf8");
+        const markedRes = repairStaleManagedLocalCliShim(process.cwd(), winHome, "win32", "C:\\Node\\node.exe");
+        expect(markedRes.repaired).toBe(true);
+        expect(markedRes.reason).toBe("repaired");
+        expect(readFileSync(winShimPath, "utf8")).toContain(join(process.cwd(), "bin", "owlgate.mjs"));
+      } finally {
+        if (prevLocalAppData === undefined) delete process.env["LOCALAPPDATA"];
+        else process.env["LOCALAPPDATA"] = prevLocalAppData;
+      }
+
+      if (process.platform !== "win32") {
+        const isoHome = join(tmpDir, "iso-home");
+        const isoBin = join(isoHome, ".local", "bin");
+        const isoShim = join(isoBin, "owlgate");
+        const installedEntry = join(isoHome, ".config", "orca", "plugins", "matrix7095.owlgate", "livehash", "bin", "owlgate.mjs");
+        mkdirSync(isoBin, { recursive: true });
+        mkdirSync(join(installedEntry, ".."), { recursive: true });
+        writeFileSync(installedEntry, "// working installed plugin entry\n", "utf8");
+        const workingInstalledShim =
+          `#!/bin/sh\n# owlgate-plugin-shim\nELECTRON_RUN_AS_NODE=1 exec '${process.execPath}' '${installedEntry}' "$@"\n`;
+        writeFileSync(isoShim, workingInstalledShim, { encoding: "utf8", mode: 0o755 });
+        const prevHome = process.env["HOME"];
+        process.env["HOME"] = isoHome;
+        try {
+          const isoHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+          const isoOrca: OrcaWorkerApi = {
+            log: () => {},
+            host: { call: async () => ({ workspaces: [], projects: [], activeWorkspaceId: null }) },
+            panels: {
+              handle: (m, fn) => { isoHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+              post: () => {},
+            },
+            hooks: { on: () => {} },
+            storage: { get: async () => undefined, set: async () => {} },
+          };
+          createPluginWorker({
+            v1DbPath: join(tmpDir, "iso.sqlite"),
+            discoverHosts: async () => ({ hosts: [] }),
+            listInstalledAgents: async () => [],
+          })(isoOrca);
+          for (let i = 0; i < 12; i += 1) await Promise.resolve();
+          expect(readFileSync(isoShim, "utf8")).toBe(workingInstalledShim);
+
+          const claudeDir = join(isoHome, ".claude");
+          mkdirSync(claudeDir, { recursive: true });
+          const claudeSettings = join(claudeDir, "settings.json");
+          writeFileSync(claudeSettings, JSON.stringify({ model: "opus" }, null, 2), "utf8");
+          const localBulkInst = (await isoHandlers.get("v1.guidance.action")!({
+            hostId: "local",
+            action: "install",
+          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string }[] } };
+          expect(localBulkInst.ok).toBe(true);
+          expect(readFileSync(claudeSettings, "utf8")).toContain("owlgate remind");
+          expect(localBulkInst.status?.agents.find((a) => a.id === "claude")?.state).toBe("active");
+          const localBulkUninst = (await isoHandlers.get("v1.guidance.action")!({
+            hostId: "local",
+            action: "uninstall",
+          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string }[] } };
+          expect(localBulkUninst.ok).toBe(true);
+          expect(readFileSync(claudeSettings, "utf8")).not.toContain("owlgate remind");
+          expect(localBulkUninst.status?.agents.find((a) => a.id === "claude")?.state).toBe("not_installed");
+        } finally {
+          if (prevHome === undefined) delete process.env["HOME"];
+          else process.env["HOME"] = prevHome;
+        }
       }
     } finally {
       await clearSyncTerminals({ deactivate: false }).catch(() => {});
