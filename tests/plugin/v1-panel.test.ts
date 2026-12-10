@@ -22,6 +22,7 @@ import {
   type PolicySummaryView,
   type StepVerdict,
   type V1ActionResult,
+  type V1JumpResult,
   type V1PanelSnapshot,
   type WorktreePipelineView,
 } from "../../src/apps/plugin/v1-panel-service.js";
