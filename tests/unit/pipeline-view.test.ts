@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildWorktreePipelines, type PipelineCaseInput } from "../../src/apps/shared/pipeline-view.js";
+import { buildWorktreePipelines, resolveBlockerCounts, type PipelineCaseInput } from "../../src/apps/shared/pipeline-view.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../src/ports/store.js";
 
 const mkCase = (over: Partial<CaseRecord> & Pick<CaseRecord, "caseId" | "role" | "kind" | "status">): CaseRecord => ({
@@ -553,5 +553,84 @@ describe("buildWorktreePipelines", () => {
     ]);
     expect(combinedCurrent[0]!.steps[0]!.verdict).toBe("human");
     expect(combinedCurrent[0]!.state).toBe("human");
+  });
+
+  it("separates blockers from advisories, treats soft-landed approved plan open items as advisories, and falls back for legacy remote totals", () => {
+    const approvedPlanWithAdvisories = mkCase({
+      caseId: "plan-adv",
+      role: "oracle",
+      kind: "plan",
+      status: "approve",
+      round: 2,
+      worktreePath: "/repo/wt-adv",
+      updatedAt: "2026-12-08T02:00:00.000Z",
+    });
+    const passedReview = mkCase({
+      caseId: "rev-clean",
+      role: "reviewer",
+      kind: "review",
+      status: "pass",
+      round: 1,
+      worktreePath: "/repo/wt-adv",
+      updatedAt: "2026-12-08T02:10:00.000Z",
+    });
+    const pipelines = buildWorktreePipelines([
+      {
+        caseRecord: approvedPlanWithAdvisories,
+        rounds: [
+          mkRound({
+            caseId: "plan-adv",
+            round: 2,
+            agent: "claude",
+            model: "opus",
+            startedAt: "2026-12-08T01:58:00.000Z",
+            endedAt: "2026-12-08T02:00:00.000Z",
+            result: JSON.stringify({ result: "REVISE", effective_result: "APPROVE", soft_landed: true }),
+          }),
+        ],
+        findings: [
+          mkFinding({ caseId: "plan-adv", findingId: "P1", severity: "blocker", claim: "soft-landed watchpoint", status: "open" }),
+          mkFinding({ caseId: "plan-adv", findingId: "P2", severity: "major", claim: "major note", status: "open" }),
+          mkFinding({ caseId: "plan-adv", findingId: "P3", severity: "minor", claim: "minor note", status: "open" }),
+        ],
+      },
+      {
+        caseRecord: passedReview,
+        rounds: [
+          mkRound({
+            caseId: "rev-clean",
+            round: 1,
+            startedAt: "2026-12-08T02:08:00.000Z",
+            endedAt: "2026-12-08T02:10:00.000Z",
+            result: JSON.stringify({ verdict: "PASS", summary: "ok" }),
+          }),
+        ],
+        findings: [],
+      },
+    ]);
+    expect(pipelines).toHaveLength(1);
+    const p = pipelines[0]!;
+    expect(p.totals.findings).toBe(3);
+    expect(p.totals.open).toBe(3);
+    expect(p.totals.blockers).toBe(0);
+    expect(p.totals.blockersOpen).toBe(0);
+    expect(p.totals.blockersResolved).toBe(0);
+    expect(p.totals.advisories).toBe(3);
+
+    // Legacy remote payload without blockers/advisories falls back accurately using findings + steps.
+    const legacyTotals = { durationMs: p.totals.durationMs, tokens: p.totals.tokens, findings: 3, resolved: 0, open: 3 };
+    expect(resolveBlockerCounts(legacyTotals, p.findings, p.steps)).toEqual({
+      blockers: 0,
+      resolved: 0,
+      open: 0,
+      advisories: 3,
+    });
+    // Legacy payload without findings array falls back to legacy totals.
+    expect(resolveBlockerCounts({ durationMs: null, tokens: null, findings: 2, resolved: 1, open: 1 })).toEqual({
+      blockers: 2,
+      resolved: 1,
+      open: 1,
+      advisories: 0,
+    });
   });
 });
