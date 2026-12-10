@@ -1,8 +1,9 @@
 import {
   Badge, Box, Button, Code, Collapsible, List, ListItem, RelativeTime, Row, Separator, Skeleton, Spinner, Stack, Text,
 } from "orca";
+import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import type {
-  FindingView, ModelOptionView, PipelineStepView, PipelineTotals, PolicyTestView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
+  FindingView, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, PolicyTestView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
 } from "../v1-panel-service.js";
 import { normalizeWorktreePath } from "../worktree-path.js";
 import {
@@ -44,18 +45,35 @@ const RelTime = ({ at }: { readonly at: string }) => {
   return Number.isFinite(ms) ? <RelativeTime at={ms} format="short" muted /> : <Text size="xs" muted>—</Text>;
 };
 
-const TotalsGrid = ({ totals }: { readonly totals: PipelineTotals }) => (
-  <Box columns={3} gap="sm">
-    <Stack gap="none"><Text size="xs" muted>耗时</Text><Text size="sm" weight="semibold" truncate>{formatDurationCompact(totals.durationMs)}</Text></Stack>
-    <Stack gap="none"><Text size="xs" muted>消耗</Text><Text size="sm" weight="semibold" truncate>{totals.tokens !== null ? `${formatTokensCompact(totals.tokens)} tok` : "—"}</Text></Stack>
-    <Stack gap="none">
-      <Text size="xs" muted>问题</Text>
-      {totals.findings > 0
-        ? <HRow><Text size="sm" weight="semibold">{`${totals.findings} ·`}</Text><Text size="sm" weight="semibold" tone="success">{`修 ${totals.resolved}`}</Text></HRow>
-        : <Text size="sm" weight="semibold">—</Text>}
-    </Stack>
-  </Box>
-);
+const TotalsGrid = ({
+  totals, state, findings, steps,
+}: {
+  readonly totals: PipelineTotals; readonly state?: PipelineGroupState;
+  readonly findings?: readonly FindingView[]; readonly steps?: readonly PipelineStepView[];
+}) => {
+  const bc = resolveBlockerCounts(totals, findings, steps);
+  const issueCell = bc.open > 0
+    ? bc.resolved > 0
+      ? <HRow><Text size="sm" weight="semibold">{`剩 ${bc.open} ·`}</Text><Text size="sm" weight="semibold" tone="success">{`修 ${bc.resolved}`}</Text></HRow>
+      : <Text size="sm" weight="semibold">{`剩 ${bc.open}`}</Text>
+    : bc.blockers > 0
+      ? <Text size="sm" weight="semibold" tone="success">{`修 ${bc.resolved}`}</Text>
+      : bc.advisories > 0
+        ? <HRow><Text size="sm" weight="semibold" tone="success">无阻断</Text><Text size="xs" muted>{`· ${bc.advisories} 建议`}</Text></HRow>
+        : state === "pass"
+          ? <Text size="sm" weight="semibold" tone="success">无</Text>
+          : <Text size="sm" weight="semibold">—</Text>;
+  return (
+    <Box columns={3} gap="sm">
+      <Stack gap="none"><Text size="xs" muted>耗时</Text><Text size="sm" weight="semibold" truncate>{formatDurationCompact(totals.durationMs)}</Text></Stack>
+      <Stack gap="none"><Text size="xs" muted>消耗</Text><Text size="sm" weight="semibold" truncate>{totals.tokens !== null ? `${formatTokensCompact(totals.tokens)} tok` : "—"}</Text></Stack>
+      <Stack gap="none">
+        <Text size="xs" muted>问题</Text>
+        {issueCell}
+      </Stack>
+    </Box>
+  );
+};
 
 const StateIndicator = ({ running, tone, label, pillForDanger }: {
   readonly running?: boolean; readonly tone: PanelTone; readonly label: string; readonly pillForDanger?: boolean;
@@ -141,13 +159,17 @@ function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
       {raisedItems.length > 0 ? (
         <Stack gap="xs">
           {raisedItems.map((f) => {
-            const st = findingStatusInfo(f), loc = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ""}` : null;
+            const st = findingStatusInfo(f, {
+              advisoryStep: step.verdict === "approve" || step.verdict === "pass",
+              approvedPlanStep: step.kind === "plan" && step.verdict === "approve",
+            });
+            const loc = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ""}` : null;
             return (
               <Row key={`raised-${f.caseId ?? step.caseId}-${f.id}`} gap="xs" align="center" wrap>
                 <Text size="xs" weight="semibold" tone={findingSeverityTone(f.severity)}>{findingSeverityLabel(f.severity)}</Text>
                 <Grow><Text size="xs">{f.claim}</Text></Grow>
                 {loc ? <Text size="xs" muted>{loc}</Text> : null}
-                {st ? <Text size="xs" tone={st.tone}>{st.label}</Text> : null}
+                {st ? <Text size="xs" tone={st.tone} {...(st.tone === "neutral" ? { muted: true } : {})}>{st.label}</Text> : null}
               </Row>
             );
           })}
@@ -231,7 +253,6 @@ export function TimelineView({
     });
   }
   projectPipelines.sort((a, b) => (a.steps.length === 0) !== (b.steps.length === 0) ? (a.steps.length === 0 ? 1 : -1) : Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
-  const siblingWorktrees = projectPipelines.filter((p) => normalizeWorktreePath(p.worktreePath) !== targetNorm && p.steps.length > 0).slice(0, 3);
 
   const staleLine = isStaleSnapshot
     ? <Text size="xs" tone="warning">{lastSuccessClock ? `数据已过期 · 最后成功 ${lastSuccessClock}` : "主机离线 · 暂无历史成功记录"}</Text> : null;
@@ -246,16 +267,6 @@ export function TimelineView({
         <Text size="xs" weight="semibold" tone="danger">{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
       </HRow>
     );
-  const siblingBlock = siblingWorktrees.length === 0 ? null : (
-    <Stack gap="xs">
-      <Separator />
-      <SplitRow>
-        <Text size="xs" muted>同项目其他 worktree</Text>
-        <Button variant="ghost" tone="accent" size="xs" onPress={() => onScopeChange("project")}>项目 ›</Button>
-      </SplitRow>
-      <WorktreeBriefList label="同项目其他 worktree" items={siblingWorktrees} onSelect={onSelectWorktree} />
-    </Stack>
-  );
 
   const renderScopeHeadlineBadge = (items: readonly WorktreePipelineView[]) => {
     const c = countStates(items);
@@ -276,7 +287,7 @@ export function TimelineView({
       <Stack gap="sm">
         <Stack gap="sm">
           <ScopeHeader title={displayWtName} subtitle={displayWtBranch} right={rightBadge} />
-          {hasSteps ? <TotalsGrid totals={currentPipeline!.totals} /> : null}
+          {hasSteps ? <TotalsGrid totals={currentPipeline!.totals} state={wtState} findings={currentPipeline!.findings} steps={currentPipeline!.steps} /> : null}
           {diffLine}{staleLine}
         </Stack>
         <Separator />
@@ -334,7 +345,6 @@ export function TimelineView({
             })}
           </Stack>
         )}
-        {siblingBlock}
       </Stack>
     );
   };
@@ -372,7 +382,7 @@ export function TimelineView({
                         <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null)} pillForDanger />
                         {p.steps.slice(0, 4).map((st, pi) => { const pill = formatCompactStepPill(st); return <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>; })}
                       </HRow>
-                      <Text size="xs" muted truncate>{p.steps.length === 0 ? "无记录" : formatTotalsInline(p.totals)}</Text>
+                      <Text size="xs" muted truncate>{p.steps.length === 0 ? "无记录" : formatTotalsInline(p.totals, p.findings, p.steps)}</Text>
                     </Stack>
                   </ListItem>
                 </List>
