@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
 import { resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../kernel/policy.js";
+import { getAgentQuotaThreshold, resolveQuotaConfig } from "../../kernel/quota.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
 import { loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
@@ -31,6 +32,14 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
   const sameJson = (a: unknown, b: unknown) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
   if (sameJson(repoOverlay.roles?.oracle, lowerPolicy.roles.oracle)) out.push("roles.oracle");
   if (sameJson(repoOverlay.roles?.reviewer, lowerPolicy.roles.reviewer)) out.push("roles.reviewer");
+  if (repoOverlay.quota?.agents) {
+    const lQuota = resolveQuotaConfig(lowerPolicy);
+    for (const [ag, rule] of Object.entries(repoOverlay.quota.agents)) {
+      if (!rule) continue;
+      const lower = getAgentQuotaThreshold(lQuota, ag);
+      if ((rule.session ?? 0) === lower.session && (rule.weekly ?? 0) === lower.weekly) out.push(`quota.agents.${ag}`);
+    }
+  }
   if (sameJson(repoOverlay.rules, lowerPolicy.rules)) out.push("rules");
   return out;
 }
@@ -129,6 +138,10 @@ function writePolicyFileAtomic(filePath: string, content: string, repoRootForExc
 
 function normalizeWrittenLayer(obj: Record<string, unknown>): Record<string, unknown> {
   const next = structuredClone(obj);
+  if (isPlainObject(next["quota"])) {
+    if (isPlainObject(next["quota"]["agents"]) && Object.keys(next["quota"]["agents"]).length === 0) delete next["quota"]["agents"];
+    if (Object.keys(next["quota"]).length === 0) delete next["quota"];
+  }
   for (const k of ["cross_family", "roles", "review", "oracle"]) if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   if (next["version"] === undefined) next["version"] = 1;
   return next;
@@ -243,6 +256,14 @@ export function applyPolicyPatch(input: BaseWriteInput & { readonly patch: Recor
       for (const [k, v] of Object.entries(patch[key])) if (v !== undefined) dst[k] = structuredClone(v);
       next[key] = dst;
     }
+    if (isPlainObject(patch["quota"]) && isPlainObject(patch["quota"]["agents"])) {
+      const prevQuota = isPlainObject(next["quota"]) ? { ...next["quota"] } : {};
+      const dstAgents = isPlainObject(prevQuota["agents"]) ? { ...prevQuota["agents"] } : {};
+      for (const [ag, rule] of Object.entries(patch["quota"]["agents"])) {
+        if (isPlainObject(rule)) dstAgents[ag] = structuredClone(rule);
+      }
+      next["quota"] = { agents: dstAgents };
+    }
     return null;
   });
 }
@@ -283,6 +304,18 @@ export function promotePolicyKeys(input: {
         if (!isPlainObject(container)) return null;
         for (const child of PROMOTABLE_CONTAINER_CHILDREN[key]!) { if (Object.hasOwn(container, child)) { const err = promoteKey(`${key}.${child}`); if (err) return err; } }
         return null;
+      }
+      if (key === "quota" || key === "quota.agents") {
+        const agentsObj = getNested(repoLoaded.data, "quota.agents");
+        if (!isPlainObject(agentsObj)) return null;
+        for (const ag of Object.keys(agentsObj)) { const err = promoteKey(`quota.agents.${ag}`); if (err) return err; }
+        return null;
+      }
+      if (key.startsWith("quota.agents.") && key.split(".").length === 3) {
+        const rule = getNested(repoLoaded.data, key);
+        if (!isPlainObject(rule)) return null;
+        if (!promoted.includes(key)) { if (!setNested(nextGlobal, key, rule)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`); promoted.push(key); }
+        deleteNested(nextRepo, key); return null;
       }
       const val = getNested(repoLoaded.data, key);
       if (val === undefined) return null;

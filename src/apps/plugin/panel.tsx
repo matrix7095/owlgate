@@ -3,15 +3,20 @@ import {
   Image, Input, List, ListItem, plugin, read, RelativeTime, Row, Select, Separator, set, Skeleton,
   Stack, Switch, Text, type Atom, type PanelContext, type ReadonlyAtom,
 } from "orca";
+import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type {
   GuidanceAgentState, GuidanceStatusPayload, HostOptionView, ModelOptionView, PipelineStepView,
   PolicyCandidateView, PolicyFieldSource, PolicySavePatch, PolicySummaryView, PolicyTestView,
   V1ActionResult, V1ConfigShowResponse, V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
   V1GuidanceActionResponse, V1GuidanceStatusResponse, V1JumpResult, V1ModelsListResponse,
-  V1PanelSnapshot, V1PingResult, V1WorkspaceHostResponse,
+  V1PanelSnapshot, V1PingResult, V1QuotasListResponse, V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatTokensCompact } from "./panel/format.js";
+import {
+  buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
+  formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, sameQuotaMaps, type QuotaDraftMap,
+} from "./panel/quota.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
 
 export { normalizeWorktreePath };
@@ -53,10 +58,13 @@ interface DraftState {
   readonly dirty: boolean; readonly scope: string; readonly baseline: ScopedPolicyEntry | null;
   readonly enforce: boolean; readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
   readonly arbitrateAfter: string; readonly maxRounds: string; readonly rotateRounds: string; readonly rotateTokens: string;
+  readonly quota: QuotaDraftMap;
   readonly oracle: readonly CandidateDraft[]; readonly reviewer: readonly CandidateDraft[];
 }
 interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string; }
 interface ModelsHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null; }
+interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly unsupported: boolean; readonly error: string | null; }
+interface CachedQuotasEntry { readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly fetchedAt: number; readonly unsupported: boolean; }
 interface ActiveWorktreeView { readonly hostId: string; readonly path: string; readonly repoRoot?: string | null; readonly displayName: string; readonly branch?: string | null; }
 interface PanelHostCacheEntry { readonly snapshot: V1PanelSnapshot; readonly liveAtMs: number | null; }
 interface DiagHostState { readonly hostId: string | null; readonly loading: boolean; readonly count: number; readonly warnCount: number; readonly reportText: string; }
@@ -76,7 +84,7 @@ interface SwitchTrack<T> {
 
 const OWLGATE_ICON_PATH = "assets/icon.png", GLOBAL_SCOPE = "__global__";
 const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000, VISIBLE_KEEPALIVE_MS = 60_000;
-const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, STALE_RED_BANNER_MS = 60_000;
+const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, PANEL_QUOTA_TTL_MS = 120_000, STALE_RED_BANNER_MS = 60_000;
 const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
 
@@ -102,13 +110,13 @@ const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; read
 const EMPTY_DRAFT: DraftState = {
   dirty: false, scope: GLOBAL_SCOPE, baseline: null, enforce: true,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
-  arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", oracle: [], reviewer: [],
+  arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", quota: {}, oracle: [], reviewer: [],
 };
 const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 const PLACEHOLDER_REPO_POLICY: PolicySummaryView = {
   source: "default", path: "", enforce: true, crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
   review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
-  oracleCandidates: [], reviewerCandidates: [], rules: [],
+  quota: { agents: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 };
 
 const activeTab = atom<string>("panelTab", "timeline", { persist: "storage" });
@@ -119,7 +127,6 @@ const activeWorktreeAtom = atom<ActiveWorktreeView | null>("panel.activeWorktree
 const listScopeAtom = atom<string>("listScope", "worktree", { persist: "storage" });
 const expandedStepAtom = atom<string | null>(null);
 const selectedWorktreeAtom = atom<string | null>(null);
-const candidateMenuAtom = atom<string | null>(null);
 const emptyPreviewAtom = atom<{ readonly key: string; readonly preview: PolicyTestView | null }>({ key: "", preview: null });
 const conflictRetryAtom = atom<{ readonly hostId: string; readonly scopeKey: string; readonly patch: PolicySavePatch } | null>(null);
 const selectedHostAtom = atom<string>("activeHost", "local", { persist: "storage" });
@@ -144,6 +151,7 @@ const configSaveInFlightAtom = atom<number>(0);
 const noticeAtom = atom<NoticeView | null>(null);
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
 const modelsStateAtom = atom<ModelsHostState>({ hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
+const quotasStateAtom = atom<QuotasHostState>({ hostId: null, loading: false, fetchedAt: null, agents: [], unsupported: false, error: null });
 const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false, count: 0, warnCount: 0, reportText: "" });
 const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false, status: null, error: null });
 const draftAtom = atom<DraftState>(EMPTY_DRAFT);
@@ -152,6 +160,7 @@ const panelHostCacheAtom = atom<Record<string, PanelHostCacheEntry>>("panel.host
 const guidanceCacheAtom = atom<Record<string, CachedGuidanceEntry>>("panel.guidanceCache", {}, { persist: "plugin" });
 const scopedPolicyCacheAtom = atom<Record<string, CachedScopedPolicy>>("panel.scopedPolicyCache", {}, { persist: "plugin" });
 const modelsCacheAtom = atom<Record<string, CachedModelsEntry>>("panel.modelsCache", {}, { persist: "plugin" });
+const quotasCacheAtom = atom<Record<string, CachedQuotasEntry>>("panel.quotasCache", {}, { persist: "plugin" });
 
 function putBoundedRecord<V>(targetAtom: Atom<Record<string, V>>, key: string, value: V, maxEntries: number): void {
   const entries = Object.entries(read(targetAtom)).filter(([k]) => k !== key);
@@ -187,6 +196,7 @@ const hostCache = {
 };
 const guidanceCache = mkCache(guidanceCacheAtom, PANEL_HOST_CACHE_MAX);
 const modelsCache = mkCache(modelsCacheAtom, PANEL_HOST_CACHE_MAX);
+const quotasCache = mkCache(quotasCacheAtom, PANEL_HOST_CACHE_MAX);
 
 const mkSwitchTrack = <T,>(): SwitchTrack<T> => ({
   reqSeq: new Map(), confirmedSeq: new Map(), rollback: new Map(), optimistic: new Map(),
@@ -203,7 +213,7 @@ const configOptimisticPolicyByLane = new Map<string, PolicySummaryView>();
 const repoFallbackInvalidatedHosts = new Set<string>();
 const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
-const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, diag: 0, guidance: 0, scoped: 0 };
+const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };
 type TimerKey = "stale" | "loading" | "autoFollow" | "keepAlive";
 const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>> = {};
 let pendingAutoFollowRefresh: {
@@ -372,12 +382,16 @@ const modelDisplayName = (m: ModelOptionView): string =>
   (m.label ?? m.model).replace(/\s*·\s*routing group$/i, "").replace(/^Group\s+/i, "").trim() || m.model;
 
 function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
+  const mergedQuotaAgents = base.quota?.agents || next.quota?.agents
+    ? { ...(base.quota?.agents ?? {}), ...(next.quota?.agents ?? {}) }
+    : undefined;
   return {
     ...base,
     ...(next.enforce !== undefined ? { enforce: next.enforce } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
+    ...(mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}),
   };
 }
 
@@ -395,6 +409,8 @@ function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): 
     const rem = omitSubKeys(failed[key] as Record<string, unknown> | undefined, supersededBy[key] as Record<string, unknown> | undefined);
     if (rem) out[key] = rem;
   }
+  const remQuota = omitSubKeys(failed.quota?.agents as Record<string, unknown> | undefined, supersededBy.quota?.agents as Record<string, unknown> | undefined);
+  if (remQuota) out["quota"] = { agents: remQuota };
   return out as PolicySavePatch;
 }
 
@@ -414,6 +430,7 @@ function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: 
     oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle),
     arbitrateAfter: String(pol.review?.arbitrate_after ?? 3), maxRounds: String(pol.review?.max_rounds ?? 6),
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
+    quota: normalizeQuotaMap(pol.quota?.agents),
     oracle: normCandidates(pol.oracleCandidates ?? [], "xhigh"), reviewer: normCandidates(pol.reviewerCandidates ?? [], "high"),
   };
 }
@@ -424,12 +441,14 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
   const pick = <K extends keyof DraftState>(f: K): DraftState[K] => !oldBase ? curDraft[f]
     : (f === "oracle" || f === "reviewer"
       ? sameCandidates(curDraft[f] as readonly CandidateDraft[], oldBase[f] as readonly CandidateDraft[])
-      : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
+      : f === "quota"
+        ? sameQuotaMaps(curDraft.quota, oldBase.quota)
+        : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
   return {
     ...curDraft, dirty: true, scope: scopeKey, baseline: { hostId, scopeKey, policy: nextPol },
     enforce: pick("enforce"), reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
     arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
-    rotateTokens: pick("rotateTokens"), oracle: pick("oracle"), reviewer: pick("reviewer"),
+    rotateTokens: pick("rotateTokens"), quota: pick("quota"), oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
 const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
@@ -471,14 +490,19 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
       ...(patch.roles?.reviewer !== undefined ? ["roles.reviewer"] : []),
       ...(patch.roles?.oracle !== undefined ? ["roles.oracle"] : []),
       ...Object.keys(patch.review ?? {}).map((k) => `review.${k}`),
+      ...Object.keys(patch.quota?.agents ?? {}).map((ag) => `quota.agents.${ag}`),
     ];
     for (const k of keys) fieldSources[k] = targetSource;
   }
+  const nextQuotaAgents = patch.quota?.agents
+    ? { ...(base.quota?.agents ?? {}), ...patch.quota.agents }
+    : base.quota?.agents;
   return {
     ...base, source: scope === "repo" ? "repo" : base.source === "default" ? "global" : base.source,
     enforce: patch.enforce !== undefined ? patch.enforce : base.enforce,
     crossFamily: { reviewer: normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily?.reviewer), oracle: normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily?.oracle) },
     review: { ...base.review, ...(patch.review ?? {}) },
+    ...(nextQuotaAgents ? { quota: { agents: nextQuotaAgents } } : {}),
     oracleCandidates: patch.roles?.oracle ? normCandidates(patch.roles.oracle, "xhigh") : base.oracleCandidates,
     reviewerCandidates: patch.roles?.reviewer ? normCandidates(patch.roles.reviewer, "high") : base.reviewerCandidates,
     ...(Object.keys(fieldSources).length > 0 ? { fieldSources } : {}),
@@ -729,9 +753,47 @@ async function loadModels(force = false): Promise<void> {
   }
 }
 
+async function loadQuotas(force = false): Promise<void> {
+  const hostId = curHost(), cached = quotasCache.get(hostId);
+  if (!force && cached && isFreshAge(cached.fetchedAt, PANEL_QUOTA_TTL_MS)) {
+    set(quotasStateAtom, { hostId, loading: false, fetchedAt: cached.fetchedAt, agents: cached.agents, unsupported: cached.unsupported, error: null });
+    return;
+  }
+  const seq = ++seqs.quotas, prev = read(quotasStateAtom);
+  set(quotasStateAtom, {
+    hostId, loading: true,
+    fetchedAt: prev.hostId === hostId ? prev.fetchedAt : (cached?.fetchedAt ?? null),
+    agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []),
+    unsupported: prev.hostId === hostId ? prev.unsupported : (cached?.unsupported ?? false),
+    error: null,
+  });
+  try {
+    const res = await plugin.request<V1QuotasListResponse>("v1.quotas.list", { hostId, ...(force ? { force: true } : {}) }, { timeoutMs: REQ_TIMEOUT_MS });
+    if (seq !== seqs.quotas || curHost() !== hostId) return;
+    const fetchedAt = Date.now();
+    if (res?.ok) {
+      const agents = Array.isArray(res.agents) ? res.agents : [];
+      quotasCache.set(hostId, { agents, fetchedAt, unsupported: false });
+      set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents, unsupported: false, error: null });
+      return;
+    }
+    const unsupported = Boolean(res?.unsupported);
+    if (unsupported) quotasCache.set(hostId, { agents: [], fetchedAt, unsupported: true });
+    set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []), unsupported, error: unsupported ? null : (res?.error ?? "额度暂不可用") });
+  } catch (err) {
+    if (seq !== seqs.quotas || curHost() !== hostId) return;
+    set(quotasStateAtom, { ...read(quotasStateAtom), hostId, loading: false, error: errMsg(err, "额度暂不可用") });
+  }
+}
+
 function hydrateSettingsSubTab(subTab: SettingsTab, hostId: string, forceModels: boolean): void {
-  if (subTab === "review") { if (forceModels || needsModelRefresh(hostId)) void loadModels(false); }
-  else { void loadDiagnostics(); void loadGuidanceStatus(); }
+  if (subTab === "review") {
+    if (forceModels || needsModelRefresh(hostId)) void loadModels(false);
+    void loadQuotas(false);
+  } else {
+    void loadDiagnostics();
+    void loadGuidanceStatus();
+  }
 }
 
 function hydrateSettingsAfterLiveSnap(hostId: string, liveSnap: V1PanelSnapshot | null): void {
@@ -772,6 +834,7 @@ async function refreshSnapshot(
     if (force && isSettingsTabActive()) {
       const curScope = curScopeRaw();
       if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) await loadScopedPolicy(curScope, { preserveDirty: true, skipCache: true });
+      if (normalizeSettingsTab(read(settingsTabAtom)) === "review") void loadQuotas(true);
     }
     return snap ?? null;
   } catch (err) {
@@ -859,6 +922,14 @@ function hydrateHostSubCaches(target: string, resetOnMiss: boolean): { readonly 
     if (resetOnMiss || read(guidanceStateAtom).hostId !== target) set(guidanceStateAtom, { hostId: target, loading: false, status: cGuidance.status, error: null });
   } else if (resetOnMiss) {
     set(guidanceStateAtom, { hostId: target, loading: false, status: null, error: null });
+  }
+  const cQuotas = quotasCache.get(target);
+  if (cQuotas) {
+    if (resetOnMiss || read(quotasStateAtom).hostId !== target) {
+      set(quotasStateAtom, { hostId: target, loading: false, fetchedAt: cQuotas.fetchedAt, agents: cQuotas.agents, unsupported: cQuotas.unsupported, error: null });
+    }
+  } else if (resetOnMiss) {
+    set(quotasStateAtom, { hostId: null, loading: false, fetchedAt: null, agents: [], unsupported: false, error: null });
   }
   return { hasModels: Boolean(cModels), hasDiag: Boolean(cDiag) };
 }
@@ -959,7 +1030,7 @@ async function switchHost(
   set(settingsScopeAtom, nextScope); set(pendingScopeAtom, null); set(scopedLoadingAtom, syncAutoRepoScope);
   set(scopedPolicyAtom, null); set(noticeAtom, null); set(conflictRetryAtom, null); set(lastFetchErrorAtom, null);
   set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null }); set(pickerAtom, CLOSED_PICKER);
-  set(expandedStepAtom, null); set(selectedWorktreeAtom, null); set(candidateMenuAtom, null);
+  set(expandedStepAtom, null); set(selectedWorktreeAtom, null);
   const { hasModels, hasDiag } = hydrateHostSubCaches(target, true);
 
   const panelCachedEntry = hostCache.get(target);
@@ -1105,11 +1176,13 @@ function validateConfigDraft(
     ["arbitrate_after", arbitrateAfter, baseline?.review?.arbitrate_after], ["max_rounds", maxRounds, baseline?.review?.max_rounds],
     ["rotate_after_rounds", rotateRounds, baseline?.review?.rotate_after_rounds], ["rotate_after_tokens", rotateTokens, baseline?.review?.rotate_after_tokens],
   ] as const) if (!baseline || nv !== pv) revPatch[k] = nv;
+  const quotaPatch = diffQuotaPatch(d.quota, baseline ? normalizeQuotaMap(baseline.quota?.agents) : null);
   const patch: PolicySavePatch = {
     ...(!baseline || d.enforce !== baseline.enforce ? { enforce: d.enforce } : {}),
     ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
     ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
     ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
+    ...(quotaPatch ? { quota: quotaPatch } : {}),
   };
   return { ok: true, patch, hasChanges: Object.keys(patch).length > 0 };
 }
@@ -1239,9 +1312,9 @@ const SysRow = (p: { readonly label: string; readonly right: unknown }) =>
   <Row align="center" gap="sm"><Box width={68} shrink={false}><Muted>{p.label}</Muted></Box><Grow>{typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}</Grow></Row>;
 const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly children?: unknown }) =>
   <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border><SplitRow><Text size="sm" weight="semibold">{p.title}</Text>{p.right ? <NoShrink>{p.right}</NoShrink> : null}</SplitRow>{p.children}</Box>;
-const IconTitleRow = (p: { readonly icon: string | null; readonly title: string; readonly titleSize?: "xs" | "sm"; readonly titleWeight?: "regular" | "medium" | "semibold"; readonly badge?: string; readonly meta?: string | null; readonly right?: unknown }) => (
+const IconTitleRow = (p: { readonly icon: string | null; readonly title: string; readonly titleSize?: "xs" | "sm"; readonly titleWeight?: "regular" | "medium" | "semibold"; readonly badge?: string; readonly meta?: string | null; readonly warnMeta?: string | null; readonly right?: unknown }) => (
   <SplitRow>
-    <Grow><HRow><BrandIcon src={p.icon} size={16} /><Grow><Stack gap="none"><HRow><Text size={p.titleSize ?? "sm"} weight={p.titleWeight ?? "semibold"} truncate>{p.title}</Text>{p.badge ? <Badge tone="neutral">{p.badge}</Badge> : null}</HRow>{p.meta ? <Muted truncate>{p.meta}</Muted> : null}</Stack></Grow></HRow></Grow>
+    <Grow><HRow><BrandIcon src={p.icon} size={16} /><Grow><Stack gap="none"><HRow><Text size={p.titleSize ?? "sm"} weight={p.titleWeight ?? "semibold"} truncate>{p.title}</Text>{p.badge ? <Badge tone="neutral">{p.badge}</Badge> : null}</HRow>{p.meta || p.warnMeta ? (p.warnMeta ? <HRow><Muted truncate>{p.meta ?? ""}</Muted><NoShrink><Text size="xs" tone="warning">{`· ${p.warnMeta}`}</Text></NoShrink></HRow> : <Muted truncate>{p.meta}</Muted>) : null}</Stack></Grow></HRow></Grow>
     {p.right ?? null}
   </SplitRow>
 );
@@ -1707,7 +1780,7 @@ export default function Panel() {
     );
   };
 
-  const renderCandidateEditor = (role: RoleKey, title: string, roleDesc: string) => {
+  const renderCandidateEditor = (role: RoleKey, title: string, roleDesc: string, quotaSnapshots: readonly OrcaAgentQuotaSnapshot[]) => {
     const list = role === "oracle" ? draft.oracle : draft.reviewer;
     const defaultEffort: Effort = role === "oracle" ? "xhigh" : "high", locked = isBusy || !hostReady || scopeLoading;
     const familyMode = role === "oracle" ? draft.oracleFamily : draft.reviewerFamily;
@@ -1720,7 +1793,7 @@ export default function Panel() {
     });
     const patchItem = (idx: number, fn: (it: CandidateDraft) => CandidateDraft) => updateCandidates(role, (prev) => prev.map((it, j) => (j === idx ? fn(it) : it)));
     const togglePicker = (index: number, item: CandidateDraft) => {
-      const cur = read(pickerAtom); set(candidateMenuAtom, null);
+      const cur = read(pickerAtom);
       set(pickerAtom, cur.open?.role === role && cur.open.index === index ? CLOSED_PICKER : { open: { role, index }, agent: item.agent, query: "" });
     };
     const moveItem = (index: number, delta: -1 | 1) => {
@@ -1728,13 +1801,12 @@ export default function Panel() {
       if (next < 0 || next >= list.length) return;
       const cur = read(pickerAtom);
       if (cur.open?.role === role && (cur.open.index === index || cur.open.index === next)) set(pickerAtom, { ...cur, open: { role, index: cur.open.index === index ? next : index } });
-      set(candidateMenuAtom, null);
       updateCandidates(role, (prev) => { const c = [...prev]; [c[index], c[next]] = [c[next]!, c[index]!]; return c; });
     };
     const removeItem = (index: number) => {
       const cur = read(pickerAtom);
       if (cur.open?.role === role) set(pickerAtom, cur.open.index === index ? { ...cur, open: null } : cur.open.index > index ? { ...cur, open: { role, index: cur.open.index - 1 } } : cur);
-      set(candidateMenuAtom, null); updateCandidates(role, (prev) => prev.filter((_, i) => i !== index));
+      updateCandidates(role, (prev) => prev.filter((_, i) => i !== index));
     };
     const addItem = () => {
       const pool = discoveredAgents.length > 0 ? discoveredAgents : ["claude", "codex"];
@@ -1742,9 +1814,9 @@ export default function Panel() {
       const nextAgent = last && pool.includes(last.agent) ? pool[(pool.indexOf(last.agent) + 1) % pool.length]! : pool[0]!;
       const firstModel = sortModels(models.filter((m) => m.agent === nextAgent))[0]?.model ?? "";
       updateCandidates(role, (prev) => [...prev, { agent: nextAgent, model: firstModel, effort: defaultEffort }]);
-      set(candidateMenuAtom, null); set(pickerAtom, { open: { role, index: curList.length }, agent: nextAgent, query: "" });
+      set(pickerAtom, { open: { role, index: curList.length }, agent: nextAgent, query: "" });
     };
-    const activeMenuKey = read(candidateMenuAtom);
+    const nowMs = Date.now();
 
     return (
       <Stack key={role} gap="xs">
@@ -1760,7 +1832,7 @@ export default function Panel() {
           </Box>
         </SplitRow>
         {list.map((cand, idx) => {
-          const isOpen = Boolean(picker.open?.role === role && picker.open.index === idx), menuKey = `${role}:${idx}`, menuOpen = activeMenuKey === menuKey;
+          const isOpen = Boolean(picker.open?.role === role && picker.open.index === idx);
           const tabAgent = picker.agent || cand.agent, q = picker.query.trim();
           const filtered = isOpen ? filterModels(models, tabAgent, picker.query) : [];
           const modelMeta = models.find((m) => m.agent === cand.agent && m.model === cand.model);
@@ -1769,6 +1841,7 @@ export default function Panel() {
           const provUnavail = mState.warnings.some((w) => { const l = w.toLowerCase(); return l.startsWith(`${cand.agent.toLowerCase()}:`) || l.startsWith("orca:"); });
           const availWarn = catalogLoaded && !modelMeta ? (!catalogComplete || provUnavail ? "模型目录暂不可用" : "当前主机未安装") : null;
           const candMeta = [agentLabel(cand.agent), cand.effort, availWarn].filter(Boolean).join(" · ");
+          const qHint = !availWarn ? evaluateCandidateQuotaHint(cand.agent, cand.model, modelMeta?.family, quotaSnapshots, draft.quota, nowMs) : { state: "healthy" as const };
           const allowedEfforts: readonly Effort[] = modelMeta?.efforts?.length ? EFFORT_VALUES.filter((e) => modelMeta.efforts!.includes(e) || e === cand.effort) : EFFORT_VALUES;
           const hasCurrentInList = filtered.some((m) => m.agent === cand.agent && m.model === cand.model);
           return (
@@ -1779,19 +1852,21 @@ export default function Panel() {
                   <List label={`${title} 候选 ${idx + 1}`}>
                     <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
                       <IconTitleRow icon={candIcon} title={candName} {...(idx === 0 ? { badge: "首选" } : {})} meta={candMeta}
+                        {...(qHint.hint ? { warnMeta: qHint.hint } : {})}
                         right={isOpen ? <NoShrink><Text size="xs" tone="accent">收起 ▴</Text></NoShrink> : null} />
                     </ListItem>
                   </List>
                 </Box>
-                {!isOpen ? <IconButton icon="more" label={`${title} 候选 ${idx + 1} 更多操作`} tooltip="上移、下移或删除" size="xs" variant={menuOpen ? "solid" : "ghost"} disabled={locked} onPress={() => set(candidateMenuAtom, menuOpen ? null : menuKey)} /> : null}
+                {!isOpen ? (
+                  <NoShrink>
+                    <HRow>
+                      <GhostIcon icon="collapse" label={`上移 ${title} 候选 ${idx + 1}`} tooltip="上移一位" disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)} />
+                      <GhostIcon icon="expand" label={`下移 ${title} 候选 ${idx + 1}`} tooltip="下移一位" disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)} />
+                      <GhostIcon icon="delete" label={`删除 ${title} 候选 ${idx + 1}`} tooltip="删除候选" disabled={locked} onPress={() => removeItem(idx)} />
+                    </HRow>
+                  </NoShrink>
+                ) : null}
               </HRow>
-              {menuOpen ? (
-                <Row gap="xs" justify="end">
-                  <Btn v="outline" disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)}>上移</Btn>
-                  <Btn v="outline" disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)}>下移</Btn>
-                  <Btn v="outline" tone="danger" disabled={locked} onPress={() => removeItem(idx)}>删除</Btn>
-                </Row>
-              ) : null}
               {isOpen ? (
                 <Box {...PICKER_BOX}>
                   <HRow>
@@ -1860,7 +1935,7 @@ export default function Panel() {
 
   const handleTabChange = (nextRaw: string) => {
     const next = normalizeTab(nextRaw);
-    set(activeTab, next); set(candidateMenuAtom, null);
+    set(activeTab, next);
     if (next !== "settings") { set(pickerAtom, CLOSED_PICKER); set(pendingScopeAtom, null); return; }
     let curScope = curScopeRaw();
     const curDraft = read(draftAtom);
@@ -2120,6 +2195,35 @@ export default function Panel() {
 
   const renderSettings = () => {
     const locked = isBusy || !hostReady || scopeLoading;
+    const qState = read(quotasStateAtom);
+    const quotaSnapshots = qState.hostId === hostId ? qState.agents : (quotasCache.get(hostId)?.agents ?? []);
+    const quotaLoading = qState.hostId === hostId && qState.loading && quotaSnapshots.length === 0;
+    const quotaUnavailable = Boolean(
+      !hostReady || isStaleSnapshot
+      || (qState.hostId === hostId && !qState.loading && (qState.unsupported || Boolean(qState.error)) && quotaSnapshots.length === 0),
+    );
+    const discoveredAgents = Array.from(new Set(models.map((m) => m.agent.trim().toLowerCase()).filter(Boolean)));
+    const orderedQuotaAgents = Array.from(new Set([
+      ...(discoveredAgents.length > 0 ? discoveredAgents : [...KNOWN_AGENTS]),
+      ...draft.reviewer.map((c) => c.agent.trim().toLowerCase()).filter(Boolean),
+      ...draft.oracle.map((c) => c.agent.trim().toLowerCase()).filter(Boolean),
+      ...Object.keys(draft.quota),
+      ...Object.keys(activePol?.quota?.agents ?? {}),
+    ])).sort((a, b) => {
+      const ia = KNOWN_AGENTS.indexOf(a as (typeof KNOWN_AGENTS)[number]), ib = KNOWN_AGENTS.indexOf(b as (typeof KNOWN_AGENTS)[number]);
+      return ia !== ib ? (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) : a.localeCompare(b);
+    });
+    const quotaFieldKeys = Array.from(new Set([
+      ...orderedQuotaAgents.map((ag) => `quota.agents.${ag}`),
+      ...Object.keys(activePol?.fieldSources ?? {}).filter((k) => k.startsWith("quota.agents.")),
+    ]));
+    const setAgentQuota = (ag: string, field: "session" | "weekly", raw: string) => {
+      const parsed = Number.parseInt(raw, 10);
+      const val = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+      const cur = read(draftAtom).quota;
+      const prevRule = getQuotaRule(cur, ag);
+      patchDraft({ quota: { ...cur, [ag]: { ...prevRule, [field]: val } } });
+    };
     const rotTokensNum = parsePositiveInt(draft.rotateTokens);
     const rotTokensDisplay = rotTokensNum ? formatTokensCompact(rotTokensNum) : draft.rotateTokens;
     const diagnostics = [
@@ -2209,9 +2313,57 @@ export default function Panel() {
               </Stack>
               <Separator />
               {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? <Muted>未读取到可用模型，详情见「主机与系统」中的排查日志。</Muted> : null}
-              {renderCandidateEditor("reviewer", "Reviewer", "审查代码")}
+              {renderCandidateEditor("reviewer", "Reviewer", "审查代码", quotaSnapshots)}
               <Separator />
-              {renderCandidateEditor("oracle", "Oracle", "方案 · 决策 · 仲裁")}
+              {renderCandidateEditor("oracle", "Oracle", "方案 · 决策 · 仲裁", quotaSnapshots)}
+              <Separator />
+              <Collapsible title="额度保底" description={formatQuotaSectionSummary(draft.quota, agentLabel, orderedQuotaAgents)} defaultOpen={false}>
+                <Stack gap="xs">
+                  <SplitRow>
+                    <Grow><Muted>任一窗口低于所设阈值时，跳过该 Agent</Muted></Grow>
+                    <NoShrink>
+                      <HRow>
+                        {renderSourceBadgeOrReset(quotaFieldKeys, locked)}
+                        <GhostIcon icon="refresh" label="刷新额度" tooltip="重新读取各 Agent 剩余额度" disabled={!hostReady || (qState.hostId === hostId && qState.loading)} onPress={() => void loadQuotas(true)} />
+                      </HRow>
+                    </NoShrink>
+                  </SplitRow>
+                  {orderedQuotaAgents.map((ag, agIdx) => {
+                    const rule = getQuotaRule(draft.quota, ag);
+                    const lines = quotaUnavailable
+                      ? [{ text: "额度暂不可用", warning: false }]
+                      : formatAgentQuotaLines(ag, quotaSnapshots, rule, Date.now());
+                    return (
+                      <Stack key={ag} gap="xs">
+                        {agIdx > 0 ? <Separator /> : null}
+                        <Stack gap="none">
+                          <HRow>
+                            <BrandIcon src={modelIconPath(ag, "", isDarkTheme) ?? OWLGATE_ICON_PATH} size={16} />
+                            <Text size="sm" weight="medium" truncate>{agentLabel(ag)}</Text>
+                          </HRow>
+                          {quotaLoading ? <Skeleton shape="text" lines={1} label={`读取 ${agentLabel(ag)} 额度`} /> : (
+                            <Stack gap="none">
+                              {lines.map((ln, lnIdx) => (
+                                <Text key={lnIdx} size="xs" muted={!ln.warning} {...(ln.warning ? { tone: "warning" as const } : {})} truncate>{ln.text}</Text>
+                              ))}
+                            </Stack>
+                          )}
+                        </Stack>
+                        <Row gap="xs">
+                          <Box grow minWidth={0}>
+                            <Select label={`${agentLabel(ag)} 5 小时额度阈值`} labelHidden value={String(rule.session)} options={buildQuotaWindowOptions("session", rule.session)} disabled={locked}
+                              onChange={(v: string) => setAgentQuota(ag, "session", v)} />
+                          </Box>
+                          <Box grow minWidth={0}>
+                            <Select label={`${agentLabel(ag)} 周额度阈值`} labelHidden value={String(rule.weekly)} options={buildQuotaWindowOptions("weekly", rule.weekly)} disabled={locked}
+                              onChange={(v: string) => setAgentQuota(ag, "weekly", v)} />
+                          </Box>
+                        </Row>
+                      </Stack>
+                    );
+                  })}
+                </Stack>
+              </Collapsible>
               <Separator />
               <Collapsible title="循环与轮换" description={`${draft.arbitrateAfter || "3"} 轮仲裁 · 上限 ${draft.maxRounds || "6"} 轮`} defaultOpen={false}>
                 <Stack gap="xs">

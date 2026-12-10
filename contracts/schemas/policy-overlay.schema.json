@@ -41,6 +41,17 @@
         "plan_max_rounds": { "type": "integer", "minimum": 1 }
       }
     },
+    "quota": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9_-]+$" },
+          "additionalProperties": { "$ref": "#/definitions/OverlayAgentQuotaRule" }
+        }
+      }
+    },
     "rules": {
       "type": "array",
       "minItems": 1,
@@ -48,6 +59,14 @@
     }
   },
   "definitions": {
+    "OverlayAgentQuotaRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "weekly": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
     "OverlayRoleCandidate": {
       "type": "object",
       "additionalProperties": false,

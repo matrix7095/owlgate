@@ -126,6 +126,21 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "v1.workspaceHost": { hostId: snap.hostId, workspaceId: "repo-1::/repo/ratfish", repoRoot: "/repo", worktreePath: "/repo/ratfish", displayName: "ratfish", branch: "fix/panel-host-cache" },
     "v1.snapshot": snap,
     "v1.models.list": { ok: true, hostId: snap.hostId, models: SAMPLE_MODELS },
+    "v1.quotas.list": {
+      ok: true, hostId: snap.hostId,
+      agents: [
+        { agent: "claude", status: "ok", session: { remainingPct: 96, usedPercent: 4, windowMinutes: 300 }, weekly: { remainingPct: 13, usedPercent: 87, windowMinutes: 10080 } },
+        { agent: "codex", status: "ok", session: null, weekly: { remainingPct: 100, usedPercent: 0, windowMinutes: 10080 } },
+        {
+          agent: "antigravity", status: "ok",
+          pools: [
+            { poolId: "gemini", label: "Gemini", session: { remainingPct: 97, usedPercent: 3, windowMinutes: 300 }, weekly: { remainingPct: 53, usedPercent: 47, windowMinutes: 10080 } },
+            { poolId: "3p", label: "Claude/GPT", session: { remainingPct: 100, usedPercent: 0, windowMinutes: 300 }, weekly: { remainingPct: 100, usedPercent: 0, windowMinutes: 10080 } },
+          ],
+        },
+        { agent: "opencode", status: "unavailable" },
+      ],
+    },
     "v1.config.show": { ok: true, scope: "repo", policy: REPO_OVERRIDE_POLICY },
     "v1.config.save": act("策略配置已保存", true),
     "v1.config.unset": act("已恢复继承全局设置", true),

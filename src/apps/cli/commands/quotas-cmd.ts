@@ -1,0 +1,45 @@
+import type { CliOutput } from "../../../contracts/index.js";
+import { OrcaCliPort } from "../../../adapters/orca-cli/index.js";
+import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
+import { okOutput } from "../args.js";
+import type { CliRuntimeContext } from "../context.js";
+
+function formatQuotaLine(q: OrcaAgentQuotaSnapshot): string {
+  if (q.status !== "ok") return `  - ${q.agent}: ${q.status}`;
+  if (q.pools && q.pools.length > 0 && q.agent === "antigravity") {
+    const parts = q.pools.map((p) => {
+      const ws = [
+        p.session ? `5h ${p.session.remainingPct}%` : "",
+        p.weekly ? `周 ${p.weekly.remainingPct}%` : "",
+      ].filter(Boolean).join(" / ");
+      return `${p.label ?? p.poolId}(${ws || "无"})`;
+    });
+    return `  - ${q.agent}: ${parts.join(", ")}`;
+  }
+  const parts = [
+    q.session ? `5h 剩 ${q.session.remainingPct}%` : "",
+    q.weekly ? `周剩 ${q.weekly.remainingPct}%` : "",
+    q.monthly ? `月剩 ${q.monthly.remainingPct}%` : "",
+  ].filter(Boolean);
+  return `  - ${q.agent}: ${parts.length ? parts.join(" · ") : "ok (无窗口数据)"}`;
+}
+
+export async function handleQuotas(ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+  let agents: readonly OrcaAgentQuotaSnapshot[] = [];
+  try {
+    agents = ctx.orca?.listRateLimits
+      ? await ctx.orca.listRateLimits()
+      : await new OrcaCliPort({ defaultCwd: ctx.cwd }).listRateLimits();
+  } catch {
+    agents = [];
+  }
+  const fetchedAt = new Date().toISOString();
+  const lines = [
+    `OwlGate quotas (${agents.length} agent(s), ${fetchedAt}):`,
+    ...(agents.length > 0 ? agents.map(formatQuotaLine) : ["  (unavailable)"]),
+  ];
+  return {
+    ...okOutput("quotas", { agents, fetchedAt }),
+    plainText: `${lines.join("\n")}\n`,
+  };
+}

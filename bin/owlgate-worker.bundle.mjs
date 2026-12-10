@@ -9465,6 +9465,684 @@ var SqliteV1Store = class {
   }
 };
 
+// src/adapters/orca-cli/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+
+// src/kernel/model-family.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
+var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
+var isSupportedGateAgent = (agent) => SUPPORTED_GATE_AGENT_SET.has(agent);
+var FAMILY_PREFIXES = [
+  ["claude-fable-", "claude"],
+  ["claude-", "claude"],
+  ["anthropic", "claude"],
+  ["opus", "claude"],
+  ["sonnet", "claude"],
+  ["haiku", "claude"],
+  ["fable", "claude"],
+  ["gpt-", "openai"],
+  ["o1-", "openai"],
+  ["o3-", "openai"],
+  ["o4-", "openai"],
+  ["codex", "openai"],
+  ["openai", "openai"],
+  ["gemini-", "gemini"],
+  ["google", "gemini"],
+  ["deepseek-", "deepseek"]
+].sort((a, b) => b[0].length - a[0].length);
+var OPAQUE_ROUTER_SEGMENTS = /* @__PURE__ */ new Set(["group", "auto", "default", "best", "router", "fallback", "free", "nitro", "floor"]);
+function inferModelFamily(modelId) {
+  const withoutVariant = (modelId.trim().toLowerCase().split("#")[0] ?? "").trim();
+  if (!withoutVariant) return "unknown";
+  const segments = withoutVariant.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) return "unknown";
+  const leaf = segments[segments.length - 1];
+  const subTokens = leaf.split(".").filter(Boolean);
+  for (let j = subTokens.length - 1; j >= 0; j -= 1) {
+    for (const [prefix, family] of FAMILY_PREFIXES) if (subTokens[j].startsWith(prefix)) return family;
+  }
+  for (const [prefix, family] of FAMILY_PREFIXES) if (leaf.startsWith(prefix)) return family;
+  if (segments.length > 1) return "unknown";
+  const firstToken = leaf.split(/[-:_]/)[0];
+  return firstToken && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
+}
+var isProvenCrossFamily = (authorFamily, reviewerFamily) => Boolean(authorFamily && authorFamily !== "unknown" && reviewerFamily && reviewerFamily !== "unknown" && reviewerFamily !== authorFamily);
+
+// src/kernel/quota.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var EMPTY_AGENT_QUOTA_THRESHOLD = { session: 0, weekly: 0 };
+var EMPTY_QUOTA_CONFIG = { agents: {} };
+var clampPct = (v) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0;
+function normalizeQuotaAgentKey(agent) {
+  return agent.trim().toLowerCase();
+}
+function resolveQuotaConfig(policy) {
+  const rawAgents = policy?.quota?.agents;
+  if (!rawAgents || typeof rawAgents !== "object") return EMPTY_QUOTA_CONFIG;
+  const agents = {};
+  for (const [key, rule] of Object.entries(rawAgents)) {
+    const norm = normalizeQuotaAgentKey(key);
+    if (!norm || !rule || typeof rule !== "object") continue;
+    agents[norm] = {
+      session: clampPct(rule.session),
+      weekly: clampPct(rule.weekly)
+    };
+  }
+  return { agents };
+}
+function getAgentQuotaThreshold(config, agent) {
+  if (!config) return EMPTY_AGENT_QUOTA_THRESHOLD;
+  return config.agents[normalizeQuotaAgentKey(agent)] ?? EMPTY_AGENT_QUOTA_THRESHOLD;
+}
+function computeRemainingPctFromUsed(usedPercent) {
+  if (!Number.isFinite(usedPercent)) return { remainingPct: 100, exhausted: false };
+  if (usedPercent >= 100) return { remainingPct: 0, exhausted: true };
+  if (usedPercent <= 0) return { remainingPct: 100, exhausted: false };
+  return { remainingPct: Math.max(1, Math.min(100, Math.round(100 - usedPercent))), exhausted: false };
+}
+function isWindowActive(win, nowMs) {
+  if (!win || !Number.isFinite(win.usedPercent)) return false;
+  if (nowMs !== void 0 && typeof win.resetsAt === "number" && Number.isFinite(win.resetsAt) && win.resetsAt <= nowMs) {
+    return false;
+  }
+  return true;
+}
+function toPoolSource(p) {
+  return {
+    ...p.session !== void 0 ? { session: p.session } : {},
+    ...p.weekly !== void 0 ? { weekly: p.weekly } : {},
+    ...p.monthly !== void 0 ? { monthly: p.monthly } : {},
+    ...p.label ? { poolLabel: p.label } : {}
+  };
+}
+function selectQuotaPool(agent, model, family, snapshot) {
+  const normAgent = normalizeQuotaAgentKey(agent);
+  const pools = snapshot.pools ?? [];
+  if (pools.length > 0) {
+    if (normAgent === "antigravity") {
+      const fam = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase();
+      const targetPoolId = fam === "gemini" ? "gemini" : "3p";
+      const matched = pools.find((p) => p.poolId === targetPoolId);
+      if (matched) return toPoolSource(matched);
+    } else if (normAgent === "claude") {
+      if (model.toLowerCase().includes("fable")) {
+        const fablePool = pools.find((p) => p.poolId === "fable");
+        if (fablePool) return toPoolSource(fablePool);
+      }
+    }
+  }
+  return {
+    ...snapshot.session !== void 0 ? { session: snapshot.session } : {},
+    ...snapshot.weekly !== void 0 ? { weekly: snapshot.weekly } : {},
+    ...snapshot.monthly !== void 0 ? { monthly: snapshot.monthly } : {}
+  };
+}
+function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) {
+  const normAgent = normalizeQuotaAgentKey(agent);
+  const snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok");
+  if (!snap) return void 0;
+  const source = selectQuotaPool(normAgent, model, family, snap);
+  const out = {};
+  let hasAny = false;
+  if (isWindowActive(source.session, nowMs)) {
+    const r = computeRemainingPctFromUsed(source.session.usedPercent);
+    out.sessionRemainingPct = r.remainingPct;
+    out.sessionExhausted = r.exhausted;
+    out.sessionResetsAt = source.session.resetsAt ?? null;
+    hasAny = true;
+  }
+  if (isWindowActive(source.weekly, nowMs)) {
+    const r = computeRemainingPctFromUsed(source.weekly.usedPercent);
+    out.weeklyRemainingPct = r.remainingPct;
+    out.weeklyExhausted = r.exhausted;
+    out.weeklyResetsAt = source.weekly.resetsAt ?? null;
+    hasAny = true;
+  }
+  if (isWindowActive(source.monthly, nowMs)) {
+    const r = computeRemainingPctFromUsed(source.monthly.usedPercent);
+    out.monthlyRemainingPct = r.remainingPct;
+    out.monthlyExhausted = r.exhausted;
+    out.monthlyResetsAt = source.monthly.resetsAt ?? null;
+    hasAny = true;
+  }
+  if (!hasAny) return void 0;
+  if (source.poolLabel) out.poolLabel = source.poolLabel;
+  return out;
+}
+function classifyModelQuota(quota, threshold) {
+  if (!quota) return { state: "healthy" };
+  const prefix = quota.poolLabel ? `${quota.poolLabel} ` : "";
+  if (quota.sessionExhausted || quota.sessionRemainingPct === 0) {
+    return { state: "exhausted", detail: `${prefix}5 \u5C0F\u65F6\u5DF2\u8017\u5C3D (0%)`, shortHint: "\u989D\u5EA6\u5DF2\u8017\u5C3D" };
+  }
+  if (quota.weeklyExhausted || quota.weeklyRemainingPct === 0) {
+    return { state: "exhausted", detail: `${prefix}\u5468\u989D\u5EA6\u5DF2\u8017\u5C3D (0%)`, shortHint: "\u989D\u5EA6\u5DF2\u8017\u5C3D" };
+  }
+  if (quota.monthlyExhausted || quota.monthlyRemainingPct === 0) {
+    return { state: "exhausted", detail: `${prefix}\u6708\u989D\u5EA6\u5DF2\u8017\u5C3D (0%)`, shortHint: "\u989D\u5EA6\u5DF2\u8017\u5C3D" };
+  }
+  const violations = [];
+  if (threshold.session > 0 && quota.sessionRemainingPct !== void 0 && quota.sessionRemainingPct < threshold.session) {
+    violations.push({ label: "5 \u5C0F\u65F6", shortLabel: "5 \u5C0F\u65F6\u5269", remaining: quota.sessionRemainingPct, limit: threshold.session });
+  }
+  if (threshold.weekly > 0 && quota.weeklyRemainingPct !== void 0 && quota.weeklyRemainingPct < threshold.weekly) {
+    violations.push({ label: "\u5468", shortLabel: "\u5468\u5269", remaining: quota.weeklyRemainingPct, limit: threshold.weekly });
+  }
+  if (violations.length === 0) return { state: "healthy" };
+  violations.sort((a, b) => a.remaining - b.remaining);
+  const worst = violations[0];
+  return {
+    state: "degraded",
+    detail: `${prefix}${worst.label}\u5269 ${worst.remaining}% < ${worst.limit}%`,
+    shortHint: `${worst.shortLabel} ${worst.remaining}%\uFF0C\u4F18\u5148\u8DF3\u8FC7`
+  };
+}
+
+// src/adapters/orca-cli/port.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+
+// src/adapters/orca-cli/receipt.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { createHash } from "node:crypto";
+var REQUIRED_IDS = ["runId", "taskId", "dispatchId"];
+var nonEmpty = (v) => typeof v === "string" && v.trim() !== "";
+var isPlainObject = (v) => {
+  if (v === null || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+var hasRequiredIds = (r) => r !== null && REQUIRED_IDS.every((k) => nonEmpty(r[k]));
+var isUnobservedTurnStart = (r) => r !== null && (r["turnStart"] === "unobserved" || r["stage"] === "turn_start_unobserved" || r["warning"] === "turn_start_unobserved");
+function classifyReceipt(input) {
+  const { exitCode, signal = null, timedOut = false, stdout = "", stderr = "" } = input;
+  const notes = [];
+  let receipt = null;
+  try {
+    const parsed = JSON.parse(stdout.trim());
+    if (isPlainObject(parsed)) receipt = parsed;
+    else notes.push("receipt is not a JSON object");
+  } catch {
+    notes.push(stdout.trim() ? "receipt is not valid JSON" : "receipt is empty");
+  }
+  const result = receipt && isPlainObject(receipt["result"]) ? receipt["result"] : null;
+  const state = typeof result?.["state"] === "string" ? result["state"] : void 0;
+  const unobserved = isUnobservedTurnStart(result);
+  if (receipt?.["ok"] === false && result === null && isPlainObject(receipt["error"])) return { status: "failed", notes, receipt, result };
+  if (state === "outcome_unknown" || state === "start_unknown") {
+    notes.push(`receipt state=${state}`);
+    if (unobserved) notes.push("turn start was not observed");
+    return { status: "unknown", notes, receipt, result };
+  }
+  if (result !== null && (state === "failed" || result["failedStage"] != null)) return { status: "failed", notes, receipt, result };
+  if (!timedOut && receipt?.["ok"] === true && state === "ready" && !unobserved && hasRequiredIds(result) && exitCode === 0 && !signal) {
+    const readyNotes = ["concise receipt state=ready with run/task/dispatch ids"];
+    if (nonEmpty(result["recoveredFrom"])) readyNotes.push("recovered_from_start_unknown");
+    return { status: "ready", notes: readyNotes, receipt, result };
+  }
+  if (unobserved) notes.push("turn start was not observed");
+  if (timedOut) notes.push("command timed out");
+  if (exitCode !== 0) notes.push(`exitCode=${String(exitCode)}`);
+  if (signal) notes.push(`signal=${signal}`);
+  if (stderr.trim()) notes.push(`stderr: ${stderr.trim().split(/\r?\n/).slice(-3).join("\n")}`);
+  return { status: "unknown", notes, receipt, result };
+}
+function isRecoverableStartUnknown(startOutcome) {
+  const receipt = startOutcome?.receipt ?? null;
+  const result = receipt && isPlainObject(receipt["result"]) ? receipt["result"] : null;
+  const proc = startOutcome?.process;
+  if (startOutcome?.timedOut || proc?.exit_code !== 0 || proc?.timed_out || proc?.signal != null || startOutcome?.classification?.status !== "unknown" || receipt?.["ok"] !== true || !hasRequiredIds(result) || result["failedStage"] != null || !nonEmpty(result["terminal"]) || result["terminal"].startsWith("orca_session_id:")) return null;
+  const state = result["state"];
+  if (state !== "outcome_unknown" && state !== "start_unknown" && !isUnobservedTurnStart(result)) return null;
+  return {
+    runId: result["runId"],
+    taskId: result["taskId"],
+    dispatchId: result["dispatchId"],
+    terminal: result["terminal"],
+    state: typeof state === "string" ? state : "start_unknown"
+  };
+}
+var buildWorkerStartArgs = (req) => [
+  "orchestration",
+  "worker-start",
+  "--environment",
+  req.environment ?? "local",
+  ...req.terminal ? ["--terminal", req.terminal] : [
+    "--worktree",
+    req.worktree ?? "current",
+    "--agent",
+    req.agent,
+    ...req.model ? ["--model", req.model] : [],
+    ...req.effort ? ["--effort", req.effort] : []
+  ],
+  ...req.taskId && req.retryOf ? ["--task", req.taskId, "--retry-of", req.retryOf] : ["--spec-file", req.specPath],
+  ...req.runId ? ["--run", req.runId] : [],
+  ...req.retryRequestId ? ["--retry-request", req.retryRequestId] : [],
+  ...req.keepOpen ?? true ? ["--keep-open"] : [],
+  ...req.fromTerminal ? ["--from", req.fromTerminal] : [],
+  "--json"
+];
+var buildWorkerReadArgs = (req) => [
+  "orchestration",
+  "worker-read",
+  "--environment",
+  req.environment ?? "local",
+  "--dispatch",
+  req.dispatchId,
+  "--json",
+  ...req.source ? ["--source", req.source] : [],
+  ...req.cursor !== void 0 ? ["--cursor", String(req.cursor)] : [],
+  ...req.limit !== void 0 ? ["--limit", String(req.limit)] : []
+];
+var buildCheckMessagesArgs = (req) => [
+  "orchestration",
+  "check",
+  ...req.environment ? ["--environment", req.environment] : [],
+  ...req.peek ? ["--peek"] : [],
+  "--run",
+  req.runId,
+  ...req.terminal ? ["--terminal", req.terminal] : [],
+  "--json"
+];
+var buildWorkerReleaseArgs = (req) => ["orchestration", "worker-release", "--environment", req.environment ?? "local", "--dispatch", req.dispatchId, "--json"];
+var buildWorkerStopArgs = (req) => ["orchestration", "worker-stop", "--environment", req.environment ?? "local", "--dispatch", req.dispatchId, "--json"];
+
+// src/adapters/orca-cli/port.ts
+var execFileAsync = promisify(execFile);
+var MAX_BUFFER = 16 * 1024 * 1024;
+function parseRawPayload(payload) {
+  if (!payload) return void 0;
+  if (typeof payload === "string") {
+    try {
+      const p = JSON.parse(payload);
+      return p && typeof p === "object" ? p : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  return typeof payload === "object" ? payload : void 0;
+}
+function parseOrcaInboxMessages(rawMessages) {
+  if (!Array.isArray(rawMessages)) return [];
+  const out = [];
+  for (const item of rawMessages) {
+    if (!item || typeof item !== "object") continue;
+    const m = item;
+    if (!m.id || !m.type) continue;
+    const payload = parseRawPayload(m.payload);
+    const options = Array.isArray(payload?.options) ? payload.options.filter((o) => typeof o === "string") : void 0;
+    const taskId = typeof payload?.taskId === "string" && payload.taskId.trim() ? payload.taskId.trim() : void 0;
+    const dispatchId = typeof payload?.dispatchId === "string" && payload.dispatchId.trim() ? payload.dispatchId.trim() : void 0;
+    out.push({
+      id: m.id,
+      type: m.type,
+      body: typeof m.body === "string" ? m.body : "",
+      ...m.from_handle ? { fromHandle: m.from_handle } : {},
+      ...m.subject ? { subject: m.subject } : {},
+      ...options ? { options } : {},
+      ...taskId ? { taskId } : {},
+      ...dispatchId ? { dispatchId } : {},
+      ...m.delivered_at !== void 0 ? { deliveredAt: m.delivered_at } : {}
+    });
+  }
+  return out;
+}
+var OrcaCliPort = class {
+  cliBin;
+  defaultCwd;
+  constructor(options = {}) {
+    this.cliBin = options.cliBin ?? resolveOrcaCliBin();
+    this.defaultCwd = options.defaultCwd;
+  }
+  async run(args, opts = {}) {
+    try {
+      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15e3 });
+      return { stdout, stderr, exitCode: 0, signal: null, timedOut: false };
+    } catch (err) {
+      const e = err;
+      return { stdout: typeof e.stdout === "string" ? e.stdout : "", stderr: typeof e.stderr === "string" ? e.stderr : "", exitCode: typeof e.code === "number" || typeof e.code === "string" ? e.code : 1, signal: e.signal ?? null, timedOut: e.code === "ETIMEDOUT" || e.killed === true };
+    }
+  }
+  runWithStdin(args, stdinBody, timeoutMs = 15e3) {
+    return new Promise((resolve6) => {
+      const child = spawn(this.cliBin, [...args], { shell: false, windowsHide: true, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] });
+      let stdout = "", stderr = "", timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+      }, timeoutMs);
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (c) => {
+        stdout += c;
+      });
+      child.stderr.on("data", (c) => {
+        stderr += c;
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve6({ stdout, stderr, exitCode: code, signal, timedOut });
+      });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolve6({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut });
+      });
+      child.stdin.end(stdinBody, "utf8");
+    });
+  }
+  parseMessageOutcome(res) {
+    try {
+      const p = JSON.parse(res.stdout.trim());
+      return { ok: Boolean(p.ok), ...p.result?.messageId ? { messageId: p.result.messageId } : {}, ...p.error?.message ? { errorMessage: p.error.message } : {} };
+    } catch {
+      return { ok: res.exitCode === 0, ...res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {} };
+    }
+  }
+  async runEnvelope(args, label, timeoutMs = 2e4) {
+    const res = await this.run(args, { timeoutMs });
+    if (!res.stdout.trim()) return { ok: false, errorMessage: res.stderr.trim() || `${label} exited with ${String(res.exitCode)}` };
+    try {
+      return { ok: true, parsed: JSON.parse(res.stdout.trim()) };
+    } catch (err) {
+      return { ok: false, errorMessage: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  async runJsonOk(args) {
+    const res = await this.run(args);
+    if (res.exitCode !== 0 || !res.stdout.trim()) return null;
+    try {
+      const p = JSON.parse(res.stdout.trim());
+      return p.ok && p.result ? p.result : null;
+    } catch {
+      return null;
+    }
+  }
+  async runParsedList(args, parse) {
+    const res = await this.run(args);
+    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+    try {
+      return parse(res.stdout);
+    } catch {
+      return [];
+    }
+  }
+  async version() {
+    const res = await this.run(["--version"], { timeoutMs: 1e4 });
+    return res.exitCode === 0 && res.stdout.trim() ? res.stdout.trim() : null;
+  }
+  listInstalledAgents(environment) {
+    return this.runParsedList(["agent", "installed", ...environment ? ["--environment", environment] : [], "--json"], parseInstalledAgents);
+  }
+  listModels(agent, environment) {
+    return this.runParsedList(["agent", "models", "--agent", agent, ...environment ? ["--environment", environment] : [], "--json"], (s) => parseAgentModels(agent, s));
+  }
+  listAgents(worktree = "current") {
+    return this.runParsedList(["agent", "list", "--worktree", worktree, "--json"], parseWorktreeAgents);
+  }
+  async listRateLimits() {
+    const res = await this.run(["account", "list", "--json"], { timeoutMs: 6e3 });
+    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+    try {
+      return parseOrcaRateLimits(res.stdout);
+    } catch {
+      return [];
+    }
+  }
+  async workerStart(req) {
+    const proc = await this.run(buildWorkerStartArgs(req), { ...req.cwd ? { cwd: req.cwd } : {}, timeoutMs: req.timeoutMs ?? 12e4 });
+    const classification = classifyReceipt(proc);
+    const rec = isRecoverableStartUnknown({ timedOut: proc.timedOut, classification, receipt: classification.receipt, process: { exit_code: proc.exitCode, timed_out: proc.timedOut, signal: proc.signal } });
+    const res = classification.result, rawErr = classification.receipt?.["error"], errObj = rawErr && typeof rawErr === "object" ? rawErr : null;
+    const str2 = (obj, key) => typeof obj?.[key] === "string" && obj[key].trim() ? obj[key].trim() : void 0;
+    const runId = rec?.runId ?? str2(res, "runId"), taskId = rec?.taskId ?? str2(res, "taskId"), dispatchId = rec?.dispatchId ?? str2(res, "dispatchId");
+    const terminal = rec?.terminal ?? str2(res, "terminal"), workspace = str2(res, "workspace"), state = rec?.state ?? str2(res, "state");
+    const errorCode = str2(errObj, "code"), errorMessage = str2(errObj, "message") ?? str2(res, "lastError") ?? (proc.stderr.trim() || void 0);
+    return {
+      status: classification.status,
+      recoverableStartUnknown: rec !== null,
+      ...runId ? { runId } : {},
+      ...taskId ? { taskId } : {},
+      ...dispatchId ? { dispatchId } : {},
+      ...terminal ? { terminal } : {},
+      ...workspace ? { workspace } : {},
+      ...state ? { state } : {},
+      ...typeof res?.["keptOpen"] === "boolean" ? { keptOpen: res["keptOpen"] } : {},
+      ...errorCode ? { errorCode } : {},
+      ...errorMessage ? { errorMessage } : {},
+      notes: classification.notes
+    };
+  }
+  async workerRead(req) {
+    const env = await this.runEnvelope(buildWorkerReadArgs(req), "worker-read");
+    if (!env.ok) return { ok: false, dispatchId: req.dispatchId, attention: [], errorMessage: env.errorMessage };
+    if (!env.parsed.ok || !env.parsed.result) return { ok: false, dispatchId: req.dispatchId, attention: [], errorMessage: env.parsed.error?.message ?? "worker-read returned ok=false" };
+    const r = env.parsed.result, stage = r.projection?.stage, workerState = stage?.worker ?? r.status?.worker;
+    return {
+      ok: true,
+      dispatchId: req.dispatchId,
+      ...workerState ? { workerState } : {},
+      ...stage?.dispatch ? { dispatchState: stage.dispatch } : {},
+      ...stage?.activity ? { activity: stage.activity } : {},
+      ...r.projection?.outcome !== void 0 ? { outcome: r.projection.outcome } : {},
+      ...r.status?.liveness ? { liveness: r.status.liveness } : {},
+      ...r.status?.terminal ? { terminalState: r.status.terminal } : {},
+      attention: Array.isArray(r.attention) ? r.attention.filter((x) => typeof x === "string") : [],
+      ...r.sourceIdentity !== void 0 ? { sourceIdentity: r.sourceIdentity } : {},
+      ...r.autoReleaseAt !== void 0 ? { autoReleaseAt: r.autoReleaseAt } : {}
+    };
+  }
+  async sendMessage(req) {
+    return this.parseMessageOutcome(await this.runWithStdin([
+      "orchestration",
+      "send",
+      "--to",
+      req.to,
+      "--type",
+      req.type,
+      "--body-file",
+      "-",
+      ...req.subject ? ["--subject", req.subject] : [],
+      ...req.fromTerminal ? ["--from", req.fromTerminal] : [],
+      ...req.taskId ? ["--task-id", req.taskId] : [],
+      ...req.dispatchId ? ["--dispatch-id", req.dispatchId] : [],
+      ...req.outcome ? ["--outcome", req.outcome] : [],
+      "--json"
+    ], req.body));
+  }
+  async readInbox(terminal) {
+    const r = await this.runJsonOk(["orchestration", "inbox", "--terminal", terminal, "--full", "--json"]);
+    return parseOrcaInboxMessages(r?.messages);
+  }
+  async checkMessages(req) {
+    const env = await this.runEnvelope(buildCheckMessagesArgs(req), "check");
+    if (!env.ok) return { ok: false, messages: [], errorMessage: env.errorMessage };
+    if (!env.parsed.ok || !env.parsed.result) return { ok: false, messages: [], errorMessage: env.parsed.error?.message ?? "check returned ok=false" };
+    return { ok: true, ...typeof env.parsed.result.deliveryId === "string" ? { deliveryId: env.parsed.result.deliveryId } : {}, messages: parseOrcaInboxMessages(env.parsed.result.messages) };
+  }
+  async workerRelease(req) {
+    const env = await this.runEnvelope(buildWorkerReleaseArgs(req), "worker-release");
+    if (!env.ok) return { ok: false, dispatchId: req.dispatchId, errorMessage: env.errorMessage };
+    const { parsed } = env;
+    return { ok: Boolean(parsed.ok), dispatchId: req.dispatchId, ...typeof parsed.result?.state === "string" ? { state: parsed.result.state } : {}, ...typeof parsed.result?.processAction === "string" ? { processAction: parsed.result.processAction } : {}, ...parsed.error?.message ? { errorMessage: parsed.error.message } : {} };
+  }
+  async workerStop(req) {
+    const env = await this.runEnvelope(buildWorkerStopArgs(req), "worker-stop");
+    if (!env.ok) return { ok: false, dispatchId: req.dispatchId, errorMessage: env.errorMessage };
+    const { parsed } = env;
+    return { ok: Boolean(parsed.ok), dispatchId: req.dispatchId, ...typeof parsed.result?.state === "string" ? { state: parsed.result.state } : {}, ...typeof parsed.result?.alreadySettled === "boolean" ? { alreadySettled: parsed.result.alreadySettled } : {}, ...typeof parsed.result?.processAction === "string" ? { processAction: parsed.result.processAction } : {}, ...parsed.error?.message ? { errorMessage: parsed.error.message } : {} };
+  }
+  async showTerminal(terminal) {
+    const r = await this.runJsonOk(["terminal", "show", "--terminal", terminal, "--json"]);
+    if (!r) return null;
+    const t = r.terminal ?? r, paneKey = t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : void 0;
+    return { handle: t.handle ?? terminal, ...t.tabId ? { tabId: t.tabId } : {}, ...t.leafId ? { leafId: t.leafId } : {}, ...paneKey ? { paneKey } : {}, ...t.worktreeId ? { worktreeId: t.worktreeId } : {}, status: t.orphaned === true || t.connected === false ? "closed" : t.status ?? "running" };
+  }
+  async closeTerminal(terminal, options) {
+    const outcome = this.parseMessageOutcome(await this.run(["terminal", "close", "--terminal", terminal, ...options?.tab !== false ? ["--tab"] : [], "--json"]));
+    return { ok: outcome.ok, handle: terminal, ...outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {} };
+  }
+};
+
+// src/adapters/orca-cli/index.ts
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir2()) {
+  const candidates = [];
+  const dataDir = process.env["ORCA_USER_DATA_PATH"];
+  if (dataDir) candidates.push(...platform === "win32" ? [join2(dataDir, "cli", "bin", "orca.exe"), join2(dataDir, "cli", "bin", "orca.cmd")] : [join2(dataDir, "cli", "bin", "orca")]);
+  if (platform === "darwin") {
+    candidates.push(join2(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join2(homeDir, ".local", "bin", "orca"));
+  } else if (platform === "win32") {
+    const appData = process.env["APPDATA"] ?? join2(homeDir, "AppData", "Roaming");
+    const localAppData = process.env["LOCALAPPDATA"] ?? join2(homeDir, "AppData", "Local");
+    candidates.push(join2(appData, "orca", "cli", "bin", "orca.exe"), join2(appData, "orca", "cli", "bin", "orca.cmd"), join2(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
+  } else {
+    candidates.push(join2(process.env["XDG_CONFIG_HOME"] ?? join2(homeDir, ".config"), "orca", "cli", "bin", "orca"), join2(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+  }
+  return candidates.find((p) => existsSync(p)) ?? "orca";
+}
+function defaultOrcaExec(args) {
+  const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
+  return res.status === 0 && res.stdout ? res.stdout.trim() : null;
+}
+function parseInstalledAgents(jsonRaw) {
+  const parsed = JSON.parse(jsonRaw);
+  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+  return parsed.result.agents.filter((a) => typeof a.id === "string" && typeof a.name === "string");
+}
+var SUPPORTED_EFFORT_VALUES = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
+function parseAgentModels(agentId, jsonRaw) {
+  const parsed = JSON.parse(jsonRaw);
+  if (!parsed.ok || !Array.isArray(parsed.result?.models)) return [];
+  const entries = [];
+  for (const m of parsed.result.models) {
+    const id = m.id ?? m.resolvedModel;
+    if (!id || id === "default" || id.split("/").includes("group")) continue;
+    const efforts = Array.isArray(m.efforts) ? Array.from(new Set(m.efforts.map((e) => e && typeof e === "object" ? e.value : void 0).filter((v) => typeof v === "string" && SUPPORTED_EFFORT_VALUES.has(v)))) : void 0;
+    entries.push({ agent: agentId, model: id, family: inferModelFamily(id), ...efforts !== void 0 ? { efforts } : {} });
+  }
+  return entries;
+}
+function listInstalledOrcaAgents(environment, execFn = defaultOrcaExec) {
+  const raw = execFn(["agent", "installed", ...environment ? ["--environment", environment] : [], "--json"]);
+  if (!raw) return [];
+  try {
+    return parseInstalledAgents(raw);
+  } catch {
+    return [];
+  }
+}
+function parseWorktreeAgents(jsonRaw) {
+  try {
+    const parsed = JSON.parse(jsonRaw);
+    if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+    const out = [];
+    for (const a of parsed.result.agents) {
+      if (typeof a["agent"] !== "string" || !a["agent"].trim()) continue;
+      const item = { agent: a["agent"] };
+      for (const k of ["model", "state", "paneKey", "title", "orcaSessionId", "sessionId"]) if (typeof a[k] === "string") item[k] = a[k];
+      out.push(item);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+var RATE_LIMIT_PROVIDER_ALIASES = {
+  opencodego: "opencode",
+  "opencode-go": "opencode"
+};
+function normalizeRateLimitAgentId(key, providerField) {
+  const raw = (providerField?.trim() || key.trim()).toLowerCase();
+  return RATE_LIMIT_PROVIDER_ALIASES[raw] ?? raw;
+}
+function parseQuotaWindow(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw;
+  if (typeof o["usedPercent"] !== "number" || !Number.isFinite(o["usedPercent"])) return null;
+  const { remainingPct } = computeRemainingPctFromUsed(o["usedPercent"]);
+  return {
+    remainingPct,
+    usedPercent: o["usedPercent"],
+    ...typeof o["windowMinutes"] === "number" && Number.isFinite(o["windowMinutes"]) ? { windowMinutes: o["windowMinutes"] } : {},
+    ...typeof o["resetsAt"] === "number" && Number.isFinite(o["resetsAt"]) ? { resetsAt: o["resetsAt"] } : { resetsAt: null }
+  };
+}
+function parseAntigravityBuckets(bucketsRaw) {
+  if (!Array.isArray(bucketsRaw)) return [];
+  const byPool = /* @__PURE__ */ new Map();
+  for (const item of bucketsRaw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const b = item;
+    const win = parseQuotaWindow(b);
+    if (!win) continue;
+    const id = typeof b["id"] === "string" ? b["id"].toLowerCase() : "";
+    const group = typeof b["group"] === "string" ? b["group"].toLowerCase() : "";
+    const isGemini = id.startsWith("gemini-") || group.includes("gemini");
+    const is3p = id.startsWith("3p-") || group.includes("claude") || group.includes("gpt");
+    const poolId = isGemini ? "gemini" : is3p ? "3p" : null;
+    if (!poolId) continue;
+    const entry = byPool.get(poolId) ?? { label: poolId === "gemini" ? "Gemini" : "Claude/GPT", session: null, weekly: null };
+    const wm = win.windowMinutes;
+    const isWeekly = id.includes("weekly") || typeof wm === "number" && wm >= 24 * 60;
+    const isSession = id.includes("5h") || id.includes("session") || typeof wm === "number" && wm > 0 && wm < 24 * 60;
+    if (isWeekly) entry.weekly = win;
+    else if (isSession) entry.session = win;
+    byPool.set(poolId, entry);
+  }
+  const order = ["gemini", "3p"];
+  return [...byPool.entries()].sort((a, b) => (order.indexOf(a[0]) === -1 ? 99 : order.indexOf(a[0])) - (order.indexOf(b[0]) === -1 ? 99 : order.indexOf(b[0]))).map(([poolId, v]) => ({ poolId, label: v.label, session: v.session, weekly: v.weekly }));
+}
+function parseOrcaRateLimits(jsonRaw) {
+  try {
+    const parsed = JSON.parse(jsonRaw);
+    if (!parsed.ok || !parsed.result?.rateLimits || typeof parsed.result.rateLimits !== "object") return [];
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const [key, value] of Object.entries(parsed.result.rateLimits)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const entry = value;
+      if (typeof entry["provider"] !== "string" && typeof entry["status"] !== "string") continue;
+      const agent = normalizeRateLimitAgentId(key, typeof entry["provider"] === "string" ? entry["provider"] : void 0);
+      if (!agent || seen.has(agent)) continue;
+      seen.add(agent);
+      const rawStatus = entry["status"];
+      const status = rawStatus === "ok" ? "ok" : rawStatus === "error" ? "error" : "unavailable";
+      const session = parseQuotaWindow(entry["session"]);
+      const weekly = parseQuotaWindow(entry["weekly"]);
+      const monthly = parseQuotaWindow(entry["monthly"]);
+      const updatedAt = typeof entry["updatedAt"] === "number" && Number.isFinite(entry["updatedAt"]) ? entry["updatedAt"] : null;
+      let pools;
+      if (agent === "antigravity") {
+        const parsedPools = parseAntigravityBuckets(entry["buckets"]);
+        if (parsedPools.length > 0) pools = parsedPools;
+      } else if (agent === "claude") {
+        const fableWeekly = parseQuotaWindow(entry["fableWeekly"]);
+        if (fableWeekly) {
+          const effWeekly = weekly && weekly.usedPercent > fableWeekly.usedPercent ? weekly : fableWeekly;
+          pools = [{ poolId: "fable", label: "Fable", session, weekly: effWeekly }];
+        }
+      }
+      out.push({
+        agent,
+        status,
+        session,
+        weekly,
+        monthly,
+        ...pools ? { pools } : {},
+        updatedAt
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 // src/kernel/guidance.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
@@ -9752,10 +10430,10 @@ function buildGuidanceHookCommand(client, event, platform, launcher) {
 var isActiveOwlgateHookCommand = (cmd) => typeof cmd === "string" && OWLGATE_REMIND_MARKER_RE.test(cmd);
 var isRemovedOwlgateHookCommand = (cmd) => typeof cmd === "string" && cmd.includes(OWLGATE_REMOVED_MARKER);
 var isAnyOwlgateHookCommand = (cmd) => isActiveOwlgateHookCommand(cmd) || isRemovedOwlgateHookCommand(cmd);
-var isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isPlainObject2 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var cloneJson = (v) => JSON.parse(JSON.stringify(v));
-var isOwlgateHandler = (h, pred) => isPlainObject(h) && pred(h["command"]);
-var groupHas = (g, pred) => isPlainObject(g) && Array.isArray(g["hooks"]) && g["hooks"].some((h) => isOwlgateHandler(h, pred));
+var isOwlgateHandler = (h, pred) => isPlainObject2(h) && pred(h["command"]);
+var groupHas = (g, pred) => isPlainObject2(g) && Array.isArray(g["hooks"]) && g["hooks"].some((h) => isOwlgateHandler(h, pred));
 var makeCommandHandler = (client, event, platform, extra) => ({
   type: "command",
   command: buildGuidanceHookCommand(client, event, platform, extra?.launcher),
@@ -9763,30 +10441,30 @@ var makeCommandHandler = (client, event, platform, extra) => ({
   ...extra?.statusMessage ? { statusMessage: extra.statusMessage } : {}
 });
 function inspectAntigravityHooks(raw) {
-  const entry = isPlainObject(raw) ? raw[OWLGATE_GUIDANCE_HOOK_KEY] : null;
-  if (!isPlainObject(entry) || entry["enabled"] === false) return { installed: false };
+  const entry = isPlainObject2(raw) ? raw[OWLGATE_GUIDANCE_HOOK_KEY] : null;
+  if (!isPlainObject2(entry) || entry["enabled"] === false) return { installed: false };
   const has = (v) => Array.isArray(v) && v.some((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand));
   return { installed: has(entry["SessionStart"]) && has(entry["PreInvocation"]) };
 }
 function mergeAntigravityHooks(raw, platform) {
-  const next = isPlainObject(raw) ? cloneJson(raw) : {};
+  const next = isPlainObject2(raw) ? cloneJson(raw) : {};
   next[OWLGATE_GUIDANCE_HOOK_KEY] = { SessionStart: [makeCommandHandler("agy", "session_start", platform)], PreInvocation: [makeCommandHandler("agy", "turn_start", platform)] };
   return next;
 }
 function removeAntigravityHooks(raw) {
-  if (!isPlainObject(raw)) return { next: {}, changed: false };
+  if (!isPlainObject2(raw)) return { next: {}, changed: false };
   const next = cloneJson(raw);
   if (!(OWLGATE_GUIDANCE_HOOK_KEY in next)) return { next, changed: false };
   delete next[OWLGATE_GUIDANCE_HOOK_KEY];
   return { next, changed: true };
 }
 function inspectClaudeSettingsHooks(raw) {
-  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { installed: false };
+  if (!isPlainObject2(raw) || !isPlainObject2(raw["hooks"])) return { installed: false };
   const hooksObj = raw["hooks"];
   return { installed: HOOK_EVENT_SPECS.every((s) => Array.isArray(hooksObj[s.eventKey]) && hooksObj[s.eventKey].some((g) => groupHas(g, isActiveOwlgateHookCommand))) };
 }
 function mergeClaudeSettingsHooks(raw, platform) {
-  const next = isPlainObject(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
+  const next = isPlainObject2(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject2(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of HOOK_EVENT_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [];
     const newHandler = makeCommandHandler("claude", spec.event, platform);
@@ -9811,7 +10489,7 @@ function mergeClaudeSettingsHooks(raw, platform) {
   return next;
 }
 function removeClaudeSettingsHooks(raw) {
-  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: false };
+  if (!isPlainObject2(raw) || !isPlainObject2(raw["hooks"])) return { next: isPlainObject2(raw) ? cloneJson(raw) : {}, changed: false };
   const next = cloneJson(raw), hooksObj = next["hooks"];
   let changed = false;
   for (const spec of HOOK_EVENT_SPECS) {
@@ -9819,7 +10497,7 @@ function removeClaudeSettingsHooks(raw) {
     if (!Array.isArray(groups)) continue;
     const filtered = [];
     for (const group of groups) {
-      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) {
+      if (!isPlainObject2(group) || !Array.isArray(group["hooks"])) {
         filtered.push(group);
         continue;
       }
@@ -9836,7 +10514,7 @@ function removeClaudeSettingsHooks(raw) {
 }
 function sortKeysDeep(v) {
   if (Array.isArray(v)) return v.map(sortKeysDeep);
-  if (!isPlainObject(v)) return v;
+  if (!isPlainObject2(v)) return v;
   const out = {};
   for (const k of Object.keys(v).sort()) out[k] = sortKeysDeep(v[k]);
   return out;
@@ -9855,7 +10533,7 @@ function codexHookIdentity(trustEvent, group, handler) {
   }));
 }
 function inspectCodexHooks(raw) {
-  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { installed: false, slots: [] };
+  if (!isPlainObject2(raw) || !isPlainObject2(raw["hooks"])) return { installed: false, slots: [] };
   const hooksObj = raw["hooks"], slots = [];
   let matchedEvents = 0;
   for (const spec of HOOK_EVENT_SPECS) {
@@ -9863,7 +10541,7 @@ function inspectCodexHooks(raw) {
     if (!Array.isArray(groups)) continue;
     let found = false;
     groups.forEach((g, groupIdx) => {
-      if (!isPlainObject(g) || !Array.isArray(g["hooks"])) return;
+      if (!isPlainObject2(g) || !Array.isArray(g["hooks"])) return;
       g["hooks"].forEach((h, hookIdx) => {
         if (isOwlgateHandler(h, isActiveOwlgateHookCommand)) {
           slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, g, h) });
@@ -9876,7 +10554,7 @@ function inspectCodexHooks(raw) {
   return { installed: matchedEvents === HOOK_EVENT_SPECS.length, slots };
 }
 function mergeCodexHooksWithSlots(raw, platform, launcher) {
-  const slots = [], next = isPlainObject(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
+  const slots = [], next = isPlainObject2(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject2(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of HOOK_EVENT_SPECS) {
     const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [];
     const newHandler = makeCommandHandler("codex", spec.event, platform, { launcher, statusMessage: "OwlGate guidance" });
@@ -9907,7 +10585,7 @@ function mergeCodexHooksWithSlots(raw, platform, launcher) {
   return { next, slots };
 }
 function removeCodexHooks(raw, platform) {
-  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: false, preservedInertSlots: 0 };
+  if (!isPlainObject2(raw) || !isPlainObject2(raw["hooks"])) return { next: isPlainObject2(raw) ? cloneJson(raw) : {}, changed: false, preservedInertSlots: 0 };
   const next = cloneJson(raw), hooksObj = next["hooks"];
   let changed = false, preservedInertSlots = 0;
   const inertHandler = { type: "command", command: platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX, timeout: 1, statusMessage: "OwlGate guidance (removed)" };
@@ -9917,7 +10595,7 @@ function removeCodexHooks(raw, platform) {
     const arr = [...groups];
     for (let i = 0; i < arr.length; i++) {
       const group = arr[i];
-      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) continue;
+      if (!isPlainObject2(group) || !Array.isArray(group["hooks"])) continue;
       let mutated = false;
       const updated = group["hooks"].map((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand) ? (changed = mutated = true, { ...inertHandler }) : h);
       if (updated.some((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand))) {
@@ -9928,12 +10606,12 @@ function removeCodexHooks(raw, platform) {
       }
       if (mutated) arr[i] = { ...group, hooks: updated };
     }
-    const isInertOnly = (g) => isPlainObject(g) && Array.isArray(g["hooks"]) && g["hooks"].length > 0 && g["hooks"].every((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
+    const isInertOnly = (g) => isPlainObject2(g) && Array.isArray(g["hooks"]) && g["hooks"].length > 0 && g["hooks"].every((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
     while (arr.length > 0 && isInertOnly(arr[arr.length - 1])) {
       arr.pop();
       changed = true;
     }
-    for (const g of arr) if (isPlainObject(g) && Array.isArray(g["hooks"])) {
+    for (const g of arr) if (isPlainObject2(g) && Array.isArray(g["hooks"])) {
       for (const h of g["hooks"]) if (isOwlgateHandler(h, isRemovedOwlgateHookCommand)) preservedInertSlots += 1;
     }
     if (arr.length === 0) delete hooksObj[spec.eventKey];
@@ -10003,7 +10681,7 @@ var guidanceActionMessage = (label, receipt, warnings) => {
   return detail ? `${label}\uFF08${detail}\uFF09` : label;
 };
 function parseCodexTrustReceipt(raw) {
-  if (!isPlainObject(raw)) return null;
+  if (!isPlainObject2(raw)) return null;
   const state = raw["state"];
   if (state !== "skipped" && state !== "unchanged" && state !== "granted" && state !== "unconfirmed") return null;
   const strs = (v) => Array.isArray(v) && v.every((x) => typeof x === "string") ? v : null;
@@ -10392,11 +11070,12 @@ function validate10(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateOwlGatePolicyOverlay = validate12;
-var schema15 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
+var schema15 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "quota": { "type": "object", "additionalProperties": false, "properties": { "agents": { "type": "object", "propertyNames": { "pattern": "^[a-z0-9_-]+$" }, "additionalProperties": { "$ref": "#/definitions/OverlayAgentQuotaRule" } } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayAgentQuotaRule": { "type": "object", "additionalProperties": false, "properties": { "session": { "type": "integer", "minimum": 0, "maximum": 100 }, "weekly": { "type": "integer", "minimum": 0, "maximum": 100 } } }, "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
 var schema16 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
-var schema20 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
-var schema21 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
-var pattern0 = new RegExp("^(>=|<=|==|>|<)\\s*\\d+$", "u");
+var pattern0 = new RegExp("^[a-z0-9_-]+$", "u");
+var schema21 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
+var schema22 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
+var pattern1 = new RegExp("^(>=|<=|==|>|<)\\s*\\d+$", "u");
 function validate14(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -10528,7 +11207,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
         if (data0.lines_changed !== void 0) {
           let data4 = data0.lines_changed;
           if (typeof data4 === "string") {
-            if (!pattern0.test(data4)) {
+            if (!pattern1.test(data4)) {
               const err11 = { instancePath: instancePath + "/when/lines_changed", schemaPath: "#/definitions/OverlayRuleCondition/properties/lines_changed/pattern", keyword: "pattern", params: { pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, message: 'must match pattern "^(>=|<=|==|>|<)\\s*\\d+$"' };
               if (vErrors === null) {
                 vErrors = [err11];
@@ -10559,7 +11238,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
-            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/OverlayRuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema20.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/OverlayRuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema21.properties.risk.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err14];
             } else {
@@ -10580,7 +11259,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
-            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/OverlayRuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema20.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/OverlayRuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema21.properties.event.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err16];
             } else {
@@ -10634,7 +11313,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
-            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema21.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema22.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err21];
             } else {
@@ -10655,7 +11334,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema21.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema22.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err23];
             } else {
@@ -10708,7 +11387,7 @@ function validate14(data, { instancePath = "", parentData, parentDataProperty, r
   validate14.errors = vErrors;
   return errors === 0;
 }
-var schema22 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } };
+var schema23 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } };
 function validate16(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -10745,7 +11424,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.default !== void 0) {
       let data0 = data.default;
       if (!(data0 === null || data0 === true)) {
-        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema22.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema23.properties.default.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err3];
         } else {
@@ -10789,7 +11468,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
-            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema21.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema22.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -10810,7 +11489,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
-            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema21.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema22.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -10921,7 +11600,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      if (!(key0 === "version" || key0 === "enforce" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "oracle" || key0 === "rules")) {
+      if (!(key0 === "version" || key0 === "enforce" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "oracle" || key0 === "quota" || key0 === "rules")) {
         const err0 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err0];
@@ -11493,41 +12172,190 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
     }
-    if (data.rules !== void 0) {
-      let data26 = data.rules;
-      if (Array.isArray(data26)) {
-        if (data26.length < 1) {
-          const err51 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
-          if (vErrors === null) {
-            vErrors = [err51];
+    if (data.quota !== void 0) {
+      let data26 = data.quota;
+      if (data26 && typeof data26 == "object" && !Array.isArray(data26)) {
+        for (const key7 in data26) {
+          if (!(key7 === "agents")) {
+            const err51 = { instancePath: instancePath + "/quota", schemaPath: "#/properties/quota/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key7 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err51];
+            } else {
+              vErrors.push(err51);
+            }
+            errors++;
+          }
+        }
+        if (data26.agents !== void 0) {
+          let data27 = data26.agents;
+          if (data27 && typeof data27 == "object" && !Array.isArray(data27)) {
+            for (const key8 in data27) {
+              const _errs66 = errors;
+              if (typeof key8 === "string") {
+                if (!pattern0.test(key8)) {
+                  const err52 = { instancePath: instancePath + "/quota/agents", schemaPath: "#/properties/quota/properties/agents/propertyNames/pattern", keyword: "pattern", params: { pattern: "^[a-z0-9_-]+$" }, message: 'must match pattern "^[a-z0-9_-]+$"', propertyName: key8 };
+                  if (vErrors === null) {
+                    vErrors = [err52];
+                  } else {
+                    vErrors.push(err52);
+                  }
+                  errors++;
+                }
+              }
+              var valid14 = _errs66 === errors;
+              if (!valid14) {
+                const err53 = { instancePath: instancePath + "/quota/agents", schemaPath: "#/properties/quota/properties/agents/propertyNames", keyword: "propertyNames", params: { propertyName: key8 }, message: "property name must be valid" };
+                if (vErrors === null) {
+                  vErrors = [err53];
+                } else {
+                  vErrors.push(err53);
+                }
+                errors++;
+              }
+            }
+            for (const key9 in data27) {
+              let data28 = data27[key9];
+              if (data28 && typeof data28 == "object" && !Array.isArray(data28)) {
+                for (const key10 in data28) {
+                  if (!(key10 === "session" || key10 === "weekly")) {
+                    const err54 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/OverlayAgentQuotaRule/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key10 }, message: "must NOT have additional properties" };
+                    if (vErrors === null) {
+                      vErrors = [err54];
+                    } else {
+                      vErrors.push(err54);
+                    }
+                    errors++;
+                  }
+                }
+                if (data28.session !== void 0) {
+                  let data29 = data28.session;
+                  if (!(typeof data29 == "number" && (!(data29 % 1) && !isNaN(data29)) && isFinite(data29))) {
+                    const err55 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/session", schemaPath: "#/definitions/OverlayAgentQuotaRule/properties/session/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+                    if (vErrors === null) {
+                      vErrors = [err55];
+                    } else {
+                      vErrors.push(err55);
+                    }
+                    errors++;
+                  }
+                  if (typeof data29 == "number" && isFinite(data29)) {
+                    if (data29 > 100 || isNaN(data29)) {
+                      const err56 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/session", schemaPath: "#/definitions/OverlayAgentQuotaRule/properties/session/maximum", keyword: "maximum", params: { comparison: "<=", limit: 100 }, message: "must be <= 100" };
+                      if (vErrors === null) {
+                        vErrors = [err56];
+                      } else {
+                        vErrors.push(err56);
+                      }
+                      errors++;
+                    }
+                    if (data29 < 0 || isNaN(data29)) {
+                      const err57 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/session", schemaPath: "#/definitions/OverlayAgentQuotaRule/properties/session/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" };
+                      if (vErrors === null) {
+                        vErrors = [err57];
+                      } else {
+                        vErrors.push(err57);
+                      }
+                      errors++;
+                    }
+                  }
+                }
+                if (data28.weekly !== void 0) {
+                  let data30 = data28.weekly;
+                  if (!(typeof data30 == "number" && (!(data30 % 1) && !isNaN(data30)) && isFinite(data30))) {
+                    const err58 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/weekly", schemaPath: "#/definitions/OverlayAgentQuotaRule/properties/weekly/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+                    if (vErrors === null) {
+                      vErrors = [err58];
+                    } else {
+                      vErrors.push(err58);
+                    }
+                    errors++;
+                  }
+                  if (typeof data30 == "number" && isFinite(data30)) {
+                    if (data30 > 100 || isNaN(data30)) {
+                      const err59 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/weekly", schemaPath: "#/definitions/OverlayAgentQuotaRule/properties/weekly/maximum", keyword: "maximum", params: { comparison: "<=", limit: 100 }, message: "must be <= 100" };
+                      if (vErrors === null) {
+                        vErrors = [err59];
+                      } else {
+                        vErrors.push(err59);
+                      }
+                      errors++;
+                    }
+                    if (data30 < 0 || isNaN(data30)) {
+                      const err60 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/weekly", schemaPath: "#/definitions/OverlayAgentQuotaRule/properties/weekly/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" };
+                      if (vErrors === null) {
+                        vErrors = [err60];
+                      } else {
+                        vErrors.push(err60);
+                      }
+                      errors++;
+                    }
+                  }
+                }
+              } else {
+                const err61 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/OverlayAgentQuotaRule/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                if (vErrors === null) {
+                  vErrors = [err61];
+                } else {
+                  vErrors.push(err61);
+                }
+                errors++;
+              }
+            }
           } else {
-            vErrors.push(err51);
+            const err62 = { instancePath: instancePath + "/quota/agents", schemaPath: "#/properties/quota/properties/agents/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            if (vErrors === null) {
+              vErrors = [err62];
+            } else {
+              vErrors.push(err62);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err63 = { instancePath: instancePath + "/quota", schemaPath: "#/properties/quota/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err63];
+        } else {
+          vErrors.push(err63);
+        }
+        errors++;
+      }
+    }
+    if (data.rules !== void 0) {
+      let data31 = data.rules;
+      if (Array.isArray(data31)) {
+        if (data31.length < 1) {
+          const err64 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+          if (vErrors === null) {
+            vErrors = [err64];
+          } else {
+            vErrors.push(err64);
           }
           errors++;
         }
-        const len2 = data26.length;
+        const len2 = data31.length;
         for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate13(data26[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data26, parentDataProperty: i2, rootData })) {
+          if (!validate13(data31[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data31, parentDataProperty: i2, rootData })) {
             vErrors = vErrors === null ? validate13.errors : vErrors.concat(validate13.errors);
             errors = vErrors.length;
           }
         }
       } else {
-        const err52 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err65 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err52];
+          vErrors = [err65];
         } else {
-          vErrors.push(err52);
+          vErrors.push(err65);
         }
         errors++;
       }
     }
   } else {
-    const err53 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err66 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err53];
+      vErrors = [err66];
     } else {
-      vErrors.push(err53);
+      vErrors.push(err66);
     }
     errors++;
   }
@@ -11535,10 +12363,10 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateOwlGatePolicy = validate19;
-var schema24 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
-var schema25 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
-var schema29 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
-var schema30 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
+var schema25 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "enforce": { "type": "boolean" }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "quota": { "type": "object", "additionalProperties": false, "properties": { "agents": { "type": "object", "propertyNames": { "pattern": "^[a-z0-9_-]+$" }, "additionalProperties": { "$ref": "#/definitions/AgentQuotaRule" } } } }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "AgentQuotaRule": { "type": "object", "additionalProperties": false, "properties": { "session": { "type": "integer", "minimum": 0, "maximum": 100 }, "weekly": { "type": "integer", "minimum": 0, "maximum": 100 } } }, "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
+var schema26 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
+var schema31 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
+var schema32 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
 function validate21(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -11670,7 +12498,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
         if (data0.lines_changed !== void 0) {
           let data4 = data0.lines_changed;
           if (typeof data4 === "string") {
-            if (!pattern0.test(data4)) {
+            if (!pattern1.test(data4)) {
               const err11 = { instancePath: instancePath + "/when/lines_changed", schemaPath: "#/definitions/RuleCondition/properties/lines_changed/pattern", keyword: "pattern", params: { pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, message: 'must match pattern "^(>=|<=|==|>|<)\\s*\\d+$"' };
               if (vErrors === null) {
                 vErrors = [err11];
@@ -11701,7 +12529,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
-            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema29.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema31.properties.risk.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err14];
             } else {
@@ -11722,7 +12550,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
-            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema29.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema31.properties.event.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err16];
             } else {
@@ -11776,7 +12604,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
-            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema30.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema32.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err21];
             } else {
@@ -11797,7 +12625,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema30.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema32.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err23];
             } else {
@@ -11850,7 +12678,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
   validate21.errors = vErrors;
   return errors === 0;
 }
-var schema31 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
+var schema33 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
 function validate23(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -11887,7 +12715,7 @@ function validate23(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.default !== void 0) {
       let data0 = data.default;
       if (!(data0 === null || data0 === true)) {
-        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema31.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema33.properties.default.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err3];
         } else {
@@ -11931,7 +12759,7 @@ function validate23(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
-            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema30.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema32.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -11952,7 +12780,7 @@ function validate23(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
-            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema30.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema32.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -12090,7 +12918,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "version" || key0 === "enforce" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "oracle" || key0 === "rules")) {
+      if (!(key0 === "version" || key0 === "enforce" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "oracle" || key0 === "quota" || key0 === "rules")) {
         const err3 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err3];
@@ -12148,7 +12976,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "prefer_cross" || data3 === "require_cross" || data3 === "any")) {
-            const err8 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/enum", keyword: "enum", params: { allowedValues: schema24.properties.cross_family.properties.reviewer.enum }, message: "must be equal to one of the allowed values" };
+            const err8 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/enum", keyword: "enum", params: { allowedValues: schema25.properties.cross_family.properties.reviewer.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err8];
             } else {
@@ -12169,7 +12997,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data4 === "prefer_cross" || data4 === "require_cross" || data4 === "any")) {
-            const err10 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/enum", keyword: "enum", params: { allowedValues: schema24.properties.cross_family.properties.oracle.enum }, message: "must be equal to one of the allowed values" };
+            const err10 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/enum", keyword: "enum", params: { allowedValues: schema25.properties.cross_family.properties.oracle.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err10];
             } else {
@@ -12312,7 +13140,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                   if (!(data10 === "low" || data10 === "medium" || data10 === "high" || data10 === "xhigh")) {
-                    const err23 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema25.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    const err23 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema26.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                     if (vErrors === null) {
                       vErrors = [err23];
                     } else {
@@ -12444,7 +13272,7 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                   if (!(data16 === "low" || data16 === "medium" || data16 === "high" || data16 === "xhigh")) {
-                    const err35 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema25.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    const err35 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema26.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                     if (vErrors === null) {
                       vErrors = [err35];
                     } else {
@@ -12680,48 +13508,197 @@ function validate19(data, { instancePath = "", parentData, parentDataProperty, r
         errors++;
       }
     }
-    if (data.rules !== void 0) {
-      let data26 = data.rules;
-      if (Array.isArray(data26)) {
-        if (data26.length < 1) {
-          const err56 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
-          if (vErrors === null) {
-            vErrors = [err56];
+    if (data.quota !== void 0) {
+      let data26 = data.quota;
+      if (data26 && typeof data26 == "object" && !Array.isArray(data26)) {
+        for (const key7 in data26) {
+          if (!(key7 === "agents")) {
+            const err56 = { instancePath: instancePath + "/quota", schemaPath: "#/properties/quota/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key7 }, message: "must NOT have additional properties" };
+            if (vErrors === null) {
+              vErrors = [err56];
+            } else {
+              vErrors.push(err56);
+            }
+            errors++;
+          }
+        }
+        if (data26.agents !== void 0) {
+          let data27 = data26.agents;
+          if (data27 && typeof data27 == "object" && !Array.isArray(data27)) {
+            for (const key8 in data27) {
+              const _errs66 = errors;
+              if (typeof key8 === "string") {
+                if (!pattern0.test(key8)) {
+                  const err57 = { instancePath: instancePath + "/quota/agents", schemaPath: "#/properties/quota/properties/agents/propertyNames/pattern", keyword: "pattern", params: { pattern: "^[a-z0-9_-]+$" }, message: 'must match pattern "^[a-z0-9_-]+$"', propertyName: key8 };
+                  if (vErrors === null) {
+                    vErrors = [err57];
+                  } else {
+                    vErrors.push(err57);
+                  }
+                  errors++;
+                }
+              }
+              var valid14 = _errs66 === errors;
+              if (!valid14) {
+                const err58 = { instancePath: instancePath + "/quota/agents", schemaPath: "#/properties/quota/properties/agents/propertyNames", keyword: "propertyNames", params: { propertyName: key8 }, message: "property name must be valid" };
+                if (vErrors === null) {
+                  vErrors = [err58];
+                } else {
+                  vErrors.push(err58);
+                }
+                errors++;
+              }
+            }
+            for (const key9 in data27) {
+              let data28 = data27[key9];
+              if (data28 && typeof data28 == "object" && !Array.isArray(data28)) {
+                for (const key10 in data28) {
+                  if (!(key10 === "session" || key10 === "weekly")) {
+                    const err59 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/AgentQuotaRule/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key10 }, message: "must NOT have additional properties" };
+                    if (vErrors === null) {
+                      vErrors = [err59];
+                    } else {
+                      vErrors.push(err59);
+                    }
+                    errors++;
+                  }
+                }
+                if (data28.session !== void 0) {
+                  let data29 = data28.session;
+                  if (!(typeof data29 == "number" && (!(data29 % 1) && !isNaN(data29)) && isFinite(data29))) {
+                    const err60 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/session", schemaPath: "#/definitions/AgentQuotaRule/properties/session/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+                    if (vErrors === null) {
+                      vErrors = [err60];
+                    } else {
+                      vErrors.push(err60);
+                    }
+                    errors++;
+                  }
+                  if (typeof data29 == "number" && isFinite(data29)) {
+                    if (data29 > 100 || isNaN(data29)) {
+                      const err61 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/session", schemaPath: "#/definitions/AgentQuotaRule/properties/session/maximum", keyword: "maximum", params: { comparison: "<=", limit: 100 }, message: "must be <= 100" };
+                      if (vErrors === null) {
+                        vErrors = [err61];
+                      } else {
+                        vErrors.push(err61);
+                      }
+                      errors++;
+                    }
+                    if (data29 < 0 || isNaN(data29)) {
+                      const err62 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/session", schemaPath: "#/definitions/AgentQuotaRule/properties/session/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" };
+                      if (vErrors === null) {
+                        vErrors = [err62];
+                      } else {
+                        vErrors.push(err62);
+                      }
+                      errors++;
+                    }
+                  }
+                }
+                if (data28.weekly !== void 0) {
+                  let data30 = data28.weekly;
+                  if (!(typeof data30 == "number" && (!(data30 % 1) && !isNaN(data30)) && isFinite(data30))) {
+                    const err63 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/weekly", schemaPath: "#/definitions/AgentQuotaRule/properties/weekly/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+                    if (vErrors === null) {
+                      vErrors = [err63];
+                    } else {
+                      vErrors.push(err63);
+                    }
+                    errors++;
+                  }
+                  if (typeof data30 == "number" && isFinite(data30)) {
+                    if (data30 > 100 || isNaN(data30)) {
+                      const err64 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/weekly", schemaPath: "#/definitions/AgentQuotaRule/properties/weekly/maximum", keyword: "maximum", params: { comparison: "<=", limit: 100 }, message: "must be <= 100" };
+                      if (vErrors === null) {
+                        vErrors = [err64];
+                      } else {
+                        vErrors.push(err64);
+                      }
+                      errors++;
+                    }
+                    if (data30 < 0 || isNaN(data30)) {
+                      const err65 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1") + "/weekly", schemaPath: "#/definitions/AgentQuotaRule/properties/weekly/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" };
+                      if (vErrors === null) {
+                        vErrors = [err65];
+                      } else {
+                        vErrors.push(err65);
+                      }
+                      errors++;
+                    }
+                  }
+                }
+              } else {
+                const err66 = { instancePath: instancePath + "/quota/agents/" + key9.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/AgentQuotaRule/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                if (vErrors === null) {
+                  vErrors = [err66];
+                } else {
+                  vErrors.push(err66);
+                }
+                errors++;
+              }
+            }
           } else {
-            vErrors.push(err56);
+            const err67 = { instancePath: instancePath + "/quota/agents", schemaPath: "#/properties/quota/properties/agents/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            if (vErrors === null) {
+              vErrors = [err67];
+            } else {
+              vErrors.push(err67);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err68 = { instancePath: instancePath + "/quota", schemaPath: "#/properties/quota/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err68];
+        } else {
+          vErrors.push(err68);
+        }
+        errors++;
+      }
+    }
+    if (data.rules !== void 0) {
+      let data31 = data.rules;
+      if (Array.isArray(data31)) {
+        if (data31.length < 1) {
+          const err69 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+          if (vErrors === null) {
+            vErrors = [err69];
+          } else {
+            vErrors.push(err69);
           }
           errors++;
         }
-        const len2 = data26.length;
+        const len2 = data31.length;
         for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate20(data26[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data26, parentDataProperty: i2, rootData })) {
+          if (!validate20(data31[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data31, parentDataProperty: i2, rootData })) {
             vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
             errors = vErrors.length;
           }
         }
       } else {
-        const err57 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err70 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err57];
+          vErrors = [err70];
         } else {
-          vErrors.push(err57);
+          vErrors.push(err70);
         }
         errors++;
       }
     }
   } else {
-    const err58 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err71 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err58];
+      vErrors = [err71];
     } else {
-      vErrors.push(err58);
+      vErrors.push(err71);
     }
     errors++;
   }
   validate19.errors = vErrors;
   return errors === 0;
 }
-var pattern2 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
+var pattern4 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
 
 // src/contracts/index.ts
 function runValidator(validator, input) {
@@ -12849,47 +13826,6 @@ function matchGatedShellCommand(command) {
   return null;
 }
 
-// src/kernel/model-family.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
-var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
-var isSupportedGateAgent = (agent) => SUPPORTED_GATE_AGENT_SET.has(agent);
-var FAMILY_PREFIXES = [
-  ["claude-fable-", "claude"],
-  ["claude-", "claude"],
-  ["anthropic", "claude"],
-  ["opus", "claude"],
-  ["sonnet", "claude"],
-  ["haiku", "claude"],
-  ["fable", "claude"],
-  ["gpt-", "openai"],
-  ["o1-", "openai"],
-  ["o3-", "openai"],
-  ["o4-", "openai"],
-  ["codex", "openai"],
-  ["openai", "openai"],
-  ["gemini-", "gemini"],
-  ["google", "gemini"],
-  ["deepseek-", "deepseek"]
-].sort((a, b) => b[0].length - a[0].length);
-var OPAQUE_ROUTER_SEGMENTS = /* @__PURE__ */ new Set(["group", "auto", "default", "best", "router", "fallback", "free", "nitro", "floor"]);
-function inferModelFamily(modelId) {
-  const withoutVariant = (modelId.trim().toLowerCase().split("#")[0] ?? "").trim();
-  if (!withoutVariant) return "unknown";
-  const segments = withoutVariant.split("/").filter(Boolean);
-  if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) return "unknown";
-  const leaf = segments[segments.length - 1];
-  const subTokens = leaf.split(".").filter(Boolean);
-  for (let j = subTokens.length - 1; j >= 0; j -= 1) {
-    for (const [prefix, family] of FAMILY_PREFIXES) if (subTokens[j].startsWith(prefix)) return family;
-  }
-  for (const [prefix, family] of FAMILY_PREFIXES) if (leaf.startsWith(prefix)) return family;
-  if (segments.length > 1) return "unknown";
-  const firstToken = leaf.split(/[-:_]/)[0];
-  return firstToken && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
-}
-var isProvenCrossFamily = (authorFamily, reviewerFamily) => Boolean(authorFamily && authorFamily !== "unknown" && reviewerFamily && reviewerFamily !== "unknown" && reviewerFamily !== authorFamily);
-
 // src/kernel/oracle-roles.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
@@ -12973,23 +13909,56 @@ var normalizeFamily = (v) => {
   const t = v?.trim().toLowerCase();
   return t && t !== "unknown" ? t : null;
 };
-function pickModel(candidates, available, excludeFamily, defaultEffort = "high", overrideEffort) {
+function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, opts) {
   const excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : []).map(normalizeFamily).filter((f) => f !== null);
+  const skipped = [];
   for (const c of candidates) {
     if (c.enabled === false) continue;
     const found = available.find((a) => a.agent === c.agent && a.model === c.model);
     if (!found) continue;
     const family = found.family?.trim() ? found.family.trim().toLowerCase() : inferModelFamily(c.model);
     if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
+    const cls = classifyModelQuota(found.quota, getAgentQuotaThreshold(quotaConfig, c.agent));
+    if (cls.state === "exhausted") {
+      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "\u989D\u5EA6\u5DF2\u8017\u5C3D" });
+      continue;
+    }
+    if (cls.state === "degraded" && !opts.acceptDegraded && !opts.treatDegradedAsHealthy) {
+      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "\u989D\u5EA6\u4F4E\u4E8E\u9608\u503C" });
+      continue;
+    }
+    const isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
     return {
-      agent: c.agent,
-      model: c.model,
-      effort: overrideEffort ?? c.effort ?? defaultEffort,
-      family,
-      crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family)
+      pick: {
+        agent: c.agent,
+        model: c.model,
+        effort: overrideEffort ?? c.effort ?? defaultEffort,
+        family,
+        crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family),
+        ...isDegradedFallback ? { quotaFallback: true } : {},
+        ...isDegradedFallback && cls.detail ? { quotaNote: `\u5168\u90E8\u5019\u9009\u4F4E\u4E8E\u914D\u989D\u9608\u503C\uFF0C\u964D\u7EA7\u515C\u5E95\u4F7F\u7528 ${c.agent}/${c.model}\uFF08${cls.detail}\uFF09` } : {}
+      },
+      skipped
     };
   }
-  return null;
+  return { pick: null, skipped };
+}
+function formatSkippedQuotaNote(skipped) {
+  if (skipped.length === 0) return void 0;
+  const deduped = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const s of skipped) {
+    const key = `${s.agent}/${s.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(s);
+  }
+  return `\u5DF2\u56E0\u914D\u989D\u8DF3\u8FC7 ${deduped.map((s) => `${s.agent}/${s.model}\uFF08${s.detail}\uFF09`).join("\u3001")}`;
+}
+function attachQuotaNote(pick, skipped) {
+  const skippedNote = formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model)));
+  const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("\uFF1B");
+  return combined ? { ...pick, quotaNote: combined } : pick;
 }
 function shouldReuseSession(policy, reviewState, selected) {
   if (!reviewState?.reviewerAlive || reviewState.round <= 0) return false;
@@ -13024,37 +13993,73 @@ function decide(policy, input, glob) {
     case "human":
       return { action: "human", reason: baseReason, ruleIndex };
     case "review": {
-      const reviewerMode = resolveCrossFamilyConfig(policy).reviewer;
+      const reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy);
       const cands = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
       const noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B${detail}` });
       if (thenAction.model !== void 0 && cands.length > 0 && cands.every((c) => c.enabled === false)) {
         return noModel(`\u89C4\u5219\u6307\u5B9A\u6A21\u578B ${thenAction.model} \u5DF2\u7981\u7528\uFF08enabled: false\uFF09`);
       }
-      const reviewPick = (pick2, crossFamily, detail) => ({
+      const authorFamily = normalizeFamily(input.authorFamily);
+      const selectReviewer = (treatDegradedAsHealthy) => {
+        const skippedAll = [];
+        const tryScan = (ex, acceptDegraded) => {
+          const res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded, treatDegradedAsHealthy });
+          if (!acceptDegraded) skippedAll.push(...res.skipped);
+          return res.pick;
+        };
+        const skippedExhaustedSuffix = () => {
+          const note = formatSkippedQuotaNote(skippedAll);
+          return note ? `\uFF08${note}\uFF09` : "";
+        };
+        const wrapOk = (p, crossFamily, detail) => {
+          const annotated = attachQuotaNote(p, skippedAll);
+          const fullDetail = annotated.quotaNote ? `${detail}\uFF1B${annotated.quotaNote}` : detail;
+          return { ok: true, pick: annotated, crossFamily, detail: fullDetail };
+        };
+        if (authorFamily === null) {
+          const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
+          return p ? wrapOk(p, null, `\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${p.agent}/${p.model}`) : { ok: false, detail: `\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u4E14\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B${skippedExhaustedSuffix()}` };
+        }
+        if (reviewerMode === "any") {
+          const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
+          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any\uFF0C\u9009\u7528 ${p.agent}/${p.model}`) : { ok: false, detail: `\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B${skippedExhaustedSuffix()}` };
+        }
+        if (reviewerMode === "require_cross") {
+          const p = tryScan(authorFamily, false) ?? (treatDegradedAsHealthy ? null : tryScan(authorFamily, true));
+          return p ? wrapOk(p, true, `\u8DE8\u5BB6\u65CF\u9009\u7528 ${p.agent}/${p.model}`) : { ok: false, detail: `cross_family.reviewer=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09${skippedExhaustedSuffix()}` };
+        }
+        const hCross = tryScan(authorFamily, false);
+        if (hCross) return wrapOk(hCross, true, `\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${hCross.agent}/${hCross.model}`);
+        const hSame = tryScan(null, false);
+        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${hSame.model}`);
+        if (!treatDegradedAsHealthy) {
+          const dCross = tryScan(authorFamily, true);
+          if (dCross) return wrapOk(dCross, true, `\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${dCross.agent}/${dCross.model}`);
+          const dSame = tryScan(null, true);
+          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${dSame.model}`);
+        }
+        return { ok: false, detail: `\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B${skippedExhaustedSuffix()}` };
+      };
+      const buildReviewDecision = (selected, reuseSession, extraNote) => ({
         action: "review",
         role: "reviewer",
-        pick: { ...pick2, crossFamily },
-        reuseSession: shouldReuseSession(policy, input.reviewState, pick2),
+        pick: { ...selected.pick, crossFamily: selected.crossFamily },
+        reuseSession,
         ruleIndex,
-        reason: `${baseReason}\uFF1B${detail}${thenAction.effort !== void 0 ? `\uFF08\u89C4\u5219 #${ruleIndex} \u8986\u76D6\u6863\u4F4D\u4E3A ${pick2.effort}\uFF09` : `\uFF08\u6CBF\u7528\u5019\u9009\u6A21\u578B\u6863\u4F4D ${pick2.effort}\uFF09`}`
+        reason: `${baseReason}\uFF1B${selected.detail}${extraNote ? `\uFF1B${extraNote}` : ""}${thenAction.effort !== void 0 ? `\uFF08\u89C4\u5219 #${ruleIndex} \u8986\u76D6\u6863\u4F4D\u4E3A ${selected.pick.effort}\uFF09` : `\uFF08\u6CBF\u7528\u5019\u9009\u6A21\u578B\u6863\u4F4D ${selected.pick.effort}\uFF09`}`
       });
-      const pick = (ex) => pickModel(cands, input.available, ex, "high", thenAction.effort);
-      const authorFamily = normalizeFamily(input.authorFamily);
-      if (authorFamily === null) {
-        const p = pick(null);
-        return p ? reviewPick(p, null, `\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${p.agent}/${p.model}`) : noModel("\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u4E14\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B");
+      const fresh = selectReviewer(false);
+      const prevAgent = input.reviewState?.agent?.trim() || null;
+      const prevModel = input.reviewState?.model?.trim() || null;
+      const freshMatchesPrev = Boolean(fresh.ok && prevAgent && prevModel && fresh.pick.agent === prevAgent && fresh.pick.model === prevModel);
+      if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
+        const nonDegraded = selectReviewer(true);
+        if (nonDegraded.ok && nonDegraded.pick.agent === prevAgent && nonDegraded.pick.model === prevModel && shouldReuseSession(policy, input.reviewState, nonDegraded.pick)) {
+          return buildReviewDecision(nonDegraded, true, "\u6CBF\u7528\u5B58\u6D3B\u4F1A\u8BDD\uFF08\u5F53\u524D\u4F4E\u4F59\u91CF\u672A\u8017\u5C3D\uFF09");
+        }
       }
-      if (reviewerMode === "any") {
-        const p = pick(null);
-        return p ? reviewPick(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any\uFF0C\u9009\u7528 ${p.agent}/${p.model}`) : noModel("\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B");
-      }
-      const crossPick = pick(authorFamily);
-      if (reviewerMode === "require_cross") {
-        return crossPick ? reviewPick(crossPick, true, `\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`) : noModel(`cross_family.reviewer=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09`);
-      }
-      if (crossPick) return reviewPick(crossPick, true, `\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${crossPick.agent}/${crossPick.model}`);
-      const samePick = pick(null);
-      return samePick ? reviewPick(samePick, false, `\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${samePick.model}`) : noModel("\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B");
+      if (!fresh.ok) return noModel(fresh.detail);
+      return buildReviewDecision(fresh, shouldReuseSession(policy, input.reviewState, fresh.pick));
     }
     default:
       return assertNever(thenAction.action, "unknown policy rule action");
@@ -13332,21 +14337,21 @@ import { existsSync as existsSync10 } from "node:fs";
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync2, realpathSync as realpathSync3, renameSync, statSync as statSync2, unlinkSync, writeFileSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join3, resolve } from "node:path";
+import { chmodSync, existsSync as existsSync3, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync2, realpathSync as realpathSync3, renameSync, statSync as statSync2, unlinkSync, writeFileSync } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname3, join as join4, resolve } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync as realpathSync2, statSync } from "node:fs";
-import { basename, delimiter, dirname as dirname2, isAbsolute, join as join2 } from "node:path";
+import { spawn as spawn2 } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
+import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2, statSync } from "node:fs";
+import { basename, delimiter, dirname as dirname2, isAbsolute, join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
-var hashCodexHookIdentity = (identity) => `sha256:${createHash("sha256").update(identity).digest("hex")}`;
+var hashCodexHookIdentity = (identity) => `sha256:${createHash2("sha256").update(identity).digest("hex")}`;
 function canonicalCodexHooksJsonPath(hooksJsonPath) {
   try {
-    return join2(realpathSync2(dirname2(hooksJsonPath)), basename(hooksJsonPath));
+    return join3(realpathSync2(dirname2(hooksJsonPath)), basename(hooksJsonPath));
   } catch {
     return hooksJsonPath;
   }
@@ -13361,7 +14366,7 @@ function realFile(p) {
 }
 function findGitRoot(start) {
   for (let dir = start; ; ) {
-    if (existsSync(join2(dir, ".git"))) return dir;
+    if (existsSync2(join3(dir, ".git"))) return dir;
     const parent = dirname2(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -13376,7 +14381,7 @@ function resolveGuidanceLauncher(input) {
   const moduleFile = realFile(input.moduleFile);
   if (!moduleFile) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
   const modDir = dirname2(moduleFile), modBase = basename(moduleFile);
-  const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join2(modDir, "owlgate.bundle.mjs") : modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs" ? moduleFile : null;
+  const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join3(modDir, "owlgate.bundle.mjs") : modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs" ? moduleFile : null;
   if (!entryCandidate) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
   const entry = realFile(entryCandidate);
   if (!entry || !isPosixSafeLauncherPath(entry)) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
@@ -13391,13 +14396,13 @@ function resolveGuidanceLauncher(input) {
       return false;
     }
   };
-  const pluginsDir = join2(input.orcaUserDataDir, "plugins");
+  const pluginsDir = join3(input.orcaUserDataDir, "plugins");
   const isOrcaPlugin = basename(entry) === "owlgate.bundle.mjs" && (sameDir(dirname2(root), pluginsDir) || sameDir(dirname2(dirname2(root)), pluginsDir));
-  const isManagedInstall = sameDir(root, join2(input.homeDir, ".local", "share", "owlgate"));
+  const isManagedInstall = sameDir(root, join3(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
-  if (basename(root) === "owlgate" && basename(dirname2(root)) === "node_modules" && sameDir(dirname2(root), join2(dirname2(dirname2(interp)), "lib", "node_modules"))) {
+  if (basename(root) === "owlgate" && basename(dirname2(root)) === "node_modules" && sameDir(dirname2(root), join3(dirname2(dirname2(interp)), "lib", "node_modules"))) {
     try {
-      isGlobalNpm = JSON.parse(readFileSync(join2(root, "package.json"), "utf8")).name === "owlgate";
+      isGlobalNpm = JSON.parse(readFileSync(join3(root, "package.json"), "utf8")).name === "owlgate";
     } catch {
     }
   }
@@ -13436,7 +14441,7 @@ function filterTrustedPath(pathValue) {
 var resolveCodexExecutable = (trustedPath) => resolveExecutable(trustedPath, "codex");
 function resolveExecutable(trustedPath, name) {
   for (const dir of trustedPath) {
-    const real = realFile(join2(dir, name));
+    const real = realFile(join3(dir, name));
     if (!real || findGitRoot(dirname2(real))) continue;
     try {
       if ((statSync(real).mode & 73) !== 0) return real;
@@ -13446,7 +14451,7 @@ function resolveExecutable(trustedPath, name) {
   return null;
 }
 async function openCodexAppServerSession(opts) {
-  const child = spawn(opts.codexPath, ["app-server"], {
+  const child = spawn2(opts.codexPath, ["app-server"], {
     cwd: opts.codexHome,
     env: { ...opts.env, CODEX_HOME: opts.codexHome },
     stdio: ["pipe", "pipe", "ignore"],
@@ -13549,7 +14554,7 @@ async function grantCodexHookTrust(input) {
     return skipped(`\u65E0\u6CD5\u542F\u52A8 codex app-server\uFF1A${err instanceof Error ? err.message : String(err)}`);
   }
   let sent = false;
-  const configPath = join2(input.codexHome, "config.toml");
+  const configPath = join3(input.codexHome, "config.toml");
   try {
     const byKey = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h]));
     for (const e of expected) {
@@ -13595,23 +14600,23 @@ async function grantCodexHookTrust(input) {
 
 // src/adapters/fs/client-hooks.ts
 var resolveEnv = (opts) => opts?.env ?? process.env;
-var resolveHome = (opts) => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir2();
+var resolveHome = (opts) => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir3();
 var resolvePlatform = (opts) => opts?.platform ?? process.platform;
 var errMsg = (err) => err instanceof Error ? err.message : String(err);
 function resolveOrcaUserDataDir(opts) {
   const env = resolveEnv(opts), explicit = env["ORCA_USER_DATA"]?.trim() || env["ORCA_USER_DATA_PATH"]?.trim();
   if (explicit) return explicit;
   const home = resolveHome(opts), platform = resolvePlatform(opts);
-  if (platform === "darwin") return join3(home, "Library", "Application Support", "Orca");
-  if (platform === "win32") return join3(env["APPDATA"]?.trim() || join3(home, "AppData", "Roaming"), "Orca");
-  return join3(env["XDG_CONFIG_HOME"]?.trim() || join3(home, ".config"), "orca");
+  if (platform === "darwin") return join4(home, "Library", "Application Support", "Orca");
+  if (platform === "win32") return join4(env["APPDATA"]?.trim() || join4(home, "AppData", "Roaming"), "Orca");
+  return join4(env["XDG_CONFIG_HOME"]?.trim() || join4(home, ".config"), "orca");
 }
 function dedupePaths(paths) {
   const seen = /* @__PURE__ */ new Set(), out = [];
   for (const p of paths) {
     let key = resolve(p);
     try {
-      if (existsSync2(p)) key = realpathSync3(p);
+      if (existsSync3(p)) key = realpathSync3(p);
     } catch {
     }
     if (!seen.has(key)) {
@@ -13622,21 +14627,21 @@ function dedupePaths(paths) {
   return out;
 }
 function discoverAntigravityHookPaths(opts) {
-  const dir = join3(resolveHome(opts), ".gemini", "config"), filePath = join3(dir, "hooks.json");
-  return existsSync2(filePath) || existsSync2(dir) || opts?.agentInstalled ? [filePath] : [];
+  const dir = join4(resolveHome(opts), ".gemini", "config"), filePath = join4(dir, "hooks.json");
+  return existsSync3(filePath) || existsSync3(dir) || opts?.agentInstalled ? [filePath] : [];
 }
 function discoverClaudeSettingsPaths(opts) {
   const env = resolveEnv(opts), candidates = [], envConfigDir = env["CLAUDE_CONFIG_DIR"]?.trim();
-  if (envConfigDir) candidates.push(join3(envConfigDir, "settings.json"));
-  const defaultDir = join3(resolveHome(opts), ".claude");
-  if (existsSync2(defaultDir) || opts?.agentInstalled) candidates.push(join3(defaultDir, "settings.json"));
-  const profilesRoot = join3(resolveOrcaUserDataDir(opts), "claude-profiles");
-  if (existsSync2(profilesRoot)) {
+  if (envConfigDir) candidates.push(join4(envConfigDir, "settings.json"));
+  const defaultDir = join4(resolveHome(opts), ".claude");
+  if (existsSync3(defaultDir) || opts?.agentInstalled) candidates.push(join4(defaultDir, "settings.json"));
+  const profilesRoot = join4(resolveOrcaUserDataDir(opts), "claude-profiles");
+  if (existsSync3(profilesRoot)) {
     try {
       for (const e of readdirSync(profilesRoot, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
-        const sf = join3(profilesRoot, e.name, "home", "settings.json");
-        if (existsSync2(sf)) candidates.push(sf);
+        const sf = join4(profilesRoot, e.name, "home", "settings.json");
+        if (existsSync3(sf)) candidates.push(sf);
       }
     } catch {
     }
@@ -13644,20 +14649,20 @@ function discoverClaudeSettingsPaths(opts) {
   return dedupePaths(candidates);
 }
 function discoverCodexHookLocations(opts) {
-  const codexHome = resolve(resolveEnv(opts)["CODEX_HOME"]?.trim() || join3(resolveHome(opts), ".codex"));
-  return { hooksJsonPath: join3(codexHome, "hooks.json"), configTomlPath: join3(codexHome, "config.toml"), present: existsSync2(codexHome) || Boolean(opts?.agentInstalled) };
+  const codexHome = resolve(resolveEnv(opts)["CODEX_HOME"]?.trim() || join4(resolveHome(opts), ".codex"));
+  return { hooksJsonPath: join4(codexHome, "hooks.json"), configTomlPath: join4(codexHome, "config.toml"), present: existsSync3(codexHome) || Boolean(opts?.agentInstalled) };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
   const xdg = resolveEnv(opts)["XDG_CONFIG_HOME"]?.trim();
-  return xdg ? join3(xdg, "opencode") : join3(resolveHome(opts), ".config", "opencode");
+  return xdg ? join4(xdg, "opencode") : join4(resolveHome(opts), ".config", "opencode");
 };
 function discoverOpenCodePluginPaths(opts) {
-  const globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join3(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
-  if (existsSync2(globalPlugin) || existsSync2(globalDir) || opts?.agentInstalled) candidates.push(globalPlugin);
+  const globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join4(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
+  if (existsSync3(globalPlugin) || existsSync3(globalDir) || opts?.agentInstalled) candidates.push(globalPlugin);
   const extraDir = resolveEnv(opts)["OPENCODE_CONFIG_DIR"]?.trim();
   if (extraDir) {
-    const extraPlugin = join3(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
-    if (existsSync2(extraPlugin)) try {
+    const extraPlugin = join4(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync3(extraPlugin)) try {
       if (inspectOpenCodePluginSource(readFileSync2(extraPlugin, "utf8")).owned) candidates.push(extraPlugin);
     } catch {
     }
@@ -13665,7 +14670,7 @@ function discoverOpenCodePluginPaths(opts) {
   return dedupePaths(candidates);
 }
 function readJsonObjectStrict(filePath) {
-  if (!existsSync2(filePath)) return {};
+  if (!existsSync3(filePath)) return {};
   const raw = readFileSync2(filePath, "utf8").trim();
   if (!raw) return {};
   let parsed;
@@ -13681,11 +14686,11 @@ function writeTextAtomic(filePath, content) {
   const dir = dirname3(filePath);
   mkdirSync2(dir, { recursive: true });
   let prevMode = null;
-  if (existsSync2(filePath)) try {
+  if (existsSync3(filePath)) try {
     prevMode = statSync2(filePath).mode & 511;
   } catch {
   }
-  const tmpPath = join3(dir, `.owlgate-tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const tmpPath = join4(dir, `.owlgate-tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
   try {
     writeFileSync(tmpPath, content, "utf8");
     if (prevMode !== null) try {
@@ -13695,7 +14700,7 @@ function writeTextAtomic(filePath, content) {
     renameSync(tmpPath, filePath);
   } catch (err) {
     try {
-      if (existsSync2(tmpPath)) unlinkSync(tmpPath);
+      if (existsSync3(tmpPath)) unlinkSync(tmpPath);
     } catch {
     }
     throw err;
@@ -13718,7 +14723,7 @@ function pinnedLauncherPresent(hooksDoc) {
       if (!Array.isArray(hs)) continue;
       for (const h of hs) {
         const cmd = h?.command, m = typeof cmd === "string" ? cmd.match(PINNED_LAUNCHER_RE) : null;
-        if (m && (!existsSync2(m[1]) || !existsSync2(m[2]))) return false;
+        if (m && (!existsSync3(m[1]) || !existsSync3(m[2]))) return false;
       }
     }
   }
@@ -13736,7 +14741,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     const spec = JSON_HOOK_AGENTS[agentId];
     return spec.discover(opts).map((filePath) => {
-      if (!existsSync2(filePath)) return { path: filePath, installed: false };
+      if (!existsSync3(filePath)) return { path: filePath, installed: false };
       try {
         return { path: filePath, installed: spec.inspect(readJsonObjectStrict(filePath)).installed };
       } catch {
@@ -13746,7 +14751,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   }
   if (agentId === "opencode") {
     return discoverOpenCodePluginPaths(opts).map((filePath) => {
-      if (!existsSync2(filePath)) return { path: filePath, installed: false };
+      if (!existsSync3(filePath)) return { path: filePath, installed: false };
       try {
         return { path: filePath, installed: inspectOpenCodePluginSource(readFileSync2(filePath, "utf8")).installed };
       } catch {
@@ -13757,12 +14762,12 @@ function inspectClientGuidanceHooks(agentId, opts) {
   const codex = discoverCodexHookLocations(opts);
   if (!codex.present) return [];
   const notInstalled = [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
-  if (!existsSync2(codex.hooksJsonPath)) return notInstalled;
+  if (!existsSync3(codex.hooksJsonPath)) return notInstalled;
   try {
     const parsed = readJsonObjectStrict(codex.hooksJsonPath), inspected = inspectCodexHooks(parsed);
     if (!inspected.installed || !pinnedLauncherPresent(parsed)) return notInstalled;
     let trust = "untrusted";
-    if (existsSync2(codex.configTomlPath)) {
+    if (existsSync3(codex.configTomlPath)) {
       try {
         trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync2(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
       } catch {
@@ -13787,8 +14792,8 @@ function installClientGuidanceHooks(agentId, opts) {
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
   if (agentId === "opencode") {
-    const targetPath = join3(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
-    if (existsSync2(targetPath)) {
+    const targetPath = join4(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync3(targetPath)) {
       try {
         if (!inspectOpenCodePluginSource(readFileSync2(targetPath, "utf8")).owned) {
           warnings.push(`\u6587\u4EF6\u4E0D\u662F OwlGate \u6258\u7BA1\u7684 OpenCode \u63D2\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u5199\uFF1A${targetPath}`);
@@ -13827,7 +14832,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     const spec = JSON_HOOK_AGENTS[agentId];
     for (const filePath of spec.discover(opts)) {
-      if (!existsSync2(filePath)) continue;
+      if (!existsSync3(filePath)) continue;
       const current = tryReadJson(filePath, warnings);
       if (!current) continue;
       const res = spec.remove(current);
@@ -13840,7 +14845,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   }
   if (agentId === "opencode") {
     for (const filePath of discoverOpenCodePluginPaths(opts)) {
-      if (!existsSync2(filePath)) continue;
+      if (!existsSync3(filePath)) continue;
       try {
         if (!inspectOpenCodePluginSource(readFileSync2(filePath, "utf8")).owned) {
           warnings.push(`\u6587\u4EF6\u4E0D\u662F OwlGate \u6258\u7BA1\u7684 OpenCode \u63D2\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u79FB\u9664\uFF1A${filePath}`);
@@ -13855,7 +14860,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
     return { updatedPaths, preservedInertSlots, warnings };
   }
   const codex = discoverCodexHookLocations(opts);
-  if (existsSync2(codex.hooksJsonPath)) {
+  if (existsSync3(codex.hooksJsonPath)) {
     const current = tryReadJson(codex.hooksJsonPath, warnings);
     if (current) {
       const res = removeCodexHooks(current, platform);
@@ -13873,16 +14878,16 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
-import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync6 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join6, posix, win32 } from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync6, readFileSync as readFileSync6 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join7, posix, win32 } from "node:path";
 
 // src/adapters/git/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync as chmodSync2, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, realpathSync as realpathSync4, statSync as statSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename2, dirname as dirname4, join as join4, resolve as resolve2 } from "node:path";
+import { execFileSync, spawnSync as spawnSync2 } from "node:child_process";
+import { chmodSync as chmodSync2, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync3, realpathSync as realpathSync4, statSync as statSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname4, join as join5, resolve as resolve2 } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 var INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
 var runGit = (cwd, args, input) => runGitRaw(cwd, args, input).trim();
@@ -13948,9 +14953,9 @@ function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = false)
 }
 function isNonBarePrimaryGitDir(dotGitDir, primaryDir) {
   try {
-    if (!existsSync3(dotGitDir) || !statSync3(dotGitDir).isDirectory() || !existsSync3(join4(dotGitDir, "HEAD"))) return false;
-    const cfgPath = join4(dotGitDir, "config");
-    if (!hasGitConfigEnv(true) && existsSync3(cfgPath)) {
+    if (!existsSync4(dotGitDir) || !statSync3(dotGitDir).isDirectory() || !existsSync4(join5(dotGitDir, "HEAD"))) return false;
+    const cfgPath = join5(dotGitDir, "config");
+    if (!hasGitConfigEnv(true) && existsSync4(cfgPath)) {
       const core = readGitConfigSection(cfgPath, /^\[core\]$/i);
       if (core) {
         const bareRaw = core.get("bare")?.toLowerCase();
@@ -13970,8 +14975,8 @@ function resolveRepoRoot(cwd) {
   if (!process.env["GIT_DIR"] && !process.env["GIT_WORK_TREE"]) {
     for (let cur = resolve2(cwd); ; ) {
       if (basename2(cur) === ".git") break;
-      const dotGit = join4(cur, ".git");
-      if (existsSync3(dotGit)) {
+      const dotGit = join5(cur, ".git");
+      if (existsSync4(dotGit)) {
         try {
           if (statSync3(dotGit).isDirectory() && !isNonBarePrimaryGitDir(dotGit, cur)) break;
         } catch {
@@ -13979,7 +14984,7 @@ function resolveRepoRoot(cwd) {
         }
         return cur;
       }
-      if (existsSync3(join4(cur, "HEAD")) && existsSync3(join4(cur, "objects"))) break;
+      if (existsSync4(join5(cur, "HEAD")) && existsSync4(join5(cur, "objects"))) break;
       const parent = dirname4(cur);
       if (parent === cur) break;
       cur = parent;
@@ -14006,31 +15011,31 @@ function resolveDefaultBranch(cwd, fallbackBranch) {
 }
 function readLinkedGitDirs(repoRoot) {
   try {
-    const dotGit = join4(repoRoot, ".git");
-    if (!existsSync3(dotGit) || !statSync3(dotGit).isFile()) return null;
+    const dotGit = join5(repoRoot, ".git");
+    if (!existsSync4(dotGit) || !statSync3(dotGit).isFile()) return null;
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync3(dotGit, "utf8"));
     if (!m?.[1]) return null;
-    const gitDir = resolve2(repoRoot, m[1].trim()), commonFile = join4(gitDir, "commondir");
-    return { gitDir, commonDir: existsSync3(commonFile) ? resolve2(gitDir, readFileSync3(commonFile, "utf8").trim()) : gitDir };
+    const gitDir = resolve2(repoRoot, m[1].trim()), commonFile = join5(gitDir, "commondir");
+    return { gitDir, commonDir: existsSync4(commonFile) ? resolve2(gitDir, readFileSync3(commonFile, "utf8").trim()) : gitDir };
   } catch {
     return null;
   }
 }
 function resolveGitConfigPath(cwd) {
-  const dotGit = join4(cwd, ".git");
-  if (existsSync3(dotGit)) {
+  const dotGit = join5(cwd, ".git");
+  if (existsSync4(dotGit)) {
     const st = statSync3(dotGit), dir = st.isDirectory() ? dotGit : st.isFile() ? readLinkedGitDirs(cwd)?.commonDir : null;
-    const cfg = dir ? join4(dir, "config") : null;
-    return cfg && existsSync3(cfg) ? cfg : null;
+    const cfg = dir ? join5(dir, "config") : null;
+    return cfg && existsSync4(cfg) ? cfg : null;
   }
-  return existsSync3(join4(cwd, "HEAD")) && existsSync3(join4(cwd, "config")) ? join4(cwd, "config") : null;
+  return existsSync4(join5(cwd, "HEAD")) && existsSync4(join5(cwd, "config")) ? join5(cwd, "config") : null;
 }
 function resolvePrimaryRepoRoot(repoRoot) {
   try {
     const linked = readLinkedGitDirs(repoRoot);
     if (!linked || linked.gitDir === linked.commonDir || basename2(linked.commonDir) !== ".git") return null;
     const primary = dirname4(linked.commonDir), norm = (p) => process.platform === "win32" ? resolve2(p).toLowerCase() : resolve2(p);
-    return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join4(primary, ".git"), primary) ? primary : null;
+    return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join5(primary, ".git"), primary) ? primary : null;
   } catch {
     return null;
   }
@@ -14043,7 +15048,7 @@ function stripGitDirName(dirPath, fallback) {
 function resolvePrimaryRepoName(repoRoot) {
   const fallback = basename2(repoRoot);
   try {
-    if (existsSync3(join4(repoRoot, ".git"))) {
+    if (existsSync4(join5(repoRoot, ".git"))) {
       const linked = readLinkedGitDirs(repoRoot);
       if (linked) return stripGitDirName(linked.commonDir, fallback);
     } else return stripGitDirName(repoRoot, fallback);
@@ -14076,12 +15081,12 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 var isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
 function localBranchExists(repoRoot, branch) {
   if (!branch || branch === "HEAD") return false;
-  const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoRoot, stdio: "ignore" });
+  const res = spawnSync2("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoRoot, stdio: "ignore" });
   return !res.error && res.status === 0;
 }
 var tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
 function runMergeTreeWriteTree(repoRoot, branch1, branch2) {
-  const res = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], { cwd: repoRoot, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
+  const res = spawnSync2("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], { cwd: repoRoot, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
   if (res.error || res.status !== 0 && res.status !== 1) return { ok: false };
   const tokens = (typeof res.stdout === "string" ? res.stdout : "").split("\0"), treeOid = tokens[0]?.trim() ?? "";
   if (!/^[0-9a-f]{40,64}$/i.test(treeOid)) return { ok: false };
@@ -14154,15 +15159,15 @@ var loadL2RulesFromYaml = (filePath) => parseL2RulesYaml(readFileSync4(filePath,
 
 // src/adapters/fs/package-asset.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
-import { dirname as dirname5, join as join5, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync5 } from "node:fs";
+import { dirname as dirname5, join as join6, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var CURRENT_FILE = fileURLToPath2(import.meta.url);
 var CURRENT_DIR = dirname5(CURRENT_FILE);
 var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve3(CURRENT_DIR, "..", "..", "..") : resolve3(CURRENT_DIR, "..");
 function resolvePackagedAsset(...segments) {
-  const candidate = join5(PACKAGE_ROOT, ...segments);
-  return existsSync4(candidate) ? candidate : null;
+  const candidate = join6(PACKAGE_ROOT, ...segments);
+  return existsSync5(candidate) ? candidate : null;
 }
 
 // src/adapters/fs/policy.ts
@@ -14189,21 +15194,21 @@ function normalizeHistoricalReviewerFamily(parsed) {
   return out;
 }
 var formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-var resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync5(join6(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot;
-var resolveEffectiveRepoPolicyPath = (repoRoot) => join6(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
+var resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync6(join7(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot;
+var resolveEffectiveRepoPolicyPath = (repoRoot) => join7(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
 var getEmbeddedDefaultPolicyRaw = () => true ? 'version: 1\nenforce: true\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n' : null;
 function resolveGlobalPolicyPath(env, platform = process.platform) {
   const active = env ?? process.env, override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
   if (override) return override;
   const isWin = platform === "win32", pathMod = isWin ? win32 : posix, baseEnv = active[isWin ? "APPDATA" : "XDG_CONFIG_HOME"]?.trim();
   if (baseEnv && pathMod.isAbsolute(baseEnv)) return pathMod.join(baseEnv, "owlgate", "policy.yaml");
-  const home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir3() : "");
+  const home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir4() : "");
   if (!home || !pathMod.isAbsolute(home)) return null;
   return isWin ? win32.join(home, "AppData", "Roaming", "owlgate", "policy.yaml") : posix.join(home, ".config", "owlgate", "policy.yaml");
 }
 function isOwlgateDevCheckout(repoRoot) {
-  const pkgPath = join6(repoRoot, "package.json");
-  if (!existsSync5(pkgPath)) return false;
+  const pkgPath = join7(repoRoot, "package.json");
+  if (!existsSync6(pkgPath)) return false;
   try {
     return JSON.parse(readFileSync6(pkgPath, "utf8")).name === "owlgate";
   } catch {
@@ -14212,8 +15217,8 @@ function isOwlgateDevCheckout(repoRoot) {
 }
 function resolveDefaultPolicyPath(repoRoot) {
   if (isOwlgateDevCheckout(repoRoot)) {
-    const p = join6(repoRoot, "policy", "default.yaml");
-    if (existsSync5(p)) return p;
+    const p = join7(repoRoot, "policy", "default.yaml");
+    if (existsSync6(p)) return p;
   }
   return resolvePackagedAsset("policy", "default.yaml");
 }
@@ -14235,7 +15240,7 @@ function readYaml(filePath, source) {
     return { ok: false, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
   }
   const parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
-  return parsed.ok ? { ok: true, parsed: parsed.parsed, sha256: createHash2("sha256").update(buf).digest("hex") } : parsed;
+  return parsed.ok ? { ok: true, parsed: parsed.parsed, sha256: createHash3("sha256").update(buf).digest("hex") } : parsed;
 }
 var validateParsedOverlay = (parsed, sha256, filePath, source) => {
   const checked = validateOwlGatePolicyOverlay2(parsed);
@@ -14243,7 +15248,7 @@ var validateParsedOverlay = (parsed, sha256, filePath, source) => {
 };
 var parseOverlayRaw = (raw, filePath, source, allowHistoricalReviewerFamily = false) => {
   const y = parseYamlRaw(raw, filePath, source);
-  return y.ok ? validateParsedOverlay(allowHistoricalReviewerFamily ? normalizeHistoricalReviewerFamily(y.parsed) : y.parsed, createHash2("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+  return y.ok ? validateParsedOverlay(allowHistoricalReviewerFamily ? normalizeHistoricalReviewerFamily(y.parsed) : y.parsed, createHash3("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
 };
 function parsePolicyOverlayFile(filePath, source) {
   const y = readYaml(filePath, source);
@@ -14278,6 +15283,21 @@ function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
     }
     acc["roles"] = roles;
   }
+  if (isPlainObj(layer["quota"]) && isPlainObj(layer["quota"]["agents"])) {
+    const prevQuota = isPlainObj(acc["quota"]) ? { ...acc["quota"] } : {};
+    const prevAgents = isPlainObj(prevQuota["agents"]) ? { ...prevQuota["agents"] } : {};
+    for (const [rawAgent, rawRule] of Object.entries(layer["quota"]["agents"])) {
+      if (!isPlainObj(rawRule)) continue;
+      const agentKey = rawAgent.trim().toLowerCase();
+      if (!agentKey) continue;
+      const nextRule = {};
+      if (typeof rawRule["session"] === "number") nextRule["session"] = rawRule["session"];
+      if (typeof rawRule["weekly"] === "number") nextRule["weekly"] = rawRule["weekly"];
+      prevAgents[agentKey] = nextRule;
+      fieldSources[`quota.agents.${agentKey}`] = source;
+    }
+    if (Object.keys(prevAgents).length > 0) acc["quota"] = { agents: prevAgents };
+  }
   if (Array.isArray(layer["rules"])) {
     acc["rules"] = structuredClone(layer["rules"]);
     fieldSources["rules"] = source;
@@ -14295,7 +15315,7 @@ function loadPolicy(repoRoot, options) {
       defYaml = readYaml(defaultPath, "default");
     } else {
       const embedded = getEmbeddedDefaultPolicyRaw();
-      if (embedded === null) return failLoad("default", join6(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+      if (embedded === null) return failLoad("default", join7(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
       defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
       defYaml = parseYamlRaw(embedded, defaultPath, "default");
     }
@@ -14314,6 +15334,7 @@ function loadPolicy(repoRoot, options) {
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
     ...Object.keys(rev).length > 0 ? { review: rev } : {},
     ...Object.keys(ora).length > 0 ? { oracle: ora } : {},
+    ...base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {},
     rules: structuredClone(base.rules)
   };
   const fieldSources = {
@@ -14324,12 +15345,13 @@ function loadPolicy(repoRoot, options) {
     "roles.reviewer": "default",
     rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
-    ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"]))
+    ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
+    ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"]))
   };
   const warnings = [], globalRelaxations = [];
   let layers = {}, globalHash = null, repoHash = null, topSource = "default", topPath = defaultPath, policyBeforeRepo = base;
   const globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
-  if (globalPath && existsSync5(globalPath)) {
+  if (globalPath && existsSync6(globalPath)) {
     const gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
     globalHash = gParsed.sha256;
@@ -14357,9 +15379,9 @@ function loadPolicy(repoRoot, options) {
     }
   } else {
     const effRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
-    repoPath = join6(effRoot, POLICY_REL_PATH);
+    repoPath = join7(effRoot, POLICY_REL_PATH);
     inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot);
-    if (existsSync5(repoPath)) repoParsed = parsePolicyOverlayFile(repoPath, "repo");
+    if (existsSync6(repoPath)) repoParsed = parsePolicyOverlayFile(repoPath, "repo");
   }
   if (repoParsed) {
     if (!repoParsed.ok) return { ...repoParsed.err, ...inheritedFromPrimary ? { inheritedFromPrimary: true } : {} };
@@ -14426,80 +15448,9 @@ function resolvePolicyForHook(repoRoot, options) {
   return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09", notifyBody: `${cur.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`, issues: cur.issues };
 }
 function loadBundledL2Rules(repoRoot) {
-  const repoRules = join6(repoRoot, "policy", "l2-rules.yaml");
-  const path = existsSync5(repoRules) ? repoRules : resolvePackagedAsset("policy", "l2-rules.yaml");
+  const repoRules = join7(repoRoot, "policy", "l2-rules.yaml");
+  const path = existsSync6(repoRules) ? repoRules : resolvePackagedAsset("policy", "l2-rules.yaml");
   return path ? loadL2RulesFromYaml(path) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
-}
-
-// src/adapters/orca-cli/index.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync6 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join7 } from "node:path";
-
-// src/adapters/orca-cli/port.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFile, spawn as spawn2 } from "node:child_process";
-import { promisify } from "node:util";
-
-// src/adapters/orca-cli/receipt.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash3 } from "node:crypto";
-
-// src/adapters/orca-cli/port.ts
-var execFileAsync = promisify(execFile);
-var MAX_BUFFER = 16 * 1024 * 1024;
-
-// src/adapters/orca-cli/index.ts
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir4()) {
-  const candidates = [];
-  const dataDir = process.env["ORCA_USER_DATA_PATH"];
-  if (dataDir) candidates.push(...platform === "win32" ? [join7(dataDir, "cli", "bin", "orca.exe"), join7(dataDir, "cli", "bin", "orca.cmd")] : [join7(dataDir, "cli", "bin", "orca")]);
-  if (platform === "darwin") {
-    candidates.push(join7(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join7(homeDir, ".local", "bin", "orca"));
-  } else if (platform === "win32") {
-    const appData = process.env["APPDATA"] ?? join7(homeDir, "AppData", "Roaming");
-    const localAppData = process.env["LOCALAPPDATA"] ?? join7(homeDir, "AppData", "Local");
-    candidates.push(join7(appData, "orca", "cli", "bin", "orca.exe"), join7(appData, "orca", "cli", "bin", "orca.cmd"), join7(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
-  } else {
-    candidates.push(join7(process.env["XDG_CONFIG_HOME"] ?? join7(homeDir, ".config"), "orca", "cli", "bin", "orca"), join7(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  }
-  return candidates.find((p) => existsSync6(p)) ?? "orca";
-}
-function defaultOrcaExec(args) {
-  const res = spawnSync2(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
-  return res.status === 0 && res.stdout ? res.stdout.trim() : null;
-}
-function parseInstalledAgents(jsonRaw) {
-  const parsed = JSON.parse(jsonRaw);
-  if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
-  return parsed.result.agents.filter((a) => typeof a.id === "string" && typeof a.name === "string");
-}
-function listInstalledOrcaAgents(environment, execFn = defaultOrcaExec) {
-  const raw = execFn(["agent", "installed", ...environment ? ["--environment", environment] : [], "--json"]);
-  if (!raw) return [];
-  try {
-    return parseInstalledAgents(raw);
-  } catch {
-    return [];
-  }
-}
-function parseWorktreeAgents(jsonRaw) {
-  try {
-    const parsed = JSON.parse(jsonRaw);
-    if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
-    const out = [];
-    for (const a of parsed.result.agents) {
-      if (typeof a["agent"] !== "string" || !a["agent"].trim()) continue;
-      const item = { agent: a["agent"] };
-      for (const k of ["model", "state", "paneKey", "title", "orcaSessionId", "sessionId"]) if (typeof a[k] === "string") item[k] = a[k];
-      out.push(item);
-    }
-    return out;
-  } catch {
-    return [];
-  }
 }
 
 // src/adapters/sqlite/readonly.ts
@@ -14577,7 +15528,7 @@ import { execFileSync as execFileSync3 } from "node:child_process";
 import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync3, closeSync, copyFileSync, existsSync as existsSync8, mkdirSync as mkdirSync4, openSync, readFileSync as readFileSync7, realpathSync as realpathSync5, renameSync as renameSync2, rmSync, statSync as statSync4, writeFileSync as writeFileSync3, writeSync } from "node:fs";
 import { basename as basename3, dirname as dirname6, join as join8, resolve as resolve4 } from "node:path";
-var isPlainObject2 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var isPlainObject3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var errMsg2 = (err) => err instanceof Error ? err.message : String(err);
 var fail = (code, error) => ({ ok: false, code, error });
 var tryChmod = (p, mode) => {
@@ -14745,7 +15696,11 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
 }
 function normalizeWrittenLayer(obj) {
   const next = structuredClone(obj);
-  for (const k of ["cross_family", "roles", "review", "oracle"]) if (isPlainObject2(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
+  if (isPlainObject3(next["quota"])) {
+    if (isPlainObject3(next["quota"]["agents"]) && Object.keys(next["quota"]["agents"]).length === 0) delete next["quota"]["agents"];
+    if (Object.keys(next["quota"]).length === 0) delete next["quota"];
+  }
+  for (const k of ["cross_family", "roles", "review", "oracle"]) if (isPlainObject3(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   if (next["version"] === void 0) next["version"] = 1;
   return next;
 }
@@ -14814,7 +15769,7 @@ function getNested(obj, dottedKey) {
   if (!parts) return void 0;
   let cur = obj;
   for (const seg of parts) {
-    if (!isPlainObject2(cur) || !Object.hasOwn(cur, seg)) return void 0;
+    if (!isPlainObject3(cur) || !Object.hasOwn(cur, seg)) return void 0;
     cur = cur[seg];
   }
   return cur;
@@ -14824,7 +15779,7 @@ function setNested(obj, dottedKey, value) {
   if (!parts) return false;
   let cur = obj;
   for (const seg of parts.slice(0, -1)) {
-    if (!Object.hasOwn(cur, seg) || !isPlainObject2(cur[seg])) cur[seg] = {};
+    if (!Object.hasOwn(cur, seg) || !isPlainObject3(cur[seg])) cur[seg] = {};
     cur = cur[seg];
   }
   cur[parts[parts.length - 1]] = structuredClone(value);
@@ -14836,16 +15791,16 @@ function deleteNested(obj, dottedKey) {
   const stack = [];
   let cur = obj;
   for (const seg of parts.slice(0, -1)) {
-    if (!isPlainObject2(cur) || !Object.hasOwn(cur, seg)) return false;
+    if (!isPlainObject3(cur) || !Object.hasOwn(cur, seg)) return false;
     stack.push({ parent: cur, key: seg });
     cur = cur[seg];
   }
   const leaf = parts[parts.length - 1];
-  if (!isPlainObject2(cur) || !Object.hasOwn(cur, leaf)) return false;
+  if (!isPlainObject3(cur) || !Object.hasOwn(cur, leaf)) return false;
   delete cur[leaf];
   for (let i = stack.length - 1; i >= 0; i--) {
     const { parent, key } = stack[i];
-    if (isPlainObject2(parent[key]) && Object.keys(parent[key]).length === 0) delete parent[key];
+    if (isPlainObject3(parent[key]) && Object.keys(parent[key]).length === 0) delete parent[key];
   }
   return true;
 }
@@ -14870,10 +15825,18 @@ function applyPolicyPatch(input) {
     if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
     if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
     for (const key of ["cross_family", "roles", "review", "oracle"]) {
-      if (!isPlainObject2(patch[key])) continue;
-      const dst = isPlainObject2(next[key]) ? { ...next[key] } : {};
+      if (!isPlainObject3(patch[key])) continue;
+      const dst = isPlainObject3(next[key]) ? { ...next[key] } : {};
       for (const [k, v] of Object.entries(patch[key])) if (v !== void 0) dst[k] = structuredClone(v);
       next[key] = dst;
+    }
+    if (isPlainObject3(patch["quota"]) && isPlainObject3(patch["quota"]["agents"])) {
+      const prevQuota = isPlainObject3(next["quota"]) ? { ...next["quota"] } : {};
+      const dstAgents = isPlainObject3(prevQuota["agents"]) ? { ...prevQuota["agents"] } : {};
+      for (const [ag, rule] of Object.entries(patch["quota"]["agents"])) {
+        if (isPlainObject3(rule)) dstAgents[ag] = structuredClone(rule);
+      }
+      next["quota"] = { agents: dstAgents };
     }
     return null;
   });
@@ -14909,7 +15872,7 @@ function promotePolicyKeys(input) {
     const promoteKey = (key) => {
       if (Object.hasOwn(PROMOTABLE_CONTAINER_CHILDREN, key)) {
         const container = getNested(repoLoaded.data, key);
-        if (!isPlainObject2(container)) return null;
+        if (!isPlainObject3(container)) return null;
         for (const child of PROMOTABLE_CONTAINER_CHILDREN[key]) {
           if (Object.hasOwn(container, child)) {
             const err = promoteKey(`${key}.${child}`);
@@ -14918,9 +15881,28 @@ function promotePolicyKeys(input) {
         }
         return null;
       }
+      if (key === "quota" || key === "quota.agents") {
+        const agentsObj = getNested(repoLoaded.data, "quota.agents");
+        if (!isPlainObject3(agentsObj)) return null;
+        for (const ag of Object.keys(agentsObj)) {
+          const err = promoteKey(`quota.agents.${ag}`);
+          if (err) return err;
+        }
+        return null;
+      }
+      if (key.startsWith("quota.agents.") && key.split(".").length === 3) {
+        const rule = getNested(repoLoaded.data, key);
+        if (!isPlainObject3(rule)) return null;
+        if (!promoted.includes(key)) {
+          if (!setNested(nextGlobal, key, rule)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`);
+          promoted.push(key);
+        }
+        deleteNested(nextRepo, key);
+        return null;
+      }
       const val = getNested(repoLoaded.data, key);
       if (val === void 0) return null;
-      if (isPlainObject2(val)) return fail("INVALID_POLICY_VALUE", `Cannot promote container key "${key}" directly; specify concrete leaf keys.`);
+      if (isPlainObject3(val)) return fail("INVALID_POLICY_VALUE", `Cannot promote container key "${key}" directly; specify concrete leaf keys.`);
       if (!promoted.includes(key)) {
         if (!setNested(nextGlobal, key, val)) return fail("INVALID_POLICY_VALUE", `Invalid policy key "${key}".`);
         promoted.push(key);
@@ -18436,12 +19418,14 @@ var formatRuleThen = (rule) => {
 };
 function policyObjectToSummaryView(policy, source, path) {
   const mapCands = (list, def) => list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...c.enabled !== void 0 ? { enabled: c.enabled } : {} }));
+  const resolvedQuota = resolveQuotaConfig(policy);
   return {
     source,
     path,
     enforce: policy.enforce ?? true,
     crossFamily: resolveCrossFamilyConfig(policy),
     review: { ...resolveReviewConfig(policy) },
+    quota: { agents: resolvedQuota.agents },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"),
     reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
@@ -18458,6 +19442,7 @@ var emptyPolicySummary = (source, path, error) => ({
   enforce: true,
   crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
   review: { ...DEFAULT_REVIEW_CONFIG },
+  quota: { agents: {} },
   oracleCandidates: [],
   reviewerCandidates: [],
   rules: []
@@ -18773,21 +19758,26 @@ async function runV1PolicyTest(repoPath, deps = {}) {
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
     const [glob, l2Rules] = [new PicomatchGlobMatcher(), loadBundledL2Rules(repoRoot)];
-    const [diffStats, modelsList, wtAgents] = await Promise.all([
+    const [diffStats, modelsList, wtAgents, quotas] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels ? Promise.resolve(deps.availableModels) : deps.listModels ? deps.listModels().catch(() => []) : listModelsViaOrca(null).then((r) => r.models).catch(() => []),
-      deps.listWorktreeAgents ? deps.listWorktreeAgents().catch(() => []) : listWorktreeAgentsAsync("current")
+      deps.listWorktreeAgents ? deps.listWorktreeAgents().catch(() => []) : listWorktreeAgentsAsync("current"),
+      deps.listRateLimits ? deps.listRateLimits().catch(() => []) : deps.availableModels ? Promise.resolve([]) : new OrcaCliPort({ defaultCwd: repoRoot }).listRateLimits().catch(() => [])
     ]);
     const policyDiff = diffStats.targetRef === null ? void 0 : resolvePolicyDiffForRange(repoRoot, diffStats.baseRef, diffStats.targetRef === "HEAD" ? "HEAD" : null, diffStats.targetRef === "WORKING" ? loaded.policy : void 0);
     const risk = assessRisk({ changedPaths: diffStats.changedFiles.map((f) => f.path), ...policyDiff ? { policyDiff } : {} }, l2Rules, glob);
     const author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0];
+    const nowMs = Date.now();
     const decision = decide(loaded.policy, {
       event: "manual",
       changedFiles: diffStats.changedFiles,
       risk: risk.tier,
       authorAgent: author?.agent ?? null,
       authorFamily: inferAuthorFamily(author?.agent ?? null, author?.model ?? null),
-      available: modelsList.map((m) => ({ agent: m.agent, model: m.model, family: m.family })),
+      available: modelsList.map((m) => {
+        const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
+        return { agent: m.agent, model: m.model, family: m.family, ...quota ? { quota } : {} };
+      }),
       reviewState: null
     }, glob);
     return decision.action === "review" ? { ok: true, action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason, agent: decision.pick.agent, model: decision.pick.model, effort: decision.pick.effort, family: decision.pick.family, crossFamily: decision.pick.crossFamily } : { ok: true, action: decision.action, ruleIndex: "ruleIndex" in decision ? decision.ruleIndex ?? null : null, reason: decision.reason };
@@ -19266,6 +20256,19 @@ var runRemoteSimpleCmd = async (envName, args, failMsg, ops = {}) => {
 };
 var setRemotePresence = (envName, mode, ops = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "\u5207\u6362\u6258\u7BA1\u72B6\u6001\u5931\u8D25", ops);
 var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", ops);
+async function loadRemoteQuotas(envName, ops = {}) {
+  const res = await defaultRunRemote(ops)(envName, ["quotas"]);
+  if (res.output?.error?.code === "UNKNOWN_COMMAND") {
+    return { ok: false, agents: [], unsupported: true };
+  }
+  if (!res.ok || !res.output?.data) {
+    return { ok: false, agents: [], error: res.error ?? `\u8FDC\u7AEF ${envName} \u8BFB\u53D6\u914D\u989D\u5931\u8D25` };
+  }
+  const rawAgents = res.output.data["agents"];
+  const agents = Array.isArray(rawAgents) ? rawAgents : [];
+  const fetchedAt = typeof res.output.data["fetchedAt"] === "string" ? res.output.data["fetchedAt"] : void 0;
+  return { ok: true, agents, ...fetchedAt ? { fetchedAt } : {} };
+}
 var isAllowedSelfUpgradeFallback = (res) => {
   if (res.cliMissing) return true;
   const code = res.output?.error?.code ?? "";
@@ -19373,6 +20376,7 @@ var MAX_PERSISTED_PIPELINES = 50;
 var DIAG_COPY_MAX_CHARS = 256e3;
 var MODEL_TTL_MS = 6e5;
 var GUIDANCE_TTL_MS = 6e5;
+var QUOTA_TTL_MS = 12e4;
 var AGENT_DEBOUNCE_MS = 500;
 var DIAG_FLUSH_MS = 1e3;
 var FAIL_COOLDOWN_MS = 6e4;
@@ -19417,12 +20421,14 @@ function flipGuidanceStatusEnabled(prev, enabled) {
   };
 }
 function mergePolicySavePatch(base, next) {
+  const mergedQuotaAgents = base.quota?.agents || next.quota?.agents ? { ...base.quota?.agents ?? {}, ...next.quota?.agents ?? {} } : void 0;
   return {
     ...base,
     ...next.enforce !== void 0 ? { enforce: next.enforce } : {},
     ...next.review ? { review: { ...base.review ?? {}, ...next.review } } : {},
     ...next.cross_family ? { cross_family: { ...base.cross_family ?? {}, ...next.cross_family } } : {},
-    ...next.roles ? { roles: { ...base.roles ?? {}, ...next.roles } } : {}
+    ...next.roles ? { roles: { ...base.roles ?? {}, ...next.roles } } : {},
+    ...mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}
   };
 }
 function patchedPolicyKeys(patch) {
@@ -19433,6 +20439,7 @@ function patchedPolicyKeys(patch) {
   if (patch.roles?.reviewer !== void 0) keys.push("roles.reviewer");
   if (patch.roles?.oracle !== void 0) keys.push("roles.oracle");
   if (patch.review) for (const k of Object.keys(patch.review)) keys.push(`review.${k}`);
+  if (patch.quota?.agents) for (const ag of Object.keys(patch.quota.agents)) keys.push(`quota.agents.${ag}`);
   return keys;
 }
 function buildHostOptions(entries, activeHostId) {
@@ -19472,6 +20479,13 @@ function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
   for (const [k, src] of Object.entries(prev)) {
     fieldSources[k] = src === "repo" ? "repo" : globalPol.fieldSources?.[k] ?? (hasGlobal ? "global" : "default");
   }
+  const quotaAgents = {};
+  const allQuotaAgentKeys = /* @__PURE__ */ new Set([...Object.keys(globalPol.quota?.agents ?? {}), ...Object.keys(repoPol.quota?.agents ?? {})]);
+  for (const ag of allQuotaAgentKeys) {
+    const key = `quota.agents.${ag}`;
+    const chosen = prev[key] === "repo" ? repoPol.quota?.agents?.[ag] : globalPol.quota?.agents?.[ag];
+    if (chosen) quotaAgents[ag] = chosen;
+  }
   return {
     ...repoPol,
     layers: { global: globalPol.layers?.global ?? null, repo: repoPol.layers?.repo ?? repoPol.path },
@@ -19483,6 +20497,7 @@ function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
     },
     enforce: pick("enforce", repoPol.enforce, globalPol.enforce),
     review: Object.fromEntries(REVIEW_FIELDS.map((k) => [k, pick(`review.${k}`, repoPol.review[k], globalPol.review[k])])),
+    quota: { agents: quotaAgents },
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),
     rules: pick("rules", repoPol.rules, globalPol.rules)
@@ -20716,6 +21731,41 @@ function createPluginWorker(deps = {}) {
       else guidanceCacheByHost.delete(hostId);
       persistGuidanceCache();
     };
+    const quotaCacheByHost = /* @__PURE__ */ new Map();
+    const inFlightQuotas = /* @__PURE__ */ new Map();
+    on("v1.quotas.list", async (req) => {
+      const targetHost = resolveTargetHost(req?.hostId), cached = quotaCacheByHost.get(targetHost), force = Boolean(req?.force);
+      if (req?.cachedOnly) {
+        return cached ? { ok: true, hostId: targetHost, agents: cached.agents, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true } : { ok: false, hostId: targetHost, agents: [], cached: false };
+      }
+      if (!force && cached && isFresh(cached.atMs, QUOTA_TTL_MS)) {
+        return { ok: true, hostId: targetHost, agents: cached.agents, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true };
+      }
+      const parsed = parseHostKey(targetHost);
+      return dedupeInFlight(inFlightQuotas, targetHost, force, async () => {
+        if (parsed.kind === "local") {
+          try {
+            const agents = deps.listRateLimits ? await deps.listRateLimits() : await new OrcaCliPort().listRateLimits();
+            const fetchedAt = new Date(nowFn()).toISOString();
+            quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, fetchedAt });
+            return { ok: true, hostId: targetHost, agents, fetchedAt };
+          } catch (err) {
+            return { ok: false, hostId: targetHost, agents: [], error: errText(err, "\u8BFB\u53D6\u672C\u673A\u914D\u989D\u5931\u8D25") };
+          }
+        }
+        await ensurePairedHostIdentity(parsed);
+        const r = await loadRemoteQuotas(parsed.envName, effectiveRemoteOps);
+        if (r.ok) quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents: r.agents, ...r.fetchedAt ? { fetchedAt: r.fetchedAt } : {} });
+        return {
+          ok: r.ok,
+          hostId: targetHost,
+          agents: r.agents,
+          ...r.fetchedAt ? { fetchedAt: r.fetchedAt } : {},
+          ...r.unsupported ? { unsupported: true } : {},
+          ...r.error ? { error: r.error } : {}
+        };
+      });
+    });
     on("v1.guidance.status", async (req) => {
       await ensureCacheHydrated();
       const targetHost = resolveTargetHost(req?.hostId), cached = guidanceCacheByHost.get(targetHost), force = Boolean(req?.force);

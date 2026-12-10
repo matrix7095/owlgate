@@ -12,8 +12,10 @@ import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
+import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk } from "../../kernel/risk.js";
-import type { OrcaWorktreeAgent } from "../../ports/orca.js";
+import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
+import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../ports/orca.js";
 import { resolvePolicyDiffForRange } from "../cli/commands/review-helpers.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
@@ -34,10 +36,17 @@ export interface HostOptionView { readonly hostId: string; readonly label: strin
 export interface PolicyReviewConfigView { readonly arbitrate_after: number; readonly max_rounds: number; readonly rotate_after_rounds: number; readonly rotate_after_tokens: number; readonly timeout_minutes: number }
 export interface PolicyCandidateView { readonly agent: string; readonly model: string; readonly effort: string; readonly enabled?: boolean }
 export interface PolicyCrossFamilyView { readonly reviewer: FamilyMode; readonly oracle: FamilyMode }
+export interface PolicyAgentQuotaRuleView { readonly session?: number; readonly weekly?: number }
+export interface PolicyQuotaView { readonly agents: Readonly<Record<string, PolicyAgentQuotaRuleView>> }
 export interface PolicySavePatch {
   readonly enforce?: boolean; readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
   readonly roles?: { readonly oracle?: readonly PatchCandidate[]; readonly reviewer?: readonly PatchCandidate[] };
   readonly review?: { readonly arbitrate_after?: number; readonly max_rounds?: number; readonly rotate_after_rounds?: number; readonly rotate_after_tokens?: number };
+  readonly quota?: { readonly agents?: Readonly<Record<string, PolicyAgentQuotaRuleView>> };
+}
+export interface V1QuotasListResponse {
+  readonly ok: boolean; readonly hostId: string; readonly agents: readonly OrcaAgentQuotaSnapshot[];
+  readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string; readonly cached?: boolean;
 }
 export interface V1ModelsListResponse { readonly ok: boolean; readonly hostId: string; readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string; readonly cached?: boolean }
 export interface V1WorkspaceHostResponse { readonly hostId: string | null; readonly workspaceId: string | null; readonly repoRoot: string | null; readonly worktreePath?: string | null; readonly displayName?: string | null; readonly branch?: string | null; readonly unresolved?: boolean }
@@ -59,7 +68,7 @@ export interface PolicySummaryView {
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
   readonly crossFamily: PolicyCrossFamilyView; readonly error?: string; readonly enforce: boolean;
-  readonly review: PolicyReviewConfigView; readonly oracleCandidates: readonly PolicyCandidateView[];
+  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[]; readonly rules: readonly PolicyRuleSummaryView[];
 }
 export interface ModelCatalogSummaryView { readonly count: number; readonly fetchedAt: number | null; readonly warningCount: number }
@@ -208,8 +217,10 @@ const formatRuleThen = (rule: Record<string, unknown>): string => {
 export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" | "global" | "default", path: string): PolicySummaryView {
   const mapCands = (list: readonly PatchCandidate[], def: string) =>
     list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...(c.enabled !== undefined ? { enabled: c.enabled } : {}) }));
+  const resolvedQuota = resolveQuotaConfig(policy);
   return {
     source, path, enforce: policy.enforce ?? true, crossFamily: resolveCrossFamilyConfig(policy), review: { ...resolveReviewConfig(policy) },
+    quota: { agents: resolvedQuota.agents },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"), reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
@@ -221,7 +232,7 @@ export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" 
 
 export const emptyPolicySummary = (source: "default" | "error", path: string, error?: string): PolicySummaryView => ({
   source, path, ...(error ? { error } : {}), enforce: true, crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
-  review: { ...DEFAULT_REVIEW_CONFIG }, oracleCandidates: [], reviewerCandidates: [], rules: [],
+  review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 
 const buildPolicySummary = (repoRoot: string | null): PolicySummaryView => {
@@ -486,25 +497,35 @@ export async function collectWorktreeDiffSummaryAsync(worktreePath: string): Pro
 
 export async function runV1PolicyTest(
   repoPath: string,
-  deps: { readonly availableModels?: readonly ModelOptionView[]; readonly listModels?: () => Promise<readonly ModelOptionView[]>; readonly listWorktreeAgents?: () => Promise<readonly OrcaWorktreeAgent[]> } = {},
+  deps: {
+    readonly availableModels?: readonly ModelOptionView[]; readonly listModels?: () => Promise<readonly ModelOptionView[]>;
+    readonly listWorktreeAgents?: () => Promise<readonly OrcaWorktreeAgent[]>;
+    readonly listRateLimits?: () => Promise<readonly OrcaAgentQuotaSnapshot[]>;
+  } = {},
 ): Promise<PolicyTestView> {
   try {
     const repoRoot = (await execGitAsync(repoPath, ["rev-parse", "--show-toplevel"])).trim();
     const loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
     const [glob, l2Rules] = [new PicomatchGlobMatcher(), loadBundledL2Rules(repoRoot)];
-    const [diffStats, modelsList, wtAgents] = await Promise.all([
+    const [diffStats, modelsList, wtAgents, quotas] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels ? Promise.resolve(deps.availableModels) : deps.listModels ? deps.listModels().catch(() => [] as readonly ModelOptionView[]) : listModelsViaOrca(null).then((r) => r.models).catch(() => [] as readonly ModelOptionView[]),
       deps.listWorktreeAgents ? deps.listWorktreeAgents().catch(() => [] as readonly OrcaWorktreeAgent[]) : listWorktreeAgentsAsync("current"),
+      deps.listRateLimits ? deps.listRateLimits().catch(() => [] as readonly OrcaAgentQuotaSnapshot[]) : deps.availableModels ? Promise.resolve([] as readonly OrcaAgentQuotaSnapshot[]) : new OrcaCliPort({ defaultCwd: repoRoot }).listRateLimits().catch(() => [] as readonly OrcaAgentQuotaSnapshot[]),
     ]);
     const policyDiff = diffStats.targetRef === null ? undefined : resolvePolicyDiffForRange(repoRoot, diffStats.baseRef, diffStats.targetRef === "HEAD" ? "HEAD" : null, diffStats.targetRef === "WORKING" ? loaded.policy : undefined);
     const risk = assessRisk({ changedPaths: diffStats.changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
     const author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0];
+    const nowMs = Date.now();
     const decision = decide(loaded.policy, {
       event: "manual", changedFiles: diffStats.changedFiles, risk: risk.tier, authorAgent: author?.agent ?? null,
       authorFamily: inferAuthorFamily(author?.agent ?? null, author?.model ?? null),
-      available: modelsList.map((m) => ({ agent: m.agent, model: m.model, family: m.family })), reviewState: null,
+      available: modelsList.map((m) => {
+        const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
+        return { agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) };
+      }),
+      reviewState: null,
     }, glob);
     return decision.action === "review"
       ? { ok: true, action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason, agent: decision.pick.agent, model: decision.pick.model, effort: decision.pick.effort, family: decision.pick.family, crossFamily: decision.pick.crossFamily }

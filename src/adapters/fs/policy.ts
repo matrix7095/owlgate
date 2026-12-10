@@ -133,6 +133,21 @@ export function applyPolicyOverlayLayer(acc: Record<string, unknown>, fieldSourc
     for (const rk of ["oracle", "reviewer"] as const) if (Array.isArray(layer["roles"][rk])) { roles[rk] = structuredClone(layer["roles"][rk]); fieldSources[`roles.${rk}`] = source; }
     acc["roles"] = roles;
   }
+  if (isPlainObj(layer["quota"]) && isPlainObj(layer["quota"]["agents"])) {
+    const prevQuota = isPlainObj(acc["quota"]) ? { ...acc["quota"] } : {};
+    const prevAgents = isPlainObj(prevQuota["agents"]) ? { ...prevQuota["agents"] } : {};
+    for (const [rawAgent, rawRule] of Object.entries(layer["quota"]["agents"])) {
+      if (!isPlainObj(rawRule)) continue;
+      const agentKey = rawAgent.trim().toLowerCase();
+      if (!agentKey) continue;
+      const nextRule: Record<string, number> = {};
+      if (typeof rawRule["session"] === "number") nextRule["session"] = rawRule["session"];
+      if (typeof rawRule["weekly"] === "number") nextRule["weekly"] = rawRule["weekly"];
+      prevAgents[agentKey] = nextRule;
+      fieldSources[`quota.agents.${agentKey}`] = source;
+    }
+    if (Object.keys(prevAgents).length > 0) acc["quota"] = { agents: prevAgents };
+  }
   if (Array.isArray(layer["rules"])) { acc["rules"] = structuredClone(layer["rules"]); fieldSources["rules"] = source; }
 }
 
@@ -159,11 +174,14 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   const acc: Record<string, unknown> = {
     version: 1, enforce: base.enforce ?? true, cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
-    ...(Object.keys(rev).length > 0 ? { review: rev } : {}), ...(Object.keys(ora).length > 0 ? { oracle: ora } : {}), rules: structuredClone(base.rules),
+    ...(Object.keys(rev).length > 0 ? { review: rev } : {}), ...(Object.keys(ora).length > 0 ? { oracle: ora } : {}),
+    ...(base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {}),
+    rules: structuredClone(base.rules),
   };
   const fieldSources: Record<string, PolicyLayerSource> = {
     enforce: "default", "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.oracle": "default", "roles.reviewer": "default", rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])), ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
+    ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
   };
   const warnings: string[] = [], globalRelaxations: string[] = [];
   let layers: PolicyLayers = {}, globalHash: string | null = null, repoHash: string | null = null, topSource: PolicyLayerSource = "default", topPath = defaultPath, policyBeforeRepo: OwlGatePolicy = base;

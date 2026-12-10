@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
-import type { OrcaModelInfo, OrcaWorktreeAgent } from "../../ports/orca.js";
+import { computeRemainingPctFromUsed } from "../../kernel/quota.js";
+import type { OrcaAgentQuotaSnapshot, OrcaModelInfo, OrcaQuotaPool, OrcaQuotaWindow, OrcaWorktreeAgent } from "../../ports/orca.js";
 
 export type ModelCatalogEntry = OrcaModelInfo;
 export const MIN_ORCA_VERSION = "1.4.290";
@@ -98,6 +99,104 @@ export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent
 export function listOrcaWorktreeAgents(worktree = "current", execFn: OrcaExecFn = defaultOrcaExec): readonly OrcaWorktreeAgent[] {
   const raw = execFn(["agent", "list", "--worktree", worktree, "--json"]);
   return raw ? parseWorktreeAgents(raw) : [];
+}
+
+const RATE_LIMIT_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  opencodego: "opencode",
+  "opencode-go": "opencode",
+};
+
+function normalizeRateLimitAgentId(key: string, providerField?: string): string {
+  const raw = (providerField?.trim() || key.trim()).toLowerCase();
+  return RATE_LIMIT_PROVIDER_ALIASES[raw] ?? raw;
+}
+
+function parseQuotaWindow(raw: unknown): OrcaQuotaWindow | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o["usedPercent"] !== "number" || !Number.isFinite(o["usedPercent"])) return null;
+  const { remainingPct } = computeRemainingPctFromUsed(o["usedPercent"]);
+  return {
+    remainingPct,
+    usedPercent: o["usedPercent"],
+    ...(typeof o["windowMinutes"] === "number" && Number.isFinite(o["windowMinutes"]) ? { windowMinutes: o["windowMinutes"] } : {}),
+    ...(typeof o["resetsAt"] === "number" && Number.isFinite(o["resetsAt"]) ? { resetsAt: o["resetsAt"] } : { resetsAt: null }),
+  };
+}
+
+function parseAntigravityBuckets(bucketsRaw: unknown): readonly OrcaQuotaPool[] {
+  if (!Array.isArray(bucketsRaw)) return [];
+  const byPool = new Map<string, { label: string; session: OrcaQuotaWindow | null; weekly: OrcaQuotaWindow | null }>();
+  for (const item of bucketsRaw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const b = item as Record<string, unknown>;
+    const win = parseQuotaWindow(b);
+    if (!win) continue;
+    const id = typeof b["id"] === "string" ? b["id"].toLowerCase() : "";
+    const group = typeof b["group"] === "string" ? b["group"].toLowerCase() : "";
+    const isGemini = id.startsWith("gemini-") || group.includes("gemini");
+    const is3p = id.startsWith("3p-") || group.includes("claude") || group.includes("gpt");
+    const poolId = isGemini ? "gemini" : is3p ? "3p" : null;
+    if (!poolId) continue;
+    const entry = byPool.get(poolId) ?? { label: poolId === "gemini" ? "Gemini" : "Claude/GPT", session: null, weekly: null };
+    const wm = win.windowMinutes;
+    const isWeekly = id.includes("weekly") || (typeof wm === "number" && wm >= 24 * 60);
+    const isSession = id.includes("5h") || id.includes("session") || (typeof wm === "number" && wm > 0 && wm < 24 * 60);
+    if (isWeekly) entry.weekly = win;
+    else if (isSession) entry.session = win;
+    byPool.set(poolId, entry);
+  }
+  const order = ["gemini", "3p"];
+  return [...byPool.entries()]
+    .sort((a, b) => (order.indexOf(a[0]) === -1 ? 99 : order.indexOf(a[0])) - (order.indexOf(b[0]) === -1 ? 99 : order.indexOf(b[0])))
+    .map(([poolId, v]) => ({ poolId, label: v.label, session: v.session, weekly: v.weekly }));
+}
+
+export function parseOrcaRateLimits(jsonRaw: string): readonly OrcaAgentQuotaSnapshot[] {
+  try {
+    const parsed = JSON.parse(jsonRaw) as { ok?: boolean; result?: { rateLimits?: Record<string, unknown> } };
+    if (!parsed.ok || !parsed.result?.rateLimits || typeof parsed.result.rateLimits !== "object") return [];
+    const out: OrcaAgentQuotaSnapshot[] = [];
+    const seen = new Set<string>();
+    for (const [key, value] of Object.entries(parsed.result.rateLimits)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry["provider"] !== "string" && typeof entry["status"] !== "string") continue;
+      const agent = normalizeRateLimitAgentId(key, typeof entry["provider"] === "string" ? entry["provider"] : undefined);
+      if (!agent || seen.has(agent)) continue;
+      seen.add(agent);
+      const rawStatus = entry["status"];
+      const status: OrcaAgentQuotaSnapshot["status"] = rawStatus === "ok" ? "ok" : rawStatus === "error" ? "error" : "unavailable";
+      const session = parseQuotaWindow(entry["session"]);
+      const weekly = parseQuotaWindow(entry["weekly"]);
+      const monthly = parseQuotaWindow(entry["monthly"]);
+      const updatedAt = typeof entry["updatedAt"] === "number" && Number.isFinite(entry["updatedAt"]) ? entry["updatedAt"] : null;
+      let pools: readonly OrcaQuotaPool[] | undefined;
+      if (agent === "antigravity") {
+        const parsedPools = parseAntigravityBuckets(entry["buckets"]);
+        if (parsedPools.length > 0) pools = parsedPools;
+      } else if (agent === "claude") {
+        const fableWeekly = parseQuotaWindow(entry["fableWeekly"]);
+        if (fableWeekly) {
+          const effWeekly = weekly && weekly.usedPercent > fableWeekly.usedPercent ? weekly : fableWeekly;
+          pools = [{ poolId: "fable", label: "Fable", session, weekly: effWeekly }];
+        }
+      }
+      out.push({
+        agent, status, session, weekly, monthly,
+        ...(pools ? { pools } : {}),
+        updatedAt,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function fetchOrcaRateLimits(execFn: OrcaExecFn = defaultOrcaExec): readonly OrcaAgentQuotaSnapshot[] {
+  const raw = execFn(["account", "list", "--json"]);
+  return raw ? parseOrcaRateLimits(raw) : [];
 }
 
 export { OrcaCliPort, parseOrcaInboxMessages, type OrcaCliPortOptions } from "./port.js";
