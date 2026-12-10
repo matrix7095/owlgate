@@ -59,7 +59,6 @@ import {
 } from "../../src/apps/plugin/policy-scope-store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { handleV1Upgrade } from "../../src/apps/cli/commands/upgrade-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import {
   buildV1PanelSnapshot,
@@ -358,19 +357,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                 },
               };
             }
-            if (args[0] === "upgrade") {
-              return {
-                ok: false,
-                output: {
-                  schema_version: 1,
-                  ok: false,
-                  command: "upgrade",
-                  protocol_version: 1,
-                  error: { code: "UNKNOWN_COMMAND", message: '未知命令 "upgrade"。' },
-                },
-                error: '未知命令 "upgrade"。',
-              };
-            }
             return {
               ok: true,
               output: { schema_version: 1, ok: true, command: args[0] ?? "ok", protocol_version: 1, data: {} },
@@ -451,8 +437,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(gcpInstall.message).toContain(`v${PLUGIN_VERSION}`);
       expect(gcpInstall.message).not.toContain("v9.9.9-untrusted");
       expect(
-        remoteCommands.some((c) => c.envName === "Gcp" && c.args[0] === "upgrade" && c.args.includes(PLUGIN_VERSION)),
-      ).toBe(true);
+        remoteCommands.some((c) => c.envName === "Gcp" && c.args[0] === "upgrade"),
+      ).toBe(false);
       expect(remoteInstallCalls).toEqual([{ envName: "Gcp", extraArgs: 0 }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -7435,7 +7421,7 @@ if (args[0] === "worktree" && args[1] === "list") {
     }
   });
 
-  it("keeps Windows Host API EncodedCommand under 3500 chars, supports gzip + paged @@OG-CHUNKED transport, Tier 1/2 remote upgrade, and never latches cliUpdateAvailable", async () => {
+  it("keeps Windows Host API EncodedCommand under 3500 chars, supports gzip + paged @@OG-CHUNKED transport, bundled-only remote install, and never latches cliUpdateAvailable", async () => {
     clearOrcaEnvCaches();
     await clearSyncTerminals({ close: false });
     activateSyncTerminals();
@@ -7577,117 +7563,21 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
     }
 
-    // Tier 1 / Tier 2 remote upgrade & F4 producer-to-consumer classification tests.
+    // Paired-host CLI installation always streams bundled files and never invokes remote `owlgate upgrade`.
     {
-      let fallbackCalls = 0;
-      const tier1Ok = await installRemoteCli("GcpSelf", {
-        runRemote: async (_env, args) => {
-          expect(args).toEqual(["upgrade", "--version", PLUGIN_VERSION]);
-          return { ok: true, output: { schema_version: 1, ok: true, command: "upgrade", protocol_version: 1, data: { installedVersion: PLUGIN_VERSION, updated: true } } };
+      const bundledCalls: string[] = [];
+      const res = await installRemoteCli("GcpBundledOnly", {
+        runRemote: async () => {
+          throw new Error("installRemoteCli must not invoke remote owlgate upgrade");
         },
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "fallback" }; },
-      });
-      expect(tier1Ok.ok).toBe(true);
-      expect(tier1Ok.message).toContain("自升级");
-      expect(fallbackCalls).toBe(0);
-
-      const timeoutCalls: string[][] = [];
-      const tier1Timeout = await installRemoteCli("GcpTimeout", {
-        runRemote: async (_env, args) => {
-          timeoutCalls.push([...args]);
-          if (args[0] === "upgrade") return { ok: false, output: null, error: "未收到远端 CLI 结束标记。" };
-          return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: PLUGIN_VERSION } } };
+        installCli: async (envName) => {
+          bundledCalls.push(envName);
+          return { ok: true, message: `${envName} CLI 已同步为插件内置版本 v${PLUGIN_VERSION}` };
         },
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "fallback" }; },
       });
-      expect(tier1Timeout.ok).toBe(true);
-      expect(timeoutCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
-      expect(fallbackCalls).toBe(0);
-
-      const verifyFailRes = await installRemoteCli("GcpVerifyFail", {
-        runRemote: async () => ({
-          ok: false,
-          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UPGRADE_VERIFY_FAILED", message: "SHA-256 mismatch" } },
-          error: "SHA-256 mismatch",
-        }),
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "should-not-run" }; },
-      });
-      expect(verifyFailRes.ok).toBe(false);
-      expect(verifyFailRes.message).toContain("SHA-256 mismatch");
-      expect(fallbackCalls).toBe(0);
-
-      const lostReplyCalls: string[][] = [];
-      const lostReplyRes = await installRemoteCli("GcpLostReply", {
-        runRemote: async (_env, args) => {
-          lostReplyCalls.push([...args]);
-          if (args[0] === "upgrade") return { ok: false, output: null, error: "Host API terminal.read 失败: connection reset" };
-          return { ok: true, output: { schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: "1.10.4" } } };
-        },
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "should-not-run" }; },
-      });
-      expect(lostReplyRes.ok).toBe(false);
-      expect(lostReplyCalls.map((a) => a[0])).toEqual(["upgrade", "version"]);
-      expect(fallbackCalls).toBe(0);
-
-      const npmEaccesRemote = await installRemoteCli("GcpNpmEacces", {
-        runRemote: async (_env, args) => {
-          const cliRes = await handleV1Upgrade(parseCliArgs([...args, "--source", "npm", "--json"]), { cwd: process.cwd() }, "1.10.4", {
-            platform: "linux",
-            spawnSyncFn: () => ({ status: 1, stdout: "", stderr: "npm error code EACCES\nnpm error syscall mkdir\nnpm error errno -13" }),
-          });
-          return { ok: cliRes.output.ok, output: cliRes.output, ...(cliRes.output.error?.message ? { error: cliRes.output.error.message } : {}) };
-        },
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "should-not-run-on-eacces" }; },
-      });
-      expect(npmEaccesRemote.ok).toBe(false);
-      expect(npmEaccesRemote.message).toContain("EACCES");
-      expect(fallbackCalls).toBe(0);
-
-      const npmNetRemote = await installRemoteCli("GcpNpmNetErr", {
-        runRemote: async (_env, args) => {
-          const cliRes = await handleV1Upgrade(parseCliArgs([...args, "--source", "npm", "--json"]), { cwd: process.cwd() }, "1.10.4", {
-            platform: "linux",
-            spawnSyncFn: () => ({ status: 1, stdout: "", stderr: "npm error code ENOTFOUND\nnpm error request to https://registry.npmjs.org/owlgate failed" }),
-          });
-          return { ok: cliRes.output.ok, output: cliRes.output, ...(cliRes.output.error?.message ? { error: cliRes.output.error.message } : {}) };
-        },
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "npm-net-fallback-ok" }; },
-      });
-      expect(npmNetRemote.ok).toBe(true);
-      expect(fallbackCalls).toBe(1);
-
-      const tier2Download = await installRemoteCli("GcpOffline", {
-        runRemote: async () => ({
-          ok: false,
-          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UPGRADE_DOWNLOAD_FAILED", message: "offline" } },
-          error: "offline",
-        }),
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "bundled-push-ok" }; },
-      });
-      expect(tier2Download.ok).toBe(true);
-      expect(fallbackCalls).toBe(2);
-
-      const tier2Unknown = await installRemoteCli("GcpLegacy", {
-        runRemote: async () => ({
-          ok: false,
-          output: { schema_version: 1, ok: false, command: "upgrade", protocol_version: 1, error: { code: "UNKNOWN_COMMAND", message: '未知命令 "upgrade"' } },
-          error: '未知命令 "upgrade"',
-        }),
-        installCli: async () => { fallbackCalls += 1; return { ok: true, message: "legacy-push-ok" }; },
-      });
-      expect(tier2Unknown.ok).toBe(true);
-      expect(fallbackCalls).toBe(3);
-
-      const tier2Missing = await installRemoteCli(
-        "GcpMissing",
-        {
-          runRemote: async () => { throw new Error("should not call runRemote when cliMissing"); },
-          installCli: async () => { fallbackCalls += 1; return { ok: true, message: "missing-push-ok" }; },
-        },
-        { cliMissing: true },
-      );
-      expect(tier2Missing.ok).toBe(true);
-      expect(fallbackCalls).toBe(4);
+      expect(res.ok).toBe(true);
+      expect(res.message).toContain(`v${PLUGIN_VERSION}`);
+      expect(bundledCalls).toEqual(["GcpBundledOnly"]);
     }
 
     // Worker cache hydration never latches stale cliUpdateAvailable when cliVersion >= PLUGIN_VERSION.
