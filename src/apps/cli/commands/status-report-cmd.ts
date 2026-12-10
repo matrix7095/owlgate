@@ -70,7 +70,7 @@ export function handleV1Status(
     } catch { resolvedRepoRoot = null; repoFilter = null; }
 
     const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
-    const tokenResolver = new LocalTranscriptTokenResolver();
+    const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
     const arbReviewIds = new Set(allCases.filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map((c) => c.planPath!));
     const pipelineInputs: PipelineCaseInput[] = [], reviewers: Array<Record<string, unknown>> = [], oracles: Array<Record<string, unknown>> = [];
 
@@ -78,15 +78,19 @@ export function handleV1Status(
       const rounds = store.listRounds(c.caseId), last = rounds.at(-1) ?? null, findings = store.listFindings(c.caseId);
       const isSkippedRev = c.role === "reviewer" && c.status === "skipped";
       const durationMs = isSkippedRev ? null : computeRoundsDurationMs(rounds, { running: c.status === "running" });
-      const tok = isSkippedRev ? { caseTokens: null, roundTokens: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
+      const tok = isSkippedRev
+        ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) }
+        : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
+      const resolvedLastSessionId = tok.roundSessionIds.at(-1) ?? last?.sessionId ?? null;
       pipelineInputs.push({
         caseRecord: c, rounds, findings, caseTokens: tok.caseTokens, roundTokens: tok.roundTokens,
         sessionAliveByRound: rounds.map((r, i) => i === rounds.length - 1 && c.status === "running" && !r.endedAt),
+        matchedSessionIdByRound: tok.roundSessionIds,
       });
       const common = {
         caseId: c.caseId, repo: c.repo, branch: c.branch, worktreePath: c.worktreePath, status: c.status,
         agent: last?.agent ?? null, model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
-        sameFamily: isSameFamily(last?.reason), sessionId: last?.sessionId ?? null, terminalHandle: last?.terminalHandle ?? null,
+        sameFamily: isSameFamily(last?.reason), sessionId: resolvedLastSessionId, terminalHandle: last?.terminalHandle ?? null,
         startedAt: last?.startedAt ?? c.createdAt, endedAt: last?.endedAt ?? null, durationMs, totalTokens: tok.caseTokens, updatedAt: c.updatedAt,
       };
       if (c.role === "reviewer") {

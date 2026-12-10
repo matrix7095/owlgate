@@ -4,7 +4,14 @@ import { join } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "./path.js";
 
-const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, CODEX_TAIL_BYTES = 131_072;
+const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, CLAUDE_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
+const MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40;
+const UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+
+export type TranscriptRoundInput = Pick<RoundRecord, "agent" | "startedAt" | "endedAt" | "sessionId" | "terminalHandle"> & {
+  readonly orcaTaskId?: string | null;
+  readonly orcaDispatchId?: string | null;
+};
 
 export function computeRoundsDurationMs(
   rounds: readonly Pick<RoundRecord, "startedAt" | "endedAt" | "agent" | "result">[],
@@ -28,7 +35,30 @@ function readSliceUtf8(filePath: string, offset: number, len: number): string {
   finally { closeSync(fd); }
 }
 
-interface IndexedFile { readonly path: string; readonly startMs: number; readonly mtimeMs: number; readonly size: number; readonly cwdNorm?: string; }
+interface IndexedFile { readonly path: string; readonly startMs: number; readonly mtimeMs: number; readonly size: number; readonly cwdNorm?: string; readonly sessionId?: string; }
+interface AgyDirEntry { readonly convId: string; readonly transcriptPath: string; readonly mtimeMs: number; }
+
+function extractClaudeSessionId(fp: string, head: string): string | undefined {
+  const m = /"sessionId"\s*:\s*"([^"]+)"/.exec(head);
+  if (m?.[1]?.trim()) return m[1].trim();
+  const base = fp.split(/[\\/]/).pop() ?? "";
+  return base.endsWith(".jsonl") && base.length > 6 ? base.slice(0, -6) : undefined;
+}
+
+function extractCodexSessionId(fp: string, head: string): string | undefined {
+  const m = /"(?:session_id|id)"\s*:\s*"([^"]+)"/.exec(head);
+  if (m?.[1]?.trim()) return m[1].trim();
+  return UUID_TAIL_RE.exec(fp)?.[1];
+}
+
+function collectRoundNeedles(r: TranscriptRoundInput): readonly string[] {
+  const out: string[] = [];
+  for (const v of [r.orcaTaskId, r.terminalHandle, r.orcaDispatchId]) {
+    const t = typeof v === "string" ? v.trim() : "";
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
 
 function scanJsonlDir<T>(dir: string, parse: (fp: string, st: { readonly birthtimeMs: number; readonly mtimeMs: number; readonly size: number }, head: string) => T | null): T[] {
   if (!existsSync(dir)) return [];
@@ -94,8 +124,26 @@ export class LocalTranscriptTokenResolver {
   private readonly claudeDirCache = new Map<string, readonly IndexedFile[]>();
   private readonly codexDateCache = new Map<string, readonly IndexedFile[]>();
   private readonly tokenCache = new Map<string, number | null>();
+  private readonly prefixCache = new Map<string, string>();
+  private agyDirsCache: readonly AgyDirEntry[] | null = null;
 
   constructor(homeDir = homedir()) { this.homeDir = homeDir; }
+
+  private readPrefixCached(filePath: string, maxBytes: number): string {
+    const key = `${filePath}\0${maxBytes}`;
+    const cached = this.prefixCache.get(key);
+    if (cached !== undefined) return cached;
+    let text = "";
+    try { text = readSliceUtf8(filePath, 0, maxBytes); } catch {}
+    this.prefixCache.set(key, text);
+    return text;
+  }
+
+  private hasNeedle(filePath: string, maxBytes: number, needles: readonly string[]): boolean {
+    if (needles.length === 0) return false;
+    const text = this.readPrefixCached(filePath, maxBytes);
+    return needles.some((n) => text.includes(n));
+  }
 
   private listClaudeFiles(worktreePath: string): readonly IndexedFile[] {
     const encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
@@ -104,7 +152,8 @@ export class LocalTranscriptTokenResolver {
     const out = scanJsonlDir(join(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
       const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
       const ts = m ? Date.parse(m[1]!) : st.birthtimeMs;
-      return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: 0 } : null;
+      const sessionId = extractClaudeSessionId(path, head);
+      return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...(sessionId ? { sessionId } : {}) } : null;
     });
     this.claudeDirCache.set(encoded, out);
     return out;
@@ -118,10 +167,52 @@ export class LocalTranscriptTokenResolver {
     const out = scanJsonlDir(join(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
       const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
       const ts = tsM ? Date.parse(tsM[1]!) : Number.NaN;
-      return cwdM && Number.isFinite(ts) ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]!), startMs: ts, mtimeMs: st.mtimeMs, size: st.size } : null;
+      const sessionId = extractCodexSessionId(path, head);
+      return cwdM && Number.isFinite(ts)
+        ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]!), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...(sessionId ? { sessionId } : {}) }
+        : null;
     });
     this.codexDateCache.set(key, out);
     return out;
+  }
+
+  private listAgyBrainDirs(): readonly AgyDirEntry[] {
+    if (this.agyDirsCache !== null) return this.agyDirsCache;
+    const brainRoot = join(this.homeDir, ".gemini", "antigravity-cli", "brain");
+    if (!existsSync(brainRoot)) return (this.agyDirsCache = []);
+    const out: AgyDirEntry[] = [];
+    try {
+      for (const convId of readdirSync(brainRoot)) {
+        if (!convId || convId.startsWith(".")) continue;
+        const transcriptPath = join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+        try {
+          const st = statSync(transcriptPath);
+          if (st.isFile()) out.push({ convId, transcriptPath, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+    } catch {}
+    out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return (this.agyDirsCache = out);
+  }
+
+  private matchAgySessionId(r: TranscriptRoundInput, startMs: number, endMs: number, needles: readonly string[]): string | null {
+    const stored = r.sessionId?.trim() || "";
+    if (stored) {
+      const directPath = join(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
+      if (existsSync(directPath)) return stored;
+    }
+    if (needles.length === 0) return null;
+    const minMtime = startMs - 120_000;
+    const maxMtime = Number.isFinite(endMs) ? endMs + 300_000 : Number.POSITIVE_INFINITY;
+    const anchorMs = Number.isFinite(endMs) ? endMs : startMs;
+    const candidates = this.listAgyBrainDirs()
+      .filter((d) => d.mtimeMs >= minMtime && d.mtimeMs <= maxMtime)
+      .sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs))
+      .slice(0, AGY_MAX_DIRS);
+    for (const c of candidates) {
+      if (this.hasNeedle(c.transcriptPath, HEAD_BYTES, needles)) return c.convId;
+    }
+    return null;
   }
 
   private getFileTokens(agent: "claude" | "codex", filePath: string, size = 0): number | null {
@@ -131,26 +222,99 @@ export class LocalTranscriptTokenResolver {
     return val;
   }
 
-  resolveCaseRoundTokens(
+  private matchTranscriptFile(
+    agent: "claude" | "codex",
+    files: readonly IndexedFile[],
+    r: TranscriptRoundInput,
+    startMs: number,
+    endMs: number,
+    accept: (f: IndexedFile) => boolean,
+  ): { readonly file: IndexedFile | null; readonly verifiedSessionId: string | null } {
+    const stored = r.sessionId?.trim() || "";
+    if (stored) {
+      const exact = files.find((f) => f.sessionId === stored && accept(f));
+      if (exact) return { file: exact, verifiedSessionId: stored };
+    }
+    const needles = collectRoundNeedles(r);
+    const maxBytes = agent === "claude" ? CLAUDE_NEEDLE_BYTES : CODEX_NEEDLE_BYTES;
+    const inWindow = files
+      .filter((f) => accept(f) && Math.abs(f.startMs - startMs) < MATCH_WINDOW_MS)
+      .sort((a, b) => {
+        const aAfter = a.startMs >= startMs - 15_000 ? 0 : 1;
+        const bAfter = b.startMs >= startMs - 15_000 ? 0 : 1;
+        return aAfter - bAfter || Math.abs(a.startMs - startMs) - Math.abs(b.startMs - startMs);
+      });
+    if (needles.length > 0) {
+      const needlePool = inWindow.length > 0
+        ? inWindow.slice(0, MAX_NEEDLE_CANDIDATES)
+        : files
+            .filter((f) => accept(f) && f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000))
+            .sort((a, b) => Math.abs(a.mtimeMs - (Number.isFinite(endMs) ? endMs : startMs)) - Math.abs(b.mtimeMs - (Number.isFinite(endMs) ? endMs : startMs)))
+            .slice(0, MAX_NEEDLE_CANDIDATES);
+      for (const cand of needlePool) {
+        if (this.hasNeedle(cand.path, maxBytes, needles)) {
+          return { file: cand, verifiedSessionId: cand.sessionId ?? null };
+        }
+      }
+    }
+    const closest = pickClosest(files, startMs, accept);
+    if (!closest) return { file: null, verifiedSessionId: null };
+    const allowUnverifiedSession = !stored && inWindow.length === 1 && closest.startMs >= startMs - 15_000;
+    return { file: closest, verifiedSessionId: allowUnverifiedSession ? (closest.sessionId ?? null) : null };
+  }
+
+  resolveCaseRoundTranscripts(
     worktreePath: string,
-    rounds: readonly Pick<RoundRecord, "agent" | "startedAt" | "endedAt" | "sessionId" | "terminalHandle">[],
-  ): { readonly caseTokens: number | null; readonly roundTokens: readonly (number | null)[] } {
-    if (!worktreePath || rounds.length === 0) return { caseTokens: null, roundTokens: rounds.map(() => null) };
-    const targetNorm = normalizeWorktreePath(worktreePath), seen = new Set<string>(), roundTokens: (number | null)[] = [];
+    rounds: readonly TranscriptRoundInput[],
+  ): { readonly caseTokens: number | null; readonly roundTokens: readonly (number | null)[]; readonly roundSessionIds: readonly (string | null)[] } {
+    if (!worktreePath || rounds.length === 0) {
+      return { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
+    }
+    const targetNorm = normalizeWorktreePath(worktreePath), seen = new Set<string>();
+    const sessionByTerminal = new Map<string, string>();
+    const roundTokens: (number | null)[] = [], roundSessionIds: (string | null)[] = [];
     let total = 0, found = false;
     for (const r of rounds) {
       const ag = r.agent?.trim().toLowerCase(), startMs = Date.parse(r.startedAt);
-      if ((ag !== "claude" && ag !== "codex") || !Number.isFinite(startMs)) { roundTokens.push(null); continue; }
       const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
-      const matched = ag === "claude"
-        ? pickClosest(this.listClaudeFiles(worktreePath), startMs, (f) => f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000))
-        : pickClosest([0, -86_400_000, 86_400_000].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt))), startMs, (f) => f.cwdNorm === targetNorm);
+      const handle = r.terminalHandle?.trim() || "";
+      if (!Number.isFinite(startMs)) { roundTokens.push(null); roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null); continue; }
+      if (ag === "antigravity") {
+        roundTokens.push(null);
+        const agyId = this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r)) ?? (handle ? (sessionByTerminal.get(handle) ?? null) : null);
+        if (agyId && handle) sessionByTerminal.set(handle, agyId);
+        roundSessionIds.push(agyId);
+        continue;
+      }
+      if (ag !== "claude" && ag !== "codex") {
+        roundTokens.push(null);
+        roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null);
+        continue;
+      }
+      const files = ag === "claude"
+        ? this.listClaudeFiles(worktreePath)
+        : [0, -86_400_000, 86_400_000].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
+      const accept = ag === "claude"
+        ? (f: IndexedFile) => f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000)
+        : (f: IndexedFile) => f.cwdNorm === targetNorm;
+      const { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept);
+      const resolvedSid = verifiedSessionId ?? (handle ? (sessionByTerminal.get(handle) ?? null) : null);
+      if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);
+      roundSessionIds.push(resolvedSid);
       if (!matched || seen.has(matched.path)) { roundTokens.push(null); continue; }
       seen.add(matched.path);
       const tok = this.getFileTokens(ag, matched.path, matched.size);
       roundTokens.push(tok);
       if (tok !== null) { total += tok; found = true; }
     }
-    return { caseTokens: found ? total : null, roundTokens };
+    return { caseTokens: found ? total : null, roundTokens, roundSessionIds };
+  }
+
+  resolveCaseRoundTokens(
+    worktreePath: string,
+    rounds: readonly TranscriptRoundInput[],
+  ): { readonly caseTokens: number | null; readonly roundTokens: readonly (number | null)[] } {
+    const { caseTokens, roundTokens } = this.resolveCaseRoundTranscripts(worktreePath, rounds);
+    return { caseTokens, roundTokens };
   }
 }

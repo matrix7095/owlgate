@@ -22,7 +22,7 @@ export interface ActiveWorktreeSummary {
 export interface TimelineViewProps {
   readonly snap: V1PanelSnapshot | null; readonly isLoading?: boolean; readonly hostId: string; readonly hostLabel: string;
   readonly scope: TimelineScope; readonly activeWt: ActiveWorktreeSummary | null; readonly selectedWorktreePath: string | null;
-  readonly expandedStepKey: string | null; readonly models: readonly ModelOptionView[]; readonly isStaleSnapshot: boolean;
+  readonly expandedStepKey: string | null; readonly jumpingStepKey?: string | null; readonly models: readonly ModelOptionView[]; readonly isStaleSnapshot: boolean;
   readonly lastSuccessClock: string | null; readonly emptyPreview: PolicyTestView | null;
   readonly onScopeChange: (next: TimelineScope) => void; readonly onSelectWorktree: (worktreePath: string) => void;
   readonly onToggleStep: (stepKey: string) => void;
@@ -116,8 +116,9 @@ function resolveProjectKeyForPipeline(p: Pick<WorktreePipelineView, "worktreePat
   return { key: wtNorm || leaf, name: leaf };
 }
 
-function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
+function StepDetailBox({ step, worktreePath, findings, jumpingStepKey, onJumpStep }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
+  readonly jumpingStepKey?: string | null;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
 }) {
   const byId = new Map<string, FindingView>();
@@ -176,9 +177,16 @@ function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
       ) : null}
       {step.summary && raisedItems.length === 0 && resolvedItems.length === 0 ? <Text size="xs">{step.summary}</Text> : null}
       <HRow>
-        {step.sessionAlive
-          ? <Button variant="solid" tone="accent" size="xs" onPress={() => onJumpStep(step, worktreePath, "open")}>打开终端</Button>
-          : <Button variant="outline" size="xs" onPress={() => onJumpStep(step, worktreePath, "resume")}>恢复会话 · 会重启 agent</Button>}
+        {jumpingStepKey === step.key ? (
+          <>
+            <Spinner label={step.sessionAlive ? "正在打开" : "正在恢复"} labelHidden />
+            <Button variant={step.sessionAlive ? "solid" : "outline"} tone={step.sessionAlive ? "accent" : "neutral"} size="xs" disabled>
+              {step.sessionAlive ? "正在打开…" : "正在恢复…"}
+            </Button>
+          </>
+        ) : step.sessionAlive
+          ? <Button variant="solid" tone="accent" size="xs" disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, worktreePath, "open")}>打开终端</Button>
+          : <Button variant="outline" size="xs" disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, worktreePath, "resume")}>恢复会话 · 会重启 agent</Button>}
       </HRow>
     </Box>
   );
@@ -186,7 +194,7 @@ function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
 
 export function TimelineView({
   snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
-  expandedStepKey, models, isStaleSnapshot, lastSuccessClock, emptyPreview,
+  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, lastSuccessClock, emptyPreview,
   onScopeChange, onSelectWorktree, onToggleStep, onJumpStep,
 }: TimelineViewProps) {
   if (!snap) {
@@ -325,10 +333,21 @@ export function TimelineView({
                       </ListItem>
                     </List>
                     {isRunning && !isExpanded ? (
-                      <Box paddingX="xs"><Row gap="xs"><Button variant="solid" tone="accent" size="xs" onPress={() => onJumpStep(step, currentPipeline!.worktreePath, "open")}>打开终端</Button></Row></Box>
+                      <Box paddingX="xs">
+                        <Row gap="xs" align="center">
+                          {jumpingStepKey === step.key ? (
+                            <>
+                              <Spinner label="正在打开" labelHidden />
+                              <Button variant="solid" tone="accent" size="xs" disabled>正在打开…</Button>
+                            </>
+                          ) : (
+                            <Button variant="solid" tone="accent" size="xs" disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, currentPipeline!.worktreePath, "open")}>打开终端</Button>
+                          )}
+                        </Row>
+                      </Box>
                     ) : null}
                   </Box>
-                  {isExpanded ? <StepDetailBox step={step} worktreePath={currentPipeline!.worktreePath} findings={currentPipeline!.findings} onJumpStep={onJumpStep} /> : null}
+                  {isExpanded ? <StepDetailBox step={step} worktreePath={currentPipeline!.worktreePath} findings={currentPipeline!.findings} jumpingStepKey={jumpingStepKey} onJumpStep={onJumpStep} /> : null}
                 </Stack>
               );
             })}

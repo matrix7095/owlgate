@@ -10,6 +10,7 @@ import {
   resolvePolicyForHook, type HookPolicyResolution, type LoadPolicyOptions, type PolicyFieldIssue, type PolicyLayerRawOverride, type PolicyLoadResult,
 } from "../../../adapters/fs/policy.js";
 import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
+import { LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
   getMergeBase, parseNumstatZ, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch,
   resolveDefaultTargetRef, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit, runGitRaw,
@@ -355,7 +356,10 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs: Math.round(input.timeoutMinutes * 60_000), pollIntervalMs: input.pollIntervalMs,
     });
-    const base: SessionBase = { terminalHandle: activeTerminal, roundRecord, dispatchId, ownedDispatchIds: [...ownedDispatchIds], runId: activeRunId };
+    const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord);
+    if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;
+    const settledRoundRecord: RoundRecord = sessionId !== roundRecord.sessionId ? { ...roundRecord, sessionId } : roundRecord;
+    const base: SessionBase = { terminalHandle: activeTerminal, roundRecord: settledRoundRecord, dispatchId, ownedDispatchIds: [...ownedDispatchIds], runId: activeRunId };
     if (input.checkTamper && input.headSha && (poll.kind === "tampered" || isWorktreeTampered(input.repoRoot, input.headSha))) return { ok: false, kind: "tampered", ...base };
     if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
     if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
@@ -415,7 +419,19 @@ export async function resolveSessionIdForTerminal(orca: OrcaPort, terminalHandle
     const info = await orca.showTerminal(terminalHandle);
     if (!info?.paneKey) return null;
     const matched = (await orca.listAgents("current")).find((a) => a.paneKey === info.paneKey);
-    return matched?.sessionId ?? matched?.orcaSessionId ?? null;
+    // Only return a provider-native sessionId; never fall back to Orca's internal orcaSessionId.
+    return matched?.sessionId ?? null;
+  } catch { return null; }
+}
+
+function resolveProviderSessionIdForRound(
+  repoRoot: string, store: SqliteV1Store, caseId: string, currentRound: RoundRecord,
+): string | null {
+  try {
+    const priorRounds = store.listRounds(caseId).filter((r) => r.round !== currentRound.round);
+    const probeRound: RoundRecord = { ...currentRound, endedAt: currentRound.endedAt ?? new Date().toISOString() };
+    const res = new LocalTranscriptTokenResolver().resolveCaseRoundTranscripts(repoRoot, [...priorRounds, probeRound]);
+    return res.roundSessionIds[res.roundSessionIds.length - 1] ?? null;
   } catch { return null; }
 }
 
