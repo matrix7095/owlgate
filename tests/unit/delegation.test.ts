@@ -498,8 +498,8 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const cleanRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(cleanRb.exitCode).toBe(0);
       expect(cleanRb.output.data?.["executed"]).toBe(true);
-      expect(readFileSync(join(repoDir, "src.ts"), "utf8")).toBe("export const v = 1;\n");
-      expect(readFileSync(join(repoDir, "unrelated.ts"), "utf8")).toBe("export const keep = true;\n");
+      expect(readFileSync(join(repoDir, "src.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 1;\n");
+      expect(readFileSync(join(repoDir, "unrelated.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const keep = true;\n");
 
       // Repeated rollback is side-effect free (zero new commits) (F1)
       const headAfterRb = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
@@ -532,7 +532,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(unattrRb.exitCode).toBe(3);
       expect(unattrRb.output.data?.["manualRequired"]).toBe(true);
       expect(unattrRb.output.data?.["executed"]).toBe(false);
-      expect(readFileSync(join(repoDir, "src.ts"), "utf8")).toBe("export const v = 3;\n");
+      expect(readFileSync(join(repoDir, "src.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 3;\n");
 
       const acceptRes = await runCli(["decide-review", caseId2, "--accept"], { cwd: repoDir, v1DbPath: dbPath });
       expect(acceptRes.exitCode).toBe(0);
