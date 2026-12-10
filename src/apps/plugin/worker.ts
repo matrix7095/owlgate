@@ -1526,7 +1526,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     let workspaceChangedSeq = 0;
     orca.events?.on("agent.status.changed", () => {
       if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
-      agentStatusTimer = setTimeout(() => { agentStatusTimer = null; void pushSnapshotUpdate(); }, AGENT_DEBOUNCE_MS);
+      agentStatusTimer = setTimeout(() => {
+        agentStatusTimer = null;
+        if (activeHostId === "local") {
+          void pushSnapshotUpdate();
+        } else {
+          // Signal a visible panel on the active paired host without issuing background remote RPCs here.
+          // hostId is the worker's activeHostId (not the event's source host) so the panel can ignore host-switch races.
+          orca.panels.post("v1.agentStatus.changed", { hostId: activeHostId });
+        }
+      }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
     orca.events?.on("workspace.changed", async () => {
