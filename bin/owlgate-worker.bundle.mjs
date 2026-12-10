@@ -19128,7 +19128,7 @@ import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join12, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-var DEFAULT_RELEASE_TAG = "v3.2.1";
+var DEFAULT_RELEASE_TAG = "v3.2.2";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
