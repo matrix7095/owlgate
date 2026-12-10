@@ -1293,9 +1293,52 @@ export function buildManualUpgradeCmd(isLocal: boolean, platform: string | null,
   const cmd = `npm install -g owlgate@${version}`;
   if (isLocal) return cmd;
   if (platform === "win32") {
-    return `${cmd}; if ($LASTEXITCODE -eq 0) { $p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) { $g = Join-Path $p 'owlgate.cmd'; $n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source; $nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' }; if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) { & $g version *> $null; if ($LASTEXITCODE -eq 0) { $s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd"; $b = "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs"; $i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; $owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' })); if ($owned) { New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null; $t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd"; [IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"', "set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false)); $ok = $false; if ($?) { $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0) } finally { $env:PATH = $sp } }; if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s; if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue $b } } else { Remove-Item -Force -ErrorAction SilentlyContinue $t } } elseif ((Test-Path -LiteralPath $s -PathType Leaf) -and (Test-Path -LiteralPath $b -PathType Leaf)) { $bk = "$b.bak.$PID"; Move-Item -Force -LiteralPath $b -Destination $bk -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $bk -PathType Leaf) { $ok = $false; $sp = $env:PATH; try { $env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:PATH"; $LASTEXITCODE = 1; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0) } catch { $ok = $false } finally { $env:PATH = $sp }; if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue $bk } else { Move-Item -Force -LiteralPath $bk -Destination $b -ErrorAction SilentlyContinue } } } } } } }`;
+    return [
+      `${cmd}; if ($LASTEXITCODE -eq 0) {`,
+      `$p = (npm prefix -g); if ($LASTEXITCODE -eq 0 -and $p) {`,
+      `$g = Join-Path $p 'owlgate.cmd';`,
+      `$n = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source;`,
+      `$nd = if ($n) { Split-Path -Parent $n } elseif (Test-Path -LiteralPath (Join-Path $p 'node.exe')) { $p } else { '' };`,
+      `if ((Test-Path -LiteralPath $g -PathType Leaf) -and $nd) {`,
+      `& $g version *> $null; if ($LASTEXITCODE -eq 0) {`,
+      `$s = "$env:LOCALAPPDATA\\owlgate\\owlgate.cmd";`,
+      `$b = "$env:LOCALAPPDATA\\owlgate\\bin\\owlgate.bundle.mjs";`,
+      `$i = Get-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue;`,
+      `$owned = ($null -eq $i) -or ((-not $i.PSIsContainer) -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)`,
+      `-and (@(Get-Content -LiteralPath $s) | Where-Object { $_ -eq 'rem owlgate-plugin-shim' }));`,
+      `if ($owned) {`,
+      `New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\\owlgate" *> $null;`,
+      `$t = "$env:LOCALAPPDATA\\owlgate\\owlgate.new.cmd";`,
+      `[IO.File]::WriteAllLines($t, [string[]]@('@echo off', 'rem owlgate-plugin-shim', 'setlocal', 'set "NODE_USE_ENV_PROXY=1"',`,
+      `"set \`"PATH=$nd;%PATH%\`"", "call \`"$g\`" %*"), (New-Object Text.UTF8Encoding $false));`,
+      `$ok = $false; if ($?) { $sp = $env:PATH; try {`,
+      `$env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32"; & $t version *> $null; $ok = ($LASTEXITCODE -eq 0)`,
+      `} finally { $env:PATH = $sp } };`,
+      `if ($ok) { Move-Item -Force -LiteralPath $t -Destination $s;`,
+      `if ($?) { Remove-Item -Force -ErrorAction SilentlyContinue $b } }`,
+      `else { Remove-Item -Force -ErrorAction SilentlyContinue $t } }`,
+      `elseif ((Test-Path -LiteralPath $s -PathType Leaf) -and (Test-Path -LiteralPath $b -PathType Leaf)) {`,
+      `$bk = "$b.bak.$PID"; Move-Item -Force -LiteralPath $b -Destination $bk -ErrorAction SilentlyContinue;`,
+      `if (Test-Path -LiteralPath $bk -PathType Leaf) { $ok = $false; $sp = $env:PATH; try {`,
+      `$env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:PATH"; $LASTEXITCODE = 1; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0)`,
+      `} catch { $ok = $false } finally { $env:PATH = $sp };`,
+      `if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue $bk }`,
+      `else { Move-Item -Force -LiteralPath $bk -Destination $b -ErrorAction SilentlyContinue } } } } } } }`,
+    ].join(" ");
   }
-  return `${cmd} && { _g="$(npm prefix -g)/bin/owlgate"; _s="$HOME/.local/bin/owlgate"; _b="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; if [ -x "$_g" ] && "$_g" version >/dev/null 2>&1; then _r=0; if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s" && _r=1; elif [ -f "$_s" ] && [ ! -L "$_s" ] && grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null; then ln -sf "$_g" "$_s" && _r=1; fi; if [ -f "$_b" ]; then if [ "$_r" = 1 ]; then if PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1; then rm -f "$_b"; fi; else _bk="$_b.bak.$$"; if mv "$_b" "$_bk" 2>/dev/null; then if PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1; then rm -f "$_bk"; else mv "$_bk" "$_b" 2>/dev/null || true; fi; fi; fi; fi; fi; }`;
+  return [
+    `${cmd} && { _g="$(npm prefix -g)/bin/owlgate";`,
+    `_s="$HOME/.local/bin/owlgate";`,
+    `_b="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs";`,
+    `if [ -x "$_g" ] && "$_g" version >/dev/null 2>&1; then _r=0;`,
+    `if [ ! -e "$_s" ] && [ ! -L "$_s" ]; then mkdir -p "$HOME/.local/bin" && ln -sf "$_g" "$_s" && _r=1;`,
+    `elif [ -f "$_s" ] && [ ! -L "$_s" ] && grep -Fq '# owlgate-plugin-shim' "$_s" 2>/dev/null; then ln -sf "$_g" "$_s" && _r=1; fi;`,
+    `if [ -f "$_b" ]; then if [ "$_r" = 1 ]; then`,
+    `if PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1; then rm -f "$_b"; fi;`,
+    `else _bk="$_b.bak.$$"; if mv "$_b" "$_bk" 2>/dev/null; then`,
+    `if PATH="$HOME/.local/bin:$PATH" owlgate version >/dev/null 2>&1; then rm -f "$_bk";`,
+    `else mv "$_bk" "$_b" 2>/dev/null || true; fi; fi; fi; fi; fi; }`,
+  ].join(" ");
 }
 
 async function syncFollowWorkspaceNow(): Promise<void> {
@@ -1399,19 +1442,86 @@ const BrandIcon = (p: { readonly src: string | null; readonly size?: number }) =
   <Box width={p.size ?? 16} height={p.size ?? 16} shrink={false} align="center" justify="center"><Image src={p.src} alt="" size="full" fit="contain" /></Box>;
 function Chip(p: { readonly tone?: Tone; readonly label: string; readonly pill?: boolean }) {
   const tone = p.tone ?? "neutral", isNeutral = tone === "neutral";
-  return <Box direction="row" align="center" shrink={false} paddingX={p.pill ? "sm" : "xs"} paddingY="none" radius={p.pill ? "full" : "sm"} border={isNeutral ? true : tone} background={isNeutral ? "muted" : tone}><Text size="xs" weight="medium" tone={tone} {...(!p.pill ? { muted: isNeutral } : {})}>{p.label}</Text></Box>;
+  return (
+    <Box
+      direction="row"
+      align="center"
+      shrink={false}
+      paddingX={p.pill ? "sm" : "xs"}
+      paddingY="none"
+      radius={p.pill ? "full" : "sm"}
+      border={isNeutral ? true : tone}
+      background={isNeutral ? "muted" : tone}
+    >
+      <Text size="xs" weight="medium" tone={tone} {...(!p.pill ? { muted: isNeutral } : {})}>
+        {p.label}
+      </Text>
+    </Box>
+  );
 }
 const StatusPill = (p: { readonly tone: Tone; readonly label: string }) => <Chip {...p} pill />;
 const Muted = (p: { readonly truncate?: boolean; readonly children?: unknown }) => <Text size="xs" muted {...(p.truncate ? { truncate: true } : {})}>{p.children}</Text>;
-const Btn = (p: { readonly key?: string | number; readonly v?: "solid" | "outline" | "ghost"; readonly tone?: Tone; readonly icon?: string; readonly tip?: string; readonly disabled?: boolean; readonly onPress: () => void; readonly children?: unknown }) =>
-  <Button {...(p.key !== undefined ? { key: p.key } : {})} size="xs" variant={p.v ?? "ghost"} {...(p.tone ? { tone: p.tone } : {})} {...(p.icon ? { icon: p.icon } : {})} {...(p.tip ? { tooltip: p.tip } : {})} {...(p.disabled !== undefined ? { disabled: p.disabled } : {})} onPress={p.onPress}>{p.children}</Button>;
+const Btn = (p: {
+  readonly key?: string | number;
+  readonly v?: "solid" | "outline" | "ghost";
+  readonly tone?: Tone;
+  readonly icon?: string;
+  readonly tip?: string;
+  readonly disabled?: boolean;
+  readonly onPress: () => void;
+  readonly children?: unknown;
+}) => (
+  <Button
+    {...(p.key !== undefined ? { key: p.key } : {})}
+    size="xs"
+    variant={p.v ?? "ghost"}
+    {...(p.tone ? { tone: p.tone } : {})}
+    {...(p.icon ? { icon: p.icon } : {})}
+    {...(p.tip ? { tooltip: p.tip } : {})}
+    {...(p.disabled !== undefined ? { disabled: p.disabled } : {})}
+    onPress={p.onPress}
+  >
+    {p.children}
+  </Button>
+);
 const SysRow = (p: { readonly label: string; readonly right: unknown }) =>
   <Row align="center" gap="sm"><Box width={68} shrink={false}><Muted>{p.label}</Muted></Box><Grow>{typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}</Grow></Row>;
 const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly children?: unknown }) =>
   <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border><SplitRow><Text size="sm" weight="semibold">{p.title}</Text>{p.right ? <NoShrink>{p.right}</NoShrink> : null}</SplitRow>{p.children}</Box>;
-const IconTitleRow = (p: { readonly icon: string | null; readonly title: string; readonly titleSize?: "xs" | "sm"; readonly titleWeight?: "regular" | "medium" | "semibold"; readonly badge?: string; readonly meta?: string | null; readonly warnMeta?: string | null; readonly right?: unknown }) => (
+const IconTitleRow = (p: {
+  readonly icon: string | null;
+  readonly title: string;
+  readonly titleSize?: "xs" | "sm";
+  readonly titleWeight?: "regular" | "medium" | "semibold";
+  readonly badge?: string;
+  readonly meta?: string | null;
+  readonly warnMeta?: string | null;
+  readonly right?: unknown;
+}) => (
   <SplitRow>
-    <Grow><HRow><BrandIcon src={p.icon} size={16} /><Grow><Stack gap="none"><HRow><Text size={p.titleSize ?? "sm"} weight={p.titleWeight ?? "semibold"} truncate>{p.title}</Text>{p.badge ? <Badge tone="neutral">{p.badge}</Badge> : null}</HRow>{p.meta || p.warnMeta ? (p.warnMeta ? <HRow><Muted truncate>{p.meta ?? ""}</Muted><NoShrink><Text size="xs" tone="warning">{`· ${p.warnMeta}`}</Text></NoShrink></HRow> : <Muted truncate>{p.meta}</Muted>) : null}</Stack></Grow></HRow></Grow>
+    <Grow>
+      <HRow>
+        <BrandIcon src={p.icon} size={16} />
+        <Grow>
+          <Stack gap="none">
+            <HRow>
+              <Text size={p.titleSize ?? "sm"} weight={p.titleWeight ?? "semibold"} truncate>{p.title}</Text>
+              {p.badge ? <Badge tone="neutral">{p.badge}</Badge> : null}
+            </HRow>
+            {p.meta || p.warnMeta ? (
+              p.warnMeta ? (
+                <HRow>
+                  <Muted truncate>{p.meta ?? ""}</Muted>
+                  <NoShrink><Text size="xs" tone="warning">{`· ${p.warnMeta}`}</Text></NoShrink>
+                </HRow>
+              ) : (
+                <Muted truncate>{p.meta}</Muted>
+              )
+            ) : null}
+          </Stack>
+        </Grow>
+      </HRow>
+    </Grow>
     {p.right ?? null}
   </SplitRow>
 );
@@ -2302,9 +2412,35 @@ export default function Panel() {
             </Stack>
           ) : null}
           <SysRow label="主机" right={`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`} />
-          <SysRow label="延时" right={isLocal ? <Text size="xs">本机</Text>
-            : isLoading || (isRefreshing && !hasLatency) ? <Skeleton shape="text" lines={1} label="读取延时" />
-              : <HRow><Text size="xs">{hasLatency ? (stats?.medianRoundTripMs != null ? `最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats.medianRoundTripMs)}` : `${formatLatencySec(stats?.lastRoundTripMs)}`) : "—"}</Text><Button variant="ghost" tone="accent" size="xs" disabled={isBusy || isRefreshing || isPinging} onPress={() => void handlePing()}>{isPinging ? "测速中…" : "测速"}</Button></HRow>} />
+          <SysRow
+            label="延时"
+            right={
+              isLocal ? (
+                <Text size="xs">本机</Text>
+              ) : isLoading || (isRefreshing && !hasLatency) ? (
+                <Skeleton shape="text" lines={1} label="读取延时" />
+              ) : (
+                <HRow>
+                  <Text size="xs">
+                    {hasLatency
+                      ? stats?.medianRoundTripMs != null
+                        ? `最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats.medianRoundTripMs)}`
+                        : `${formatLatencySec(stats?.lastRoundTripMs)}`
+                      : "—"}
+                  </Text>
+                  <Button
+                    variant="ghost"
+                    tone="accent"
+                    size="xs"
+                    disabled={isBusy || isRefreshing || isPinging}
+                    onPress={() => void handlePing()}
+                  >
+                    {isPinging ? "测速中…" : "测速"}
+                  </Button>
+                </HRow>
+              )
+            }
+          />
           <SysRow label="最近通信" right={isLoading ? <Skeleton shape="text" lines={1} label="读取最近通信时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} format="short" /> : <Muted>—</Muted>} />
           <SysRow label="通道" right={connChannel} />
           <Separator />
@@ -2624,7 +2760,17 @@ export default function Panel() {
           <Callout tone={unifiedNotice.tone} {...(unifiedNotice.title ? { title: unifiedNotice.title } : {})}>
             <SplitRow wrap>
               <Grow><Text size="xs">{unifiedNotice.text}</Text></Grow>
-              {unifiedNotice.action ? <Btn v="solid" {...(unifiedNotice.action.tone ? { tone: unifiedNotice.action.tone } : {})} {...(unifiedNotice.action.icon ? { icon: unifiedNotice.action.icon } : {})} disabled={cliActionLocked} onPress={unifiedNotice.action.onPress}>{unifiedNotice.action.label}</Btn> : null}
+              {unifiedNotice.action ? (
+                <Btn
+                  v="solid"
+                  {...(unifiedNotice.action.tone ? { tone: unifiedNotice.action.tone } : {})}
+                  {...(unifiedNotice.action.icon ? { icon: unifiedNotice.action.icon } : {})}
+                  disabled={cliActionLocked}
+                  onPress={unifiedNotice.action.onPress}
+                >
+                  {unifiedNotice.action.label}
+                </Btn>
+              ) : null}
               {unifiedNotice.dismissible ? <Btn onPress={() => { set(noticeAtom, null); set(conflictRetryAtom, null); }}>关闭</Btn> : null}
             </SplitRow>
           </Callout>
@@ -2654,8 +2800,25 @@ export default function Panel() {
           {hostReady ? (
             <NoShrink>
               <HRow>
-                <Btn v={snap?.presence === "resting" ? "solid" : "outline"} tone={snap?.presence === "resting" ? "accent" : "neutral"} tip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"} disabled={isBusy} onPress={() => handleSetPresence(snap?.presence === "resting" ? "online" : "resting")}>{snap?.presence === "resting" ? "托管中" : "托管"}</Btn>
-                <IconButton icon={snap?.paused ? "play" : "pause"} label={snap?.paused ? "恢复派发" : "暂停派发"} tooltip={snap?.paused ? "恢复派发" : "暂停派发"} size="xs" variant={snap?.paused ? "solid" : "ghost"} tone={snap?.paused ? "warning" : "neutral"} disabled={isBusy} onPress={() => handleSetPaused(!snap?.paused)} />
+                <Btn
+                  v={snap?.presence === "resting" ? "solid" : "outline"}
+                  tone={snap?.presence === "resting" ? "accent" : "neutral"}
+                  tip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
+                  disabled={isBusy}
+                  onPress={() => handleSetPresence(snap?.presence === "resting" ? "online" : "resting")}
+                >
+                  {snap?.presence === "resting" ? "托管中" : "托管"}
+                </Btn>
+                <IconButton
+                  icon={snap?.paused ? "play" : "pause"}
+                  label={snap?.paused ? "恢复派发" : "暂停派发"}
+                  tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
+                  size="xs"
+                  variant={snap?.paused ? "solid" : "ghost"}
+                  tone={snap?.paused ? "warning" : "neutral"}
+                  disabled={isBusy}
+                  onPress={() => handleSetPaused(!snap?.paused)}
+                />
               </HRow>
             </NoShrink>
           ) : null}
