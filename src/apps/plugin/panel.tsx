@@ -16,9 +16,11 @@ import type {
 import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatTokensCompact } from "./panel/format.js";
 import {
-  DEFAULT_DELEGATION_DRAFT, diffDelegationPatch, formatDelegationSectionSummary, formatRemainingLeaseMs,
-  LEASE_TTL_PRESETS, normalizeDelegationDraft, rebaseDelegationDraft, validateDelegationDraft,
-  type DelegationDraftState, type LeaseTtlPresetId,
+  buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION, DEFAULT_DELEGATION_DRAFT,
+  DEFAULT_DELEGATION_TIMEZONE, DELEGATION_SCRIPT_DEMOS, detectSystemTimezone, diffDelegationPatch,
+  formatDelegationSectionSummary, formatRemainingLeaseMs, LEASE_TTL_PRESETS, normalizeDelegationDraft,
+  rebaseDelegationDraft, validateDelegationDraft,
+  type DelegationDraftState, type DelegationScriptDemo, type DelegationScriptDemoId, type LeaseTtlPresetId,
 } from "./panel/delegation.js";
 import {
   buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
@@ -171,6 +173,10 @@ interface ScriptTestState {
 }
 const IDLE_SCRIPT_TEST: ScriptTestState = { testing: false, script: "", ok: null };
 const scriptTestStateAtom = atom<ScriptTestState>(IDLE_SCRIPT_TEST);
+const scriptDemoOpenAtom = atom<boolean>(false);
+const scriptDemoIdAtom = atom<DelegationScriptDemoId>("weekend");
+const customTzModeAtom = atom<boolean>(false);
+const worktreeBadgeTipOpenAtom = atom<boolean>(false);
 const guidanceBusyAtom = atom<string | null>(null);
 const pingingAtom = atom<boolean>(false);
 const checkingUpdateAtom = atom<boolean>(false);
@@ -231,11 +237,11 @@ const mkSwitchTrack = <T,>(): SwitchTrack<T> => ({
 const pauseTrack = mkSwitchTrack<boolean>();
 const worktreeBadgeTrack = mkSwitchTrack<WorktreeBadgeConfig>();
 const DEFAULT_BADGE_CFG: WorktreeBadgeConfig = { enabled: true, style: "emoji" };
-const WORKTREE_BADGE_STYLE_OPTIONS: readonly { readonly value: WorktreeBadgeStyle; readonly label: string }[] = [
-  { value: "emoji", label: "图标（💡 / 🔦 / 🧭 / ❗）" },
-  { value: "minimal", label: "极简符号（◇ / ◎ / ◈ / ❗）" },
-  { value: "text", label: "短文字（[方案] / [审R2]）" },
-];
+function formatWorktreeBadgeTooltip(style: WorktreeBadgeStyle): string {
+  if (style === "minimal") return "方案中 ◇ · 审核中 ◎ · 仲裁中 ◈ · 需人工 ❗（自动显示在工作区标题前，结束自动还原；当前为 CLI 极简符号样式）";
+  if (style === "text") return "方案中 [方案] · 审核中 [审] · 仲裁中 [裁] · 需人工 [!]（自动显示在工作区标题前，结束自动还原；当前为 CLI 短文字样式）";
+  return "方案中 💡 · 审核中 🔦 · 仲裁中 🧭 · 需人工 ❗（自动显示在工作区标题前，结束自动还原）";
+}
 const guidanceToggleSeqByHost = new Map<string, number>();
 const guidanceRollbackByHost = new Map<string, GuidanceStatusPayload>();
 const configSaveSeqByLane = new Map<string, number>();
@@ -542,7 +548,10 @@ const sanitizePolicyForPanel = (pol: PolicySummaryView): PolicySummaryView => {
   }
   return next as unknown as PolicySummaryView;
 };
-const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
+const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => {
+  set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
+  set(customTzModeAtom, false);
+};
 const applyScopedHit = (hostId: string, scopeKey: string, pol: PolicySummaryView, preserveDirty = false): void => {
   const cleanPol = sanitizePolicyForPanel(pol);
   set(scopedPolicyAtom, { hostId, scopeKey, policy: cleanPol }); set(scopedLoadingAtom, false);
@@ -1153,7 +1162,7 @@ async function switchHost(
   set(scopedPolicyAtom, null); set(noticeAtom, null); set(conflictRetryAtom, null); set(lastFetchErrorAtom, null);
   set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null }); set(pickerAtom, CLOSED_PICKER);
   set(expandedStepAtom, null); set(selectedWorktreeAtom, null);
-  set(leaseDrawerOpenAtom, false); set(scriptTestStateAtom, IDLE_SCRIPT_TEST);
+  set(leaseDrawerOpenAtom, false); set(scriptTestStateAtom, IDLE_SCRIPT_TEST); set(customTzModeAtom, false);
   const { hasModels, hasDiag } = hydrateHostSubCaches(target, true);
 
   const panelCachedEntry = hostCache.get(target);
@@ -1677,7 +1686,7 @@ export default function Panel() {
   };
   const applyScopeSwitch = (nextScope: string) => {
     set(pendingScopeAtom, null); set(conflictRetryAtom, null); set(settingsScopeAtom, nextScope);
-    set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null }); set(pickerAtom, CLOSED_PICKER);
+    set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null }); set(pickerAtom, CLOSED_PICKER); set(customTzModeAtom, false);
     hydrateScopeFromCache(hostId, nextScope, !isStaleSnapshot ? snap : null, { preserveDirty: false });
   };
   const expectHash = (pol: PolicySummaryView | null, layer: "global" | "repo"): string | undefined =>
@@ -2022,6 +2031,19 @@ export default function Panel() {
     readField: (s) => s.paused, patchField: (s, v) => ({ ...s, paused: v }),
     okText: paused ? "已暂停派发" : "已恢复派发", failText: "切换暂停状态失败",
   });
+  const handleSaveScriptDemo = (demo: DelegationScriptDemo) => {
+    if (files && typeof files.saveAs === "function") {
+      void files.saveAs({ suggestedName: demo.fileName, mimeType: "text/javascript", data: demo.code })
+        .then((res) => {
+          if (res?.status === "saved") {
+            set(noticeAtom, { tone: "success", text: `已保存 ${demo.fileName}；若保存到 ~/.config/owlgate/probes/，可点「填入路径」再点「测试」` });
+          }
+        })
+        .catch(() => copyTextWithNotice(demo.code, `保存失败，已复制 ${demo.fileName} 到剪贴板`));
+      return;
+    }
+    copyTextWithNotice(demo.code, `已复制 ${demo.fileName} 到剪贴板`);
+  };
   const handleTestDelegationScript = async () => {
     const actionHost = curHost();
     const curDel = read(draftAtom).delegation;
@@ -2502,30 +2524,31 @@ export default function Panel() {
   const renderWorktreeBadgeCard = () => {
     const badgeCfg = snap?.worktreeBadge ?? DEFAULT_BADGE_CFG;
     const disabled = !hostReady || Boolean(snap?.cliMissing);
+    const tipText = formatWorktreeBadgeTooltip(badgeCfg.style);
+    const tipOpen = read(worktreeBadgeTipOpenAtom);
     return (
-      <SysCard
-        title="工作区状态图标"
-        right={<StatusPill tone={badgeCfg.enabled ? "success" : "neutral"} label={badgeCfg.enabled ? "已开启" : "已关闭"} />}
-      >
-        <Muted>方案中（💡）、审核中（🔦）、仲裁中（🧭）、需人工（❗）自动显示在工作区标题前，结束自动还原</Muted>
-        <Stack gap="xs">
-          <Switch
-            label="启用工作区状态图标"
-            checked={badgeCfg.enabled}
-            disabled={disabled}
-            onChange={(checked: boolean) => handleSetWorktreeBadge({ enabled: checked })}
-          />
-          <Select
-            label="图标样式"
-            value={badgeCfg.style}
-            options={WORKTREE_BADGE_STYLE_OPTIONS}
-            disabled={disabled || !badgeCfg.enabled}
-            onChange={(val: string) => {
-              if (val === "emoji" || val === "minimal" || val === "text") handleSetWorktreeBadge({ style: val });
-            }}
-          />
-        </Stack>
-      </SysCard>
+      <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
+        <SplitRow>
+          <HRow>
+            <Text size="sm" weight="medium">工作区状态图标</Text>
+            <GhostIcon
+              icon="info"
+              label="工作区状态图标说明"
+              tooltip={tipText}
+              onPress={() => set(worktreeBadgeTipOpenAtom, !tipOpen)}
+            />
+          </HRow>
+          <NoShrink>
+            <Switch
+              label={badgeCfg.enabled ? "已开启" : "已关闭"}
+              checked={badgeCfg.enabled}
+              disabled={disabled}
+              onChange={(checked: boolean) => handleSetWorktreeBadge({ enabled: checked })}
+            />
+          </NoShrink>
+        </SplitRow>
+        {tipOpen ? <Muted>{tipText}</Muted> : null}
+      </Box>
     );
   };
 
@@ -2796,6 +2819,17 @@ export default function Panel() {
                     scriptStatusText = "尚未测试 · 返回 online / resting / default";
                   }
                 }
+                const customTzMode = read(customTzModeAtom);
+                const tzOptions = buildDelegationTimezoneOptions({
+                  currentTz: draft.delegation.timezone,
+                  systemTz: detectSystemTimezone(),
+                  includeCurrent: !customTzMode,
+                });
+                const selectedTzValue = customTzMode
+                  ? CUSTOM_TIMEZONE_OPTION
+                  : (draft.delegation.timezone.trim() || DEFAULT_DELEGATION_TIMEZONE);
+                const demoOpen = read(scriptDemoOpenAtom);
+                const activeDemo = DELEGATION_SCRIPT_DEMOS.find((d) => d.id === read(scriptDemoIdAtom)) ?? DELEGATION_SCRIPT_DEMOS[0]!;
                 return (
                   <Collapsible
                     title="托管"
@@ -2819,17 +2853,36 @@ export default function Panel() {
                           </Box>
                           <Box grow minWidth={0}>
                             <Field label="时区">
-                              <Input
+                              <Select
                                 label="时区"
                                 labelHidden
-                                value={draft.delegation.timezone}
-                                placeholder="Asia/Shanghai"
+                                value={selectedTzValue}
+                                options={tzOptions}
                                 disabled={locked}
-                                onChange={(v: string) => patchDraft({ delegation: { ...read(draftAtom).delegation, timezone: v } })}
+                                onChange={(val: string) => {
+                                  if (val === CUSTOM_TIMEZONE_OPTION) {
+                                    set(customTzModeAtom, true);
+                                    return;
+                                  }
+                                  set(customTzModeAtom, false);
+                                  patchDraft({ delegation: { ...read(draftAtom).delegation, timezone: val } });
+                                }}
                               />
                             </Field>
                           </Box>
                         </Row>
+                        {customTzMode ? (
+                          <Field label="自定义 IANA 时区">
+                            <Input
+                              label="自定义 IANA 时区"
+                              labelHidden
+                              value={draft.delegation.timezone}
+                              placeholder="如 Europe/Amsterdam"
+                              disabled={locked}
+                              onChange={(v: string) => patchDraft({ delegation: { ...read(draftAtom).delegation, timezone: v } })}
+                            />
+                          </Field>
+                        ) : null}
                         <Stack gap="xs">
                           <Field label="自定义脚本（可选，覆盖默认时段）">
                             <Input
@@ -2849,11 +2902,53 @@ export default function Panel() {
                               <Text size="xs" tone={scriptStatusTone} muted={scriptStatusTone === "neutral"} truncate>{scriptStatusText}</Text>
                             </Grow>
                             <NoShrink>
-                              <Btn v="outline" disabled={locked || !curScript || (testMatches && scriptTest.testing)} onPress={() => void handleTestDelegationScript()}>
-                                {testMatches && scriptTest.testing ? "测试中…" : "测试"}
-                              </Btn>
+                              <HRow>
+                                <Btn onPress={() => set(scriptDemoOpenAtom, !demoOpen)}>
+                                  {demoOpen ? "收起示例" : "查看示例"}
+                                </Btn>
+                                <Btn v="outline" disabled={locked || !curScript || (testMatches && scriptTest.testing)} onPress={() => void handleTestDelegationScript()}>
+                                  {testMatches && scriptTest.testing ? "测试中…" : "测试"}
+                                </Btn>
+                              </HRow>
                             </NoShrink>
                           </SplitRow>
+                          {demoOpen ? (
+                            <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
+                              <SplitRow wrap>
+                                <HRow>
+                                  {DELEGATION_SCRIPT_DEMOS.map((d) => (
+                                    <Btn
+                                      key={d.id}
+                                      v={activeDemo.id === d.id ? "outline" : "ghost"}
+                                      tone={activeDemo.id === d.id ? "accent" : "neutral"}
+                                      onPress={() => set(scriptDemoIdAtom, d.id)}
+                                    >
+                                      {d.label}
+                                    </Btn>
+                                  ))}
+                                </HRow>
+                                <HRow>
+                                  <Btn icon="copy" onPress={() => copyTextWithNotice(activeDemo.code, `已复制 ${activeDemo.fileName}`)}>复制代码</Btn>
+                                  {files && typeof files.saveAs === "function" ? (
+                                    <Btn icon="download" onPress={() => handleSaveScriptDemo(activeDemo)}>保存文件</Btn>
+                                  ) : null}
+                                  <Btn
+                                    tone="accent"
+                                    disabled={locked}
+                                    onPress={() => {
+                                      patchDraft({ delegation: { ...read(draftAtom).delegation, script: activeDemo.suggestedPath } });
+                                      set(scriptTestStateAtom, IDLE_SCRIPT_TEST);
+                                    }}
+                                  >
+                                    填入路径
+                                  </Btn>
+                                </HRow>
+                              </SplitRow>
+                              <Muted>{`${activeDemo.summary}。支持 .mjs / .js / .py / .ps1 或可执行脚本，2 秒内向 stdout 输出 resting / online / default 或单行 JSON {"state":"resting","reason":"..."}（可读 OWLGATE_TIMEZONE、OWLGATE_NOW_ISO）。`}</Muted>
+                              <Muted>{`建议保存到 ${activeDemo.suggestedPath} 后点「填入路径」再点「测试」；若保存到其他目录，请改为实际路径。`}</Muted>
+                              <CodeView code={activeDemo.code} language="javascript" maxHeight="sm" wrap />
+                            </Box>
+                          ) : null}
                         </Stack>
                       </Stack>
                     ) : (

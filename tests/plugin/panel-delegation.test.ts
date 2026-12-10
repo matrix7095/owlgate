@@ -1,9 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
 import { describe, expect, it } from "vitest";
+import {
+  buildDelegationTimezoneOptions,
+  CUSTOM_TIMEZONE_OPTION,
+  DELEGATION_SCRIPT_DEMOS,
+} from "../../src/apps/plugin/panel/delegation.js";
 import { reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
 import type { PolicySummaryView, V1DelegationLeaseActionResult, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
@@ -214,14 +219,57 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const titles = collapsibles.map((c) => c.props["title"]);
     expect(titles).toEqual(["托管", "额度保底", "循环与轮换"]);
 
-    // Verify ONLY the 2 rows in Global 托管 collapsible
+    // Verify Global 托管 collapsible controls: quiet window input, timezone select, custom script input + demo toggle
     const delegationCol = collapsibles[0]!;
     const delInputs = findNodes(delegationCol, (n) => n.type === "Input");
-    expect(delInputs.map((i) => i.props["label"])).toEqual(["默认托管时段", "时区", "自定义脚本路径"]);
+    const delSelects = findNodes(delegationCol, (n) => n.type === "Select");
+    expect(delInputs.map((i) => i.props["label"])).toEqual(["默认托管时段", "自定义脚本路径"]);
+    expect(delSelects.map((s) => s.props["label"])).toEqual(["时区"]);
+    expect(delSelects[0]!.props["value"]).toBe("Asia/Shanghai");
     expect(findNodes(delegationCol, (n) => n.type === "Switch")).toHaveLength(0);
 
+    // Custom timezone mode: selecting __custom__ keeps Select on __custom__, never writes __custom__ into draft, and opens custom Input
+    (delSelects[0]!.props["onChange"] as (v: string) => void)(CUSTOM_TIMEZONE_OPTION);
+    const customTree = h.Panel();
+    const customCol = findNodes(customTree, (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    const customSelect = findNodes(customCol, (n) => n.type === "Select" && n.props["label"] === "时区")[0]!;
+    expect(customSelect.props["value"]).toBe(CUSTOM_TIMEZONE_OPTION);
+    const customTzInput = findNodes(customCol, (n) => n.type === "Input" && n.props["label"] === "自定义 IANA 时区")[0]!;
+    expect(customTzInput.props["value"]).toBe("Asia/Shanghai");
+    (customTzInput.props["onChange"] as (v: string) => void)("Europe/Am");
+    const typingCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    const typingSelect = findNodes(typingCol, (n) => n.type === "Select" && n.props["label"] === "时区")[0]!;
+    expect(typingSelect.props["value"]).toBe(CUSTOM_TIMEZONE_OPTION);
+    const typingOpts = typingSelect.props["options"] as Array<{ value: string }>;
+    expect(typingOpts.some((o) => o.value === "Europe/Am")).toBe(false);
+    // Switching back to a preset exits custom mode and restores normal Select value
+    (typingSelect.props["onChange"] as (v: string) => void)("Asia/Tokyo");
+    const presetCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    expect(findNodes(presetCol, (n) => n.type === "Input" && n.props["label"] === "自定义 IANA 时区")).toHaveLength(0);
+    expect(findNodes(presetCol, (n) => n.type === "Select" && n.props["label"] === "时区")[0]!.props["value"]).toBe("Asia/Tokyo");
+
+    // Expand script demo, switch preset, and fill path
+    const demoToggle = findNodes(presetCol, (n) => n.type === "Button" && collectText(n) === "查看示例")[0]!;
+    (demoToggle.props["onPress"] as () => void)();
+    const demoCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    expect(findNodes(demoCol, (n) => n.type === "CodeView")).toHaveLength(1);
+    expect(collectText(demoCol)).toContain("weekend-probe.mjs");
+    const holidayBtn = findNodes(demoCol, (n) => n.type === "Button" && collectText(n) === "中国节假日")[0]!;
+    (holidayBtn.props["onPress"] as () => void)();
+    const holidayCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    expect(collectText(holidayCol)).toContain("holiday-cn.mjs");
+    const fillPathBtn = findNodes(holidayCol, (n) => n.type === "Button" && collectText(n) === "填入路径")[0]!;
+    (fillPathBtn.props["onPress"] as () => void)();
+    const filledCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    expect(findNodes(filledCol, (n) => n.type === "Input" && n.props["label"] === "自定义脚本路径")[0]!.props["value"]).toBe("~/.config/owlgate/probes/holiday-cn.mjs");
+
+    // Undo draft changes before testing repo switch below
+    const undoBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!;
+    (undoBtn.props["onPress"] as () => void)();
+
     // Click 测试 button inside 托管
-    const testBtn = findNodes(delegationCol, (n) => n.type === "Button" && collectText(n) === "测试")[0]!;
+    const cleanCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    const testBtn = findNodes(cleanCol, (n) => n.type === "Button" && collectText(n) === "测试")[0]!;
     (testBtn.props["onPress"] as () => void)();
     await flush();
     expect(testScriptCalls).toHaveLength(1);
@@ -612,5 +660,109 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("renders worktree status icon as a single toggle with style-aware hover tooltip and no style selector", async () => {
+    const badgeCalls: unknown[] = [];
+    let badgeState: { enabled: boolean; style: "emoji" | "minimal" | "text" } = { enabled: true, style: "emoji" };
+    const mkSnap = (): V1PanelSnapshot => ({
+      hostId: "local",
+      hosts: [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }],
+      repos: [{ path: "/repo", name: "owlgate", hasOverride: false }],
+      repoRoot: "/repo",
+      pluginVersion: "3.2.0",
+      cliVersion: "3.2.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      worktreeBadge: badgeState,
+      pipelines: [],
+      policy: BASE_POLICY,
+      globalPolicy: BASE_POLICY,
+      refreshedAt: "2026-12-10T02:00:00.000Z",
+    });
+
+    const h = mountPanel(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate" }),
+        "v1.snapshot": () => mkSnap(),
+        "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
+        "v1.worktreeBadge.set": (p) => {
+          badgeCalls.push(p);
+          const req = p as { enabled?: boolean };
+          badgeState = { ...badgeState, enabled: req.enabled ?? badgeState.enabled };
+          return { ok: true, snapshot: mkSnap() };
+        },
+      },
+      { panelTab: "settings", settingsTab: "system", activeHost: "local" },
+    );
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    const tree = h.Panel();
+    expect(findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "图标样式")).toHaveLength(0);
+    expect(collectText(tree)).not.toContain("方案中 💡");
+
+    const infoBtn = findNodes(tree, (n) => n.type === "IconButton" && n.props["icon"] === "info" && n.props["label"] === "工作区状态图标说明")[0]!;
+    expect(String(infoBtn.props["tooltip"])).toContain("方案中 💡");
+    expect(String(infoBtn.props["tooltip"])).toContain("需人工 ❗");
+
+    // Clicking the info icon expands the explanation inline without side effects
+    (infoBtn.props["onPress"] as () => void)();
+    expect(collectText(h.Panel())).toContain("方案中 💡");
+    expect(badgeCalls).toHaveLength(0);
+
+    // Toggling the single switch sends only enabled (no style selector)
+    const badgeSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已开启")[0]!;
+    (badgeSwitch.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    expect(badgeCalls).toEqual([{ hostId: "local", repoRoot: "/repo", enabled: false }]);
+    expect("style" in (badgeCalls[0] as Record<string, unknown>)).toBe(false);
+    expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已关闭")).toHaveLength(1);
+
+    // Non-emoji CLI style updates tooltip text to match actual badges
+    badgeState = { enabled: true, style: "minimal" };
+    const hMin = mountPanel(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate" }),
+        "v1.snapshot": () => mkSnap(),
+        "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
+      },
+      { panelTab: "settings", settingsTab: "system", activeHost: "local" },
+    );
+    hMin.setup({ subscriptions: [] });
+    await flush();
+    const minInfo = findNodes(hMin.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "工作区状态图标说明")[0]!;
+    expect(String(minInfo.props["tooltip"])).toContain("方案中 ◇");
+    expect(String(minInfo.props["tooltip"])).toContain("CLI 极简符号样式");
+  });
+
+  it("keeps embedded holiday-cn demo in sync with templates/probes/holiday-cn.mjs and builds DST-aware timezone options", () => {
+    const templateCode = readFileSync(join(process.cwd(), "templates/probes/holiday-cn.mjs"), "utf8").trim();
+    const holidayDemo = DELEGATION_SCRIPT_DEMOS.find((d) => d.id === "holiday_cn")!;
+    expect(holidayDemo.code.trim()).toBe(templateCode);
+
+    const winterOpts = buildDelegationTimezoneOptions({
+      currentTz: "Asia/Bangkok",
+      systemTz: "Europe/Amsterdam",
+      now: new Date("2026-01-15T12:00:00Z"),
+    });
+    expect(winterOpts[0]).toEqual(expect.objectContaining({ value: "Asia/Bangkok" }));
+    expect(winterOpts[0]!.label).toContain("（当前）");
+    expect(winterOpts[1]).toEqual(expect.objectContaining({ value: "Europe/Amsterdam" }));
+    expect(winterOpts[1]!.label).toContain("（本机）");
+    expect(winterOpts.at(-1)!.value).toBe(CUSTOM_TIMEZONE_OPTION);
+    const laWinter = winterOpts.find((o) => o.value === "America/Los_Angeles")!;
+    expect(laWinter.label).toContain("UTC-8");
+
+    const summerOpts = buildDelegationTimezoneOptions({
+      currentTz: "Asia/Bangkok",
+      includeCurrent: false,
+      now: new Date("2026-07-15T12:00:00Z"),
+    });
+    expect(summerOpts.some((o) => o.value === "Asia/Bangkok")).toBe(false);
+    const laSummer = summerOpts.find((o) => o.value === "America/Los_Angeles")!;
+    expect(laSummer.label).toContain("UTC-7");
   });
 });
