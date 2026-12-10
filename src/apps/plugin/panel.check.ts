@@ -62,7 +62,7 @@ const mkPipe = (
 
 const SAMPLE_PIPELINES: readonly WorktreePipelineView[] = [
   mkPipe("/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
-    { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2 },
+    { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
     [
       mkStep("rev-001#3", "审查 R3", 3, "running", "RUNNING", "核对剩余 2 项问题", "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
         mkTrig("src/** 有改动", "9f3e2a1000000"), { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true }),
@@ -75,15 +75,15 @@ const SAMPLE_PIPELINES: readonly WorktreePipelineView[] = [
     ],
     [
       mkFinding("F1", "blocker", "缓存键缺少 hostId", "panel.tsx", 3790, "resolved", "按 hostId 分离缓存键"),
-      mkFinding("F2", "major", "selector 读旧路径", "panel.tsx", 3821, "open"),
-      mkFinding("F3", "major", "离线主机未覆盖", "v1-panel-service.ts", 412, "open"),
+      mkFinding("F2", "blocker", "selector 读旧路径", "panel.tsx", 3821, "open", "改为读取当前工作区路径"),
+      mkFinding("F3", "blocker", "离线主机未覆盖", "v1-panel-service.ts", 412, "open", "补充离线主机回退测试"),
     ]),
   mkPipe("/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
-    { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0 },
+    { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0, blockers: 2, blockersResolved: 2, blockersOpen: 0, advisories: 0 },
     [mkStep("rev-002#3", "审查 R3", 3, "pass", "PASS", "全部问题确认修复", "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
       mkTrig("默认审查", "abc1234000000"), { resolved: ["G1", "G2"], sessionId: "sess-amp-3" })]),
   mkPipe("/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
-    { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1 },
+    { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1, blockers: 1, blockersResolved: 0, blockersOpen: 1, advisories: 0 },
     [mkStep("rev-003#3", "审查 R3", 3, "human", "ESCALATE_HUMAN", "3 轮未达成一致", "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
       mkTrig("L2 高风险改动", "deadbee000000", 0), { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" })]),
 ];

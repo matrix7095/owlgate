@@ -5,6 +5,7 @@ import {
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
 } from "./orca-env.js";
 import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "./policy-scope-store.js";
+import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
   type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
@@ -108,10 +109,23 @@ function mapRemotePipeline(raw: Record<string, unknown>): WorktreePipelineView |
   const tot = isPlainObj(raw["totals"]) ? raw["totals"] : {};
   const steps = mapObjList(raw["steps"], mapRemotePipelineStep);
   const findings = mapObjList(raw["findings"], mapRemoteFinding);
+  const baseTotals = {
+    durationMs: asNumOrNull(tot["durationMs"]), tokens: asNumOrNull(tot["tokens"]),
+    findings: asNumOrNull(tot["findings"]) ?? findings.length,
+    resolved: asNumOrNull(tot["resolved"]) ?? 0,
+    open: asNumOrNull(tot["open"]) ?? 0,
+    ...(typeof tot["blockers"] === "number" && Number.isFinite(tot["blockers"]) ? {
+      blockers: asCount(tot["blockers"]),
+      blockersResolved: asCount(tot["blockersResolved"]),
+      blockersOpen: asCount(tot["blockersOpen"]),
+      advisories: asCount(tot["advisories"]),
+    } : {}),
+  };
+  const bc = resolveBlockerCounts(baseTotals, findings, steps);
   return {
     worktreePath, repo: asStr(raw["repo"]) ?? "", branch: asStr(raw["branch"]), updatedAt: asStr(raw["updatedAt"]) ?? "",
     state: sRaw && VALID_PIPELINE_STATES.has(sRaw) ? sRaw : "idle",
-    totals: { durationMs: asNumOrNull(tot["durationMs"]), tokens: asNumOrNull(tot["tokens"]), findings: asNumOrNull(tot["findings"]) ?? findings.length, resolved: asNumOrNull(tot["resolved"]) ?? 0, open: asNumOrNull(tot["open"]) ?? 0 },
+    totals: { ...baseTotals, blockers: bc.blockers, blockersResolved: bc.resolved, blockersOpen: bc.open, advisories: bc.advisories },
     steps, findings,
   };
 }

@@ -19001,6 +19001,34 @@ function extractOracleSummary(lastRound, findings) {
 }
 
 // src/apps/shared/pipeline-view.ts
+function resolveBlockerCounts(totals, findings, steps) {
+  if (typeof totals.blockers === "number") {
+    return {
+      blockers: totals.blockers,
+      resolved: totals.blockersResolved ?? 0,
+      open: totals.blockersOpen ?? 0,
+      advisories: totals.advisories ?? 0
+    };
+  }
+  if (findings && findings.length > 0) {
+    const approvedPlanCases = new Set(
+      (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId)
+    );
+    let blockers = 0, resolved = 0, open = 0, advisories = 0;
+    for (const f of findings) {
+      const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
+      if (f.severity === "blocker" && !isSoftLandedPlanNote) {
+        blockers += 1;
+        if (f.status === "resolved" || f.status === "overruled") resolved += 1;
+        else if (f.status === "open" || f.status === "upheld") open += 1;
+      } else {
+        advisories += 1;
+      }
+    }
+    return { blockers, resolved, open, advisories };
+  }
+  return { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
+}
 var parseMs = (iso) => {
   const ms = iso ? Date.parse(iso) : 0;
   return Number.isFinite(ms) ? ms : 0;
@@ -19228,6 +19256,8 @@ function buildWorktreePipelines(inputs, options = {}) {
     }
     steps.sort((a, b) => (parseMs(b.startedAt) || parseMs(b.endedAt)) - (parseMs(a.startedAt) || parseMs(a.endedAt)) || (a.caseId === b.caseId && b.round !== a.round ? b.round - a.round : a.key.localeCompare(b.key)));
     const findings = [...findingMap.values()], primary = filtered[0] ?? sorted[0];
+    const approvedPlanCaseIds = new Set(filtered.filter((i) => i.caseRecord.kind === "plan" && i.caseRecord.status === "approve").map((i) => i.caseRecord.caseId));
+    const blockerList = findings.filter((f) => f.severity === "blocker" && !(f.status === "open" && f.caseId && approvedPlanCaseIds.has(f.caseId)));
     const updatedAt = steps[0]?.endedAt || steps[0]?.startedAt || primary.caseRecord.updatedAt;
     const latestMs = Math.max(parseMs(updatedAt), ...filtered.map((f) => parseMs(f.caseRecord.updatedAt)));
     groups.push({
@@ -19241,7 +19271,11 @@ function buildWorktreePipelines(inputs, options = {}) {
         tokens: hasTokens ? totalTokens : null,
         findings: findings.length,
         resolved: findings.filter((f) => f.status === "resolved" || f.status === "overruled").length,
-        open: findings.filter((f) => f.status === "open" || f.status === "upheld").length
+        open: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
+        blockers: blockerList.length,
+        blockersResolved: blockerList.filter((f) => f.status === "resolved" || f.status === "overruled").length,
+        blockersOpen: blockerList.filter((f) => f.status === "open" || f.status === "upheld").length,
+        advisories: findings.length - blockerList.length
       },
       steps,
       findings
@@ -19985,13 +20019,27 @@ function mapRemotePipeline(raw) {
   const tot = isPlainObj2(raw["totals"]) ? raw["totals"] : {};
   const steps = mapObjList(raw["steps"], mapRemotePipelineStep);
   const findings = mapObjList(raw["findings"], mapRemoteFinding);
+  const baseTotals = {
+    durationMs: asNumOrNull(tot["durationMs"]),
+    tokens: asNumOrNull(tot["tokens"]),
+    findings: asNumOrNull(tot["findings"]) ?? findings.length,
+    resolved: asNumOrNull(tot["resolved"]) ?? 0,
+    open: asNumOrNull(tot["open"]) ?? 0,
+    ...typeof tot["blockers"] === "number" && Number.isFinite(tot["blockers"]) ? {
+      blockers: asCount(tot["blockers"]),
+      blockersResolved: asCount(tot["blockersResolved"]),
+      blockersOpen: asCount(tot["blockersOpen"]),
+      advisories: asCount(tot["advisories"])
+    } : {}
+  };
+  const bc = resolveBlockerCounts(baseTotals, findings, steps);
   return {
     worktreePath,
     repo: asStr(raw["repo"]) ?? "",
     branch: asStr(raw["branch"]),
     updatedAt: asStr(raw["updatedAt"]) ?? "",
     state: sRaw && VALID_PIPELINE_STATES.has(sRaw) ? sRaw : "idle",
-    totals: { durationMs: asNumOrNull(tot["durationMs"]), tokens: asNumOrNull(tot["tokens"]), findings: asNumOrNull(tot["findings"]) ?? findings.length, resolved: asNumOrNull(tot["resolved"]) ?? 0, open: asNumOrNull(tot["open"]) ?? 0 },
+    totals: { ...baseTotals, blockers: bc.blockers, blockersResolved: bc.resolved, blockersOpen: bc.open, advisories: bc.advisories },
     steps,
     findings
   };

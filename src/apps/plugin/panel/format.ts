@@ -1,3 +1,4 @@
+import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import type {
   FindingView, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, StepVerdict, WorktreePipelineView,
 } from "../v1-panel-service.js";
@@ -48,10 +49,15 @@ export function pipelineStateLabel(state: PipelineGroupState, latestStep?: Pipel
 
 export const findingSeverityTone = (sev: FindingView["severity"]): PanelTone => SEVERITY_TONE[sev] ?? "neutral";
 export const findingSeverityLabel = (sev: FindingView["severity"]): string => SEVERITY_LABEL[sev] ?? "低";
-export const findingStatusInfo = (f: FindingView): { readonly label: string; readonly tone: PanelTone } | null =>
+export const findingStatusInfo = (
+  f: FindingView,
+  opts?: { readonly advisoryStep?: boolean; readonly approvedPlanStep?: boolean },
+): { readonly label: string; readonly tone: PanelTone } | null =>
   f.status === "resolved" ? { label: `R${f.lastRound} 已修`, tone: "success" }
     : f.status === "overruled" ? { label: "已驳回", tone: "success" }
-      : f.status === "upheld" ? { label: "维持", tone: "danger" } : null;
+      : f.status === "upheld" ? { label: "维持", tone: "danger" }
+        : (opts?.approvedPlanStep || (opts?.advisoryStep && f.severity !== "blocker")) ? { label: "参考", tone: "neutral" }
+          : null;
 
 export function formatDurationCompact(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return "—";
@@ -101,7 +107,7 @@ export function formatStepResultSnippet(step: PipelineStepView): string {
   if (step.verdict === "running") return RUNNING_KIND_LABELS[step.kind] ?? "审查运行中";
   if (step.raised.length > 0 && step.resolved.length > 0) return `修 ${step.resolved.length} · 发现 ${step.raised.length}`;
   if (step.resolved.length > 0) return `修 ${step.resolved.length}`;
-  if (step.raised.length > 0) return `发现 ${step.raised.length}`;
+  if (step.raised.length > 0) return step.verdict === "approve" || step.verdict === "pass" ? `${step.raised.length} 条建议` : `发现 ${step.raised.length}`;
   return step.verdict === "skipped" && step.trigger.reason ? step.trigger.reason : "";
 }
 
@@ -117,8 +123,9 @@ export function formatWorktreeBriefSummary(p: WorktreePipelineView): string {
   const latest = p.steps[0]!, stateLbl = pipelineStateLabel(p.state, latest);
   if (p.state === "running") return `${latest.label} · 进行中`;
   if (p.state === "human") return `${stateLbl} · ${latest.label}`;
-  if (p.state === "pass" && p.totals.findings > 0 && p.totals.open === 0) return `放行 · ${p.totals.findings} 问题全修`;
-  return p.state !== "pass" && p.totals.open > 0 ? `${latest.label} · ${stateLbl} · ${p.totals.open} 待修` : `${latest.label} · ${stateLbl}`;
+  const bc = resolveBlockerCounts(p.totals, p.findings, p.steps);
+  if (p.state === "pass" && bc.blockers > 0 && bc.open === 0) return `放行 · ${bc.blockers} 阻断全修`;
+  return p.state !== "pass" && bc.open > 0 ? `${latest.label} · ${stateLbl} · ${bc.open} 待修` : `${latest.label} · ${stateLbl}`;
 }
 
 export const localMidnightMs = (nowMs = Date.now()): number => {
@@ -128,23 +135,31 @@ export const localMidnightMs = (nowMs = Date.now()): number => {
 
 export function computeTodayTotals(pipelines: readonly WorktreePipelineView[], nowMs = Date.now()): PipelineTotals {
   const startMs = localMidnightMs(nowMs);
-  let durationMs = 0, tokens = 0, findings = 0, resolved = 0, open = 0, hasDuration = false, hasTokens = false;
+  let durationMs = 0, tokens = 0, findings = 0, resolved = 0, open = 0;
+  let blockers = 0, blockersResolved = 0, blockersOpen = 0, advisories = 0;
+  let hasDuration = false, hasTokens = false;
   for (const p of pipelines) {
     const updMs = Date.parse(p.updatedAt);
     if (!Number.isFinite(updMs) || updMs < startMs) continue;
     if (p.totals.durationMs != null && p.totals.durationMs > 0) { durationMs += p.totals.durationMs; hasDuration = true; }
     if (p.totals.tokens != null && p.totals.tokens > 0) { tokens += p.totals.tokens; hasTokens = true; }
     findings += p.totals.findings; resolved += p.totals.resolved; open += p.totals.open;
+    const bc = resolveBlockerCounts(p.totals, p.findings, p.steps);
+    blockers += bc.blockers; blockersResolved += bc.resolved; blockersOpen += bc.open; advisories += bc.advisories;
   }
-  return { durationMs: hasDuration ? durationMs : null, tokens: hasTokens ? tokens : null, findings, resolved, open };
+  return {
+    durationMs: hasDuration ? durationMs : null, tokens: hasTokens ? tokens : null,
+    findings, resolved, open, blockers, blockersResolved, blockersOpen, advisories,
+  };
 }
 
-export function formatTotalsInline(totals: PipelineTotals): string {
+export function formatTotalsInline(totals: PipelineTotals, findings?: readonly FindingView[], steps?: readonly PipelineStepView[]): string {
   const parts: string[] = [];
   if (totals.durationMs !== null) parts.push(formatDurationCompact(totals.durationMs));
   if (totals.tokens !== null) parts.push(`${formatTokensCompact(totals.tokens)} tok`);
-  if (totals.findings > 0) {
-    parts.push(totals.open === 0 && totals.resolved >= totals.findings ? `${totals.findings} 问题全修` : `${totals.findings} 问题 · 修 ${totals.resolved}`);
-  }
+  const bc = resolveBlockerCounts(totals, findings, steps);
+  if (bc.open > 0) parts.push(bc.resolved > 0 ? `剩 ${bc.open} 阻断 · 修 ${bc.resolved}` : `剩 ${bc.open} 阻断`);
+  else if (bc.blockers > 0) parts.push(`${bc.blockers} 阻断全修`);
+  else if (bc.advisories > 0) parts.push(`无阻断 · ${bc.advisories} 建议`);
   return parts.join(" · ") || "—";
 }
