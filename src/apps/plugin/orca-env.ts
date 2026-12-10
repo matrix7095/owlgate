@@ -71,7 +71,7 @@ interface HostApiProjectRow { readonly id?: string; readonly name?: string; read
 interface HostApiPairedWorktree extends PersistedEnvWorktree { readonly workspaceId: string }
 interface TermMetrics { readonly mode: "create" | "send" | "recreate"; readonly stageMs: number; readonly readPolls: number; readonly readMs: number; readonly totalMs: number; readonly spawns: number }
 interface CachedHostList<T> { readonly epoch: number; readonly atMs: number; readonly rows: readonly T[] }
-interface TerminalReadResult { readonly ok?: boolean; readonly result?: { readonly terminal?: { readonly tail?: readonly string[]; readonly limited?: boolean; readonly oldestCursor?: number | null; readonly nextCursor?: number | null; readonly latestCursor?: number | null } } }
+interface TerminalReadResult { readonly ok?: boolean; readonly result?: { readonly terminal?: { readonly status?: string; readonly tail?: readonly string[]; readonly limited?: boolean; readonly oldestCursor?: number | null; readonly nextCursor?: number | null; readonly latestCursor?: number | null } } }
 type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
 type InFlightSyncTerminal = { readonly envName: string; readonly handle: string; readonly orcaBin: string; readonly runJson: RunOrcaJsonFn };
 type NoPairedCache = WeakMap<HostApiBridge, { readonly epoch: number; readonly hostIdsSummary: string; logged: boolean }>;
@@ -1624,20 +1624,36 @@ async function pollSubprocessTerminal(opts: {
   readonly sleepStep: (attempt: number) => number; readonly checkAborted?: () => void; readonly onRead?: (elapsedMs: number) => void;
 }): Promise<{ readonly done: boolean; readonly hasCursors: boolean; readonly truncated: boolean }> {
   let pollAttempt = 0;
+  let consecutiveReadTimeouts = 0;
+  let lastHasCursors = false;
   let truncated = false;
   while (true) {
     opts.checkAborted?.();
+    const remainingMs = opts.deadline - Date.now();
+    if (remainingMs <= 0) return { done: false, hasCursors: lastHasCursors, truncated };
+    const readTimeoutMs = Math.min(12_000, Math.max(2_000, remainingMs));
     const tRead = Date.now();
     let readRes: TerminalReadResult;
     try {
-      readRes = (await opts.runJson(opts.orcaBin, subTermArgs("read", opts.envName, opts.handle, ...(opts.state.cursor !== null ? ["--cursor", String(opts.state.cursor)] : []), "--limit", "2000"), 8_000)) as TerminalReadResult;
+      readRes = (await opts.runJson(opts.orcaBin, subTermArgs("read", opts.envName, opts.handle, ...(opts.state.cursor !== null ? ["--cursor", String(opts.state.cursor)] : []), "--limit", "2000"), readTimeoutMs)) as TerminalReadResult;
+    } catch (err) {
+      opts.checkAborted?.();
+      if (isExecTimeoutError(err) && consecutiveReadTimeouts < 2 && Date.now() < opts.deadline) {
+        consecutiveReadTimeouts += 1;
+        const retryWaitMs = Math.min(opts.sleepStep(pollAttempt++), Math.max(0, opts.deadline - Date.now()));
+        if (retryWaitMs > 0) await sleep(retryWaitMs);
+        continue;
+      }
+      throw err;
     } finally { opts.onRead?.(Date.now() - tRead); }
+    consecutiveReadTimeouts = 0;
     opts.checkAborted?.();
     if (readRes?.ok === false) throw new Error("terminal read failed");
     const term = readRes?.result?.terminal;
     const tail = term?.tail ?? [];
     const [nextCur, oldestCur, latestCur] = [parseTerminalCursor(term?.nextCursor), parseTerminalCursor(term?.oldestCursor), parseTerminalCursor(term?.latestCursor)];
     const hasCursors = nextCur !== null;
+    lastHasCursors = hasCursors;
     if (opts.state.cursor === opts.rewindInitialCursor && !opts.state.rewound && term?.limited && oldestCur !== null && (opts.rewindInitialCursor === null || oldestCur > 0) && Date.now() < opts.deadline) {
       if (opts.rewindInitialCursor === 0 && oldestCur > 0) truncated = true;
       opts.state.rewound = true; opts.accumulated.length = 0; opts.state.cursor = oldestCur; continue;
@@ -1652,6 +1668,9 @@ async function pollSubprocessTerminal(opts: {
     for (let i = 0; i < sliceCount && opts.accumulated.length < MAX_TERMINAL_LINES; i += 1) opts.accumulated.push(tail[i]!);
     if (hasCursors) opts.state.cursor = nextCur;
     if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
+    if (term?.status === "exited" && !term?.limited && (latestCur === null || opts.state.cursor === latestCur)) {
+      throw new Error("远端同步终端已退出");
+    }
     if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) continue;
     if (opts.pollIntervalMs <= 0) return { done: false, hasCursors, truncated };
@@ -1743,7 +1762,7 @@ function runPairedTerminalOnce(
           pollState.cursor = envSyncTerminals.get(envName)!.cursor;
           if (pollState.cursor === null) {
             ctx.addSpawn();
-            const p = (await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), 8_000)) as TerminalReadResult;
+            const p = (await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), 12_000)) as TerminalReadResult;
             if (p?.ok === false) throw new Error("probe");
             pollState.cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
           }
@@ -1777,7 +1796,7 @@ function runPairedTerminalOnce(
           return { ok: true, id: handle, reusable: Boolean(opts.reuse) };
         } catch (err) {
           envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName);
-          return { ok: false, fallback: false, error: `无法在 ${envName} 打开终端: ${err instanceof Error ? err.message : String(err)}` };
+          return { ok: false, fallback: false, error: `无法在 ${envName} 打开终端: ${extractExecErrorDetail(err)}` };
         } finally { ctx.setStageMs(Date.now() - tCreate); }
       },
       poll: async (handle) => {
@@ -1787,10 +1806,11 @@ function runPairedTerminalOnce(
             orcaBin, envName, handle, runJson, accumulated, state: pollState, rewindInitialCursor: 0, isDone: opts.isDone,
             deadline: Date.now() + opts.timeoutMs, pollIntervalMs: opts.pollIntervalMs,
             sleepStep: (a) => (a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs),
+            checkAborted: () => { if (ctx.isAborted()) throw new Error("插件已卸载，已中止远端读取。"); },
             onRead: (ms) => { ctx.addSpawn(); ctx.addRead(ms); },
           });
           return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
-        } catch (err) { return { ok: false, fallback: false, error: err instanceof Error ? err.message : String(err) }; }
+        } catch (err) { return { ok: false, fallback: false, error: extractExecErrorDetail(err) }; }
       },
       saveReusable: (handle) => {
         inFlightSyncTerminals.delete(handle);
@@ -1879,18 +1899,32 @@ function runPairedTerminalViaHostApi(
         return oneShot.ok ? { ok: true, id: oneShot.terminalId, reusable: false } : oneShot;
       },
       poll: async (terminalId, reusable) => {
-        const deadline = Date.now() + opts.timeoutMs; let pollAttempt = 0;
+        const deadline = Date.now() + opts.timeoutMs; let pollAttempt = 0; let consecutiveReadTimeouts = 0;
+        let lastLines: readonly string[] = [], lastTruncated = false;
         while (true) {
+          if (ctx.isAborted()) return { ok: false, fallback: false, error: "插件已卸载，已中止远端读取。" };
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           const tRead = Date.now(); let res: { readonly lines?: readonly string[]; readonly truncated?: boolean } | null;
-          try { res = (await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2000 }), Math.min(8_000, Math.max(1_000, deadline - Date.now())), "terminal.read")) as typeof res; }
+          try { res = (await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2000 }), Math.min(12_000, Math.max(1_000, remainingMs)), "terminal.read")) as typeof res; }
           catch (err) {
             ctx.addRead(Date.now() - tRead);
             const retryAfterMs = extractRateLimitRetryAfterMs(err);
             if (retryAfterMs !== null && Date.now() < deadline && !ctx.isAborted()) { await sleep(Math.min(retryAfterMs, Math.max(50, deadline - Date.now()))); continue; }
+            const isReadTimeout = err instanceof Error && (err.message.startsWith("terminal.read timed out") || isExecTimeoutError(err));
+            if (isReadTimeout && consecutiveReadTimeouts < 2 && Date.now() < deadline && !ctx.isAborted()) {
+              consecutiveReadTimeouts += 1;
+              const retryWaitMs = Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs, Math.max(0, deadline - Date.now()));
+              if (retryWaitMs > 0) await sleep(retryWaitMs);
+              pollAttempt += 1;
+              continue;
+            }
             return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read 失败: ${extractExecErrorDetail(err)}` };
           }
+          consecutiveReadTimeouts = 0;
           ctx.addRead(Date.now() - tRead);
-          const [lastLines, lastTruncated] = [Array.isArray(res?.lines) ? res.lines : [], Boolean(res?.truncated)];
+          lastLines = Array.isArray(res?.lines) ? res.lines : [];
+          lastTruncated = Boolean(res?.truncated);
           const done = opts.isDone(lastLines);
           if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
           if (ctx.isAborted()) return { ok: false, fallback: false, error: "插件已卸载，已中止远端读取。" };
