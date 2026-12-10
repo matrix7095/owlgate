@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.2
+
+### Patch Changes
+
+- 1198240: Reduce false offline banners on high-latency paired hosts by raising `terminal read` timeout to 12s with bounded transient timeout retries, fast-failing exited sync terminals, sanitizing subprocess terminal error messages, lowering initial snapshot failure backoff from 60s to 10s, deduplicating and caching `v1.policyTest` for 30s with mutation/force invalidation, and widening paired empty-worktree preview timeout to 25s.
+- 13dbf70: Fix paired remote host connection stability and latency by compressing reused POSIX sync commands to single-line invocations (with SHA-256 verified chunked `--og-eval-b64` fallback and safe `@@OG-REINIT` recovery), isolating parallel `[owlgate · models]` probing behind a two-level priority queue, reusing worktree-alias scoped policy caches, and sweeping orphaned managed sync terminals.
+
 ## 3.2.1
 
 ### Patch Changes
