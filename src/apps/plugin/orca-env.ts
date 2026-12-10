@@ -26,8 +26,10 @@ const GATE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 const FALLBACK_GATE_AGENTS = ["claude", "codex"] as const;
 const [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [120_000, 60_000, 1_800, 3_500, 20_000];
 const [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [100_000, 90_000, 40];
+const [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384];
 const CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 const LARGE_OUTPUT_COMMANDS = new Set(["status", "report"]);
+const MANAGED_SYNC_TITLES = new Set(["[owlgate · sync]", "[owlgate · models]"]);
 const [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"];
 const [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/];
 const ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
@@ -42,6 +44,7 @@ export interface PairedEnvWorktreeEntry { readonly id: string; readonly repoId: 
 export interface ModelOptionView { readonly id: string; readonly agent: string; readonly model: string; readonly family: string; readonly label?: string; readonly efforts?: readonly ("low" | "medium" | "high" | "xhigh")[] }
 export interface RemoteCliResult { readonly ok: boolean; readonly output: CliOutput | null; readonly error?: string; readonly cliMissing?: boolean }
 export type RunOrcaJsonFn = (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>>;
+export type EnvCommandPriority = "high" | "low";
 export interface HostApiBridge { readonly call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly has?: (method: string) => boolean; readonly api?: { readonly major: number; readonly minor: number } }
 export interface HostApiRemoteContext { readonly hostApi?: HostApiBridge; readonly envId?: string | null; readonly runtimeId?: string | null; readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void }
 export interface RemoteExecDiag {
@@ -87,9 +90,15 @@ const envSyncTerminals = new Map<string, SyncTerminalHandle>();
 const hostApiSyncTerminals = new Map<string, HostApiSyncTerminalHandle>();
 const inFlightSyncTerminals = new Map<string, InFlightSyncTerminal>();
 const inFlightHostApiTerminals = new Map<string, { readonly terminalId: string; readonly hostApi: HostApiBridge }>();
+interface EnvQueueState {
+  running: boolean;
+  readonly high: Array<() => void>;
+  readonly low: Array<() => void>;
+}
 const inFlightCreatePromises = new Set<Promise<void>>();
 const inFlightClosePromises = new Set<Promise<void>>();
-const envCommandChains = new Map<string, Promise<unknown>>();
+const envCommandQueues = new Map<string, EnvQueueState>();
+const sweptOrphanEpochs = new Map<string, number>();
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const cleanTerminalLine = (line: string): string => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
@@ -438,7 +447,7 @@ export function activateSyncTerminals(): void { syncTransportDeactivated = false
 export async function clearSyncTerminals(opts: { readonly close?: boolean; readonly deactivate?: boolean; readonly timeoutMs?: number } = {}): Promise<void> {
   syncTerminalEpoch += 1;
   if (opts.deactivate) syncTransportDeactivated = true;
-  const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1_200 : 6_000);
+  const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1_800 : 6_000);
   const deadline = Date.now() + closeTimeoutMs;
   const remaining = () => Math.max(50, deadline - Date.now());
   if (inFlightCreatePromises.size > 0) {
@@ -449,7 +458,7 @@ export async function clearSyncTerminals(opts: { readonly close?: boolean; reado
   for (const [envName, h] of envSyncTerminals) targets.set(h.handle, { envName, handle: h.handle, orcaBin: h.orcaBin, runJson: h.runJson });
   const hostTargets = new Map<string, { readonly terminalId: string; readonly hostApi: HostApiBridge }>(inFlightHostApiTerminals);
   for (const h of hostApiSyncTerminals.values()) hostTargets.set(h.terminalId, { terminalId: h.terminalId, hostApi: h.hostApi });
-  envSyncTerminals.clear(); hostApiSyncTerminals.clear(); inFlightSyncTerminals.clear(); inFlightHostApiTerminals.clear();
+  envSyncTerminals.clear(); hostApiSyncTerminals.clear(); inFlightSyncTerminals.clear(); inFlightHostApiTerminals.clear(); sweptOrphanEpochs.clear();
   if (opts.close !== false) {
     const closeBudget = remaining();
     await withCallTimeout(Promise.all([
@@ -457,6 +466,46 @@ export async function clearSyncTerminals(opts: { readonly close?: boolean; reado
       ...[...hostTargets.values()].map((t) => withCallTimeout(t.hostApi.call("terminal.close", { terminalId: t.terminalId }), closeBudget, "terminal.close").catch(() => {})),
       ...[...inFlightClosePromises],
     ]), closeBudget, "clearSyncTerminals").catch(() => {});
+  }
+}
+
+export async function sweepOrphanSyncTerminals(
+  envName: string,
+  opts: {
+    readonly activeHandle?: string;
+    readonly orcaBin?: string;
+    readonly runJson?: RunOrcaJsonFn;
+    readonly startEpoch?: number;
+  } = {},
+): Promise<number> {
+  const epoch = opts.startEpoch ?? syncTerminalEpoch;
+  if (isSyncAborted(epoch)) return 0;
+  const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
+  try {
+    const listed = await runJson(orcaBin, ["terminal", "list", "--environment", envName], 8_000);
+    if (inFlightCreatePromises.size > 0) {
+      await withCallTimeout(Promise.all([...inFlightCreatePromises]), 4_000, "inFlightCreatePromises").catch(() => {});
+    }
+    if (isSyncAborted(epoch) || listed?.["ok"] === false) return 0;
+    const rows = (listed?.["result"] as { readonly terminals?: ReadonlyArray<Record<string, unknown>> } | undefined)?.terminals;
+    if (!Array.isArray(rows) || rows.length === 0) return 0;
+    const keepHandle = opts.activeHandle ?? envSyncTerminals.get(envName)?.handle ?? "";
+    const curActive = envSyncTerminals.get(envName)?.handle ?? "";
+    const staleHandles: string[] = [];
+    for (const item of rows) {
+      if (!item || typeof item !== "object") continue;
+      const [h, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
+      if (!h || !MANAGED_SYNC_TITLES.has(title)) continue;
+      if (h === keepHandle || h === curActive || inFlightSyncTerminals.has(h)) continue;
+      staleHandles.push(h);
+    }
+    if (staleHandles.length === 0) return 0;
+    await Promise.all(
+      staleHandles.map((h) => trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6_000))),
+    );
+    return staleHandles.length;
+  } catch {
+    return 0;
   }
 }
 
@@ -475,12 +524,49 @@ export function invalidatePairedEnvRepos(envName?: string): void {
   else { for (const k of envWorktreeCache.keys()) envReposStale.add(k); for (const k of envProjectSetupsCache.keys()) envReposStale.add(k); }
 }
 
-export function enqueueEnvCommand<T>(envName: string, fn: () => Promise<T>): Promise<T> {
-  const next = (envCommandChains.get(envName) ?? Promise.resolve()).catch(() => {}).then(fn);
-  const tail = next.then(() => undefined, () => undefined);
-  envCommandChains.set(envName, tail);
-  void tail.then(() => { if (envCommandChains.get(envName) === tail) envCommandChains.delete(envName); });
-  return next;
+export function classifyRemoteCommandPriority(args: readonly string[]): EnvCommandPriority {
+  const [cmd = "", sub = ""] = args;
+  if (cmd === "quotas") return "low";
+  if (cmd === "policy" && sub === "test") return "low";
+  if (cmd === "guidance" && (sub === "" || sub === "status")) return "low";
+  if (cmd === "config" && sub === "path") return "low";
+  return "high";
+}
+
+export function enqueueEnvCommand<T>(
+  envName: string,
+  fn: () => Promise<T>,
+  priority: EnvCommandPriority = "high",
+): Promise<T> {
+  let state = envCommandQueues.get(envName);
+  if (!state) {
+    state = { running: false, high: [], low: [] };
+    envCommandQueues.set(envName, state);
+  }
+  const q = state;
+  const pump = () => {
+    if (q.running) return;
+    const nextJob = q.high.shift() ?? q.low.shift();
+    if (!nextJob) {
+      if (envCommandQueues.get(envName) === q) envCommandQueues.delete(envName);
+      return;
+    }
+    q.running = true;
+    nextJob();
+  };
+  return new Promise<T>((resolve, reject) => {
+    const runJob = () => {
+      Promise.resolve()
+        .then(fn)
+        .then(resolve, reject)
+        .finally(() => {
+          q.running = false;
+          pump();
+        });
+    };
+    (priority === "low" ? q.low : q.high).push(runJob);
+    pump();
+  });
 }
 
 export function mergeOrcaEnvironmentsIntoHosts(baseHosts: readonly OrcaCliHostEntry[], environments: readonly OrcaEnvironmentRecord[]): OrcaCliHostEntry[] {
@@ -1064,15 +1150,16 @@ function buildRemoteModelsProbeCommand(isWindows: boolean, nonce: string): strin
     ].join("");
   }
   const qJs = [
-    'const {execFileSync}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
-    'run=(a,t)=>{try{return JSON.parse(execFileSync("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024}))}',
-    'catch(e){return{ok:false,error:String(e.message||e)}}};',
-    'const inst=run(["agent","installed"],15000);let agents=[],instErr=null;',
+    'const {execFile}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
+    'run=(a,t)=>new Promise(r=>execFile("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024},',
+    '(e,o)=>{if(e)return r({ok:false,error:String(e.message||e)});',
+    'try{r(JSON.parse(o))}catch(p){r({ok:false,error:String(p.message||p)})}}));',
+    '(async()=>{const inst=await run(["agent","installed"],15000);let agents=[],instErr=null;',
     'if(inst&&inst.ok&&inst.result&&Array.isArray(inst.result.agents)){',
     'agents=[...new Set(inst.result.agents.map(x=>typeof x.id==="string"?x.id.trim():"").filter(x=>S.has(x)))]}',
     'else{instErr=inst&&inst.error?String(inst.error.message||inst.error):"agent_installed_failed";agents=["claude","codex"]}',
-    'const modelsByAgent={};for(const a of agents){modelsByAgent[a]=run(["agent","models","--agent",a],45000)}',
-    'process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent}));',
+    'const entries=await Promise.all(agents.map(async a=>[a,await run(["agent","models","--agent",a],25000)]));',
+    'process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent:Object.fromEntries(entries)}))})()',
   ].join("").replace(/'/g, "'\\''");
   return [
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac`,
@@ -1137,17 +1224,29 @@ export async function listModelsViaOrca(
   }
   if (isSyncAborted(startEpoch)) return { models: [] };
   if (environment) {
-    const probedSub = await enqueueEnvCommand(environment, async () => {
-      if (isSyncAborted(startEpoch)) return null;
-      const wt = await resolvePairedEnvWorktreeAsync(orcaBin, environment, runJson);
-      if (!wt || isSyncAborted(startEpoch)) return null;
-      const nonce = randomBytes(4).toString("hex");
-      const run = await runPairedTerminalOnce(orcaBin, environment, wt, "[owlgate · sync]", buildRemoteModelsProbeCommand(wt.isWindows, nonce), { timeoutMs: 60_000, pollIntervalMs: 250, reuse: true, runJson, startEpoch, isDone: (lines) => isMarkedCommandDone(lines, nonce) });
-      if (!run.ok) return null;
-      const extracted = extractMarkedCliJson(run.lines, { nonce });
-      if (!extracted.ok) { if (!extracted.cliMissing) closeSyncTerminalForEnv(environment); return null; }
-      return parseRemoteModelsProbeJson(extracted.jsonText);
-    }).catch(() => null);
+    const probedSub = await enqueueEnvCommand(
+      `${environment}\0models`,
+      async () => {
+        if (isSyncAborted(startEpoch)) return null;
+        const wt = await resolvePairedEnvWorktreeAsync(orcaBin, environment, runJson);
+        if (!wt || isSyncAborted(startEpoch)) return null;
+        const nonce = randomBytes(4).toString("hex");
+        const probeCmd = buildRemoteModelsProbeCommand(wt.isWindows, nonce);
+        const run = await runPairedTerminalOnce(orcaBin, environment, wt, "[owlgate · models]", probeCmd, {
+          timeoutMs: 60_000,
+          pollIntervalMs: 250,
+          reuse: false,
+          runJson,
+          startEpoch,
+          isDone: (lines) => isMarkedCommandDone(lines, nonce),
+        });
+        if (!run.ok) return null;
+        const extracted = extractMarkedCliJson(run.lines, { nonce });
+        if (!extracted.ok) return null;
+        return parseRemoteModelsProbeJson(extracted.jsonText);
+      },
+      "low",
+    ).catch(() => null);
     if (isSyncAborted(startEpoch)) return { models: [] };
     if (probedSub) return probedSub;
   }
@@ -1177,6 +1276,55 @@ export const wrapWindowsHostApiCommand = (psScript: string): string | null => {
   const cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psScript, "utf16le").toString("base64")}`;
   return cmd.length <= MAX_WIN_ENCODED_CMD_CHARS ? cmd : null;
 };
+
+const POSIX_SYNC_RUNNER_LINES = [
+  'case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac',
+  '_OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"',
+  '_OG_B64="$1"; _OG_END="$2"; _OG_SFX="${2#-END}"',
+  '_OG_GZB64="-BEGIN-GZB64$_OG_SFX"; _OG_CHK="-CHUNKED$_OG_SFX"; _OG_ERR="-ERR$_OG_SFX"; _OG_REINIT="-REINIT$_OG_SFX"',
+  'if [ -f "$_OG_B" ] && { [ -z "${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N=""',
+  '  for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do',
+  '    [ -x "$c" ] && "$c" -e "process.exit(parseInt(process.versions.node)<24?1:0)" </dev/null 2>/dev/null && { _OG_N="$c"; break; }',
+  '  done',
+  'fi',
+  'if [ "${3:-}" = "--og-eval-b64" ]; then',
+  '  _OG_AF="${4:-}"; _OG_ALEN_EXP="${5:-}"; _OG_ASHA_EXP="${6:-}"; _OG_AOK=0; _OG_AS=""',
+  '  if [ -n "$_OG_AF" ] && [ -f "$_OG_AF" ] && [ ! -L "$_OG_AF" ] && [ -n "$_OG_ALEN_EXP" ] && [ -n "$_OG_ASHA_EXP" ]; then',
+  '    _OG_ALEN=$(wc -c <"$_OG_AF" 2>/dev/null | tr -d " \\t\\r\\n")',
+  '    if [ "$_OG_ALEN" = "$_OG_ALEN_EXP" ]; then',
+  `      if command -v sha256sum >/dev/null 2>&1; then _OG_ACS=$(sha256sum <"$_OG_AF" 2>/dev/null | awk '{print $1}')`,
+  `      elif command -v shasum >/dev/null 2>&1; then _OG_ACS=$(shasum -a 256 <"$_OG_AF" 2>/dev/null | awk '{print $1}')`,
+  `      elif [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then _OG_ACS=$("$_OG_N" -e 'const fs=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$_OG_AF" 2>/dev/null)`,
+  '      else _OG_ACS=""; fi',
+  '      [ "$_OG_ACS" = "$_OG_ASHA_EXP" ] && _OG_AS=$(base64 -d <"$_OG_AF" 2>/dev/null || base64 -D <"$_OG_AF" 2>/dev/null) && [ -n "$_OG_AS" ] && _OG_AOK=1',
+  '    fi',
+  '  fi',
+  '  [ -n "$_OG_AF" ] && [ ! -L "$_OG_AF" ] && rm -f "$_OG_AF" 2>/dev/null || true',
+  '  if [ "$_OG_AOK" -ne 1 ]; then printf "\\n%s%s\\n%s%s 97\\n" "@@OG" "$_OG_REINIT" "@@OG" "$_OG_END"; exit 0; fi',
+  '  eval "$_OG_AS"',
+  'else',
+  '  shift 2',
+  'fi',
+  'if [ -f "$_OG_B" ] && [ -n "${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi',
+  'if [ "$_OG_H" -gt 0 ]; then',
+  '  _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$")',
+  '  if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?',
+  '  else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi',
+  '  if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d "\\r\\n" >"$_OG_F"; _OG_ENC=gzb64; _OG_BG="$_OG_GZB64"',
+  '  else base64 <"$_OG_T" | tr -d "\\r\\n" >"$_OG_F"; _OG_ENC=b64; _OG_BG="$_OG_B64"; fi; rm -f "$_OG_T"',
+  '  _OG_LEN=$(wc -c <"$_OG_F" | tr -d " \\t\\r\\n")',
+  `  if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then`,
+  '    printf "\\n%s%s\\n" "@@OG" "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf "\\n%s%s %s\\n" "@@OG" "$_OG_END" "$_OG_RC"',
+  '  else',
+  '    _OG_D="${TMPDIR:-/tmp}"; find "$_OG_D" -maxdepth 1 -name "og-c-*.b64" -mmin +10 -delete 2>/dev/null || true',
+  '    _OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d " \\n")',
+  '    [ -n "$_OG_K" ] || _OG_K=$(printf "%08x%08x" "$$" "$(date +%s 2>/dev/null || echo 1)")',
+  '    if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then',
+  '      printf "\\n%s%s %s %s %s %s\\n%s%s %s\\n" "@@OG" "$_OG_CHK" "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" "@@OG" "$_OG_END" "$_OG_RC"',
+  '    else rm -f "$_OG_F"; printf "\\n%s%s %s\\n" "@@OG" "$_OG_END" "$_OG_RC"; fi',
+  '  fi',
+  'else printf "\\n%s%s 127\\n" "@@OG" "$_OG_ERR"; fi',
+];
 
 export function buildPairedEnvCommand(args: readonly string[], isWindows: boolean, opts: { readonly nonce?: string } = {}): string {
   const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
@@ -1214,23 +1362,75 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
       `for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null);`,
       `do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
     ].join(" "),
-    `if [ -f "$_OG_B" ] && [ -n "\${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi`,
-    `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$"); set -- ${shArgs}`,
-    `if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
-    `if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=gzb64; _OG_BG='${beginGzSuffix}'; else base64 <"$_OG_T" | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=b64; _OG_BG='${beginSuffix}'; fi; rm -f "$_OG_T"`,
-    `_OG_LEN=$(wc -c <"$_OG_F" | tr -d ' \\t\\r\\n')`,
-    `if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then printf '\\n%s%s\\n' '@@OG' "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"`,
     [
-      `else _OG_D="\${TMPDIR:-/tmp}";`,
-      `find "$_OG_D" -maxdepth 1 -name 'og-c-*.b64' -mmin +10 -delete 2>/dev/null || true;`,
-      `_OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \\n');`,
-      `[ -n "$_OG_K" ] || _OG_K=$(printf '%08x%08x' "$$" "$(date +%s 2>/dev/null || echo 1)");`,
-      `if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then`,
-      `printf '\\n%s%s %s %s %s %s\\n%s%s %s\\n' '@@OG' '${chunkedSuffix}' "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" '@@OG' '${endSuffix}' "$_OG_RC";`,
-      `else rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; fi; fi`,
+      `if [ -z "\${_OG_S:-}" ] || [ ! -f "$_OG_S" ] || [ -L "$_OG_S" ]; then _OG_SD="$HOME/.local/state/owlgate"; _OG_ST=""; _OG_DEST="";`,
+      `if [ ! -L "$_OG_SD" ] && mkdir -p "$_OG_SD" 2>/dev/null && [ ! -L "$_OG_SD/.og-sync-runner-v1.sh" ]; then`,
+      `_OG_ST=$(umask 077; mktemp "$_OG_SD/.og-sync.XXXXXX" 2>/dev/null || true);`,
+      `[ -n "$_OG_ST" ] && _OG_DEST="$_OG_SD/.og-sync-runner-v1.sh"; fi;`,
+      `[ -n "$_OG_ST" ] || _OG_ST=$(umask 077; mktemp "\${TMPDIR:-/tmp}/og-sync.XXXXXXXX" 2>/dev/null || true);`,
+      `if [ -n "$_OG_ST" ] && [ ! -L "$_OG_ST" ]; then cat <<'__OG_SYNC_EOF__' >"$_OG_ST"`,
     ].join(" "),
-    `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
+    ...POSIX_SYNC_RUNNER_LINES,
+    `__OG_SYNC_EOF__`,
+    [
+      `chmod 600 "$_OG_ST" 2>/dev/null || true;`,
+      `if [ -n "$_OG_DEST" ] && [ ! -L "$_OG_DEST" ] && mv -f "$_OG_ST" "$_OG_DEST" 2>/dev/null; then _OG_S="$_OG_DEST"; else _OG_S="$_OG_ST"; fi;`,
+      `else _OG_S=""; fi; fi`,
+    ].join(" "),
+    [
+      `export _OG_S _OG_N;`,
+      `if [ -n "\${_OG_S:-}" ] && [ -f "$_OG_S" ] && [ ! -L "$_OG_S" ]; then sh "$_OG_S" '${beginSuffix}' '${endSuffix}' ${shArgs};`,
+      `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
+    ].join(" "),
   ].join("\n");
+}
+
+export function buildPairedEnvSendCommands(
+  args: readonly string[],
+  isWindows: boolean,
+  opts: { readonly nonce?: string } = {},
+): readonly string[] {
+  if (isWindows) return [buildPairedEnvCommand(args, true, opts)];
+  const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const [beginSuffix, endSuffix, reinitSuffix] = [`-BEGIN-B64${suffix}`, `-END${suffix}`, `-REINIT${suffix}`];
+  const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+  const inlineCmd = [
+    `if [ -n "\${_OG_S:-}" ] && [ -f "$_OG_S" ] && [ ! -L "$_OG_S" ]; then`,
+    `sh "$_OG_S" '${beginSuffix}' '${endSuffix}' ${shArgs};`,
+    `else printf '\\n%s%s\\n%s%s 97\\n' '@@OG' '${reinitSuffix}' '@@OG' '${endSuffix}'; fi`,
+  ].join(" ");
+  if (
+    !inlineCmd.includes("\n") &&
+    !inlineCmd.includes("\r") &&
+    Buffer.byteLength(inlineCmd, "utf8") <= POSIX_SEND_MAX_INLINE_BYTES
+  ) {
+    return [inlineCmd];
+  }
+
+  const evalB64 = Buffer.from(`set -- ${shArgs}\n`, "utf8").toString("base64");
+  const evalB64Len = evalB64.length;
+  const evalB64Sha = createHash("sha256").update(evalB64, "utf8").digest("hex");
+  const lines: string[] = [];
+  for (let off = 0; off < evalB64.length; off += POSIX_SEND_B64_CHUNK_CHARS) {
+    const slice = evalB64.slice(off, off + POSIX_SEND_B64_CHUNK_CHARS);
+    if (off === 0) {
+      lines.push(
+        `_OG_A=$(umask 077; mktemp "\${TMPDIR:-/tmp}/og-a.XXXXXXXX" 2>/dev/null || true); [ -n "$_OG_A" ] && [ ! -L "$_OG_A" ] && printf '%s' '${slice}' >>"$_OG_A"`,
+      );
+    } else {
+      lines.push(`[ -n "\${_OG_A:-}" ] && [ -f "$_OG_A" ] && [ ! -L "$_OG_A" ] && printf '%s' '${slice}' >>"$_OG_A"`);
+    }
+  }
+  lines.push(
+    [
+      `if [ -n "\${_OG_S:-}" ] && [ -f "$_OG_S" ] && [ ! -L "$_OG_S" ] && [ -n "\${_OG_A:-}" ] && [ -f "$_OG_A" ] && [ ! -L "$_OG_A" ]; then`,
+      `sh "$_OG_S" '${beginSuffix}' '${endSuffix}' --og-eval-b64 "$_OG_A" ${evalB64Len} ${evalB64Sha};`,
+      `else rm -f "\${_OG_A:-}" 2>/dev/null || true;`,
+      `printf '\\n%s%s\\n%s%s 97\\n' '@@OG' '${reinitSuffix}' '@@OG' '${endSuffix}'; fi`,
+    ].join(" "),
+  );
+  return lines;
 }
 
 export function buildChunkSliceCommand(
@@ -1255,7 +1455,7 @@ export function buildChunkSliceCommand(
   return [
     `_OG_F="\${TMPDIR:-/tmp}/og-c-${token}.b64"`,
     `if [ ! -f "$_OG_F" ]; then printf '\\n%s%s 404\\n' '@@OG' '${errSuffix}'; else printf '\\n%s%s\\n' '@@OG' '${sliceSuffix}'; tail -c +${safeOff + 1} "$_OG_F" | head -c ${safeLen} | fold -w 100; ${clean}printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'; fi`,
-  ].join("\n");
+  ].join("; ");
 }
 
 export function buildChunkCleanupCommand(token: string, isWindows: boolean, opts: { readonly nonce?: string } = {}): string {
@@ -1326,15 +1526,18 @@ export function decodeEncodedCliJson(
 
 export function extractMarkedCliJson(
   rawLines: readonly string[], opts: { readonly nonce?: string; readonly truncated?: boolean } = {},
-): { readonly ok: true; readonly jsonText: string; readonly exitCode: number } | { readonly ok: false; readonly cliMissing?: boolean; readonly truncated?: boolean; readonly error: string } {
+):
+  | { readonly ok: true; readonly jsonText: string; readonly exitCode: number }
+  | { readonly ok: false; readonly cliMissing?: boolean; readonly reinitRequired?: boolean; readonly truncated?: boolean; readonly error: string } {
   const lines = rawLines.map(cleanTerminalLine);
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
   const esc = escapeRegExp(suffix);
-  const [errRe, endRe, beginGzB64, beginB64, beginPlain] = [
-    new RegExp(`^@@OG-ERR${esc}\\s+127\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
+  const [errRe, reinitRe, endRe, beginGzB64, beginB64, beginPlain] = [
+    new RegExp(`^@@OG-ERR${esc}\\s+127\\b`), new RegExp(`^@@OG-REINIT${esc}\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
     `@@OG-BEGIN-GZB64${suffix}`, `@@OG-BEGIN-B64${suffix}`, `@@OG-BEGIN${suffix}`,
   ];
   if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "远端主机尚未安装 owlgate CLI。" };
+  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "远端同步脚本已失效，需重建终端。" };
   let [endIdx, exitCode] = [-1, 0];
   for (let i = lines.length - 1; i >= 0; i -= 1) { const m = endRe.exec(lines[i]!.trim()); if (m) { endIdx = i; exitCode = Number.parseInt(m[1]!, 10); break; } }
   if (endIdx < 0) {
@@ -1513,11 +1716,21 @@ async function runOnPairedTerminal(
 
 function runPairedTerminalOnce(
   orcaBin: string, envName: string, wt: PersistedEnvWorktree, title: string, command: string,
-  opts: { readonly timeoutMs: number; readonly pollIntervalMs: number; readonly isDone: (lines: readonly string[]) => boolean; readonly reuse?: boolean; readonly runJson?: RunOrcaJsonFn; readonly startEpoch?: number },
+  opts: {
+    readonly timeoutMs: number;
+    readonly pollIntervalMs: number;
+    readonly isDone: (lines: readonly string[]) => boolean;
+    readonly reuse?: boolean;
+    readonly sendCommands?: readonly string[];
+    readonly sweepOrphans?: boolean;
+    readonly runJson?: RunOrcaJsonFn;
+    readonly startEpoch?: number;
+  },
 ): Promise<UnifiedTermResult> {
   const runJson = opts.runJson ?? runOrcaJsonAsync;
+  const startEpoch = opts.startEpoch ?? syncTerminalEpoch;
   const pollState: { cursor: number | null; rewound: boolean } = { cursor: 0, rewound: false };
-  return runOnPairedTerminal(opts.startEpoch ?? syncTerminalEpoch, (ctx) => {
+  return runOnPairedTerminal(startEpoch, (ctx) => {
     const closeHandle = (h: string) => { inFlightSyncTerminals.delete(h); ctx.addSpawn(); trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6_000)); };
     return {
       abortBeforeCreateMsg: `插件已卸载，取消在 ${envName} 打开终端。`,
@@ -1534,14 +1747,20 @@ function runPairedTerminalOnce(
             if (p?.ok === false) throw new Error("probe");
             pollState.cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
           }
+          const sendLines = opts.sendCommands && opts.sendCommands.length > 0 ? opts.sendCommands : [command];
           const tSend = Date.now();
-          ctx.addSpawn(); sendAttempted = true;
-          let sent: Record<string, unknown>;
           try {
-            // Raw trailing CR bypasses Orca's Agent prompt-submission pipeline (~2.86s saved/call).
-            sent = await runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${command}\r`), 12_000);
+            for (let i = 0; i < sendLines.length; i += 1) {
+              ctx.addSpawn();
+              sendAttempted = true;
+              // Raw trailing CR bypasses Orca's Agent prompt-submission pipeline (~2.86s saved/call).
+              const sent = await runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]!}\r`), 12_000);
+              if (sent?.["ok"] === false) {
+                throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
+              }
+              if (i + 1 < sendLines.length) await sleep(25);
+            }
           } finally { ctx.setStageMs(Date.now() - tSend); }
-          if (sent?.["ok"] === false) throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
           return { status: "ok" };
         } catch (err) {
           envSyncTerminals.delete(envName);
@@ -1573,7 +1792,15 @@ function runPairedTerminalOnce(
           return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
         } catch (err) { return { ok: false, fallback: false, error: err instanceof Error ? err.message : String(err) }; }
       },
-      saveReusable: (handle) => { inFlightSyncTerminals.delete(handle); envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor }); },
+      saveReusable: (handle) => {
+        inFlightSyncTerminals.delete(handle);
+        envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor });
+        const shouldSweep = opts.sweepOrphans ?? true;
+        if (shouldSweep && sweptOrphanEpochs.get(envName) !== startEpoch) {
+          sweptOrphanEpochs.set(envName, startEpoch);
+          void sweepOrphanSyncTerminals(envName, { activeHandle: handle, orcaBin, runJson, startEpoch });
+        }
+      },
       cleanup: (handle, reusing) => { if (opts.reuse || reusing) envSyncTerminals.delete(envName); if (handle && (inFlightSyncTerminals.has(handle) || reusing)) closeHandle(handle); },
       closeIfInFlight: (handle) => { if (inFlightSyncTerminals.has(handle)) closeHandle(handle); },
     };
@@ -1770,6 +1997,7 @@ export async function runCliOnPairedEnv(
   envName: string, args: readonly string[],
   opts: {
     readonly orcaBin?: string; readonly timeoutMs?: number; readonly createTimeoutMs?: number; readonly pollIntervalMs?: number;
+    readonly priority?: EnvCommandPriority; readonly sweepOrphans?: boolean;
     readonly runJson?: RunOrcaJsonFn; readonly hostApi?: HostApiBridge; readonly envId?: string | null; readonly runtimeId?: string | null;
     readonly onExecDiag?: (diag: RemoteExecDiag) => void; readonly onDiag?: (level: "info" | "warn" | "error", detail: string) => void;
     readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
@@ -1777,6 +2005,7 @@ export async function runCliOnPairedEnv(
 ): Promise<RemoteCliResult> {
   const [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
   if (syncTransportDeactivated) return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
+  const priority = opts.priority ?? classifyRemoteCommandPriority(args);
   return enqueueEnvCommand(envName, async () => {
     if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
     const [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)];
@@ -1816,25 +2045,52 @@ export async function runCliOnPairedEnv(
       opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
-    const subNonce = randomBytes(4).toString("hex");
     let extraSpawns = 0;
-    const runSubStep = (stepCmd: string, stepNonce: string) =>
+    const runSubStep = (stepCmd: string, stepNonce: string, sendCmds?: readonly string[]) =>
       runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate · sync]", stepCmd, {
-        timeoutMs: opts.timeoutMs ?? 20_000, pollIntervalMs: opts.pollIntervalMs ?? 250, reuse: true, runJson, startEpoch, isDone: (lines) => isMarkedCommandDone(lines, stepNonce),
+        timeoutMs: opts.timeoutMs ?? 20_000,
+        pollIntervalMs: opts.pollIntervalMs ?? 250,
+        reuse: true,
+        ...(sendCmds ? { sendCommands: sendCmds } : {}),
+        ...(opts.sweepOrphans !== undefined ? { sweepOrphans: opts.sweepOrphans } : {}),
+        runJson,
+        startEpoch,
+        isDone: (lines) => isMarkedCommandDone(lines, stepNonce),
       });
-    const run = await runSubStep(buildPairedEnvCommand(args, wt.isWindows, { nonce: subNonce }), subNonce);
-    const report = (ok: boolean, error?: string) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns + extraSpawns, ok, ...(error ? { error } : {}) });
-    if (!run.ok) { report(false, run.error); return { ok: false, output: null, error: run.error }; }
-    const manifest = extractChunkedManifest(run.lines, { nonce: subNonce });
-    const extracted = manifest
-      ? await fetchChunkedRemotePayload(manifest, wt.isWindows, async (sliceCmd, sliceNonce) => {
-          const sRun = await runSubStep(sliceCmd, sliceNonce);
-          extraSpawns += sRun.metrics.spawns;
-          return sRun.ok ? { ok: true as const, lines: sRun.lines } : { ok: false as const, error: sRun.error };
-        })
-      : extractMarkedCliJson(run.lines, { nonce: subNonce, truncated: run.truncated });
+    const runAttempt = async () => {
+      const nonce = randomBytes(4).toString("hex");
+      const createCmd = buildPairedEnvCommand(args, wt.isWindows, { nonce });
+      const sendCmds = buildPairedEnvSendCommands(args, wt.isWindows, { nonce });
+      const stepRun = await runSubStep(createCmd, nonce, sendCmds);
+      if (!stepRun.ok) return { stepRun, extracted: null as ReturnType<typeof extractMarkedCliJson> | null };
+      const manifest = extractChunkedManifest(stepRun.lines, { nonce });
+      const stepExtracted = manifest
+        ? await fetchChunkedRemotePayload(manifest, wt.isWindows, async (sliceCmd, sliceNonce) => {
+            const sRun = await runSubStep(sliceCmd, sliceNonce, [sliceCmd]);
+            extraSpawns += sRun.metrics.spawns;
+            return sRun.ok ? { ok: true as const, lines: sRun.lines } : { ok: false as const, error: sRun.error };
+          })
+        : extractMarkedCliJson(stepRun.lines, { nonce, truncated: stepRun.truncated });
+      return { stepRun, extracted: stepExtracted };
+    };
+    let { stepRun: run, extracted } = await runAttempt();
+    if (run.ok && extracted && !extracted.ok && !extracted.cliMissing) {
+      closeSyncTerminalForEnv(envName);
+      if (extracted.reinitRequired || (isReadOnly && (extracted.truncated || run.metrics.mode === "send"))) {
+        extraSpawns += run.metrics.spawns;
+        const retried = await runAttempt();
+        run = retried.stepRun;
+        extracted = retried.extracted;
+      }
+    }
+    const report = (ok: boolean, error?: string) =>
+      opts.onExecDiag?.({
+        envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics,
+        totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns + extraSpawns, ok, ...(error ? { error } : {}),
+      });
+    if (!run.ok || !extracted) { report(false, !run.ok ? run.error : "远端命令执行失败"); return { ok: false, output: null, error: !run.ok ? run.error : "远端命令执行失败" }; }
     return finalizeRemoteCliOutput(extracted, report);
-  });
+  }, priority);
 }
 
 export const resolveInstallChunkSize = (orcaBin: string, explicitChunkSize?: number, platform: NodeJS.Platform = process.platform): number =>

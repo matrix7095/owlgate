@@ -19139,8 +19139,10 @@ var GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
 var FALLBACK_GATE_AGENTS = ["claude", "codex"];
 var [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4];
 var [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e4, 40];
+var [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384];
 var CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 var LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]);
+var MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]"]);
 var [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"];
 var [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/];
 var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
@@ -19167,7 +19169,8 @@ var inFlightSyncTerminals = /* @__PURE__ */ new Map();
 var inFlightHostApiTerminals = /* @__PURE__ */ new Map();
 var inFlightCreatePromises = /* @__PURE__ */ new Set();
 var inFlightClosePromises = /* @__PURE__ */ new Set();
-var envCommandChains = /* @__PURE__ */ new Map();
+var envCommandQueues = /* @__PURE__ */ new Map();
+var sweptOrphanEpochs = /* @__PURE__ */ new Map();
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var cleanTerminalLine = (line) => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
 var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -19536,7 +19539,7 @@ function activateSyncTerminals() {
 async function clearSyncTerminals(opts = {}) {
   syncTerminalEpoch += 1;
   if (opts.deactivate) syncTransportDeactivated = true;
-  const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1200 : 6e3);
+  const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1800 : 6e3);
   const deadline = Date.now() + closeTimeoutMs;
   const remaining = () => Math.max(50, deadline - Date.now());
   if (inFlightCreatePromises.size > 0) {
@@ -19552,6 +19555,7 @@ async function clearSyncTerminals(opts = {}) {
   hostApiSyncTerminals.clear();
   inFlightSyncTerminals.clear();
   inFlightHostApiTerminals.clear();
+  sweptOrphanEpochs.clear();
   if (opts.close !== false) {
     const closeBudget = remaining();
     await withCallTimeout(Promise.all([
@@ -19562,6 +19566,38 @@ async function clearSyncTerminals(opts = {}) {
       ...[...inFlightClosePromises]
     ]), closeBudget, "clearSyncTerminals").catch(() => {
     });
+  }
+}
+async function sweepOrphanSyncTerminals(envName, opts = {}) {
+  const epoch = opts.startEpoch ?? syncTerminalEpoch;
+  if (isSyncAborted(epoch)) return 0;
+  const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
+  try {
+    const listed = await runJson(orcaBin, ["terminal", "list", "--environment", envName], 8e3);
+    if (inFlightCreatePromises.size > 0) {
+      await withCallTimeout(Promise.all([...inFlightCreatePromises]), 4e3, "inFlightCreatePromises").catch(() => {
+      });
+    }
+    if (isSyncAborted(epoch) || listed?.["ok"] === false) return 0;
+    const rows = listed?.["result"]?.terminals;
+    if (!Array.isArray(rows) || rows.length === 0) return 0;
+    const keepHandle = opts.activeHandle ?? envSyncTerminals.get(envName)?.handle ?? "";
+    const curActive = envSyncTerminals.get(envName)?.handle ?? "";
+    const staleHandles = [];
+    for (const item of rows) {
+      if (!item || typeof item !== "object") continue;
+      const [h, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
+      if (!h || !MANAGED_SYNC_TITLES.has(title)) continue;
+      if (h === keepHandle || h === curActive || inFlightSyncTerminals.has(h)) continue;
+      staleHandles.push(h);
+    }
+    if (staleHandles.length === 0) return 0;
+    await Promise.all(
+      staleHandles.map((h) => trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6e3)))
+    );
+    return staleHandles.length;
+  } catch {
+    return 0;
   }
 }
 function closeSyncTerminalForEnv(envName) {
@@ -19587,15 +19623,41 @@ function invalidatePairedEnvRepos(envName) {
     for (const k of envProjectSetupsCache.keys()) envReposStale.add(k);
   }
 }
-function enqueueEnvCommand(envName, fn) {
-  const next = (envCommandChains.get(envName) ?? Promise.resolve()).catch(() => {
-  }).then(fn);
-  const tail = next.then(() => void 0, () => void 0);
-  envCommandChains.set(envName, tail);
-  void tail.then(() => {
-    if (envCommandChains.get(envName) === tail) envCommandChains.delete(envName);
+function classifyRemoteCommandPriority(args) {
+  const [cmd = "", sub = ""] = args;
+  if (cmd === "quotas") return "low";
+  if (cmd === "policy" && sub === "test") return "low";
+  if (cmd === "guidance" && (sub === "" || sub === "status")) return "low";
+  if (cmd === "config" && sub === "path") return "low";
+  return "high";
+}
+function enqueueEnvCommand(envName, fn, priority = "high") {
+  let state = envCommandQueues.get(envName);
+  if (!state) {
+    state = { running: false, high: [], low: [] };
+    envCommandQueues.set(envName, state);
+  }
+  const q = state;
+  const pump = () => {
+    if (q.running) return;
+    const nextJob = q.high.shift() ?? q.low.shift();
+    if (!nextJob) {
+      if (envCommandQueues.get(envName) === q) envCommandQueues.delete(envName);
+      return;
+    }
+    q.running = true;
+    nextJob();
+  };
+  return new Promise((resolve7, reject) => {
+    const runJob = () => {
+      Promise.resolve().then(fn).then(resolve7, reject).finally(() => {
+        q.running = false;
+        pump();
+      });
+    };
+    (priority === "low" ? q.low : q.high).push(runJob);
+    pump();
   });
-  return next;
 }
 function mergeOrcaEnvironmentsIntoHosts(baseHosts, environments) {
   const hosts = [...baseHosts];
@@ -20151,15 +20213,16 @@ function buildRemoteModelsProbeCommand(isWindows, nonce) {
     ].join("");
   }
   const qJs = [
-    'const {execFileSync}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
-    'run=(a,t)=>{try{return JSON.parse(execFileSync("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024}))}',
-    "catch(e){return{ok:false,error:String(e.message||e)}}};",
-    'const inst=run(["agent","installed"],15000);let agents=[],instErr=null;',
+    'const {execFile}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
+    'run=(a,t)=>new Promise(r=>execFile("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024},',
+    "(e,o)=>{if(e)return r({ok:false,error:String(e.message||e)});",
+    "try{r(JSON.parse(o))}catch(p){r({ok:false,error:String(p.message||p)})}}));",
+    '(async()=>{const inst=await run(["agent","installed"],15000);let agents=[],instErr=null;',
     "if(inst&&inst.ok&&inst.result&&Array.isArray(inst.result.agents)){",
     'agents=[...new Set(inst.result.agents.map(x=>typeof x.id==="string"?x.id.trim():"").filter(x=>S.has(x)))]}',
     'else{instErr=inst&&inst.error?String(inst.error.message||inst.error):"agent_installed_failed";agents=["claude","codex"]}',
-    'const modelsByAgent={};for(const a of agents){modelsByAgent[a]=run(["agent","models","--agent",a],45000)}',
-    "process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent}));"
+    'const entries=await Promise.all(agents.map(async a=>[a,await run(["agent","models","--agent",a],25000)]));',
+    "process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent:Object.fromEntries(entries)}))})()"
   ].join("").replace(/'/g, "'\\''");
   return [
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac`,
@@ -20225,20 +20288,29 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
   }
   if (isSyncAborted(startEpoch)) return { models: [] };
   if (environment) {
-    const probedSub = await enqueueEnvCommand(environment, async () => {
-      if (isSyncAborted(startEpoch)) return null;
-      const wt = await resolvePairedEnvWorktreeAsync(orcaBin, environment, runJson);
-      if (!wt || isSyncAborted(startEpoch)) return null;
-      const nonce = randomBytes3(4).toString("hex");
-      const run = await runPairedTerminalOnce(orcaBin, environment, wt, "[owlgate \xB7 sync]", buildRemoteModelsProbeCommand(wt.isWindows, nonce), { timeoutMs: 6e4, pollIntervalMs: 250, reuse: true, runJson, startEpoch, isDone: (lines) => isMarkedCommandDone(lines, nonce) });
-      if (!run.ok) return null;
-      const extracted = extractMarkedCliJson(run.lines, { nonce });
-      if (!extracted.ok) {
-        if (!extracted.cliMissing) closeSyncTerminalForEnv(environment);
-        return null;
-      }
-      return parseRemoteModelsProbeJson(extracted.jsonText);
-    }).catch(() => null);
+    const probedSub = await enqueueEnvCommand(
+      `${environment}\0models`,
+      async () => {
+        if (isSyncAborted(startEpoch)) return null;
+        const wt = await resolvePairedEnvWorktreeAsync(orcaBin, environment, runJson);
+        if (!wt || isSyncAborted(startEpoch)) return null;
+        const nonce = randomBytes3(4).toString("hex");
+        const probeCmd = buildRemoteModelsProbeCommand(wt.isWindows, nonce);
+        const run = await runPairedTerminalOnce(orcaBin, environment, wt, "[owlgate \xB7 models]", probeCmd, {
+          timeoutMs: 6e4,
+          pollIntervalMs: 250,
+          reuse: false,
+          runJson,
+          startEpoch,
+          isDone: (lines) => isMarkedCommandDone(lines, nonce)
+        });
+        if (!run.ok) return null;
+        const extracted = extractMarkedCliJson(run.lines, { nonce });
+        if (!extracted.ok) return null;
+        return parseRemoteModelsProbeJson(extracted.jsonText);
+      },
+      "low"
+    ).catch(() => null);
     if (isSyncAborted(startEpoch)) return { models: [] };
     if (probedSub) return probedSub;
   }
@@ -20273,6 +20345,54 @@ var wrapWindowsHostApiCommand = (psScript) => {
   const cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psScript, "utf16le").toString("base64")}`;
   return cmd.length <= MAX_WIN_ENCODED_CMD_CHARS ? cmd : null;
 };
+var POSIX_SYNC_RUNNER_LINES = [
+  'case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac',
+  '_OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"',
+  '_OG_B64="$1"; _OG_END="$2"; _OG_SFX="${2#-END}"',
+  '_OG_GZB64="-BEGIN-GZB64$_OG_SFX"; _OG_CHK="-CHUNKED$_OG_SFX"; _OG_ERR="-ERR$_OG_SFX"; _OG_REINIT="-REINIT$_OG_SFX"',
+  'if [ -f "$_OG_B" ] && { [ -z "${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N=""',
+  '  for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do',
+  '    [ -x "$c" ] && "$c" -e "process.exit(parseInt(process.versions.node)<24?1:0)" </dev/null 2>/dev/null && { _OG_N="$c"; break; }',
+  "  done",
+  "fi",
+  'if [ "${3:-}" = "--og-eval-b64" ]; then',
+  '  _OG_AF="${4:-}"; _OG_ALEN_EXP="${5:-}"; _OG_ASHA_EXP="${6:-}"; _OG_AOK=0; _OG_AS=""',
+  '  if [ -n "$_OG_AF" ] && [ -f "$_OG_AF" ] && [ ! -L "$_OG_AF" ] && [ -n "$_OG_ALEN_EXP" ] && [ -n "$_OG_ASHA_EXP" ]; then',
+  '    _OG_ALEN=$(wc -c <"$_OG_AF" 2>/dev/null | tr -d " \\t\\r\\n")',
+  '    if [ "$_OG_ALEN" = "$_OG_ALEN_EXP" ]; then',
+  `      if command -v sha256sum >/dev/null 2>&1; then _OG_ACS=$(sha256sum <"$_OG_AF" 2>/dev/null | awk '{print $1}')`,
+  `      elif command -v shasum >/dev/null 2>&1; then _OG_ACS=$(shasum -a 256 <"$_OG_AF" 2>/dev/null | awk '{print $1}')`,
+  `      elif [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then _OG_ACS=$("$_OG_N" -e 'const fs=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$_OG_AF" 2>/dev/null)`,
+  '      else _OG_ACS=""; fi',
+  '      [ "$_OG_ACS" = "$_OG_ASHA_EXP" ] && _OG_AS=$(base64 -d <"$_OG_AF" 2>/dev/null || base64 -D <"$_OG_AF" 2>/dev/null) && [ -n "$_OG_AS" ] && _OG_AOK=1',
+  "    fi",
+  "  fi",
+  '  [ -n "$_OG_AF" ] && [ ! -L "$_OG_AF" ] && rm -f "$_OG_AF" 2>/dev/null || true',
+  '  if [ "$_OG_AOK" -ne 1 ]; then printf "\\n%s%s\\n%s%s 97\\n" "@@OG" "$_OG_REINIT" "@@OG" "$_OG_END"; exit 0; fi',
+  '  eval "$_OG_AS"',
+  "else",
+  "  shift 2",
+  "fi",
+  'if [ -f "$_OG_B" ] && [ -n "${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi',
+  'if [ "$_OG_H" -gt 0 ]; then',
+  '  _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$")',
+  '  if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?',
+  '  else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi',
+  '  if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d "\\r\\n" >"$_OG_F"; _OG_ENC=gzb64; _OG_BG="$_OG_GZB64"',
+  '  else base64 <"$_OG_T" | tr -d "\\r\\n" >"$_OG_F"; _OG_ENC=b64; _OG_BG="$_OG_B64"; fi; rm -f "$_OG_T"',
+  '  _OG_LEN=$(wc -c <"$_OG_F" | tr -d " \\t\\r\\n")',
+  `  if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then`,
+  '    printf "\\n%s%s\\n" "@@OG" "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf "\\n%s%s %s\\n" "@@OG" "$_OG_END" "$_OG_RC"',
+  "  else",
+  '    _OG_D="${TMPDIR:-/tmp}"; find "$_OG_D" -maxdepth 1 -name "og-c-*.b64" -mmin +10 -delete 2>/dev/null || true',
+  '    _OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d " \\n")',
+  '    [ -n "$_OG_K" ] || _OG_K=$(printf "%08x%08x" "$$" "$(date +%s 2>/dev/null || echo 1)")',
+  '    if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then',
+  '      printf "\\n%s%s %s %s %s %s\\n%s%s %s\\n" "@@OG" "$_OG_CHK" "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" "@@OG" "$_OG_END" "$_OG_RC"',
+  '    else rm -f "$_OG_F"; printf "\\n%s%s %s\\n" "@@OG" "$_OG_END" "$_OG_RC"; fi',
+  "  fi",
+  'else printf "\\n%s%s 127\\n" "@@OG" "$_OG_ERR"; fi'
+];
 function buildPairedEnvCommand(args, isWindows, opts = {}) {
   const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
@@ -20311,23 +20431,66 @@ function buildPairedEnvCommand(args, isWindows, opts = {}) {
       `for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null);`,
       `do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`
     ].join(" "),
-    `if [ -f "$_OG_B" ] && [ -n "\${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi`,
-    `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$"); set -- ${shArgs}`,
-    `if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
-    `if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=gzb64; _OG_BG='${beginGzSuffix}'; else base64 <"$_OG_T" | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=b64; _OG_BG='${beginSuffix}'; fi; rm -f "$_OG_T"`,
-    `_OG_LEN=$(wc -c <"$_OG_F" | tr -d ' \\t\\r\\n')`,
-    `if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then printf '\\n%s%s\\n' '@@OG' "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"`,
     [
-      `else _OG_D="\${TMPDIR:-/tmp}";`,
-      `find "$_OG_D" -maxdepth 1 -name 'og-c-*.b64' -mmin +10 -delete 2>/dev/null || true;`,
-      `_OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \\n');`,
-      `[ -n "$_OG_K" ] || _OG_K=$(printf '%08x%08x' "$$" "$(date +%s 2>/dev/null || echo 1)");`,
-      `if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then`,
-      `printf '\\n%s%s %s %s %s %s\\n%s%s %s\\n' '@@OG' '${chunkedSuffix}' "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" '@@OG' '${endSuffix}' "$_OG_RC";`,
-      `else rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; fi; fi`
+      `if [ -z "\${_OG_S:-}" ] || [ ! -f "$_OG_S" ] || [ -L "$_OG_S" ]; then _OG_SD="$HOME/.local/state/owlgate"; _OG_ST=""; _OG_DEST="";`,
+      `if [ ! -L "$_OG_SD" ] && mkdir -p "$_OG_SD" 2>/dev/null && [ ! -L "$_OG_SD/.og-sync-runner-v1.sh" ]; then`,
+      `_OG_ST=$(umask 077; mktemp "$_OG_SD/.og-sync.XXXXXX" 2>/dev/null || true);`,
+      `[ -n "$_OG_ST" ] && _OG_DEST="$_OG_SD/.og-sync-runner-v1.sh"; fi;`,
+      `[ -n "$_OG_ST" ] || _OG_ST=$(umask 077; mktemp "\${TMPDIR:-/tmp}/og-sync.XXXXXXXX" 2>/dev/null || true);`,
+      `if [ -n "$_OG_ST" ] && [ ! -L "$_OG_ST" ]; then cat <<'__OG_SYNC_EOF__' >"$_OG_ST"`
     ].join(" "),
-    `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`
+    ...POSIX_SYNC_RUNNER_LINES,
+    `__OG_SYNC_EOF__`,
+    [
+      `chmod 600 "$_OG_ST" 2>/dev/null || true;`,
+      `if [ -n "$_OG_DEST" ] && [ ! -L "$_OG_DEST" ] && mv -f "$_OG_ST" "$_OG_DEST" 2>/dev/null; then _OG_S="$_OG_DEST"; else _OG_S="$_OG_ST"; fi;`,
+      `else _OG_S=""; fi; fi`
+    ].join(" "),
+    [
+      `export _OG_S _OG_N;`,
+      `if [ -n "\${_OG_S:-}" ] && [ -f "$_OG_S" ] && [ ! -L "$_OG_S" ]; then sh "$_OG_S" '${beginSuffix}' '${endSuffix}' ${shArgs};`,
+      `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`
+    ].join(" ")
   ].join("\n");
+}
+function buildPairedEnvSendCommands(args, isWindows, opts = {}) {
+  if (isWindows) return [buildPairedEnvCommand(args, true, opts)];
+  const fullArgs = args.includes("--json") ? [...args] : [...args, "--json"];
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const [beginSuffix, endSuffix, reinitSuffix] = [`-BEGIN-B64${suffix}`, `-END${suffix}`, `-REINIT${suffix}`];
+  const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+  const inlineCmd = [
+    `if [ -n "\${_OG_S:-}" ] && [ -f "$_OG_S" ] && [ ! -L "$_OG_S" ]; then`,
+    `sh "$_OG_S" '${beginSuffix}' '${endSuffix}' ${shArgs};`,
+    `else printf '\\n%s%s\\n%s%s 97\\n' '@@OG' '${reinitSuffix}' '@@OG' '${endSuffix}'; fi`
+  ].join(" ");
+  if (!inlineCmd.includes("\n") && !inlineCmd.includes("\r") && Buffer.byteLength(inlineCmd, "utf8") <= POSIX_SEND_MAX_INLINE_BYTES) {
+    return [inlineCmd];
+  }
+  const evalB64 = Buffer.from(`set -- ${shArgs}
+`, "utf8").toString("base64");
+  const evalB64Len = evalB64.length;
+  const evalB64Sha = createHash6("sha256").update(evalB64, "utf8").digest("hex");
+  const lines = [];
+  for (let off = 0; off < evalB64.length; off += POSIX_SEND_B64_CHUNK_CHARS) {
+    const slice = evalB64.slice(off, off + POSIX_SEND_B64_CHUNK_CHARS);
+    if (off === 0) {
+      lines.push(
+        `_OG_A=$(umask 077; mktemp "\${TMPDIR:-/tmp}/og-a.XXXXXXXX" 2>/dev/null || true); [ -n "$_OG_A" ] && [ ! -L "$_OG_A" ] && printf '%s' '${slice}' >>"$_OG_A"`
+      );
+    } else {
+      lines.push(`[ -n "\${_OG_A:-}" ] && [ -f "$_OG_A" ] && [ ! -L "$_OG_A" ] && printf '%s' '${slice}' >>"$_OG_A"`);
+    }
+  }
+  lines.push(
+    [
+      `if [ -n "\${_OG_S:-}" ] && [ -f "$_OG_S" ] && [ ! -L "$_OG_S" ] && [ -n "\${_OG_A:-}" ] && [ -f "$_OG_A" ] && [ ! -L "$_OG_A" ]; then`,
+      `sh "$_OG_S" '${beginSuffix}' '${endSuffix}' --og-eval-b64 "$_OG_A" ${evalB64Len} ${evalB64Sha};`,
+      `else rm -f "\${_OG_A:-}" 2>/dev/null || true;`,
+      `printf '\\n%s%s\\n%s%s 97\\n' '@@OG' '${reinitSuffix}' '@@OG' '${endSuffix}'; fi`
+    ].join(" ")
+  );
+  return lines;
 }
 function buildChunkSliceCommand(token, offset, length, isWindows, opts = {}) {
   if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
@@ -20346,7 +20509,7 @@ function buildChunkSliceCommand(token, offset, length, isWindows, opts = {}) {
   return [
     `_OG_F="\${TMPDIR:-/tmp}/og-c-${token}.b64"`,
     `if [ ! -f "$_OG_F" ]; then printf '\\n%s%s 404\\n' '@@OG' '${errSuffix}'; else printf '\\n%s%s\\n' '@@OG' '${sliceSuffix}'; tail -c +${safeOff + 1} "$_OG_F" | head -c ${safeLen} | fold -w 100; ${clean}printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'; fi`
-  ].join("\n");
+  ].join("; ");
 }
 function buildChunkCleanupCommand(token, isWindows, opts = {}) {
   if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
@@ -20422,14 +20585,16 @@ function extractMarkedCliJson(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine);
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
   const esc = escapeRegExp(suffix);
-  const [errRe, endRe, beginGzB64, beginB64, beginPlain] = [
+  const [errRe, reinitRe, endRe, beginGzB64, beginB64, beginPlain] = [
     new RegExp(`^@@OG-ERR${esc}\\s+127\\b`),
+    new RegExp(`^@@OG-REINIT${esc}\\b`),
     new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
     `@@OG-BEGIN-GZB64${suffix}`,
     `@@OG-BEGIN-B64${suffix}`,
     `@@OG-BEGIN${suffix}`
   ];
   if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "\u8FDC\u7AEF\u4E3B\u673A\u5C1A\u672A\u5B89\u88C5 owlgate CLI\u3002" };
+  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "\u8FDC\u7AEF\u540C\u6B65\u811A\u672C\u5DF2\u5931\u6548\uFF0C\u9700\u91CD\u5EFA\u7EC8\u7AEF\u3002" };
   let [endIdx, exitCode] = [-1, 0];
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const m = endRe.exec(lines[i].trim());
@@ -20616,8 +20781,9 @@ async function runOnPairedTerminal(startEpoch, buildDriver) {
 }
 function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
   const runJson = opts.runJson ?? runOrcaJsonAsync;
+  const startEpoch = opts.startEpoch ?? syncTerminalEpoch;
   const pollState = { cursor: 0, rewound: false };
-  return runOnPairedTerminal(opts.startEpoch ?? syncTerminalEpoch, (ctx) => {
+  return runOnPairedTerminal(startEpoch, (ctx) => {
     const closeHandle = (h) => {
       inFlightSyncTerminals.delete(h);
       ctx.addSpawn();
@@ -20644,16 +20810,21 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
             if (p?.ok === false) throw new Error("probe");
             pollState.cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
           }
+          const sendLines = opts.sendCommands && opts.sendCommands.length > 0 ? opts.sendCommands : [command];
           const tSend = Date.now();
-          ctx.addSpawn();
-          sendAttempted = true;
-          let sent;
           try {
-            sent = await runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${command}\r`), 12e3);
+            for (let i = 0; i < sendLines.length; i += 1) {
+              ctx.addSpawn();
+              sendAttempted = true;
+              const sent = await runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]}\r`), 12e3);
+              if (sent?.["ok"] === false) {
+                throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
+              }
+              if (i + 1 < sendLines.length) await sleep(25);
+            }
           } finally {
             ctx.setStageMs(Date.now() - tSend);
           }
-          if (sent?.["ok"] === false) throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
           return { status: "ok" };
         } catch (err) {
           envSyncTerminals.delete(envName);
@@ -20712,6 +20883,11 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
       saveReusable: (handle) => {
         inFlightSyncTerminals.delete(handle);
         envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor });
+        const shouldSweep = opts.sweepOrphans ?? true;
+        if (shouldSweep && sweptOrphanEpochs.get(envName) !== startEpoch) {
+          sweptOrphanEpochs.set(envName, startEpoch);
+          void sweepOrphanSyncTerminals(envName, { activeHandle: handle, orcaBin, runJson, startEpoch });
+        }
       },
       cleanup: (handle, reusing) => {
         if (opts.reuse || reusing) envSyncTerminals.delete(envName);
@@ -20963,6 +21139,7 @@ function finalizeRemoteCliOutput(extracted, report) {
 async function runCliOnPairedEnv(envName, args, opts = {}) {
   const [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
   if (syncTransportDeactivated) return { ok: false, output: null, error: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u6267\u884C\u8FDC\u7AEF\u547D\u4EE4\u3002` };
+  const priority = opts.priority ?? classifyRemoteCommandPriority(args);
   return enqueueEnvCommand(envName, async () => {
     if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u6267\u884C\u8FDC\u7AEF\u547D\u4EE4\u3002` };
     const [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)];
@@ -21005,30 +21182,57 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
-    const subNonce = randomBytes3(4).toString("hex");
     let extraSpawns = 0;
-    const runSubStep = (stepCmd, stepNonce) => runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", stepCmd, {
+    const runSubStep = (stepCmd, stepNonce, sendCmds) => runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", stepCmd, {
       timeoutMs: opts.timeoutMs ?? 2e4,
       pollIntervalMs: opts.pollIntervalMs ?? 250,
       reuse: true,
+      ...sendCmds ? { sendCommands: sendCmds } : {},
+      ...opts.sweepOrphans !== void 0 ? { sweepOrphans: opts.sweepOrphans } : {},
       runJson,
       startEpoch,
       isDone: (lines) => isMarkedCommandDone(lines, stepNonce)
     });
-    const run = await runSubStep(buildPairedEnvCommand(args, wt.isWindows, { nonce: subNonce }), subNonce);
-    const report = (ok, error) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics, totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns + extraSpawns, ok, ...error ? { error } : {} });
-    if (!run.ok) {
-      report(false, run.error);
-      return { ok: false, output: null, error: run.error };
+    const runAttempt = async () => {
+      const nonce = randomBytes3(4).toString("hex");
+      const createCmd = buildPairedEnvCommand(args, wt.isWindows, { nonce });
+      const sendCmds = buildPairedEnvSendCommands(args, wt.isWindows, { nonce });
+      const stepRun = await runSubStep(createCmd, nonce, sendCmds);
+      if (!stepRun.ok) return { stepRun, extracted: null };
+      const manifest = extractChunkedManifest(stepRun.lines, { nonce });
+      const stepExtracted = manifest ? await fetchChunkedRemotePayload(manifest, wt.isWindows, async (sliceCmd, sliceNonce) => {
+        const sRun = await runSubStep(sliceCmd, sliceNonce, [sliceCmd]);
+        extraSpawns += sRun.metrics.spawns;
+        return sRun.ok ? { ok: true, lines: sRun.lines } : { ok: false, error: sRun.error };
+      }) : extractMarkedCliJson(stepRun.lines, { nonce, truncated: stepRun.truncated });
+      return { stepRun, extracted: stepExtracted };
+    };
+    let { stepRun: run, extracted } = await runAttempt();
+    if (run.ok && extracted && !extracted.ok && !extracted.cliMissing) {
+      closeSyncTerminalForEnv(envName);
+      if (extracted.reinitRequired || isReadOnly && (extracted.truncated || run.metrics.mode === "send")) {
+        extraSpawns += run.metrics.spawns;
+        const retried = await runAttempt();
+        run = retried.stepRun;
+        extracted = retried.extracted;
+      }
     }
-    const manifest = extractChunkedManifest(run.lines, { nonce: subNonce });
-    const extracted = manifest ? await fetchChunkedRemotePayload(manifest, wt.isWindows, async (sliceCmd, sliceNonce) => {
-      const sRun = await runSubStep(sliceCmd, sliceNonce);
-      extraSpawns += sRun.metrics.spawns;
-      return sRun.ok ? { ok: true, lines: sRun.lines } : { ok: false, error: sRun.error };
-    }) : extractMarkedCliJson(run.lines, { nonce: subNonce, truncated: run.truncated });
+    const report = (ok, error) => opts.onExecDiag?.({
+      envName,
+      command: cmdLabel,
+      transport: "orca_subprocess",
+      ...run.metrics,
+      totalMs: Date.now() - tTotal,
+      spawns: run.metrics.spawns + wtSpawns + extraSpawns,
+      ok,
+      ...error ? { error } : {}
+    });
+    if (!run.ok || !extracted) {
+      report(false, !run.ok ? run.error : "\u8FDC\u7AEF\u547D\u4EE4\u6267\u884C\u5931\u8D25");
+      return { ok: false, output: null, error: !run.ok ? run.error : "\u8FDC\u7AEF\u547D\u4EE4\u6267\u884C\u5931\u8D25" };
+    }
     return finalizeRemoteCliOutput(extracted, report);
-  });
+  }, priority);
 }
 var resolveInstallChunkSize = (orcaBin, explicitChunkSize, platform = process.platform) => explicitChunkSize !== void 0 ? Math.max(256, explicitChunkSize) : platform === "win32" ? /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6e3 : 24e3 : 32e3;
 var REMOTE_BUNDLED_INSTALLER_JS = [
@@ -22635,11 +22839,20 @@ async function buildPairedEnvSnapshot(envName, options) {
   if (reconcileRepo && (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))) {
     reconcilePolicyRepoPath = null;
     reconcileRepoOverride = void 0;
-    if (!repos.some((r) => normRepoPathKey(r.path) === normRepoPathKey(reconcileRepo))) {
-      const activePolRes = await loadRemoteScopedPolicy(envName, "repo", reconcileRepo, options.ops).catch(() => null);
-      if (activePolRes?.ok && activePolRes.policy.source !== "error") {
-        reconcilePolicyRepoPath = policyRepoPathOf(activePolRes.policy);
-        reconcileRepoOverride = policyHasRepoOverride(activePolRes.policy);
+    const normReconcile = normRepoPathKey(reconcileRepo);
+    const skipLookup = effectiveHiddenPaths.has(normReconcile) || repos.some((r) => normRepoPathKey(r.path) === normReconcile);
+    if (!skipLookup) {
+      const cachedPol = options.cachedActiveWorkspacePolicy && options.cachedActiveWorkspacePolicy.source !== "error" ? options.cachedActiveWorkspacePolicy : null;
+      const activePol = cachedPol ?? await loadRemoteScopedPolicy(envName, "repo", reconcileRepo, options.ops).then((r) => {
+        if (r.ok && r.policy.source !== "error") {
+          options.onActiveWorkspacePolicy?.(reconcileRepo, r.policy);
+          return r.policy;
+        }
+        return null;
+      }).catch(() => null);
+      if (activePol) {
+        reconcilePolicyRepoPath = policyRepoPathOf(activePol);
+        reconcileRepoOverride = policyHasRepoOverride(activePol);
         if (matchesHiddenPolicyPath(reconcilePolicyRepoPath, effectiveHiddenPaths)) markHiddenPath(reconcileRepo);
       }
     }
@@ -23435,6 +23648,35 @@ function createPluginWorker(deps = {}) {
       const hasOv = repoRoot ? policyHasRepoOverride(pol) : void 0;
       if (repoRoot && hasOv !== void 0) (repoOverrideByHost.get(hostId) ?? repoOverrideByHost.set(hostId, /* @__PURE__ */ new Map()).get(hostId)).set(repoRoot, hasOv);
     };
+    const relatedRepoRootsFor = (hostId, repoRoot, extraRepos) => {
+      if (!repoRoot) return [];
+      const normTarget = normRepoPathKey(repoRoot);
+      if (!normTarget) return [repoRoot];
+      const out = /* @__PURE__ */ new Set([repoRoot]);
+      const sources = [
+        ...extraRepos ?? [],
+        ...lastSnapshotByHost.get(hostId)?.repos ?? [],
+        ...goodHostSnap.get(hostId)?.snap.repos ?? []
+      ];
+      for (const r of sources) {
+        const matchesOwner = normRepoPathKey(r.path) === normTarget;
+        const matchesAlias = Boolean(r.aliasPaths?.some((a) => normRepoPathKey(a) === normTarget));
+        if (!matchesOwner && !matchesAlias) continue;
+        out.add(r.path);
+        for (const a of r.aliasPaths ?? []) out.add(a);
+      }
+      return [...out];
+    };
+    const isRepoFamilyWriteInFlight = (hostId, repoRoot, extraRepos) => Boolean(configWriteLanes.get(`${hostId}\0global\0`)?.inFlight) || relatedRepoRootsFor(hostId, repoRoot, extraRepos).some((p) => Boolean(configWriteLanes.get(`${hostId}\0repo\0${p}`)?.inFlight));
+    const invalidateRelatedRepoPolicyCaches = (hostId, targetRepoRoot, keepExact = false) => {
+      if (!targetRepoRoot) return;
+      for (const p of relatedRepoRootsFor(hostId, targetRepoRoot)) {
+        if (keepExact && p === targetRepoRoot) continue;
+        goodRepoSnap.delete(`${hostId}\0${p}`);
+        const k = scopedPolicyKey(hostId, "repo", p);
+        if (k) lastScopedPolicyByHostRepo.delete(k);
+      }
+    };
     const isCliOutdated = (cliVersion, cliMissing) => Boolean(!cliMissing && cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
     const decorateSnapshot = (snap, persist = true) => {
       recordRepoOverride(snap.hostId, snap.repoRoot, snap.policy);
@@ -23461,8 +23703,22 @@ function createPluginWorker(deps = {}) {
             storeScopedPolicyCache(decorated.hostId, "global", null, decorated.globalPolicy, false);
             scopedUpdated = true;
           }
-          if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !configWriteLanes.get(`${decorated.hostId}\0global\0`)?.inFlight) {
+          if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !isRepoFamilyWriteInFlight(decorated.hostId, decorated.repoRoot, decorated.repos)) {
             storeScopedPolicyCache(decorated.hostId, "repo", decorated.repoRoot, decorated.policy, false);
+            const normDecorated = normRepoPathKey(decorated.repoRoot);
+            const ownerRepo = decorated.repos.find(
+              (r) => normRepoPathKey(r.path) !== normDecorated && r.aliasPaths?.some((a) => normRepoPathKey(a) === normDecorated)
+            );
+            if (ownerRepo && !isRepoFamilyWriteInFlight(decorated.hostId, ownerRepo.path, decorated.repos)) {
+              const repoLayer = decorated.policy.layers?.repo ?? (decorated.policy.source === "repo" ? decorated.policy.path : null);
+              const ownerLayer = normRepoPathKey(`${ownerRepo.path.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`);
+              const sharesOwnerLayer = repoLayer ? normRepoPathKey(repoLayer) === ownerLayer : ownerRepo.hasOverride !== true;
+              const ownerKey = scopedPolicyKey(decorated.hostId, "repo", ownerRepo.path);
+              const existingOwner = ownerKey ? lastScopedPolicyByHostRepo.get(ownerKey) : void 0;
+              if (sharesOwnerLayer && (!existingOwner || !isFresh(existingOwner.fetchedAtMs, 15e3))) {
+                storeScopedPolicyCache(decorated.hostId, "repo", ownerRepo.path, decorated.policy, false);
+              }
+            }
             scopedUpdated = true;
           }
           if (scopedUpdated) persistScopedPolicyCache();
@@ -23715,12 +23971,22 @@ function createPluginWorker(deps = {}) {
         logDiag({ level: snap2.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `pipelines=${snap2.pipelines.length} repo=${snap2.repoRoot ?? "none"}${snap2.policy.error ? ` policyErr=${snap2.policy.error}` : ""}` });
         return snap2;
       }
+      const activeWsWriting = isRepoFamilyWriteInFlight(targetHost, activeWorkspaceRepo);
+      const activeWsCachedKey = !activeWsWriting && activeWorkspaceRepo ? scopedPolicyKey(targetHost, "repo", activeWorkspaceRepo) : null;
+      const activeWsCachedEntry = activeWsCachedKey ? lastScopedPolicyByHostRepo.get(activeWsCachedKey) : void 0;
+      const cachedActiveWorkspacePolicy = activeWsCachedEntry && activeWsCachedEntry.policy.source !== "error" && isFresh(activeWsCachedEntry.fetchedAtMs, MODEL_TTL_MS) ? activeWsCachedEntry.policy : null;
       const rawSnap = await buildPairedEnvSnapshot(parsed.envName, {
         hostId: targetHost,
         hosts,
         repoRoot,
         activeWorkspaceRepo,
         knownCliVersion: knownCliVersionFor(targetHost),
+        cachedActiveWorkspacePolicy,
+        onActiveWorkspacePolicy: (wsRepo, pol) => {
+          if (!isRepoFamilyWriteInFlight(targetHost, wsRepo)) {
+            storeScopedPolicyCache(targetHost, "repo", wsRepo, pol, false);
+          }
+        },
         ops: effectiveRemoteOps
       });
       const latestNow = isLatest(), hostEntry = rawSnap.hosts.find((h) => h.hostId === targetHost);
@@ -23994,22 +24260,57 @@ function createPluginWorker(deps = {}) {
       persistScopedPolicyCache();
       return nextSnap;
     };
-    const commitRepoMutationSnap = (targetHost, baseSnap, targetRepoRoot, nextRepoPolicy, isPromote, invalidateKeepRepo, nowIso) => {
+    const commitRepoMutationSnap = (targetHost, baseSnap, targetRepoRoot, nextRepoPolicy, isPromote, invalidateKeepRepo, nowIso, opts) => {
+      const repoPolicyFileOf = (repoPath) => normRepoPathKey(`${repoPath.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`);
       recordRepoOverride(targetHost, targetRepoRoot, nextRepoPolicy);
-      if (targetRepoRoot) storeScopedPolicyCache(targetHost, "repo", targetRepoRoot, nextRepoPolicy, false);
+      const hasNextOv = policyHasRepoOverride(nextRepoPolicy);
+      const normTarget = targetRepoRoot ? normRepoPathKey(targetRepoRoot) : "";
+      const normBase = baseSnap.repoRoot ? normRepoPathKey(baseSnap.repoRoot) : "";
+      const baseInFamily = Boolean(
+        targetRepoRoot && baseSnap.repoRoot && relatedRepoRootsFor(targetHost, targetRepoRoot, baseSnap.repos).some((p) => normRepoPathKey(p) === normBase)
+      );
+      const baseLayer = baseSnap.policy.layers?.repo ?? (baseSnap.policy.source === "repo" ? baseSnap.policy.path : null);
+      const normBaseLayer = baseLayer ? normRepoPathKey(baseLayer) : "";
+      const nextLayer = nextRepoPolicy.layers?.repo ?? (nextRepoPolicy.source === "repo" ? nextRepoPolicy.path : null);
+      const effectiveMutatedFile = normRepoPathKey(opts?.mutatedPolicyPath ?? nextLayer ?? "") || (targetRepoRoot ? repoPolicyFileOf(targetRepoRoot) : "");
+      const normBaseNominal = baseSnap.repoRoot ? repoPolicyFileOf(baseSnap.repoRoot) : "";
+      const ownerOfMutatedFile = effectiveMutatedFile ? baseSnap.repos.find((r) => repoPolicyFileOf(r.path) === effectiveMutatedFile) : void 0;
+      const directLayerMatch = Boolean(
+        effectiveMutatedFile && (effectiveMutatedFile === normBaseNominal || normBaseLayer && normBaseLayer === effectiveMutatedFile)
+      );
+      const ownerToInheritingChild = Boolean(
+        !normBaseLayer && ownerOfMutatedFile && normRepoPathKey(ownerOfMutatedFile.path) !== normBase && ownerOfMutatedFile.aliasPaths?.some((a) => normRepoPathKey(a) === normBase) && ownerOfMutatedFile.hasOverride !== true && !opts?.prevTargetRepoLayer
+      );
+      const baseSharesTargetLayer = Boolean(baseInFamily && normBase !== normTarget && (directLayerMatch || ownerToInheritingChild));
+      const updatedRepos = hasNextOv !== void 0 && effectiveMutatedFile ? baseSnap.repos.map((r) => repoPolicyFileOf(r.path) === effectiveMutatedFile ? { ...r, hasOverride: hasNextOv } : r) : baseSnap.repos;
+      if (ownerOfMutatedFile && normRepoPathKey(ownerOfMutatedFile.path) !== normTarget) {
+        recordRepoOverride(targetHost, ownerOfMutatedFile.path, nextRepoPolicy);
+      }
+      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
+      const promoteCrossRepo = Boolean(isPromote && targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot && !baseSharesTargetLayer);
+      const nextSnap = decorateSnapshot({
+        ...baseWithoutGlobal,
+        repos: updatedRepos,
+        ...promoteCrossRepo ? { repoRoot: targetRepoRoot, policy: nextRepoPolicy } : targetRepoRoot && baseSnap.repoRoot === targetRepoRoot || baseSharesTargetLayer ? { policy: nextRepoPolicy } : {},
+        ...!isPromote && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
+        ...freshMeta(nowIso)
+      }, true);
+      invalidateRelatedRepoPolicyCaches(targetHost, targetRepoRoot, true);
       if (isPromote) {
         lastScopedPolicyByHostRepo.delete(`${targetHost}\0${GLOBAL_SCOPE_KEY}`);
         invalidateHostRepoPolicyCaches(targetHost, invalidateKeepRepo);
       }
+      if (targetRepoRoot) storeScopedPolicyCache(targetHost, "repo", targetRepoRoot, nextRepoPolicy, false);
+      if (ownerOfMutatedFile && normRepoPathKey(ownerOfMutatedFile.path) !== normTarget) {
+        storeScopedPolicyCache(targetHost, "repo", ownerOfMutatedFile.path, nextRepoPolicy, false);
+      }
+      if (baseSharesTargetLayer && baseSnap.repoRoot) {
+        recordRepoOverride(targetHost, baseSnap.repoRoot, nextRepoPolicy);
+        storeScopedPolicyCache(targetHost, "repo", baseSnap.repoRoot, nextRepoPolicy, false);
+      } else if (!isPromote && baseInFamily && baseSnap.repoRoot && normBase !== normTarget && baseSnap.policy.source !== "error") {
+        storeScopedPolicyCache(targetHost, "repo", baseSnap.repoRoot, baseSnap.policy, false);
+      }
       persistScopedPolicyCache();
-      const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
-      const promoteCrossRepo = Boolean(isPromote && targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot);
-      const nextSnap = decorateSnapshot({
-        ...baseWithoutGlobal,
-        ...promoteCrossRepo ? { repoRoot: targetRepoRoot, policy: nextRepoPolicy } : targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {},
-        ...!isPromote && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {},
-        ...freshMeta(nowIso)
-      }, true);
       if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot && !promoteCrossRepo) {
         goodRepoSnap.set(`${targetHost}\0${targetRepoRoot}`, { snap: { ...nextSnap, repoRoot: targetRepoRoot, policy: nextRepoPolicy }, liveAt: nowFn() });
       }
@@ -24054,7 +24355,15 @@ function createPluginWorker(deps = {}) {
         hashes: { global: nextGlobalHash, repo: nextRepoHash }
       });
       if (!parsedRepo) return null;
-      return { policy: parsedRepo, snapshot: commitRepoMutationSnap(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, mutation.kind === "promote", ctx.repoRoot, nowIso) };
+      const prevTargetRepoLayer = prevPol.layers?.repo ?? (prevPol.source === "repo" ? prevPol.path : null);
+      const mutatedPolicyPath = res.repoPath ?? res.path ?? prevTargetRepoLayer ?? nextRepoPath;
+      return {
+        policy: parsedRepo,
+        snapshot: commitRepoMutationSnap(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, mutation.kind === "promote", ctx.repoRoot, nowIso, {
+          mutatedPolicyPath,
+          prevTargetRepoLayer
+        })
+      };
     };
     const conflictResult = (res, snapshot, policy) => ({
       ok: false,
@@ -24077,11 +24386,19 @@ function createPluginWorker(deps = {}) {
         if (inPlace) return emitOk(inPlace.policy, inPlace.snapshot);
         const reloadTargetRepo = res.policy ? ctx.scope === "repo" ? ctx.repoRoot : baseSnap.repoRoot : null;
         if (reloadTargetRepo) {
+          const prevTargetKey = `${ctx.targetHost}\0${reloadTargetRepo}`;
+          const prevTargetPol = (baseSnap.repoRoot === reloadTargetRepo ? baseSnap.policy : void 0) ?? goodRepoSnap.get(prevTargetKey)?.snap.policy ?? lastScopedPolicyByHostRepo.get(prevTargetKey)?.policy;
           const reloadedRepo = await loadScopedPolicyForHost(ctx.parsed, "repo", reloadTargetRepo);
           if (reloadedRepo.ok && reloadedRepo.policy.source !== "error") {
             const nowIso = new Date(nowFn()).toISOString();
             if (ctx.scope === "repo") {
-              return emitOk(reloadedRepo.policy, commitRepoMutationSnap(ctx.targetHost, baseSnap, reloadTargetRepo, reloadedRepo.policy, mutation.kind === "promote", ctx.repoRoot, nowIso));
+              return emitOk(
+                reloadedRepo.policy,
+                commitRepoMutationSnap(ctx.targetHost, baseSnap, reloadTargetRepo, reloadedRepo.policy, mutation.kind === "promote", ctx.repoRoot, nowIso, {
+                  mutatedPolicyPath: res.repoPath ?? res.path ?? reloadedRepo.policy.layers?.repo ?? (reloadedRepo.policy.source === "repo" ? reloadedRepo.policy.path : null),
+                  prevTargetRepoLayer: prevTargetPol?.layers?.repo ?? (prevTargetPol?.source === "repo" ? prevTargetPol.path : null)
+                })
+              );
             }
             const reloadedGlobal = await loadScopedPolicyForHost(ctx.parsed, "global", null);
             if (reloadedGlobal.ok && reloadedGlobal.policy.source !== "error") {
@@ -24123,6 +24440,7 @@ function createPluginWorker(deps = {}) {
       }
       if (!res.ok) return conflictResult(res, effectiveSnapshot, resolvedPolicy);
       if (ctx.scope === "global" || mutation?.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.scope === "repo" ? ctx.repoRoot : effectiveSnapshot.repoRoot);
+      else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
       if (effectiveSnapshot.globalPolicy && effectiveSnapshot.globalPolicy.source !== "error") storeScopedPolicyCache(ctx.targetHost, "global", null, effectiveSnapshot.globalPolicy, false);
       if (resolvedPolicy && resolvedPolicy.source !== "error") storeScopedPolicyCache(ctx.targetHost, ctx.scope, ctx.repoRoot, resolvedPolicy, false);
       persistScopedPolicyCache();
@@ -24175,6 +24493,7 @@ function createPluginWorker(deps = {}) {
       const reqExpectPath = ctx.scope === "repo" && typeof req.expectPath === "string" && req.expectPath.trim() ? req.expectPath.trim() : void 0;
       const sameExpectPath = (a, b) => ctx.scope !== "repo" || a === b || a !== void 0 && b !== void 0 && normalizeWorktreePath2(a) === normalizeWorktreePath2(b);
       if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
+      else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
       if (lane.inFlight) {
         return new Promise((resolve7) => {
           const tail = lane.pendingSaves[lane.pendingSaves.length - 1];
@@ -24267,7 +24586,11 @@ function createPluginWorker(deps = {}) {
       if (kind === "promote") {
         invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot);
         await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]);
-      } else await waitConfigLaneIdle(laneKey);
+      } else {
+        if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
+        else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
+        await waitConfigLaneIdle(laneKey);
+      }
       const res = await exec(ctx, req.keys);
       const result = await finishConfigMutation(ctx, res, okMsg, failMsg, { kind, keys: req.keys });
       if (res.ok) {

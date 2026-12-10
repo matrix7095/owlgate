@@ -27,7 +27,7 @@ import {
   activateSyncTerminals, clearSyncTerminals, compareSemver, copyToSystemClipboard, discoverOrcaCliHostsAsync,
   ensureLocalCliAutoInstalled, fetchLatestReleaseTag, invalidateHostApiWorkspaceCache, invalidatePairedEnvRepos, jumpPairedEnvViaCli,
   listInstalledOrcaAgentsAsync, listModelsViaOrca, listPairedEnvWorktreesAsync, listWorktreeAgentsAsync,
-  normalizeVersion, PLUGIN_VERSION, repairStaleManagedLocalCliShim, resolveLocalCliPath,
+  normalizeVersion, normRepoPathKey, PLUGIN_VERSION, repairStaleManagedLocalCliShim, resolveLocalCliPath,
   type ModelOptionView, type OrcaCliHostEntry, type PairedEnvWorktreeEntry,
 } from "./orca-env.js";
 import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, sanitizePolicySummaryView, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
@@ -586,6 +586,40 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (repoRoot && hasOv !== undefined) (repoOverrideByHost.get(hostId) ?? repoOverrideByHost.set(hostId, new Map()).get(hostId)!).set(repoRoot, hasOv);
     };
 
+    const relatedRepoRootsFor = (hostId: string, repoRoot: string | null | undefined, extraRepos?: readonly { readonly path: string; readonly aliasPaths?: readonly string[] }[]): string[] => {
+      if (!repoRoot) return [];
+      const normTarget = normRepoPathKey(repoRoot);
+      if (!normTarget) return [repoRoot];
+      const out = new Set<string>([repoRoot]);
+      const sources = [
+        ...(extraRepos ?? []),
+        ...(lastSnapshotByHost.get(hostId)?.repos ?? []),
+        ...(goodHostSnap.get(hostId)?.snap.repos ?? []),
+      ];
+      for (const r of sources) {
+        const matchesOwner = normRepoPathKey(r.path) === normTarget;
+        const matchesAlias = Boolean(r.aliasPaths?.some((a) => normRepoPathKey(a) === normTarget));
+        if (!matchesOwner && !matchesAlias) continue;
+        out.add(r.path);
+        for (const a of r.aliasPaths ?? []) out.add(a);
+      }
+      return [...out];
+    };
+
+    const isRepoFamilyWriteInFlight = (hostId: string, repoRoot: string | null | undefined, extraRepos?: readonly { readonly path: string; readonly aliasPaths?: readonly string[] }[]): boolean =>
+      Boolean(configWriteLanes.get(`${hostId}\0global\0`)?.inFlight) ||
+      relatedRepoRootsFor(hostId, repoRoot, extraRepos).some((p) => Boolean(configWriteLanes.get(`${hostId}\0repo\0${p}`)?.inFlight));
+
+    const invalidateRelatedRepoPolicyCaches = (hostId: string, targetRepoRoot: string | null | undefined, keepExact = false): void => {
+      if (!targetRepoRoot) return;
+      for (const p of relatedRepoRootsFor(hostId, targetRepoRoot)) {
+        if (keepExact && p === targetRepoRoot) continue;
+        goodRepoSnap.delete(`${hostId}\0${p}`);
+        const k = scopedPolicyKey(hostId, "repo", p);
+        if (k) lastScopedPolicyByHostRepo.delete(k);
+      }
+    };
+
     const isCliOutdated = (cliVersion: string | null | undefined, cliMissing?: boolean): boolean =>
       Boolean(!cliMissing && cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
 
@@ -611,8 +645,23 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           if (decorated.repoRoot) goodRepoSnap.set(`${decorated.hostId}\0${decorated.repoRoot}`, { snap: decorated, liveAt: okAt });
           let scopedUpdated = false;
           if (decorated.globalPolicy && decorated.globalPolicy.source !== "error") { storeScopedPolicyCache(decorated.hostId, "global", null, decorated.globalPolicy, false); scopedUpdated = true; }
-          if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !configWriteLanes.get(`${decorated.hostId}\0global\0`)?.inFlight) {
-            storeScopedPolicyCache(decorated.hostId, "repo", decorated.repoRoot, decorated.policy, false); scopedUpdated = true;
+          if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !isRepoFamilyWriteInFlight(decorated.hostId, decorated.repoRoot, decorated.repos)) {
+            storeScopedPolicyCache(decorated.hostId, "repo", decorated.repoRoot, decorated.policy, false);
+            const normDecorated = normRepoPathKey(decorated.repoRoot);
+            const ownerRepo = decorated.repos.find(
+              (r) => normRepoPathKey(r.path) !== normDecorated && r.aliasPaths?.some((a) => normRepoPathKey(a) === normDecorated),
+            );
+            if (ownerRepo && !isRepoFamilyWriteInFlight(decorated.hostId, ownerRepo.path, decorated.repos)) {
+              const repoLayer = decorated.policy.layers?.repo ?? (decorated.policy.source === "repo" ? decorated.policy.path : null);
+              const ownerLayer = normRepoPathKey(`${ownerRepo.path.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`);
+              const sharesOwnerLayer = repoLayer ? normRepoPathKey(repoLayer) === ownerLayer : ownerRepo.hasOverride !== true;
+              const ownerKey = scopedPolicyKey(decorated.hostId, "repo", ownerRepo.path);
+              const existingOwner = ownerKey ? lastScopedPolicyByHostRepo.get(ownerKey) : undefined;
+              if (sharesOwnerLayer && (!existingOwner || !isFresh(existingOwner.fetchedAtMs, 15_000))) {
+                storeScopedPolicyCache(decorated.hostId, "repo", ownerRepo.path, decorated.policy, false);
+              }
+            }
+            scopedUpdated = true;
           }
           if (scopedUpdated) persistScopedPolicyCache();
           persistSnapshotCache();
@@ -853,8 +902,26 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         logDiag({ level: snap.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${snap.policy.error ? ` policyErr=${snap.policy.error}` : ""}` });
         return snap;
       }
+      const activeWsWriting = isRepoFamilyWriteInFlight(targetHost, activeWorkspaceRepo);
+      const activeWsCachedKey = !activeWsWriting && activeWorkspaceRepo ? scopedPolicyKey(targetHost, "repo", activeWorkspaceRepo) : null;
+      const activeWsCachedEntry = activeWsCachedKey ? lastScopedPolicyByHostRepo.get(activeWsCachedKey) : undefined;
+      const cachedActiveWorkspacePolicy =
+        activeWsCachedEntry && activeWsCachedEntry.policy.source !== "error" && isFresh(activeWsCachedEntry.fetchedAtMs, MODEL_TTL_MS)
+          ? activeWsCachedEntry.policy
+          : null;
       const rawSnap = await buildPairedEnvSnapshot(parsed.envName, {
-        hostId: targetHost, hosts, repoRoot, activeWorkspaceRepo, knownCliVersion: knownCliVersionFor(targetHost), ops: effectiveRemoteOps,
+        hostId: targetHost,
+        hosts,
+        repoRoot,
+        activeWorkspaceRepo,
+        knownCliVersion: knownCliVersionFor(targetHost),
+        cachedActiveWorkspacePolicy,
+        onActiveWorkspacePolicy: (wsRepo, pol) => {
+          if (!isRepoFamilyWriteInFlight(targetHost, wsRepo)) {
+            storeScopedPolicyCache(targetHost, "repo", wsRepo, pol, false);
+          }
+        },
+        ops: effectiveRemoteOps,
       });
       const latestNow = isLatest(), hostEntry = rawSnap.hosts.find((h) => h.hostId === targetHost);
       const failed = Boolean(rawSnap.dataStale || (hostEntry?.stale && rawSnap.hostError));
@@ -1129,19 +1196,77 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const commitRepoMutationSnap = (
       targetHost: string, baseSnap: V1PanelSnapshot, targetRepoRoot: string | null, nextRepoPolicy: PolicySummaryView,
       isPromote: boolean, invalidateKeepRepo: string | null, nowIso: string,
+      opts?: { readonly mutatedPolicyPath?: string | null; readonly prevTargetRepoLayer?: string | null },
     ): V1PanelSnapshot => {
+      const repoPolicyFileOf = (repoPath: string): string =>
+        normRepoPathKey(`${repoPath.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`);
       recordRepoOverride(targetHost, targetRepoRoot, nextRepoPolicy);
-      if (targetRepoRoot) storeScopedPolicyCache(targetHost, "repo", targetRepoRoot, nextRepoPolicy, false);
-      if (isPromote) { lastScopedPolicyByHostRepo.delete(`${targetHost}\0${GLOBAL_SCOPE_KEY}`); invalidateHostRepoPolicyCaches(targetHost, invalidateKeepRepo); }
-      persistScopedPolicyCache();
+      const hasNextOv = policyHasRepoOverride(nextRepoPolicy);
+      const normTarget = targetRepoRoot ? normRepoPathKey(targetRepoRoot) : "";
+      const normBase = baseSnap.repoRoot ? normRepoPathKey(baseSnap.repoRoot) : "";
+      const baseInFamily = Boolean(
+        targetRepoRoot &&
+        baseSnap.repoRoot &&
+        relatedRepoRootsFor(targetHost, targetRepoRoot, baseSnap.repos).some((p) => normRepoPathKey(p) === normBase),
+      );
+      const baseLayer = baseSnap.policy.layers?.repo ?? (baseSnap.policy.source === "repo" ? baseSnap.policy.path : null);
+      const normBaseLayer = baseLayer ? normRepoPathKey(baseLayer) : "";
+      const nextLayer = nextRepoPolicy.layers?.repo ?? (nextRepoPolicy.source === "repo" ? nextRepoPolicy.path : null);
+      const effectiveMutatedFile =
+        normRepoPathKey(opts?.mutatedPolicyPath ?? nextLayer ?? "") || (targetRepoRoot ? repoPolicyFileOf(targetRepoRoot) : "");
+      const normBaseNominal = baseSnap.repoRoot ? repoPolicyFileOf(baseSnap.repoRoot) : "";
+      const ownerOfMutatedFile = effectiveMutatedFile
+        ? baseSnap.repos.find((r) => repoPolicyFileOf(r.path) === effectiveMutatedFile)
+        : undefined;
+      const directLayerMatch = Boolean(
+        effectiveMutatedFile &&
+        (effectiveMutatedFile === normBaseNominal || (normBaseLayer && normBaseLayer === effectiveMutatedFile)),
+      );
+      const ownerToInheritingChild = Boolean(
+        !normBaseLayer &&
+        ownerOfMutatedFile &&
+        normRepoPathKey(ownerOfMutatedFile.path) !== normBase &&
+        ownerOfMutatedFile.aliasPaths?.some((a) => normRepoPathKey(a) === normBase) &&
+        ownerOfMutatedFile.hasOverride !== true &&
+        !opts?.prevTargetRepoLayer,
+      );
+      const baseSharesTargetLayer = Boolean(baseInFamily && normBase !== normTarget && (directLayerMatch || ownerToInheritingChild));
+      const updatedRepos =
+        hasNextOv !== undefined && effectiveMutatedFile
+          ? baseSnap.repos.map((r) => (repoPolicyFileOf(r.path) === effectiveMutatedFile ? { ...r, hasOverride: hasNextOv } : r))
+          : baseSnap.repos;
+      if (ownerOfMutatedFile && normRepoPathKey(ownerOfMutatedFile.path) !== normTarget) {
+        recordRepoOverride(targetHost, ownerOfMutatedFile.path, nextRepoPolicy);
+      }
       const { globalPolicy: prevGlobalPol, ...baseWithoutGlobal } = baseSnap;
-      const promoteCrossRepo = Boolean(isPromote && targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot);
+      const promoteCrossRepo = Boolean(isPromote && targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot && !baseSharesTargetLayer);
       const nextSnap = decorateSnapshot({
         ...baseWithoutGlobal,
-        ...(promoteCrossRepo ? { repoRoot: targetRepoRoot, policy: nextRepoPolicy } : targetRepoRoot && baseSnap.repoRoot === targetRepoRoot ? { policy: nextRepoPolicy } : {}),
+        repos: updatedRepos,
+        ...(promoteCrossRepo
+          ? { repoRoot: targetRepoRoot, policy: nextRepoPolicy }
+          : (targetRepoRoot && baseSnap.repoRoot === targetRepoRoot) || baseSharesTargetLayer
+            ? { policy: nextRepoPolicy }
+            : {}),
         ...(!isPromote && prevGlobalPol ? { globalPolicy: prevGlobalPol } : {}),
         ...freshMeta(nowIso),
       }, true);
+      invalidateRelatedRepoPolicyCaches(targetHost, targetRepoRoot, true);
+      if (isPromote) {
+        lastScopedPolicyByHostRepo.delete(`${targetHost}\0${GLOBAL_SCOPE_KEY}`);
+        invalidateHostRepoPolicyCaches(targetHost, invalidateKeepRepo);
+      }
+      if (targetRepoRoot) storeScopedPolicyCache(targetHost, "repo", targetRepoRoot, nextRepoPolicy, false);
+      if (ownerOfMutatedFile && normRepoPathKey(ownerOfMutatedFile.path) !== normTarget) {
+        storeScopedPolicyCache(targetHost, "repo", ownerOfMutatedFile.path, nextRepoPolicy, false);
+      }
+      if (baseSharesTargetLayer && baseSnap.repoRoot) {
+        recordRepoOverride(targetHost, baseSnap.repoRoot, nextRepoPolicy);
+        storeScopedPolicyCache(targetHost, "repo", baseSnap.repoRoot, nextRepoPolicy, false);
+      } else if (!isPromote && baseInFamily && baseSnap.repoRoot && normBase !== normTarget && baseSnap.policy.source !== "error") {
+        storeScopedPolicyCache(targetHost, "repo", baseSnap.repoRoot, baseSnap.policy, false);
+      }
+      persistScopedPolicyCache();
       if (targetRepoRoot && baseSnap.repoRoot !== targetRepoRoot && !promoteCrossRepo) {
         goodRepoSnap.set(`${targetHost}\0${targetRepoRoot}`, { snap: { ...nextSnap, repoRoot: targetRepoRoot, policy: nextRepoPolicy }, liveAt: nowFn() });
       }
@@ -1187,7 +1312,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         layers: { global: nextGlobalPath, repo: nextRepoHash ? nextRepoPath : null }, ...(Object.keys(fieldSources).length ? { fieldSources } : {}), hashes: { global: nextGlobalHash, repo: nextRepoHash },
       });
       if (!parsedRepo) return null;
-      return { policy: parsedRepo, snapshot: commitRepoMutationSnap(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, mutation.kind === "promote", ctx.repoRoot, nowIso) };
+      const prevTargetRepoLayer = prevPol.layers?.repo ?? (prevPol.source === "repo" ? prevPol.path : null);
+      const mutatedPolicyPath = res.repoPath ?? res.path ?? prevTargetRepoLayer ?? nextRepoPath;
+      return {
+        policy: parsedRepo,
+        snapshot: commitRepoMutationSnap(ctx.targetHost, baseSnap, ctx.repoRoot, parsedRepo, mutation.kind === "promote", ctx.repoRoot, nowIso, {
+          mutatedPolicyPath,
+          prevTargetRepoLayer,
+        }),
+      };
     };
 
     const conflictResult = (res: RemoteConfigMutationResult, snapshot: V1PanelSnapshot, policy?: PolicySummaryView): V1ActionResult => ({
@@ -1211,11 +1344,22 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (inPlace) return emitOk(inPlace.policy, inPlace.snapshot);
         const reloadTargetRepo = res.policy ? (ctx.scope === "repo" ? ctx.repoRoot : baseSnap.repoRoot) : null;
         if (reloadTargetRepo) {
+          const prevTargetKey = `${ctx.targetHost}\0${reloadTargetRepo}`;
+          const prevTargetPol =
+            (baseSnap.repoRoot === reloadTargetRepo ? baseSnap.policy : undefined) ??
+            goodRepoSnap.get(prevTargetKey)?.snap.policy ??
+            lastScopedPolicyByHostRepo.get(prevTargetKey)?.policy;
           const reloadedRepo = await loadScopedPolicyForHost(ctx.parsed, "repo", reloadTargetRepo);
           if (reloadedRepo.ok && reloadedRepo.policy.source !== "error") {
             const nowIso = new Date(nowFn()).toISOString();
             if (ctx.scope === "repo") {
-              return emitOk(reloadedRepo.policy, commitRepoMutationSnap(ctx.targetHost, baseSnap, reloadTargetRepo, reloadedRepo.policy, mutation.kind === "promote", ctx.repoRoot, nowIso));
+              return emitOk(
+                reloadedRepo.policy,
+                commitRepoMutationSnap(ctx.targetHost, baseSnap, reloadTargetRepo, reloadedRepo.policy, mutation.kind === "promote", ctx.repoRoot, nowIso, {
+                  mutatedPolicyPath: res.repoPath ?? res.path ?? reloadedRepo.policy.layers?.repo ?? (reloadedRepo.policy.source === "repo" ? reloadedRepo.policy.path : null),
+                  prevTargetRepoLayer: prevTargetPol?.layers?.repo ?? (prevTargetPol?.source === "repo" ? prevTargetPol.path : null),
+                }),
+              );
             }
             const reloadedGlobal = await loadScopedPolicyForHost(ctx.parsed, "global", null);
             if (reloadedGlobal.ok && reloadedGlobal.policy.source !== "error") {
@@ -1258,6 +1402,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
       if (!res.ok) return conflictResult(res, effectiveSnapshot, resolvedPolicy);
       if (ctx.scope === "global" || mutation?.kind === "promote") invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.scope === "repo" ? ctx.repoRoot : effectiveSnapshot.repoRoot);
+      else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
       if (effectiveSnapshot.globalPolicy && effectiveSnapshot.globalPolicy.source !== "error") storeScopedPolicyCache(ctx.targetHost, "global", null, effectiveSnapshot.globalPolicy, false);
       if (resolvedPolicy && resolvedPolicy.source !== "error") storeScopedPolicyCache(ctx.targetHost, ctx.scope, ctx.repoRoot, resolvedPolicy, false);
       persistScopedPolicyCache();
@@ -1319,6 +1464,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         ctx.scope !== "repo" || a === b || (a !== undefined && b !== undefined && normalizeWorktreePath(a) === normalizeWorktreePath(b));
 
       if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
+      else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
       if (lane.inFlight) {
         return new Promise<V1ActionResult>((resolve) => {
           const tail = lane.pendingSaves[lane.pendingSaves.length - 1];
@@ -1390,7 +1536,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: emptyKeysErr };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot), globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
       if (kind === "promote") { invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot); await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]); }
-      else await waitConfigLaneIdle(laneKey);
+      else {
+        if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
+        else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
+        await waitConfigLaneIdle(laneKey);
+      }
       const res = await exec(ctx, req.keys);
       const result = await finishConfigMutation(ctx, res, okMsg, failMsg, { kind, keys: req.keys });
       if (res.ok) {
