@@ -1,6 +1,6 @@
 export type ForgeKind = "github" | "gitlab" | "gitea" | "generic-git";
 
-export type CommitStatusState = "pending" | "success" | "failure";
+export type CommitStatusState = "pending" | "success" | "failure" | "error";
 
 export interface CommitStatusInput {
   readonly sha: string;

@@ -9,6 +9,8 @@ import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adap
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
+import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
+import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import {
   buildReviewerSpec, enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, formatFindingsForDisplay,
   hydratePriorBlockerAcceptanceCriteria, validateReviewerConclusionSemantics, type OverruledFindingContext,
@@ -173,7 +175,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       return { ...okOutput("review", { caseId, status: "skipped", headSha, reason: decision.reason, forgeStatus }), plainText: `owlgate review: ${desc}\n` };
     }
     if (decision.action === "human") {
-      recordInstant(caseId, "human", (reusableCase?.round ?? 0) + 1, headSha, decision.reason, { baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null, from: reusableCase, now, ruleIndex: decision.ruleIndex });
+      const humanRound = (reusableCase?.round ?? 0) + 1;
+      recordInstant(caseId, "human", humanRound, headSha, decision.reason, { baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null, from: reusableCase, now, ruleIndex: decision.ruleIndex });
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round: humanRound }).catch(() => {});
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "pending", formatReviewStatusDescription(`需人工处理：${decision.reason}`, caseId));
       return failReview("ESCALATE_HUMAN", `Requires human review: ${decision.reason}`, 3, { caseId, ruleIndex: decision.ruleIndex, risk: risk.tier, forgeStatus });
     }
@@ -283,118 +287,164 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     store.upsertCase(caseBaseRecord);
 
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
-    const session = await runWorkerSessionLoop<ReviewerConclusion>({
-      orca, startWorker: async (req) => await orca.workerStart(req), store, repoRoot,
-      roundDir: join(stateDir, "cases", caseId, `round-${round}`), caseId, round, headSha,
-      trigger: "manual", ruleIndex: decision.ruleIndex, reason: decision.reason, pick: decision.pick,
-      cliVersion, promptHash: hashPromptTemplate(template), startedAt: now, fromTerminal, checkTamper: true,
-      timeoutMinutes, pollIntervalMs, retrySeedPrefix: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
-      initialTerminal: isReuse ? startStep.action.terminalHandle : null,
-      initialRunId: isReuse ? (lastRound?.orcaRunId ?? undefined) : undefined,
-      initialSessionId: isReuse ? (lastRound?.sessionId ?? null) : null,
-      missingConclusionError: (p) => `conclusion file missing at ${p}`,
-      invalidJsonError: (msg) => `conclusion file is not valid JSON: ${msg}`,
-      renderSpec: (conclusionPath, retryErrors) => buildReviewerSpec({
-        template, caseId, round, baseSha, headSha, lastReviewedSha: effectiveLastReviewedSha,
-        ...(incrementalScope ? { incrementalScope: true } : {}), changedFiles: changedPaths,
-        ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath: caseBaseRecord.planPath,
-        ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
-        ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
-        ...(retryErrors ? { retryErrors } : {}),
-      }),
-      validateConclusion: (parsed) => validateReviewerConclusionSemantics(hydratePriorBlockerAcceptanceCriteria(parsed, priorOpenBlockers), headSha),
-      canRetryInvalid: (retryCount, errors) => stepReviewLoop(loopState, { type: "conclusion_invalid", retryCount, errors }, loopCfg).action.kind === "retry_same_round",
-    });
+    const workerTitle = formatWorkerTerminalTitle("review", round);
+    let badgeSettled = false, forgeFinalized = false;
+    try {
+      await acquireWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, stage: "review", round, timeoutMinutes }).catch(() => {});
+      await writeCommitStatusSafe(
+        forge, headSha, "pending",
+        formatReviewStatusDescription(`审核中 R${round} · ${decision.pick.agent}/${decision.pick.model}`, caseId, decision.pick.crossFamily),
+      );
 
-    if (!session.ok) {
-      const endIso = new Date().toISOString();
-      if (session.kind === "dispatch_failed") {
-        store.upsertCase(reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: "error", updatedAt: endIso });
-        return failReview("ORCA_DISPATCH_FAILED", session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`, 10, { caseId, round, notes: session.notes });
-      }
-      const tamperedStep = session.kind === "tampered" ? stepReviewLoop(loopState, { type: "tampered" }, loopCfg) : null;
-      const fail = {
-        tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha } },
-        timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" } },
-        question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined } },
-        invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] } },
-      }[session.kind];
-      store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
-      store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: fail.reason });
-      if (fail.close) {
-        await teardownAndDrainWorker(orca, {
-          dispatchIds: collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds),
-          activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle, settled: session.kind === "invalid",
-          runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
-        });
-      }
-      return failReview(fail.code, fail.message, fail.exitCode, fail.details);
-    }
-
-    const activeTerminal = session.terminalHandle, sameReviewedSha = effectiveLastReviewedSha === headSha;
-    const filtered = filterAlreadyOverruledFindings(session.conclusion, caseOverruledIds, priorOpenBlockers, { sameReviewedSha, overruledById: caseOverruledById });
-    const frozen = enforceRoundConvergenceFreeze(filtered.conclusion, {
-      round, lastReviewedSha: effectiveLastReviewedSha, ...(incrementalScope ? { incrementalScope: true } : {}),
-      sameReviewedSha, incrementalDiff, incrementalChangedFiles, repoRoot, priorFindings: priorOpenBlockers,
-      priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds), overruledIds: caseOverruledIds,
-    });
-    const conclusion = frozen.conclusion, endIso = new Date().toISOString();
-    const verdictStep = stepReviewLoop(loopState, {
-      type: "conclusion_valid", conclusion,
-      reviewer: { agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, terminalHandle: activeTerminal, sessionId: session.sessionId, dispatchId: session.dispatchId },
-    }, loopCfg);
-    persistFindings(store, caseId, round, conclusion);
-    const persisted = frozen.downgraded.length || frozen.rekeyedIds.length
-      ? { ...conclusion, ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}), ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}) }
-      : conclusion;
-    store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
-
-    const baseData = {
-      caseId, round, headSha, summary: conclusion.summary, findings: conclusion.findings, resolvedPriorIds: conclusion.resolved_prior_ids,
-      agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, crossFamily: decision.pick.crossFamily,
-      terminalHandle: activeTerminal, reusedSession: isReuse,
-    };
-    const closeSettled = () => teardownWorker(orca, { dispatchIds: collectTerminalDispatchIds(store, caseId, activeTerminal, session.ownedDispatchIds), terminalHandle: activeTerminal, settled: true });
-
-    if (verdictStep.action.kind === "pass") {
-      store.upsertCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso });
-      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(conclusion.summary, caseId, decision.pick.crossFamily));
-      if (verdictStep.action.closeTerminal) await closeSettled();
-      const extra = frozen.downgraded.length && conclusion.findings.length ? `\n${formatFindingsForDisplay(conclusion.findings)}` : "";
-      return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }), plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${extra}\n` };
-    }
-    if (verdictStep.action.kind === "escalate_human") {
-      store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
-      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
-      if (verdictStep.action.closeTerminal) await closeSettled();
-      return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, verdict: "BLOCK", findings: conclusion.findings, forgeStatus }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
-    }
-
-    store.upsertCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso });
-    if (verdictStep.action.kind === "trigger_arbitration") {
-      const arb = await runOracleArbitration({
-        reviewCaseId: caseId, repoRoot, trigger: "auto_arbitrate", store, orca, forge, isFakeOrca: isFake,
-        fromTerminal, stateDir, authorFamily, cliVersion, ...(ctx.env ? { env: ctx.env } : {}), timeoutMinutes,
-        ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
+      const session = await runWorkerSessionLoop<ReviewerConclusion>({
+        orca, startWorker: async (req) => await orca.workerStart(req), store, repoRoot,
+        roundDir: join(stateDir, "cases", caseId, `round-${round}`), caseId, round, headSha,
+        trigger: "manual", ruleIndex: decision.ruleIndex, reason: decision.reason, pick: decision.pick,
+        cliVersion, promptHash: hashPromptTemplate(template), startedAt: now, fromTerminal, checkTamper: true,
+        timeoutMinutes, pollIntervalMs, retrySeedPrefix: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
+        workerTitle,
+        initialTerminal: isReuse ? startStep.action.terminalHandle : null,
+        initialRunId: isReuse ? (lastRound?.orcaRunId ?? undefined) : undefined,
+        initialSessionId: isReuse ? (lastRound?.sessionId ?? null) : null,
+        missingConclusionError: (p) => `conclusion file missing at ${p}`,
+        invalidJsonError: (msg) => `conclusion file is not valid JSON: ${msg}`,
+        renderSpec: (conclusionPath, retryErrors) => buildReviewerSpec({
+          template, caseId, round, baseSha, headSha, lastReviewedSha: effectiveLastReviewedSha,
+          ...(incrementalScope ? { incrementalScope: true } : {}), changedFiles: changedPaths,
+          ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath: caseBaseRecord.planPath,
+          ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
+          ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
+          ...(retryErrors ? { retryErrors } : {}),
+        }),
+        validateConclusion: (parsed) => validateReviewerConclusionSemantics(hydratePriorBlockerAcceptanceCriteria(parsed, priorOpenBlockers), headSha),
+        canRetryInvalid: (retryCount, errors) => stepReviewLoop(loopState, { type: "conclusion_invalid", retryCount, errors }, loopCfg).action.kind === "retry_same_round",
       });
-      if (arb.outcome === "pass_by_arbitration") {
-        return { ...okOutput("review", { caseId, round, verdict: "PASS", overruledByOracle: true, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message }), plainText: `owlgate review: PASS (${arb.message})\n` };
-      }
-      if (arb.outcome === "escalate_human") {
-        return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
-      }
-      return {
-        exitCode: arb.exitCode === 0 ? 1 : arb.exitCode,
-        output: okOutput("review", { caseId, round, verdict: "BLOCK", headSha, summary: conclusion.summary, findings: conclusion.findings, oracleCaseId: arb.oracleCaseId, arbitrationOutcome: arb.outcome, rulings: arb.rulings, skipCommand: SKIP_ESCAPE_COMMAND }).output,
-        plainText: withSkipFooter([`owlgate review: BLOCK after Oracle arbitration (${arb.oracleCaseId})`, arb.message, formatFindingsForDisplay(conclusion.findings)]),
-      };
-    }
 
-    const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
-    return {
-      exitCode: 1,
-      output: okOutput("review", { ...baseData, verdict: "BLOCK", arbitrationPending: false, forgeStatus, skipCommand: SKIP_ESCAPE_COMMAND }).output,
-      plainText: withSkipFooter([`owlgate review: BLOCK (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})`, conclusion.summary, formatFindingsForDisplay(conclusion.findings)]),
-    };
+      if (!session.ok) {
+        const endIso = new Date().toISOString();
+        if (session.kind === "dispatch_failed") {
+          store.upsertCase(reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: "error", updatedAt: endIso });
+          await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+          badgeSettled = true;
+          await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("审查派发失败", caseId)).catch(() => {});
+          forgeFinalized = true;
+          return failReview("ORCA_DISPATCH_FAILED", session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`, 10, { caseId, round, notes: session.notes });
+        }
+        const tamperedStep = session.kind === "tampered" ? stepReviewLoop(loopState, { type: "tampered" }, loopCfg) : null;
+        const fail = {
+          tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha }, forgeState: "error" as const, forgeDesc: "审查期间工作区改动，本轮作废" },
+          timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" }, forgeState: "error" as const, forgeDesc: `审查超时（${timeoutMinutes}m）` },
+          question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined }, forgeState: "pending" as const, forgeDesc: "审查需人工介入" },
+          invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "审查结论无效，需人工介入" },
+        }[session.kind];
+        store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
+        store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: fail.reason });
+        await settleWorktreeBadge(store, orca, {
+          repoRoot, worktreePath, caseId, outcome: fail.status === "human" ? "human" : "clear", round,
+        }).catch(() => {});
+        badgeSettled = true;
+        await writeCommitStatusSafe(forge, headSha, fail.forgeState, formatReviewStatusDescription(fail.forgeDesc, caseId)).catch(() => {});
+        forgeFinalized = true;
+        if (fail.close) {
+          await teardownAndDrainWorker(orca, {
+            dispatchIds: collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds),
+            activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle, settled: session.kind === "invalid",
+            runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
+          });
+        } else if (fail.status === "human" && orca.renameTerminal) {
+          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
+        }
+        return failReview(fail.code, fail.message, fail.exitCode, fail.details);
+      }
+
+      const activeTerminal = session.terminalHandle, sameReviewedSha = effectiveLastReviewedSha === headSha;
+      const filtered = filterAlreadyOverruledFindings(session.conclusion, caseOverruledIds, priorOpenBlockers, { sameReviewedSha, overruledById: caseOverruledById });
+      const frozen = enforceRoundConvergenceFreeze(filtered.conclusion, {
+        round, lastReviewedSha: effectiveLastReviewedSha, ...(incrementalScope ? { incrementalScope: true } : {}),
+        sameReviewedSha, incrementalDiff, incrementalChangedFiles, repoRoot, priorFindings: priorOpenBlockers,
+        priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds), overruledIds: caseOverruledIds,
+      });
+      const conclusion = frozen.conclusion, endIso = new Date().toISOString();
+      const verdictStep = stepReviewLoop(loopState, {
+        type: "conclusion_valid", conclusion,
+        reviewer: { agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, terminalHandle: activeTerminal, sessionId: session.sessionId, dispatchId: session.dispatchId },
+      }, loopCfg);
+      persistFindings(store, caseId, round, conclusion);
+      const persisted = frozen.downgraded.length || frozen.rekeyedIds.length
+        ? { ...conclusion, ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}), ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}) }
+        : conclusion;
+      store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
+
+      const baseData = {
+        caseId, round, headSha, summary: conclusion.summary, findings: conclusion.findings, resolvedPriorIds: conclusion.resolved_prior_ids,
+        agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, crossFamily: decision.pick.crossFamily,
+        terminalHandle: activeTerminal, reusedSession: isReuse,
+      };
+      const closeSettled = () => teardownWorker(orca, { dispatchIds: collectTerminalDispatchIds(store, caseId, activeTerminal, session.ownedDispatchIds), terminalHandle: activeTerminal, settled: true });
+
+      if (verdictStep.action.kind === "pass") {
+        store.upsertCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso });
+        const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(conclusion.summary, caseId, decision.pick.crossFamily));
+        forgeFinalized = true;
+        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+        badgeSettled = true;
+        if (verdictStep.action.closeTerminal) await closeSettled();
+        const extra = frozen.downgraded.length && conclusion.findings.length ? `\n${formatFindingsForDisplay(conclusion.findings)}` : "";
+        return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }), plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${extra}\n` };
+      }
+      if (verdictStep.action.kind === "escalate_human") {
+        store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
+        const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
+        forgeFinalized = true;
+        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
+        badgeSettled = true;
+        if (verdictStep.action.closeTerminal) await closeSettled();
+        else if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
+        return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, verdict: "BLOCK", findings: conclusion.findings, forgeStatus }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
+      }
+
+      store.upsertCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso });
+      if (verdictStep.action.kind === "trigger_arbitration") {
+        const arb = await runOracleArbitration({
+          reviewCaseId: caseId, repoRoot, trigger: "auto_arbitrate", store, orca, forge, isFakeOrca: isFake,
+          fromTerminal, stateDir, authorFamily, cliVersion, ...(ctx.env ? { env: ctx.env } : {}), timeoutMinutes,
+          ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
+        });
+        if (!arb.oracleCaseId) {
+          await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+        }
+        badgeSettled = true;
+        forgeFinalized = true;
+        if (arb.outcome === "pass_by_arbitration") {
+          return { ...okOutput("review", { caseId, round, verdict: "PASS", overruledByOracle: true, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message }), plainText: `owlgate review: PASS (${arb.message})\n` };
+        }
+        if (arb.outcome === "escalate_human") {
+          return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
+        }
+        return {
+          exitCode: arb.exitCode === 0 ? 1 : arb.exitCode,
+          output: okOutput("review", { caseId, round, verdict: "BLOCK", headSha, summary: conclusion.summary, findings: conclusion.findings, oracleCaseId: arb.oracleCaseId, arbitrationOutcome: arb.outcome, rulings: arb.rulings, skipCommand: SKIP_ESCAPE_COMMAND }).output,
+          plainText: withSkipFooter([`owlgate review: BLOCK after Oracle arbitration (${arb.oracleCaseId})`, arb.message, formatFindingsForDisplay(conclusion.findings)]),
+        };
+      }
+
+      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
+      forgeFinalized = true;
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+      badgeSettled = true;
+      if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "block")).catch(() => {});
+      return {
+        exitCode: 1,
+        output: okOutput("review", { ...baseData, verdict: "BLOCK", arbitrationPending: false, forgeStatus, skipCommand: SKIP_ESCAPE_COMMAND }).output,
+        plainText: withSkipFooter([`owlgate review: BLOCK (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})`, conclusion.summary, formatFindingsForDisplay(conclusion.findings)]),
+      };
+    } finally {
+      if (!badgeSettled) {
+        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+      }
+      if (!forgeFinalized) {
+        await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("审查异常中断", caseId)).catch(() => {});
+      }
+    }
   } finally { store.close(); }
 }

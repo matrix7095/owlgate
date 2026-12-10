@@ -93,6 +93,7 @@ export const buildWorkerStartArgs = (req: OrcaWorkerStartRequest): string[] => [
     ...(req.model ? ["--model", req.model] : []), ...(req.effort ? ["--effort", req.effort] : []),
   ]),
   ...(req.taskId && req.retryOf ? ["--task", req.taskId, "--retry-of", req.retryOf] : ["--spec-file", req.specPath]),
+  ...(req.taskTitle ? ["--task-title", req.taskTitle] : []),
   ...(req.runId ? ["--run", req.runId] : []), ...(req.retryRequestId ? ["--retry-request", req.retryRequestId] : []),
   ...(req.keepOpen ?? true ? ["--keep-open"] : []), ...(req.fromTerminal ? ["--from", req.fromTerminal] : []), "--json",
 ];

@@ -96,6 +96,7 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   ],
   repoRoot: "/repo", pluginVersion: "1.10.5", cliVersion: "1.10.5", cliMissing: false, cliUpdateAvailable: false,
   localCliPath: "/home/dev/.local/bin/owlgate", connection: "本机 CLI", presence: "online", paused: false,
+  worktreeBadge: { enabled: true, style: "emoji" },
   pipelines: SAMPLE_PIPELINES,
   worktreeDiff: { worktreePath: "/repo/ratfish", scope: "working", files: 12, added: 4889, deleted: 1659 },
   policy: SAMPLE_POLICY, refreshedAt: "2026-12-08T02:30:00.000Z",
@@ -148,6 +149,7 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "v1.ping": { ok: true, roundTripMs: 42 },
     "v1.presence.set": act("已切换托管模式"),
     "v1.pause.set": act("已更新派发状态"),
+    "v1.worktreeBadge.set": act("已更新工作区状态图标"),
     "v1.installCli": act("CLI 已更新"),
     "v1.checkUpdate": { ...act("当前已是最新版本"), latestVersion: snap.pluginVersion, currentVersion: snap.cliVersion, updateAvailable: snap.cliUpdateAvailable },
     "diagnostics.list": {

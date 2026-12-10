@@ -150,5 +150,12 @@ export class SqliteV1Store implements StorePort {
 
   getSetting(key: string): string | null { const row = this.getRow("SELECT value FROM settings WHERE key = ?", key); return typeof row?.["value"] === "string" ? row["value"] : null; }
   setSetting(key: string, value: string): void { this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value); }
+  deleteSetting(key: string): void { this.db.prepare("DELETE FROM settings WHERE key = ?").run(key); }
+  listSettingsByPrefix(prefix: string): readonly { readonly key: string; readonly value: string }[] {
+    const escaped = prefix.replace(/[\\%_]/g, "\\$&");
+    return this.allRows("SELECT key, value FROM settings WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC", `${escaped}%`)
+      .filter((r): r is { key: string; value: string } => typeof r["key"] === "string" && typeof r["value"] === "string")
+      .map((r) => ({ key: r.key, value: r.value }));
+  }
   close(): void { this.db.close(); }
 }

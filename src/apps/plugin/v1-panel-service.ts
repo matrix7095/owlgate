@@ -14,9 +14,11 @@ import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } f
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk } from "../../kernel/risk.js";
+import type { WorktreeBadgeConfig, WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../ports/orca.js";
 import { resolvePolicyDiffForRange } from "../cli/commands/review-helpers.js";
+import { loadWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
@@ -25,7 +27,7 @@ import { buildWorktreePipelines, type FindingView, type PipelineCaseInput, type 
 export { buildWorktreePipelines };
 export type {
   HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView, GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload,
-  FindingView, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, StepVerdict, WorktreeDiffSummaryView, WorktreePipelineView,
+  FindingView, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
 };
 
 export type PolicyFieldSource = "default" | "global" | "repo";
@@ -83,7 +85,7 @@ export interface V1PanelSnapshot {
   readonly hiddenRepoPaths?: readonly string[]; readonly repoRoot: string | null; readonly pluginVersion: string;
   readonly cliVersion: string | null; readonly cliMissing: boolean; readonly cliUpdateAvailable: boolean;
   readonly localCliPath?: string | null; readonly connection?: string | null; readonly presence: "online" | "resting";
-  readonly paused: boolean; readonly hostError?: string | null; readonly pipelines: readonly WorktreePipelineView[];
+  readonly paused: boolean; readonly worktreeBadge?: WorktreeBadgeConfig; readonly hostError?: string | null; readonly pipelines: readonly WorktreePipelineView[];
   readonly worktreeDiff?: WorktreeDiffSummaryView | null; readonly policy: PolicySummaryView; readonly globalPolicy?: PolicySummaryView;
   readonly connectionStats?: HostTimingSnapshot; readonly modelCatalog?: ModelCatalogSummaryView;
   readonly dataStale?: boolean; readonly policyPlaceholder?: boolean; readonly overlay?: boolean; readonly lastSuccessAt?: string | null; readonly refreshedAt: string;
@@ -264,6 +266,7 @@ export async function buildV1PanelSnapshot(
   try {
     const allCases = store.listCases({ limit: 100 });
     const [presence, paused] = [store.getSetting("presence") === "resting" ? ("resting" as const) : ("online" as const), store.getSetting("paused") === "1"];
+    const worktreeBadge = loadWorktreeBadgeConfig(store);
     const casesWithLast = allCases.map((c) => { const rounds = store.listRounds(c.caseId); return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null }; });
     const tokenResolver = new LocalTranscriptTokenResolver();
     const needsWs = options.repos === undefined || casesWithLast.some(({ lastRound }) => !lastRound?.sessionId || !sessions.some((s) => s.sessionId === lastRound.sessionId));
@@ -309,7 +312,7 @@ export async function buildV1PanelSnapshot(
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
-      localCliPath: resolveLocalCliPath(), connection: "本机 CLI", presence, paused,
+      localCliPath: resolveLocalCliPath(), connection: "本机 CLI", presence, paused, worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot), refreshedAt: new Date().toISOString(),
     };
   } finally { store.close(); }
