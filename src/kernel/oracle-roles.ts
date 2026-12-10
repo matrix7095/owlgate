@@ -16,7 +16,7 @@ export interface OraclePlanSpecInput {
   readonly planDiff?: PlanSectionDiff | null; readonly authorNote?: string | null; readonly retryErrors?: readonly string[];
 }
 export interface DecisionOptionInput { readonly id: string; readonly label?: string; readonly description?: string; }
-export interface OracleDecideSpecInput { readonly template: string; readonly caseId: string; readonly question: string; readonly context?: string; readonly options: readonly DecisionOptionInput[]; readonly conclusionPath: string; readonly retryErrors?: readonly string[]; }
+export interface OracleDecideSpecInput { readonly template: string; readonly caseId: string; readonly question: string; readonly context?: string; readonly baseSha?: string | null; readonly options: readonly DecisionOptionInput[]; readonly conclusionPath: string; readonly retryErrors?: readonly string[]; }
 export interface ArbitrationFindingContext { readonly id: string; readonly severity: string; readonly file: string | null; readonly line: number | null; readonly claim: string; readonly dispute: string | null; }
 export interface OracleArbitrateSpecInput { readonly template: string; readonly oracleCaseId: string; readonly reviewCaseId: string; readonly baseSha: string | null; readonly headSha: string | null; readonly findings: readonly ArbitrationFindingContext[]; readonly diffExcerpt: string | null; readonly conclusionPath: string; readonly retryErrors?: readonly string[]; }
 
@@ -138,7 +138,15 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
       const optId = typeof c.option_id === "string" ? c.option_id.trim() : "";
       if (!optId) errors.push('DECIDE result requires non-empty "option_id"');
       else if (!context.validOptionIds.includes(optId)) errors.push(`option_id "${optId}" is not in allowed options [${context.validOptionIds.join(", ")}]`);
-      if (typeof c.rollback_plan !== "string" || !c.rollback_plan.trim()) errors.push('DECIDE result requires non-empty "rollback_plan"');
+      const hasRollback = typeof c.rollback_plan === "string" && c.rollback_plan.trim().length > 0;
+      const compSummary = typeof c.compensation?.summary === "string" ? c.compensation.summary.trim() : "";
+      if (!hasRollback && !compSummary) errors.push('DECIDE result requires non-empty "rollback_plan" or structured "compensation.summary"');
+      if (c.compensation && c.compensation.kind === "command" && (!c.compensation.command || !c.compensation.command.trim())) {
+        errors.push('compensation with kind "command" requires non-empty "command"');
+      }
+      if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,40}$/i.test(c.compensation.base_sha.trim())) {
+        errors.push('compensation "base_sha" must be a valid git commit SHA (7-40 hex chars)');
+      }
     }
   } else {
     if (c.result !== "RULED") errors.push(`arbitrate oracle must return "RULED", got "${c.result}"`);
@@ -312,12 +320,24 @@ export function formatPlanFindingsForDisplay(findings: readonly OraclePlanFindin
 
 export function buildOracleDecideSpec(input: OracleDecideSpecInput): string {
   const lines = appendSpecMetaHeader(input.template, "## L1 Decision Request", [
-    `- case_id: \`${input.caseId}\``, `- conclusion_path: \`${input.conclusionPath}\``, "", "### Question", input.question,
+    `- case_id: \`${input.caseId}\``,
+    ...(input.baseSha ? [`- pre_decision_base_sha: \`${input.baseSha}\` (HEAD before any delegated change; use as \`compensation.base_sha\` for \`git_revert\`)`] : []),
+    `- conclusion_path: \`${input.conclusionPath}\``, "", "### Question", input.question,
     ...(input.context ? ["", "### Context", input.context] : []), "", "### Options",
     ...input.options.map((opt) => { const d = [opt.label, opt.description].filter(Boolean).join(" — "); return `- \`${opt.id}\`${d ? `: ${d}` : ""}`; }),
   ]);
   appendRetryErrorsSection(lines, input.retryErrors);
-  appendJsonFormatSection(lines, `Write valid JSON to \`${input.conclusionPath}\`:`, { kind: "decide", result: "DECIDE | ESCALATE_HUMAN", option_id: input.options[0]?.id ?? "opt_a", rollback_plan: "Concrete reversible rollback steps (REQUIRED and non-empty when DECIDE)" });
+  appendJsonFormatSection(lines, `Write valid JSON to \`${input.conclusionPath}\`:`, {
+    kind: "decide", result: "DECIDE | ESCALATE_HUMAN", option_id: input.options[0]?.id ?? "opt_a",
+    confidence: "high | medium | low", rationale: "One-sentence concrete engineering rationale",
+    rollback_plan: "Concrete reversible rollback steps (REQUIRED and non-empty when DECIDE)",
+    compensation: {
+      kind: "git_revert | command | manual_steps",
+      base_sha: input.baseSha ?? null,
+      command: null,
+      summary: "Concise description of how to undo the delegated change",
+    },
+  }, 'Rules: Choose "ESCALATE_HUMAN" if confidence is "low" or options are close/subjective. For `git_revert`, set `base_sha` to `pre_decision_base_sha` (the commit BEFORE the delegated edits).');
   return `${lines.join("\n")}\n`;
 }
 

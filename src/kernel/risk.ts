@@ -104,6 +104,24 @@ function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolic
   });
 }
 
+export function detectDelegationRelaxation(previous: OwlGatePolicy, next: OwlGatePolicy, glob?: GlobMatcher): readonly string[] {
+  const reasons: string[] = [];
+  const prevDel = previous.delegation, nextDel = next.delegation;
+  if (prevDel?.enabled === false && nextDel?.enabled !== false) {
+    reasons.push("gate-relaxation: delegation.enabled re-enabled over disabled baseline");
+  }
+  const prevPaths = prevDel?.allowed_paths;
+  const nextPaths = nextDel?.allowed_paths;
+  if (Array.isArray(prevPaths) && prevPaths.length > 0) {
+    if (!Array.isArray(nextPaths) || nextPaths.length === 0) {
+      reasons.push("gate-relaxation: delegation.allowed_paths removed or emptied");
+    } else if (nextPaths.some((np) => !prevPaths.some((bp) => isGlobPatternCovered(bp, np, glob)))) {
+      reasons.push("gate-relaxation: delegation.allowed_paths broadened beyond baseline");
+    }
+  }
+  return reasons;
+}
+
 export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobMatcher): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -115,6 +133,7 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobM
   }
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
   if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) reasons.push("gate-relaxation: skip rule added or broadened");
+  reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob));
   return reasons;
 }
 

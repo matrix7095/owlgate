@@ -1,0 +1,616 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildSync } from "esbuild";
+import { describe, expect, it } from "vitest";
+import { reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
+import type { PolicySummaryView, V1DelegationLeaseActionResult, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { createPluginWorker } from "../../src/apps/plugin/worker.js";
+
+interface VNode {
+  readonly type: unknown;
+  readonly props: Record<string, unknown>;
+}
+
+let cachedPanelCode: string | null = null;
+function getPanelCode(): string {
+  if (cachedPanelCode) return cachedPanelCode;
+  const out = buildSync({
+    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.tsx")],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    jsx: "automatic",
+    external: ["orca", "react/jsx-runtime"],
+  });
+  cachedPanelCode = out.outputFiles[0]!.text;
+  return cachedPanelCode;
+}
+
+function collectText(node: unknown): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(collectText).filter(Boolean).join(" ");
+  if (typeof node === "object" && "type" in (node as Record<string, unknown>)) {
+    const vn = node as VNode;
+    if (typeof vn.type === "function") {
+      return collectText((vn.type as (p: Record<string, unknown>) => unknown)(vn.props ?? {}));
+    }
+    const parts: string[] = [];
+    for (const k of ["title", "label", "description", "code"]) {
+      if (typeof vn.props?.[k] === "string" && vn.props[k]) parts.push(vn.props[k] as string);
+    }
+    const ch = collectText(vn.props?.["children"]);
+    if (ch) parts.push(ch);
+    return parts.join(" ");
+  }
+  return "";
+}
+
+function findNodes(node: unknown, pred: (n: VNode) => boolean, out: VNode[] = []): VNode[] {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const item of node) findNodes(item, pred, out);
+    return out;
+  }
+  if ("type" in (node as Record<string, unknown>)) {
+    const vn = node as VNode;
+    if (typeof vn.type === "function") {
+      findNodes((vn.type as (p: Record<string, unknown>) => unknown)(vn.props ?? {}), pred, out);
+      return out;
+    }
+    if (pred(vn)) out.push(vn);
+    if (vn.props?.["children"] !== undefined) findNodes(vn.props["children"], pred, out);
+  }
+  return out;
+}
+
+function mountPanel(
+  requests: Record<string, (payload?: unknown) => unknown>,
+  initialStorage: Record<string, unknown> = {},
+) {
+  const storage = new Map<string, unknown>(Object.entries(initialStorage));
+  const pluginStore = new Map<string, unknown>();
+  const fakeOrca = {
+    atom: <T,>(kOrInit: unknown, init?: T, opts?: { readonly persist?: string }) => {
+      const persist = typeof kOrInit === "string" ? opts?.persist : undefined;
+      let val: unknown = init === undefined ? kOrInit : init;
+      if (typeof kOrInit === "string") {
+        if (persist === "plugin" && pluginStore.has(kOrInit)) val = structuredClone(pluginStore.get(kOrInit));
+        else if (persist !== "plugin" && storage.has(kOrInit)) val = structuredClone(storage.get(kOrInit));
+      }
+      return { value: val, key: typeof kOrInit === "string" ? kOrInit : undefined, persist };
+    },
+    read: <T,>(a: { value: T }) => a.value,
+    set: <T,>(a: { value: T; key?: string; persist?: string }, v: T) => {
+      a.value = v;
+      if (a.key) {
+        if (a.persist === "plugin") pluginStore.set(a.key, structuredClone(v));
+        else if (a.persist === "storage") storage.set(a.key, structuredClone(v));
+      }
+    },
+    env: { locale: "zh-CN", theme: { colorScheme: "dark" }, client: "desktop" },
+    plugin: {
+      request: async (method: string, payload?: unknown) => requests[method]?.(payload) ?? null,
+      on: () => ({ dispose() {} }),
+    },
+    Badge: "Badge", Box: "Box", Button: "Button", Callout: "Callout", Card: "Card", Code: "Code",
+    CodeView: "CodeView", Collapsible: "Collapsible", EmptyState: "EmptyState", Field: "Field",
+    Heading: "Heading", IconButton: "IconButton", Image: "Image", Input: "Input", KeyValue: "KeyValue",
+    List: "List", ListItem: "ListItem", RelativeTime: "RelativeTime", Row: "Row", Select: "Select",
+    Separator: "Separator", Skeleton: "Skeleton", Spinner: "Spinner", Stack: "Stack", Switch: "Switch",
+    Tab: "Tab", Tabs: "Tabs", Text: "Text", Toolbar: "Toolbar",
+  };
+  const jsxRuntime = {
+    jsx: (type: unknown, props: Record<string, unknown>) => ({ type, props: props ?? {} }),
+    jsxs: (type: unknown, props: Record<string, unknown>) => ({ type, props: props ?? {} }),
+    Fragment: ({ children }: { children?: unknown }) => children,
+  };
+  const mod = { exports: {} as Record<string, unknown> };
+  const fn = new Function("require", "module", "exports", getPanelCode());
+  fn(
+    (id: string) => {
+      if (id === "orca") return fakeOrca;
+      if (id === "react/jsx-runtime") return jsxRuntime;
+      throw new Error(`Unexpected require: ${id}`);
+    },
+    mod,
+    mod.exports,
+  );
+  return {
+    Panel: mod.exports["default"] as () => unknown,
+    setup: mod.exports["setup"] as (ctx: { subscriptions: unknown[] }) => void,
+  };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+};
+
+const BASE_POLICY: PolicySummaryView = {
+  source: "global",
+  path: "/home/dev/.config/owlgate/policy.yaml",
+  layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null },
+  fieldSources: {
+    "delegation.quiet_window": "global",
+    "delegation.script": "global",
+    "delegation.enabled": "global",
+  },
+  hashes: { global: "g-1", repo: null },
+  crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+  review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+  delegation: {
+    enabled: true,
+    quiet_window: { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" },
+    script: "~/.config/owlgate/probes/holiday-cn.mjs",
+    default_lease_ttl: "8h",
+    max_decisions_per_lease: 5,
+    allowed_paths: null,
+  },
+  oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "high" }],
+  reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+  rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" }],
+};
+
+describe("Panel delegation UI placement, lease drawer, handover, and P2 remote guard", () => {
+  it("renders 托管 collapsible directly between Oracle and 额度保底 with 2 rows in Global and 1 switch in Repo", async () => {
+    const savedPatches: unknown[] = [];
+    const testScriptCalls: unknown[] = [];
+    const snap: V1PanelSnapshot = {
+      hostId: "local",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repos: [{ path: "/repo", name: "owlgate", hasOverride: false }],
+      repoRoot: "/repo",
+      pluginVersion: "3.1.0",
+      cliVersion: "3.1.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      delegation: { supported: true, presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      paused: false,
+      pipelines: [],
+      policy: BASE_POLICY,
+      globalPolicy: BASE_POLICY,
+      refreshedAt: "2026-12-09T02:00:00.000Z",
+    };
+
+    const h = mountPanel(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate" }),
+        "v1.snapshot": () => snap,
+        "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+        "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [] }),
+        "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: BASE_POLICY }),
+        "v1.config.save": (p) => {
+          savedPatches.push(p);
+          return { ok: true, policy: BASE_POLICY, snapshot: snap };
+        },
+        "v1.delegation.testScript": (p) => {
+          testScriptCalls.push(p);
+          return { ok: true, script: "~/.config/owlgate/probes/holiday-cn.mjs", state: "resting", reason: "周末" };
+        },
+      },
+      { panelTab: "settings", settingsTab: "review", settingsScope: "__global__", activeHost: "local" },
+    );
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    // Global scope: verify collapsible order (托管 right before 额度保底, after Oracle)
+    const globalTree = h.Panel();
+    const globalText = collectText(globalTree);
+    const idxOracle = globalText.indexOf("Oracle 方案 · 决策 · 仲裁");
+    const idxDelegation = globalText.indexOf("托管");
+    const idxQuota = globalText.indexOf("额度保底");
+    expect(idxOracle).toBeGreaterThan(-1);
+    expect(idxDelegation).toBeGreaterThan(idxOracle);
+    expect(idxQuota).toBeGreaterThan(idxDelegation);
+
+    const collapsibles = findNodes(globalTree, (n) => n.type === "Collapsible");
+    const titles = collapsibles.map((c) => c.props["title"]);
+    expect(titles).toEqual(["托管", "额度保底", "循环与轮换"]);
+
+    // Verify ONLY the 2 rows in Global 托管 collapsible
+    const delegationCol = collapsibles[0]!;
+    const delInputs = findNodes(delegationCol, (n) => n.type === "Input");
+    expect(delInputs.map((i) => i.props["label"])).toEqual(["默认托管时段", "时区", "自定义脚本路径"]);
+    expect(findNodes(delegationCol, (n) => n.type === "Switch")).toHaveLength(0);
+
+    // Click 测试 button inside 托管
+    const testBtn = findNodes(delegationCol, (n) => n.type === "Button" && collectText(n) === "测试")[0]!;
+    (testBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(testScriptCalls).toHaveLength(1);
+    expect(collectText(h.Panel())).toContain("脚本正常 · 当前托管（周末）");
+
+    // Switch to Repo scope: verify ONLY 1 switch (`允许本仓库托管`) inside 托管
+    const repoSegBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("本仓库"))[0]!;
+    (repoSegBtn.props["onPress"] as () => void)();
+    await flush();
+
+    const repoDelCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
+    const repoSwitches = findNodes(repoDelCol, (n) => n.type === "Switch");
+    expect(repoSwitches).toHaveLength(1);
+    expect(repoSwitches[0]!.props["label"]).toBe("允许本仓库托管");
+    expect(findNodes(repoDelCol, (n) => n.type === "Input")).toHaveLength(0);
+
+    // Toggle repo switch off and save -> patch only contains delegation.enabled (never global-only keys)
+    (repoSwitches[0]!.props["onChange"] as (v: boolean) => void)(false);
+    await flush();
+    const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    (saveBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(savedPatches).toHaveLength(1);
+    expect((savedPatches[0] as { patch?: { delegation?: unknown } }).patch?.delegation).toEqual({ enabled: false });
+  });
+
+  it("opens lease drawer, grants/revokes lease, and renders handover decisions with accept/rollback", async () => {
+    const grantCalls: unknown[] = [];
+    const revokeCalls: unknown[] = [];
+    const reviewCalls: unknown[] = [];
+
+    let snap: V1PanelSnapshot = {
+      hostId: "local",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repos: [{ path: "/repo", name: "owlgate", hasOverride: false }],
+      repoRoot: "/repo",
+      pluginVersion: "3.1.0",
+      cliVersion: "3.1.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      delegation: { supported: true, presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      paused: false,
+      pipelines: [],
+      policy: BASE_POLICY,
+      globalPolicy: BASE_POLICY,
+      refreshedAt: "2026-12-09T02:00:00.000Z",
+    };
+
+    const h = mountPanel(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate" }),
+        "v1.snapshot": () => snap,
+        "v1.delegation.grantLease": (p) => {
+          grantCalls.push(p);
+          snap = {
+            ...snap,
+            presence: "resting",
+            delegation: {
+              supported: true,
+              presence: "resting",
+              route: "auto_decide",
+              enabled: true,
+              activeLease: {
+                leaseId: "lease-ui-1",
+                scopeType: "repo",
+                repo: "matrix7095/owlgate",
+                maxDecisions: 5,
+                usedDecisions: 1,
+                grantedAt: "2026-12-09T02:00:00.000Z",
+                expiresAt: "2026-12-09T06:00:00.000Z",
+              },
+              remainingLeaseMs: 3 * 3_600_000 + 20 * 60_000,
+              remainingBudget: 4,
+              scriptProbe: null,
+              pendingDecisions: [
+                {
+                  caseId: "dec-ui-1",
+                  leaseId: "lease-ui-1",
+                  route: "auto_decide",
+                  optionId: "opt_a",
+                  confidence: "high",
+                  rationale: "沿用现有缓存键，完全可逆",
+                  compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "abcdef1234567" }),
+                  reviewStatus: "pending",
+                  reviewedAt: null,
+                  createdAt: "2026-12-09T02:10:00.000Z",
+                },
+              ],
+            },
+          };
+          return {
+            ok: true,
+            snapshot: snap,
+            skippedHosts: [{ hostId: "env:Gcp", label: "Gcp", reason: "CLI 版本过旧" }],
+          };
+        },
+        "v1.delegation.revokeLease": (p) => {
+          revokeCalls.push(p);
+          snap = { ...snap, presence: "online", delegation: { ...snap.delegation!, presence: "online", activeLease: null, remainingLeaseMs: null } };
+          return { ok: true, snapshot: snap };
+        },
+        "v1.delegation.reviewDecision": (p) => {
+          reviewCalls.push(p);
+          return { ok: true, message: "已确认采纳", snapshot: snap };
+        },
+      },
+      { panelTab: "timeline", listScope: "host", activeHost: "local" },
+    );
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    // Open lease drawer from footer 托管 button
+    const openBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
+    (openBtn.props["onPress"] as () => void)();
+    const drawerText = collectText(h.Panel());
+    expect(drawerText).toContain("签发托管租约");
+    expect(drawerText).toContain("至 09:00");
+
+    // Pick 至 09:00 and toggle sync remote hosts, then click 签发租约
+    const untilBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "至 09:00")[0]!;
+    (untilBtn.props["onPress"] as () => void)();
+    const syncSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("远端主机"))[0]!;
+    (syncSwitch.props["onChange"] as (v: boolean) => void)(true);
+    const submitBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!;
+    (submitBtn.props["onPress"] as () => void)();
+    await flush();
+
+    expect(grantCalls[0]).toEqual(expect.objectContaining({
+      hostId: "local",
+      untilClock: "09:00",
+      syncRemoteHosts: true,
+    }));
+    const activeText = collectText(h.Panel());
+    expect(activeText).toContain("托管中 · 剩 3h20m");
+    expect(activeText).toContain("1 台远端主机已跳过");
+    expect(activeText).toContain("待审阅托管决策");
+    expect(activeText).toContain("基准 abcdef1 · 仅回滚本决策提交");
+
+    // Click 确认采纳 in handover section
+    const acceptBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "确认采纳")[0]!;
+    (acceptBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(reviewCalls[0]).toEqual(expect.objectContaining({ caseId: "dec-ui-1", action: "accept" }));
+
+    // Click 撤销租约 in footer
+    const revokeBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销租约")[0]!;
+    (revokeBtn.props["onPress"] as () => void)();
+    await flush();
+    expect(revokeCalls).toHaveLength(1);
+    expect(collectText(h.Panel())).toContain("运行中");
+  });
+
+  it("blocks lease grant & legacy presence resting to old remote CLI lacking delegation.supported (Oracle P2)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-p2-worker-"));
+    const remoteCmds: string[][] = [];
+    const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+    try {
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:OldGcp", label: "OldGcp", kind: "environment", envName: "OldGcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/srv/app", name: "app" }],
+          runRemote: async (_env, args) => {
+            remoteCmds.push([...args]);
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: "3.0.0",
+                    presence: "online",
+                    paused: false,
+                    pipelines: [],
+                    policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                  },
+                },
+              };
+            }
+            return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "unknown", protocol_version: 1, data: {} } };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // 1. Direct grantLease to old remote CLI -> fails closed, sends ZERO presence resting
+      const directRes = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "env:OldGcp",
+        scopeType: "global",
+        forDuration: "2h",
+      })) as V1DelegationLeaseActionResult;
+      expect(directRes.ok).toBe(false);
+      expect(directRes.skippedHosts?.[0]?.hostId).toBe("env:OldGcp");
+      expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
+
+      // 2. Legacy v1.presence.set resting to old remote CLI -> also blocked, ZERO presence resting
+      const legacyRes = (await handlers.get("v1.presence.set")!({
+        hostId: "env:OldGcp",
+        mode: "resting",
+      })) as V1DelegationLeaseActionResult;
+      expect(legacyRes.ok).toBe(false);
+      expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
+
+      // 3. Local grantLease with syncRemoteHosts=true -> succeeds locally, skips OldGcp with visible warning
+      const syncRes = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        scopeType: "global",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(syncRes.ok).toBe(true);
+      expect(syncRes.skippedHosts).toHaveLength(1);
+      expect(syncRes.skippedHosts?.[0]?.label).toBe("OldGcp");
+      expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("requires verified live origin identity on repo-only sync (rejecting local/<name> fallbacks and stale pipeline entries) (F4), and surfaces manualRequired on rollback (F5)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4f5-"));
+    const originlessLocalDir = join(tmpDir, "service");
+    const remoteCmds: Array<{ env: string; args: string[] }> = [];
+    const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+    try {
+      // Create an originless local git repo named "service" (production slug = "local/service")
+      execFileSync("git", ["init", "-b", "main", originlessLocalDir], { stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: originlessLocalDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: originlessLocalDir });
+      writeFileSync(join(originlessLocalDir, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: originlessLocalDir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: originlessLocalDir, stdio: "ignore" });
+
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:ExactMatchRenamed", label: "ExactMatchRenamed", kind: "environment", envName: "ExactMatchRenamed" },
+            { hostId: "env:ChangedOriginStalePipe", label: "ChangedOriginStalePipe", kind: "environment", envName: "ChangedOriginStalePipe" },
+            { hostId: "env:OriginlessRemote", label: "OriginlessRemote", kind: "environment", envName: "OriginlessRemote" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async (envName) => {
+            if (envName === "ExactMatchRenamed") return [{ path: "/srv/renamed-checkout", name: "renamed-checkout" }];
+            if (envName === "ChangedOriginStalePipe") return [{ path: "/srv/owlgate", name: "owlgate" }];
+            return [{ path: "/srv/service", name: "service" }];
+          },
+          runRemote: async (envName, args) => {
+            remoteCmds.push({ env: envName, args: [...args] });
+            if (args[0] === "status") {
+              const isRenamed = envName === "ExactMatchRenamed";
+              const isChanged = envName === "ChangedOriginStalePipe";
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                  data: {
+                    cliVersion: "3.1.0",
+                    repo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : "local/service",
+                    verifiedOriginRepo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : null,
+                    presence: "online", paused: false,
+                    // Stale historical pipeline entry at /srv/owlgate claiming matrix7095/owlgate despite changed live origin!
+                    pipelines: isChanged ? [{ worktreePath: "/srv/owlgate", repo: "matrix7095/owlgate", branch: "main", updatedAt: "2026-12-01T00:00:00Z", state: "pass", totals: { durationMs: 0, tokens: 0, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [] }] : [],
+                    delegation: { supported: true, presence: "online", route: "default_online" },
+                    policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                  },
+                },
+              };
+            }
+            if (args[0] === "presence" && args[1] === "resting") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "presence", protocol_version: 1,
+                  data: {
+                    presence: "resting",
+                    lease: { leaseId: "l-rem", scopeType: args.includes("--repo") ? "repo" : "global", repo: args.includes("--repo") ? "matrix7095/owlgate" : null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00Z", expiresAt: "2026-12-09T04:00:00Z" },
+                  },
+                },
+              };
+            }
+            return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "unknown", protocol_version: 1, data: {} } };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // Warm snapshot cache for ChangedOriginStalePipe so stale pipeline entry is in memory
+      await handlers.get("v1.snapshot")!({ hostId: "env:ChangedOriginStalePipe" });
+
+      // F4 Case 1: Originless local repo ("local/service") must NOT sync to OriginlessRemote ("local/service")
+      remoteCmds.length = 0;
+      const originlessSync = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        repoRoot: originlessLocalDir,
+        scopeType: "repo",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(originlessSync.ok).toBe(true);
+      expect(remoteCmds.some((c) => c.args[0] === "presence" && c.args[1] === "resting")).toBe(false);
+      expect(originlessSync.skippedHosts).toHaveLength(3);
+
+      // F4 Case 2: Verified local origin -> matches ExactMatchRenamed (/srv/renamed-checkout), skips ChangedOriginStalePipe (live origin beats stale pipeline!) and OriginlessRemote
+      remoteCmds.length = 0;
+      const repoSync = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        repoRoot: process.cwd(),
+        scopeType: "repo",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(repoSync.ok).toBe(true);
+      const exactGrant = remoteCmds.find((c) => c.env === "ExactMatchRenamed" && c.args[0] === "presence" && c.args[1] === "resting");
+      expect(exactGrant?.args).toContain("--repo");
+      expect(exactGrant?.args).toContain("--repo-root");
+      expect(exactGrant?.args).toContain("/srv/renamed-checkout");
+      expect(exactGrant?.args).not.toContain("--global");
+      expect(remoteCmds.some((c) => c.env === "ChangedOriginStalePipe" && c.args[0] === "presence")).toBe(false);
+      expect(remoteCmds.some((c) => c.env === "OriginlessRemote" && c.args[0] === "presence")).toBe(false);
+      expect(repoSync.skippedHosts?.map((s) => s.hostId).sort()).toEqual(["env:ChangedOriginStalePipe", "env:OriginlessRemote"]);
+
+      // F4 Case 3: Explicit global sync -> all 3 capable remotes receive --global
+      remoteCmds.length = 0;
+      const globalSync = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        scopeType: "global",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(globalSync.ok).toBe(true);
+      expect(remoteCmds.filter((c) => c.args[0] === "presence" && c.args[1] === "resting" && c.args.includes("--global"))).toHaveLength(3);
+
+      // F5: Remote reviewDecision inspects executed/manualRequired before res.ok (real CLI envelope for manual rollback vs executed Git rollback)
+      const manualRes = await reviewRemoteDelegationDecision("HasRepo", "dec-manual", "rollback", {
+        runRemote: async () => ({
+          ok: true,
+          output: {
+            schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
+            data: {
+              caseId: "dec-manual", reviewStatus: "pending", executed: false, manualRequired: true,
+              compensation: { kind: "command", summary: "Reset cache", command: "rm -rf .cache/idx" },
+              nextCommand: "owlgate decide-review dec-manual --rollback --confirm-manual",
+            },
+          },
+        }),
+      });
+      expect(manualRes.ok).toBe(false);
+      expect(manualRes.manualRequired).toBe(true);
+      expect(manualRes.error).toContain("需人工执行回滚");
+      expect(manualRes.error).toContain("rm -rf .cache/idx");
+
+      const execRes = await reviewRemoteDelegationDecision("HasRepo", "dec-git", "rollback", {
+        runRemote: async () => ({
+          ok: true,
+          output: {
+            schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
+            data: { caseId: "dec-git", reviewStatus: "rolled_back", executed: true },
+          },
+        }),
+      });
+      expect(execRes.ok).toBe(true);
+      expect(execRes.message).toContain("已执行补偿回滚");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

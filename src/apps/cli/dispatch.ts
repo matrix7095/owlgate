@@ -5,8 +5,9 @@ import { errorOutput, okOutput, parseCliArgs } from "./args.js";
 import { handleBadge } from "./commands/badge-cmd.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
+import { handleDecideReview, handleV1Presence } from "./commands/delegation-cmd.js";
 import { handleGuidance } from "./commands/guidance-cmd.js";
-import { handleOracle, handleV1Dispute, handleV1PauseResume, handleV1Presence } from "./commands/oracle-cmd.js";
+import { handleOracle, handleV1Dispute, handleV1PauseResume } from "./commands/oracle-cmd.js";
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleQuotas } from "./commands/quotas-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
@@ -27,7 +28,8 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   why: { stability: "stable", summary: "Explain which policy rule matched and why a model was chosen" },
   status: { stability: "stable", summary: "List branch review statuses and recent Oracle cases" },
   report: { stability: "stable", summary: "Generate morning/period summary for Orca automation (`--since <iso>`)" },
-  presence: { stability: "stable", summary: "Get or set online/resting presence state (`online` | `resting`)" },
+  presence: { stability: "stable", summary: "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)" },
+  "decide-review": { stability: "stable", summary: "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)" },
   pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
   resume: { stability: "stable", summary: "Resume paused dispatches" },
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
@@ -60,6 +62,7 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
       oracle: () => handleOracle(parsed, rCtx), dispute: () => handleV1Dispute(parsed, rCtx),
       status: () => handleV1StatusAsync(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
       "check-push": () => handleCheckPush(parsed, rCtx), presence: () => handleV1Presence(parsed, rCtx),
+      "decide-review": () => handleDecideReview(parsed, rCtx),
       pause: () => handleV1PauseResume("pause", rCtx), resume: () => handleV1PauseResume("resume", rCtx),
       upgrade: () => handleV1Upgrade(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION),
     };

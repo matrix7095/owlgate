@@ -993,6 +993,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         currentSnap = { ...currentSnap, presence: mode };
         return { ok: true, message: "已切换托管模式", snapshot: currentSnap };
       },
+      "v1.delegation.grantLease": (payload) => {
+        presenceCalls.push(payload);
+        currentSnap = { ...currentSnap, presence: "resting" };
+        return { ok: true, message: "已签发托管租约", snapshot: currentSnap };
+      },
+      "v1.delegation.revokeLease": (payload) => {
+        presenceCalls.push(payload);
+        currentSnap = { ...currentSnap, presence: "online" };
+        return { ok: true, message: "已撤销托管租约，切回在线模式", snapshot: currentSnap };
+      },
       "v1.pause.set": (payload) => {
         pauseCalls.push(payload);
         const paused = (payload as { paused: boolean }).paused;
@@ -1279,7 +1289,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const presenceBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "托管")[0];
     expect(presenceBtn).toBeDefined();
     await (presenceBtn!.props["onPress"] as () => Promise<void>)();
-    expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", mode: "resting" }));
+    const grantBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0];
+    expect(grantBtn).toBeDefined();
+    await (grantBtn!.props["onPress"] as () => Promise<void>)();
+    expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", scopeType: "repo", forDuration: "4h" }));
 
     const checkBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n).includes("检查更新"))[0]!;
     await (checkBtn.props["onPress"] as () => Promise<void>)();
@@ -2497,6 +2510,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             await new Promise<void>((r) => { releaseFirstLive = r; });
             return worker1.handlers.get("v1.snapshot")!(req);
           },
+          "v1.delegation.grantLease": async (p) => {
+            firstOpenPresencePayloads.push((p ?? {}) as Record<string, unknown>);
+            return { ok: true, snapshot: await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/B" }) };
+          },
           "v1.presence.set": async (p) => {
             firstOpenPresencePayloads.push((p ?? {}) as Record<string, unknown>);
             return { ok: true, snapshot: await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/B" }) };
@@ -2512,6 +2529,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flushMicrotasks();
       expect(worker1.liveRepoRequests[0]).toBe("/B");
       (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
+      (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
       await flushMicrotasks();
       expect(firstOpenPresencePayloads[0]?.["repoRoot"]).toBe("/B");
 
@@ -2960,6 +2978,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         return localSnap;
       },
       "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: basePol }),
+      "v1.delegation.grantLease": () => new Promise((r) => { resolvePresence = r; }),
       "v1.presence.set": () => new Promise((r) => { resolvePresence = r; }),
       "diagnostics.list": () => ({ entries: [], reportText: "" }),
       "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
@@ -2978,13 +2997,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const restBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
     (restBtn.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("托管中");
+    expect(collectText(h.Panel())).toContain("签发托管租约");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
     presenceFail = true;
     resolvePresence!({ ok: false, error: "remote offline" });
     await flush();
     expect(presenceFail).toBe(true);
     expect(collectText(h.Panel())).toContain("运行中");
     expect(collectText(h.Panel())).toContain("remote offline");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "取消")[0]!.props["onPress"] as () => void)();
 
     vi.useFakeTimers();
     try {
@@ -3170,18 +3191,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const presenceResolvers: Array<(r: unknown) => void> = [];
       const hDoubleToggle = loadV1PanelHarness({
         "v1.snapshot": () => localSnap,
+        "v1.delegation.grantLease": () => new Promise((r) => { presenceResolvers.push(r); }),
+        "v1.delegation.revokeLease": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.presence.set": () => new Promise((r) => { presenceResolvers.push(r); }),
       });
       hDoubleToggle.setup({ subscriptions: [] });
       await flush();
       (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-      expect(collectText(hDoubleToggle.Panel())).toContain("托管中");
-      (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
-      expect(collectText(hDoubleToggle.Panel())).toContain("运行中");
+      expect(collectText(hDoubleToggle.Panel())).toContain("签发托管租约");
+      (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
       presenceResolvers[0]!({ ok: false, error: "err1" });
-      presenceResolvers[1]!({ ok: false, error: "err2" });
       await flush();
       expect(collectText(hDoubleToggle.Panel())).toContain("运行中");
+      expect(collectText(hDoubleToggle.Panel())).toContain("err1");
       expect(collectText(hDoubleToggle.Panel())).not.toContain("托管中");
 
       const initConfigShowScopes: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
@@ -3907,6 +3929,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           if (!req.cachedOnly) liveSnapCalls.push(hid);
           return hid === "env:Gcp" ? gcpSnap : localSnap;
         },
+        "v1.delegation.grantLease": (p) => {
+          const hid = ((p ?? {}) as { hostId?: string }).hostId ?? "local";
+          return new Promise((r) => {
+            const list = presenceDeferredByHost.get(hid) ?? [];
+            list.push(r);
+            presenceDeferredByHost.set(hid, list);
+          });
+        },
+        "v1.delegation.revokeLease": (p) => {
+          const hid = ((p ?? {}) as { hostId?: string }).hostId ?? "local";
+          return new Promise((r) => {
+            const list = presenceDeferredByHost.get(hid) ?? [];
+            list.push(r);
+            presenceDeferredByHost.set(hid, list);
+          });
+        },
         "v1.presence.set": (p) => {
           const hid = ((p ?? {}) as { hostId?: string }).hostId ?? "local";
           return new Promise((r) => {
@@ -3966,12 +4004,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(gcpAfterPushText).toContain("feat/gcp-post-push");
     expect(gcpAfterPushText).toContain("托管中");
 
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("运行中");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && (collectText(n) === "撤销租约" || collectText(n) === "切回在线"))[0]!.props["onPress"] as () => void)();
     selectHost("local");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("托管中");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
 
     presenceDeferredByHost.get("local")!.shift()!({
       ok: true,
@@ -4162,6 +4199,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
         "diagnostics.list": () => ({ entries: [], reportText: "" }),
         "v1.guidance.status": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", status: { enabled: true, agents: [] } }),
+        "v1.delegation.grantLease": () => new Promise((r) => { presenceResolvers.push(r); }),
+        "v1.delegation.revokeLease": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.presence.set": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.checkUpdate": () => new Promise((r) => { resolveCheckUpdate = r; }),
         "v1.config.save": (p) => {
@@ -4348,15 +4387,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(h.Panel())).not.toContain("升级");
 
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("托管中");
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管中")[0]!.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("运行中");
-    h.emit("v1.snapshot.updated", { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" });
-    await flush();
-    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).toContain("签发托管租约");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
     presenceResolvers[0]!({ ok: true, snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" } });
     await flush();
-    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).toContain("托管中");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && (collectText(n) === "撤销租约" || collectText(n) === "切回在线"))[0]!.props["onPress"] as () => void)();
     presenceResolvers[1]!({ ok: false, error: "network blip" });
     await flush();
     expect(collectText(h.Panel())).toContain("托管中");
@@ -5184,6 +5220,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       },
       "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
       "v1.pause.set": () => new Promise<V1ActionResult>((resolve) => { pauseResolvers.push(resolve); }),
+      "v1.delegation.grantLease": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
+      "v1.delegation.revokeLease": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
       "v1.presence.set": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
     });
     h.setup({ subscriptions: [] });
@@ -5231,21 +5269,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(pauseBtnAfterFail.props["label"]).toBe("暂停派发");
 
     clickFooterPresence();
-    clickFooterPresence();
-    expect(presenceResolvers).toHaveLength(2);
-    presenceResolvers[1]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "online") });
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+    expect(presenceResolvers).toHaveLength(1);
+    presenceResolvers[0]!({ ok: false, error: "remote presence failed" });
     await flush();
-    presenceResolvers[0]!({ ok: true, snapshot: makeHostSnap("env:Gcp", false, "resting") });
-    await flush();
-
-    clickFooterPresence();
-    expect(presenceResolvers).toHaveLength(3);
-    presenceResolvers[2]!({ ok: false, error: "remote presence failed" });
-    await flush();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "取消")[0]!.props["onPress"] as () => void)();
 
     const presenceBtnAfterFail = findNodes(
       h.Panel(),
-      (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "托管中"),
+      (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "撤销租约" || collectText(n) === "切回在线"),
     )[0]!;
     expect(collectText(presenceBtnAfterFail)).toBe("托管");
 

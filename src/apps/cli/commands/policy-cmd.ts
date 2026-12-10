@@ -56,7 +56,13 @@ async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext,
   if (!loaded.ok) return errorOutput(cmd, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, { path: loaded.path, source: loaded.source, issues: loaded.issues });
   const changedFiles = collectChangedFileStats(repoRoot), glob = new PicomatchGlobMatcher();
   const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy, envOpt);
-  const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) }, loadBundledL2Rules(repoRoot), glob);
+  let l2Rules: ReturnType<typeof loadBundledL2Rules>;
+  try {
+    l2Rules = loadBundledL2Rules(repoRoot);
+  } catch (err) {
+    return errorOutput(cmd, "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+  }
+  const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
   const available = await resolveAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
   const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, reviewState: null }, glob);
   const oPick = pickOracleModel(loaded.policy, available, { authorFamily });

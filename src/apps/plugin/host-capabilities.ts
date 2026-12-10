@@ -154,12 +154,17 @@ export function deriveStatusBarUpdate(
     };
   }
 
-  if (snap.presence === "resting") {
+  const isResting = snap.delegation?.supported ? snap.delegation.presence === "resting" : snap.presence === "resting";
+  if (isResting) {
+    const remMs = snap.delegation?.remainingLeaseMs ?? null;
+    const remText = remMs && remMs > 0
+      ? `（剩 ${remMs >= 3_600_000 ? `${Math.floor(remMs / 3_600_000)}h${Math.floor((remMs % 3_600_000) / 60_000)}m` : `${Math.max(1, Math.ceil(remMs / 60_000))}m`}）`
+      : "";
     return {
       ...base,
       text: "OwlGate · 托管中",
       tone: "neutral",
-      tooltip: `OwlGate（${hostLabel}）：休息托管中 — 点击切换侧边栏`,
+      tooltip: `OwlGate（${hostLabel}）：休息托管中${remText} — 点击切换侧边栏`,
     };
   }
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -131,6 +131,69 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       if (relaxed.ok) {
         expect(relaxed.globalRelaxations.length).toBeGreaterThanOrEqual(2);
         expect(relaxed.warnings[0]).toContain(globalPath);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies delegation enable/allowlist widening as L2 gate relaxation and rejects global-only delegation keys in repo overlay", () => {
+    const enableRelax = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, delegation: { enabled: false } },
+          next: { ...loaded.policy, delegation: { enabled: true } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(enableRelax.tier).toBe("L2");
+    expect(enableRelax.autoDecisionAllowed).toBe(false);
+
+    const pathWiden = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, delegation: { enabled: true, allowed_paths: ["src/ui/**"] } },
+          next: { ...loaded.policy, delegation: { enabled: true, allowed_paths: ["src/**"] } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(pathWiden.tier).toBe("L2");
+
+    const pathTighten = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, delegation: { enabled: true, allowed_paths: ["src/**"] } },
+          next: { ...loaded.policy, delegation: { enabled: true, allowed_paths: ["src/ui/**"] } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(pathTighten.tier).toBe("L0");
+
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-inv18-del-repo-"));
+    try {
+      mkdirSync(join(dir, ".owlgate"), { recursive: true });
+      writeFileSync(
+        join(dir, ".owlgate", "policy.yaml"),
+        "delegation:\n  script: ~/evil-probe.mjs\n",
+        "utf8",
+      );
+      const loadedRepo = loadPolicy(dir, { globalPolicyPath: join(dir, "absent-global.yaml") });
+      expect(loadedRepo.ok).toBe(false);
+      if (!loadedRepo.ok) {
+        expect(loadedRepo.source).toBe("repo");
+        expect(loadedRepo.error).toContain("delegation.script");
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

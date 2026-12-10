@@ -1,6 +1,8 @@
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
+import type { ActiveDelegationLeaseView, DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
+import type { DelegationDecisionRecord } from "../../ports/store.js";
 import {
   compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
@@ -9,8 +11,8 @@ import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "
 import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
-  type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
-  type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type StepVerdict, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
+  type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
+  type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type StepVerdict, type V1DelegationTestScriptResponse, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
 } from "./v1-panel-service.js";
 
 const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
@@ -170,6 +172,61 @@ async function probeRemoteVersion(runRemote: (envName: string, args: readonly st
   return verRes?.ok && verRes.output?.data ? normalizeVersion(asStr(verRes.output.data["version"])) : null;
 }
 
+function mapRemoteDelegation(raw: unknown, fallbackPresence: "online" | "resting"): DelegationSnapshotView {
+  if (!isPlainObj(raw) || raw["supported"] !== true) {
+    return { supported: false, presence: fallbackPresence, route: "legacy" };
+  }
+  const presence: "online" | "resting" = raw["presence"] === "resting" ? "resting" : "online";
+  const rawLease = isPlainObj(raw["activeLease"]) ? raw["activeLease"] : null;
+  const activeLease: ActiveDelegationLeaseView | null = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string"
+    ? {
+      leaseId: rawLease["leaseId"],
+      scopeType: rawLease["scopeType"] === "repo" ? "repo" : "global",
+      repo: asStr(rawLease["repo"]),
+      maxDecisions: asNumOrNull(rawLease["maxDecisions"]) ?? 5,
+      usedDecisions: asNumOrNull(rawLease["usedDecisions"]) ?? 0,
+      grantedAt: asStr(rawLease["grantedAt"]) ?? "",
+      expiresAt: rawLease["expiresAt"],
+    }
+    : null;
+  const rawProbe = isPlainObj(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
+  const scriptProbe: DelegationScriptProbeResult | null = rawProbe
+    ? {
+      ok: rawProbe["ok"] === true,
+      ...(rawProbe["state"] === "online" || rawProbe["state"] === "resting" || rawProbe["state"] === "default" ? { state: rawProbe["state"] } : {}),
+      ...(typeof rawProbe["reason"] === "string" || rawProbe["reason"] === null ? { reason: rawProbe["reason"] as string | null } : {}),
+      ...(typeof rawProbe["error"] === "string" ? { error: rawProbe["error"] } : {}),
+      ...(typeof rawProbe["durationMs"] === "number" ? { durationMs: rawProbe["durationMs"] } : {}),
+    }
+    : null;
+  const pendingDecisions: DelegationDecisionRecord[] = Array.isArray(raw["pendingDecisions"])
+    ? raw["pendingDecisions"].filter(isPlainObj).map((d) => ({
+      caseId: asStr(d["caseId"]) ?? "",
+      leaseId: asStr(d["leaseId"]),
+      route: asStr(d["route"]) ?? "lease",
+      optionId: asStr(d["optionId"]),
+      confidence: asStr(d["confidence"]),
+      rationale: asStr(d["rationale"]),
+      compensationJson: asStr(d["compensationJson"]),
+      reviewStatus: (d["reviewStatus"] === "accepted" || d["reviewStatus"] === "rolled_back" ? d["reviewStatus"] : "pending") as DelegationDecisionRecord["reviewStatus"],
+      reviewedAt: asStr(d["reviewedAt"]),
+      createdAt: asStr(d["createdAt"]) ?? "",
+    })).filter((d) => Boolean(d.caseId))
+    : [];
+  return {
+    supported: true,
+    presence,
+    route: asStr(raw["route"]) ?? (presence === "resting" ? "lease" : "default_online"),
+    ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}),
+    ...(typeof raw["enabled"] === "boolean" ? { enabled: raw["enabled"] } : {}),
+    activeLease,
+    remainingLeaseMs: asNumOrNull(raw["remainingLeaseMs"]),
+    remainingBudget: asNumOrNull(raw["remainingBudget"]),
+    scriptProbe,
+    pendingDecisions,
+  };
+}
+
 function mapRemoteWorktreeDiff(raw: unknown): WorktreeDiffSummaryView | null {
   if (!isPlainObj(raw)) return null;
   const [worktreePath, scope] = [asStr(raw["worktreePath"]), asStr(raw["scope"])];
@@ -277,6 +334,8 @@ export async function buildPairedEnvSnapshot(
     effectiveRepos = effectiveRepos.map((r) => (normRepoPathKey(r.path) === normEff && r.hasOverride === undefined ? { ...r, hasOverride: activeRepoOverride } : r));
   }
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
+  const rawPresence: "online" | "resting" = data["presence"] === "resting" ? "resting" : "online";
+  const delegation = mapRemoteDelegation(data["delegation"], rawPresence);
   const hostError = !hasRemotePipelines ? `远端主机 ${envName} CLI 版本过旧${cliVersion ? `（v${cliVersion}）` : ""}，缺少流水线数据，请升级至 v${PLUGIN_VERSION}。` : null;
 
   const rawBadge = data["worktreeBadge"];
@@ -290,7 +349,7 @@ export async function buildPairedEnvSnapshot(
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
-    presence: data["presence"] === "resting" ? "resting" : "online", paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
+    presence: delegation.presence, delegation, paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
     ...(worktreeDiff ? { worktreeDiff } : {}), policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...(globalPolicy ? { globalPolicy } : {}), dataStale: false, lastSuccessAt: nowIso,
   };
@@ -389,6 +448,89 @@ export async function setRemoteWorktreeBadge(
     return { ok: false, error: `远端 ${envName} CLI 版本过旧，请先在下方升级 CLI 后使用工作区状态图标。` };
   }
   return { ok: false, error: msg || "更新工作区状态图标失败" };
+}
+
+export async function grantRemoteDelegationLease(
+  envName: string,
+  opts: { readonly scopeType: "repo" | "global"; readonly repoRoot?: string | null; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null },
+  ops: RemoteHostOps = {},
+): Promise<{ readonly ok: boolean; readonly lease?: ActiveDelegationLeaseView | null; readonly error?: string }> {
+  if (opts.scopeType === "repo" && !opts.repoRoot?.trim()) {
+    return { ok: false, error: `远端 ${envName} 缺少目标仓库路径，拒绝签发仓库级租约` };
+  }
+  const args = [
+    "presence", "resting",
+    opts.scopeType === "repo" ? "--repo" : "--global",
+    ...(opts.scopeType === "repo" && opts.repoRoot?.trim() ? ["--repo-root", opts.repoRoot.trim()] : []),
+    ...(opts.untilClock ? ["--until", opts.untilClock] : opts.forDuration ? ["--for", opts.forDuration] : []),
+    ...(opts.maxDecisions !== undefined && opts.maxDecisions !== null ? ["--max-decisions", String(opts.maxDecisions)] : []),
+  ];
+  const res = await defaultRunRemote(ops)(envName, args);
+  if (!res.ok) return { ok: false, error: res.error ?? `远端 ${envName} 签发托管租约失败` };
+  const rawLease = isPlainObj(res.output?.data?.["lease"]) ? res.output!.data!["lease"] as Record<string, unknown> : null;
+  const lease: ActiveDelegationLeaseView | null = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string"
+    ? {
+      leaseId: rawLease["leaseId"],
+      scopeType: rawLease["scopeType"] === "repo" ? "repo" : "global",
+      repo: asStr(rawLease["repo"]),
+      maxDecisions: asNumOrNull(rawLease["maxDecisions"]) ?? 5,
+      usedDecisions: asNumOrNull(rawLease["usedDecisions"]) ?? 0,
+      grantedAt: asStr(rawLease["grantedAt"]) ?? "",
+      expiresAt: rawLease["expiresAt"],
+    }
+    : null;
+  return { ok: true, lease };
+}
+
+export const revokeRemoteDelegationLease = (envName: string, repoRoot?: string | null, ops: RemoteHostOps = {}) =>
+  runRemoteSimpleCmd(envName, ["presence", "online", ...(repoRoot ? ["--repo", "--repo-root", repoRoot] : [])], `远端 ${envName} 撤销托管租约失败`, ops);
+
+export async function testRemoteDelegationScript(
+  envName: string,
+  script: string | null | undefined,
+  ops: RemoteHostOps = {},
+): Promise<V1DelegationTestScriptResponse> {
+  const args = ["presence", "test-script", ...(script?.trim() ? ["--script", script.trim()] : [])];
+  const res = await defaultRunRemote(ops)(envName, args);
+  const d = res.output?.data;
+  if (!d) return { ok: false, error: res.error ?? `远端 ${envName} 测试脚本失败` };
+  return {
+    ok: d["ok"] === true,
+    ...(typeof d["script"] === "string" ? { script: d["script"] } : {}),
+    ...(d["state"] === "online" || d["state"] === "resting" || d["state"] === "default" ? { state: d["state"] } : {}),
+    ...(typeof d["reason"] === "string" || d["reason"] === null ? { reason: d["reason"] as string | null } : {}),
+    ...(typeof d["error"] === "string" ? { error: d["error"] } : {}),
+    ...(typeof d["durationMs"] === "number" ? { durationMs: d["durationMs"] } : {}),
+  };
+}
+
+export async function reviewRemoteDelegationDecision(
+  envName: string,
+  caseId: string,
+  action: "accept" | "rollback",
+  ops: RemoteHostOps = {},
+): Promise<{ readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean }> {
+  const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
+  const res = await defaultRunRemote(ops)(envName, args);
+  const data = isPlainObj(res.output?.data) ? res.output!.data! : null;
+  if (data?.["alreadyRolledBack"] === true) {
+    return { ok: true, alreadyRolledBack: true, message: `决策 ${caseId} 已回滚，跳过重复操作` };
+  }
+  if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false)) {
+    const comp = isPlainObj(data["compensation"]) ? data["compensation"] : null;
+    const summary = typeof comp?.["command"] === "string" && comp["command"].trim()
+      ? comp["command"].trim()
+      : typeof comp?.["summary"] === "string" && comp["summary"].trim()
+        ? comp["summary"].trim()
+        : "需人工执行补偿动作";
+    const reason = typeof data["reason"] === "string" && data["reason"].trim() ? `（${data["reason"].trim()}）` : "";
+    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? `；完成后运行 ${data["nextCommand"].trim()}` : "";
+    return { ok: false, manualRequired: true, error: `需人工执行回滚${reason}：${summary}${nextCmd}` };
+  }
+  if (res.ok && (action === "accept" || data?.["executed"] === true)) {
+    return { ok: true, message: action === "accept" ? `已确认采纳 ${caseId}` : `已执行补偿回滚 ${caseId}` };
+  }
+  return { ok: false, error: res.error ?? `远端 ${envName} 提交决策反馈失败` };
 }
 
 export async function loadRemoteQuotas(

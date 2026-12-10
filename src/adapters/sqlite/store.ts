@@ -4,8 +4,9 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeWorktreePath } from "../fs/path.js";
 import type {
-  CaseFilter, CaseKind, CaseRecord, CaseRole, CaseStatus, FindingRecord, FindingSeverity,
-  FindingStatus, RoundRecord, RoundTrigger, StorePort,
+  CaseFilter, CaseKind, CaseRecord, CaseRole, CaseStatus, DelegationDecisionRecord, DelegationLeaseRecord,
+  DelegationLeaseScope, DelegationReviewStatus, FindingRecord, FindingSeverity, FindingStatus, RoundRecord,
+  RoundTrigger, StorePort,
 } from "../../ports/store.js";
 
 export const defaultV1StateDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
@@ -32,8 +33,32 @@ CREATE TABLE IF NOT EXISTS findings (
   status TEXT NOT NULL, dispute TEXT, ruling_reason TEXT, PRIMARY KEY (case_id, finding_id)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS delegation_leases (
+  lease_id TEXT PRIMARY KEY,
+  scope_type TEXT NOT NULL CHECK (scope_type IN ('repo', 'global')),
+  repo TEXT,
+  max_decisions INTEGER NOT NULL,
+  used_decisions INTEGER NOT NULL DEFAULT 0,
+  granted_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS delegation_decisions (
+  case_id TEXT PRIMARY KEY REFERENCES cases(case_id),
+  lease_id TEXT REFERENCES delegation_leases(lease_id),
+  route TEXT NOT NULL,
+  option_id TEXT,
+  confidence TEXT,
+  rationale TEXT,
+  compensation_json TEXT,
+  review_status TEXT NOT NULL DEFAULT 'pending' CHECK (review_status IN ('pending', 'accepted', 'rolled_back')),
+  reviewed_at TEXT,
+  created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_cases_repo_branch ON cases(repo, branch, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_rounds_head_sha ON rounds(head_sha);`;
+CREATE INDEX IF NOT EXISTS idx_rounds_head_sha ON rounds(head_sha);
+CREATE INDEX IF NOT EXISTS idx_leases_active ON delegation_leases(revoked_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_decisions_review ON delegation_decisions(review_status, created_at DESC);`;
 
 type RowObj = Record<string, unknown>;
 const optStr = (r: RowObj, k: string): string | null => (r[k] == null ? null : String(r[k]));
@@ -60,6 +85,19 @@ const mapFindingRow = (r: RowObj): FindingRecord => ({
   severity: r["severity"] as FindingSeverity, file: optStr(r, "file"), line: optNum(r, "line"), claim: String(r["claim"]),
   acceptanceCriteria: optStr(r, "acceptance_criteria"), status: r["status"] as FindingStatus,
   dispute: optStr(r, "dispute"), rulingReason: optStr(r, "ruling_reason"),
+});
+
+const mapLeaseRow = (r: RowObj): DelegationLeaseRecord => ({
+  leaseId: String(r["lease_id"]), scopeType: r["scope_type"] as DelegationLeaseScope, repo: optStr(r, "repo"),
+  maxDecisions: Number(r["max_decisions"]), usedDecisions: Number(r["used_decisions"]),
+  grantedAt: String(r["granted_at"]), expiresAt: String(r["expires_at"]), revokedAt: optStr(r, "revoked_at"),
+});
+
+const mapDecisionRow = (r: RowObj): DelegationDecisionRecord => ({
+  caseId: String(r["case_id"]), leaseId: optStr(r, "lease_id"), route: String(r["route"]),
+  optionId: optStr(r, "option_id"), confidence: optStr(r, "confidence"), rationale: optStr(r, "rationale"),
+  compensationJson: optStr(r, "compensation_json"), reviewStatus: r["review_status"] as DelegationReviewStatus,
+  reviewedAt: optStr(r, "reviewed_at"), createdAt: String(r["created_at"]),
 });
 
 export class SqliteV1Store implements StorePort {
@@ -150,6 +188,112 @@ export class SqliteV1Store implements StorePort {
 
   getSetting(key: string): string | null { const row = this.getRow("SELECT value FROM settings WHERE key = ?", key); return typeof row?.["value"] === "string" ? row["value"] : null; }
   setSetting(key: string, value: string): void { this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value); }
+  grantDelegationLease(r: DelegationLeaseRecord): void {
+    this.db.prepare(
+      "INSERT INTO delegation_leases (lease_id, scope_type, repo, max_decisions, used_decisions, granted_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(lease_id) DO UPDATE SET scope_type=excluded.scope_type, repo=excluded.repo, max_decisions=excluded.max_decisions, used_decisions=excluded.used_decisions, expires_at=excluded.expires_at, revoked_at=excluded.revoked_at",
+    ).run(r.leaseId, r.scopeType, r.repo, r.maxDecisions, r.usedDecisions, r.grantedAt, r.expiresAt, r.revokedAt);
+  }
+
+  getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null {
+    const rows = this.allRows(
+      "SELECT * FROM delegation_leases WHERE revoked_at IS NULL AND expires_at > ? ORDER BY granted_at DESC, rowid DESC",
+      nowIso,
+    ).map(mapLeaseRow);
+    if (repo) {
+      const repoMatch = rows.find((l) => l.scopeType === "repo" && l.repo === repo);
+      if (repoMatch) return repoMatch;
+    }
+    return rows.find((l) => l.scopeType === "global") ?? (!repo ? (rows[0] ?? null) : null);
+  }
+
+  revokeActiveDelegationLeases(nowIso: string, repo?: string | null): number {
+    const stmt = repo
+      ? this.db.prepare("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ? AND (scope_type = 'global' OR repo = ?)")
+      : this.db.prepare("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?");
+    const res = repo ? stmt.run(nowIso, nowIso, repo) : stmt.run(nowIso, nowIso);
+    return Number(res.changes ?? 0);
+  }
+
+  incrementDelegationLeaseUsed(leaseId: string): DelegationLeaseRecord | null {
+    this.db.prepare("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ?").run(leaseId);
+    const row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId);
+    return row ? mapLeaseRow(row) : null;
+  }
+
+  settleDelegatedDecisionAtomically(input: {
+    readonly leaseId: string | null;
+    readonly nowIso: string;
+    readonly caseRecord: CaseRecord;
+    readonly decisionRecord: DelegationDecisionRecord;
+  }): { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.getSetting("paused") === "1") {
+        this.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+        this.db.exec("COMMIT");
+        return { settled: false, reason: "owlgate dispatches were paused before decision settlement." };
+      }
+      let lease: DelegationLeaseRecord | null = null;
+      if (input.leaseId) {
+        const res = this.db.prepare(
+          "UPDATE delegation_leases SET used_decisions = used_decisions + 1 " +
+          "WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions",
+        ).run(input.leaseId, input.nowIso);
+        if (Number(res.changes ?? 0) !== 1) {
+          const curRow = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
+          const cur = curRow ? mapLeaseRow(curRow) : null;
+          const reason = !cur
+            ? `Delegation lease "${input.leaseId}" no longer exists.`
+            : cur.revokedAt !== null
+              ? `Delegation lease "${input.leaseId}" was revoked before Oracle returned.`
+              : cur.expiresAt <= input.nowIso
+                ? `Delegation lease "${input.leaseId}" expired before Oracle returned.`
+                : `Delegation lease "${input.leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.`;
+          this.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+          this.db.exec("COMMIT");
+          return { settled: false, reason };
+        }
+        const row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
+        lease = row ? mapLeaseRow(row) : null;
+      }
+      this.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso });
+      this.upsertDelegationDecision(input.decisionRecord);
+      this.db.exec("COMMIT");
+      return { settled: true, lease };
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch {}
+      throw err;
+    }
+  }
+
+  upsertDelegationDecision(r: DelegationDecisionRecord): void {
+    this.db.prepare(
+      "INSERT INTO delegation_decisions (case_id, lease_id, route, option_id, confidence, rationale, compensation_json, review_status, reviewed_at, created_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(case_id) DO UPDATE SET lease_id=excluded.lease_id, route=excluded.route, option_id=excluded.option_id, " +
+      "confidence=excluded.confidence, rationale=excluded.rationale, compensation_json=excluded.compensation_json, review_status=excluded.review_status, reviewed_at=excluded.reviewed_at",
+    ).run(r.caseId, r.leaseId, r.route, r.optionId, r.confidence, r.rationale, r.compensationJson, r.reviewStatus, r.reviewedAt, r.createdAt);
+  }
+
+  getDelegationDecision(caseId: string): DelegationDecisionRecord | null {
+    const row = this.getRow("SELECT * FROM delegation_decisions WHERE case_id = ?", caseId);
+    return row ? mapDecisionRow(row) : null;
+  }
+
+  listDelegationDecisions(filter: { readonly sinceIso?: string; readonly reviewStatus?: DelegationReviewStatus; readonly limit?: number } = {}): readonly DelegationDecisionRecord[] {
+    const clauses: string[] = [], params: string[] = [];
+    if (filter.sinceIso) { clauses.push("created_at >= ?"); params.push(filter.sinceIso); }
+    if (filter.reviewStatus) { clauses.push("review_status = ?"); params.push(filter.reviewStatus); }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = filter.limit ? `LIMIT ${Math.max(1, Math.floor(filter.limit))}` : "";
+    return this.allRows(`SELECT * FROM delegation_decisions ${where} ORDER BY created_at DESC, rowid DESC ${limit}`, ...params).map(mapDecisionRow);
+  }
+
+  updateDelegationDecisionReview(caseId: string, status: DelegationReviewStatus, reviewedAt: string): DelegationDecisionRecord | null {
+    this.db.prepare("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?").run(status, reviewedAt, caseId);
+    return this.getDelegationDecision(caseId);
+  }
+
   deleteSetting(key: string): void { this.db.prepare("DELETE FROM settings WHERE key = ?").run(key); }
   listSettingsByPrefix(prefix: string): readonly { readonly key: string; readonly value: string }[] {
     const escaped = prefix.replace(/[\\%_]/g, "\\$&");

@@ -2,10 +2,12 @@ import {
   Badge, Box, Button, Code, Collapsible, List, ListItem, RelativeTime, Row, Separator, Skeleton, Spinner, Stack, Text,
 } from "orca";
 import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
+import type { DelegationDecisionRecord } from "../../../ports/store.js";
 import type {
   FindingView, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, PolicyTestView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
 } from "../v1-panel-service.js";
 import { normalizeWorktreePath } from "../worktree-path.js";
+import { parseCompensationSummary } from "./delegation.js";
 import {
   computeTodayTotals, findingSeverityLabel, findingSeverityTone, findingStatusInfo, formatCompactStepPill,
   formatDurationCompact, formatStepAgentModel, formatStepResultSnippet, formatTokensCompact, formatTotalsInline,
@@ -30,6 +32,8 @@ export interface TimelineViewProps {
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
   readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
   readonly onOpenPolicySettings?: () => void;
+  readonly reviewingCaseId?: string | null;
+  readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }
 
 const SCOPE_TABS: readonly (readonly [TimelineScope, string])[] = [["worktree", "worktree"], ["project", "项目"], ["host", "机器"]];
@@ -135,11 +139,14 @@ function resolveProjectKeyForPipeline(p: Pick<WorktreePipelineView, "worktreePat
   return { key: wtNorm || leaf, name: leaf };
 }
 
-function StepDetailBox({ step, worktreePath, findings, jumpingStepKey, onJumpStep, onOpenFile }: {
+function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, onJumpStep, onOpenFile, onReviewDecision }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
+  readonly decision?: DelegationDecisionRecord | null;
+  readonly reviewingCaseId?: string | null;
   readonly jumpingStepKey?: string | null;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
   readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
+  readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }) {
   const byId = new Map<string, FindingView>();
   for (const f of findings) if (f.caseId ? f.caseId === step.caseId : !byId.has(f.id)) byId.set(f.id, f);
@@ -210,6 +217,27 @@ function StepDetailBox({ step, worktreePath, findings, jumpingStepKey, onJumpSte
         </Stack>
       ) : null}
       {step.summary && raisedItems.length === 0 && resolvedItems.length === 0 ? <Text size="xs">{step.summary}</Text> : null}
+      {step.kind === "decide" && decision ? (() => {
+        const comp = parseCompensationSummary(decision.compensationJson);
+        return (
+          <Stack gap="xs">
+            {decision.rationale && decision.rationale !== step.summary ? <Text size="xs" muted>{decision.rationale}</Text> : null}
+            {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : null}
+            {decision.reviewStatus === "accepted" ? <Text size="xs" tone="success">已确认采纳</Text>
+              : decision.reviewStatus === "rolled_back" ? <Text size="xs" tone="warning">已推翻并回滚</Text>
+                : onReviewDecision ? (
+                  <HRow wrap>
+                    <Button variant="outline" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(decision.caseId, "accept")}>
+                      {reviewingCaseId === decision.caseId ? "提交中…" : "确认采纳"}
+                    </Button>
+                    <Button variant="outline" tone="danger" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(decision.caseId, "rollback")}>
+                      推翻并回滚
+                    </Button>
+                  </HRow>
+                ) : null}
+          </Stack>
+        );
+      })() : null}
       <HRow>
         {jumpingStepKey === step.key ? (
           <>
@@ -229,7 +257,7 @@ function StepDetailBox({ step, worktreePath, findings, jumpingStepKey, onJumpSte
 export function TimelineView({
   snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
   expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, lastSuccessClock, emptyPreview,
-  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile,
+  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, reviewingCaseId = null, onReviewDecision,
 }: TimelineViewProps) {
   if (!snap) {
     const showWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.displayName);
@@ -246,6 +274,8 @@ export function TimelineView({
 
   const hostMatchesActiveWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.path);
   const pipelines = snap.pipelines ?? [], repos = snap.repos ?? [];
+  const pendingDecisions = snap.delegation?.pendingDecisions ?? [];
+  const decisionByCaseId = new Map<string, DelegationDecisionRecord>(pendingDecisions.map((d) => [d.caseId, d]));
   const targetWorktreePath = selectedWorktreePath || (hostMatchesActiveWt ? activeWt!.path : (pipelines[0]?.worktreePath ?? null));
   const targetNorm = normalizeWorktreePath(targetWorktreePath);
   const currentPipeline = targetNorm ? (pipelines.find((p) => normalizeWorktreePath(p.worktreePath) === targetNorm) ?? null) : null;
@@ -370,7 +400,19 @@ export function TimelineView({
                       </Box>
                     ) : null}
                   </Box>
-                  {isExpanded ? <StepDetailBox step={step} worktreePath={currentPipeline!.worktreePath} findings={currentPipeline!.findings} jumpingStepKey={jumpingStepKey} onJumpStep={onJumpStep} {...(onOpenFile ? { onOpenFile } : {})} /> : null}
+                  {isExpanded ? (
+                    <StepDetailBox
+                      step={step}
+                      worktreePath={currentPipeline!.worktreePath}
+                      findings={currentPipeline!.findings}
+                      decision={decisionByCaseId.get(step.caseId) ?? null}
+                      reviewingCaseId={reviewingCaseId}
+                      jumpingStepKey={jumpingStepKey}
+                      onJumpStep={onJumpStep}
+                      {...(onOpenFile ? { onOpenFile } : {})}
+                      {...(onReviewDecision ? { onReviewDecision } : {})}
+                    />
+                  ) : null}
                 </Stack>
               );
             })}
@@ -444,6 +486,40 @@ export function TimelineView({
           {c.blocked > 0 ? <Badge tone="neutral">{`${c.blocked} 拦截`}</Badge> : null}
           <Badge tone="success">{`${c.pass} 已放行`}</Badge>
         </Row>
+        {pendingDecisions.length > 0 ? (
+          <Stack gap="xs">
+            <Separator />
+            <SplitRow>
+              <Text size="sm" weight="semibold">待审阅托管决策</Text>
+              <Badge tone="warning">{`${pendingDecisions.length} 项`}</Badge>
+            </SplitRow>
+            {pendingDecisions.map((d, idx) => {
+              const comp = parseCompensationSummary(d.compensationJson);
+              return (
+                <Stack key={d.caseId} gap="xs">
+                  {idx > 0 ? <Separator /> : null}
+                  <SplitRow>
+                    <Grow><Text size="xs" weight="semibold" truncate>{d.optionId ? `选 ${d.optionId}` : d.route}</Text></Grow>
+                    <NoShrink><RelTime at={d.createdAt} /></NoShrink>
+                  </SplitRow>
+                  {d.rationale ? <Text size="xs" muted>{d.rationale}</Text> : null}
+                  {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : null}
+                  {onReviewDecision ? (
+                    <HRow wrap>
+                      <Button variant="outline" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(d.caseId, "accept")}>
+                        {reviewingCaseId === d.caseId ? "提交中…" : "确认采纳"}
+                      </Button>
+                      <Button variant="outline" tone="danger" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(d.caseId, "rollback")}>
+                        推翻并回滚
+                      </Button>
+                    </HRow>
+                  ) : null}
+                </Stack>
+              );
+            })}
+            <Separator />
+          </Stack>
+        ) : null}
         {projectGroups.length === 0 ? <Text size="xs" muted>该主机暂无门禁记录。</Text> : (
           <Stack gap="xs">
             {projectGroups.map((grp, gIdx) => {

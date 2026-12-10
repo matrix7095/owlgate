@@ -7,13 +7,19 @@ import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type {
   GuidanceAgentState, GuidanceStatusPayload, HostOptionView, ModelOptionView, PipelineStepView,
   PolicyCandidateView, PolicyFieldSource, PolicySavePatch, PolicySummaryView, PolicyTestView,
-  V1ActionResult, V1ConfigShowResponse, V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
+  V1ActionResult, V1ConfigShowResponse, V1DelegationLeaseActionResult, V1DelegationTestScriptResponse,
+  V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
   V1GuidanceActionResponse, V1GuidanceStatusResponse, V1JumpResult, V1ModelsListResponse,
   V1OpenFileResponse, V1PanelSnapshot, V1PingResult, V1QuotasListResponse, V1WorkspaceHostResponse,
   WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "./v1-panel-service.js";
 import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatTokensCompact } from "./panel/format.js";
+import {
+  DEFAULT_DELEGATION_DRAFT, diffDelegationPatch, formatDelegationSectionSummary, formatRemainingLeaseMs,
+  LEASE_TTL_PRESETS, normalizeDelegationDraft, rebaseDelegationDraft, validateDelegationDraft,
+  type DelegationDraftState, type LeaseTtlPresetId,
+} from "./panel/delegation.js";
 import {
   buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
   formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
@@ -60,6 +66,7 @@ interface DraftState {
   readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
   readonly arbitrateAfter: string; readonly maxRounds: string; readonly rotateRounds: string; readonly rotateTokens: string;
   readonly quota: QuotaDraftMap;
+  readonly delegation: DelegationDraftState;
   readonly oracle: readonly CandidateDraft[]; readonly reviewer: readonly CandidateDraft[];
 }
 interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string; }
@@ -114,7 +121,7 @@ const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; read
 const EMPTY_DRAFT: DraftState = {
   dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
-  arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", quota: {}, oracle: [], reviewer: [],
+  arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", quota: {}, delegation: DEFAULT_DELEGATION_DRAFT, oracle: [], reviewer: [],
 };
 const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 const PLACEHOLDER_REPO_POLICY: PolicySummaryView = {
@@ -149,6 +156,21 @@ const staleClockTickAtom = atom<number>(0);
 const lastFetchErrorAtom = atom<string | null>(null);
 const pendingActionAtom = atom<string | null>(null);
 const jumpingStepKeyAtom = atom<string | null>(null);
+const reviewingCaseIdAtom = atom<string | null>(null);
+const leaseDrawerOpenAtom = atom<boolean>(false);
+const leaseTtlPresetAtom = atom<LeaseTtlPresetId>("4h");
+const leaseScopeAtom = atom<"repo" | "global">("repo");
+const leaseSyncRemoteAtom = atom<boolean>(false);
+interface ScriptTestState {
+  readonly testing: boolean;
+  readonly script: string;
+  readonly ok: boolean | null;
+  readonly state?: "online" | "resting" | "default";
+  readonly reason?: string | null;
+  readonly error?: string | null;
+}
+const IDLE_SCRIPT_TEST: ScriptTestState = { testing: false, script: "", ok: null };
+const scriptTestStateAtom = atom<ScriptTestState>(IDLE_SCRIPT_TEST);
 const guidanceBusyAtom = atom<string | null>(null);
 const pingingAtom = atom<boolean>(false);
 const checkingUpdateAtom = atom<boolean>(false);
@@ -206,7 +228,6 @@ const quotasCache = mkCache(quotasCacheAtom, PANEL_HOST_CACHE_MAX);
 const mkSwitchTrack = <T,>(): SwitchTrack<T> => ({
   reqSeq: new Map(), confirmedSeq: new Map(), rollback: new Map(), optimistic: new Map(),
 });
-const presenceTrack = mkSwitchTrack<"online" | "resting">();
 const pauseTrack = mkSwitchTrack<boolean>();
 const worktreeBadgeTrack = mkSwitchTrack<WorktreeBadgeConfig>();
 const DEFAULT_BADGE_CFG: WorktreeBadgeConfig = { enabled: true, style: "emoji" };
@@ -438,12 +459,16 @@ function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): Polic
   const mergedQuotaAgents = base.quota?.agents || next.quota?.agents
     ? { ...(base.quota?.agents ?? {}), ...(next.quota?.agents ?? {}) }
     : undefined;
+  const mergedDelegation = base.delegation || next.delegation
+    ? { ...(base.delegation ?? {}), ...(next.delegation ?? {}) }
+    : undefined;
   return {
     ...base,
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
     ...(mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}),
+    ...(mergedDelegation ? { delegation: mergedDelegation } : {}),
   };
 }
 
@@ -456,7 +481,7 @@ function omitSubKeys(src: Record<string, unknown> | undefined, sup: Record<strin
 
 function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): PolicySavePatch {
   const out: Record<string, unknown> = {};
-  for (const key of ["cross_family", "roles", "review"] as const) {
+  for (const key of ["cross_family", "roles", "review", "delegation"] as const) {
     const rem = omitSubKeys(failed[key] as Record<string, unknown> | undefined, supersededBy[key] as Record<string, unknown> | undefined);
     if (rem) out[key] = rem;
   }
@@ -482,6 +507,7 @@ function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: 
     arbitrateAfter: String(pol.review?.arbitrate_after ?? 3), maxRounds: String(pol.review?.max_rounds ?? 6),
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
     quota: normalizeQuotaMap(pol.quota?.agents),
+    delegation: normalizeDelegationDraft(pol.delegation),
     oracle: normCandidates(pol.oracleCandidates ?? [], "xhigh"), reviewer: normCandidates(pol.reviewerCandidates ?? [], "high"),
   };
 }
@@ -498,6 +524,7 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
     reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
     arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
     rotateTokens: pick("rotateTokens"), quota: rebaseQuotaMap(curDraft.quota, oldBase?.quota ?? null, nextBase.quota),
+    delegation: rebaseDelegationDraft(curDraft.delegation, oldBase?.delegation ?? null, nextBase.delegation),
     oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
@@ -556,17 +583,29 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
       ...(patch.roles?.oracle !== undefined ? ["roles.oracle"] : []),
       ...Object.keys(patch.review ?? {}).map((k) => `review.${k}`),
       ...Object.keys(patch.quota?.agents ?? {}).map((ag) => `quota.agents.${ag}`),
+      ...Object.keys(patch.delegation ?? {}).map((k) => `delegation.${k}`),
     ];
     for (const k of keys) fieldSources[k] = targetSource;
   }
   const nextQuotaAgents = patch.quota?.agents
     ? { ...(base.quota?.agents ?? {}), ...patch.quota.agents }
     : base.quota?.agents;
+  const nextDelegation = patch.delegation
+    ? {
+        enabled: patch.delegation.enabled ?? base.delegation?.enabled ?? true,
+        quiet_window: patch.delegation.quiet_window !== undefined ? patch.delegation.quiet_window : (base.delegation?.quiet_window ?? null),
+        script: patch.delegation.script !== undefined ? patch.delegation.script : (base.delegation?.script ?? null),
+        default_lease_ttl: patch.delegation.default_lease_ttl ?? base.delegation?.default_lease_ttl ?? "8h",
+        max_decisions_per_lease: patch.delegation.max_decisions_per_lease ?? base.delegation?.max_decisions_per_lease ?? 5,
+        allowed_paths: patch.delegation.allowed_paths !== undefined ? patch.delegation.allowed_paths : (base.delegation?.allowed_paths ?? null),
+      }
+    : base.delegation;
   return {
     ...base, source: scope === "repo" ? "repo" : base.source === "default" ? "global" : base.source,
     crossFamily: { reviewer: normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily?.reviewer), oracle: normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily?.oracle) },
     review: { ...base.review, ...(patch.review ?? {}) },
     ...(nextQuotaAgents ? { quota: { agents: nextQuotaAgents } } : {}),
+    ...(nextDelegation ? { delegation: nextDelegation } : {}),
     oracleCandidates: patch.roles?.oracle ? normCandidates(patch.roles.oracle, "xhigh") : base.oracleCandidates,
     reviewerCandidates: patch.roles?.reviewer ? normCandidates(patch.roles.reviewer, "high") : base.reviewerCandidates,
     ...(Object.keys(fieldSources).length > 0 ? { fieldSources } : {}),
@@ -677,13 +716,12 @@ function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly
   const optRepoPol = next.repoRoot ? configOptimisticPolicyByLane.get(scopedCacheKey(nextHost, next.repoRoot)) : undefined;
   let effectiveNext = next;
   if (fromPush && !isStale && isSnapValid(next)) {
-    const pp = presenceTrack.optimistic.get(nextHost), pu = pauseTrack.optimistic.get(nextHost), pb = worktreeBadgeTrack.optimistic.get(nextHost);
-    if (pp !== undefined) presenceTrack.rollback.set(nextHost, next.presence);
+    const pu = pauseTrack.optimistic.get(nextHost), pb = worktreeBadgeTrack.optimistic.get(nextHost);
     if (pu !== undefined) pauseTrack.rollback.set(nextHost, next.paused);
     if (pb !== undefined) worktreeBadgeTrack.rollback.set(nextHost, next.worktreeBadge ?? DEFAULT_BADGE_CFG);
-    if (pp !== undefined || pu !== undefined || pb !== undefined || optGlobalPol || optRepoPol) {
+    if (pu !== undefined || pb !== undefined || optGlobalPol || optRepoPol) {
       effectiveNext = {
-        ...next, ...(pp !== undefined ? { presence: pp } : {}), ...(pu !== undefined ? { paused: pu } : {}),
+        ...next, ...(pu !== undefined ? { paused: pu } : {}),
         ...(pb !== undefined ? { worktreeBadge: pb } : {}),
         ...(optGlobalPol ? { globalPolicy: optGlobalPol } : {}), ...(optRepoPol ? { policy: optRepoPol } : {}),
       };
@@ -1115,6 +1153,7 @@ async function switchHost(
   set(scopedPolicyAtom, null); set(noticeAtom, null); set(conflictRetryAtom, null); set(lastFetchErrorAtom, null);
   set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null }); set(pickerAtom, CLOSED_PICKER);
   set(expandedStepAtom, null); set(selectedWorktreeAtom, null);
+  set(leaseDrawerOpenAtom, false); set(scriptTestStateAtom, IDLE_SCRIPT_TEST);
   const { hasModels, hasDiag } = hydrateHostSubCaches(target, true);
 
   const panelCachedEntry = hostCache.get(target);
@@ -1275,11 +1314,16 @@ function validateConfigDraft(
     ["rotate_after_rounds", rotateRounds, baseline?.review?.rotate_after_rounds], ["rotate_after_tokens", rotateTokens, baseline?.review?.rotate_after_tokens],
   ] as const) if (!baseline || nv !== pv) revPatch[k] = nv;
   const quotaPatch = diffQuotaPatch(d.quota, baseline ? normalizeQuotaMap(baseline.quota?.agents) : null);
+  const draftScope: "global" | "repo" = d.scope === GLOBAL_SCOPE ? "global" : "repo";
+  const delValid = validateDelegationDraft(d.delegation, draftScope);
+  if (!delValid.ok) return { ok: false, reason: delValid.reason };
+  const delegationPatch = diffDelegationPatch(d.delegation, baseline ? normalizeDelegationDraft(baseline.delegation) : null, draftScope);
   const patch: PolicySavePatch = {
     ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
     ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
     ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
     ...(quotaPatch ? { quota: quotaPatch } : {}),
+    ...(delegationPatch ? { delegation: delegationPatch } : {}),
   };
   return { ok: true, patch, hasChanges: Object.keys(patch).length > 0 };
 }
@@ -1601,12 +1645,17 @@ export default function Panel() {
   const cliUpgradeReady = Boolean(snap && !isRefreshing && read(liveSnapshotAtom) && (snap.cliMissing || (cliIsOutdated && currentHost?.reachable !== false && !currentHost?.stale)));
   const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
 
+  const effectivePresence: "online" | "resting" = snap?.delegation?.supported ? snap.delegation.presence : (snap?.presence ?? "online");
+  const activeLease = snap?.delegation?.activeLease ?? null;
+  const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
     ? { tone: "neutral", text: isLoading ? "连接中" : "—" }
     : snap.cliMissing ? { tone: "danger", text: "未连接" }
       : isStaleSnapshot ? { tone: "warning", text: "已离线" }
         : snap.paused ? { tone: "warning", text: "已暂停" }
-          : snap.presence === "resting" ? { tone: "neutral", text: "托管中" } : { tone: "success", text: "运行中" };
+          : effectivePresence === "resting"
+            ? { tone: "neutral", text: remainingLeaseText ? `托管中 · 剩 ${remainingLeaseText}` : "托管中" }
+            : { tone: "success", text: "运行中" };
 
   const draftCheck = validateConfigDraft(activePol);
   const patchDraft = (update: Partial<DraftState>) => {
@@ -1968,16 +2017,123 @@ export default function Panel() {
       })
       .catch((err) => { if (reqSeq.get(actionHost) === reqId) failRollback(errMsg(err, opts.failText)); });
   };
-  const handleSetPresence = (mode: "online" | "resting") => runOptimisticHostSwitch({
-    method: "v1.presence.set", payload: { mode }, value: mode, track: presenceTrack,
-    readField: (s) => s.presence, patchField: (s, v) => ({ ...s, presence: v }),
-    okText: mode === "resting" ? "已切为休息托管" : "已切回在线模式", failText: "切换托管状态失败",
-  });
   const handleSetPaused = (paused: boolean) => runOptimisticHostSwitch({
     method: "v1.pause.set", payload: { paused }, value: paused, track: pauseTrack,
     readField: (s) => s.paused, patchField: (s, v) => ({ ...s, paused: v }),
     okText: paused ? "已暂停派发" : "已恢复派发", failText: "切换暂停状态失败",
   });
+  const handleTestDelegationScript = async () => {
+    const actionHost = curHost();
+    const curDel = read(draftAtom).delegation;
+    const scriptPath = curDel.script.trim();
+    if (!scriptPath) return;
+    set(scriptTestStateAtom, { testing: true, script: scriptPath, ok: null });
+    try {
+      const res = await plugin.request<V1DelegationTestScriptResponse>(
+        "v1.delegation.testScript",
+        { hostId: actionHost, script: scriptPath, timezone: curDel.timezone.trim() || "Asia/Shanghai" },
+        { timeoutMs: 10_000 },
+      );
+      if (curHost() !== actionHost) return;
+      if (res?.ok) {
+        set(scriptTestStateAtom, {
+          testing: false, script: scriptPath, ok: true,
+          ...(res.state ? { state: res.state } : {}),
+          ...(res.reason !== undefined ? { reason: res.reason } : {}),
+        });
+      } else {
+        set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: res?.error ?? "脚本检测失败" });
+      }
+    } catch (err) {
+      if (curHost() === actionHost) set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: errMsg(err, "脚本检测失败") });
+    }
+  };
+  const handleGrantLease = async () => {
+    const actionHost = curHost();
+    const preset = LEASE_TTL_PRESETS.find((p) => p.id === read(leaseTtlPresetAtom)) ?? LEASE_TTL_PRESETS[1]!;
+    const chosenScope: "repo" | "global" = read(leaseScopeAtom) === "repo" && repoPath ? "repo" : "global";
+    const syncRemoteHosts = read(leaseSyncRemoteAtom);
+    set(pendingActionAtom, "grant-lease");
+    set(noticeAtom, null);
+    try {
+      const res = await plugin.request<V1DelegationLeaseActionResult>(
+        "v1.delegation.grantLease",
+        {
+          hostId: actionHost,
+          ...(repoPath ? { repoRoot: repoPath } : {}),
+          scopeType: chosenScope,
+          ...(preset.forDuration ? { forDuration: preset.forDuration } : {}),
+          ...(preset.untilClock ? { untilClock: preset.untilClock } : {}),
+          ...(syncRemoteHosts ? { syncRemoteHosts: true } : {}),
+        },
+        { timeoutMs: REQ_TIMEOUT_MS },
+      );
+      if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
+      if (res?.snapshot) applySnapshot(res.snapshot, false);
+      if (res?.ok) {
+        set(leaseDrawerOpenAtom, false);
+        if (res.skippedHosts && res.skippedHosts.length > 0) {
+          set(noticeAtom, {
+            tone: "warning",
+            title: `已签发租约，${res.skippedHosts.length} 台远端主机已跳过`,
+            text: res.skippedHosts.map((s) => `${s.label}：${s.reason}`).join("；"),
+          });
+        } else {
+          set(noticeAtom, { tone: "success", text: res.message ?? "已签发托管租约" });
+        }
+      } else {
+        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "签发托管租约失败" });
+      }
+    } catch (err) {
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "签发托管租约失败") });
+    } finally {
+      if (read(pendingActionAtom) === "grant-lease") set(pendingActionAtom, null);
+    }
+  };
+  const handleRevokeLease = async () => {
+    const actionHost = curHost();
+    set(pendingActionAtom, "revoke-lease");
+    set(noticeAtom, null);
+    try {
+      const res = await plugin.request<V1ActionResult>(
+        "v1.delegation.revokeLease",
+        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { timeoutMs: REQ_TIMEOUT_MS },
+      );
+      if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
+      if (res?.snapshot) applySnapshot(res.snapshot, false);
+      set(leaseDrawerOpenAtom, false);
+      set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? "已撤销托管租约，切回在线模式" } : { tone: "danger", text: res?.error ?? res?.message ?? "撤销托管租约失败" });
+    } catch (err) {
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "撤销托管租约失败") });
+    } finally {
+      if (read(pendingActionAtom) === "revoke-lease") set(pendingActionAtom, null);
+    }
+  };
+  const handleReviewDecision = async (caseId: string, action: "accept" | "rollback") => {
+    const actionHost = curHost();
+    set(reviewingCaseIdAtom, caseId);
+    set(noticeAtom, null);
+    try {
+      const res = await plugin.request<V1ActionResult>(
+        "v1.delegation.reviewDecision",
+        { hostId: actionHost, caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { timeoutMs: REQ_TIMEOUT_MS },
+      );
+      if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
+      if (res?.snapshot) applySnapshot(res.snapshot, false);
+      set(noticeAtom, res?.ok
+        ? { tone: "success", text: res.message ?? (action === "accept" ? "已确认采纳该决策" : "已推翻并回滚该决策") }
+        : {
+          tone: (res?.error ?? "").includes("需人工执行") ? "warning" : "danger",
+          text: res?.error ?? res?.message ?? "提交决策反馈失败",
+        });
+    } catch (err) {
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "提交决策反馈失败") });
+    } finally {
+      if (read(reviewingCaseIdAtom) === caseId) set(reviewingCaseIdAtom, null);
+    }
+  };
   const handleSetWorktreeBadge = (patch: { readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle }) => {
     const cur = snap?.worktreeBadge ?? DEFAULT_BADGE_CFG;
     const nextCfg: WorktreeBadgeConfig = {
@@ -2215,11 +2371,12 @@ export default function Panel() {
     });
   }
 
+  const reviewingCaseId = read(reviewingCaseIdAtom);
   const renderTimeline = () => (
     <TimelineView
       snap={snap} isLoading={isLoading} hostId={hostId} hostLabel={hostLabel} scope={requestedScope}
       activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={expandedStepKey}
-      jumpingStepKey={jumpingStepKey} models={models} isStaleSnapshot={isStaleSnapshot}
+      jumpingStepKey={jumpingStepKey} reviewingCaseId={reviewingCaseId} models={models} isStaleSnapshot={isStaleSnapshot}
       lastSuccessClock={snap?.lastSuccessAt ? formatClockTime(snap.lastSuccessAt) : null}
       emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
       onScopeChange={(next) => { set(listScopeAtom, next); set(expandedStepAtom, null); }}
@@ -2228,6 +2385,7 @@ export default function Panel() {
       onJumpStep={handleJumpPipelineStep}
       onOpenFile={(worktreePath, file, line) => void handleOpenFindingFile(worktreePath, file, line)}
       onOpenPolicySettings={() => { set(settingsTabAtom, "review"); handleTabChange("settings"); }}
+      onReviewDecision={(caseId, action) => void handleReviewDecision(caseId, action)}
     />
   );
 
@@ -2610,6 +2768,112 @@ export default function Panel() {
               <Separator />
               {renderCandidateEditor("oracle", "Oracle", "方案 · 决策 · 仲裁", quotaSnapshots)}
               <Separator />
+              {(() => {
+                const scriptTest = read(scriptTestStateAtom);
+                const curScript = draft.delegation.script.trim();
+                const testMatches = curScript.length > 0 && scriptTest.script === curScript;
+                const snapProbe = snap?.delegation?.scriptProbe;
+                const stateLabel = (st: "online" | "resting" | "default" | undefined): string =>
+                  st === "resting" ? "当前托管" : st === "online" ? "当前在线" : "回退默认时段";
+                let scriptStatusText = "未配置时按默认时段判断";
+                let scriptStatusTone: Tone = "neutral";
+                if (curScript) {
+                  if (testMatches && scriptTest.testing) {
+                    scriptStatusText = "正在测试脚本…";
+                  } else if (testMatches && scriptTest.ok === true) {
+                    scriptStatusTone = "success";
+                    scriptStatusText = `脚本正常 · ${stateLabel(scriptTest.state)}${scriptTest.reason ? `（${scriptTest.reason}）` : ""}`;
+                  } else if (testMatches && scriptTest.ok === false) {
+                    scriptStatusTone = "warning";
+                    scriptStatusText = `脚本异常 · ${scriptTest.error ?? "已回退默认时段"}`;
+                  } else if (snapProbe && snapProbe.ok && snapProbe.state) {
+                    scriptStatusTone = "success";
+                    scriptStatusText = `脚本正常 · ${stateLabel(snapProbe.state)}${snapProbe.reason ? `（${snapProbe.reason}）` : ""}`;
+                  } else if (snapProbe && !snapProbe.ok && snapProbe.error) {
+                    scriptStatusTone = "warning";
+                    scriptStatusText = `脚本异常 · ${snapProbe.error}`;
+                  } else {
+                    scriptStatusText = "尚未测试 · 返回 online / resting / default";
+                  }
+                }
+                return (
+                  <Collapsible
+                    title="托管"
+                    description={formatDelegationSectionSummary(draft.delegation, isGlobalScope ? "global" : "repo", snap?.delegation)}
+                    defaultOpen={false}
+                  >
+                    {isGlobalScope ? (
+                      <Stack gap="xs">
+                        <Row gap="xs">
+                          <Box grow minWidth={0}>
+                            <Field label="默认托管时段">
+                              <Input
+                                label="默认托管时段"
+                                labelHidden
+                                value={draft.delegation.quietWindowText}
+                                placeholder="23:00-08:30"
+                                disabled={locked}
+                                onChange={(v: string) => patchDraft({ delegation: { ...read(draftAtom).delegation, quietWindowText: v } })}
+                              />
+                            </Field>
+                          </Box>
+                          <Box grow minWidth={0}>
+                            <Field label="时区">
+                              <Input
+                                label="时区"
+                                labelHidden
+                                value={draft.delegation.timezone}
+                                placeholder="Asia/Shanghai"
+                                disabled={locked}
+                                onChange={(v: string) => patchDraft({ delegation: { ...read(draftAtom).delegation, timezone: v } })}
+                              />
+                            </Field>
+                          </Box>
+                        </Row>
+                        <Stack gap="xs">
+                          <Field label="自定义脚本（可选，覆盖默认时段）">
+                            <Input
+                              label="自定义脚本路径"
+                              labelHidden
+                              value={draft.delegation.script}
+                              placeholder="~/.config/owlgate/probes/holiday-cn.mjs"
+                              disabled={locked}
+                              onChange={(v: string) => {
+                                patchDraft({ delegation: { ...read(draftAtom).delegation, script: v } });
+                                if (read(scriptTestStateAtom).script !== v.trim()) set(scriptTestStateAtom, IDLE_SCRIPT_TEST);
+                              }}
+                            />
+                          </Field>
+                          <SplitRow>
+                            <Grow>
+                              <Text size="xs" tone={scriptStatusTone} muted={scriptStatusTone === "neutral"} truncate>{scriptStatusText}</Text>
+                            </Grow>
+                            <NoShrink>
+                              <Btn v="outline" disabled={locked || !curScript || (testMatches && scriptTest.testing)} onPress={() => void handleTestDelegationScript()}>
+                                {testMatches && scriptTest.testing ? "测试中…" : "测试"}
+                              </Btn>
+                            </NoShrink>
+                          </SplitRow>
+                        </Stack>
+                      </Stack>
+                    ) : (
+                      <Stack gap="xs">
+                        <SplitRow>
+                          <Switch
+                            label="允许本仓库托管"
+                            checked={draft.delegation.enabled}
+                            disabled={locked}
+                            onChange={(c: boolean) => patchDraft({ delegation: { ...read(draftAtom).delegation, enabled: c } })}
+                          />
+                          <NoShrink>{renderSourceBadgeOrReset(["delegation.enabled"], locked)}</NoShrink>
+                        </SplitRow>
+                        <Muted>时段与脚本继承全局设置；关闭后本仓库所有决策转人工。L2 红线（policy/l2-rules.yaml）永不代决。</Muted>
+                      </Stack>
+                    )}
+                  </Collapsible>
+                );
+              })()}
+              <Separator />
               <Collapsible title="额度保底" description={formatQuotaSectionSummary(draft.quota, agentLabel, orderedQuotaAgents)} defaultOpen={false}>
                 <Stack gap="xs">
                   <SplitRow>
@@ -2778,6 +3042,39 @@ export default function Panel() {
       </Box>
       <Box direction="column" gap="sm" grow minHeight={0} scroll="y">{tab === "settings" ? renderSettings() : renderTimeline()}</Box>
       <Box direction="column" gap="xs" shrink={false}>
+        {hostReady && read(leaseDrawerOpenAtom) ? (() => {
+          const leasePreset = read(leaseTtlPresetAtom);
+          const leaseScope = read(leaseScopeAtom);
+          const leaseSyncRemote = read(leaseSyncRemoteAtom);
+          const hasPairedRemotes = hosts.some((h) => h.hostId !== hostId && h.kind === "environment");
+          return (
+            <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
+              <SplitRow>
+                <Text size="xs" weight="semibold">签发托管租约</Text>
+                <GhostIcon icon="close" label="关闭托管抽屉" onPress={() => set(leaseDrawerOpenAtom, false)} />
+              </SplitRow>
+              <HRow wrap>
+                {LEASE_TTL_PRESETS.map((p) => (
+                  <Btn key={p.id} v={leasePreset === p.id ? "solid" : "outline"} tone="neutral" disabled={isBusy} onPress={() => set(leaseTtlPresetAtom, p.id)}>
+                    {p.label}
+                  </Btn>
+                ))}
+              </HRow>
+              <Segmented items={[
+                { id: "repo", label: "仅当前仓库", active: leaseScope === "repo" && Boolean(repoPath), disabled: isBusy || !repoPath, onPress: () => set(leaseScopeAtom, "repo") },
+                { id: "global", label: "当前主机全部仓库", active: leaseScope === "global" || !repoPath, disabled: isBusy, onPress: () => set(leaseScopeAtom, "global") },
+              ]} />
+              {hasPairedRemotes ? (
+                <Switch label="同时下发到已连接远端主机" checked={leaseSyncRemote} disabled={isBusy} onChange={(c: boolean) => set(leaseSyncRemoteAtom, c)} />
+              ) : null}
+              <Muted>到期自动切回在线，L2 红线永不代决</Muted>
+              <HRow>
+                <Btn v="solid" tone="accent" disabled={isBusy} onPress={() => void handleGrantLease()}>{pending === "grant-lease" ? "签发中…" : "签发租约"}</Btn>
+                <Btn v="outline" disabled={isBusy} onPress={() => set(leaseDrawerOpenAtom, false)}>取消</Btn>
+              </HRow>
+            </Box>
+          );
+        })() : null}
         <Separator />
         <SplitRow>
           <Grow>
@@ -2800,15 +3097,31 @@ export default function Panel() {
           {hostReady ? (
             <NoShrink>
               <HRow>
-                <Btn
-                  v={snap?.presence === "resting" ? "solid" : "outline"}
-                  tone={snap?.presence === "resting" ? "accent" : "neutral"}
-                  tip={snap?.presence === "resting" ? "休息托管中，点击切回在线" : "开启休息托管"}
-                  disabled={isBusy}
-                  onPress={() => handleSetPresence(snap?.presence === "resting" ? "online" : "resting")}
-                >
-                  {snap?.presence === "resting" ? "托管中" : "托管"}
-                </Btn>
+                {effectivePresence === "resting" ? (
+                  <Btn
+                    v="solid"
+                    tone="accent"
+                    tip={activeLease ? "托管租约生效中，点击撤销并切回在线" : "托管中，点击切回在线"}
+                    disabled={isBusy}
+                    onPress={() => void handleRevokeLease()}
+                  >
+                    {pending === "revoke-lease" ? "撤销中…" : activeLease ? "撤销租约" : "切回在线"}
+                  </Btn>
+                ) : (
+                  <Btn
+                    v={read(leaseDrawerOpenAtom) ? "ghost" : "outline"}
+                    tone="neutral"
+                    tip="签发带过期时间的托管租约"
+                    disabled={isBusy}
+                    onPress={() => {
+                      const next = !read(leaseDrawerOpenAtom);
+                      if (next) set(leaseScopeAtom, repoPath ? "repo" : "global");
+                      set(leaseDrawerOpenAtom, next);
+                    }}
+                  >
+                    托管
+                  </Btn>
+                )}
                 <IconButton
                   icon={snap?.paused ? "play" : "pause"}
                   label={snap?.paused ? "恢复派发" : "暂停派发"}

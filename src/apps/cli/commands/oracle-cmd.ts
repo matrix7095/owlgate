@@ -4,10 +4,12 @@ import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { CliOutput, OracleConclusion, OwlGatePolicy } from "../../../contracts/index.js";
 import { formatReviewStatusDescription, OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
+import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
-import { loadPolicy } from "../../../adapters/fs/policy.js";
+import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { resolveRepoRoot, runGit, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec, computePlanSectionDiff,
   enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria,
@@ -15,6 +17,7 @@ import {
 } from "../../../kernel/oracle-roles.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop } from "../../../kernel/review-loop.js";
+import type { RiskChangeType } from "../../../kernel/risk.js";
 import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import { filterGeneratedUnifiedDiff } from "../../../kernel/roles.js";
@@ -22,6 +25,7 @@ import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
+import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
@@ -295,11 +299,47 @@ export async function runOracleArbitration(input: {
   };
 }
 
-function parseOptionsFile(filePath: string): { readonly question: string; readonly context?: string; readonly options: readonly DecisionOptionInput[] } | null {
-  const parsed = parseYaml(readFileSync(filePath, "utf8")) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+const VALID_CHANGE_TYPES = new Set<RiskChangeType>(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]);
+
+type ParsedOptionsResult =
+  | {
+    readonly ok: true;
+    readonly question: string; readonly context?: string; readonly options: readonly DecisionOptionInput[];
+    readonly affectedPaths: readonly string[]; readonly commands: readonly string[]; readonly changeTypes: readonly RiskChangeType[];
+  }
+  | { readonly ok: false; readonly code: string; readonly error: string };
+
+function parseStrictStringArrayField(obj: Record<string, unknown>, field: string): { readonly ok: true; readonly values: readonly string[] } | { readonly ok: false; readonly error: string } {
+  const raw = obj[field];
+  if (raw === undefined) return { ok: true, values: [] };
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `Field \`${field}\` must be a YAML list of non-empty strings (got ${typeof raw}).` };
+  }
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (typeof item !== "string" || !item.trim()) {
+      return { ok: false, error: `Field \`${field}[${i}]\` must be a non-empty string.` };
+    }
+    out.push(item.trim());
+  }
+  return { ok: true, values: out };
+}
+
+function parseOptionsFile(filePath: string): ParsedOptionsResult {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(readFileSync(filePath, "utf8")) as unknown;
+  } catch (err) {
+    return { ok: false, code: "INVALID_OPTIONS_FILE", error: `Failed to parse YAML options file: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, code: "INVALID_OPTIONS_FILE", error: "Options file must be a YAML mapping." };
+  }
   const obj = parsed as Record<string, unknown>;
-  if (!Array.isArray(obj["options"])) return null;
+  if (!Array.isArray(obj["options"])) {
+    return { ok: false, code: "INSUFFICIENT_OPTIONS", error: "Oracle L1 decide requires at least 2 distinct options with non-empty `id`." };
+  }
   const options: DecisionOptionInput[] = [], seen = new Set<string>();
   for (const item of obj["options"]) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
@@ -308,8 +348,30 @@ function parseOptionsFile(filePath: string): { readonly question: string; readon
     seen.add(id);
     options.push({ id, ...(typeof o["label"] === "string" ? { label: o["label"] } : {}), ...(typeof o["description"] === "string" ? { description: o["description"] } : {}) });
   }
+  if (options.length < 2) {
+    return { ok: false, code: "INSUFFICIENT_OPTIONS", error: "Oracle L1 decide requires at least 2 distinct options with non-empty `id`." };
+  }
+  const rawPaths = parseStrictStringArrayField(obj, "affected_paths");
+  if (!rawPaths.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: rawPaths.error };
+  const affectedPaths: string[] = [];
+  for (const p of rawPaths.values) {
+    const canon = canonicalizeRepoRelativePath(p);
+    if (!canon.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: `Invalid \`affected_paths\` entry: ${canon.reason}` };
+    affectedPaths.push(canon.path);
+  }
+  const rawCommands = parseStrictStringArrayField(obj, "commands");
+  if (!rawCommands.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: rawCommands.error };
+  const rawTypes = parseStrictStringArrayField(obj, "change_types");
+  if (!rawTypes.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: rawTypes.error };
+  const changeTypes: RiskChangeType[] = [];
+  for (const ct of rawTypes.values) {
+    if (!VALID_CHANGE_TYPES.has(ct as RiskChangeType)) {
+      return { ok: false, code: "INVALID_OPTIONS_METADATA", error: `Invalid \`change_types\` entry "${ct}". Expected one of: ${[...VALID_CHANGE_TYPES].join(", ")}.` };
+    }
+    changeTypes.push(ct as RiskChangeType);
+  }
   const rawQ = typeof obj["question"] === "string" ? obj["question"].trim() : "", rawC = typeof obj["context"] === "string" ? obj["context"].trim() : "";
-  return { question: rawQ || "Select the best reversible option", ...(rawC ? { context: rawC } : {}), options };
+  return { ok: true, question: rawQ || "Select the best reversible option", ...(rawC ? { context: rawC } : {}), options, affectedPaths, commands: rawCommands.values, changeTypes };
 }
 
 async function prepareOracleDispatch(
@@ -456,40 +518,130 @@ export async function handleOracle(
       const optAbs = resolve(ctx.cwd, target);
       if (!existsSync(optAbs)) return errorOutput("oracle decide", "OPTIONS_NOT_FOUND", `Options file not found: ${optAbs}`, 2);
       const parsedOpts = parseOptionsFile(optAbs);
-      if (!parsedOpts || parsedOpts.options.length < 2) return errorOutput("oracle decide", "INSUFFICIENT_OPTIONS", "Oracle L1 decide requires at least 2 distinct options with non-empty `id`.", 2);
-      const presence = store.getSetting("presence") === "resting" ? "resting" : "online";
-      if (presence === "online") {
-        return { exitCode: 3, output: okOutput("oracle decide", { presence, result: "ask_human", reason: "Presence is online; deferring L1 decision to human without invoking Oracle." }).output, plainText: "ask_human (presence=online)\n" };
+      if (!parsedOpts.ok) return errorOutput("oracle decide", parsedOpts.code, parsedOpts.error, 2);
+
+      const loadedPol = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
+      if (!loadedPol.ok) return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPol.error, 2);
+      let l2Rules: ReturnType<typeof loadBundledL2Rules>;
+      try {
+        l2Rules = loadBundledL2Rules(repoRoot);
+      } catch (err) {
+        return errorOutput("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
       }
+      const glob = new PicomatchGlobMatcher(), nowMs = Date.now();
+      const preRoute = await syncAndResolveDelegation({ store, policy: loadedPol.policy, repo, nowMs, ...(ctx.env ? { env: ctx.env } : {}) });
+      const pep = evaluateDelegationPep({
+        policy: loadedPol.policy,
+        affectedPaths: parsedOpts.affectedPaths,
+        commands: parsedOpts.commands,
+        changeTypes: parsedOpts.changeTypes,
+        activeLease: preRoute.activeLease,
+        nowMs,
+      }, l2Rules, glob);
+
+      if (!pep.allowed) {
+        const caseId = `dec-${randomUUID().slice(0, 8)}`, nowIso = new Date(nowMs).toISOString();
+        const blockedCase = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "human", round: 1, planPath: optAbs, createdAt: nowIso, updatedAt: nowIso });
+        store.upsertCase(blockedCase);
+        store.upsertRound({
+          caseId, round: 1, headSha: null, trigger: "manual", ruleIndex: null, reason: pep.reason ?? "PEP blocked",
+          agent: null, model: null, effort: null, family: null, cliVersion: ctx.cliVersion ?? null, promptHash: null,
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ kind: "decide", result: "ESCALATE_HUMAN", rationale: pep.reason, blocked_by: pep.blockedBy, matched_rule_ids: pep.matchedRuleIds }),
+          startedAt: nowIso, endedAt: nowIso,
+        });
+        return {
+          exitCode: 3,
+          output: okOutput("oracle decide", { caseId, presence: preRoute.presence, route: "pep_blocked", result: "ESCALATE_HUMAN", blockedBy: pep.blockedBy, matchedRuleIds: pep.matchedRuleIds, reason: pep.reason }).output,
+          plainText: `ESCALATE_HUMAN (pep_blocked: ${pep.reason})\n`,
+        };
+      }
+
+      if (!preRoute.allowOracleDecide) {
+        return {
+          exitCode: 3,
+          output: okOutput("oracle decide", { presence: preRoute.presence, route: preRoute.route, result: "ask_human", reason: preRoute.reason }).output,
+          plainText: `ask_human (presence=${preRoute.presence}, route=${preRoute.route})\n`,
+        };
+      }
+
       const prep = await prepareOracleDispatch("oracle decide", store, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal);
       if (!prep.ok) return prep.result;
       const { policy, pick, oracleMode } = prep, caseId = `dec-${randomUUID().slice(0, 8)}`;
-      const caseRec = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "running", round: 1, planPath: optAbs });
+      let preBaseSha: string | null = null;
+      try { preBaseSha = runGit(repoRoot, ["rev-parse", "HEAD"]); } catch {}
+      const caseRec = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "running", round: 1, baseSha: preBaseSha, planPath: optAbs });
       const template = loadOracleTemplate(repoRoot, "oracle-decide.md");
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, trigger: "manual",
         reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
-        pick, headSha: null, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: hashPromptTemplate(template),
+        pick, headSha: preBaseSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: hashPromptTemplate(template),
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake,
         validationContext: { kind: "decide", validOptionIds: parsedOpts.options.map((o) => o.id) },
         renderSpec: (conclusionPath, retryErrors) => buildOracleDecideSpec({
           template, caseId, question: parsedOpts.question, ...(parsedOpts.context ? { context: parsedOpts.context } : {}),
-          options: parsedOpts.options, conclusionPath, ...(retryErrors ? { retryErrors } : {}),
+          baseSha: preBaseSha, options: parsedOpts.options, conclusionPath, ...(retryErrors ? { retryErrors } : {}),
         }),
       });
       if (!dispatched.ok) return errorOutput("oracle decide", dispatched.code, dispatched.message, dispatched.exitCode);
 
-      const c = dispatched.conclusion, decided = c.result === "DECIDE", tag = sameFamilySuffix(oracleMode, pick, "tag");
-      store.upsertCase({ ...caseRec, status: decided ? "decided" : "human", updatedAt: new Date().toISOString() });
+      const c = dispatched.conclusion, tag = sameFamilySuffix(oracleMode, pick, "tag");
+      const compCmdHit = c.compensation?.command ? l2Rules.command_patterns.find((r) => new RegExp(r.regex, "i").test(c.compensation!.command!)) : undefined;
+      const forcedEscalate = c.result === "DECIDE" && (c.confidence === "low" || Boolean(compCmdHit));
+      const wantDecided = c.result === "DECIDE" && !forcedEscalate;
+      const endMs = Date.now(), endIso = new Date(endMs).toISOString();
+      let decided = false;
+      let staleAuthReason: string | undefined;
+      if (wantDecided) {
+        const compObj = c.compensation ?? (c.rollback_plan ? { kind: "manual_steps" as const, summary: c.rollback_plan } : null);
+        const settled = store.settleDelegatedDecisionAtomically({
+          leaseId: preRoute.route === "lease" ? (preRoute.activeLease?.leaseId ?? null) : null,
+          nowIso: endIso,
+          caseRecord: caseRec,
+          decisionRecord: {
+            caseId,
+            leaseId: preRoute.route === "lease" ? (preRoute.activeLease?.leaseId ?? null) : null,
+            route: preRoute.route,
+            optionId: c.option_id ?? null,
+            confidence: c.confidence ?? null,
+            rationale: c.rationale ?? null,
+            compensationJson: compObj ? JSON.stringify(compObj) : null,
+            reviewStatus: "pending",
+            reviewedAt: null,
+            createdAt: endIso,
+          },
+        });
+        if (settled.settled) {
+          decided = true;
+        } else {
+          staleAuthReason = settled.reason;
+          syncPresenceMirror(store, endMs, repo);
+        }
+      } else {
+        store.upsertCase({ ...caseRec, status: "human", updatedAt: endIso });
+      }
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: decided ? "clear" : "human", round: 1 }).catch(() => {});
+      const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN";
+      const escReason = staleAuthReason
+        ?? (forcedEscalate
+          ? (compCmdHit ? `Compensation command blocked by ${compCmdHit.id}` : "Oracle confidence is low; forced escalation to human")
+          : undefined);
       return {
         exitCode: decided ? 0 : 3,
         output: okOutput("oracle decide", {
-          caseId, presence, result: c.result, ...(c.option_id ? { option_id: c.option_id } : {}),
-          ...(c.rollback_plan ? { rollback_plan: c.rollback_plan } : {}), ...pickFields(pick),
+          caseId, presence: preRoute.presence, route: preRoute.route, result: effectiveResult,
+          ...(c.option_id && decided ? { option_id: c.option_id } : {}),
+          ...(c.confidence ? { confidence: c.confidence } : {}),
+          ...(c.rationale ? { rationale: c.rationale } : {}),
+          ...(c.rollback_plan ? { rollback_plan: c.rollback_plan } : {}),
+          ...(c.compensation ? { compensation: c.compensation } : {}),
+          ...(escReason ? { reason: escReason } : {}),
+          ...pickFields(pick),
         }).output,
-        plainText: decided ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model}${tag})\nrollback_plan: ${c.rollback_plan}\n` : `ESCALATE_HUMAN (${caseId}${tag})\n`,
+        plainText: decided
+          ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model}${tag})\nrollback_plan: ${c.rollback_plan ?? c.compensation?.summary ?? ""}\ncommit_trailer: OwlGate-Decision: ${caseId}\n`
+          : `ESCALATE_HUMAN (${caseId}${tag})${escReason ? ` — ${escReason}` : ""}\n`,
       };
     }
 
@@ -530,15 +682,6 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
     return okOutput("dispute", { ...baseData, arbitrationTriggered: false });
   } finally { store.close(); }
 }
-
-export const handleV1Presence = (args: ParsedArgs, ctx: CliRuntimeContext): { readonly exitCode: number; readonly output: CliOutput } =>
-  withV1Store(ctx, (store) => {
-    const mode = args.positionals[1] === "set" ? args.positionals[2] : args.positionals[1];
-    if (!mode || mode === "show" || mode === "status") return okOutput("presence", { presence: store.getSetting("presence") === "resting" ? "resting" : "online" });
-    if (mode !== "online" && mode !== "resting") return errorOutput("presence", "INVALID_PRESENCE", "Usage: owlgate presence online|resting", 2);
-    store.setSetting("presence", mode);
-    return okOutput("presence", { presence: mode });
-  });
 
 export const handleV1PauseResume = (action: "pause" | "resume", ctx: CliRuntimeContext): { readonly exitCode: number; readonly output: CliOutput } =>
   withV1Store(ctx, (store) => {

@@ -8,6 +8,7 @@ import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolve
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -68,11 +69,16 @@ export function handleV1Status(
     }
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
-    let resolvedRepoRoot: string | null = null, repoFilter: string | null = null;
+    let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
     try {
       resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
-      if (!includeAll) repoFilter = parseRepoSlugFromUrl(resolveOriginUrl(resolvedRepoRoot), resolvePrimaryRepoName(resolvedRepoRoot));
-    } catch { resolvedRepoRoot = null; repoFilter = null; }
+      const originUrl = resolveOriginUrl(resolvedRepoRoot);
+      const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRepoRoot));
+      if (!includeAll) repoFilter = slug;
+      if (originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) {
+        verifiedOriginRepo = slug;
+      }
+    } catch { resolvedRepoRoot = null; repoFilter = null; verifiedOriginRepo = null; }
 
     const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
@@ -111,21 +117,29 @@ export function handleV1Status(
       }
     }
 
-    const presence = store.getSetting("presence") === "resting" ? "resting" : "online", paused = store.getSetting("paused") === "1";
+    const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (allCases[0]?.worktreePath ?? null) : null);
+    const loadedForDelegation = targetRootForPolicy
+      ? loadPolicy(targetRootForPolicy, ctx.env ? { env: ctx.env } : undefined)
+      : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });
+    const delegation = syncAndResolveDelegationSync({
+      store,
+      policy: loadedForDelegation.ok ? loadedForDelegation.policy : null,
+      repo: repoFilter,
+      ...(ctx.env ? { env: ctx.env } : {}),
+    });
+    const presence = delegation.presence, paused = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
     let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;
     if (includePolicy) {
-      const targetRoot = resolvedRepoRoot ?? (!requestedRepoRoot ? (allCases[0]?.worktreePath ?? null) : null);
-      const loaded = targetRoot ? loadPolicy(targetRoot, ctx.env ? { env: ctx.env } : undefined) : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });
-      policyPayload = loaded.ok
-        ? { ok: true, source: loaded.source, path: loaded.path, layers: loaded.layers, fieldSources: loaded.fieldSources, hashes: loaded.hashes, ...(loaded.warnings.length ? { warnings: loaded.warnings } : {}), policy: loaded.policy }
-        : { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
+      policyPayload = loadedForDelegation.ok
+        ? { ok: true, source: loadedForDelegation.source, path: loadedForDelegation.path, layers: loadedForDelegation.layers, fieldSources: loadedForDelegation.fieldSources, hashes: loadedForDelegation.hashes, ...(loadedForDelegation.warnings.length ? { warnings: loadedForDelegation.warnings } : {}), policy: loadedForDelegation.policy }
+        : { ok: false, source: loadedForDelegation.source, path: loadedForDelegation.path, error: loadedForDelegation.error };
       const gp = resolveGlobalPolicyPath(ctx.env);
-      if (gp) globalPolicyPayload = buildGlobalPolicyPayload(gp, targetRoot);
+      if (gp) globalPolicyPayload = buildGlobalPolicyPayload(gp, targetRootForPolicy);
     }
 
     const lines = [
-      `OwlGate status (${repoFilter ?? "all repos"}) | presence=${presence} | paused=${paused}`, "", `Reviewer (${reviewers.length}):`,
+      `OwlGate status (${repoFilter ?? "all repos"}) | presence=${presence} (${delegation.route}) | paused=${paused}`, "", `Reviewer (${reviewers.length}):`,
       ...(reviewers.length ? reviewers.map((r) => `  - ${(r["branch"] as string | null) ?? "-"} [${r["status"]}${r["sameFamily"] ? ", 同家族" : ""}] r${r["round"]} ${(r["model"] as string | null) ?? "-"} (${r["caseId"]})`) : ["  (none)"]),
       "", `Oracle (${oracles.length}):`,
       ...(oracles.length ? oracles.map((o) => `  - [${o["kind"]}] ${(o["planPath"] as string | null) ?? (o["branch"] as string | null) ?? o["caseId"]} -> ${o["status"]} ${(o["model"] as string | null) ?? "-"} (${o["caseId"]})`) : ["  (none)"]),
@@ -135,7 +149,7 @@ export function handleV1Status(
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
       ...okOutput("status", {
-        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, repoRoot: resolvedRepoRoot, presence, paused, worktreeBadge,
+        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
@@ -201,11 +215,23 @@ export function handleV1Report(
       };
     });
 
+    const delegationDecisions = store.listDelegationDecisions({ sinceIso, limit: 100 }).map((d) => {
+      const c = store.getCase(d.caseId);
+      let compensation: Record<string, unknown> | null = null;
+      if (d.compensationJson) try { compensation = JSON.parse(d.compensationJson) as Record<string, unknown>; } catch {}
+      return {
+        caseId: d.caseId, repo: c?.repo ?? null, branch: c?.branch ?? null, route: d.route, optionId: d.optionId,
+        confidence: d.confidence, rationale: d.rationale, compensation, reviewStatus: d.reviewStatus,
+        reviewedAt: d.reviewedAt, createdAt: d.createdAt,
+      };
+    });
+
     const summary = {
       since: sinceIso, totalCases: cases.length,
       reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount },
       planCoverage: reviewPlanCoverage,
       oracles: { total: oracles.length, plans: oracles.filter((c) => c.kind === "plan").length, decisions: oracles.filter((c) => c.kind === "decide").length, arbitrations: oracles.filter((c) => c.kind === "arbitrate").length },
+      delegationDecisions,
       humanNeeded: humanNeeded.map((c) => ({ caseId: c.caseId, role: c.role, kind: c.kind, branch: c.branch, updatedAt: c.updatedAt })),
       skips: skipDetails, oracleItems: oracleSummary,
     };
@@ -215,6 +241,17 @@ export function handleV1Report(
       `- Reviewer: 共 ${reviews.length} 次（PASS ${passed.length} / BLOCK ${blocked.length} / 跳过 ${skipped.length} / 篡改 ${tampered.length} / 同家族降级 ${sameFamilyCases.length}）`,
       `- 方案覆盖: 已审方案 ${plannedCount} / 未审方案 ${reviews.length - plannedCount}`,
       `- Oracle: 共 ${oracles.length} 次（方案 ${summary.oracles.plans} / 决策 ${summary.oracles.decisions} / 仲裁 ${summary.oracles.arbitrations}）`,
+      ...(delegationDecisions.length > 0 ? [
+        `- 托管决策交接: 共 ${delegationDecisions.length} 项（待审阅 ${delegationDecisions.filter((d) => d.reviewStatus === "pending").length} 项）`,
+        ...delegationDecisions.map((d) => {
+          const compText = typeof d.compensation?.["command"] === "string"
+            ? d.compensation["command"]
+            : typeof d.compensation?.["base_sha"] === "string"
+              ? `按提交归属回滚（基准 ${String(d.compensation["base_sha"]).slice(0, 7)} · 仅回滚本决策提交）`
+              : typeof d.compensation?.["summary"] === "string" ? d.compensation["summary"] : "无";
+          return `  · [${d.reviewStatus}] ${d.caseId} (${d.branch ?? d.repo ?? "-"}) 选 ${d.optionId ?? "-"} · 补偿：${compText}`;
+        }),
+      ] : []),
       ...oracleSummary.filter((o) => o.kind === "plan" && o.softLanded).flatMap((o) => [
         `  · 软着陆方案 ${o.caseId}（${o.target}，第 ${o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`} 轮，未闭环观察点 ${o.advisoryWatchpoints.length} 项）`,
         ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),

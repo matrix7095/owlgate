@@ -4,10 +4,11 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { basename, dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
+import { findForbiddenRepoDelegationKeys, isValidIanaTimezone, resolveDelegationConfig } from "../../kernel/delegation.js";
 import { resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../kernel/policy.js";
 import { getAgentQuotaThreshold, resolveQuotaConfig } from "../../kernel/quota.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
-import { loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
+import { DELEGATION_KEYS, loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
 export type WritablePolicyScope = "global" | "repo";
 export type PolicyWriteErrorCode = "POLICY_CONFLICT" | "POLICY_CONFIG_ERROR" | "INVALID_POLICY_VALUE" | "GATE_RELAXATION_FORBIDDEN" | "KEY_NOT_FOUND" | "IO_ERROR";
@@ -38,6 +39,11 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
       const lower = getAgentQuotaThreshold(lQuota, ag);
       if ((rule.session ?? 0) === lower.session && (rule.weekly ?? 0) === lower.weekly) out.push(`quota.agents.${ag}`);
     }
+  }
+  if (repoOverlay.delegation) {
+    const lDel = resolveDelegationConfig(lowerPolicy);
+    if (repoOverlay.delegation.enabled !== undefined && repoOverlay.delegation.enabled === lDel.enabled) out.push("delegation.enabled");
+    if (sameJson(repoOverlay.delegation.allowed_paths, lDel.allowed_paths)) out.push("delegation.allowed_paths");
   }
   if (sameJson(repoOverlay.rules, lowerPolicy.rules)) out.push("rules");
   return out;
@@ -141,6 +147,10 @@ function normalizeWrittenLayer(obj: Record<string, unknown>): Record<string, unk
     if (isPlainObject(next["quota"]["agents"]) && Object.keys(next["quota"]["agents"]).length === 0) delete next["quota"]["agents"];
     if (Object.keys(next["quota"]).length === 0) delete next["quota"];
   }
+  if (isPlainObject(next["delegation"])) {
+    for (const k of DELEGATION_KEYS) if (next["delegation"][k] === null || (k === "script" && typeof next["delegation"][k] === "string" && !next["delegation"][k].trim())) delete next["delegation"][k];
+    if (Object.keys(next["delegation"]).length === 0) delete next["delegation"];
+  }
   for (const k of ["cross_family", "roles", "review", "oracle"]) if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   if (next["version"] === undefined) next["version"] = 1;
   return next;
@@ -186,6 +196,12 @@ function loadLayerForEdit(input: BaseWriteInput, targetPath: string): { readonly
 function prepareValidatedLayer(input: BaseWriteInput, targetPath: string, nextObj: Record<string, unknown>): PreparedLayer | WriteErr {
   const checked = validateOwlGatePolicyOverlay(normalizeWrittenLayer(nextObj));
   if (!checked.ok) return fail("INVALID_POLICY_VALUE", `Invalid policy overlay for ${targetPath}: ${checked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`);
+  if (input.scope === "repo") {
+    const forbidden = findForbiddenRepoDelegationKeys(checked.value);
+    if (forbidden.length > 0) return fail("INVALID_POLICY_VALUE", `Repo policy ${targetPath} cannot set global-only delegation keys: ${forbidden.join(", ")}.`);
+  }
+  const qw = checked.value.delegation?.quiet_window;
+  if (qw && !isValidIanaTimezone(qw.timezone)) return fail("INVALID_POLICY_VALUE", `Invalid IANA timezone "${qw.timezone}" in ${targetPath}.`);
   if (input.scope === "global" && checked.value.rules !== undefined && !hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules })) {
     return fail("GATE_RELAXATION_FORBIDDEN", `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).`);
   }
@@ -194,7 +210,13 @@ function prepareValidatedLayer(input: BaseWriteInput, targetPath: string, nextOb
 }
 
 function commitPreparedLayer(input: BaseWriteInput, targetPath: string, prepared: PreparedLayer, effectiveRepoRoot?: string): PolicyWriteResult {
-  if (input.scope === "repo") { const pre = reloadEffectiveForScope(input, targetPath, prepared.yaml); if (!pre.ok) return fail("POLICY_CONFIG_ERROR", pre.error); }
+  if (input.scope === "repo") {
+    const pre = reloadEffectiveForScope(input, targetPath, prepared.yaml);
+    if (!pre.ok) {
+      const code: PolicyWriteErrorCode = pre.issues.some((i) => i.keyword === "gate_relaxation") ? "GATE_RELAXATION_FORBIDDEN" : "POLICY_CONFIG_ERROR";
+      return fail(code, pre.error);
+    }
+  }
   try { writePolicyFileAtomic(targetPath, prepared.yaml, input.scope === "repo" ? (effectiveRepoRoot ?? input.repoRoot ?? undefined) : undefined); }
   catch (err) { return fail("IO_ERROR", `Failed to write ${targetPath}: ${errMsg(err)}`); }
   const reloaded = reloadEffectiveForScope(input, targetPath);
@@ -262,6 +284,16 @@ export function applyPolicyPatch(input: BaseWriteInput & { readonly patch: Recor
       }
       next["quota"] = { agents: dstAgents };
     }
+    if (isPlainObject(patch["delegation"])) {
+      const dst = isPlainObject(next["delegation"]) ? { ...next["delegation"] } : {};
+      for (const [k, v] of Object.entries(patch["delegation"])) {
+        if (v === undefined) continue;
+        if (v === null) delete dst[k];
+        else dst[k] = structuredClone(v);
+      }
+      if (Object.keys(dst).length > 0) next["delegation"] = dst;
+      else delete next["delegation"];
+    }
     return null;
   });
 }
@@ -281,7 +313,7 @@ export function unsetPolicyKeys(input: BaseWriteInput & { readonly keys: readonl
   });
 }
 
-const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = { review: [...REVIEW_SCALAR_KEYS], oracle: [...ORACLE_SCALAR_KEYS], cross_family: ["reviewer", "oracle"], roles: ["oracle", "reviewer"] };
+const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = { review: [...REVIEW_SCALAR_KEYS], oracle: [...ORACLE_SCALAR_KEYS], cross_family: ["reviewer", "oracle"], roles: ["oracle", "reviewer"], delegation: ["enabled", "allowed_paths"] };
 
 export function promotePolicyKeys(input: {
   readonly repoRoot: string; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string;

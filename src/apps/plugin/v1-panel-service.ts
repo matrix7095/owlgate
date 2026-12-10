@@ -11,13 +11,16 @@ import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../ad
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
+import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk } from "../../kernel/risk.js";
 import type { WorktreeBadgeConfig, WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../ports/orca.js";
+import type { DelegationDecisionRecord } from "../../ports/store.js";
 import { resolvePolicyDiffForRange } from "../cli/commands/review-helpers.js";
+import { syncAndResolveDelegationSync } from "../shared/delegation-state.js";
 import { loadWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
@@ -40,11 +43,56 @@ export interface PolicyCandidateView { readonly agent: string; readonly model: s
 export interface PolicyCrossFamilyView { readonly reviewer: FamilyMode; readonly oracle: FamilyMode }
 export interface PolicyAgentQuotaRuleView { readonly session?: number; readonly weekly?: number }
 export interface PolicyQuotaView { readonly agents: Readonly<Record<string, PolicyAgentQuotaRuleView>> }
+export interface PolicyDelegationQuietWindowView {
+  readonly start: string;
+  readonly end: string;
+  readonly timezone: string;
+}
+export interface PolicyDelegationView {
+  readonly enabled: boolean;
+  readonly quiet_window: PolicyDelegationQuietWindowView | null;
+  readonly script: string | null;
+  readonly default_lease_ttl: string;
+  readonly max_decisions_per_lease: number;
+  readonly allowed_paths: readonly string[] | null;
+}
+export interface DelegationSnapshotView {
+  readonly supported: boolean;
+  readonly presence: "online" | "resting";
+  readonly route: string;
+  readonly reason?: string;
+  readonly enabled?: boolean;
+  readonly activeLease?: ActiveDelegationLeaseView | null;
+  readonly remainingLeaseMs?: number | null;
+  readonly remainingBudget?: number | null;
+  readonly scriptProbe?: DelegationScriptProbeResult | null;
+  readonly pendingDecisions?: readonly DelegationDecisionRecord[];
+}
+export interface V1DelegationTestScriptResponse {
+  readonly ok: boolean;
+  readonly script?: string;
+  readonly state?: "online" | "resting" | "default";
+  readonly reason?: string | null;
+  readonly error?: string;
+  readonly durationMs?: number;
+}
+export interface V1DelegationLeaseActionResult extends V1ActionResult {
+  readonly lease?: ActiveDelegationLeaseView | null;
+  readonly skippedHosts?: readonly { readonly hostId: string; readonly label: string; readonly reason: string }[];
+}
 export interface PolicySavePatch {
   readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
   readonly roles?: { readonly oracle?: readonly PatchCandidate[]; readonly reviewer?: readonly PatchCandidate[] };
   readonly review?: { readonly arbitrate_after?: number; readonly max_rounds?: number; readonly rotate_after_rounds?: number; readonly rotate_after_tokens?: number };
   readonly quota?: { readonly agents?: Readonly<Record<string, PolicyAgentQuotaRuleView>> };
+  readonly delegation?: {
+    readonly enabled?: boolean;
+    readonly quiet_window?: PolicyDelegationQuietWindowView | null;
+    readonly script?: string | null;
+    readonly default_lease_ttl?: string;
+    readonly max_decisions_per_lease?: number;
+    readonly allowed_paths?: readonly string[];
+  };
 }
 export interface V1QuotasListResponse {
   readonly ok: boolean; readonly hostId: string; readonly agents: readonly OrcaAgentQuotaSnapshot[];
@@ -71,7 +119,7 @@ export interface PolicySummaryView {
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
   readonly crossFamily: PolicyCrossFamilyView; readonly error?: string;
-  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly oracleCandidates: readonly PolicyCandidateView[];
+  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly delegation?: PolicyDelegationView; readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[]; readonly rules: readonly PolicyRuleSummaryView[];
 }
 export interface ModelCatalogSummaryView { readonly count: number; readonly fetchedAt: number | null; readonly warningCount: number }
@@ -85,6 +133,7 @@ export interface V1PanelSnapshot {
   readonly hiddenRepoPaths?: readonly string[]; readonly repoRoot: string | null; readonly pluginVersion: string;
   readonly cliVersion: string | null; readonly cliMissing: boolean; readonly cliUpdateAvailable: boolean;
   readonly localCliPath?: string | null; readonly connection?: string | null; readonly presence: "online" | "resting";
+  readonly delegation?: DelegationSnapshotView;
   readonly paused: boolean; readonly worktreeBadge?: WorktreeBadgeConfig; readonly hostError?: string | null; readonly pipelines: readonly WorktreePipelineView[];
   readonly worktreeDiff?: WorktreeDiffSummaryView | null; readonly policy: PolicySummaryView; readonly globalPolicy?: PolicySummaryView;
   readonly connectionStats?: HostTimingSnapshot; readonly modelCatalog?: ModelCatalogSummaryView;
@@ -234,9 +283,18 @@ export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" 
   const mapCands = (list: readonly PatchCandidate[], def: string) =>
     list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...(c.enabled !== undefined ? { enabled: c.enabled } : {}) }));
   const resolvedQuota = resolveQuotaConfig(policy);
+  const resolvedDelegation = resolveDelegationConfig(policy);
   return {
     source, path, crossFamily: resolveCrossFamilyConfig(policy), review: { ...resolveReviewConfig(policy) },
     quota: { agents: resolvedQuota.agents },
+    delegation: {
+      enabled: resolvedDelegation.enabled,
+      quiet_window: resolvedDelegation.quiet_window,
+      script: resolvedDelegation.script,
+      default_lease_ttl: resolvedDelegation.default_lease_ttl,
+      max_decisions_per_lease: resolvedDelegation.max_decisions_per_lease,
+      allowed_paths: resolvedDelegation.allowed_paths,
+    },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"), reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
@@ -259,13 +317,13 @@ const buildPolicySummary = (repoRoot: string | null): PolicySummaryView => {
 
 export async function buildV1PanelSnapshot(
   orca: OrcaWorkerApi,
-  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[] } = {},
+  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number } = {},
 ): Promise<V1PanelSnapshot> {
   const sessions = await listOrcaSessionsSafe(orca);
   const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
   try {
     const allCases = store.listCases({ limit: 100 });
-    const [presence, paused] = [store.getSetting("presence") === "resting" ? ("resting" as const) : ("online" as const), store.getSetting("paused") === "1"];
+    const paused = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
     const casesWithLast = allCases.map((c) => { const rounds = store.listRounds(c.caseId); return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null }; });
     const tokenResolver = new LocalTranscriptTokenResolver();
@@ -308,12 +366,21 @@ export async function buildV1PanelSnapshot(
       coveredPaths: wsScan.coveredPaths, hiddenPaths: effectiveHidden, ambiguousNames: wsScan.ambiguousNames,
     }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync(resolveEffectiveRepoPolicyPath(r.path)) }));
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false }];
+    const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
+    const repoSlugForDelegation = repoRoot ? (allCases.find((c) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.repo ?? null) : null;
+    const delegation = syncAndResolveDelegationSync({
+      store,
+      policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,
+      repo: repoSlugForDelegation,
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+    });
+    const presence = delegation.presence;
     const worktreeDiff = (activeWorkspace ?? repoRoot) ? await collectWorktreeDiffSummaryAsync((activeWorkspace ?? repoRoot)!) : null;
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
-      localCliPath: resolveLocalCliPath(), connection: "本机 CLI", presence, paused, worktreeBadge,
-      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot), refreshedAt: new Date().toISOString(),
+      localCliPath: resolveLocalCliPath(), connection: "本机 CLI", presence, delegation, paused, worktreeBadge,
+      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot), refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     };
   } finally { store.close(); }
 }
