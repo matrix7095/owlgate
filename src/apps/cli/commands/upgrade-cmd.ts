@@ -159,8 +159,6 @@ export async function handleV1Upgrade(
     return errorOutput("upgrade", "INVALID_ARGUMENT", `不支持的 --source "${rawSource}"，仅支持 auto | github | npm。`, 2);
   }
   const sourceMode = rawSource as "auto" | "github" | "npm";
-  const checkOnly = boolFlag(args.flags, "check");
-  const force = boolFlag(args.flags, "force");
 
   const installRoot = deps.installRoot ? resolve(deps.installRoot) : resolveDefaultInstallRoot(platform, env);
   const modulePath = deps.currentModulePath ?? fileURLToPath(import.meta.url);
@@ -190,8 +188,10 @@ export async function handleV1Upgrade(
   }
 
   const cmp = compareSemver(targetVersion, currentVersion);
-  const downgradeBlocked = cmp < 0 && !force;
-  const upToDate = cmp === 0 && !force;
+  const force = boolFlag(args.flags, "force");
+  const updateAvailable = cmp > 0;
+  const upToDate = cmp === 0;
+  const downgrade = cmp < 0;
   const npmCommand = `npm install -g owlgate@${targetVersion}`;
   const releaseUrl = `${GITHUB_RELEASE_TAG_BASE}/v${targetVersion}`;
   const commands = {
@@ -199,74 +199,23 @@ export async function handleV1Upgrade(
     orcaPlugin: 'Update the OwlGate plugin in Orca Plugins UI and click "Install / Reinstall CLI".',
     releaseUrl,
   };
+  const plainText =
+    upToDate && !force
+      ? `当前已是最新版本 v${currentVersion}。\n`
+      : formatManualUpgradeText(currentVersion, targetVersion, npmCommand, releaseUrl, cmp);
 
-  if (checkOnly) {
-    const plainText =
-      cmp > 0
-        ? formatManualUpgradeText(currentVersion, targetVersion, npmCommand, releaseUrl, cmp)
-        : cmp === 0
-          ? `当前已是最新版本 v${currentVersion}。\n`
-          : `当前版本 v${currentVersion} 高于目标版本 v${targetVersion}。\n`;
-    return {
-      ...okOutput("upgrade", {
-        currentVersion,
-        targetVersion,
-        updateAvailable: cmp > 0,
-        downgradeBlocked,
-        upToDate: cmp === 0,
-        method,
-        manualOnly: true,
-        updated: false,
-        commands,
-      }),
-      plainText,
-    };
-  }
-
-  if (downgradeBlocked) {
-    const msg = `当前版本 v${currentVersion} 高于目标版本 v${targetVersion}，如需手动安装旧版本请运行 ${npmCommand}。`;
-    return {
-      ...errorOutput("upgrade", "DOWNGRADE_BLOCKED", msg, 1, npmCommand, {
-        currentVersion,
-        targetVersion,
-        downgradeBlocked: true,
-        manualOnly: true,
-        updated: false,
-        commands,
-      }),
-      plainText: `${msg}\n`,
-    };
-  }
-
-  if (upToDate) {
-    const msg = `当前已是 v${currentVersion}，无需升级。`;
-    return {
-      ...okOutput("upgrade", {
-        previousVersion: currentVersion,
-        currentVersion,
-        targetVersion,
-        installedVersion: currentVersion,
-        method,
-        upToDate: true,
-        manualOnly: true,
-        updated: false,
-        commands,
-      }),
-      plainText: `${msg}\n`,
-    };
-  }
-
-  const msg = `OwlGate CLI 不在运行时自动下载或执行升级包，请手动运行 ${npmCommand} 或通过 Orca 插件面板同步 CLI。`;
   return {
-    ...errorOutput("upgrade", "UPGRADE_MANUAL_REQUIRED", msg, 1, npmCommand, {
+    ...okOutput("upgrade", {
       currentVersion,
       targetVersion,
-      updateAvailable: cmp > 0,
+      updateAvailable,
+      upToDate,
+      downgrade,
       method,
       manualOnly: true,
       updated: false,
       commands,
     }),
-    plainText: formatManualUpgradeText(currentVersion, targetVersion, npmCommand, releaseUrl, cmp),
+    plainText,
   };
 }

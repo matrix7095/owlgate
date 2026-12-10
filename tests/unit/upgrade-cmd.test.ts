@@ -19,71 +19,113 @@ function makeMockFetch(
 }
 
 describe("owlgate upgrade command (read-only check & manual instructions)", () => {
-  it("supports --check, blocks downgrade without --force, and short-circuits when already up to date", async () => {
-    const checkUp = await handleV1Upgrade(
-      parseCliArgs(["upgrade", "--version", "3.2.0", "--check", "--json"]),
-      { cwd: process.cwd() },
-      "3.1.0",
-    );
-    expect(checkUp.exitCode).toBe(0);
-    expect(checkUp.output.ok).toBe(true);
-    expect(checkUp.output.data?.["updateAvailable"]).toBe(true);
-    expect(checkUp.output.data?.["targetVersion"]).toBe("3.2.0");
-    expect(checkUp.output.data?.["manualOnly"]).toBe(true);
-    expect(checkUp.output.data?.["updated"]).toBe(false);
-    expect((checkUp.output.data?.["commands"] as { npm?: string })?.npm).toBe("npm install -g owlgate@3.2.0");
-
-    const downgrade = await handleV1Upgrade(
-      parseCliArgs(["upgrade", "--version", "3.0.0", "--json"]),
-      { cwd: process.cwd() },
-      "3.1.0",
-    );
-    expect(downgrade.exitCode).toBe(1);
-    expect(downgrade.output.ok).toBe(false);
-    expect(downgrade.output.error?.code).toBe("DOWNGRADE_BLOCKED");
-    expect(downgrade.output.error?.next_command).toBe("npm install -g owlgate@3.0.0");
-
-    const same = await handleV1Upgrade(
-      parseCliArgs(["upgrade", "--version", "3.1.0", "--json"]),
-      { cwd: process.cwd() },
-      "3.1.0",
-    );
-    expect(same.exitCode).toBe(0);
-    expect(same.output.ok).toBe(true);
-    expect(same.output.data?.["upToDate"]).toBe(true);
-    expect(same.output.data?.["updated"]).toBe(false);
-  });
-
-  it("returns UPGRADE_MANUAL_REQUIRED with manual instructions without downloading or executing bundles", async () => {
+  it("exits 0 with full data and manual instructions for newer, equal, older, and forced equal targets", async () => {
     const requestedUrls: string[] = [];
     const fetcher = makeMockFetch({}, requestedUrls);
 
-    const res = await handleV1Upgrade(
-      parseCliArgs(["upgrade", "--version", "3.2.0", "--json"]),
+    const checkNewer = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "3.2.0", "--check", "--json"]),
       { cwd: process.cwd() },
       "3.1.0",
       { fetcher },
     );
-    expect(res.exitCode).toBe(1);
-    expect(res.output.ok).toBe(false);
-    expect(res.output.error?.code).toBe("UPGRADE_MANUAL_REQUIRED");
-    expect(res.output.error?.next_command).toBe("npm install -g owlgate@3.2.0");
-    expect(res.plainText).toContain("npm install -g owlgate@3.2.0");
-    expect(res.plainText).toContain("Orca");
-    expect(requestedUrls).toEqual([]);
+    expect(checkNewer.exitCode).toBe(0);
+    expect(checkNewer.output.ok).toBe(true);
+    expect(checkNewer.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.2.0",
+      updateAvailable: true,
+      upToDate: false,
+      downgrade: false,
+      manualOnly: true,
+      updated: false,
+      commands: { npm: "npm install -g owlgate@3.2.0" },
+    });
+    expect(checkNewer.plainText).toContain("npm install -g owlgate@3.2.0");
 
-    const forcedSame = await handleV1Upgrade(
+    const defaultNewer = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "3.2.0"]),
+      { cwd: process.cwd() },
+      "3.1.0",
+      { fetcher },
+    );
+    expect(defaultNewer.exitCode).toBe(0);
+    expect(defaultNewer.output.ok).toBe(true);
+    expect(defaultNewer.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.2.0",
+      updateAvailable: true,
+      upToDate: false,
+      downgrade: false,
+      manualOnly: true,
+      updated: false,
+      commands: { npm: "npm install -g owlgate@3.2.0" },
+    });
+    expect(defaultNewer.plainText).toContain("npm install -g owlgate@3.2.0");
+    expect(defaultNewer.plainText).toContain("Orca");
+
+    const equalRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "3.1.0", "--json"]),
+      { cwd: process.cwd() },
+      "3.1.0",
+      { fetcher },
+    );
+    expect(equalRes.exitCode).toBe(0);
+    expect(equalRes.output.ok).toBe(true);
+    expect(equalRes.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.1.0",
+      updateAvailable: false,
+      upToDate: true,
+      downgrade: false,
+      manualOnly: true,
+      updated: false,
+      commands: { npm: "npm install -g owlgate@3.1.0" },
+    });
+
+    const forcedEqual = await handleV1Upgrade(
       parseCliArgs(["upgrade", "--version", "3.1.0", "--force", "--json"]),
       { cwd: process.cwd() },
       "3.1.0",
       { fetcher },
     );
-    expect(forcedSame.exitCode).toBe(1);
-    expect(forcedSame.output.error?.code).toBe("UPGRADE_MANUAL_REQUIRED");
+    expect(forcedEqual.exitCode).toBe(0);
+    expect(forcedEqual.output.ok).toBe(true);
+    expect(forcedEqual.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.1.0",
+      updateAvailable: false,
+      upToDate: true,
+      downgrade: false,
+      manualOnly: true,
+      updated: false,
+      commands: { npm: "npm install -g owlgate@3.1.0" },
+    });
+    expect(forcedEqual.plainText).toContain("npm install -g owlgate@3.1.0");
+
+    const olderRes = await handleV1Upgrade(
+      parseCliArgs(["upgrade", "--version", "3.0.0", "--json"]),
+      { cwd: process.cwd() },
+      "3.1.0",
+      { fetcher },
+    );
+    expect(olderRes.exitCode).toBe(0);
+    expect(olderRes.output.ok).toBe(true);
+    expect(olderRes.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.0.0",
+      updateAvailable: false,
+      upToDate: false,
+      downgrade: true,
+      manualOnly: true,
+      updated: false,
+      commands: { npm: "npm install -g owlgate@3.0.0" },
+    });
+    expect(olderRes.plainText).toContain("npm install -g owlgate@3.0.0");
     expect(requestedUrls).toEqual([]);
   });
 
-  it("queries only read-only GitHub releases/latest metadata when --version is omitted", async () => {
+  it("queries only read-only GitHub releases/latest metadata when --version is omitted (with and without --check)", async () => {
     const requestedUrls: string[] = [];
     const fetcher = makeMockFetch(
       {
@@ -95,19 +137,49 @@ describe("owlgate upgrade command (read-only check & manual instructions)", () =
       requestedUrls,
     );
 
-    const checkRes = await handleV1Upgrade(
+    const defaultLatest = await handleV1Upgrade(
+      parseCliArgs(["upgrade"]),
+      { cwd: process.cwd() },
+      "3.1.0",
+      { fetcher },
+    );
+    expect(defaultLatest.exitCode).toBe(0);
+    expect(defaultLatest.output.ok).toBe(true);
+    expect(defaultLatest.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.2.0",
+      updateAvailable: true,
+      upToDate: false,
+      downgrade: false,
+      manualOnly: true,
+      updated: false,
+      commands: { npm: "npm install -g owlgate@3.2.0" },
+    });
+    expect(defaultLatest.plainText).toContain("npm install -g owlgate@3.2.0");
+
+    const checkLatest = await handleV1Upgrade(
       parseCliArgs(["upgrade", "--check", "--json"]),
       { cwd: process.cwd() },
       "3.1.0",
       { fetcher },
     );
-    expect(checkRes.exitCode).toBe(0);
-    expect(checkRes.output.data?.["targetVersion"]).toBe("3.2.0");
-    expect(checkRes.output.data?.["updateAvailable"]).toBe(true);
-    expect(requestedUrls).toEqual(["https://api.github.com/repos/matrix7095/owlgate/releases/latest"]);
+    expect(checkLatest.exitCode).toBe(0);
+    expect(checkLatest.output.data).toMatchObject({
+      currentVersion: "3.1.0",
+      targetVersion: "3.2.0",
+      updateAvailable: true,
+      upToDate: false,
+      downgrade: false,
+      manualOnly: true,
+      updated: false,
+    });
+    expect(requestedUrls).toEqual([
+      "https://api.github.com/repos/matrix7095/owlgate/releases/latest",
+      "https://api.github.com/repos/matrix7095/owlgate/releases/latest",
+    ]);
 
     const failRes = await handleV1Upgrade(
-      parseCliArgs(["upgrade", "--check", "--json"]),
+      parseCliArgs(["upgrade", "--json"]),
       { cwd: process.cwd() },
       "3.1.0",
       { fetcher: makeMockFetch({}) },
