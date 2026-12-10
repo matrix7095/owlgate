@@ -417,7 +417,17 @@ export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntr
   const out: OrcaCliHostEntry[] = [];
   for (const row of parsed?.result?.hosts ?? []) {
     if (row.kind === "local") out.push({ hostId: "local", label: row.machineName ? `本地 (${row.machineName})` : "本地", kind: "local", ...(row.platform ? { platform: row.platform } : {}) });
-    else if (row.kind === "environment" && row.name) out.push({ hostId: `${PAIRED_ENV_PREFIX}${row.name}`, label: row.name, kind: "environment", envName: row.name, ...(row.id ? { envId: row.id } : {}), ...(row.runtimeId ? { runtimeId: row.runtimeId } : {}), ...(row.platform ? { platform: row.platform } : {}) });
+    else if (row.kind === "environment" && row.name) {
+      out.push({
+        hostId: `${PAIRED_ENV_PREFIX}${row.name}`,
+        label: row.name,
+        kind: "environment",
+        envName: row.name,
+        ...(row.id ? { envId: row.id } : {}),
+        ...(row.runtimeId ? { runtimeId: row.runtimeId } : {}),
+        ...(row.platform ? { platform: row.platform } : {}),
+      });
+    }
   }
   return out;
 }
@@ -564,7 +574,17 @@ function dedupeAliasPaths(primaryPath: string, candidates: readonly string[]): r
 }
 
 export function collapseWorktreesToProjects(
-  worktrees: ReadonlyArray<{ readonly id?: string; readonly path: string; readonly displayName?: string; readonly name?: string; readonly project?: string | null; readonly projectId?: string | null; readonly repoId?: string | null; readonly repoName?: string | null; readonly isMainWorktree?: boolean }>,
+  worktrees: ReadonlyArray<{
+    readonly id?: string;
+    readonly path: string;
+    readonly displayName?: string;
+    readonly name?: string;
+    readonly project?: string | null;
+    readonly projectId?: string | null;
+    readonly repoId?: string | null;
+    readonly repoName?: string | null;
+    readonly isMainWorktree?: boolean;
+  }>,
   opts: { readonly resolvePrimaryRoot?: (path: string) => string | null } = {},
 ): RepoOptionView[] {
   const projectIdByRepoId = new Map<string, string>();
@@ -671,7 +691,24 @@ function toWorktreeEntries(
 }
 
 function parsePairedEnvWorktrees(
-  parsed: { readonly result?: { readonly worktrees?: ReadonlyArray<{ readonly id?: string; readonly path?: string; readonly kind?: "git" | "folder" | string; readonly projectKind?: "git" | "folder" | string; readonly isArchived?: boolean; readonly isMainWorktree?: boolean; readonly displayName?: string; readonly project?: string | null; readonly projectId?: string | null; readonly repoId?: string | null; readonly repoName?: string | null; readonly branch?: string | null }> } },
+  parsed: {
+    readonly result?: {
+      readonly worktrees?: ReadonlyArray<{
+        readonly id?: string;
+        readonly path?: string;
+        readonly kind?: "git" | "folder" | string;
+        readonly projectKind?: "git" | "folder" | string;
+        readonly isArchived?: boolean;
+        readonly isMainWorktree?: boolean;
+        readonly displayName?: string;
+        readonly project?: string | null;
+        readonly projectId?: string | null;
+        readonly repoId?: string | null;
+        readonly repoName?: string | null;
+        readonly branch?: string | null;
+      }>;
+    };
+  },
   stamp: string | null,
 ): PersistedEnvWorktree | null {
   const wts = parsed?.result?.worktrees ?? [];
@@ -838,8 +875,27 @@ export function enrichProjectsWithWorktrees(
   return { repos, hiddenPaths: hiddenPathsRaw, ambiguousNames: Array.from(nameCounts.entries()).filter(([, c]) => c > 1).map(([n]) => n), coveredPaths };
 }
 
-const fetchHostApiWorkspaces = (hostApi: HostApiBridge, envName: string, envId: string | null | undefined, timeoutMs: number, opts: { readonly runtimeId?: string | null; readonly force?: boolean; readonly markShortCircuitLogged?: boolean }) =>
-  fetchHostApiMatchedRows({ hostApi, cache: hostApiWorkspaceCache, noPairedCache: hostApiNoPairedWorkspaces, method: "workspace.list", listKey: "workspaces", isValid: (w) => Boolean(w?.id && w.path), envName, envId, runtimeId: opts.runtimeId, timeoutMs, force: opts.force, markShortCircuitLogged: opts.markShortCircuitLogged });
+const fetchHostApiWorkspaces = (
+  hostApi: HostApiBridge,
+  envName: string,
+  envId: string | null | undefined,
+  timeoutMs: number,
+  opts: { readonly runtimeId?: string | null; readonly force?: boolean; readonly markShortCircuitLogged?: boolean },
+) =>
+  fetchHostApiMatchedRows({
+    hostApi,
+    cache: hostApiWorkspaceCache,
+    noPairedCache: hostApiNoPairedWorkspaces,
+    method: "workspace.list",
+    listKey: "workspaces",
+    isValid: (w) => Boolean(w?.id && w.path),
+    envName,
+    envId,
+    runtimeId: opts.runtimeId,
+    timeoutMs,
+    force: opts.force,
+    markShortCircuitLogged: opts.markShortCircuitLogged,
+  });
 
 export async function resolvePairedEnvViaHostApi(
   hostApi: HostApiBridge, envName: string, envId?: string | null, timeoutMs = 10_000, opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
@@ -855,8 +911,22 @@ export async function resolvePairedEnvViaHostApi(
 }
 
 export async function listPairedEnvProjectsViaHostApi(
-  hostApi: HostApiBridge, envName: string, envId?: string | null, timeoutMs = 10_000, opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
-): Promise<{ readonly ok: true; readonly repos: readonly RepoOptionView[]; readonly hiddenPaths: readonly string[]; readonly ambiguousNames: readonly string[]; readonly worktrees: readonly PairedEnvWorktreeEntry[]; readonly authoritative: boolean } | { readonly ok: false; readonly reason: string }> {
+  hostApi: HostApiBridge,
+  envName: string,
+  envId?: string | null,
+  timeoutMs = 10_000,
+  opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
+): Promise<
+  | {
+      readonly ok: true;
+      readonly repos: readonly RepoOptionView[];
+      readonly hiddenPaths: readonly string[];
+      readonly ambiguousNames: readonly string[];
+      readonly worktrees: readonly PairedEnvWorktreeEntry[];
+      readonly authoritative: boolean;
+    }
+  | { readonly ok: false; readonly reason: string }
+> {
   if (!hasHostMethod(hostApi, "project.list")) return { ok: false, reason: "project.list not supported by host" };
   try {
     const fetched = await fetchHostApiMatchedRows({ hostApi, cache: hostApiProjectCache, noPairedCache: hostApiNoPairedProjects, method: "project.list", listKey: "projects", isValid: (p) => Boolean(p?.path), envName, envId, runtimeId: opts.runtimeId, timeoutMs, force: opts.force });
@@ -903,13 +973,31 @@ export async function listPairedEnvReposWithMetaAsync(
   }
   try {
     const setupRaw = (await runJson(orcaBin, ["project", "setups", "--environment", envName], 10_000)) as {
-      readonly result?: { readonly setups?: ReadonlyArray<{ readonly id?: string; readonly projectId?: string; readonly hostId?: string | null; readonly path?: string; readonly displayName?: string; readonly kind?: string; readonly projectKind?: string; readonly hidden?: boolean; readonly setupState?: string }> };
+      readonly result?: {
+        readonly setups?: ReadonlyArray<{
+          readonly id?: string;
+          readonly projectId?: string;
+          readonly hostId?: string | null;
+          readonly path?: string;
+          readonly displayName?: string;
+          readonly kind?: string;
+          readonly projectKind?: string;
+          readonly hidden?: boolean;
+          readonly setupState?: string;
+        }>;
+      };
     };
     const setups = (setupRaw?.result?.setups ?? []).filter((s) => Boolean(s?.path) && (!s.hostId || s.hostId === "local") && s.setupState !== "missing");
     if (setups.length > 0) {
       const wtInfo = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
       const { repos, hiddenPaths, ambiguousNames } = enrichProjectsWithWorktrees(
-        setups.map((s) => ({ ...(s.projectId || s.id ? { id: s.projectId ?? s.id! } : {}), ...(s.displayName ? { name: s.displayName } : {}), ...(s.kind || s.projectKind ? { kind: s.kind ?? s.projectKind! } : {}), ...(s.hidden !== undefined ? { hidden: s.hidden } : {}), ...(s.path ? { path: s.path } : {}) })),
+        setups.map((s) => ({
+          ...(s.projectId || s.id ? { id: s.projectId ?? s.id! } : {}),
+          ...(s.displayName ? { name: s.displayName } : {}),
+          ...(s.kind || s.projectKind ? { kind: s.kind ?? s.projectKind! } : {}),
+          ...(s.hidden !== undefined ? { hidden: s.hidden } : {}),
+          ...(s.path ? { path: s.path } : {}),
+        })),
         wtInfo?.projectWorktrees ?? [],
         { extraHiddenPaths: wtInfo?.hiddenPaths ?? [] },
       );
@@ -956,18 +1044,51 @@ const rawModelErrorText = (err: unknown): string =>
 function buildRemoteModelsProbeCommand(isWindows: boolean, nonce: string): string {
   const [beginTag, endTag, errTag] = [`-BEGIN-B64:${nonce}`, `-END:${nonce}`, `-ERR:${nonce}`];
   if (isWindows) {
-    return `$ErrorActionPreference="SilentlyContinue";if(!(gcm orca)){Write-Output("@@OG"+"${errTag} 127");exit 0};$r=(& orca agent installed --json|Out-String);$rc=$LASTEXITCODE;$ag=@();$ie=$null;try{$j=$r|ConvertFrom-Json;if($rc -eq 0 -and $j.ok -and $null -ne $j.result.agents){$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode')}|select -u)}else{$ie=if($j.error.message){"$($j.error.message)"}elseif($j.error){"$($j.error)"}else{'agent_installed_failed'};$ag=@('claude','codex')}}catch{$ie='agent_installed_failed';$ag=@('claude','codex')};$m=@{};foreach($a in $ag){try{$m[$a]=(& orca agent models --agent $a --json|Out-String|ConvertFrom-Json)}catch{$m[$a]=@{ok=$false;error='parse_failed'}}};$b=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ok=$true;agents=$ag;instErr=$ie;modelsByAgent=$m}|ConvertTo-Json -Depth 10 -Compress)));Write-Output("@@OG"+"${beginTag}");for($i=0;$i -lt $b.Length;$i+=100){Write-Output $b.Substring($i,[Math]::Min(100,$b.Length-$i))};Write-Output("@@OG"+"${endTag} 0")`;
+    return [
+      `$ErrorActionPreference="SilentlyContinue";`,
+      `if(!(gcm orca)){Write-Output("@@OG"+"${errTag} 127");exit 0};`,
+      `$r=(& orca agent installed --json|Out-String);$rc=$LASTEXITCODE;$ag=@();$ie=$null;`,
+      `try{$j=$r|ConvertFrom-Json;if($rc -eq 0 -and $j.ok -and $null -ne $j.result.agents){`,
+      `$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode')}|select -u)`,
+      `}else{$ie=if($j.error.message){"$($j.error.message)"}elseif($j.error){"$($j.error)"}else{'agent_installed_failed'};`,
+      `$ag=@('claude','codex')}}catch{$ie='agent_installed_failed';$ag=@('claude','codex')};`,
+      `$m=@{};foreach($a in $ag){try{$m[$a]=(& orca agent models --agent $a --json|Out-String|ConvertFrom-Json)}`,
+      `catch{$m[$a]=@{ok=$false;error='parse_failed'}}};`,
+      `$b=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ok=$true;agents=$ag;instErr=$ie;modelsByAgent=$m}`,
+      `|ConvertTo-Json -Depth 10 -Compress)));`,
+      `Write-Output("@@OG"+"${beginTag}");`,
+      `for($i=0;$i -lt $b.Length;$i+=100){Write-Output $b.Substring($i,[Math]::Min(100,$b.Length-$i))};`,
+      `Write-Output("@@OG"+"${endTag} 0")`,
+    ].join("");
   }
-  const qJs = (
-    'const {execFileSync}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),run=(a,t)=>{try{return JSON.parse(execFileSync("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024}))}catch(e){return{ok:false,error:String(e.message||e)}}};' +
-    'const inst=run(["agent","installed"],15000);let agents=[],instErr=null;if(inst&&inst.ok&&inst.result&&Array.isArray(inst.result.agents)){agents=[...new Set(inst.result.agents.map(x=>typeof x.id==="string"?x.id.trim():"").filter(x=>S.has(x)))]}else{instErr=inst&&inst.error?String(inst.error.message||inst.error):"agent_installed_failed";agents=["claude","codex"]}' +
-    'const modelsByAgent={};for(const a of agents){modelsByAgent[a]=run(["agent","models","--agent",a],45000)}process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent}));'
-  ).replace(/'/g, "'\\''");
+  const qJs = [
+    'const {execFileSync}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
+    'run=(a,t)=>{try{return JSON.parse(execFileSync("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024}))}',
+    'catch(e){return{ok:false,error:String(e.message||e)}}};',
+    'const inst=run(["agent","installed"],15000);let agents=[],instErr=null;',
+    'if(inst&&inst.ok&&inst.result&&Array.isArray(inst.result.agents)){',
+    'agents=[...new Set(inst.result.agents.map(x=>typeof x.id==="string"?x.id.trim():"").filter(x=>S.has(x)))]}',
+    'else{instErr=inst&&inst.error?String(inst.error.message||inst.error):"agent_installed_failed";agents=["claude","codex"]}',
+    'const modelsByAgent={};for(const a of agents){modelsByAgent[a]=run(["agent","models","--agent",a],45000)}',
+    'process.stdout.write(JSON.stringify({ok:true,agents,instErr,modelsByAgent}));',
+  ].join("").replace(/'/g, "'\\''");
   return [
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac`,
     `if ! command -v orca >/dev/null 2>&1; then printf '\\n%s%s 127\\n' '@@OG' '${errTag}'; else`,
-    `if [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then _OG_M="$_OG_N"; elif [ -z "\${_OG_M:-}" ] || [ ! -x "$_OG_M" ]; then _OG_M=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && { _OG_M="$c"; break; }; done; fi`,
-    `if [ -z "$_OG_M" ]; then printf '\\n%s%s 127\\n' '@@OG' '${errTag}'; else _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-models-$$"); "$_OG_M" -e '${qJs}' >"$_OG_T"; _OG_RC=$?; printf '\\n%s%s\\n' '@@OG' '${beginTag}'; base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T"; printf '\\n%s%s %s\\n' '@@OG' '${endTag}' "$_OG_RC"; fi; fi`,
+    [
+      `if [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then _OG_M="$_OG_N";`,
+      `elif [ -z "\${_OG_M:-}" ] || [ ! -x "$_OG_M" ]; then _OG_M="";`,
+      `for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null);`,
+      `do [ -x "$c" ] && { _OG_M="$c"; break; }; done; fi`,
+    ].join(" "),
+    [
+      `if [ -z "$_OG_M" ]; then printf '\\n%s%s 127\\n' '@@OG' '${errTag}';`,
+      `else _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-models-$$");`,
+      `"$_OG_M" -e '${qJs}' >"$_OG_T"; _OG_RC=$?;`,
+      `printf '\\n%s%s\\n' '@@OG' '${beginTag}';`,
+      `base64 <"$_OG_T" | tr -d '\\r\\n' | fold -w 100; rm -f "$_OG_T";`,
+      `printf '\\n%s%s %s\\n' '@@OG' '${endTag}' "$_OG_RC"; fi; fi`,
+    ].join(" "),
   ].join("\n");
 }
 
@@ -994,7 +1115,18 @@ export async function listModelsViaOrca(
     const viaHost = await resolvePairedEnvViaHostApi(hostCtx.hostApi, environment, hostCtx.envId, 10_000, { runtimeId: hostCtx.runtimeId ?? null });
     if (isSyncAborted(startEpoch)) return { models: [] };
     if (viaHost.ok) {
-      const probed = await runMarkedHostApiCommand({ hostApi: hostCtx.hostApi, envName: environment, wt: viaHost.wt, buildCmd: (nonce) => buildRemoteModelsProbeCommand(viaHost.wt.isWindows, nonce), timeoutMs: 60_000, pollIntervalMs: 200, startEpoch, isReadOnly: true, enqueue: true, abortMsg: "插件已卸载，取消探测模型。" });
+      const probed = await runMarkedHostApiCommand({
+        hostApi: hostCtx.hostApi,
+        envName: environment,
+        wt: viaHost.wt,
+        buildCmd: (nonce) => buildRemoteModelsProbeCommand(viaHost.wt.isWindows, nonce),
+        timeoutMs: 60_000,
+        pollIntervalMs: 200,
+        startEpoch,
+        isReadOnly: true,
+        enqueue: true,
+        abortMsg: "插件已卸载，取消探测模型。",
+      });
       if (probed) {
         if (!probed.hostRun.ok && !probed.hostRun.fallback && isSyncAborted(startEpoch)) return { models: [] };
         if (probed.hostRun.ok && probed.extracted?.ok) { const parsedRes = parseRemoteModelsProbeJson(probed.extracted.jsonText); if (parsedRes) return parsedRes; }
@@ -1054,7 +1186,13 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
     const psArgs = fullArgs.map((a) => `'${a.replace(/(\\*)"/g, '$1$1\\"').replace(/'/g, "''")}'`).join(",");
     const allowChunk = LARGE_OUTPUT_COMMANDS.has(args[0] ?? "");
     const emitBlock = allowChunk
-      ? `if($z.Length -le ${CHUNK_INLINE_MAX_B64_CHARS}){"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"}else{$k=[Guid]::NewGuid().ToString("N");[IO.File]::WriteAllText("$env:TEMP\\og-c-$k.b64",$z);"@@OG"+"${chunkedSuffix} $($z.Length) $rc gzb64 $k";"@@OG"+"${endSuffix} $rc"}`
+      ? [
+          `if($z.Length -le ${CHUNK_INLINE_MAX_B64_CHARS}){`,
+          `"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"`,
+          `}else{$k=[Guid]::NewGuid().ToString("N");`,
+          `[IO.File]::WriteAllText("$env:TEMP\\og-c-$k.b64",$z);`,
+          `"@@OG"+"${chunkedSuffix} $($z.Length) $rc gzb64 $k";"@@OG"+"${endSuffix} $rc"}`,
+        ].join("")
       : `"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} $rc"`;
     return [
       `$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};`,
@@ -1069,14 +1207,26 @@ export function buildPairedEnvCommand(args: readonly string[], isWindows: boolea
   const shArgs = fullArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   return [
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"`,
-    `if [ -f "$_OG_B" ] && { [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
+    [
+      `if [ -f "$_OG_B" ] && { [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N="";`,
+      `for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null);`,
+      `do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi`,
+    ].join(" "),
     `if [ -f "$_OG_B" ] && [ -n "\${_OG_N:-}" ]; then _OG_H=1; elif command -v owlgate >/dev/null 2>&1; then _OG_H=2; else _OG_H=0; fi`,
     `if [ "$_OG_H" -gt 0 ]; then _OG_T=$(mktemp 2>/dev/null || echo "/tmp/owlgate-sync-$$"); _OG_F=$(mktemp 2>/dev/null || echo "/tmp/owlgate-b64-$$"); set -- ${shArgs}`,
     `if [ "$_OG_H" -eq 1 ]; then NODE_USE_ENV_PROXY=1 "$_OG_N" "$_OG_B" "$@" >"$_OG_T"; _OG_RC=$?; else hash -r 2>/dev/null || true; owlgate "$@" >"$_OG_T"; _OG_RC=$?; fi`,
     `if command -v gzip >/dev/null 2>&1; then gzip -c <"$_OG_T" | base64 | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=gzb64; _OG_BG='${beginGzSuffix}'; else base64 <"$_OG_T" | tr -d '\\r\\n' >"$_OG_F"; _OG_ENC=b64; _OG_BG='${beginSuffix}'; fi; rm -f "$_OG_T"`,
     `_OG_LEN=$(wc -c <"$_OG_F" | tr -d ' \\t\\r\\n')`,
     `if [ "\${_OG_LEN:-0}" -le ${CHUNK_INLINE_MAX_B64_CHARS} ]; then printf '\\n%s%s\\n' '@@OG' "$_OG_BG"; fold -w 100 <"$_OG_F"; rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"`,
-    `else _OG_D="\${TMPDIR:-/tmp}"; find "$_OG_D" -maxdepth 1 -name 'og-c-*.b64' -mmin +10 -delete 2>/dev/null || true; _OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \\n'); [ -n "$_OG_K" ] || _OG_K=$(printf '%08x%08x' "$$" "$(date +%s 2>/dev/null || echo 1)"); if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then printf '\\n%s%s %s %s %s %s\\n%s%s %s\\n' '@@OG' '${chunkedSuffix}' "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" '@@OG' '${endSuffix}' "$_OG_RC"; else rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; fi; fi`,
+    [
+      `else _OG_D="\${TMPDIR:-/tmp}";`,
+      `find "$_OG_D" -maxdepth 1 -name 'og-c-*.b64' -mmin +10 -delete 2>/dev/null || true;`,
+      `_OG_K=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \\n');`,
+      `[ -n "$_OG_K" ] || _OG_K=$(printf '%08x%08x' "$$" "$(date +%s 2>/dev/null || echo 1)");`,
+      `if mv -f "$_OG_F" "$_OG_D/og-c-$_OG_K.b64"; then`,
+      `printf '\\n%s%s %s %s %s %s\\n%s%s %s\\n' '@@OG' '${chunkedSuffix}' "$_OG_LEN" "$_OG_RC" "$_OG_ENC" "$_OG_K" '@@OG' '${endSuffix}' "$_OG_RC";`,
+      `else rm -f "$_OG_F"; printf '\\n%s%s %s\\n' '@@OG' '${endSuffix}' "$_OG_RC"; fi; fi`,
+    ].join(" "),
     `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
   ].join("\n");
 }
@@ -1093,7 +1243,11 @@ export function buildChunkSliceCommand(
     const clean = opts.cleanup
       ? `;Remove-Item $f -Force -EA 0;Get-ChildItem "$env:TEMP\\og-c-*.b64" -EA 0|Where-Object{$_.LastWriteTime -lt (Get-Date).AddMinutes(-10)}|Remove-Item -Force -EA 0`
       : "";
-    return `$f="$env:TEMP\\og-c-${token}.b64";if(!(Test-Path $f)){"@@OG"+"${errSuffix} 404";return};$s=[IO.File]::ReadAllText($f);$c=$s.Substring(${safeOff},[Math]::Min(${safeLen},[Math]::Max(0,$s.Length-${safeOff})));"@@OG"+"${sliceSuffix}";($c -split "(.{100})") -ne "";"@@OG"+"${endSuffix} 0"${clean}`;
+    return [
+      `$f="$env:TEMP\\og-c-${token}.b64";if(!(Test-Path $f)){"@@OG"+"${errSuffix} 404";return};`,
+      `$s=[IO.File]::ReadAllText($f);$c=$s.Substring(${safeOff},[Math]::Min(${safeLen},[Math]::Max(0,$s.Length-${safeOff})));`,
+      `"@@OG"+"${sliceSuffix}";($c -split "(.{100})") -ne "";"@@OG"+"${endSuffix} 0"${clean}`,
+    ].join("");
   }
   const clean = opts.cleanup ? 'rm -f "$_OG_F"; ' : "";
   return [
@@ -1628,7 +1782,17 @@ export async function runCliOnPairedEnv(
       const viaHost = await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 10_000, { runtimeId: opts.runtimeId ?? null });
       if (viaHost.ok) {
         if (viaHost.wt.worktrees.length > 0) opts.onWorktrees?.(envName, viaHost.wt.worktrees);
-        const res = await runMarkedHostApiCommand({ hostApi: opts.hostApi, envName, wt: viaHost.wt, buildCmd: (nonce) => buildPairedEnvCommand(args, viaHost.wt.isWindows, { nonce }), timeoutMs: opts.timeoutMs ?? 20_000, createTimeoutMs: opts.createTimeoutMs, pollIntervalMs: opts.pollIntervalMs ?? 200, startEpoch, isReadOnly });
+        const res = await runMarkedHostApiCommand({
+          hostApi: opts.hostApi,
+          envName,
+          wt: viaHost.wt,
+          buildCmd: (nonce) => buildPairedEnvCommand(args, viaHost.wt.isWindows, { nonce }),
+          timeoutMs: opts.timeoutMs ?? 20_000,
+          createTimeoutMs: opts.createTimeoutMs,
+          pollIntervalMs: opts.pollIntervalMs ?? 200,
+          startEpoch,
+          isReadOnly,
+        });
         if (res) {
           const { hostRun, extracted } = res;
           const reportHost = (ok: boolean, error?: string) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...(error ? { error } : {}) });
@@ -1674,33 +1838,49 @@ export async function runCliOnPairedEnv(
 export const resolveInstallChunkSize = (orcaBin: string, explicitChunkSize?: number, platform: NodeJS.Platform = process.platform): number =>
   explicitChunkSize !== undefined ? Math.max(256, explicitChunkSize) : platform === "win32" ? (/\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6_000 : 24_000) : 32_000;
 
-const REMOTE_BUNDLED_INSTALLER_JS = String.raw`const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),payloadFile=process.argv[2],nodeBin=process.execPath,isWin=process.platform==="win32";
-const installRoot=isWin?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),"AppData","Local"),"owlgate"):path.join(os.homedir(),".local","share","owlgate");
-const suffix=process.pid+"-"+Math.random().toString(36).slice(2,10),staging=path.join(installRoot,".staging-"+suffix),backup=path.join(installRoot,".backup-"+suffix),lockFile=path.join(installRoot,".install.lock");
-const allowed=new Set(["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml","prompts/reviewer.md","prompts/oracle-plan.md","prompts/oracle-decide.md","prompts/oracle-arbitrate.md"]),required=["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml"];
-const rm=(p,rec)=>{try{fs.rmSync(p,rec?{recursive:true,force:true}:{force:true})}catch{}},hasMarkerLine=(t,m,ci)=>t.split(/\r?\n/).some(l=>(ci?l.trim().toLowerCase():l.trim())===(ci?m.toLowerCase():m));
-const assertNotSymlink=(target,kind,msg)=>{try{const st=fs.lstatSync(target);if(st.isSymbolicLink()||(kind==="dir"?!st.isDirectory():!st.isFile()))throw new Error(msg)}catch(e){if(!e||e.code!=="ENOENT")throw e}};
-const swapped=[];let committed=false,restoreFailed=false,lockAcquired=false,shimTmp=null,shimBakPath=null,shimPreserved=false;
-const cleanup=k=>{if(shimTmp)rm(shimTmp,false);if(!k){rm(backup,true);if(shimBakPath)rm(shimBakPath,false)}rm(staging,true);if(lockAcquired){lockAcquired=false;rm(lockFile,false)}};
-const swapIn=(src,dst,bak,isShim)=>{let hadPrev=false;if(fs.existsSync(dst)){if(!isShim)fs.mkdirSync(path.dirname(bak),{recursive:true});fs.renameSync(dst,bak);hadPrev=true;if(isShim)shimBakPath=bak}try{fs.renameSync(src,dst);if(isShim)shimTmp=null;swapped.push({dst,bak,hadPrev})}catch(err){if(hadPrev){try{fs.renameSync(bak,dst);if(isShim)shimBakPath=null}catch{restoreFailed=true}}throw err}};
-try{
-const parsed=JSON.parse(fs.readFileSync(payloadFile,"utf8"));if(!parsed||typeof parsed!=="object"||!parsed.files||typeof parsed.files!=="object")throw new Error("Invalid bundle payload");
-for(const req of required)if(typeof parsed.files[req]!=="string")throw new Error("Missing "+req);
-const entries=Object.entries(parsed.files);for(const[rel,content]of entries)if(!allowed.has(rel)||typeof content!=="string")throw new Error("Unexpected file "+rel);
-assertNotSymlink(installRoot,"dir","Install root is not a directory");fs.mkdirSync(installRoot,{recursive:true});
-if(fs.existsSync(lockFile)){let stale=false;try{const rawPid=fs.readFileSync(lockFile,"utf8").trim(),lp=Number.parseInt(rawPid,10);if(!rawPid||!Number.isFinite(lp)||lp<=0)stale=true;else{try{process.kill(lp,0)}catch(ke){if(ke&&ke.code==="ESRCH")stale=true}}if(!stale){const lst=fs.lstatSync(lockFile);if(lst&&typeof lst.mtimeMs==="number"&&Date.now()-lst.mtimeMs>600000)stale=true}}catch{stale=true}if(stale)rm(lockFile,false);else throw new Error("Another OwlGate install is already in progress")}
-try{fs.writeFileSync(lockFile,String(process.pid),{encoding:"utf8",flag:"wx"});lockAcquired=true}catch(le){if(!le||le.code!=="EEXIST")rm(lockFile,false);throw le}
-for(const sub of new Set(entries.map(([rel])=>rel.split("/")[0])))assertNotSymlink(path.join(installRoot,sub),"dir","Target path is not a directory: "+sub);
-for(const[rel]of entries)assertNotSymlink(path.join(installRoot,...rel.split("/")),"file","Target file is not a regular file: "+rel);
-fs.mkdirSync(staging,{recursive:true});for(const[rel,content]of entries){const stg=path.join(staging,...rel.split("/"));fs.mkdirSync(path.dirname(stg),{recursive:true});fs.writeFileSync(stg,content,"utf8")}
-if(!isWin)fs.chmodSync(path.join(staging,"bin","owlgate.mjs"),0o755);
-fs.mkdirSync(backup,{recursive:true});for(const[rel]of entries){const parts=rel.split("/"),dst=path.join(installRoot,...parts);fs.mkdirSync(path.dirname(dst),{recursive:true});swapIn(path.join(staging,...parts),dst,path.join(backup,...parts),false)}
-const bundle=path.join(installRoot,"bin","owlgate.bundle.mjs"),shimDir=isWin?installRoot:path.join(os.homedir(),".local","bin"),shim=path.join(shimDir,isWin?"owlgate.cmd":"owlgate"),marker=isWin?"rem owlgate-plugin-shim":"# owlgate-plugin-shim";
-if(!isWin)fs.mkdirSync(shimDir,{recursive:true});
-let exists=false,managed=true;try{const st=fs.lstatSync(shim);exists=true;managed=!st.isSymbolicLink()&&st.isFile()&&hasMarkerLine(fs.readFileSync(shim,"utf8"),marker,isWin)}catch(e){if(!e||e.code!=="ENOENT"){exists=true;managed=false}}
-if(exists&&!managed)shimPreserved=true;else{const q=s=>"'"+s.replace(/'/g,"'\\''")+"'",desired=isWin?"@echo off\r\n"+marker+"\r\nsetlocal\r\nset \"NODE_USE_ENV_PROXY=1\"\r\n\""+nodeBin+"\" \""+bundle+"\" %*\r\n":"#!/bin/sh\n"+marker+"\nNODE_USE_ENV_PROXY=1 exec "+q(nodeBin)+" "+q(bundle)+" \"$@\"\n";shimTmp=path.join(shimDir,".owlgate-shim-"+suffix);if(!isWin){fs.writeFileSync(shimTmp,desired,{encoding:"utf8",mode:0o755});fs.chmodSync(shimTmp,0o755)}else fs.writeFileSync(shimTmp,desired,"utf8");swapIn(shimTmp,shim,path.join(shimDir,".owlgate-shim-bak-"+suffix),true)}
-committed=true;}catch(err){if(!committed)for(let i=swapped.length-1;i>=0;i-=1){const s=swapped[i];if(s.hadPrev){try{fs.renameSync(s.bak,s.dst)}catch{try{fs.rmSync(s.dst,{force:true});fs.renameSync(s.bak,s.dst)}catch{restoreFailed=true}}}else rm(s.dst,false)}cleanup(restoreFailed);const msg=(err&&err.message?err.message:String(err))+(restoreFailed?" (backup retained at "+backup+")":"");process.stdout.write("\n@@OG"+"-INSTALL-ERR "+msg.replace(/[\r\n]+/g," ")+"\n");process.exit(1)}
-cleanup(false);process.stdout.write("\n@@OG"+"-INSTALL-OK"+(shimPreserved?" SHIM-PRESERVED":"")+"\n");process.exit(0);`;
+const REMOTE_BUNDLED_INSTALLER_JS = [
+  String.raw`const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),payloadFile=process.argv[2],nodeBin=process.execPath,isWin=process.platform==="win32";`,
+  String.raw`const installRoot=isWin?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),"AppData","Local"),"owlgate"):path.join(os.homedir(),".local","share","owlgate");`,
+  String.raw`const suffix=process.pid+"-"+Math.random().toString(36).slice(2,10),staging=path.join(installRoot,".staging-"+suffix),backup=path.join(installRoot,".backup-"+suffix),lockFile=path.join(installRoot,".install.lock");`,
+  String.raw`const allowed=new Set(["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml",` +
+    String.raw`"prompts/reviewer.md","prompts/oracle-plan.md","prompts/oracle-decide.md","prompts/oracle-arbitrate.md"]),` +
+    String.raw`required=["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml"];`,
+  String.raw`const rm=(p,rec)=>{try{fs.rmSync(p,rec?{recursive:true,force:true}:{force:true})}catch{}},hasMarkerLine=(t,m,ci)=>t.split(/\r?\n/).some(l=>(ci?l.trim().toLowerCase():l.trim())===(ci?m.toLowerCase():m));`,
+  String.raw`const assertNotSymlink=(target,kind,msg)=>{try{const st=fs.lstatSync(target);if(st.isSymbolicLink()||(kind==="dir"?!st.isDirectory():!st.isFile()))throw new Error(msg)}catch(e){if(!e||e.code!=="ENOENT")throw e}};`,
+  String.raw`const swapped=[];let committed=false,restoreFailed=false,lockAcquired=false,shimTmp=null,shimBakPath=null,shimPreserved=false;`,
+  String.raw`const cleanup=k=>{if(shimTmp)rm(shimTmp,false);if(!k){rm(backup,true);if(shimBakPath)rm(shimBakPath,false)}rm(staging,true);if(lockAcquired){lockAcquired=false;rm(lockFile,false)}};`,
+  String.raw`const swapIn=(src,dst,bak,isShim)=>{let hadPrev=false;if(fs.existsSync(dst)){if(!isShim)fs.mkdirSync(path.dirname(bak),{recursive:true});` +
+    String.raw`fs.renameSync(dst,bak);hadPrev=true;if(isShim)shimBakPath=bak}try{fs.renameSync(src,dst);if(isShim)shimTmp=null;` +
+    String.raw`swapped.push({dst,bak,hadPrev})}catch(err){if(hadPrev){try{fs.renameSync(bak,dst);if(isShim)shimBakPath=null}catch{restoreFailed=true}}throw err}};`,
+  String.raw`try{`,
+  String.raw`const parsed=JSON.parse(fs.readFileSync(payloadFile,"utf8"));if(!parsed||typeof parsed!=="object"||!parsed.files||typeof parsed.files!=="object")throw new Error("Invalid bundle payload");`,
+  String.raw`for(const req of required)if(typeof parsed.files[req]!=="string")throw new Error("Missing "+req);`,
+  String.raw`const entries=Object.entries(parsed.files);for(const[rel,content]of entries)if(!allowed.has(rel)||typeof content!=="string")throw new Error("Unexpected file "+rel);`,
+  String.raw`assertNotSymlink(installRoot,"dir","Install root is not a directory");fs.mkdirSync(installRoot,{recursive:true});`,
+  String.raw`if(fs.existsSync(lockFile)){let stale=false;try{const rawPid=fs.readFileSync(lockFile,"utf8").trim(),lp=Number.parseInt(rawPid,10);` +
+    String.raw`if(!rawPid||!Number.isFinite(lp)||lp<=0)stale=true;else{try{process.kill(lp,0)}catch(ke){if(ke&&ke.code==="ESRCH")stale=true}}` +
+    String.raw`if(!stale){const lst=fs.lstatSync(lockFile);if(lst&&typeof lst.mtimeMs==="number"&&Date.now()-lst.mtimeMs>600000)stale=true}}` +
+    String.raw`catch{stale=true}if(stale)rm(lockFile,false);else throw new Error("Another OwlGate install is already in progress")}`,
+  String.raw`try{fs.writeFileSync(lockFile,String(process.pid),{encoding:"utf8",flag:"wx"});lockAcquired=true}catch(le){if(!le||le.code!=="EEXIST")rm(lockFile,false);throw le}`,
+  String.raw`for(const sub of new Set(entries.map(([rel])=>rel.split("/")[0])))assertNotSymlink(path.join(installRoot,sub),"dir","Target path is not a directory: "+sub);`,
+  String.raw`for(const[rel]of entries)assertNotSymlink(path.join(installRoot,...rel.split("/")),"file","Target file is not a regular file: "+rel);`,
+  String.raw`fs.mkdirSync(staging,{recursive:true});for(const[rel,content]of entries){const stg=path.join(staging,...rel.split("/"));fs.mkdirSync(path.dirname(stg),{recursive:true});fs.writeFileSync(stg,content,"utf8")}`,
+  String.raw`if(!isWin)fs.chmodSync(path.join(staging,"bin","owlgate.mjs"),0o755);`,
+  String.raw`fs.mkdirSync(backup,{recursive:true});for(const[rel]of entries){const parts=rel.split("/"),dst=path.join(installRoot,...parts);fs.mkdirSync(path.dirname(dst),{recursive:true});swapIn(path.join(staging,...parts),dst,path.join(backup,...parts),false)}`,
+  String.raw`const bundle=path.join(installRoot,"bin","owlgate.bundle.mjs"),shimDir=isWin?installRoot:path.join(os.homedir(),".local","bin"),shim=path.join(shimDir,isWin?"owlgate.cmd":"owlgate"),marker=isWin?"rem owlgate-plugin-shim":"# owlgate-plugin-shim";`,
+  String.raw`if(!isWin)fs.mkdirSync(shimDir,{recursive:true});`,
+  String.raw`let exists=false,managed=true;try{const st=fs.lstatSync(shim);exists=true;managed=!st.isSymbolicLink()&&st.isFile()&&hasMarkerLine(fs.readFileSync(shim,"utf8"),marker,isWin)}catch(e){if(!e||e.code!=="ENOENT"){exists=true;managed=false}}`,
+  String.raw`if(exists&&!managed)shimPreserved=true;else{const q=s=>"'"+s.replace(/'/g,"'\\''")+"'",` +
+    String.raw`desired=isWin?"@echo off\r\n"+marker+"\r\nsetlocal\r\nset \"NODE_USE_ENV_PROXY=1\"\r\n\""+nodeBin+"\" \""+bundle+"\" %*\r\n":` +
+    String.raw`"#!/bin/sh\n"+marker+"\nNODE_USE_ENV_PROXY=1 exec "+q(nodeBin)+" "+q(bundle)+" \"$@\"\n";` +
+    String.raw`shimTmp=path.join(shimDir,".owlgate-shim-"+suffix);if(!isWin){fs.writeFileSync(shimTmp,desired,{encoding:"utf8",mode:0o755});` +
+    String.raw`fs.chmodSync(shimTmp,0o755)}else fs.writeFileSync(shimTmp,desired,"utf8");swapIn(shimTmp,shim,path.join(shimDir,".owlgate-shim-bak-"+suffix),true)}`,
+  String.raw`committed=true;}catch(err){if(!committed)for(let i=swapped.length-1;i>=0;i-=1){const s=swapped[i];` +
+    String.raw`if(s.hadPrev){try{fs.renameSync(s.bak,s.dst)}catch{try{fs.rmSync(s.dst,{force:true});fs.renameSync(s.bak,s.dst)}catch{restoreFailed=true}}}else rm(s.dst,false)}` +
+    String.raw`cleanup(restoreFailed);const msg=(err&&err.message?err.message:String(err))+(restoreFailed?" (backup retained at "+backup+")":"");` +
+    String.raw`process.stdout.write("\n@@OG"+"-INSTALL-ERR "+msg.replace(/[\r\n]+/g," ")+"\n");process.exit(1)}`,
+  String.raw`cleanup(false);process.stdout.write("\n@@OG"+"-INSTALL-OK"+(shimPreserved?" SHIM-PRESERVED":"")+"\n");process.exit(0);`,
+].join("\n");
 
 const REMOTE_BOOTSTRAP_LINES = [
   'const R=require,f=R("fs"),H=process.argv.at(-1),B="@@OG"+"-PAYLOAD-BEGIN",E="@@OG"+"-PAYLOAD-END";',
@@ -1731,7 +1911,20 @@ export function buildCliInstallCommand(isWindows: boolean, expectedSha256: strin
   const sha = expectedSha256.trim().toLowerCase();
   if (!SHA256_HEX_RE.test(sha)) throw new Error(`Invalid payload SHA-256 digest: ${expectedSha256}`);
   if (isWindows) {
-    return `try { $ErrorActionPreference = "Stop"; $nodeCmd = Get-Command node -ErrorAction Stop; $nodeBin = $nodeCmd.Source; $nodeMaj = [int](& $nodeBin -p "process.versions.node.split('.')[0]"); if ($nodeMaj -lt 24) { throw "Node >= 24 required (found $nodeMaj)" }; $r = "$env:LOCALAPPDATA\\owlgate"; $boot = "$r\\.boot-$PID-$(Get-Random)"; New-Item -ItemType Directory -Force -Path $boot | Out-Null; try { $code = '${REMOTE_BOOTSTRAP_LINES.join(" ")}'; Set-Content -LiteralPath "$boot\\boot.cjs" -Value $code -Encoding Ascii; & $nodeBin "$boot\\boot.cjs" "${sha}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $boot } } catch { Write-Output ("@@OG" + "-INSTALL-ERR " + $_.Exception.Message) }`;
+    return [
+      `try { $ErrorActionPreference = "Stop";`,
+      `$nodeCmd = Get-Command node -ErrorAction Stop; $nodeBin = $nodeCmd.Source;`,
+      `$nodeMaj = [int](& $nodeBin -p "process.versions.node.split('.')[0]");`,
+      `if ($nodeMaj -lt 24) { throw "Node >= 24 required (found $nodeMaj)" };`,
+      `$r = "$env:LOCALAPPDATA\\owlgate"; $boot = "$r\\.boot-$PID-$(Get-Random)";`,
+      `New-Item -ItemType Directory -Force -Path $boot | Out-Null;`,
+      `try { $code = '${REMOTE_BOOTSTRAP_LINES.join(" ")}';`,
+      `Set-Content -LiteralPath "$boot\\boot.cjs" -Value $code -Encoding Ascii;`,
+      `& $nodeBin "$boot\\boot.cjs" "${sha}";`,
+      `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`,
+      `} finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $boot }`,
+      `} catch { Write-Output ("@@OG" + "-INSTALL-ERR " + $_.Exception.Message) }`,
+    ].join(" ");
   }
   return [
     `N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { N="$c"; break; }; done`,
@@ -1766,7 +1959,20 @@ export async function installCliOnPairedEnv(
     const accumulated: string[] = [];
     const pollState: { cursor: number | null; rewound: boolean } = { cursor: null, rewound: false };
     const pollFor = (pred: (line: string) => boolean, pollDeadline: number) =>
-      pollSubprocessTerminal({ orcaBin, envName, handle, runJson: runOrcaJsonAsync, accumulated, state: pollState, rewindInitialCursor: null, isDone: (lines) => lines.some((raw) => pred(cleanTerminalLine(raw).trim())), deadline: pollDeadline, pollIntervalMs: 350, sleepStep: (a) => (a === 0 ? 100 : a === 1 ? 200 : 350), checkAborted: assertActive });
+      pollSubprocessTerminal({
+        orcaBin,
+        envName,
+        handle,
+        runJson: runOrcaJsonAsync,
+        accumulated,
+        state: pollState,
+        rewindInitialCursor: null,
+        isDone: (lines) => lines.some((raw) => pred(cleanTerminalLine(raw).trim())),
+        deadline: pollDeadline,
+        pollIntervalMs: 350,
+        sleepStep: (a) => (a === 0 ? 100 : a === 1 ? 200 : 350),
+        checkAborted: assertActive,
+      });
 
     try {
       assertActive();

@@ -1536,11 +1536,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const snapshot = await buildSnapshotForHost({ hostId: "local", ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
         return { ok: true, message: inst.preserved ? `已保留现有的非插件管理 CLI（${inst.installedPath}），未覆盖` : `本机 CLI 已就绪（${inst.installedPath}）`, snapshot };
       }
-      const currentCachedSnap = lastSnapshotByHost.get(targetHost);
-      const res = await installRemoteCli(parsed.envName, effectiveRemoteOps, {
-        reinstall: req?.reinstall === true,
-        cliMissing: currentCachedSnap?.cliMissing === true,
-      });
+      const res = await installRemoteCli(parsed.envName, effectiveRemoteOps);
       logDiag({ level: res.ok ? "info" : "error", event: "v1.installCli", hostId: targetHost, durationMs: Date.now() - startedAt, detail: `v${PLUGIN_VERSION}: ${res.message}` });
       if (!res.ok) return { ok: false, error: res.message };
       if (Date.now() - startedAt >= 85_000) { void refreshAndPost(targetHost, req?.repoRoot).catch(() => {}); return { ok: true, message: res.message }; }
