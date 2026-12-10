@@ -7755,4 +7755,53 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(cachedSnap.cliUpdateAvailable).toBe(false);
     }
   }, 30_000);
+
+  it("posts debounced v1.agentStatus.changed without background remote RPCs when activeHost is paired", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-agent-signal-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const fake = createFakeOrca({ storage: new Map() });
+      let remoteCalls = 0;
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/home/dev/repo", name: "repo" }],
+          runRemote: async () => {
+            remoteCalls += 1;
+            return { ok: false, output: null, error: "must not be invoked by agent.status.changed" };
+          },
+        },
+      })(fake.api);
+
+      await fake.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
+      fake.posted.length = 0;
+
+      fake.events.get("agent.status.changed")!();
+      fake.events.get("agent.status.changed")!();
+      fake.events.get("agent.status.changed")!();
+      expect(fake.posted).toHaveLength(0);
+
+      await new Promise((r) => setTimeout(r, 600));
+      expect(remoteCalls).toBe(0);
+      expect(fake.posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(0);
+      expect(fake.posted.filter((p) => p.event === "v1.agentStatus.changed")).toEqual([
+        { event: "v1.agentStatus.changed", payload: { hostId: "env:Gcp" } },
+      ]);
+
+      await fake.handlers.get("v1.activeHost.set")!({ hostId: "local" });
+      fake.posted.length = 0;
+      fake.events.get("agent.status.changed")!();
+      await new Promise((r) => setTimeout(r, 600));
+      expect(fake.posted.filter((p) => p.event === "v1.agentStatus.changed")).toHaveLength(0);
+      expect(fake.posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(1);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

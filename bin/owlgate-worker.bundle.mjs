@@ -20901,7 +20901,11 @@ function createPluginWorker(deps = {}) {
       if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
       agentStatusTimer = setTimeout(() => {
         agentStatusTimer = null;
-        void pushSnapshotUpdate();
+        if (activeHostId === "local") {
+          void pushSnapshotUpdate();
+        } else {
+          orca.panels.post("v1.agentStatus.changed", { hostId: activeHostId });
+        }
       }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });

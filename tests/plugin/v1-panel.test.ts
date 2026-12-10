@@ -9935,4 +9935,267 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(newerTxt).not.toContain("版本过旧");
     expect(newerTxt).not.toContain("升级至 v1.10.4");
   });
+
+  it("refreshes visible paired-host panel on v1.agentStatus.changed with rate-limit/deferral and adapts keep-alive polling for timeline, settings, and running gates", async () => {
+    const basePolicy = {
+      source: "global" as const,
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      enforce: true,
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const makeSnap = (hostId: string, pipelines: V1PanelSnapshot["pipelines"]): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: null,
+      connection: hostId === "local" ? "本机 CLI" : "配对环境 Gcp",
+      refreshedAt: new Date().toISOString(),
+      lastSuccessAt: new Date().toISOString(),
+      repos: [{ path: "/home/dev/harlequin", name: "harlequin" }],
+      repoRoot: "/home/dev/harlequin",
+      presence: "online",
+      paused: false,
+      pipelines,
+      policy: basePolicy,
+    });
+    const runningOraclePipeline: V1PanelSnapshot["pipelines"][number] = {
+      worktreePath: "/home/dev/harlequin",
+      repo: "matrix7095/owlgate",
+      branch: "matrix7095/remove-unused-feature",
+      updatedAt: new Date().toISOString(),
+      state: "running",
+      totals: { durationMs: 3_000, tokens: null, findings: 0, resolved: 0, open: 0 },
+      steps: [{
+        key: "plan-run-1#1",
+        caseId: "plan-run-1",
+        role: "oracle",
+        kind: "plan",
+        label: "方案",
+        round: 1,
+        agent: "claude",
+        model: "opus",
+        effort: "high",
+        family: "claude",
+        startedAt: new Date().toISOString(),
+        endedAt: null,
+        durationMs: 3_000,
+        tokens: null,
+        verdict: "running",
+        conclusion: "RUNNING",
+        summary: null,
+        trigger: { kind: "manual", ruleIndex: null, reason: "Oracle plan review", headSha: "abc1234" },
+        raised: [],
+        resolved: [],
+        sessionId: null,
+        terminalHandle: "term-oracle-1",
+        sessionAlive: true,
+      }],
+      findings: [],
+    };
+    const passedOraclePipeline: V1PanelSnapshot["pipelines"][number] = {
+      ...runningOraclePipeline,
+      state: "pass",
+      steps: [{
+        ...runningOraclePipeline.steps[0]!,
+        endedAt: new Date().toISOString(),
+        verdict: "approve",
+        conclusion: "APPROVE",
+        sessionAlive: false,
+      }],
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    };
+
+    vi.useFakeTimers();
+    const subs: Array<{ dispose(): void }> = [];
+    const localSubs: Array<{ dispose(): void }> = [];
+    try {
+      let currentRemotePipelines: V1PanelSnapshot["pipelines"] = [];
+      let liveSnaps = 0;
+      let holdNextSnap = false;
+      let releaseHeldSnap: (() => void) | null = null;
+      const visibleAtom = { value: true };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId: "env:Gcp",
+            workspaceId: "gcp::/home/dev/harlequin",
+            repoRoot: "/home/dev/harlequin",
+            worktreePath: "/home/dev/harlequin",
+            displayName: "harlequin",
+            branch: "matrix7095/remove-unused-feature",
+          }),
+          "v1.snapshot": (p) => {
+            if ((p as { cachedOnly?: boolean })?.cachedOnly) return null;
+            liveSnaps += 1;
+            const snap = makeSnap("env:Gcp", currentRemotePipelines);
+            if (holdNextSnap) {
+              holdNextSnap = false;
+              return new Promise<V1PanelSnapshot>((resolve) => {
+                releaseHeldSnap = () => resolve(snap);
+              });
+            }
+            return snap;
+          },
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+          "v1.policyTest": () => ({ ok: false }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: true } },
+      );
+      (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: visibleAtom, subscriptions: subs });
+      await flush();
+      h.Panel();
+      expect(collectText(h.Panel())).toContain("还没有门禁记录");
+
+      // 1. Mismatched hostId on v1.agentStatus.changed is ignored.
+      const snapsAfterInit = liveSnaps;
+      h.emit("v1.agentStatus.changed", { hostId: "env:Other" });
+      await vi.advanceTimersByTimeAsync(7_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterInit);
+
+      // 2. Visible paired host reacts to v1.agentStatus.changed (coalescing bursts, respecting 6s rate-limit) and displays running Oracle plan.
+      currentRemotePipelines = [runningOraclePipeline];
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(500);
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterInit + 1);
+      expect(collectText(h.Panel())).toContain("方案");
+      expect(collectText(h.Panel())).toContain("进行中");
+
+      // 3. Running paired host polls at 8s cadence (no tick at 7s, 1 tick at 8s).
+      const snapsAtRunning = liveSnaps;
+      await vi.advanceTimersByTimeAsync(7_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsAtRunning);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsAtRunning + 1);
+
+      // 4. Transition from running -> pass does not trigger an extra immediate fetch and steps down to 15s idle timeline cadence.
+      currentRemotePipelines = [passedOraclePipeline];
+      await vi.advanceTimersByTimeAsync(8_000);
+      await flush();
+      const snapsAfterPass = liveSnaps;
+      expect(collectText(h.Panel())).toContain("批准");
+      h.Panel();
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterPass);
+      await vi.advanceTimersByTimeAsync(14_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterPass);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterPass + 1);
+
+      // 5. Switching to Settings tab does not trigger an immediate fetch and steps down to 60s cadence.
+      const snapsBeforeSettings = liveSnaps;
+      selectMainTab(h.Panel(), "settings");
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeSettings);
+      await vi.advanceTimersByTimeAsync(59_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeSettings);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeSettings + 1);
+
+      // 6. Agent activity arriving while a remote refresh is in flight defers one follow-up refresh (before keep-alive ticks).
+      selectMainTab(h.Panel(), "timeline");
+      await flush();
+      await vi.advanceTimersByTimeAsync(2_000);
+      holdNextSnap = true;
+      currentRemotePipelines = [];
+      const snapsBeforeInFlight = liveSnaps;
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(4_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeInFlight + 1);
+      expect(releaseHeldSnap).not.toBeNull();
+      currentRemotePipelines = [runningOraclePipeline];
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(6_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeInFlight + 1);
+      releaseHeldSnap!();
+      releaseHeldSnap = null;
+      await flush();
+      await vi.advanceTimersByTimeAsync(1_600);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeInFlight + 2);
+      expect(collectText(h.Panel())).toContain("进行中");
+
+      // 7. Hidden panel ignores v1.agentStatus.changed and stops polling completely.
+      visibleAtom.value = false;
+      h.Panel();
+      const snapsWhileHidden = liveSnaps;
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsWhileHidden);
+
+      // 8. Local host does not poll while idle, polls at 5s while running, and stops once settled.
+      let localPipelines: V1PanelSnapshot["pipelines"] = [];
+      let localSnaps = 0;
+      const localVisible = { value: true };
+      const hLocal = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "loc::/home/dev/harlequin", repoRoot: "/home/dev/harlequin", worktreePath: "/home/dev/harlequin" }),
+          "v1.snapshot": (p) => {
+            if ((p as { cachedOnly?: boolean })?.cachedOnly) return null;
+            localSnaps += 1;
+            return makeSnap("local", localPipelines);
+          },
+          "v1.policyTest": () => ({ ok: false }),
+        },
+        { initialStorage: { activeHost: "local", followWorkspace: true } },
+      );
+      (hLocal.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: localVisible, subscriptions: localSubs });
+      await flush();
+      hLocal.Panel();
+      const localAfterInit = localSnaps;
+      await vi.advanceTimersByTimeAsync(65_000);
+      await flush();
+      expect(localSnaps).toBe(localAfterInit);
+
+      localPipelines = [runningOraclePipeline];
+      hLocal.emit("v1.snapshot.updated", makeSnap("local", localPipelines));
+      await flush();
+      hLocal.Panel();
+      expect(localSnaps).toBe(localAfterInit);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await flush();
+      expect(localSnaps).toBe(localAfterInit);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(localSnaps).toBe(localAfterInit + 1);
+
+      localPipelines = [passedOraclePipeline];
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flush();
+      const localAfterPass = localSnaps;
+      await vi.advanceTimersByTimeAsync(65_000);
+      await flush();
+      expect(localSnaps).toBe(localAfterPass);
+    } finally {
+      for (const s of subs) s.dispose();
+      for (const s of localSubs) s.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -75,7 +75,10 @@ interface SwitchTrack<T> {
 }
 
 const OWLGATE_ICON_PATH = "assets/icon.png", GLOBAL_SCOPE = "__global__";
-const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000, VISIBLE_KEEPALIVE_MS = 60_000;
+const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000;
+const VISIBLE_KEEPALIVE_MS = 60_000, VISIBLE_REMOTE_TIMELINE_POLL_MS = 15_000;
+const RUNNING_LOCAL_POLL_MS = 5_000, RUNNING_REMOTE_POLL_MS = 8_000;
+const REMOTE_AGENT_DEBOUNCE_MS = 1_500, REMOTE_AGENT_MIN_INTERVAL_MS = 6_000;
 const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, STALE_RED_BANNER_MS = 60_000;
 const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
@@ -204,15 +207,19 @@ const repoFallbackInvalidatedHosts = new Set<string>();
 const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
 const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, diag: 0, guidance: 0, scoped: 0 };
-type TimerKey = "stale" | "loading" | "autoFollow" | "keepAlive";
+type TimerKey = "stale" | "loading" | "autoFollow" | "keepAlive" | "agentRefresh";
 const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>> = {};
 let pendingAutoFollowRefresh: {
   readonly hostId: string; readonly switchSeq: number; repoRoot: string | null; readonly silent: boolean; awaitingCache: boolean;
 } | null = null;
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
+let keepAliveIntervalMs: number | null = null;
+let lastRemoteRefreshAtMs = 0;
+let agentRefreshDeferred = false;
 
 function clearTimer(key: TimerKey): void {
   const handle = timers[key];
+  if (key === "keepAlive") keepAliveIntervalMs = null;
   if (handle === undefined) return;
   if (key === "keepAlive") clearInterval(handle);
   else clearTimeout(handle);
@@ -229,7 +236,11 @@ function setTimer(key: TimerKey, fn: () => void, ms: number, interval = false): 
 }
 
 const clearAutoFollowRefresh = () => { clearTimer("autoFollow"); pendingAutoFollowRefresh = null; };
-const clearAllTimers = () => { clearTimer("stale"); clearTimer("loading"); clearAutoFollowRefresh(); clearTimer("keepAlive"); };
+const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); agentRefreshDeferred = false; };
+const clearAllTimers = () => {
+  clearTimer("stale"); clearTimer("loading"); clearAutoFollowRefresh();
+  clearTimer("keepAlive"); clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = 0;
+};
 
 const curHost = (): string => read(selectedHostAtom) || "local";
 const curScopeRaw = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
@@ -306,16 +317,49 @@ function syncWorkerActiveHost(hostId: string, repoRoot?: string | null): void {
   void plugin.request("v1.activeHost.set", { hostId, ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 3_000 }).catch(() => {});
 }
 
+function isPanelVisible(): boolean {
+  if (!panelVisibleAtom) return false;
+  try { return Boolean(read(panelVisibleAtom)); } catch { return false; }
+}
+
+const hasRunningPipeline = (snap: V1PanelSnapshot | null | undefined, hostId: string): boolean =>
+  Boolean(isHostSnap(snap, hostId) && snap.pipelines?.some((p) => p.state === "running"));
+
+function resolveKeepAliveIntervalMs(visible: boolean): number | null {
+  if (!visible) return null;
+  const host = curHost(), running = hasRunningPipeline(readDisplayedSnapshot(), host);
+  if (host === "local") return running ? RUNNING_LOCAL_POLL_MS : null;
+  if (running) return RUNNING_REMOTE_POLL_MS;
+  return isSettingsTabActive() ? VISIBLE_KEEPALIVE_MS : VISIBLE_REMOTE_TIMELINE_POLL_MS;
+}
+
 function syncKeepAliveTimer(visible: boolean): void {
-  if (!visible) { clearTimer("keepAlive"); return; }
-  if (timers.keepAlive !== undefined) return;
+  const desiredMs = resolveKeepAliveIntervalMs(visible);
+  if (desiredMs === null) { clearTimer("keepAlive"); return; }
+  if (timers.keepAlive !== undefined && keepAliveIntervalMs === desiredMs) return;
   setTimer("keepAlive", () => {
-    if (!panelVisibleAtom) return;
-    let isVis = false;
-    try { isVis = Boolean(read(panelVisibleAtom)); } catch { isVis = false; }
-    if (!isVis) { clearTimer("keepAlive"); return; }
-    if (curHost() !== "local" && !read(refreshingAtom)) void refreshSnapshot(undefined, false, { silent: true });
-  }, VISIBLE_KEEPALIVE_MS, true);
+    if (!isPanelVisible()) { clearTimer("keepAlive"); return; }
+    const h = curHost();
+    if ((h !== "local" || hasRunningPipeline(readDisplayedSnapshot(), h)) && !read(refreshingAtom)) {
+      void refreshSnapshot(undefined, false, { silent: true });
+    }
+  }, desiredMs, true);
+  keepAliveIntervalMs = desiredMs;
+}
+
+function scheduleRemoteAgentRefresh(expectedHostId?: string): void {
+  if (!isPanelVisible()) return;
+  const host = curHost();
+  if (host === "local") return;
+  if (expectedHostId && expectedHostId !== host) return;
+  if (timers.agentRefresh !== undefined) return;
+  const waitForCooldown = lastRemoteRefreshAtMs > 0 ? Math.max(0, lastRemoteRefreshAtMs + REMOTE_AGENT_MIN_INTERVAL_MS - Date.now()) : 0;
+  const delayMs = Math.max(REMOTE_AGENT_DEBOUNCE_MS, waitForCooldown);
+  setTimer("agentRefresh", () => {
+    if (!isPanelVisible() || curHost() !== host) return;
+    if (read(refreshingAtom)) { agentRefreshDeferred = true; return; }
+    void refreshSnapshot(undefined, false, { silent: true });
+  }, delayMs);
 }
 
 function resolveWorktreeDisplayName(path: string, explicitDisplayName?: string | null, snap?: V1PanelSnapshot | null): string {
@@ -635,6 +679,7 @@ function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
   if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot); else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);
+  if (panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
 
   const rawScope = curScopeRaw(), { scopeKey: curScope, dirtyForRawScope } = resolveActiveScope(rawScope, effectiveNext, nextHost, hostChanged);
   const scopeRebound = curScope !== rawScope;
@@ -752,6 +797,7 @@ async function refreshSnapshot(
 ): Promise<V1PanelSnapshot | null> {
   clearAutoFollowRefresh();
   const hostId = curHost(), seq = ++seqs.snapshot;
+  if (hostId !== "local") { clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = Date.now(); }
   set(refreshingAtom, true);
   if (!opts.silent && !isHostSnap(readDisplayedSnapshot(), hostId)) scheduleDelayedLoading(seq, hostId);
   try {
@@ -784,7 +830,13 @@ async function refreshSnapshot(
     }
     return null;
   } finally {
-    if (seq === seqs.snapshot) { clearTimer("loading"); set(loadingAtom, false); set(refreshingAtom, false); }
+    if (seq === seqs.snapshot) {
+      clearTimer("loading"); set(loadingAtom, false); set(refreshingAtom, false);
+      if (agentRefreshDeferred) {
+        agentRefreshDeferred = false;
+        scheduleRemoteAgentRefresh(hostId);
+      }
+    }
   }
 }
 
@@ -955,6 +1007,7 @@ async function switchHost(
   const syncAutoRepoScope = Boolean(opts.auto && inSettings && curScopeRaw() !== GLOBAL_SCOPE && !read(draftAtom).dirty && opts.repoRoot);
   const nextScope = syncAutoRepoScope && opts.repoRoot ? opts.repoRoot : GLOBAL_SCOPE;
   set(selectedHostAtom, target); set(displayOverlaySnapshotAtom, null); set(selectedRepoAtom, opts.repoRoot ?? "");
+  clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = 0;
   syncWorkerActiveHost(target, opts.repoRoot);
   set(settingsScopeAtom, nextScope); set(pendingScopeAtom, null); set(scopedLoadingAtom, syncAutoRepoScope);
   set(scopedPolicyAtom, null); set(noticeAtom, null); set(conflictRetryAtom, null); set(lastFetchErrorAtom, null);
@@ -1269,7 +1322,13 @@ export function setup(ctx: PanelContext): void {
       displayName: ev.displayName ?? null, branch: ev.branch ?? null,
     });
   });
-  ctx.subscriptions.push(snapSub, hostSub, { dispose: () => { clearAllTimers(); panelVisibleAtom = null; } });
+  const agentSub = plugin.on("v1.agentStatus.changed", (payload) => {
+    const hostId = payload && typeof payload === "object" && typeof (payload as { hostId?: unknown }).hostId === "string"
+      ? (payload as { hostId: string }).hostId
+      : undefined;
+    scheduleRemoteAgentRefresh(hostId);
+  });
+  ctx.subscriptions.push(snapSub, hostSub, agentSub, { dispose: () => { clearAllTimers(); panelVisibleAtom = null; } });
   void initPanel();
 }
 
@@ -1861,6 +1920,7 @@ export default function Panel() {
   const handleTabChange = (nextRaw: string) => {
     const next = normalizeTab(nextRaw);
     set(activeTab, next); set(candidateMenuAtom, null);
+    if (panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
     if (next !== "settings") { set(pickerAtom, CLOSED_PICKER); set(pendingScopeAtom, null); return; }
     let curScope = curScopeRaw();
     const curDraft = read(draftAtom);
