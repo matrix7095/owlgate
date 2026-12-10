@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.0.0
+
+### Major Changes
+
+- f936bcf: Remove the policy `enforce` toggle, warn-only local gate mode (`enforce_disabled`), and the「未过审禁止推送」switch in the Orca plugin panel (ADR-0008).
+
+  **Breaking change & migration:**
+  - `enforce` is removed from `policy.schema.json`, `policy-overlay.schema.json`, `policy/default.yaml`, CLI `doctor`/`policy test` payloads, and plugin policy RPCs.
+  - Local hooks (`owlgate check-push` and `agent.tool.before`) now always block unreviewed pushes unless bypassed with `owlgate review --skip --reason "<reason>"` or matched by a `skip` rule.
+  - If your global (`~/.config/owlgate/policy.yaml`) or repository (`.owlgate/policy.yaml`) policy file still contains an `enforce:` line, manually edit the file and delete that line; active repo configs containing `enforce` fail closed with a migration hint.
+
+### Patch Changes
+
+- d431c93: Improve OwlGate panel findings summary to separate blockers from advisory notes and remove the sibling worktrees block from the `worktree` tab:
+
+  - **Blocker-first KPI & summaries**: add optional `blockers`, `blockersResolved`, `blockersOpen`, and `advisories` counts to `PipelineTotals` (with automatic fallback for older remote CLIs) and treat soft-landed `APPROVE` plan items as advisory rather than open blockers. Display 4 clear states in the `问题` KPI cell (`剩 N` / `剩 N · 修 M`, `修 M`, `无阻断 · K 建议`, and `无` / `—`), tag open advisory notes on approved/passed steps as `参考`, and align Project/Host inline summaries to blocker counts.
+  - **Cleaner `worktree` tab**: remove the redundant `同项目其他 worktree` section from the `worktree` scope (available in the `项目` tab).
+
+- b4482fa: Fix OwlGate sidebar panel not showing running Oracle/Reviewer records promptly on paired remote hosts:
+
+  - **Worker -> panel agent activity signal**: emit debounced `v1.agentStatus.changed` from the plugin worker when `activeHost` is a paired remote host (without triggering background remote RPCs when the panel is hidden).
+  - **Visibility-gated throttled remote refresh**: visible panels on paired remote hosts coalesce `v1.agentStatus.changed` bursts (1.5s debounce, 6s minimum interval, with single deferred follow-up if a refresh is already in flight) and refresh silently so newly started `owlgate oracle plan` / `review` runs appear within seconds.
+  - **Adaptive visibility-aware polling**: poll visible paired hosts every 15s on the Timeline tab (so remote CLI runs still appear promptly even when Orca does not emit an agent status event for the remote terminal), step up to 8s (remote) / 5s (local) while any pipeline is `running`, and keep 60s idle polling on Settings tabs.
+
 ## 2.0.0
 
 ### Major Changes
