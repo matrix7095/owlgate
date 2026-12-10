@@ -27,6 +27,7 @@ export interface TimelineViewProps {
   readonly onScopeChange: (next: TimelineScope) => void; readonly onSelectWorktree: (worktreePath: string) => void;
   readonly onToggleStep: (stepKey: string) => void;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
+  readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
   readonly onOpenPolicySettings?: () => void;
 }
 
@@ -116,9 +117,10 @@ function resolveProjectKeyForPipeline(p: Pick<WorktreePipelineView, "worktreePat
   return { key: wtNorm || leaf, name: leaf };
 }
 
-function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
+function StepDetailBox({ step, worktreePath, findings, onJumpStep, onOpenFile }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
+  readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
 }) {
   const byId = new Map<string, FindingView>();
   for (const f of findings) if (f.caseId ? f.caseId === step.caseId : !byId.has(f.id)) byId.set(f.id, f);
@@ -146,7 +148,17 @@ function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
               <Row key={`raised-${f.caseId ?? step.caseId}-${f.id}`} gap="xs" align="center" wrap>
                 <Text size="xs" weight="semibold" tone={findingSeverityTone(f.severity)}>{findingSeverityLabel(f.severity)}</Text>
                 <Grow><Text size="xs">{f.claim}</Text></Grow>
-                {loc ? <Text size="xs" muted>{loc}</Text> : null}
+                {loc && f.file && onOpenFile ? (
+                  <Button
+                    variant="ghost"
+                    tone="accent"
+                    size="xs"
+                    tooltip={f.line !== null ? `在编辑器中打开 ${loc}（第 ${f.line} 行）` : `在编辑器中打开 ${loc}`}
+                    onPress={() => onOpenFile(worktreePath, f.file!, f.line)}
+                  >
+                    {loc}
+                  </Button>
+                ) : loc ? <Text size="xs" muted>{loc}</Text> : null}
                 {st ? <Text size="xs" tone={st.tone}>{st.label}</Text> : null}
               </Row>
             );
@@ -187,7 +199,7 @@ function StepDetailBox({ step, worktreePath, findings, onJumpStep }: {
 export function TimelineView({
   snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
   expandedStepKey, models, isStaleSnapshot, lastSuccessClock, emptyPreview,
-  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep,
+  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile,
 }: TimelineViewProps) {
   if (!snap) {
     const showWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.displayName);
@@ -328,7 +340,7 @@ export function TimelineView({
                       <Box paddingX="xs"><Row gap="xs"><Button variant="solid" tone="accent" size="xs" onPress={() => onJumpStep(step, currentPipeline!.worktreePath, "open")}>打开终端</Button></Row></Box>
                     ) : null}
                   </Box>
-                  {isExpanded ? <StepDetailBox step={step} worktreePath={currentPipeline!.worktreePath} findings={currentPipeline!.findings} onJumpStep={onJumpStep} /> : null}
+                  {isExpanded ? <StepDetailBox step={step} worktreePath={currentPipeline!.worktreePath} findings={currentPipeline!.findings} onJumpStep={onJumpStep} {...(onOpenFile ? { onOpenFile } : {})} /> : null}
                 </Stack>
               );
             })}

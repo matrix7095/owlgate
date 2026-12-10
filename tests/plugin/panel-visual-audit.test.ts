@@ -210,6 +210,7 @@ test("timeline scopes and settings sub-views pass Orca runtime layout validation
       "diagnostics.export": { ok: true, path: "/tmp/diag.log" },
       "diagnostics.clear": { ok: true },
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
+      "v1.openFile": { ok: true },
       "v1.guidance.status": {
         ok: true,
         hostId: "local",

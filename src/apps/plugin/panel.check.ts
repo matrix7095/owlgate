@@ -146,6 +146,7 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "diagnostics.export": { ok: true, path: "/home/dev/.local/state/owlgate/logs/owlgate-diag.log" },
     "diagnostics.clear": { ok: true },
     "v1.jump": { ok: true, mode: "focused" },
+    "v1.openFile": { ok: true },
     "v1.guidance.status": { ok: true, hostId: snap.hostId, status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
     "v1.guidance.action": { ok: true, hostId: snap.hostId, message: "已更新 Agent 自动提醒配置", status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
     "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: "src/** 有改动", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },

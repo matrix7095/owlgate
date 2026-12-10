@@ -15351,6 +15351,145 @@ var HostTimingTracker = class {
   }
 };
 
+// src/apps/plugin/host-capabilities.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function hasHostMethod(host, method, opts = {}) {
+  if (!host) return false;
+  if (typeof host.has !== "function") return opts.defaultIfMissing ?? true;
+  return Boolean(host.has(method));
+}
+function supportsHostApiMinor(api, minMinor) {
+  if (!api) return true;
+  return api.major > 1 || api.major === 1 && api.minor >= minMinor;
+}
+function deriveStatusBarUpdate(snap) {
+  const base = { id: "owlgate", icon: "gauge" };
+  if (!snap) {
+    return {
+      ...base,
+      text: "OwlGate",
+      tone: "neutral",
+      tooltip: "OwlGate\uFF1A\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"
+    };
+  }
+  const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
+  const hostLabel = currentHost?.label ?? (snap.hostId === "local" ? "\u672C\u5730" : snap.hostId.replace(/^env:/, ""));
+  if (snap.cliMissing) {
+    return {
+      ...base,
+      text: "OwlGate \xB7 \u672A\u8FDE\u63A5",
+      tone: "danger",
+      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1ACLI \u672A\u5B89\u88C5 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    };
+  }
+  const isOffline = Boolean(snap.dataStale || currentHost?.stale);
+  if (isOffline) {
+    return {
+      ...base,
+      text: "OwlGate \xB7 \u5DF2\u79BB\u7EBF",
+      tone: "warning",
+      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    };
+  }
+  let humanCount = 0;
+  let runningCount = 0;
+  for (const p of snap.pipelines ?? []) {
+    if (p.state === "human") humanCount += 1;
+    else if (p.state === "running") runningCount += 1;
+  }
+  if (humanCount > 0) {
+    return {
+      ...base,
+      text: humanCount > 1 ? `OwlGate \xB7 ${humanCount} \u9700\u4EBA\u5DE5` : "OwlGate \xB7 \u9700\u4EBA\u5DE5",
+      tone: "danger",
+      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A${humanCount} \u4E2A\u5DE5\u4F5C\u533A\u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    };
+  }
+  if (runningCount > 0) {
+    return {
+      ...base,
+      text: runningCount > 1 ? `OwlGate \xB7 ${runningCount} \u8FDB\u884C\u4E2D` : "OwlGate \xB7 \u8FDB\u884C\u4E2D",
+      tone: "neutral",
+      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A${runningCount} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    };
+  }
+  if (snap.paused) {
+    return {
+      ...base,
+      text: "OwlGate \xB7 \u5DF2\u6682\u505C",
+      tone: "warning",
+      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    };
+  }
+  if (snap.presence === "resting") {
+    return {
+      ...base,
+      text: "OwlGate \xB7 \u6258\u7BA1\u4E2D",
+      tone: "neutral",
+      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u4F11\u606F\u6258\u7BA1\u4E2D \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    };
+  }
+  return {
+    ...base,
+    text: "OwlGate",
+    tone: "neutral",
+    tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u8FD0\u884C\u4E2D \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+  };
+}
+function parsePosixPath(normalized) {
+  let root = "";
+  let isWinDrive = false;
+  let rest = normalized;
+  if (/^[A-Za-z]:\//.test(rest)) {
+    root = `${rest[0].toLowerCase()}:/`;
+    isWinDrive = true;
+    rest = rest.slice(3);
+  } else if (/^[A-Za-z]:/.test(rest)) {
+    return null;
+  } else if (rest.startsWith("//")) {
+    root = "//";
+    rest = rest.slice(2);
+  } else if (rest.startsWith("/")) {
+    root = "/";
+    rest = rest.slice(1);
+  }
+  const segments = [];
+  for (const part of rest.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (segments.length === 0) return null;
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+  return { root, isWinDrive, segments };
+}
+function normalizeFindingPathForEditor(worktreePath, rawFile) {
+  if (typeof rawFile !== "string" || /[\x00-\x1f\x7f]/.test(rawFile)) return null;
+  const trimmed = rawFile.trim();
+  if (!trimmed) return null;
+  const fileParsed = parsePosixPath(trimmed.replace(/\\/g, "/"));
+  if (!fileParsed) return null;
+  if (fileParsed.root !== "") {
+    if (typeof worktreePath !== "string" || /[\x00-\x1f\x7f]/.test(worktreePath)) return null;
+    const wtTrimmed = worktreePath.trim();
+    if (!wtTrimmed) return null;
+    const wtParsed = parsePosixPath(wtTrimmed.replace(/\\/g, "/"));
+    if (!wtParsed || wtParsed.root !== fileParsed.root) return null;
+    if (fileParsed.segments.length <= wtParsed.segments.length) return null;
+    for (let i = 0; i < wtParsed.segments.length; i += 1) {
+      const a = fileParsed.segments[i];
+      const b = wtParsed.segments[i];
+      const eq = fileParsed.isWinDrive ? a.toLowerCase() === b.toLowerCase() : a === b;
+      if (!eq) return null;
+    }
+    const relative = fileParsed.segments.slice(wtParsed.segments.length);
+    return relative.length > 0 ? relative.join("/") : null;
+  }
+  return fileParsed.segments.length > 0 ? fileParsed.segments.join("/") : null;
+}
+
 // src/apps/plugin/host-key.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var PAIRED_ENV_PREFIX = "env:";
@@ -16622,7 +16761,7 @@ function enrichProjectsWithWorktrees(projects, worktrees, opts = {}) {
 }
 var fetchHostApiWorkspaces = (hostApi, envName, envId, timeoutMs, opts) => fetchHostApiMatchedRows({ hostApi, cache: hostApiWorkspaceCache, noPairedCache: hostApiNoPairedWorkspaces, method: "workspace.list", listKey: "workspaces", isValid: (w) => Boolean(w?.id && w.path), envName, envId, runtimeId: opts.runtimeId, timeoutMs, force: opts.force, markShortCircuitLogged: opts.markShortCircuitLogged });
 async function resolvePairedEnvViaHostApi(hostApi, envName, envId, timeoutMs = 1e4, opts = {}) {
-  if (hostApi.has && !hostApi.has("workspace.list")) return { ok: false, reason: "workspace.list not supported by host" };
+  if (!hasHostMethod(hostApi, "workspace.list")) return { ok: false, reason: "workspace.list not supported by host" };
   try {
     const fetched = await fetchHostApiWorkspaces(hostApi, envName, envId, timeoutMs, { ...opts, markShortCircuitLogged: true });
     if (fetched.shortCircuited) return { ok: false, reason: `workspace.list has no paired host workspaces (hostIds: ${fetched.hostIdsSummary})`, shortCircuited: true, firstShortCircuit: fetched.firstShortCircuit };
@@ -16634,12 +16773,12 @@ async function resolvePairedEnvViaHostApi(hostApi, envName, envId, timeoutMs = 1
   }
 }
 async function listPairedEnvProjectsViaHostApi(hostApi, envName, envId, timeoutMs = 1e4, opts = {}) {
-  if (hostApi.has && !hostApi.has("project.list")) return { ok: false, reason: "project.list not supported by host" };
+  if (!hasHostMethod(hostApi, "project.list")) return { ok: false, reason: "project.list not supported by host" };
   try {
     const fetched = await fetchHostApiMatchedRows({ hostApi, cache: hostApiProjectCache, noPairedCache: hostApiNoPairedProjects, method: "project.list", listKey: "projects", isValid: (p) => Boolean(p?.path), envName, envId, runtimeId: opts.runtimeId, timeoutMs, force: opts.force });
     if (fetched.shortCircuited) return { ok: false, reason: "project.list has no paired host projects" };
     if (fetched.matched.length === 0) return { ok: false, reason: `project.list returned no projects for ${envName}` };
-    const hostWorkspaces = !hostApi.has || hostApi.has("workspace.list") ? (await fetchHostApiWorkspaces(hostApi, envName, envId, timeoutMs, opts).catch(() => ({ matched: [] }))).matched : [];
+    const hostWorkspaces = hasHostMethod(hostApi, "workspace.list") ? (await fetchHostApiWorkspaces(hostApi, envName, envId, timeoutMs, opts).catch(() => ({ matched: [] }))).matched : [];
     const { repos, hiddenPaths, ambiguousNames } = enrichProjectsWithWorktrees(fetched.matched, hostWorkspaces);
     return { ok: true, repos, hiddenPaths, ambiguousNames, worktrees: toWorktreeEntries(hostWorkspaces, true), authoritative: true };
   } catch (err) {
@@ -17256,7 +17395,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
       inFlightHostApiTerminals.delete(id);
       trackClose(withCallTimeout(hostApi.call("terminal.close", { terminalId: id }), 6e3, "terminal.close"));
     };
-    const canUseSendText = () => Boolean(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && (!hostApi.has || hostApi.has("terminal.sendText")));
+    const canUseSendText = () => Boolean(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText"));
     const attemptSendText = async (tid, isCachedReuse) => {
       const [sendDeadline, tSend] = [Date.now() + (opts.createTimeoutMs ?? 12e3), Date.now()];
       try {
@@ -17329,7 +17468,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
     return {
       abortBeforeCreateMsg: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u6253\u5F00\u8FDC\u7AEF\u7EC8\u7AEF\u3002",
       abortAfterCreateMsg: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u5173\u95ED\u8FDC\u7AEF\u7EC8\u7AEF\u3002",
-      checkAvailable: () => hostApi.has && (!hostApi.has("terminal.create") || !hostApi.has("terminal.read") || !hostApi.has("terminal.close")) ? { error: "Host API terminal methods unavailable", fallback: true } : null,
+      checkAvailable: () => !hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: true } : null,
       getCached: () => {
         const c = opts.reuse ? hostApiSyncTerminals.get(envName) : void 0;
         return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null;
@@ -19379,7 +19518,9 @@ var DIAG_COPY_MAX_CHARS = 256e3;
 var MODEL_TTL_MS = 6e5;
 var GUIDANCE_TTL_MS = 6e5;
 var AGENT_DEBOUNCE_MS = 500;
+var WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200;
 var DIAG_FLUSH_MS = 1e3;
+var MAX_LIVE_TERMINAL_ENTRIES = 200;
 var FAIL_COOLDOWN_MS = 6e4;
 var MAX_FAIL_BACKOFF_MS = 3e5;
 var REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"];
@@ -19606,11 +19747,15 @@ function createPluginWorker(deps = {}) {
     const hostFetchSeq = /* @__PURE__ */ new Map(), hostPlatformById = /* @__PURE__ */ new Map(), execDiagSeqByHost = /* @__PURE__ */ new Map();
     const hostBackoff = /* @__PURE__ */ new Map();
     const persistChains = /* @__PURE__ */ new Map();
+    const liveTerminalBySessionId = /* @__PURE__ */ new Map();
     const diagBuffer = new DiagnosticRingBuffer(150), timingTracker = new HostTimingTracker(20);
     let diagHydrated = false, diagDirty = false, cacheHydrated = false, activeHostExplicitlySet = false;
     let diagFlushTimer = null, agentStatusTimer = null;
+    let wsIndexRefreshTimer = null;
     let localAgentsCache = null;
     let cacheHydratePromise = null, latestRemoteVersion = null, activeHostId = "local";
+    let lastStatusBarKey = "", lastFocusedWorkspaceId = null;
+    let cachedHostEntries = [];
     const nowFn = deps.now ?? Date.now, existsSyncFn = deps.existsSync ?? existsSync16;
     const discoverHostsFn = deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts));
     const listModelsFn = deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
@@ -19628,6 +19773,15 @@ function createPluginWorker(deps = {}) {
     const isFresh = (atMs, ttlMs) => atMs !== void 0 && nowFn() - atMs >= 0 && nowFn() - atMs < ttlMs;
     const freshMeta = (nowIso) => ({ refreshedAt: nowIso, lastSuccessAt: nowIso, dataStale: false, hostError: null });
     const latestCliVer = () => latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION;
+    const syncStatusBar = (snap) => {
+      if (!orca.host.has?.("statusBar.update")) return;
+      const payload = deriveStatusBarUpdate(snap);
+      const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
+      if (key === lastStatusBarKey) return;
+      lastStatusBarKey = key;
+      void orca.host.call("statusBar.update", payload).catch(() => {
+      });
+    };
     const setActiveHost = (hostId, repoRoot) => {
       const targetHost = resolveTargetHost(hostId);
       if (hostId !== void 0) activeHostExplicitlySet = true;
@@ -19637,6 +19791,7 @@ function createPluginWorker(deps = {}) {
         });
       }
       if (repoRoot) selectedRepoByHost.set(targetHost, repoRoot);
+      syncStatusBar(lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap ?? null);
       return targetHost;
     };
     const enqueuePersist = (key, buildPayload) => {
@@ -19814,6 +19969,10 @@ function createPluginWorker(deps = {}) {
         clearTimeout(agentStatusTimer);
         agentStatusTimer = null;
       }
+      if (wsIndexRefreshTimer !== null) {
+        clearTimeout(wsIndexRefreshTimer);
+        wsIndexRefreshTimer = null;
+      }
       await flushDiagToStorage();
     });
     const describeHostConnection = (hostId) => {
@@ -19890,6 +20049,7 @@ function createPluginWorker(deps = {}) {
           persistSnapshotCache();
         }
       }
+      if (decorated.hostId === activeHostId) syncStatusBar(decorated);
       return decorated;
     };
     const effectiveRemoteOps = {
@@ -19922,6 +20082,7 @@ function createPluginWorker(deps = {}) {
     const discoverHostEntries = async (force = false, logErr = false) => {
       try {
         const { hosts } = await discoverHostsFn({ force });
+        cachedHostEntries = hosts;
         for (const h of hosts) {
           if (h.kind !== "environment" || !h.envName) continue;
           const key = h.envName.toLowerCase();
@@ -20013,6 +20174,7 @@ function createPluginWorker(deps = {}) {
       try {
         const ctx = await orca.host.call("workspace.readContext", {});
         const wsId = ctx?.workspaceId?.trim() || null;
+        lastFocusedWorkspaceId = wsId;
         const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? ctx.displayName.trim() : null;
         const branch = typeof ctx?.branch === "string" && ctx.branch.trim() ? ctx.branch.trim() : null;
         if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null, ...branch ? { branch } : {} };
@@ -20238,10 +20400,17 @@ function createPluginWorker(deps = {}) {
         else if (res.reason === "error" && res.error) logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: res.error });
       }).catch((err) => logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) }));
     }
-    void orca.storage.get(STORAGE.activeHost).then((saved) => {
+    const activeHostReady = orca.storage.get(STORAGE.activeHost).then((saved) => {
       if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) activeHostId = toHostKey(saved);
     }).catch(() => {
     });
+    if (orca.host.has?.("statusBar.update")) {
+      void Promise.all([activeHostReady, ensureCacheHydrated()]).then(async () => {
+        syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
+        if (activeHostId === "local") await buildSnapshotForHost({}).catch(() => {
+        });
+      });
+    }
     orca.hooks.on("agent.tool.before", (event) => {
       const res = evaluateToolBeforeHook(event, {
         ...localDbOpts,
@@ -20871,9 +21040,35 @@ function createPluginWorker(deps = {}) {
     };
     on("v1.jump", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "");
-      if (parsed.kind === "paired" && !workspaceIdHint) return (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, req);
-      return jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
+      const fallbackTid = !req?.terminalHandle && req?.running !== false && req?.sessionId ? liveTerminalBySessionId.get(`${targetHost}\0${req.sessionId}`)?.terminalId ?? null : null;
+      const effectiveReq = fallbackTid ? { ...req, terminalHandle: fallbackTid } : req;
+      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, effectiveReq?.worktreePath ?? "");
+      if (parsed.kind === "paired" && !workspaceIdHint) return (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, effectiveReq);
+      return jumpToV1Session(orca, effectiveReq, { hostId: targetHost, workspaceIdHint });
+    });
+    on("v1.openFile", async (req) => {
+      if (orca.host.has && !orca.host.has("editor.open")) {
+        return { ok: false, message: "\u5F53\u524D Orca \u73AF\u5883\u4E0D\u652F\u6301\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u6587\u4EF6" };
+      }
+      const targetHost = resolveTargetHost(req?.hostId);
+      const worktreePath = typeof req?.worktreePath === "string" ? req.worktreePath : "";
+      const rawFile = typeof req?.file === "string" ? req.file : "";
+      const relPath = normalizeFindingPathForEditor(worktreePath, rawFile);
+      if (!relPath) return { ok: false, message: "\u6587\u4EF6\u8DEF\u5F84\u65E0\u6548\u6216\u8D85\u51FA\u5DE5\u4F5C\u533A\u8303\u56F4" };
+      const workspaceId = await resolveWorkspaceIdForHost(targetHost, worktreePath);
+      if (!workspaceId) return { ok: false, message: "\u672A\u627E\u5230\u5BF9\u5E94\u7684 Orca \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5148\u5728\u5DE6\u4FA7\u6253\u5F00\u8BE5\u5DE5\u4F5C\u533A" };
+      try {
+        await orca.host.call("editor.open", { workspaceId, path: relPath });
+        if (lastFocusedWorkspaceId !== workspaceId && (!orca.host.has || orca.host.has("workspace.open"))) {
+          await orca.host.call("workspace.open", { workspaceId }).catch(() => {
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        const detail = errText(err);
+        logDiag({ level: "warn", event: "v1.openFile", hostId: targetHost, detail: `${relPath}: ${detail}` });
+        return { ok: false, message: `\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\uFF1A${detail}` };
+      }
     });
     on("v1.policyTest", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
@@ -20894,9 +21089,9 @@ function createPluginWorker(deps = {}) {
         },
         listWorktreeAgents: async () => {
           const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
-          if (targetWsId) {
+          if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
             try {
-              const raw = await orca.host.call("agents.list", { workspaceId: targetWsId });
+              const raw = await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {});
               const mapped = (raw?.agents ?? []).filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot)).map((a) => ({ agent: a.agent.trim(), ...a.state ? { state: a.state } : {} }));
               if (mapped.length > 0) return mapped;
             } catch {
@@ -20906,25 +21101,130 @@ function createPluginWorker(deps = {}) {
         }
       });
     });
+    const setLiveTerminal = (hostId, sessionId, terminalId, workspaceId) => {
+      const key = `${hostId}\0${sessionId}`;
+      if (liveTerminalBySessionId.has(key)) liveTerminalBySessionId.delete(key);
+      liveTerminalBySessionId.set(key, { terminalId, ...workspaceId ? { workspaceId } : {} });
+      while (liveTerminalBySessionId.size > MAX_LIVE_TERMINAL_ENTRIES) {
+        const oldest = liveTerminalBySessionId.keys().next().value;
+        if (oldest !== void 0) liveTerminalBySessionId.delete(oldest);
+        else break;
+      }
+    };
+    const resolveKnownHostToken = (rawHostId) => {
+      const raw = rawHostId.trim();
+      if (!raw || raw === "local") return "local";
+      if (raw.startsWith("env:")) return canonicalizeWorkspaceHost(raw, cachedHostEntries);
+      if (raw.startsWith("ssh:")) {
+        const sshName = raw.slice(4).toLowerCase();
+        return cachedHostEntries.find((e) => e.kind === "environment" && !e.runtimeId && !e.envId && e.envName?.toLowerCase() === sshName)?.hostId ?? null;
+      }
+      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
+      return cachedHostEntries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken || e.envName?.toLowerCase() === idToken.toLowerCase()))?.hostId ?? null;
+    };
+    const resolveKnownEventHost = (wsListId, wsId) => {
+      for (const id of [wsListId, wsId]) {
+        if (!id) continue;
+        const rawWsHost = wtIdx.workspaceHostById.get(id);
+        if (rawWsHost) {
+          const resolved = resolveKnownHostToken(rawWsHost);
+          if (resolved) return resolved;
+        }
+        const byId = wtIdx.byWorktreeId.get(id);
+        if (byId) return byId;
+        const repoId = extractRepoIdFromWorktreeId(id);
+        if (repoId) {
+          if (wtIdx.localRepoIdSet.has(repoId)) return "local";
+          const byRepo = wtIdx.byRepoId.get(repoId);
+          if (byRepo) return byRepo;
+        }
+        if (id.includes("|")) {
+          const resolved = resolveKnownHostToken(id.slice(0, id.indexOf("|")));
+          if (resolved && resolved !== "local") return resolved;
+        }
+      }
+      return null;
+    };
+    const scheduleWorkspaceIndexRefresh = () => {
+      if (wsIndexRefreshTimer !== null) clearTimeout(wsIndexRefreshTimer);
+      wsIndexRefreshTimer = setTimeout(() => {
+        wsIndexRefreshTimer = null;
+        void refreshWorkspaceIndex();
+      }, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS);
+      unrefTimer(wsIndexRefreshTimer);
+    };
     let workspaceChangedSeq = 0;
-    orca.events?.on("agent.status.changed", () => {
+    orca.events?.on("agent.status.changed", (raw) => {
+      const ev = isObj(raw) ? raw : null;
+      const evWsId = nonEmptyStr2(ev?.workspaceId);
+      const evWsListId = nonEmptyStr2(ev?.workspaceListId);
+      const evState = nonEmptyStr2(ev?.state);
+      const evSessionId = nonEmptyStr2(ev?.sessionId);
+      const evTerminalId = nonEmptyStr2(ev?.terminalId);
+      const sourceHost = resolveKnownEventHost(evWsListId, evWsId);
+      if (sourceHost !== null && evSessionId) {
+        if (evState === "done") liveTerminalBySessionId.delete(`${sourceHost}\0${evSessionId}`);
+        else if ((evState === "working" || evState === "blocked" || evState === "waiting") && evTerminalId) {
+          setLiveTerminal(sourceHost, evSessionId, evTerminalId, evWsListId ?? evWsId ?? void 0);
+        }
+      }
+      if (sourceHost !== null && sourceHost !== activeHostId) return;
       if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
       agentStatusTimer = setTimeout(() => {
         agentStatusTimer = null;
         if (activeHostId === "local") {
           void pushSnapshotUpdate();
         } else {
-          orca.panels.post("v1.agentStatus.changed", { hostId: activeHostId });
+          orca.panels.post("v1.agentStatus.changed", {
+            hostId: activeHostId,
+            ...evWsId ? { workspaceId: evWsId } : {},
+            ...evWsListId ? { workspaceListId: evWsListId } : {},
+            ...evState ? { state: evState } : {},
+            ...evTerminalId ? { terminalId: evTerminalId } : {},
+            ...evSessionId ? { sessionId: evSessionId } : {}
+          });
         }
       }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
-    orca.events?.on("workspace.changed", async () => {
+    orca.events?.on("workspace.created", (raw) => {
+      invalidateHostApiWorkspaceCache();
+      const ev = isObj(raw) ? raw : null;
+      const wsPath = nonEmptyStr2(ev?.path);
+      const hasHostField = Boolean(ev && "hostId" in ev);
+      const wsHost = hasHostField ? nonEmptyStr2(ev?.hostId) ?? "local" : null;
+      for (const id of [nonEmptyStr2(ev?.workspaceListId), nonEmptyStr2(ev?.workspaceId)]) {
+        if (!id) continue;
+        if (wsPath) wtIdx.workspacePathById.set(id, wsPath);
+        if (wsHost) wtIdx.workspaceHostById.set(id, wsHost);
+      }
+      scheduleWorkspaceIndexRefresh();
+    });
+    orca.events?.on("workspace.removed", (raw) => {
+      invalidateHostApiWorkspaceCache();
+      const ev = isObj(raw) ? raw : null;
+      const removedIds = new Set([nonEmptyStr2(ev?.workspaceListId), nonEmptyStr2(ev?.workspaceId)].filter((x) => Boolean(x)));
+      for (const id of removedIds) {
+        wtIdx.workspacePathById.delete(id);
+        wtIdx.workspaceHostById.delete(id);
+      }
+      if (removedIds.size > 0) {
+        for (const [key, entry] of liveTerminalBySessionId) {
+          if (entry.workspaceId && removedIds.has(entry.workspaceId)) liveTerminalBySessionId.delete(key);
+        }
+        if (lastFocusedWorkspaceId && removedIds.has(lastFocusedWorkspaceId)) lastFocusedWorkspaceId = null;
+      }
+      scheduleWorkspaceIndexRefresh();
+    });
+    orca.events?.on("workspace.changed", async (raw) => {
+      const ev = isObj(raw) ? raw : null;
+      if (ev && "context" in ev) lastFocusedWorkspaceId = nonEmptyStr2(ev.context?.workspaceId);
       const seq = ++workspaceChangedSeq;
       await refreshWorkspaceIndex();
       if (seq !== workspaceChangedSeq) return;
       const wsHost = await resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: true });
       if (seq !== workspaceChangedSeq) return;
+      if (wsHost.workspaceId) lastFocusedWorkspaceId = wsHost.workspaceId;
       if (wsHost.hostId && wsHost.repoRoot) {
         activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot);
         selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot);

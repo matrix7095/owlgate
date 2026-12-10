@@ -9,6 +9,7 @@ import { parseWorktreeAgents, resolveOrcaCliBin } from "../../adapters/orca-cli/
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
+import { hasHostMethod } from "./host-capabilities.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
 
@@ -40,7 +41,7 @@ export interface PairedEnvWorktreeEntry { readonly id: string; readonly repoId: 
 export interface ModelOptionView { readonly id: string; readonly agent: string; readonly model: string; readonly family: string; readonly label?: string; readonly efforts?: readonly ("low" | "medium" | "high" | "xhigh")[] }
 export interface RemoteCliResult { readonly ok: boolean; readonly output: CliOutput | null; readonly error?: string; readonly cliMissing?: boolean }
 export type RunOrcaJsonFn = (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>>;
-export interface HostApiBridge { readonly call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly has?: (method: string) => boolean }
+export interface HostApiBridge { readonly call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly has?: (method: string) => boolean; readonly api?: { readonly major: number; readonly minor: number } }
 export interface HostApiRemoteContext { readonly hostApi?: HostApiBridge; readonly envId?: string | null; readonly runtimeId?: string | null; readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void }
 export interface RemoteExecDiag {
   readonly envName: string; readonly command: string; readonly transport: "host_api" | "orca_subprocess"; readonly mode: "create" | "send" | "recreate";
@@ -843,7 +844,7 @@ const fetchHostApiWorkspaces = (hostApi: HostApiBridge, envName: string, envId: 
 export async function resolvePairedEnvViaHostApi(
   hostApi: HostApiBridge, envName: string, envId?: string | null, timeoutMs = 10_000, opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
 ): Promise<{ readonly ok: true; readonly wt: HostApiPairedWorktree } | { readonly ok: false; readonly reason: string; readonly shortCircuited?: boolean; readonly firstShortCircuit?: boolean }> {
-  if (hostApi.has && !hostApi.has("workspace.list")) return { ok: false, reason: "workspace.list not supported by host" };
+  if (!hasHostMethod(hostApi, "workspace.list")) return { ok: false, reason: "workspace.list not supported by host" };
   try {
     const fetched = await fetchHostApiWorkspaces(hostApi, envName, envId, timeoutMs, { ...opts, markShortCircuitLogged: true });
     if (fetched.shortCircuited) return { ok: false, reason: `workspace.list has no paired host workspaces (hostIds: ${fetched.hostIdsSummary})`, shortCircuited: true, firstShortCircuit: fetched.firstShortCircuit };
@@ -856,12 +857,12 @@ export async function resolvePairedEnvViaHostApi(
 export async function listPairedEnvProjectsViaHostApi(
   hostApi: HostApiBridge, envName: string, envId?: string | null, timeoutMs = 10_000, opts: { readonly runtimeId?: string | null; readonly force?: boolean } = {},
 ): Promise<{ readonly ok: true; readonly repos: readonly RepoOptionView[]; readonly hiddenPaths: readonly string[]; readonly ambiguousNames: readonly string[]; readonly worktrees: readonly PairedEnvWorktreeEntry[]; readonly authoritative: boolean } | { readonly ok: false; readonly reason: string }> {
-  if (hostApi.has && !hostApi.has("project.list")) return { ok: false, reason: "project.list not supported by host" };
+  if (!hasHostMethod(hostApi, "project.list")) return { ok: false, reason: "project.list not supported by host" };
   try {
     const fetched = await fetchHostApiMatchedRows({ hostApi, cache: hostApiProjectCache, noPairedCache: hostApiNoPairedProjects, method: "project.list", listKey: "projects", isValid: (p) => Boolean(p?.path), envName, envId, runtimeId: opts.runtimeId, timeoutMs, force: opts.force });
     if (fetched.shortCircuited) return { ok: false, reason: "project.list has no paired host projects" };
     if (fetched.matched.length === 0) return { ok: false, reason: `project.list returned no projects for ${envName}` };
-    const hostWorkspaces = !hostApi.has || hostApi.has("workspace.list") ? (await fetchHostApiWorkspaces(hostApi, envName, envId, timeoutMs, opts).catch(() => ({ matched: [] as const }))).matched : [];
+    const hostWorkspaces = hasHostMethod(hostApi, "workspace.list") ? (await fetchHostApiWorkspaces(hostApi, envName, envId, timeoutMs, opts).catch(() => ({ matched: [] as const }))).matched : [];
     const { repos, hiddenPaths, ambiguousNames } = enrichProjectsWithWorktrees(fetched.matched, hostWorkspaces);
     return { ok: true, repos, hiddenPaths, ambiguousNames, worktrees: toWorktreeEntries(hostWorkspaces, true), authoritative: true };
   } catch (err) { return { ok: false, reason: `project.list failed: ${extractExecErrorDetail(err)}` }; }
@@ -1429,7 +1430,7 @@ function runPairedTerminalViaHostApi(
 ): Promise<UnifiedTermResult> {
   return runOnPairedTerminal(opts.startEpoch, (ctx) => {
     const closeTerm = (id: string) => { inFlightHostApiTerminals.delete(id); trackClose(withCallTimeout(hostApi.call("terminal.close", { terminalId: id }), 6_000, "terminal.close")); };
-    const canUseSendText = () => Boolean(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && (!hostApi.has || hostApi.has("terminal.sendText")));
+    const canUseSendText = () => Boolean(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText"));
     const attemptSendText = async (tid: string, isCachedReuse: boolean): Promise<{ readonly status: "ok" | "retry" } | { readonly status: "fail"; readonly fallback: boolean; readonly error: string }> => {
       const [sendDeadline, tSend] = [Date.now() + (opts.createTimeoutMs ?? 12_000), Date.now()];
       try {
@@ -1476,7 +1477,7 @@ function runPairedTerminalViaHostApi(
     };
     return {
       abortBeforeCreateMsg: "插件已卸载，取消打开远端终端。", abortAfterCreateMsg: "插件已卸载，已关闭远端终端。",
-      checkAvailable: () => (hostApi.has && (!hostApi.has("terminal.create") || !hostApi.has("terminal.read") || !hostApi.has("terminal.close")) ? { error: "Host API terminal methods unavailable", fallback: true } : null),
+      checkAvailable: () => (!hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: true } : null),
       getCached: () => { const c = opts.reuse ? hostApiSyncTerminals.get(envName) : undefined; return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null; },
       evictCached: (tid) => { hostApiSyncTerminals.delete(envName); closeTerm(tid); },
       sendCached: (tid) => attemptSendText(tid, true),

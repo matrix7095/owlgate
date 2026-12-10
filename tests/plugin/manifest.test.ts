@@ -19,6 +19,7 @@ describe("Orca plugin manifest v2 validation (v1)", () => {
       contributes: {
         panels: Array<{ id: string; title?: string; ui: string }>;
         hooks: Array<{ event: string; onError: string }>;
+        events: Array<{ on: string }>;
         commands: Array<{ id: string; action?: string }>;
         keybindings: Array<{ command: string; key: string }>;
         statusBarItems: Array<{ id: string; command?: string }>;
@@ -40,6 +41,12 @@ describe("Orca plugin manifest v2 validation (v1)", () => {
       event: "agent.tool.before",
       onError: "pass",
     });
+    expect(manifest.contributes.events).toEqual([
+      { on: "agent.status.changed" },
+      { on: "workspace.changed" },
+      { on: "workspace.created" },
+      { on: "workspace.removed" },
+    ]);
     expect(manifest.contributes.statusBarItems).toEqual([
       expect.objectContaining({ id: "owlgate", command: "owlgate.toggle" }),
     ]);

@@ -10274,4 +10274,133 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       vi.useRealTimers();
     }
   });
+
+  it("renders expanded finding file:line as a ghost accent button invoking v1.openFile and surfaces warning notice on error", async () => {
+    const openFilePayloads: Array<Record<string, unknown>> = [];
+    let openFileResponse: { readonly ok: boolean; readonly message?: string } = { ok: true };
+    const snapWithFinding: V1PanelSnapshot = {
+      hostId: "local",
+      hosts: [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }],
+      repos: [{ path: "/repo", name: "owlgate" }],
+      repoRoot: "/repo",
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      pipelines: [
+        {
+          worktreePath: "/repo/wt",
+          repo: "/repo",
+          branch: "feat/open-file",
+          updatedAt: "2026-12-09T09:00:00.000Z",
+          state: "blocked",
+          totals: { durationMs: 30_000, tokens: 12_000, findings: 1, resolved: 0, open: 1 },
+          steps: [
+            {
+              key: "rev-of#1",
+              caseId: "rev-of",
+              role: "reviewer",
+              kind: "review",
+              label: "审查 R1",
+              round: 1,
+              agent: "codex",
+              model: "gpt-6.2-astra",
+              effort: "high",
+              family: "openai",
+              startedAt: "2026-12-09T08:59:00.000Z",
+              endedAt: "2026-12-09T09:00:00.000Z",
+              durationMs: 30_000,
+              tokens: 12_000,
+              verdict: "block",
+              conclusion: "BLOCK",
+              summary: "发现 1 项问题",
+              trigger: { kind: "push", ruleIndex: 2, reason: "默认审查", headSha: "1234567" },
+              raised: ["F1"],
+              resolved: [],
+              sessionId: "sess-of",
+              terminalHandle: null,
+              sessionAlive: false,
+            },
+          ],
+          findings: [
+            {
+              caseId: "rev-of",
+              id: "F1",
+              severity: "major",
+              claim: "缺少路径校验",
+              file: "src/apps/plugin/panel.tsx",
+              line: 42,
+              acceptanceCriteria: null,
+              status: "open",
+              firstRound: 1,
+              lastRound: 1,
+              dispute: null,
+              rulingReason: null,
+            },
+          ],
+        },
+      ],
+      policy: {
+        source: "default",
+        path: "policy/default.yaml",
+        crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        reviewerCandidates: [],
+        oracleCandidates: [],
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 10 },
+        rules: [],
+      },
+      refreshedAt: "2026-12-09T09:00:00.000Z",
+    };
+
+    const hOpen = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({
+          hostId: "local",
+          workspaceId: "loc::/repo/wt",
+          repoRoot: "/repo",
+          worktreePath: "/repo/wt",
+          displayName: "wt",
+        }),
+        "v1.snapshot": () => snapWithFinding,
+        "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+        "v1.openFile": (p) => {
+          openFilePayloads.push(p as Record<string, unknown>);
+          return openFileResponse;
+        },
+      },
+      { initialStorage: { activeHost: "local", panelTab: "timeline", listScope: "worktree", followWorkspace: false } },
+    );
+    hOpen.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+    // Expand step R1 to reveal finding file:line button
+    const r1Item = findNodes(hOpen.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R1"))[0]!;
+    (r1Item.props["onPress"] as () => void)();
+
+    const fileBtn = findNodes(
+      hOpen.Panel(),
+      (n) => n.type === "Button" && collectText(n) === "src/apps/plugin/panel.tsx:42",
+    )[0];
+    expect(fileBtn).toBeDefined();
+    expect(fileBtn?.props["variant"]).toBe("ghost");
+    expect(fileBtn?.props["tone"]).toBe("accent");
+    expect(fileBtn?.props["size"]).toBe("xs");
+
+    // Pressing button sends v1.openFile with hostId, worktreePath, file, line
+    await (fileBtn!.props["onPress"] as () => Promise<void>)();
+    expect(openFilePayloads).toEqual([
+      { hostId: "local", worktreePath: "/repo/wt", file: "src/apps/plugin/panel.tsx", line: 42 },
+    ]);
+
+    // Failed v1.openFile surfaces a warning notice without throwing
+    openFileResponse = { ok: false, message: "未找到对应的 Orca 工作区" };
+    await (fileBtn!.props["onPress"] as () => Promise<void>)();
+    const notices = findNodes(
+      hOpen.Panel(),
+      (n) => n.type === "Callout" && n.props["tone"] === "warning" && collectText(n).includes("未找到对应的 Orca 工作区"),
+    );
+    expect(notices.length).toBeGreaterThanOrEqual(1);
+  });
 });

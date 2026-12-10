@@ -8,7 +8,7 @@ import type {
   PolicyCandidateView, PolicyFieldSource, PolicySavePatch, PolicySummaryView, PolicyTestView,
   V1ActionResult, V1ConfigShowResponse, V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
   V1GuidanceActionResponse, V1GuidanceStatusResponse, V1JumpResult, V1ModelsListResponse,
-  V1PanelSnapshot, V1PingResult, V1WorkspaceHostResponse,
+  V1OpenFileResponse, V1PanelSnapshot, V1PingResult, V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatTokensCompact } from "./panel/format.js";
@@ -1114,6 +1114,14 @@ async function handleJump(target: {
   } catch (err) { set(noticeAtom, { tone: "danger", text: errMsg(err, "跳转会话失败") }); }
 }
 
+async function handleOpenFindingFile(worktreePath: string, file: string, line: number | null): Promise<void> {
+  set(noticeAtom, null);
+  try {
+    const res = await plugin.request<V1OpenFileResponse>("v1.openFile", { hostId: curHost(), worktreePath, file, line });
+    if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.message ?? "无法打开文件" });
+  } catch (err) { set(noticeAtom, { tone: "warning", text: errMsg(err, "无法打开文件") }); }
+}
+
 async function runHostAction(
   key: string, method: string, payload: Record<string, unknown>, fallbackOk: string,
   opts: { readonly timeoutMs?: number; readonly busyAtom?: Atom<boolean>; readonly failText?: string; readonly reloadDiagOnHost?: boolean } = {},
@@ -1985,6 +1993,7 @@ export default function Panel() {
       onSelectWorktree={(wtPath) => { set(selectedWorktreeAtom, wtPath); set(listScopeAtom, "worktree"); set(expandedStepAtom, null); }}
       onToggleStep={(stepKey) => set(expandedStepAtom, read(expandedStepAtom) === stepKey ? null : stepKey)}
       onJumpStep={handleJumpPipelineStep}
+      onOpenFile={(worktreePath, file, line) => void handleOpenFindingFile(worktreePath, file, line)}
       onOpenPolicySettings={() => { set(settingsTabAtom, "review"); handleTabChange("settings"); }}
     />
   );

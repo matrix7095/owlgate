@@ -83,6 +83,16 @@ export interface V1JumpRequest {
   readonly agent?: string | null; readonly startedAt?: string | null; readonly running?: boolean; readonly allowResume?: boolean;
 }
 export interface V1JumpResult { readonly ok: boolean; readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error"; readonly message?: string }
+export interface V1OpenFileRequest {
+  readonly hostId?: string;
+  readonly worktreePath: string;
+  readonly file: string;
+  readonly line?: number | null;
+}
+export interface V1OpenFileResponse {
+  readonly ok: boolean;
+  readonly message?: string;
+}
 
 export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
 const RUNNING_WORKSPACE_FOCUSED_MESSAGE = "会话运行中，已切换到对应工作区";
