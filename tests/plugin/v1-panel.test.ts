@@ -10404,8 +10404,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-rt-box")).toBe(true);
       expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-box")).toBe(false);
 
-      // 3) jumpPairedEnvViaCli explicit closed resume skips dead-handle switch, supports antigravity/opencode, and skips redundant post-create switch when navigated=true.
+      // 3) F2: jumpPairedEnvViaCli explicit closed resume issues terminal create --focus as the FIRST (and only, when navigated=true) CLI call for all 4 agents.
       for (const [agent, sess, expectedCmd] of [
+        ["claude", "cc379512-79f7-4f7f-aba7-41d8eb99454a", "claude --resume cc379512-79f7-4f7f-aba7-41d8eb99454a"],
+        ["codex", "01a25e00-27d6-7353-853a-4f809239d633", "codex resume 01a25e00-27d6-7353-853a-4f809239d633"],
         ["antigravity", "f0869f26-c86a-4470-b92e-907a5147d371", "agy --resume f0869f26-c86a-4470-b92e-907a5147d371"],
         ["opencode", "ses_01abc_xyz", "opencode --session ses_01abc_xyz"],
       ] as const) {
@@ -10417,7 +10419,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             orcaBin: "orca",
             runJson: async (_bin, args) => {
               calls.push([...args]);
-              if (args[0] === "terminal" && args[1] === "list") return { ok: true, result: { terminals: [] } };
               if (args[0] === "terminal" && args[1] === "create") {
                 return { ok: true, result: { terminal: { handle: "t-new" }, focus: { navigated: true } } };
               }
@@ -10426,8 +10427,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           },
         );
         expect(r).toEqual({ ok: true, mode: "resumed" });
-        expect(calls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
-        expect(calls.find((a) => a[0] === "terminal" && a[1] === "create")).toContain(expectedCmd);
+        expect(calls.length).toBe(1);
+        expect(calls[0]!.slice(0, 2)).toEqual(["terminal", "create"]);
+        expect(calls[0]).toContain("--focus");
+        expect(calls[0]).toContain(expectedCmd);
+        expect(calls.some((a) => a[0] === "terminal" && (a[1] === "list" || a[1] === "switch"))).toBe(false);
       }
 
       // 4) Panel UI: clicking 恢复会话 · 会重启 agent shows busy state (正在恢复…), passes workspaceId, and blocks duplicate clicks while in flight.

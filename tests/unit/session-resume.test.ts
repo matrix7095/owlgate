@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -236,5 +236,219 @@ describe("provider session ID resolution for resume", () => {
     expect(pipelines[0]?.steps[0]?.sessionId).toBe(realSid);
     const oracles = res.output.data?.["oracles"] as Array<{ readonly sessionId?: string }>;
     expect(oracles[0]?.sessionId).toBe(realSid);
+  });
+
+  it("F1: reused terminal handle keeps inherited provider ID and excludes concurrent unrelated R2 transcripts (Claude and Codex)", () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-f1-reuse-"));
+    tempDirs.push(home);
+    const wt = "/home/dev/wt/f1-reuse";
+
+    // Claude R1 + concurrent unrelated Claude session started at R2 (10 minutes later)
+    const claudeDir = join(home, ".claude", "projects", wt.replace(/[^a-zA-Z0-9-]/g, "-"));
+    mkdirSync(claudeDir, { recursive: true });
+    const claudeR1Sid = "aaaaaaaa-1111-4111-8111-111111111111";
+    const claudeUnrelatedSid = "bbbbbbbb-2222-4222-8222-222222222222";
+    writeFileSync(
+      join(claudeDir, `${claudeR1Sid}.jsonl`),
+      [
+        JSON.stringify({ timestamp: "2026-12-10T03:00:02.000Z", sessionId: claudeR1Sid }),
+        JSON.stringify({ type: "user", content: "task_claude_r1 term_claude_reused" }),
+        JSON.stringify({ message: { id: "m1", usage: { input_tokens: 1_000 } } }),
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(claudeDir, `${claudeUnrelatedSid}.jsonl`),
+      [
+        JSON.stringify({ timestamp: "2026-12-10T03:10:02.000Z", sessionId: claudeUnrelatedSid }),
+        JSON.stringify({ type: "user", content: "unrelated author chat" }),
+        JSON.stringify({ message: { id: "m2", usage: { input_tokens: 9_000 } } }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const resolver = new LocalTranscriptTokenResolver(home);
+    const claudeRes = resolver.resolveCaseRoundTranscripts(wt, [
+      {
+        agent: "claude",
+        startedAt: "2026-12-10T03:00:00.000Z",
+        endedAt: "2026-12-10T03:01:00.000Z",
+        sessionId: null,
+        terminalHandle: "term_claude_reused",
+        orcaTaskId: "task_claude_r1",
+      },
+      {
+        agent: "claude",
+        startedAt: "2026-12-10T03:10:00.000Z",
+        endedAt: "2026-12-10T03:11:00.000Z",
+        sessionId: null,
+        terminalHandle: "term_claude_reused",
+        orcaTaskId: "task_claude_r2",
+      },
+    ]);
+    expect(claudeRes.roundSessionIds).toEqual([claudeR1Sid, claudeR1Sid]);
+    expect(claudeRes.roundTokens).toEqual([1_000, null]);
+    expect(claudeRes.caseTokens).toBe(1_000);
+
+    // Codex R1 + concurrent unrelated Codex session started at R2 (10 minutes later)
+    const r1Start = "2026-12-10T03:00:00.000Z";
+    const d = new Date(Date.parse(r1Start));
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const codexDir = join(home, ".codex", "sessions", String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
+    mkdirSync(codexDir, { recursive: true });
+    const codexR1Sid = "01a25f00-1111-7111-8111-111111111111";
+    const codexUnrelatedSid = "01a25f00-2222-7222-8222-222222222222";
+    writeFileSync(
+      join(codexDir, `rollout-2026-12-10T03-00-02-${codexR1Sid}.jsonl`),
+      [
+        JSON.stringify({ timestamp: "2026-12-10T03:00:02.000Z", type: "session_meta", payload: { id: codexR1Sid, cwd: wt } }),
+        JSON.stringify({ type: "user", content: "task_codex_r1 term_codex_reused" }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 2_500 } } } }),
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(codexDir, `rollout-2026-12-10T03-10-02-${codexUnrelatedSid}.jsonl`),
+      [
+        JSON.stringify({ timestamp: "2026-12-10T03:10:02.000Z", type: "session_meta", payload: { id: codexUnrelatedSid, cwd: wt } }),
+        JSON.stringify({ type: "user", content: "unrelated codex session" }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 8_800 } } } }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const codexRes = resolver.resolveCaseRoundTranscripts(wt, [
+      {
+        agent: "codex",
+        startedAt: r1Start,
+        endedAt: "2026-12-10T03:01:00.000Z",
+        sessionId: null,
+        terminalHandle: "term_codex_reused",
+        orcaTaskId: "task_codex_r1",
+      },
+      {
+        agent: "codex",
+        startedAt: "2026-12-10T03:10:00.000Z",
+        endedAt: "2026-12-10T03:11:00.000Z",
+        sessionId: null,
+        terminalHandle: "term_codex_reused",
+        orcaTaskId: "task_codex_r2",
+      },
+    ]);
+    expect(codexRes.roundSessionIds).toEqual([codexR1Sid, codexR1Sid]);
+    expect(codexRes.roundTokens).toEqual([2_500, null]);
+    expect(codexRes.caseTokens).toBe(2_500);
+  });
+
+  it("F3: matches historical Antigravity transcripts modified 10m after round end with dispatch marker between 16 and 32 KiB and ignores unrelated conversations", () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-f3-agy-"));
+    tempDirs.push(home);
+    const wt = "/home/dev/wt/f3-agy";
+    const dbPath = join(home, "owlgate.v1.sqlite");
+
+    const roundStartMs = Date.parse("2026-12-10T02:50:26.000Z");
+    const roundEndMs = Date.parse("2026-12-10T02:55:53.000Z");
+    const resumedMtime = new Date(roundEndMs + 10 * 60_000); // Modified 10 minutes after round ended!
+
+    // Target Antigravity transcript with dispatch marker placed at ~20 KiB (between 16 KiB and 32 KiB)
+    const targetConvId = "f0869f26-c86a-4470-b92e-907a5147d371";
+    const targetPath = join(home, ".gemini", "antigravity-cli", "brain", targetConvId, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(join(home, ".gemini", "antigravity-cli", "brain", targetConvId, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(
+      targetPath,
+      [
+        JSON.stringify({ step_index: 0, created_at: "2026-12-10T02:50:37.000Z", content: "P".repeat(20_000) + " task_agy_f3 term_agy_f3" }),
+        JSON.stringify({ step_index: 1, created_at: "2026-12-10T03:05:53.000Z", content: "user resumed conversation later" }),
+      ].join("\n"),
+      "utf8",
+    );
+    utimesSync(targetPath, resumedMtime, resumedMtime);
+
+    // Unrelated Antigravity conversation created at the exact same time with no matching dispatch marker
+    const unrelatedConvId = "99999999-9999-4999-8999-999999999999";
+    const unrelatedPath = join(home, ".gemini", "antigravity-cli", "brain", unrelatedConvId, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(join(home, ".gemini", "antigravity-cli", "brain", unrelatedConvId, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(
+      unrelatedPath,
+      JSON.stringify({ step_index: 0, created_at: "2026-12-10T02:50:30.000Z", content: "unrelated conversation" }) + "\n",
+      "utf8",
+    );
+    utimesSync(unrelatedPath, new Date(roundEndMs), new Date(roundEndMs));
+
+    const resolver = new LocalTranscriptTokenResolver(home);
+    const resolved = resolver.resolveCaseRoundTranscripts(wt, [
+      {
+        agent: "antigravity",
+        startedAt: new Date(roundStartMs).toISOString(),
+        endedAt: new Date(roundEndMs).toISOString(),
+        sessionId: "33309b1d-df41-4855-925c-6a71981b1c27",
+        terminalHandle: "term_agy_f3",
+        orcaTaskId: "task_agy_f3",
+      },
+    ]);
+    expect(resolved.roundSessionIds).toEqual([targetConvId]);
+
+    // Unrelated round needles must NOT match the unrelated conversation.
+    const noMatch = resolver.resolveCaseRoundTranscripts(wt, [
+      {
+        agent: "antigravity",
+        startedAt: new Date(roundStartMs).toISOString(),
+        endedAt: new Date(roundEndMs).toISOString(),
+        sessionId: null,
+        terminalHandle: "term_nonexistent",
+        orcaTaskId: "task_nonexistent",
+      },
+    ]);
+    expect(noMatch.roundSessionIds).toEqual([null]);
+
+    // Verify through handleV1Status (paired host & CLI status path) as well.
+    const store = new SqliteV1Store(dbPath);
+    try {
+      store.upsertCase({
+        caseId: "rev-agy-f3",
+        role: "reviewer",
+        kind: "review",
+        repo: "matrix7095/owlgate",
+        branch: "feat-agy",
+        worktreePath: wt,
+        status: "pass",
+        round: 1,
+        baseSha: "a".repeat(40),
+        lastReviewedSha: "b".repeat(40),
+        planPath: null,
+        planHash: null,
+        createdAt: new Date(roundStartMs).toISOString(),
+        updatedAt: new Date(roundEndMs).toISOString(),
+      });
+      store.upsertRound({
+        caseId: "rev-agy-f3",
+        round: 1,
+        headSha: "b".repeat(40),
+        trigger: "manual",
+        ruleIndex: 1,
+        reason: "review",
+        agent: "antigravity",
+        model: "gemini-4-carbon",
+        effort: "high",
+        family: "google",
+        orcaRunId: "run_agy",
+        orcaTaskId: "task_agy_f3",
+        orcaDispatchId: "ctx_agy_f3",
+        terminalHandle: "term_agy_f3",
+        sessionId: "33309b1d-df41-4855-925c-6a71981b1c27",
+        result: JSON.stringify({ verdict: "PASS", summary: "ok" }),
+        startedAt: new Date(roundStartMs).toISOString(),
+        endedAt: new Date(roundEndMs).toISOString(),
+      });
+    } finally {
+      store.close();
+    }
+    const statusRes = handleV1Status(
+      parseCliArgs(["status", "--all", "--json"]),
+      { cwd: home, v1DbPath: dbPath, env: { HOME: home, USERPROFILE: home } },
+      "2.0.0",
+    );
+    const pipelines = statusRes.output.data?.["pipelines"] as WorktreePipelineView[];
+    expect(pipelines[0]?.steps[0]?.sessionId).toBe(targetConvId);
   });
 });

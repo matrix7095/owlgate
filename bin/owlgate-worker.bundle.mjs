@@ -14953,6 +14953,7 @@ import { homedir as homedir5 } from "node:os";
 import { join as join9 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
+var AGY_NEEDLE_BYTES = 32768;
 var CLAUDE_NEEDLE_BYTES = 65536;
 var CODEX_NEEDLE_BYTES = 262144;
 var CODEX_TAIL_BYTES = 131072;
@@ -15142,11 +15143,29 @@ var LocalTranscriptTokenResolver = class {
     }
     if (needles.length === 0) return null;
     const minMtime = startMs - 12e4;
-    const maxMtime = Number.isFinite(endMs) ? endMs + 3e5 : Number.POSITIVE_INFINITY;
     const anchorMs = Number.isFinite(endMs) ? endMs : startMs;
-    const candidates = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMtime && d.mtimeMs <= maxMtime).sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs)).slice(0, AGY_MAX_DIRS);
+    const eligible = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMtime);
+    const nearWindow = [];
+    const laterResumed = [];
+    for (const d of eligible) {
+      if (!Number.isFinite(endMs) || d.mtimeMs <= endMs + 3e5) nearWindow.push(d);
+      else laterResumed.push(d);
+    }
+    nearWindow.sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs));
+    laterResumed.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const halfCap = Math.floor(AGY_MAX_DIRS / 2);
+    const candidates = [
+      ...nearWindow.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(laterResumed.length, halfCap))),
+      ...laterResumed.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(nearWindow.length, halfCap)))
+    ].slice(0, AGY_MAX_DIRS);
     for (const c of candidates) {
-      if (this.hasNeedle(c.transcriptPath, HEAD_BYTES, needles)) return c.convId;
+      const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
+      const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(prefix);
+      if (createdM) {
+        const createdMs = Date.parse(createdM[1]);
+        if (Number.isFinite(createdMs) && (createdMs < startMs - 12e4 || Number.isFinite(endMs) && createdMs > endMs + 12e4)) continue;
+      }
+      if (needles.some((n) => prefix.includes(n))) return c.convId;
     }
     return null;
   }
@@ -15201,7 +15220,8 @@ var LocalTranscriptTokenResolver = class {
       }
       if (ag === "antigravity") {
         roundTokens.push(null);
-        const agyId = this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r)) ?? (handle ? sessionByTerminal.get(handle) ?? null : null);
+        const inherited = handle ? sessionByTerminal.get(handle) ?? null : null;
+        const agyId = inherited ?? this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r));
         if (agyId && handle) sessionByTerminal.set(handle, agyId);
         roundSessionIds.push(agyId);
         continue;
@@ -15211,10 +15231,16 @@ var LocalTranscriptTokenResolver = class {
         roundSessionIds.push(handle ? sessionByTerminal.get(handle) ?? null : null);
         continue;
       }
+      const inheritedSid = handle ? sessionByTerminal.get(handle) ?? null : null;
+      if (inheritedSid) {
+        roundSessionIds.push(inheritedSid);
+        roundTokens.push(null);
+        continue;
+      }
       const files = ag === "claude" ? this.listClaudeFiles(worktreePath) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
       const accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm;
       const { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept);
-      const resolvedSid = verifiedSessionId ?? (handle ? sessionByTerminal.get(handle) ?? null : null);
+      const resolvedSid = verifiedSessionId;
       if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);
       roundSessionIds.push(resolvedSid);
       if (!matched || seen.has(matched.path)) {
@@ -17996,6 +18022,7 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
   const [orcaBin, runJson, wtPath] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync, req.worktreePath.trim()];
   const [targetNorm, targetAgent, targetSession, isOpenOnly] = [normJumpPath(wtPath), (req.agent ?? "").trim().toLowerCase(), (req.sessionId ?? "").trim(), req.allowResume === false || req.running === true];
   const isExplicitResume = req.running === false && req.allowResume === true;
+  const resumeCmd = !isOpenOnly && wtPath && targetAgent && targetSession ? buildRemoteAgentResumeCommand(targetAgent, targetSession) : null;
   const trySwitchTerminal = async (handle) => {
     try {
       const res = await runJson(orcaBin, subTermArgs("switch", envName, handle), 8e3);
@@ -18005,43 +18032,42 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
     }
   };
   const directHandle = req.terminalHandle?.trim() || "";
-  if (!isExplicitResume && directHandle && await trySwitchTerminal(directHandle)) return { ok: true, mode: "focused" };
-  const liveTerms = [];
-  if (wtPath && (!isExplicitResume || Boolean(targetSession))) {
-    try {
-      const listRes = await runJson(orcaBin, ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`], isExplicitResume ? 4e3 : 8e3);
-      const rawList = listRes?.["result"]?.terminals;
-      for (const item of Array.isArray(rawList) ? rawList : []) {
-        if (!item || typeof item !== "object") continue;
-        const [handle, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
-        if (!handle || /^\[owlgate\b/i.test(title)) continue;
-        const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
-        if (targetNorm && itemPath && itemPath !== targetNorm) continue;
-        liveTerms.push({ handle, sessionId: trimOpt(item["sessionId"]) ?? trimOpt(item["agentSessionId"]) ?? trimOpt(item["externalSessionId"]) ?? "" });
+  if (!(isExplicitResume && resumeCmd)) {
+    if (directHandle && await trySwitchTerminal(directHandle)) return { ok: true, mode: "focused" };
+    const liveTerms = [];
+    if (wtPath) {
+      try {
+        const listRes = await runJson(orcaBin, ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`], 8e3);
+        const rawList = listRes?.["result"]?.terminals;
+        for (const item of Array.isArray(rawList) ? rawList : []) {
+          if (!item || typeof item !== "object") continue;
+          const [handle, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
+          if (!handle || /^\[owlgate\b/i.test(title)) continue;
+          const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
+          if (targetNorm && itemPath && itemPath !== targetNorm) continue;
+          liveTerms.push({ handle, sessionId: trimOpt(item["sessionId"]) ?? trimOpt(item["agentSessionId"]) ?? trimOpt(item["externalSessionId"]) ?? "" });
+        }
+      } catch {
       }
-    } catch {
+    }
+    if (targetSession && liveTerms.length > 0) {
+      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+      if (bySession.length === 1 && await trySwitchTerminal(bySession[0].handle)) return { ok: true, mode: "focused" };
     }
   }
-  if (targetSession && liveTerms.length > 0) {
-    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
-    if (bySession.length === 1 && await trySwitchTerminal(bySession[0].handle)) return { ok: true, mode: "focused" };
-  }
   let resumeError = null;
-  if (!isOpenOnly && wtPath && targetAgent && targetSession) {
-    const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
-    if (resumeCmd) {
-      try {
-        const created = await runJson(orcaBin, ["terminal", "create", "--environment", envName, "--worktree", `path:${wtPath}`, "--title", `OwlGate \xB7 ${targetAgent}`, "--command", resumeCmd, "--focus"], 12e3);
-        if (created?.["ok"] === true) {
-          const r = created["result"];
-          const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
-          if (createdHandle && r?.focus?.navigated !== true) await trySwitchTerminal(createdHandle);
-          return { ok: true, mode: "resumed" };
-        }
-        resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
-      } catch (err) {
-        resumeError = extractExecErrorDetail(err);
+  if (resumeCmd) {
+    try {
+      const created = await runJson(orcaBin, ["terminal", "create", "--environment", envName, "--worktree", `path:${wtPath}`, "--title", `OwlGate \xB7 ${targetAgent}`, "--command", resumeCmd, "--focus"], 12e3);
+      if (created?.["ok"] === true) {
+        const r = created["result"];
+        const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
+        if (createdHandle && r?.focus?.navigated !== true) await trySwitchTerminal(createdHandle);
+        return { ok: true, mode: "resumed" };
       }
+      resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
+    } catch (err) {
+      resumeError = extractExecErrorDetail(err);
     }
   }
   if (wtPath) {

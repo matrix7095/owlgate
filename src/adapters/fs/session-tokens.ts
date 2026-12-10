@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "./path.js";
 
-const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, CLAUDE_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
+const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
 const MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40;
 const UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
@@ -203,14 +203,30 @@ export class LocalTranscriptTokenResolver {
     }
     if (needles.length === 0) return null;
     const minMtime = startMs - 120_000;
-    const maxMtime = Number.isFinite(endMs) ? endMs + 300_000 : Number.POSITIVE_INFINITY;
     const anchorMs = Number.isFinite(endMs) ? endMs : startMs;
-    const candidates = this.listAgyBrainDirs()
-      .filter((d) => d.mtimeMs >= minMtime && d.mtimeMs <= maxMtime)
-      .sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs))
-      .slice(0, AGY_MAX_DIRS);
+    const eligible = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMtime);
+    const nearWindow: AgyDirEntry[] = [];
+    const laterResumed: AgyDirEntry[] = [];
+    for (const d of eligible) {
+      if (!Number.isFinite(endMs) || d.mtimeMs <= endMs + 300_000) nearWindow.push(d);
+      else laterResumed.push(d);
+    }
+    nearWindow.sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs));
+    laterResumed.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    // Reserve slots for both near-round transcripts and later-resumed transcripts whose mtime advanced.
+    const halfCap = Math.floor(AGY_MAX_DIRS / 2);
+    const candidates: AgyDirEntry[] = [
+      ...nearWindow.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(laterResumed.length, halfCap))),
+      ...laterResumed.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(nearWindow.length, halfCap))),
+    ].slice(0, AGY_MAX_DIRS);
     for (const c of candidates) {
-      if (this.hasNeedle(c.transcriptPath, HEAD_BYTES, needles)) return c.convId;
+      const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
+      const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(prefix);
+      if (createdM) {
+        const createdMs = Date.parse(createdM[1]!);
+        if (Number.isFinite(createdMs) && (createdMs < startMs - 120_000 || (Number.isFinite(endMs) && createdMs > endMs + 120_000))) continue;
+      }
+      if (needles.some((n) => prefix.includes(n))) return c.convId;
     }
     return null;
   }
@@ -281,7 +297,8 @@ export class LocalTranscriptTokenResolver {
       if (!Number.isFinite(startMs)) { roundTokens.push(null); roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null); continue; }
       if (ag === "antigravity") {
         roundTokens.push(null);
-        const agyId = this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r)) ?? (handle ? (sessionByTerminal.get(handle) ?? null) : null);
+        const inherited = handle ? (sessionByTerminal.get(handle) ?? null) : null;
+        const agyId = inherited ?? this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r));
         if (agyId && handle) sessionByTerminal.set(handle, agyId);
         roundSessionIds.push(agyId);
         continue;
@@ -291,6 +308,12 @@ export class LocalTranscriptTokenResolver {
         roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null);
         continue;
       }
+      const inheritedSid = handle ? (sessionByTerminal.get(handle) ?? null) : null;
+      if (inheritedSid) {
+        roundSessionIds.push(inheritedSid);
+        roundTokens.push(null);
+        continue;
+      }
       const files = ag === "claude"
         ? this.listClaudeFiles(worktreePath)
         : [0, -86_400_000, 86_400_000].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
@@ -298,7 +321,7 @@ export class LocalTranscriptTokenResolver {
         ? (f: IndexedFile) => f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000)
         : (f: IndexedFile) => f.cwdNorm === targetNorm;
       const { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept);
-      const resolvedSid = verifiedSessionId ?? (handle ? (sessionByTerminal.get(handle) ?? null) : null);
+      const resolvedSid = verifiedSessionId;
       if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);
       roundSessionIds.push(resolvedSid);
       if (!matched || seen.has(matched.path)) { roundTokens.push(null); continue; }
