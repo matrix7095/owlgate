@@ -8412,11 +8412,11 @@ if (args[0] === "worktree" && args[1] === "list") {
     };
 
     try {
-      // Start an in-flight models terminal creation before running status with sweepOrphans: true.
+      // Start an in-flight models terminal creation before running status WITHOUT explicit sweepOrphans (default path).
       const modelsP = listModelsViaOrca("SweepBox", "orca", sweepRunJson);
       await new Promise((r) => setTimeout(r, 15));
 
-      const status1 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5, sweepOrphans: true });
+      const status1 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5 });
       expect(status1.ok).toBe(true);
 
       // Give sweep time to hit terminal list and wait on inFlightCreatePromises.
@@ -8436,10 +8436,19 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(closedHandles).not.toContain("t-user");
 
       // Second command in the same epoch does not sweep again.
-      const status2 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5, sweepOrphans: true });
+      const status2 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5 });
       expect(status2.ok).toBe(true);
       await new Promise((r) => setTimeout(r, 20));
       expect(listCalls).toBe(1);
+
+      // New epoch resumes orphan cleanup automatically on first reusable sync.
+      await clearSyncTerminals({ close: false });
+      activateSyncTerminals();
+      syncCursor = 0;
+      const status3 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5 });
+      expect(status3.ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(listCalls).toBe(2);
 
       // Direct sweepOrphanSyncTerminals invocation returns the exact count of closed orphan handles.
       const directClosed: string[] = [];
@@ -8468,6 +8477,338 @@ if (args[0] === "worktree" && args[1] === "list") {
     } finally {
       clearOrcaEnvCaches();
       await clearSyncTerminals({ close: false });
+    }
+  });
+
+  it("rev-a0ba86a0 F2: preserves primary policy when mutating an independent child override and propagates inheriting-child mutations back to primary", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f2-inheritance-"));
+    try {
+      const makeRawPolicy = (maxRounds: number) => ({
+        version: 1,
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        review: { arbitrate_after: 3, max_rounds: maxRounds, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        roles: { reviewer: [], oracle: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      });
+      const makeGlobalPol = (maxRounds = 3) => ({
+        ok: true,
+        scope: "global",
+        path: "/home/dev/.config/owlgate/policy.yaml",
+        exists: true,
+        hash: "g-hash-1",
+        hashes: { global: "g-hash-1", repo: null },
+        layer: { review: { max_rounds: maxRounds } },
+      });
+
+      // Case A: Active primary has NO override (global defaults, max_rounds=3); linked child has its OWN .owlgate/policy.yaml.
+      // Mutating the child (both in-place and reload fallback) must leave primary snapshot, override flag, and cached v1.config.show on primary's actual policy.
+      for (const pathMode of ["in-place", "reload"] as const) {
+        const dbPath = join(tmpDir, `case-a-${pathMode}.sqlite`);
+        const fake = createFakeOrca({
+          storage: new Map(),
+          workspaces: [{ id: "wt-primary", path: "/remote/repo", hostId: "env-f2-id" }],
+          activeWorkspaceId: "wt-primary",
+        });
+        let childMaxRounds = 7;
+        let childHash = "child-h1";
+        const primaryPolPayload = () => ({
+          ok: true,
+          source: "global",
+          path: "/home/dev/.config/owlgate/policy.yaml",
+          layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null },
+          hashes: { global: "g-hash-1", repo: null },
+          fieldSources: { "review.max_rounds": "global" },
+          policy: makeRawPolicy(3),
+        });
+        const childPolPayload = () => ({
+          ok: true,
+          source: "repo",
+          path: "/remote/wt/child/.owlgate/policy.yaml",
+          layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/wt/child/.owlgate/policy.yaml" },
+          hashes: { global: "g-hash-1", repo: childHash },
+          fieldSources: { "review.max_rounds": "repo" },
+          policy: makeRawPolicy(childMaxRounds),
+        });
+
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:F2Box", label: "F2Box", kind: "environment", envName: "F2Box", envId: "env-f2-id" },
+            ],
+          }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/remote/repo", name: "repo", aliasPaths: ["/remote/wt/child"] }],
+            runRemote: async (_env, args) => {
+              const rrIdx = args.indexOf("--repo-root");
+              const rr = rrIdx >= 0 ? args[rrIdx + 1]! : "/remote/repo";
+              if (args[0] === "status") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                    data: {
+                      cliVersion: PLUGIN_VERSION, repoRoot: rr, presence: "online", paused: false, pipelines: [],
+                      policy: rr === "/remote/wt/child" ? childPolPayload() : primaryPolPayload(),
+                      globalPolicy: makeGlobalPol(3),
+                    },
+                  },
+                };
+              }
+              if (args[0] === "config" && args[1] === "show") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "config", protocol_version: 1,
+                    data: rr === "/remote/wt/child" ? childPolPayload() : primaryPolPayload(),
+                  },
+                };
+              }
+              if (args[0] === "config" && args[1] === "set") {
+                childMaxRounds = 9;
+                childHash = "child-h2";
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "config", protocol_version: 1,
+                    data: {
+                      scope: "repo",
+                      path: "/remote/wt/child/.owlgate/policy.yaml",
+                      repoPath: "/remote/wt/child/.owlgate/policy.yaml",
+                      globalPath: "/home/dev/.config/owlgate/policy.yaml",
+                      hash: childHash,
+                      repoHash: childHash,
+                      globalHash: "g-hash-1",
+                      policy: makeRawPolicy(childMaxRounds),
+                    },
+                  },
+                };
+              }
+              return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+            },
+          },
+        })(fake.api);
+
+        const initSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:F2Box", repoRoot: "/remote/repo", force: true })) as {
+          repoRoot: string; policy: { source: string; layers?: { repo?: string | null }; review: { max_rounds: number } };
+          repos: readonly { path: string; hasOverride?: boolean }[];
+        };
+        expect(initSnap.repoRoot).toBe("/remote/repo");
+        expect(initSnap.policy.source).toBe("global");
+        expect(initSnap.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(false);
+
+        if (pathMode === "in-place") {
+          // Prime child's cached policy so buildInPlaceUpdatedPolicy takes the in-place path.
+          const childShow = (await fake.handlers.get("v1.config.show")!({ hostId: "env:F2Box", scope: "repo", repoRoot: "/remote/wt/child" })) as { ok: boolean };
+          expect(childShow.ok).toBe(true);
+        }
+
+        const saveRes = (await fake.handlers.get("v1.config.save")!({
+          hostId: "env:F2Box",
+          scope: "repo",
+          repoRoot: "/remote/wt/child",
+          patch: { review: { max_rounds: 9 } },
+        })) as {
+          ok: boolean;
+          snapshot?: {
+            repoRoot: string;
+            policy: { source: string; path: string; layers?: { repo?: string | null }; review: { max_rounds: number } };
+            repos: readonly { path: string; hasOverride?: boolean }[];
+          };
+        };
+        expect(saveRes.ok).toBe(true);
+        expect(saveRes.snapshot?.repoRoot).toBe("/remote/repo");
+        expect(saveRes.snapshot?.policy.source).toBe("global");
+        expect(saveRes.snapshot?.policy.layers?.repo ?? null).toBeNull();
+        expect(saveRes.snapshot?.policy.review.max_rounds).toBe(3);
+        expect(saveRes.snapshot?.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(false);
+
+        const primaryCachedShow = (await fake.handlers.get("v1.config.show")!({
+          hostId: "env:F2Box",
+          scope: "repo",
+          repoRoot: "/remote/repo",
+          maxAgeMs: 15_000,
+        })) as { ok: boolean; policy: { source: string; path: string; layers?: { repo?: string | null }; review: { max_rounds: number } } };
+        expect(primaryCachedShow.ok).toBe(true);
+        expect(primaryCachedShow.policy.source).toBe("global");
+        expect(primaryCachedShow.policy.layers?.repo ?? null).toBeNull();
+        expect(primaryCachedShow.policy.review.max_rounds).toBe(3);
+      }
+
+      // Case B: Active primary HAS /remote/repo/.owlgate/policy.yaml; linked child inherits from primary.
+      // Saving and unsetting via the inheriting child edits primary's file -> primary snapshot, override flag, and v1.config.show reflect the new value.
+      for (const pathMode of ["in-place", "reload"] as const) {
+        const dbPath = join(tmpDir, `case-b-${pathMode}.sqlite`);
+        const fake = createFakeOrca({
+          storage: new Map(),
+          workspaces: [{ id: "wt-primary", path: "/remote/repo", hostId: "env-f2b-id" }],
+          activeWorkspaceId: "wt-primary",
+        });
+        let primaryHasOverride = true;
+        let primaryMaxRounds = 5;
+        let primaryHash: string | null = "prim-h1";
+        const sharedPolicyPayload = () => ({
+          ok: true,
+          source: primaryHasOverride ? "repo" : "global",
+          path: primaryHasOverride ? "/remote/repo/.owlgate/policy.yaml" : "/home/dev/.config/owlgate/policy.yaml",
+          layers: {
+            global: "/home/dev/.config/owlgate/policy.yaml",
+            repo: primaryHasOverride ? "/remote/repo/.owlgate/policy.yaml" : null,
+          },
+          hashes: { global: "g-hash-1", repo: primaryHash },
+          fieldSources: { "review.max_rounds": primaryHasOverride ? "repo" : "global" },
+          policy: makeRawPolicy(primaryMaxRounds),
+        });
+
+        createPluginWorker({
+          v1DbPath: dbPath,
+          discoverHosts: async () => ({
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:F2InheritBox", label: "F2InheritBox", kind: "environment", envName: "F2InheritBox", envId: "env-f2b-id" },
+            ],
+          }),
+          remoteOps: {
+            listRepos: async () => [{ path: "/remote/repo", name: "repo", aliasPaths: ["/remote/wt/child"] }],
+            runRemote: async (_env, args) => {
+              const rrIdx = args.indexOf("--repo-root");
+              const rr = rrIdx >= 0 ? args[rrIdx + 1]! : "/remote/repo";
+              if (args[0] === "status") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                    data: {
+                      cliVersion: PLUGIN_VERSION, repoRoot: rr, presence: "online", paused: false, pipelines: [],
+                      policy: sharedPolicyPayload(),
+                      globalPolicy: makeGlobalPol(3),
+                    },
+                  },
+                };
+              }
+              if (args[0] === "config" && args[1] === "show") {
+                return {
+                  ok: true,
+                  output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: sharedPolicyPayload() },
+                };
+              }
+              if (args[0] === "config" && args[1] === "set") {
+                primaryHasOverride = true;
+                primaryMaxRounds = 11;
+                primaryHash = "prim-h2";
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "config", protocol_version: 1,
+                    data: {
+                      scope: "repo",
+                      path: "/remote/repo/.owlgate/policy.yaml",
+                      repoPath: "/remote/repo/.owlgate/policy.yaml",
+                      globalPath: "/home/dev/.config/owlgate/policy.yaml",
+                      hash: primaryHash,
+                      repoHash: primaryHash,
+                      globalHash: "g-hash-1",
+                      policy: makeRawPolicy(primaryMaxRounds),
+                    },
+                  },
+                };
+              }
+              if (args[0] === "config" && args[1] === "unset") {
+                primaryHasOverride = false;
+                primaryMaxRounds = 3;
+                primaryHash = null;
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "config", protocol_version: 1,
+                    data: {
+                      scope: "repo",
+                      path: "/remote/repo/.owlgate/policy.yaml",
+                      repoPath: "/remote/repo/.owlgate/policy.yaml",
+                      globalPath: "/home/dev/.config/owlgate/policy.yaml",
+                      repoHash: null,
+                      globalHash: "g-hash-1",
+                      policy: makeRawPolicy(primaryMaxRounds),
+                    },
+                  },
+                };
+              }
+              return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+            },
+          },
+        })(fake.api);
+
+        const initSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:F2InheritBox", repoRoot: "/remote/repo", force: true })) as {
+          policy: { review: { max_rounds: number } };
+          repos: readonly { path: string; hasOverride?: boolean }[];
+        };
+        expect(initSnap.policy.review.max_rounds).toBe(5);
+        expect(initSnap.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(true);
+
+        if (pathMode === "in-place") {
+          const childShow = (await fake.handlers.get("v1.config.show")!({ hostId: "env:F2InheritBox", scope: "repo", repoRoot: "/remote/wt/child" })) as { ok: boolean };
+          expect(childShow.ok).toBe(true);
+        }
+
+        const saveViaChild = (await fake.handlers.get("v1.config.save")!({
+          hostId: "env:F2InheritBox",
+          scope: "repo",
+          repoRoot: "/remote/wt/child",
+          patch: { review: { max_rounds: 11 } },
+        })) as {
+          ok: boolean;
+          snapshot?: {
+            repoRoot: string;
+            policy: { source: string; review: { max_rounds: number } };
+            repos: readonly { path: string; hasOverride?: boolean }[];
+          };
+        };
+        expect(saveViaChild.ok).toBe(true);
+        expect(saveViaChild.snapshot?.repoRoot).toBe("/remote/repo");
+        expect(saveViaChild.snapshot?.policy.review.max_rounds).toBe(11);
+        expect(saveViaChild.snapshot?.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(true);
+
+        const primaryAfterSave = (await fake.handlers.get("v1.config.show")!({
+          hostId: "env:F2InheritBox",
+          scope: "repo",
+          repoRoot: "/remote/repo",
+          maxAgeMs: 15_000,
+        })) as { ok: boolean; policy: { review: { max_rounds: number } } };
+        expect(primaryAfterSave.ok).toBe(true);
+        expect(primaryAfterSave.policy.review.max_rounds).toBe(11);
+
+        const unsetViaChild = (await fake.handlers.get("v1.config.unset")!({
+          hostId: "env:F2InheritBox",
+          scope: "repo",
+          repoRoot: "/remote/wt/child",
+          keys: ["review.max_rounds"],
+        })) as {
+          ok: boolean;
+          snapshot?: {
+            repoRoot: string;
+            policy: { source: string; review: { max_rounds: number } };
+            repos: readonly { path: string; hasOverride?: boolean }[];
+          };
+        };
+        expect(unsetViaChild.ok).toBe(true);
+        expect(unsetViaChild.snapshot?.repoRoot).toBe("/remote/repo");
+        expect(unsetViaChild.snapshot?.policy.source).toBe("global");
+        expect(unsetViaChild.snapshot?.policy.review.max_rounds).toBe(3);
+        expect(unsetViaChild.snapshot?.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(false);
+
+        const primaryAfterUnset = (await fake.handlers.get("v1.config.show")!({
+          hostId: "env:F2InheritBox",
+          scope: "repo",
+          repoRoot: "/remote/repo",
+          maxAgeMs: 15_000,
+        })) as { ok: boolean; policy: { source: string; review: { max_rounds: number } } };
+        expect(primaryAfterUnset.ok).toBe(true);
+        expect(primaryAfterUnset.policy.source).toBe("global");
+        expect(primaryAfterUnset.policy.review.max_rounds).toBe(3);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

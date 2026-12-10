@@ -1795,7 +1795,7 @@ function runPairedTerminalOnce(
       saveReusable: (handle) => {
         inFlightSyncTerminals.delete(handle);
         envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor });
-        const shouldSweep = opts.sweepOrphans ?? opts.runJson === undefined;
+        const shouldSweep = opts.sweepOrphans ?? true;
         if (shouldSweep && sweptOrphanEpochs.get(envName) !== startEpoch) {
           sweptOrphanEpochs.set(envName, startEpoch);
           void sweepOrphanSyncTerminals(envName, { activeHandle: handle, orcaBin, runJson, startEpoch });
