@@ -7175,12 +7175,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(wtText).toContain("weever");
     expect(wtText).toContain("feat-remote-smoothness");
     expect(wtText).toContain("远端快照轮询缺少取消信号");
-    expect(wtText).toContain("问题 2 · 修 0");
+    expect(wtText).toContain("问题 剩 2");
     expect(wtText).toContain("方案");
     expect(wtText).toContain("批准");
     expect(wtText).toContain("零改库复用 rounds.result");
-    expect(wtText).toContain("同项目其他 worktree");
-    expect(wtText).toContain("trevally");
+    expect(wtText).not.toContain("同项目其他 worktree");
+    expect(wtText).not.toContain("trevally");
     expect(wtText).not.toContain("缓存一致性验证通过");
     expect(wtText).not.toContain("其他项目通过");
 
@@ -10541,5 +10541,205 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("renders Option 1 blocker-first metrics across all 4 states, tags approved plan findings as 参考, and omits sibling worktrees in worktree scope", async () => {
+    const nowIso = new Date().toISOString();
+    const basePolicy = {
+      source: "global" as const,
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const mkStep = (over: Partial<V1PanelSnapshot["pipelines"][number]["steps"][number]>): V1PanelSnapshot["pipelines"][number]["steps"][number] => ({
+      key: "step-1#1",
+      caseId: "step-1",
+      role: "reviewer",
+      kind: "review",
+      label: "审查 R1",
+      round: 1,
+      agent: "codex",
+      model: "gpt-6.2-astra",
+      effort: "high",
+      family: "openai",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationMs: 60_000,
+      tokens: 100_000,
+      verdict: "pass",
+      conclusion: "PASS",
+      summary: null,
+      trigger: { kind: "manual", ruleIndex: null, reason: "review", headSha: "abc1234" },
+      raised: [],
+      resolved: [],
+      sessionId: "sess-1",
+      terminalHandle: null,
+      sessionAlive: false,
+      ...over,
+    });
+    const pipelines: V1PanelSnapshot["pipelines"] = [
+      // State 1: 0 blockers, 5 advisory findings (includes a soft-landed blocker on an approved plan; simulates legacy CLI omitting blockers field!)
+      {
+        worktreePath: "/home/dev/wt/advisory-only",
+        repo: "matrix7095/owlgate",
+        branch: "feat/advisory",
+        updatedAt: nowIso,
+        state: "pass",
+        totals: { durationMs: 393_000, tokens: 685_100, findings: 5, resolved: 0, open: 5 },
+        steps: [
+          mkStep({ key: "rev-adv#1", caseId: "rev-adv", label: "审查 R1", verdict: "pass", summary: "ok" }),
+          mkStep({
+            key: "plan-adv#1",
+            caseId: "plan-adv",
+            role: "oracle",
+            kind: "plan",
+            label: "方案",
+            agent: "claude",
+            model: "opus",
+            verdict: "approve",
+            conclusion: "APPROVE",
+            summary: null,
+            raised: ["P1", "P2", "P3", "P4", "P5"],
+          }),
+        ],
+        findings: [
+          { caseId: "plan-adv", id: "P1", severity: "blocker", claim: "软着陆观察点", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P2", severity: "major", claim: "补充变更说明", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P3", severity: "major", claim: "补充边界测试", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P4", severity: "minor", claim: "注释写明竞态", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P5", severity: "minor", claim: "同步构建产物", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+        ],
+      },
+      // State 2: active blockers (2 open, 1 resolved)
+      {
+        worktreePath: "/home/dev/wt/blocking",
+        repo: "matrix7095/owlgate",
+        branch: "feat/blocking",
+        updatedAt: nowIso,
+        state: "blocked",
+        totals: { durationMs: 252_000, tokens: 412_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
+        steps: [mkStep({ key: "rev-blk#2", caseId: "rev-blk", label: "审查 R2", round: 2, verdict: "block", conclusion: "BLOCK" })],
+        findings: [],
+      },
+      // State 3: all 3 blockers resolved + passed
+      {
+        worktreePath: "/home/dev/wt/all-fixed",
+        repo: "matrix7095/owlgate",
+        branch: "feat/all-fixed",
+        updatedAt: nowIso,
+        state: "pass",
+        totals: { durationMs: 318_000, tokens: 520_400, findings: 3, resolved: 3, open: 0, blockers: 3, blockersResolved: 3, blockersOpen: 0, advisories: 0 },
+        steps: [mkStep({ key: "rev-fix#3", caseId: "rev-fix", label: "审查 R3", round: 3, verdict: "pass" })],
+        findings: [],
+      },
+      // State 4: clean pass (0 blockers, 0 advisories)
+      {
+        worktreePath: "/home/dev/wt/clean-pass",
+        repo: "matrix7095/owlgate",
+        branch: "feat/clean",
+        updatedAt: nowIso,
+        state: "pass",
+        totals: { durationMs: 105_000, tokens: 180_200, findings: 0, resolved: 0, open: 0, blockers: 0, blockersResolved: 0, blockersOpen: 0, advisories: 0 },
+        steps: [mkStep({ key: "rev-ok#1", caseId: "rev-ok", label: "审查 R1", verdict: "pass" })],
+        findings: [],
+      },
+    ];
+
+    const snap: V1PanelSnapshot = {
+      hostId: "env:Gcp",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: null,
+      connection: "配对环境 Gcp",
+      refreshedAt: nowIso,
+      lastSuccessAt: nowIso,
+      repos: [{ path: "/home/dev/wt/advisory-only", name: "owlgate", aliasPaths: pipelines.map((p) => p.worktreePath) }],
+      repoRoot: "/home/dev/wt/advisory-only",
+      presence: "online",
+      paused: false,
+      pipelines,
+      policy: basePolicy,
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({
+          hostId: "env:Gcp",
+          workspaceId: "gcp::/home/dev/wt/advisory-only",
+          repoRoot: "/home/dev/wt/advisory-only",
+          worktreePath: "/home/dev/wt/advisory-only",
+          displayName: "advisory-only",
+          branch: "feat/advisory",
+        }),
+        "v1.snapshot": (p) => ((p as { cachedOnly?: boolean })?.cachedOnly ? null : snap),
+      },
+      { initialStorage: { activeHost: "env:Gcp", followWorkspace: false, listScope: "worktree" } },
+    );
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    // State 1 (advisory-only): shows 无阻断 · 5 建议, step snippet says 5 条建议, no sibling block
+    const s1Tree = h.Panel();
+    const s1Text = collectText(s1Tree);
+    expect(s1Text).toContain("无阻断 · 5 建议");
+    expect(s1Text).toContain("5 条建议");
+    expect(s1Text).not.toContain("5 · 修 0");
+    expect(s1Text).not.toContain("同项目其他 worktree");
+
+    // Expanding approved plan step tags both non-blockers and soft-landed watchpoint as 参考
+    const planStepItem = findNodes(s1Tree, (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
+    (planStepItem.props["onPress"] as () => void)();
+    await flush();
+    const expandedText = collectText(h.Panel());
+    expect(expandedText).toContain("软着陆观察点");
+    expect(expandedText).toContain("参考");
+
+    // Project scope inline totals reflect blocker/advisory split
+    selectTimelineScope(h.Panel(), "project");
+    await flush();
+    const projText = collectText(h.Panel());
+    expect(projText).toContain("无阻断 · 5 建议");
+    expect(projText).toContain("剩 2 阻断 · 修 1");
+    expect(projText).toContain("3 阻断全修");
+
+    // Host scope brief summary uses blocker-only counts
+    selectTimelineScope(h.Panel(), "host");
+    await flush();
+    const hostText = collectText(h.Panel());
+    expect(hostText).toContain("放行 · 3 阻断全修");
+    expect(hostText).toContain("审查 R2 · 拦截 · 2 待修");
+    expect(hostText).not.toContain("5 待修");
+
+    // Select blocking worktree -> State 2: 剩 2 · 修 1
+    const selectWt = (name: string) => {
+      selectTimelineScope(h.Panel(), "project");
+      const item = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes(name))[0]!;
+      (item.props["onPress"] as () => void)();
+    };
+    selectWt("blocking");
+    await flush();
+    expect(collectText(h.Panel())).toContain("问题 剩 2 · 修 1");
+
+    // Select all-fixed worktree -> State 3: 修 3
+    selectWt("all-fixed");
+    await flush();
+    expect(collectText(h.Panel())).toContain("问题 修 3");
+
+    // Select clean-pass worktree -> State 4: 无
+    selectWt("clean-pass");
+    await flush();
+    expect(collectText(h.Panel())).toContain("问题 无");
   });
 });
