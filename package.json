@@ -1,6 +1,6 @@
 {
   "name": "owlgate",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Oracle + Reviewer policy layer and Orca plugin for commit-status code gating",
   "type": "module",
   "license": "MIT",
