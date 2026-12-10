@@ -2,6 +2,7 @@ import type { CliOutput } from "../../contracts/index.js";
 import { defaultV1DbPath } from "../../adapters/sqlite/store.js";
 import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/index.js";
 import { errorOutput, okOutput, parseCliArgs } from "./args.js";
+import { handleBadge } from "./commands/badge-cmd.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
 import { handleDecideReview, handleV1Presence } from "./commands/delegation-cmd.js";
@@ -11,7 +12,7 @@ import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleQuotas } from "./commands/quotas-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
-import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
+import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cmd.js";
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
@@ -34,6 +35,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
+  badge: { stability: "stable", summary: "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)" },
   quotas: { stability: "stable", summary: "Show live per-agent subscription quotas from Orca (`orca account list --json`)" },
   remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },
   upgrade: { stability: "stable", summary: "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)" },
@@ -53,11 +55,12 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
       version: versionRes, "--version": versionRes, "-v": versionRes, help: helpRes, "--help": helpRes, "-h": helpRes,
       init: () => handleV1Init(parsed, rCtx), doctor: () => handleV1Doctor(parsed, rCtx),
       config: () => handleConfig(parsed, rCtx), guidance: () => handleGuidance(parsed, rCtx),
+      badge: () => handleBadge(parsed, rCtx),
       quotas: () => handleQuotas(rCtx),
       remind: () => handleRemind(parsed, rCtx), policy: () => handlePolicy(parsed, rCtx),
       why: () => handleWhy(parsed, rCtx), review: () => handleReview(parsed, rCtx),
       oracle: () => handleOracle(parsed, rCtx), dispute: () => handleV1Dispute(parsed, rCtx),
-      status: () => handleV1Status(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
+      status: () => handleV1StatusAsync(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
       "check-push": () => handleCheckPush(parsed, rCtx), presence: () => handleV1Presence(parsed, rCtx),
       "decide-review": () => handleDecideReview(parsed, rCtx),
       pause: () => handleV1PauseResume("pause", rCtx), resume: () => handleV1PauseResume("resume", rCtx),

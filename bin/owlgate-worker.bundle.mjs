@@ -14754,6 +14754,13 @@ var SqliteV1Store = class {
     this.db.prepare("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?").run(status, reviewedAt, caseId);
     return this.getDelegationDecision(caseId);
   }
+  deleteSetting(key) {
+    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+  listSettingsByPrefix(prefix) {
+    const escaped = prefix.replace(/[\\%_]/g, "\\$&");
+    return this.allRows("SELECT key, value FROM settings WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC", `${escaped}%`).filter((r) => typeof r["key"] === "string" && typeof r["value"] === "string").map((r) => ({ key: r.key, value: r.value }));
+  }
   close() {
     this.db.close();
   }
@@ -14845,6 +14852,7 @@ var buildWorkerStartArgs = (req) => [
     ...req.effort ? ["--effort", req.effort] : []
   ],
   ...req.taskId && req.retryOf ? ["--task", req.taskId, "--retry-of", req.retryOf] : ["--spec-file", req.specPath],
+  ...req.taskTitle ? ["--task-title", req.taskTitle] : [],
   ...req.runId ? ["--run", req.runId] : [],
   ...req.retryRequestId ? ["--retry-request", req.retryRequestId] : [],
   ...req.keepOpen ?? true ? ["--keep-open"] : [],
@@ -15109,6 +15117,55 @@ var OrcaCliPort = class {
   async closeTerminal(terminal, options) {
     const outcome = this.parseMessageOutcome(await this.run(["terminal", "close", "--terminal", terminal, ...options?.tab !== false ? ["--tab"] : [], "--json"]));
     return { ok: outcome.ok, handle: terminal, ...outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {} };
+  }
+  async renameTerminal(terminal, title) {
+    if (!terminal.trim()) return false;
+    const res = await this.run(["terminal", "rename", "--terminal", terminal, "--title", title, "--json"], { timeoutMs: 5e3 });
+    if (res.exitCode !== 0) return false;
+    try {
+      return Boolean(JSON.parse(res.stdout.trim()).ok);
+    } catch {
+      return res.exitCode === 0;
+    }
+  }
+  async getWorktreeInfo(worktree, cwd) {
+    const args = worktree === "current" ? ["worktree", "current", "--json"] : ["worktree", "show", "--worktree", worktree, "--json"];
+    const res = await this.run(args, { ...cwd ? { cwd } : {}, timeoutMs: 5e3 });
+    if (res.exitCode !== 0 || !res.stdout.trim()) return null;
+    try {
+      const parsed = JSON.parse(res.stdout.trim());
+      const raw = parsed.ok && parsed.result ? parsed.result.worktree ?? parsed.result : null;
+      if (!raw || typeof raw !== "object") return null;
+      const id = typeof raw["id"] === "string" ? raw["id"].trim() : "";
+      const path = typeof raw["path"] === "string" ? raw["path"].trim() : "";
+      const displayName = typeof raw["displayName"] === "string" ? raw["displayName"] : "";
+      const rawMode = raw["displayNameMode"];
+      const displayNameMode = rawMode === "auto" ? "auto" : "fixed";
+      if (!id && !path) return null;
+      return {
+        id: id || `path:${path}`,
+        path,
+        displayName,
+        displayNameMode,
+        ...typeof raw["isUnread"] === "boolean" ? { isUnread: raw["isUnread"] } : {}
+      };
+    } catch {
+      return null;
+    }
+  }
+  async setWorktreeDisplay(req) {
+    const args = ["worktree", "set", "--worktree", req.worktree];
+    if (req.displayName !== void 0) args.push("--display-name", req.displayName);
+    if (req.unread === true) args.push("--unread");
+    else if (req.unread === false) args.push("--read");
+    args.push("--json");
+    const res = await this.run(args, { ...req.cwd ? { cwd: req.cwd } : {}, timeoutMs: 5e3 });
+    if (res.exitCode !== 0) return false;
+    try {
+      return Boolean(JSON.parse(res.stdout.trim()).ok);
+    } catch {
+      return res.exitCode === 0;
+    }
   }
 };
 
@@ -15829,6 +15886,149 @@ function summarizeAgentGuidanceStatus(input) {
   if (id === "codex" && paths.some((p) => p.trusted === false)) return mk("needs_trust", "\u5DF2\u5199\u5165 Codex \u94A9\u5B50\uFF0C\u7B49\u5F85\u7528\u6237\u9996\u6B21\u786E\u8BA4\u4FE1\u4EFB", "\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u786E\u8BA4\u4FE1\u4EFB OwlGate \u94A9\u5B50");
   if (!input.guidanceEnabled) return mk("paused_by_switch", "\u94A9\u5B50\u5DF2\u5B89\u88C5\uFF0C\u4F46\u5168\u5C40\u63D0\u9192\u5F00\u5173\u5DF2\u5173\u95ED", "\u6253\u5F00\u300C\u542F\u7528\u81EA\u52A8\u63D0\u9192\u300D\u5F00\u5173\u6216\u8FD0\u884C owlgate guidance on");
   return mk("active", "\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09", null);
+}
+
+// src/kernel/worktree-badge.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var WORKTREE_BADGE_SETTING_KEY = "worktree_badge";
+var WORKTREE_BADGE_LEASE_PREFIX = "worktree_badge_lease:";
+var DEFAULT_WORKTREE_BADGE_CONFIG = {
+  enabled: true,
+  style: "emoji"
+};
+var VALID_STYLES = /* @__PURE__ */ new Set(["emoji", "minimal", "text"]);
+var VALID_STAGES = /* @__PURE__ */ new Set(["plan", "review", "decide", "arbitrate", "human"]);
+var EMOJI_PREFIXES = {
+  plan: "\u{1F4A1}",
+  review: "\u{1F526}",
+  decide: "\u{1F9ED}",
+  arbitrate: "\u{1F9ED}",
+  human: "\u2757"
+};
+var MINIMAL_PREFIXES = {
+  plan: "\u25C7",
+  review: "\u25CE",
+  decide: "\u25C8",
+  arbitrate: "\u25C8",
+  human: "\u2757"
+};
+var MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
+function isWorktreeBadgeStyle(value) {
+  return typeof value === "string" && VALID_STYLES.has(value);
+}
+function parseWorktreeBadgeConfig(raw) {
+  if (!raw || !raw.trim()) return DEFAULT_WORKTREE_BADGE_CONFIG;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return DEFAULT_WORKTREE_BADGE_CONFIG;
+    const enabled = typeof parsed["enabled"] === "boolean" ? parsed["enabled"] : DEFAULT_WORKTREE_BADGE_CONFIG.enabled;
+    const style = isWorktreeBadgeStyle(parsed["style"]) ? parsed["style"] : DEFAULT_WORKTREE_BADGE_CONFIG.style;
+    return { enabled, style };
+  } catch {
+    return DEFAULT_WORKTREE_BADGE_CONFIG;
+  }
+}
+function parseWorktreeBadgeLease(raw) {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    const str2 = (k) => typeof o[k] === "string" ? o[k] : null;
+    const worktreePath = str2("worktreePath");
+    const worktreeId = str2("worktreeId");
+    const caseId = str2("caseId");
+    const stage = str2("stage");
+    const originalDisplayName = str2("originalDisplayName");
+    const originalDisplayNameMode = str2("originalDisplayNameMode");
+    const decoratedDisplayName = str2("decoratedDisplayName");
+    const updatedAt = str2("updatedAt");
+    const expiresAt = str2("expiresAt");
+    const round = typeof o["round"] === "number" && Number.isFinite(o["round"]) ? Math.max(1, Math.floor(o["round"])) : 1;
+    if (!worktreePath || !worktreeId || !caseId || !stage || !VALID_STAGES.has(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt) {
+      return null;
+    }
+    const appliedPrefix = str2("appliedPrefix");
+    const validWhileCaseStatus = str2("validWhileCaseStatus");
+    const validWhileCaseUpdatedAt = str2("validWhileCaseUpdatedAt");
+    return {
+      worktreePath,
+      worktreeId,
+      caseId,
+      stage,
+      round,
+      originalDisplayName,
+      originalDisplayNameMode,
+      decoratedDisplayName,
+      ...appliedPrefix ? { appliedPrefix } : {},
+      markedUnread: o["markedUnread"] === true,
+      ...validWhileCaseStatus ? { validWhileCaseStatus } : {},
+      ...validWhileCaseUpdatedAt ? { validWhileCaseUpdatedAt } : {},
+      updatedAt,
+      expiresAt
+    };
+  } catch {
+    return null;
+  }
+}
+function formatWorktreeBadgePrefix(stage, style, round) {
+  if (style === "emoji") return EMOJI_PREFIXES[stage];
+  if (style === "minimal") return MINIMAL_PREFIXES[stage];
+  const r = typeof round === "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
+  if (stage === "plan") return r && r > 1 ? `[\u65B9\u6848R${r}]` : "[\u65B9\u6848]";
+  if (stage === "review") return r ? `[\u5BA1R${r}]` : "[\u5BA1]";
+  if (stage === "decide") return "[\u51B3\u7B56]";
+  if (stage === "arbitrate") return "[\u4EF2\u88C1]";
+  return "[\u4EBA\u5DE5]";
+}
+function stripManagedWorktreeBadgePrefix(displayName) {
+  let out = displayName;
+  while (MANAGED_PREFIX_RE.test(out)) {
+    out = out.replace(MANAGED_PREFIX_RE, "");
+  }
+  return out;
+}
+function formatDecoratedWorktreeDisplay(originalDisplayName, stage, style, round) {
+  const prefix = formatWorktreeBadgePrefix(stage, style, round);
+  if (!originalDisplayName) return { decoratedDisplayName: prefix, appliedPrefix: prefix };
+  const appliedPrefix = `${prefix} `;
+  return { decoratedDisplayName: `${appliedPrefix}${originalDisplayName}`, appliedPrefix };
+}
+function resolveOwnedLeasePrefix(lease) {
+  if (lease.appliedPrefix) return lease.appliedPrefix;
+  if (lease.originalDisplayName && lease.decoratedDisplayName.endsWith(lease.originalDisplayName)) {
+    const p = lease.decoratedDisplayName.slice(0, lease.decoratedDisplayName.length - lease.originalDisplayName.length);
+    if (p.length > 0) return p;
+  }
+  const match = MANAGED_PREFIX_RE.exec(lease.decoratedDisplayName);
+  return match?.[0] ?? null;
+}
+function extractUserBaselineFromCurrent(currentDisplayName, currentMode, existingLease) {
+  if (!existingLease) {
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: currentMode };
+  }
+  if (currentMode === "auto") {
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: "auto" };
+  }
+  if (currentDisplayName === existingLease.decoratedDisplayName) {
+    return {
+      originalDisplayName: existingLease.originalDisplayName,
+      originalDisplayNameMode: existingLease.originalDisplayNameMode
+    };
+  }
+  const ownedPrefix = resolveOwnedLeasePrefix(existingLease);
+  const stripped = ownedPrefix && currentDisplayName.startsWith(ownedPrefix) ? currentDisplayName.slice(ownedPrefix.length) : currentDisplayName;
+  return { originalDisplayName: stripped, originalDisplayNameMode: "fixed" };
+}
+function computeRestoredWorktreeDisplay(currentDisplayName, lease) {
+  if (currentDisplayName === lease.decoratedDisplayName) {
+    if (lease.originalDisplayNameMode === "auto") return { action: "restore_auto", displayName: "" };
+    return { action: "restore_fixed", displayName: lease.originalDisplayName };
+  }
+  const ownedPrefix = resolveOwnedLeasePrefix(lease);
+  if (ownedPrefix && currentDisplayName.startsWith(ownedPrefix)) {
+    return { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) };
+  }
+  return { action: "noop" };
 }
 
 // src/apps/cli/args.ts
@@ -18010,6 +18210,149 @@ async function handleGuidance(args, ctx, extraOpts) {
   return errorOutput("guidance", "INVALID_SUBCOMMAND", `\u672A\u77E5\u5B50\u547D\u4EE4 "${sub}"\u3002\u7528\u6CD5\uFF1Aowlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
 }
 
+// src/apps/cli/worktree-badge-service.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { spawnSync as spawnSync3 } from "node:child_process";
+var ACTIVE_LEASE_BUFFER_MS = 5 * 6e4;
+var MIN_ACTIVE_LEASE_TTL_MS = 15 * 6e4;
+var HUMAN_LEASE_TTL_MS = 24 * 60 * 6e4;
+var RECONCILE_GRACE_MS = 1e4;
+function toStableWorktreeSelector(worktreeId, worktreePath) {
+  const id = (worktreeId ?? "").trim();
+  if (id) {
+    if (/^(?:id|path|identity|folder):/.test(id)) return id;
+    return `id:${id}`;
+  }
+  return `path:${worktreePath}`;
+}
+function loadWorktreeBadgeConfig(store) {
+  return parseWorktreeBadgeConfig(store.getSetting(WORKTREE_BADGE_SETTING_KEY));
+}
+function saveWorktreeBadgeConfig(store, patch) {
+  const current = loadWorktreeBadgeConfig(store);
+  const next = {
+    enabled: patch.enabled !== void 0 ? patch.enabled : current.enabled,
+    style: patch.style !== void 0 ? patch.style : current.style
+  };
+  store.setSetting(WORKTREE_BADGE_SETTING_KEY, JSON.stringify(next));
+  return next;
+}
+function listWorktreeBadgeLeases(store) {
+  const rows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
+  const out = [];
+  for (const row of rows) {
+    const lease = parseWorktreeBadgeLease(row.value);
+    if (lease) out.push({ key: row.key, raw: row.value, lease });
+  }
+  return out;
+}
+function shouldReconcileLease(store, lease, nowMs, forceClearAll) {
+  if (forceClearAll) return true;
+  const expiresMs = Date.parse(lease.expiresAt);
+  if (Number.isFinite(expiresMs) && expiresMs <= nowMs) return true;
+  const updatedMs = Date.parse(lease.updatedAt);
+  if (Number.isFinite(updatedMs) && nowMs - updatedMs < RECONCILE_GRACE_MS) return false;
+  const caseRec = store.getCase(lease.caseId);
+  if (!caseRec) return true;
+  if (lease.stage === "human") {
+    if (caseRec.status === "human") return false;
+    if (lease.validWhileCaseStatus && caseRec.status === lease.validWhileCaseStatus && (!lease.validWhileCaseUpdatedAt || caseRec.updatedAt === lease.validWhileCaseUpdatedAt)) {
+      return false;
+    }
+    return true;
+  }
+  return caseRec.status !== "running";
+}
+async function restoreWorktreeFromLease(orca, lease, cwd) {
+  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return false;
+  const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
+  const info = await orca.getWorktreeInfo(selector, cwd).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, cwd).catch(() => null);
+  if (!info) return false;
+  const restore = computeRestoredWorktreeDisplay(info.displayName, lease);
+  const targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
+  if (restore.action === "noop" && !lease.markedUnread) return true;
+  return await orca.setWorktreeDisplay({
+    worktree: targetSelector,
+    ...restore.action !== "noop" ? { displayName: restore.displayName } : {},
+    ...lease.markedUnread ? { unread: false } : {},
+    ...cwd ? { cwd } : {}
+  }).catch(() => false);
+}
+async function reconcileWorktreeBadges(store, orca, opts = {}) {
+  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
+  const allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
+  if (allRows.length === 0) return 0;
+  const nowMs = opts.nowMs ?? Date.now();
+  const forceClearAll = opts.forceClearAll === true;
+  const onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null;
+  const excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null;
+  let cleared = 0;
+  for (const row of allRows) {
+    const lease = parseWorktreeBadgeLease(row.value);
+    if (!lease) {
+      if (store.getSetting(row.key) === row.value) store.deleteSetting(row.key);
+      continue;
+    }
+    const normWt = normalizeWorktreePath(lease.worktreePath);
+    if (onlyNorm && normWt !== onlyNorm) continue;
+    if (excludeNorm && normWt === excludeNorm) continue;
+    if (!shouldReconcileLease(store, lease, nowMs, forceClearAll)) continue;
+    if (store.getSetting(row.key) !== row.value) continue;
+    const restored = await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => false);
+    if (restored && store.getSetting(row.key) === row.value) {
+      store.deleteSetting(row.key);
+      cleared += 1;
+    }
+  }
+  return cleared;
+}
+async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}) {
+  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
+  const entries = listWorktreeBadgeLeases(store);
+  if (entries.length === 0) return 0;
+  const nowMs = opts.nowMs ?? Date.now();
+  let updated = 0;
+  for (const { key, raw, lease } of entries) {
+    if (shouldReconcileLease(store, lease, nowMs, false)) continue;
+    if (store.getSetting(key) !== raw) continue;
+    const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
+    const info = await orca.getWorktreeInfo(selector, lease.worktreePath).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, lease.worktreePath).catch(() => null);
+    if (!info) continue;
+    const baseline = extractUserBaselineFromCurrent(info.displayName, info.displayNameMode, lease);
+    const { decoratedDisplayName, appliedPrefix } = formatDecoratedWorktreeDisplay(
+      baseline.originalDisplayName,
+      lease.stage,
+      style,
+      lease.round
+    );
+    if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
+      continue;
+    }
+    if (store.getSetting(key) !== raw) continue;
+    const nextLease = {
+      ...lease,
+      originalDisplayName: baseline.originalDisplayName,
+      originalDisplayNameMode: baseline.originalDisplayNameMode,
+      decoratedDisplayName,
+      appliedPrefix,
+      updatedAt: new Date(nowMs).toISOString()
+    };
+    const nextRaw = JSON.stringify(nextLease);
+    store.setSetting(key, nextRaw);
+    const ok = await orca.setWorktreeDisplay({
+      worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
+      displayName: decoratedDisplayName,
+      cwd: lease.worktreePath
+    }).catch(() => false);
+    if (ok) {
+      updated += 1;
+    } else if (store.getSetting(key) === nextRaw) {
+      store.setSetting(key, raw);
+    }
+  }
+  return updated;
+}
+
 // src/apps/plugin/diagnostics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var MAX_DETAIL_CHARS = 600;
@@ -18147,6 +18490,37 @@ var HostTimingTracker = class {
 
 // src/apps/plugin/host-capabilities.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/worktree-path.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function normalizeWorktreePath2(p) {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/+$/.test(s)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0].toLowerCase()}:/`;
+  s = s.replace(/\/+$/, "");
+  if (/^[A-Za-z]:(\/|$)/.test(s)) {
+    s = s.toLowerCase();
+  }
+  return s;
+}
+function extractRepoIdFromWorktreeId(wsId) {
+  if (typeof wsId !== "string") return null;
+  const idx = wsId.indexOf("::");
+  if (idx <= 0) return null;
+  const repoId = wsId.slice(0, idx).trim();
+  return repoId || null;
+}
+function extractPathFromWorktreeId(wsId) {
+  if (typeof wsId !== "string") return null;
+  const idx = wsId.indexOf("::");
+  if (idx === -1) return null;
+  const rawPath = wsId.slice(idx + 2).trim();
+  return rawPath || null;
+}
+
+// src/apps/plugin/host-capabilities.ts
 function hasHostMethod(host, method, opts = {}) {
   if (!host) return false;
   if (typeof host.has !== "function") return opts.defaultIfMissing ?? true;
@@ -18156,7 +18530,31 @@ function supportsHostApiMinor(api, minMinor) {
   if (!api) return true;
   return api.major > 1 || api.major === 1 && api.minor >= minMinor;
 }
-function deriveStatusBarUpdate(snap) {
+function formatRunningStageLabel(step) {
+  if (!step) return "\u8FDB\u884C\u4E2D";
+  const round = Math.max(1, Math.floor(step.round || 1));
+  if (step.kind === "plan") return round > 1 ? `\u65B9\u6848\u4E2D R${round}` : "\u65B9\u6848\u4E2D";
+  if (step.role === "reviewer" || step.kind === "review") return `\u5BA1\u6838\u4E2D R${round}`;
+  if (step.kind === "decide") return "\u51B3\u7B56\u4E2D";
+  if (step.kind === "arbitrate") return "\u4EF2\u88C1\u4E2D";
+  return "\u8FDB\u884C\u4E2D";
+}
+function formatCompactElapsed(ms) {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "";
+  const totalSec = Math.floor(ms / 1e3);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 60) return `${totalMin}m${String(sec).padStart(2, "0")}s`;
+  const hrs = Math.floor(totalMin / 60);
+  return `${hrs}h${String(totalMin % 60).padStart(2, "0")}m`;
+}
+function worktreeShortName(worktreePath) {
+  const clean = worktreePath.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? worktreePath;
+}
+function deriveStatusBarUpdate(snap, activeWorktreePath) {
   const base = { id: "owlgate", icon: "gauge" };
   if (!snap) {
     return {
@@ -18168,6 +18566,7 @@ function deriveStatusBarUpdate(snap) {
   }
   const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
   const hostLabel = currentHost?.label ?? (snap.hostId === "local" ? "\u672C\u5730" : snap.hostId.replace(/^env:/, ""));
+  const restingSuffix = snap.presence === "resting" ? " \xB7 \u4F11\u606F\u6258\u7BA1\u4E2D" : "";
   if (snap.cliMissing) {
     return {
       ...base,
@@ -18186,25 +18585,44 @@ function deriveStatusBarUpdate(snap) {
     };
   }
   let humanCount = 0;
-  let runningCount = 0;
+  const runningPipelines = [];
   for (const p of snap.pipelines ?? []) {
     if (p.state === "human") humanCount += 1;
-    else if (p.state === "running") runningCount += 1;
+    else if (p.state === "running") runningPipelines.push(p);
   }
   if (humanCount > 0) {
     return {
       ...base,
       text: humanCount > 1 ? `OwlGate \xB7 ${humanCount} \u9700\u4EBA\u5DE5` : "OwlGate \xB7 \u9700\u4EBA\u5DE5",
       tone: "danger",
-      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A${humanCount} \u4E2A\u5DE5\u4F5C\u533A\u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip: `OwlGate\uFF08${hostLabel}${restingSuffix}\uFF09\uFF1A${humanCount} \u4E2A\u5DE5\u4F5C\u533A\u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
     };
   }
+  const runningCount = runningPipelines.length;
   if (runningCount > 0) {
+    const normActive = activeWorktreePath ? normalizeWorktreePath2(activeWorktreePath) : "";
+    const matchedActive = normActive ? runningPipelines.find((p) => normalizeWorktreePath2(p.worktreePath) === normActive) ?? null : null;
+    const ordered = matchedActive ? [matchedActive, ...runningPipelines.filter((p) => p !== matchedActive)] : runningPipelines;
+    const primary = ordered[0];
+    const primaryStep = primary.steps?.find((s) => s.verdict === "running");
+    const stageLabel = formatRunningStageLabel(primaryStep);
+    const hasConcreteStage = stageLabel !== "\u8FDB\u884C\u4E2D";
+    const restingPill = snap.presence === "resting" ? " \xB7 \u6258\u7BA1" : "";
+    const text = runningCount === 1 ? `OwlGate \xB7 ${stageLabel}${restingPill}` : matchedActive && hasConcreteStage ? `OwlGate \xB7 ${stageLabel} (+${runningCount - 1})${restingPill}` : `OwlGate \xB7 ${runningCount} ${hasConcreteStage ? "\u8FD0\u884C\u4E2D" : "\u8FDB\u884C\u4E2D"}${restingPill}`;
+    const details = ordered.slice(0, 4).map((p) => {
+      const st = p.steps?.find((s) => s.verdict === "running");
+      const label = formatRunningStageLabel(st);
+      const elapsed = formatCompactElapsed(st?.durationMs ?? p.totals?.durationMs ?? null);
+      const name = worktreeShortName(p.worktreePath || p.branch || p.repo);
+      return `\xB7 ${name} \xB7 ${label}${elapsed ? ` \xB7 ${elapsed}` : ""}`;
+    });
+    const more = ordered.length > 4 ? [`\xB7 \u53E6\u6709 ${ordered.length - 4} \u4E2A\u8FD0\u884C\u4E2D`] : [];
+    const tooltip = hasConcreteStage ? [`OwlGate\uFF08${hostLabel}${restingSuffix}\uFF09\uFF1A${runningCount} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C`, ...details, ...more, "\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"].join("\n") : `OwlGate\uFF08${hostLabel}${restingSuffix}\uFF09\uFF1A${runningCount} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`;
     return {
       ...base,
-      text: runningCount > 1 ? `OwlGate \xB7 ${runningCount} \u8FDB\u884C\u4E2D` : "OwlGate \xB7 \u8FDB\u884C\u4E2D",
+      text,
       tone: "neutral",
-      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A${runningCount} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip
     };
   }
   if (snap.paused) {
@@ -18710,37 +19128,6 @@ import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join12, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-
-// src/apps/plugin/worktree-path.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-function normalizeWorktreePath2(p) {
-  if (typeof p !== "string") return "";
-  let s = p.trim().replace(/\\/g, "/");
-  if (!s) return "";
-  if (/^\/+$/.test(s)) return "/";
-  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0].toLowerCase()}:/`;
-  s = s.replace(/\/+$/, "");
-  if (/^[A-Za-z]:(\/|$)/.test(s)) {
-    s = s.toLowerCase();
-  }
-  return s;
-}
-function extractRepoIdFromWorktreeId(wsId) {
-  if (typeof wsId !== "string") return null;
-  const idx = wsId.indexOf("::");
-  if (idx <= 0) return null;
-  const repoId = wsId.slice(0, idx).trim();
-  return repoId || null;
-}
-function extractPathFromWorktreeId(wsId) {
-  if (typeof wsId !== "string") return null;
-  const idx = wsId.indexOf("::");
-  if (idx === -1) return null;
-  const rawPath = wsId.slice(idx + 2).trim();
-  return rawPath || null;
-}
-
-// src/apps/plugin/orca-env.ts
 var DEFAULT_RELEASE_TAG = "v3.1.1";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
@@ -19286,7 +19673,7 @@ function normalizeProjectListToRepos(projects) {
   }
   return disambiguateRepoNames(raw);
 }
-var inferWorktreeProjectName = (w) => (w.project ?? w.repoName ?? "").trim() || nestedWorktreeParent(w.path) || (w.displayName ?? w.name ?? "").trim() || pathSegments(w.path).pop() || w.path;
+var inferWorktreeProjectName = (w) => (w.project ?? w.repoName ?? "").trim() || nestedWorktreeParent(w.path) || stripManagedWorktreeBadgePrefix((w.displayName ?? w.name ?? "").trim()) || pathSegments(w.path).pop() || w.path;
 var isNestedWorktreePath = (p) => nestedWorktreeParent(p).length > 0;
 var worktreeRankForProject = (w, projectName) => (w.isMainWorktree === true ? -1e3 : 0) + (!isNestedWorktreePath(w.path) ? -200 : 0) + ((pathSegments(w.path).pop() ?? "").toLowerCase() === projectName.toLowerCase() ? -50 : 0) + Math.min(w.path.length, 400) / 1e3;
 var extractRepoIdFromWorkspaceId = (id) => {
@@ -19325,7 +19712,7 @@ function collapseWorktreesToProjects(worktrees, opts = {}) {
     const explicitName = (w.project ?? w.repoName ?? "").trim();
     const parts = pathSegments(w.path);
     const [leaf, parent, nestedProjectName] = [parts[parts.length - 1] || w.path, parts.length >= 2 ? parts[parts.length - 2] : "", nestedWorktreeParent(w.path)];
-    const fallbackName = explicitName || nestedProjectName || leaf || (w.displayName ?? w.name ?? "").trim();
+    const fallbackName = explicitName || nestedProjectName || leaf || stripManagedWorktreeBadgePrefix((w.displayName ?? w.name ?? "").trim());
     const localPrimary = opts.resolvePrimaryRoot ? opts.resolvePrimaryRoot(w.path) : null;
     const parentDir = parentDirOfPath(w.path);
     const parentMatchesExplicit = Boolean(parentDir && explicitName && parent.toLowerCase() === explicitName.toLowerCase() && leaf.toLowerCase() !== explicitName.toLowerCase());
@@ -19406,7 +19793,8 @@ function toWorktreeEntries(rows, preferRowRepoId = false) {
   for (const w of rows) {
     if (!w.id || !w.path || seen.has(w.id)) continue;
     seen.add(w.id);
-    const displayName = w.displayName ?? w.name;
+    const rawDisplayName = w.displayName ?? w.name;
+    const displayName = typeof rawDisplayName === "string" ? stripManagedWorktreeBadgePrefix(rawDisplayName) : void 0;
     const repoId = preferRowRepoId ? (w.repoId ?? "").trim() || extractRepoIdFromWorktreeId(w.id) : extractRepoIdFromWorktreeId(w.id) ?? ((w.repoId ?? "").trim() || null);
     out.push({ id: w.id, repoId, path: w.path, ...displayName ? { displayName } : {}, ...w.branch !== void 0 ? { branch: w.branch } : {} });
   }
@@ -21470,6 +21858,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
   try {
     const allCases = store.listCases({ limit: 100 });
     const paused = store.getSetting("paused") === "1";
+    const worktreeBadge = loadWorktreeBadgeConfig(store);
     const casesWithLast = allCases.map((c) => {
       const rounds = store.listRounds(c.caseId);
       return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null };
@@ -21546,6 +21935,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       presence,
       delegation,
       paused,
+      worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs),
       ...worktreeDiff ? { worktreeDiff } : {},
       policy: buildPolicySummary(repoRoot),
@@ -22268,6 +22658,11 @@ async function buildPairedEnvSnapshot(envName, options) {
   const rawPresence = data["presence"] === "resting" ? "resting" : "online";
   const delegation = mapRemoteDelegation(data["delegation"], rawPresence);
   const hostError = !hasRemotePipelines ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} CLI \u7248\u672C\u8FC7\u65E7${cliVersion ? `\uFF08v${cliVersion}\uFF09` : ""}\uFF0C\u7F3A\u5C11\u6D41\u6C34\u7EBF\u6570\u636E\uFF0C\u8BF7\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}\u3002` : null;
+  const rawBadge = data["worktreeBadge"];
+  const worktreeBadge = rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge) ? {
+    enabled: typeof rawBadge["enabled"] === "boolean" ? rawBadge["enabled"] : DEFAULT_WORKTREE_BADGE_CONFIG.enabled,
+    style: isWorktreeBadgeStyle(rawBadge["style"]) ? rawBadge["style"] : DEFAULT_WORKTREE_BADGE_CONFIG.style
+  } : DEFAULT_WORKTREE_BADGE_CONFIG;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos,
@@ -22279,6 +22674,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     presence: delegation.presence,
     delegation,
     paused: data["paused"] === true,
+    worktreeBadge,
     hostError,
     pipelines,
     ...worktreeDiff ? { worktreeDiff } : {},
@@ -22369,6 +22765,18 @@ var runRemoteSimpleCmd = async (envName, args, failMsg, ops = {}) => {
   return res.ok ? { ok: true } : { ok: false, error: res.error ?? failMsg };
 };
 var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", ops);
+async function setRemoteWorktreeBadge(envName, patch, ops = {}) {
+  const args = ["badge", "set"];
+  if (patch.enabled !== void 0) args.push("--enabled", patch.enabled ? "on" : "off");
+  if (patch.style !== void 0) args.push("--style", patch.style);
+  const res = await defaultRunRemote(ops)(envName, args);
+  if (res.ok) return { ok: true };
+  const msg = res.output?.error?.message ?? res.error ?? "";
+  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('\u672A\u77E5\u547D\u4EE4 "badge"')) {
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5347\u7EA7 CLI \u540E\u4F7F\u7528\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u3002` };
+  }
+  return { ok: false, error: msg || "\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u5931\u8D25" };
+}
 async function grantRemoteDelegationLease(envName, opts, ops = {}) {
   if (opts.scopeType === "repo" && !opts.repoRoot?.trim()) {
     return { ok: false, error: `\u8FDC\u7AEF ${envName} \u7F3A\u5C11\u76EE\u6807\u4ED3\u5E93\u8DEF\u5F84\uFF0C\u62D2\u7EDD\u7B7E\u53D1\u4ED3\u5E93\u7EA7\u79DF\u7EA6` };
@@ -22500,6 +22908,7 @@ var QUOTA_TTL_MS = 12e4;
 var AGENT_DEBOUNCE_MS = 500;
 var WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200;
 var DIAG_FLUSH_MS = 1e3;
+var REMOTE_BG_STATUS_COOLDOWN_MS = 5e3;
 var MAX_LIVE_TERMINAL_ENTRIES = 200;
 var FAIL_COOLDOWN_MS = 6e4;
 var MAX_FAIL_BACKOFF_MS = 3e5;
@@ -22731,6 +23140,11 @@ function createPluginWorker(deps = {}) {
     const selectedRepoByHost = /* @__PURE__ */ new Map(), activeWorkspaceByHost = /* @__PURE__ */ new Map();
     const configWriteLanes = /* @__PURE__ */ new Map();
     const pauseWriteLanes = /* @__PURE__ */ new Map();
+    const badgeWriteLanes = /* @__PURE__ */ new Map();
+    const lastRemoteBgRefreshAtByHost = /* @__PURE__ */ new Map();
+    const pendingRemoteBgRefreshHosts = /* @__PURE__ */ new Set();
+    const remoteBgRefreshTimers = /* @__PURE__ */ new Map();
+    const watchedInFlightHosts = /* @__PURE__ */ new Set();
     const modelCacheByHost = /* @__PURE__ */ new Map(), guidanceCacheByHost = /* @__PURE__ */ new Map();
     const lastSnapshotByHost = /* @__PURE__ */ new Map();
     const goodHostSnap = /* @__PURE__ */ new Map(), goodRepoSnap = /* @__PURE__ */ new Map();
@@ -22767,7 +23181,8 @@ function createPluginWorker(deps = {}) {
     const latestCliVer = () => latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION;
     const syncStatusBar = (snap) => {
       if (!orca.host.has?.("statusBar.update")) return;
-      const payload = deriveStatusBarUpdate(snap);
+      const activeWtPath = snap ? activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot : null;
+      const payload = deriveStatusBarUpdate(snap, activeWtPath);
       const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
       if (key === lastStatusBarKey) return;
       lastStatusBarKey = key;
@@ -22778,7 +23193,14 @@ function createPluginWorker(deps = {}) {
       const targetHost = resolveTargetHost(hostId);
       if (hostId !== void 0) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
+        const prevHost = activeHostId;
         activeHostId = targetHost;
+        pendingRemoteBgRefreshHosts.delete(prevHost);
+        const prevTimer = remoteBgRefreshTimers.get(prevHost);
+        if (prevTimer !== void 0) {
+          clearTimeout(prevTimer);
+          remoteBgRefreshTimers.delete(prevHost);
+        }
         void orca.storage.set(STORAGE.activeHost, targetHost).catch(() => {
         });
       }
@@ -22968,6 +23390,9 @@ function createPluginWorker(deps = {}) {
         clearTimeout(wsIndexRefreshTimer);
         wsIndexRefreshTimer = null;
       }
+      for (const timer of remoteBgRefreshTimers.values()) clearTimeout(timer);
+      remoteBgRefreshTimers.clear();
+      pendingRemoteBgRefreshHosts.clear();
       await flushDiagToStorage();
     });
     const describeHostConnection = (hostId) => {
@@ -23172,7 +23597,7 @@ function createPluginWorker(deps = {}) {
         const ctx = await orca.host.call("workspace.readContext", {});
         const wsId = ctx?.workspaceId?.trim() || null;
         lastFocusedWorkspaceId = wsId;
-        const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? ctx.displayName.trim() : null;
+        const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? stripManagedWorktreeBadgePrefix(ctx.displayName.trim()) : null;
         const branch = typeof ctx?.branch === "string" && ctx.branch.trim() ? ctx.branch.trim() : null;
         if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null, ...branch ? { branch } : {} };
         const parsedRepoId = extractRepoIdFromWorktreeId(wsId), parsedRawPath = extractPathFromWorktreeId(wsId), normRawPath = normalizeWorktreePath2(parsedRawPath);
@@ -23379,6 +23804,64 @@ function createPluginWorker(deps = {}) {
       const snapshot = await buildSnapshotForHost({ hostId, ...repoRoot !== void 0 ? { repoRoot } : {}, force: true });
       orca.panels.post("v1.snapshot.updated", snapshot);
       return snapshot;
+    };
+    const findInFlightSnapshotForHost = (targetHost) => {
+      const exact = inFlightSnapshot.get(targetHost);
+      if (exact) return exact;
+      const prefix = `${targetHost}\0`;
+      for (const [k, p] of inFlightSnapshot) if (k.startsWith(prefix)) return p;
+      return null;
+    };
+    const schedulePairedBackgroundStatusRefresh = (targetHost) => {
+      if (targetHost === "local" || activeHostId !== targetHost || !orca.host.has?.("statusBar.update")) {
+        pendingRemoteBgRefreshHosts.delete(targetHost);
+        const oldTimer2 = remoteBgRefreshTimers.get(targetHost);
+        if (oldTimer2 !== void 0) {
+          clearTimeout(oldTimer2);
+          remoteBgRefreshTimers.delete(targetHost);
+        }
+        return;
+      }
+      const inFlight = findInFlightSnapshotForHost(targetHost);
+      if (inFlight) {
+        pendingRemoteBgRefreshHosts.add(targetHost);
+        if (!watchedInFlightHosts.has(targetHost)) {
+          watchedInFlightHosts.add(targetHost);
+          void inFlight.finally(() => {
+            watchedInFlightHosts.delete(targetHost);
+            if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+          });
+        }
+        return;
+      }
+      const nowMs = nowFn();
+      const lastBgAt = lastRemoteBgRefreshAtByHost.get(targetHost) ?? 0;
+      const remaining = REMOTE_BG_STATUS_COOLDOWN_MS - (nowMs - lastBgAt);
+      if (remaining > 0) {
+        pendingRemoteBgRefreshHosts.add(targetHost);
+        if (!remoteBgRefreshTimers.has(targetHost)) {
+          const t = setTimeout(() => {
+            remoteBgRefreshTimers.delete(targetHost);
+            if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+          }, remaining);
+          unrefTimer(t);
+          remoteBgRefreshTimers.set(targetHost, t);
+        }
+        return;
+      }
+      pendingRemoteBgRefreshHosts.delete(targetHost);
+      const oldTimer = remoteBgRefreshTimers.get(targetHost);
+      if (oldTimer !== void 0) {
+        clearTimeout(oldTimer);
+        remoteBgRefreshTimers.delete(targetHost);
+      }
+      lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
+      void buildSnapshotForHost({ hostId: targetHost, force: true }).then((snap) => {
+        if (activeHostId === targetHost) orca.panels.post("v1.snapshot.updated", snap);
+      }).catch(() => {
+      }).finally(() => {
+        if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+      });
     };
     const pushSnapshotUpdate = async () => {
       if (activeHostId !== "local") return;
@@ -24128,6 +24611,84 @@ function createPluginWorker(deps = {}) {
       "v1.pause.set",
       (req) => handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => p ? "1" : "0", (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, effectiveRemoteOps), "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", (p) => p ? "\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1" : "\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1")
     );
+    on("v1.worktreeBadge.set", async (req) => {
+      const targetHost = resolveTargetHost(req?.hostId);
+      const parsed = parseHostKey(targetHost);
+      const curCfg = (lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap)?.worktreeBadge ?? { enabled: true, style: "emoji" };
+      const nextCfg = {
+        enabled: typeof req?.enabled === "boolean" ? req.enabled : curCfg.enabled,
+        style: isWorktreeBadgeStyle(req?.style) ? req.style : curCfg.style
+      };
+      const okMsg = (cfg) => req?.style !== void 0 && req?.enabled === void 0 ? "\u5DF2\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u6837\u5F0F" : cfg.enabled ? "\u5DF2\u5F00\u542F\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807" : "\u5DF2\u5173\u95ED\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807";
+      if (parsed.kind === "local") {
+        const store = new SqliteV1Store(deps.v1DbPath ?? defaultV1DbPath());
+        let saved;
+        try {
+          const prev = loadWorktreeBadgeConfig(store);
+          saved = saveWorktreeBadgeConfig(store, nextCfg);
+          const localOrca = new OrcaCliPort();
+          if (!saved.enabled) {
+            await reconcileWorktreeBadges(store, localOrca, { forceClearAll: true }).catch(() => {
+            });
+          } else if (saved.style !== prev.style) {
+            await refreshActiveWorktreeBadgesForStyle(store, localOrca, saved.style).catch(() => {
+            });
+          }
+        } finally {
+          store.close();
+        }
+        const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true });
+        syncHostSwitchInRepoCaches(targetHost, { worktreeBadge: saved }, snapshot.refreshedAt);
+        orca.panels.post("v1.snapshot.updated", snapshot);
+        return { ok: true, message: okMsg(saved), snapshot };
+      }
+      const lane = badgeWriteLanes.get(targetHost) ?? badgeWriteLanes.set(targetHost, { inFlight: false }).get(targetHost);
+      if (lane.inFlight) {
+        return new Promise((resolve7) => {
+          if (lane.pending) {
+            lane.pending.value = nextCfg;
+            if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
+            lane.pending.resolves.push(resolve7);
+          } else lane.pending = { value: nextCfg, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve7] };
+        });
+      }
+      const executeRemote = async (cfg) => {
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(parsed);
+        const res = await setRemoteWorktreeBadge(parsed.envName, cfg, effectiveRemoteOps);
+        if (!res.ok) return { ok: false, error: res.error ?? "\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u5931\u8D25" };
+        const baseSnap = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap;
+        let updatedSnap = null;
+        if (baseSnap && !baseSnap.cliMissing) {
+          const nowIso = new Date(nowFn()).toISOString();
+          updatedSnap = decorateSnapshot({ ...baseSnap, worktreeBadge: cfg, ...freshMeta(nowIso) }, true);
+          syncHostSwitchInRepoCaches(targetHost, { worktreeBadge: cfg }, nowIso);
+          orca.panels.post("v1.snapshot.updated", updatedSnap);
+        }
+        return { ok: true, message: okMsg(cfg), ...updatedSnap ? { snapshot: updatedSnap } : {} };
+      };
+      lane.inFlight = true;
+      let firstResult;
+      try {
+        firstResult = await executeRemote(nextCfg);
+        let lastApplied = firstResult.ok ? nextCfg : null, lastResult = firstResult;
+        while (lane.pending) {
+          const pending = lane.pending;
+          lane.pending = void 0;
+          if (lastApplied && lastApplied.enabled === pending.value.enabled && lastApplied.style === pending.value.style) {
+            for (const r of pending.resolves) r(lastResult);
+            continue;
+          }
+          const nextRes = await executeRemote(pending.value);
+          if (nextRes.ok) lastApplied = pending.value;
+          lastResult = nextRes;
+          for (const r of pending.resolves) r(nextRes);
+        }
+      } finally {
+        lane.inFlight = false;
+      }
+      return firstResult;
+    });
     const setGuidanceCache = (hostId, status) => {
       if (status) guidanceCacheByHost.set(hostId, { atMs: nowFn(), status });
       else guidanceCacheByHost.delete(hostId);
@@ -24501,6 +25062,9 @@ function createPluginWorker(deps = {}) {
             ...evTerminalId ? { terminalId: evTerminalId } : {},
             ...evSessionId ? { sessionId: evSessionId } : {}
           });
+          if (orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "done")) {
+            schedulePairedBackgroundStatusRefresh(activeHostId);
+          }
         }
       }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);

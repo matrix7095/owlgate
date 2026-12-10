@@ -129,6 +129,8 @@ export interface StorePort {
 
   getSetting(key: string): string | null;
   setSetting(key: string, value: string): void;
+  deleteSetting(key: string): void;
+  listSettingsByPrefix(prefix: string): readonly { readonly key: string; readonly value: string }[];
 
   grantDelegationLease(record: DelegationLeaseRecord): void;
   getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null;

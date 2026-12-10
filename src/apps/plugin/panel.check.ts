@@ -116,6 +116,7 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     scriptProbe: { ok: true, state: "default", reason: "normal workday" },
     pendingDecisions: [],
   },
+  worktreeBadge: { enabled: true, style: "emoji" },
   pipelines: SAMPLE_PIPELINES,
   worktreeDiff: { worktreePath: "/repo/ratfish", scope: "working", files: 12, added: 4889, deleted: 1659 },
   policy: SAMPLE_POLICY, refreshedAt: "2026-12-08T02:30:00.000Z",
@@ -172,6 +173,7 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "v1.delegation.testScript": { ok: true, script: "~/.config/owlgate/probes/holiday-cn.mjs", state: "default", reason: "normal workday", durationMs: 28 },
     "v1.delegation.reviewDecision": act("已确认采纳该决策"),
     "v1.pause.set": act("已更新派发状态"),
+    "v1.worktreeBadge.set": act("已更新工作区状态图标"),
     "v1.installCli": act("CLI 已更新"),
     "v1.checkUpdate": { ...act("当前已是最新版本"), latestVersion: snap.pluginVersion, currentVersion: snap.cliVersion, updateAvailable: snap.cliUpdateAvailable },
     "diagnostics.list": {

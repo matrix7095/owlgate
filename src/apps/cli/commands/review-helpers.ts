@@ -149,7 +149,7 @@ export const hashPromptTemplate = (template: string): string => createHash("sha2
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
 
-const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop", "listRateLimits"]);
+const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
 
 export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { readonly orca: OrcaPort; readonly isFake: boolean } {
   const fallback = new OrcaCliPort({ defaultCwd: repoRoot });
@@ -335,6 +335,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   readonly pick: WorkerPick; readonly cliVersion: string | null; readonly promptHash: string | null; readonly startedAt: string;
   readonly fromTerminal: string | undefined; readonly checkTamper: boolean; readonly timeoutMinutes: number;
   readonly pollIntervalMs: number; readonly retrySeedPrefix: string;
+  readonly workerTitle?: string;
   readonly initialTerminal?: string | null; readonly initialRunId?: string | undefined; readonly initialSessionId?: string | null;
   readonly missingConclusionError: (conclusionPath: string) => string; readonly invalidJsonError: (errMsg: string) => string;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
@@ -354,6 +355,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
     const startRes = await input.startWorker({
       specPath, agent: input.pick.agent, ...(activeTerminal ? { terminal: activeTerminal } : { worktree: "current", model: input.pick.model, effort: input.pick.effort }),
+      ...(input.workerTitle ? { taskTitle: input.workerTitle } : {}),
       ...(activeRunId ? { runId: activeRunId } : {}), retryRequestId: deriveRetryRequestUUID(seed), keepOpen: true,
       ...(input.fromTerminal ? { fromTerminal: input.fromTerminal } : {}), cwd: input.repoRoot,
     });
@@ -363,6 +365,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     }
 
     activeTerminal = startRes.terminal; activeRunId = startRes.runId ?? activeRunId;
+    if (input.workerTitle && input.orca.renameTerminal) {
+      await input.orca.renameTerminal(activeTerminal, input.workerTitle).catch(() => {});
+    }
     const dispatchId = startRes.dispatchId;
     if (!ownedDispatchIds.includes(dispatchId)) ownedDispatchIds.push(dispatchId);
     sessionId = (await resolveSessionIdForTerminal(input.orca, activeTerminal)) ?? sessionId;

@@ -10,8 +10,10 @@ import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliRuntimeContext } from "../context.js";
-import { countFileLines, parseNumstatZ, withV1Store } from "./review-helpers.js";
+import { hasReconcilableWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges, reconcileWorktreeBadgesSync } from "../worktree-badge-service.js";
+import { countFileLines, parseNumstatZ, resolveOrcaPort, withV1Store } from "./review-helpers.js";
 
 const isSameFamily = (reason: string | null | undefined) => Boolean(reason?.includes("同家族"));
 const runGitQuiet = (cwd: string, args: readonly string[]): string | null => {
@@ -62,6 +64,9 @@ export function handleV1Status(
   args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   return withV1Store(ctx, (store) => {
+    if (!ctx.orca && hasReconcilableWorktreeBadgeLeases(store)) {
+      try { reconcileWorktreeBadgesSync(store); } catch {}
+    }
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
     let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
@@ -123,6 +128,7 @@ export function handleV1Status(
       ...(ctx.env ? { env: ctx.env } : {}),
     });
     const presence = delegation.presence, paused = store.getSetting("paused") === "1";
+    const worktreeBadge = loadWorktreeBadgeConfig(store);
     let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;
     if (includePolicy) {
       policyPayload = loadedForDelegation.ok
@@ -143,7 +149,7 @@ export function handleV1Status(
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
       ...okOutput("status", {
-        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation,
+        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
@@ -151,6 +157,21 @@ export function handleV1Status(
       plainText: `${lines.join("\n")}\n`,
     };
   });
+}
+
+export async function handleV1StatusAsync(
+  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
+): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+  try {
+    if (hasReconcilableWorktreeBadgeLeases(store)) {
+      const { orca } = resolveOrcaPort(ctx, ctx.cwd);
+      await reconcileWorktreeBadges(store, orca).catch(() => {});
+    }
+  } finally {
+    store.close();
+  }
+  return handleV1Status(args, ctx, cliVersion);
 }
 
 export function handleV1Report(
