@@ -7295,8 +7295,23 @@ if (args[0] === "worktree" && args[1] === "list") {
         const workingInstalledShim =
           `#!/bin/sh\n# owlgate-plugin-shim\nELECTRON_RUN_AS_NODE=1 exec '${process.execPath}' '${installedEntry}' "$@"\n`;
         writeFileSync(isoShim, workingInstalledShim, { encoding: "utf8", mode: 0o755 });
-        const prevHome = process.env["HOME"];
+        const isoEnvKeys = [
+          "HOME",
+          "USERPROFILE",
+          "CLAUDE_CONFIG_DIR",
+          "ORCA_USER_DATA",
+          "ORCA_USER_DATA_PATH",
+          "XDG_CONFIG_HOME",
+          "CODEX_HOME",
+          "OPENCODE_CONFIG_DIR",
+          "APPDATA",
+        ] as const;
+        const prevIsoEnv = new Map<string, string | undefined>(isoEnvKeys.map((k) => [k, process.env[k]]));
         process.env["HOME"] = isoHome;
+        process.env["USERPROFILE"] = isoHome;
+        for (const k of isoEnvKeys) {
+          if (k !== "HOME" && k !== "USERPROFILE") delete process.env[k];
+        }
         try {
           const isoHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
           const isoOrca: OrcaWorkerApi = {
@@ -7324,20 +7339,24 @@ if (args[0] === "worktree" && args[1] === "list") {
           const localBulkInst = (await isoHandlers.get("v1.guidance.action")!({
             hostId: "local",
             action: "install",
-          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string }[] } };
+          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string; configPaths: readonly { path: string }[] }[] } };
           expect(localBulkInst.ok).toBe(true);
           expect(readFileSync(claudeSettings, "utf8")).toContain("owlgate remind");
           expect(localBulkInst.status?.agents.find((a) => a.id === "claude")?.state).toBe("active");
+          expect(localBulkInst.status?.agents.find((a) => a.id === "claude")?.configPaths.map((p) => p.path)).toEqual([claudeSettings]);
           const localBulkUninst = (await isoHandlers.get("v1.guidance.action")!({
             hostId: "local",
             action: "uninstall",
-          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string }[] } };
+          })) as { ok: boolean; status?: { agents: readonly { id: string; state: string; configPaths: readonly { path: string }[] }[] } };
           expect(localBulkUninst.ok).toBe(true);
           expect(readFileSync(claudeSettings, "utf8")).not.toContain("owlgate remind");
           expect(localBulkUninst.status?.agents.find((a) => a.id === "claude")?.state).toBe("not_installed");
+          expect(localBulkUninst.status?.agents.find((a) => a.id === "claude")?.configPaths.map((p) => p.path)).toEqual([claudeSettings]);
         } finally {
-          if (prevHome === undefined) delete process.env["HOME"];
-          else process.env["HOME"] = prevHome;
+          for (const [k, v] of prevIsoEnv) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+          }
         }
       }
     } finally {
