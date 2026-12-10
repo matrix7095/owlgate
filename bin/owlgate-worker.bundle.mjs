@@ -17156,20 +17156,17 @@ function parseCompensationJson(raw) {
   }
   return null;
 }
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 function findVerifiedCaseCommits(runGit2, baseSha, caseId) {
-  const raw = runGit2(["log", "--format=%H%x00%B%x1e", `${baseSha}..HEAD`]);
+  const raw = runGit2(["log", "--format=%H%x00%(trailers:key=OwlGate-Decision,valueonly,separator=%x1f)%x1e", `${baseSha}..HEAD`]);
   const records = raw.split("").map((r) => r.trim()).filter(Boolean);
-  const trailerRe = new RegExp(`^\\s*OwlGate-Decision\\s*:\\s*${escapeRegExp(caseId)}\\s*$`, "im");
+  const want = caseId.trim().toLowerCase();
   const verifiedShas = [];
   for (const rec of records) {
     const sep = rec.indexOf("\0");
     if (sep <= 0) continue;
     const sha = rec.slice(0, sep).trim();
-    const body = rec.slice(sep + 1);
-    if (/^[0-9a-f]{7,40}$/i.test(sha) && trailerRe.test(body)) {
+    const values = rec.slice(sep + 1).split("").map((v) => v.trim().toLowerCase()).filter(Boolean);
+    if (/^[0-9a-f]{7,40}$/i.test(sha) && values.includes(want)) {
       verifiedShas.push(sha);
     }
   }
@@ -18506,6 +18503,9 @@ function evaluateLocalReviewGate(input) {
         }
       } else {
         hookPol = refPol.hook;
+        if (hookPol.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol.inheritedRepoWarning.issues)) {
+          forcedDelegationConflictRelaxed = true;
+        }
       }
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
@@ -18528,6 +18528,9 @@ function evaluateLocalReviewGate(input) {
         }
       } else {
         hookPol = res;
+        if (hookPol.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol.inheritedRepoWarning.issues)) {
+          forcedDelegationConflictRelaxed = true;
+        }
       }
     }
     const effectivePolicy = hookPol.policy;
@@ -18780,7 +18783,7 @@ var inFlightClosePromises = /* @__PURE__ */ new Set();
 var envCommandChains = /* @__PURE__ */ new Map();
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var cleanTerminalLine = (line) => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
-var escapeRegExp2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var pathSegments = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
 var normalizeWinPath = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 var trimOpt = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
@@ -19704,7 +19707,7 @@ function formatModelCatalogWarning(agent, rawMessage) {
   const prefix = agent.trim();
   let cleaned = rawMessage.trim();
   if (prefix) {
-    const dupRe = new RegExp(`^${escapeRegExp2(prefix)}\\s*[:\uFF1A]\\s*`, "i");
+    const dupRe = new RegExp(`^${escapeRegExp(prefix)}\\s*[:\uFF1A]\\s*`, "i");
     while (dupRe.test(cleaned)) cleaned = cleaned.replace(dupRe, "").trim();
   }
   return prefix ? `${prefix}: ${cleaned || "model_catalog_unavailable"}` : cleaned;
@@ -19876,7 +19879,7 @@ function tryExtractJsonObject(rawText) {
   return null;
 }
 function isMarkedCommandDone(rawLines, nonce) {
-  const suffix = nonce ? `:${escapeRegExp2(nonce)}` : "";
+  const suffix = nonce ? `:${escapeRegExp(nonce)}` : "";
   const [endRe, errRe] = [new RegExp(`^@@OG-END${suffix}\\s+-?\\d+\\b`), new RegExp(`^@@OG-ERR${suffix}\\b`)];
   return rawLines.some((raw) => {
     const t = cleanTerminalLine(raw).trim();
@@ -19885,7 +19888,7 @@ function isMarkedCommandDone(rawLines, nonce) {
 }
 function extractChunkedManifest(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp2(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
+  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const m = re.exec(lines[i].trim());
     if (!m) continue;
@@ -19895,7 +19898,7 @@ function extractChunkedManifest(rawLines, opts = {}) {
   return null;
 }
 function extractChunkSlice(rawLines, opts = {}) {
-  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp2(suffix);
+  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp(suffix);
   const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
   if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "\u8FDC\u7AEF\u5206\u9875\u4E34\u65F6\u6587\u4EF6\u5DF2\u4E22\u5931\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u5206\u7247\u3002" };
   let endIdx = -1;
@@ -19931,7 +19934,7 @@ function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
 function extractMarkedCliJson(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine);
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const esc = escapeRegExp2(suffix);
+  const esc = escapeRegExp(suffix);
   const [errRe, endRe, beginGzB64, beginB64, beginPlain] = [
     new RegExp(`^@@OG-ERR${esc}\\s+127\\b`),
     new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
@@ -23794,6 +23797,18 @@ function createPluginWorker(deps = {}) {
       }
       return firstResult;
     };
+    const resolveVerifiedLocalOriginSlug = (repoRoot) => {
+      if (!repoRoot) return null;
+      try {
+        const root = resolveRepoRoot(repoRoot);
+        const originUrl = resolveOriginUrl(root);
+        if (!originUrl) return null;
+        const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
+        return /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug) ? slug : null;
+      } catch {
+        return null;
+      }
+    };
     const resolveLocalRepoSlug = (repoRoot) => {
       if (!repoRoot) return null;
       try {
@@ -23871,30 +23886,28 @@ function createPluginWorker(deps = {}) {
       }
       if (req?.syncRemoteHosts) {
         const discoveredHosts = await discoverHostEntries(false).catch(() => []);
-        const isVerifiedSlug = (s) => typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim());
+        const isVerifiedOriginSlug = (s) => typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim()) && !/^local\//i.test(s.trim());
         const normalizeSlug = (s) => s.trim().toLowerCase();
+        const resolveRemoteOriginSlug = async (envName, repoPath) => {
+          const stRes = await defaultRunRemote(effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
+          const data = stRes?.ok ? stRes.output?.data : null;
+          if (!data) return null;
+          if ("verifiedOriginRepo" in data) {
+            return isVerifiedOriginSlug(data["verifiedOriginRepo"]) ? data["verifiedOriginRepo"].trim() : null;
+          }
+          return isVerifiedOriginSlug(data["repo"]) ? data["repo"].trim() : null;
+        };
         const resolvePrimaryRepoSlug = async () => {
           if (scopeType !== "repo") return null;
-          if (isVerifiedSlug(primary.lease?.repo)) return primary.lease.repo.trim();
           const parsedPrimary = parseHostKey(targetHost);
           if (parsedPrimary.kind === "local") {
-            const localSlug = resolveLocalRepoSlug(req.repoRoot);
-            return isVerifiedSlug(localSlug) ? localSlug.trim() : null;
+            return resolveVerifiedLocalOriginSlug(req.repoRoot);
           }
           if (req.repoRoot) {
-            const stRes = await defaultRunRemote(effectiveRemoteOps)(parsedPrimary.envName, ["status", "--repo-root", req.repoRoot]).catch(() => null);
-            const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
-            if (isVerifiedSlug(rawSlug)) return rawSlug.trim();
+            const liveSlug = await resolveRemoteOriginSlug(parsedPrimary.envName, req.repoRoot);
+            if (liveSlug) return liveSlug;
           }
-          return null;
-        };
-        const resolveRemoteRepoSlug = async (envName, repoPath, cachedSnap) => {
-          const normPath2 = normalizeWorktreePath2(repoPath);
-          const fromPipe = cachedSnap?.pipelines.find((p) => normalizeWorktreePath2(p.worktreePath) === normPath2)?.repo;
-          if (isVerifiedSlug(fromPipe)) return fromPipe.trim();
-          const stRes = await defaultRunRemote(effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
-          const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
-          return isVerifiedSlug(rawSlug) ? rawSlug.trim() : null;
+          return isVerifiedOriginSlug(primary.lease?.repo) ? primary.lease.repo.trim() : null;
         };
         const primaryRepoSlug = await resolvePrimaryRepoSlug();
         const seenRemoteLower = /* @__PURE__ */ new Set([toHostKey(targetHost).toLowerCase()]);
@@ -23928,7 +23941,7 @@ function createPluginWorker(deps = {}) {
               await ensurePairedHostIdentity(parsedRemote);
               const wantSlug = normalizeSlug(primaryRepoSlug);
               for (const r of remoteRepos) {
-                const slug = await resolveRemoteRepoSlug(parsedRemote.envName, r.path, existingSnap);
+                const slug = await resolveRemoteOriginSlug(parsedRemote.envName, r.path);
                 if (slug && normalizeSlug(slug) === wantSlug) matches.push(r.path);
               }
             }

@@ -131,6 +131,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         }
       } else {
         hookPol = refPol.hook;
+        if (hookPol.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol.inheritedRepoWarning.issues)) {
+          forcedDelegationConflictRelaxed = true;
+        }
       }
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
@@ -153,6 +156,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         }
       } else {
         hookPol = res;
+        if (hookPol.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol.inheritedRepoWarning.issues)) {
+          forcedDelegationConflictRelaxed = true;
+        }
       }
     }
     const effectivePolicy = hookPol.policy;

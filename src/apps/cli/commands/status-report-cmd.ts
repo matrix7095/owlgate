@@ -64,11 +64,16 @@ export function handleV1Status(
   return withV1Store(ctx, (store) => {
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
-    let resolvedRepoRoot: string | null = null, repoFilter: string | null = null;
+    let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
     try {
       resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
-      if (!includeAll) repoFilter = parseRepoSlugFromUrl(resolveOriginUrl(resolvedRepoRoot), resolvePrimaryRepoName(resolvedRepoRoot));
-    } catch { resolvedRepoRoot = null; repoFilter = null; }
+      const originUrl = resolveOriginUrl(resolvedRepoRoot);
+      const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRepoRoot));
+      if (!includeAll) repoFilter = slug;
+      if (originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) {
+        verifiedOriginRepo = slug;
+      }
+    } catch { resolvedRepoRoot = null; repoFilter = null; verifiedOriginRepo = null; }
 
     const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
@@ -138,7 +143,7 @@ export function handleV1Status(
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
       ...okOutput("status", {
-        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, repoRoot: resolvedRepoRoot, presence, paused, delegation,
+        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),

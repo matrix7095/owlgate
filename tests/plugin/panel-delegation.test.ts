@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
@@ -457,40 +458,52 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     }
   });
 
-  it("verifies owner/repo identity across hosts on repo-only sync (F4), and surfaces manualRequired on remote/panel rollback (F5)", async () => {
+  it("requires verified live origin identity on repo-only sync (rejecting local/<name> fallbacks and stale pipeline entries) (F4), and surfaces manualRequired on rollback (F5)", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4f5-"));
+    const originlessLocalDir = join(tmpDir, "service");
     const remoteCmds: Array<{ env: string; args: string[] }> = [];
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
     try {
+      // Create an originless local git repo named "service" (production slug = "local/service")
+      execFileSync("git", ["init", "-b", "main", originlessLocalDir], { stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: originlessLocalDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: originlessLocalDir });
+      writeFileSync(join(originlessLocalDir, "a.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: originlessLocalDir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: originlessLocalDir, stdio: "ignore" });
+
       createPluginWorker({
         v1DbPath: join(tmpDir, "v1.sqlite"),
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
             { hostId: "env:ExactMatchRenamed", label: "ExactMatchRenamed", kind: "environment", envName: "ExactMatchRenamed" },
-            { hostId: "env:WrongOwnerSameName", label: "WrongOwnerSameName", kind: "environment", envName: "WrongOwnerSameName" },
-            { hostId: "env:MissingIdentity", label: "MissingIdentity", kind: "environment", envName: "MissingIdentity" },
+            { hostId: "env:ChangedOriginStalePipe", label: "ChangedOriginStalePipe", kind: "environment", envName: "ChangedOriginStalePipe" },
+            { hostId: "env:OriginlessRemote", label: "OriginlessRemote", kind: "environment", envName: "OriginlessRemote" },
           ],
         }),
         remoteOps: {
           listRepos: async (envName) => {
             if (envName === "ExactMatchRenamed") return [{ path: "/srv/renamed-checkout", name: "renamed-checkout" }];
-            if (envName === "WrongOwnerSameName") return [{ path: "/srv/owlgate", name: "owlgate" }];
-            return [{ path: "/srv/unidentified", name: "owlgate" }];
+            if (envName === "ChangedOriginStalePipe") return [{ path: "/srv/owlgate", name: "owlgate" }];
+            return [{ path: "/srv/service", name: "service" }];
           },
           runRemote: async (envName, args) => {
             remoteCmds.push({ env: envName, args: [...args] });
             if (args[0] === "status") {
-              const repoSlug =
-                envName === "ExactMatchRenamed" ? "matrix7095/owlgate"
-                  : envName === "WrongOwnerSameName" ? "other-org/owlgate"
-                    : "owlgate";
+              const isRenamed = envName === "ExactMatchRenamed";
+              const isChanged = envName === "ChangedOriginStalePipe";
               return {
                 ok: true,
                 output: {
                   schema_version: 1, ok: true, command: "status", protocol_version: 1,
                   data: {
-                    cliVersion: "3.1.0", repo: repoSlug, presence: "online", paused: false, pipelines: [],
+                    cliVersion: "3.1.0",
+                    repo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : "local/service",
+                    verifiedOriginRepo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : null,
+                    presence: "online", paused: false,
+                    // Stale historical pipeline entry at /srv/owlgate claiming matrix7095/owlgate despite changed live origin!
+                    pipelines: isChanged ? [{ worktreePath: "/srv/owlgate", repo: "matrix7095/owlgate", branch: "main", updatedAt: "2026-12-01T00:00:00Z", state: "pass", totals: { durationMs: 0, tokens: 0, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [] }] : [],
                     delegation: { supported: true, presence: "online", route: "default_online" },
                     policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
                   },
@@ -520,8 +533,24 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // F4 Case 1: Repo-only sync -> exact verified owner/repo under renamed checkout gets --repo --repo-root /srv/renamed-checkout;
-      // same basename with different owner AND missing identity are BOTH skipped (zero presence resting calls!)
+      // Warm snapshot cache for ChangedOriginStalePipe so stale pipeline entry is in memory
+      await handlers.get("v1.snapshot")!({ hostId: "env:ChangedOriginStalePipe" });
+
+      // F4 Case 1: Originless local repo ("local/service") must NOT sync to OriginlessRemote ("local/service")
+      remoteCmds.length = 0;
+      const originlessSync = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        repoRoot: originlessLocalDir,
+        scopeType: "repo",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(originlessSync.ok).toBe(true);
+      expect(remoteCmds.some((c) => c.args[0] === "presence" && c.args[1] === "resting")).toBe(false);
+      expect(originlessSync.skippedHosts).toHaveLength(3);
+
+      // F4 Case 2: Verified local origin -> matches ExactMatchRenamed (/srv/renamed-checkout), skips ChangedOriginStalePipe (live origin beats stale pipeline!) and OriginlessRemote
+      remoteCmds.length = 0;
       const repoSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
         repoRoot: process.cwd(),
@@ -535,11 +564,11 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(exactGrant?.args).toContain("--repo-root");
       expect(exactGrant?.args).toContain("/srv/renamed-checkout");
       expect(exactGrant?.args).not.toContain("--global");
-      expect(remoteCmds.some((c) => c.env === "WrongOwnerSameName" && c.args[0] === "presence")).toBe(false);
-      expect(remoteCmds.some((c) => c.env === "MissingIdentity" && c.args[0] === "presence")).toBe(false);
-      expect(repoSync.skippedHosts?.map((s) => s.hostId).sort()).toEqual(["env:MissingIdentity", "env:WrongOwnerSameName"]);
+      expect(remoteCmds.some((c) => c.env === "ChangedOriginStalePipe" && c.args[0] === "presence")).toBe(false);
+      expect(remoteCmds.some((c) => c.env === "OriginlessRemote" && c.args[0] === "presence")).toBe(false);
+      expect(repoSync.skippedHosts?.map((s) => s.hostId).sort()).toEqual(["env:ChangedOriginStalePipe", "env:OriginlessRemote"]);
 
-      // F4 Case 2: Explicit global sync -> all 3 capable remotes receive --global
+      // F4 Case 3: Explicit global sync -> all 3 capable remotes receive --global
       remoteCmds.length = 0;
       const globalSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",

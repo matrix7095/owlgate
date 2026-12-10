@@ -457,13 +457,17 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(decideRes.output.data?.["option_id"]).toBe("opt_a");
       const decidedCaseId = String(decideRes.output.data?.["caseId"]);
 
-      // Make a commit attributed via exact trailer followed by an unrelated commit mentioning the caseId only in prose (F1)
+      // Make a commit attributed via real git trailer followed by an unrelated commit quoting the full trailer line in body (followed by another paragraph, so git interpret-trailers finds NO trailer) (F1)
       writeFileSync(join(repoDir, "src.ts"), "export const v = 2;\n", "utf8");
       execFileSync("git", ["add", "src.ts"], { cwd: repoDir });
       execFileSync("git", ["commit", "-m", `apply opt_a\n\nOwlGate-Decision: ${decidedCaseId}`], { cwd: repoDir, stdio: "ignore" });
       writeFileSync(join(repoDir, "unrelated.ts"), "export const keep = true;\n", "utf8");
       execFileSync("git", ["add", "unrelated.ts"], { cwd: repoDir });
-      execFileSync("git", ["commit", "-m", `docs: follow-up notes mentioning ${decidedCaseId} in prose only`], { cwd: repoDir, stdio: "ignore" });
+      execFileSync(
+        "git",
+        ["commit", "-m", `docs: example trailer in commit body\n\nOwlGate-Decision: ${decidedCaseId}\n\nThis following paragraph ensures Git treats the quoted line above as body prose, not a trailer.`],
+        { cwd: repoDir, stdio: "ignore" },
+      );
 
       // Report lists the pending delegation decision and describes bounded rollback (not base..HEAD) (F1)
       const reportRes = await runCli(["report", "--since", "2020-01-01T00:00:00Z"], {
@@ -698,7 +702,37 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const decBlocked = await runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: join(stateDir, "v1.sqlite"), env });
       expect(decBlocked.exitCode).toBe(2);
 
-      // F14: Rejecting the conflicting repo delegation overlay must NOT allow an unreviewed push (working-tree AND target-ref)
+      // F14: Rejecting the conflicting repo delegation overlay must NOT allow an unreviewed push (working-tree, target-ref, AND linked worktree inheriting docs-review while global skips docs)
+      writeFileSync(
+        globalPath,
+        [
+          "delegation:",
+          "  enabled: false",
+          "rules:",
+          "  - when: { risk: L2 }",
+          "    then: { action: human }",
+          "  - when: { paths: ['docs/**'], only: true }",
+          "    then: { action: skip }",
+          "  - default:",
+          "    then: { action: review }",
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      writeFileSync(
+        join(repoDir, ".owlgate", "policy.yaml"),
+        [
+          "delegation:",
+          "  enabled: true",
+          "rules:",
+          "  - when: { risk: L2 }",
+          "    then: { action: human }",
+          "  - when: { paths: ['docs/**'] }",
+          "    then: { action: review }",
+          "  - default:",
+          "    then: { action: review }",
+        ].join("\n") + "\n",
+        "utf8",
+      );
       writeFileSync(join(repoDir, "app-unreviewed.ts"), "export const x = 1;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: repoDir });
       execFileSync("git", ["commit", "-m", "unreviewed change with repo delegation override"], { cwd: repoDir, stdio: "ignore" });
@@ -710,6 +744,15 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const targetRefGate = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: gateDb, targetHeadSha: headShaF14, env });
       expect(targetRefGate.decision).toBe("deny");
       expect(targetRefGate.reason).toBe("unreviewed_head");
+
+      // Linked worktree inheriting primary checkout's docs-review + conflicting delegation override must NOT policy_skip docs-only commit
+      mkdirSync(join(wtDir, "docs"), { recursive: true });
+      writeFileSync(join(wtDir, "docs", "guide.md"), "# guide\n", "utf8");
+      execFileSync("git", ["add", "docs/guide.md"], { cwd: wtDir });
+      execFileSync("git", ["commit", "-m", "docs only in linked worktree"], { cwd: wtDir, stdio: "ignore" });
+      const wtDocsGate = evaluateLocalReviewGate({ repoRoot: wtDir, event: "push", v1DbPath: gateDb, env });
+      expect(wtDocsGate.decision).toBe("deny");
+      expect(wtDocsGate.reason).not.toBe("policy_skip");
 
       // 2. Global allowlist ["src/ui/**"] -> repo widening ["src/**"] or emptying [] rejected; valid narrowing ["src/ui/btn.ts"] accepted
       writeFileSync(globalPath, "delegation:\n  enabled: true\n  allowed_paths:\n    - src/ui/**\n", "utf8");

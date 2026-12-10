@@ -132,25 +132,22 @@ function parseCompensationJson(raw: string | null): OracleCompensation | null {
   return null;
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function findVerifiedCaseCommits(
   runGit: (gitArgs: readonly string[]) => string,
   baseSha: string,
   caseId: string,
 ): { readonly totalCommits: number; readonly verifiedShas: readonly string[] } {
-  const raw = runGit(["log", "--format=%H%x00%B%x1e", `${baseSha}..HEAD`]);
+  // Use Git's native trailer parser so quoted examples inside the commit body are never treated as trailers (F1).
+  const raw = runGit(["log", "--format=%H%x00%(trailers:key=OwlGate-Decision,valueonly,separator=%x1f)%x1e", `${baseSha}..HEAD`]);
   const records = raw.split("\x1e").map((r) => r.trim()).filter(Boolean);
-  const trailerRe = new RegExp(`^\\s*OwlGate-Decision\\s*:\\s*${escapeRegExp(caseId)}\\s*$`, "im");
+  const want = caseId.trim().toLowerCase();
   const verifiedShas: string[] = [];
   for (const rec of records) {
     const sep = rec.indexOf("\x00");
     if (sep <= 0) continue;
     const sha = rec.slice(0, sep).trim();
-    const body = rec.slice(sep + 1);
-    if (/^[0-9a-f]{7,40}$/i.test(sha) && trailerRe.test(body)) {
+    const values = rec.slice(sep + 1).split("\x1f").map((v) => v.trim().toLowerCase()).filter(Boolean);
+    if (/^[0-9a-f]{7,40}$/i.test(sha) && values.includes(want)) {
       verifiedShas.push(sha);
     }
   }

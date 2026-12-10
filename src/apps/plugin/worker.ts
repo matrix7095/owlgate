@@ -1412,6 +1412,19 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return firstResult;
     };
 
+    const resolveVerifiedLocalOriginSlug = (repoRoot: string | null | undefined): string | null => {
+      if (!repoRoot) return null;
+      try {
+        const root = resolveRepoRoot(repoRoot);
+        const originUrl = resolveOriginUrl(root);
+        if (!originUrl) return null;
+        const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
+        return /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug) ? slug : null;
+      } catch {
+        return null;
+      }
+    };
+
     const resolveLocalRepoSlug = (repoRoot: string | null | undefined): string | null => {
       if (!repoRoot) return null;
       try {
@@ -1503,31 +1516,29 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
       if (req?.syncRemoteHosts) {
         const discoveredHosts = await discoverHostEntries(false).catch(() => []);
-        const isVerifiedSlug = (s: string | null | undefined): s is string =>
-          typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim());
+        const isVerifiedOriginSlug = (s: unknown): s is string =>
+          typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim()) && !/^local\//i.test(s.trim());
         const normalizeSlug = (s: string): string => s.trim().toLowerCase();
+        const resolveRemoteOriginSlug = async (envName: string, repoPath: string): Promise<string | null> => {
+          const stRes = await defaultRunRemote(effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
+          const data = stRes?.ok ? stRes.output?.data : null;
+          if (!data) return null;
+          if ("verifiedOriginRepo" in data) {
+            return isVerifiedOriginSlug(data["verifiedOriginRepo"]) ? data["verifiedOriginRepo"].trim() : null;
+          }
+          return isVerifiedOriginSlug(data["repo"]) ? data["repo"].trim() : null;
+        };
         const resolvePrimaryRepoSlug = async (): Promise<string | null> => {
           if (scopeType !== "repo") return null;
-          if (isVerifiedSlug(primary.lease?.repo)) return primary.lease!.repo!.trim();
           const parsedPrimary = parseHostKey(targetHost);
           if (parsedPrimary.kind === "local") {
-            const localSlug = resolveLocalRepoSlug(req.repoRoot);
-            return isVerifiedSlug(localSlug) ? localSlug.trim() : null;
+            return resolveVerifiedLocalOriginSlug(req.repoRoot);
           }
           if (req.repoRoot) {
-            const stRes = await defaultRunRemote(effectiveRemoteOps)(parsedPrimary.envName, ["status", "--repo-root", req.repoRoot]).catch(() => null);
-            const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
-            if (isVerifiedSlug(rawSlug)) return rawSlug.trim();
+            const liveSlug = await resolveRemoteOriginSlug(parsedPrimary.envName, req.repoRoot);
+            if (liveSlug) return liveSlug;
           }
-          return null;
-        };
-        const resolveRemoteRepoSlug = async (envName: string, repoPath: string, cachedSnap: V1PanelSnapshot | null): Promise<string | null> => {
-          const normPath = normalizeWorktreePath(repoPath);
-          const fromPipe = cachedSnap?.pipelines.find((p) => normalizeWorktreePath(p.worktreePath) === normPath)?.repo;
-          if (isVerifiedSlug(fromPipe)) return fromPipe.trim();
-          const stRes = await defaultRunRemote(effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
-          const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
-          return isVerifiedSlug(rawSlug) ? rawSlug.trim() : null;
+          return isVerifiedOriginSlug(primary.lease?.repo) ? primary.lease!.repo!.trim() : null;
         };
         const primaryRepoSlug = await resolvePrimaryRepoSlug();
         const seenRemoteLower = new Set<string>([toHostKey(targetHost).toLowerCase()]);
@@ -1561,7 +1572,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               await ensurePairedHostIdentity(parsedRemote);
               const wantSlug = normalizeSlug(primaryRepoSlug);
               for (const r of remoteRepos) {
-                const slug = await resolveRemoteRepoSlug(parsedRemote.envName, r.path, existingSnap);
+                const slug = await resolveRemoteOriginSlug(parsedRemote.envName, r.path);
                 if (slug && normalizeSlug(slug) === wantSlug) matches.push(r.path);
               }
             }
