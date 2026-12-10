@@ -152,9 +152,11 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi, opts: { readonly inc
     const listed = (await orca.host.call("workspace.list", {})) as { readonly workspaces?: readonly (Partial<Parameters<typeof collapseWorktreesToProjects>[0][number]> & { readonly hostId?: string | null })[] } | null;
     for (const w of listed?.workspaces ?? []) {
       if (!w?.path) continue;
+      const rawHost = typeof w.hostId === "string" ? w.hostId.trim() : "";
+      if (rawHost && rawHost !== "local") continue;
       const norm = normalizeWorktreePath(w.path);
       if (w.id && norm) pathsById.set(w.id, norm);
-      if ((!w.hostId || w.hostId === "local") && !seenPaths.has(w.path)) { seenPaths.add(w.path); localWorkspaces.push({ ...w, path: w.path }); }
+      if (!seenPaths.has(w.path)) { seenPaths.add(w.path); localWorkspaces.push({ ...w, path: w.path }); }
     }
   } catch {}
   if (opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"))) {

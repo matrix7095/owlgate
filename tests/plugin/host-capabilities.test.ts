@@ -673,4 +673,94 @@ describe("worker Host API 1.10 integrations", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("never opens or jumps to a paired runtime workspace for local findings when both hosts share a path", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-host-isolation-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const sharedPath = "/srv/app";
+      const mock = createMockWorkerOrca({
+        supportedMethods: new Set(["workspace.list", "workspace.readContext", "editor.open", "workspace.open"]),
+        // Paired runtime row FIRST, local row SECOND at the identical path
+        workspaces: [
+          { id: "ws::remote", path: sharedPath, hostId: "runtime:paired" },
+          { id: "ws::local", path: sharedPath, hostId: "local" },
+        ],
+        activeWorkspaceId: "ws::other",
+      });
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Paired", label: "Paired", kind: "environment", envName: "Paired", runtimeId: "paired" },
+          ],
+        }),
+      })(mock.api);
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 1. Local v1.openFile must open the local workspace (both editor.open and workspace.open), never the paired row
+      mock.hostCalls.length = 0;
+      const localOpen = (await mock.handlers.get("v1.openFile")!({
+        hostId: "local",
+        worktreePath: sharedPath,
+        file: "src/app.ts",
+        line: 10,
+      })) as V1OpenFileResponse;
+      expect(localOpen).toEqual({ ok: true });
+      expect(mock.hostCalls.find((c) => c.method === "editor.open")?.params).toEqual({ workspaceId: "ws::local", path: "src/app.ts" });
+      expect(mock.hostCalls.find((c) => c.method === "workspace.open")?.params).toEqual({ workspaceId: "ws::local" });
+
+      // 2. Paired v1.openFile must open its own paired workspace
+      mock.hostCalls.length = 0;
+      const pairedOpen = (await mock.handlers.get("v1.openFile")!({
+        hostId: "env:Paired",
+        worktreePath: sharedPath,
+        file: "src/app.ts",
+        line: 10,
+      })) as V1OpenFileResponse;
+      expect(pairedOpen).toEqual({ ok: true });
+      expect(mock.hostCalls.find((c) => c.method === "editor.open")?.params).toEqual({ workspaceId: "ws::remote", path: "src/app.ts" });
+      expect(mock.hostCalls.find((c) => c.method === "workspace.open")?.params).toEqual({ workspaceId: "ws::remote" });
+
+      // 3. Local v1.jump fallback must open the local workspace, never the paired row
+      mock.hostCalls.length = 0;
+      await mock.handlers.get("v1.jump")!({
+        hostId: "local",
+        worktreePath: sharedPath,
+        sessionId: "missing-sess",
+        running: false,
+      });
+      expect(mock.hostCalls.filter((c) => c.method === "workspace.open").map((c) => c.params)).toEqual([{ workspaceId: "ws::local" }]);
+
+      // 4. Remove the local row (leaving only the paired runtime row at /srv/app)
+      mock.setWorkspaces([{ id: "ws::remote", path: sharedPath, hostId: "runtime:paired" }]);
+      mock.events.get("workspace.removed")!({ workspaceId: "ws::local", hostId: "local" });
+
+      // Local v1.openFile must return an error without calling editor.open or workspace.open on the paired workspace
+      mock.hostCalls.length = 0;
+      const localMissing = (await mock.handlers.get("v1.openFile")!({
+        hostId: "local",
+        worktreePath: sharedPath,
+        file: "src/app.ts",
+        line: 10,
+      })) as V1OpenFileResponse;
+      expect(localMissing.ok).toBe(false);
+      expect(mock.hostCalls.some((c) => c.method === "editor.open")).toBe(false);
+      expect(mock.hostCalls.some((c) => c.method === "workspace.open")).toBe(false);
+
+      // Local v1.jump fallback in v1-panel-service.ts must also NOT open the paired workspace
+      mock.hostCalls.length = 0;
+      const localJumpMissing = (await mock.handlers.get("v1.jump")!({
+        hostId: "local",
+        worktreePath: sharedPath,
+        sessionId: "missing-sess",
+        running: false,
+      })) as V1JumpResult;
+      expect(localJumpMissing.ok).toBe(false);
+      expect(mock.hostCalls.some((c) => c.method === "workspace.open")).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

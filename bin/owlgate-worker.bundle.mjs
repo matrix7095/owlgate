@@ -18659,9 +18659,11 @@ async function listLocalWorkspacesSafe(orca, opts = {}) {
     const listed = await orca.host.call("workspace.list", {});
     for (const w of listed?.workspaces ?? []) {
       if (!w?.path) continue;
+      const rawHost = typeof w.hostId === "string" ? w.hostId.trim() : "";
+      if (rawHost && rawHost !== "local") continue;
       const norm = normalizeWorktreePath(w.path);
       if (w.id && norm) pathsById.set(w.id, norm);
-      if ((!w.hostId || w.hostId === "local") && !seenPaths.has(w.path)) {
+      if (!seenPaths.has(w.path)) {
         seenPaths.add(w.path);
         localWorkspaces.push({ ...w, path: w.path });
       }
@@ -19806,7 +19808,7 @@ function canonicalizeWorkspaceHost(rawHostId, entries) {
     return entries.find((e) => e.kind === "environment" && !e.runtimeId && !e.envId && e.envName?.toLowerCase() === sshName)?.hostId ?? null;
   }
   const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
-  return entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? "local";
+  return entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? null;
 }
 function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
   const prev = repoPol.fieldSources;
@@ -21229,15 +21231,20 @@ function createPluginWorker(deps = {}) {
       const targetNorm = normalizeWorktreePath2(worktreePath);
       if (!targetNorm) return null;
       await ensureCacheHydrated();
+      const matchesHost = (id, entries2) => {
+        const rawWsHost = wtIdx.workspaceHostById.get(id);
+        if (targetHost === "local") return rawWsHost === "local";
+        return Boolean(rawWsHost) && canonicalizeWorkspaceHost(rawWsHost, entries2) === targetHost;
+      };
       const matchesRow = (id, entries2) => {
         const rawPath = wtIdx.workspacePathById.get(id);
-        return Boolean(rawPath && normalizeWorktreePath2(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries2) === targetHost);
+        return Boolean(rawPath && normalizeWorktreePath2(rawPath) === targetNorm && matchesHost(id, entries2));
       };
       const scan = (entries2) => {
         const hint = workspaceIdHint?.trim() || "";
         if (hint && matchesRow(hint, entries2)) return hint;
         for (const [id, rawPath] of wtIdx.workspacePathById) {
-          if (normalizeWorktreePath2(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries2) === targetHost) return id;
+          if (normalizeWorktreePath2(rawPath) === targetNorm && matchesHost(id, entries2)) return id;
         }
         return null;
       };

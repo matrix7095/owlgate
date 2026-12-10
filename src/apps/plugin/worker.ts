@@ -160,7 +160,7 @@ function canonicalizeWorkspaceHost(rawHostId: string | null | undefined, entries
   }
   const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
   return entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId
-    ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? "local";
+    ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? null;
 }
 
 function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: PolicySummaryView): PolicySummaryView | null {
@@ -1514,15 +1514,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const targetNorm = normalizeWorktreePath(worktreePath);
       if (!targetNorm) return null;
       await ensureCacheHydrated();
+      const matchesHost = (id: string, entries: readonly OrcaCliHostEntry[]): boolean => {
+        const rawWsHost = wtIdx.workspaceHostById.get(id);
+        if (targetHost === "local") return rawWsHost === "local";
+        return Boolean(rawWsHost) && canonicalizeWorkspaceHost(rawWsHost, entries) === targetHost;
+      };
       const matchesRow = (id: string, entries: readonly OrcaCliHostEntry[]): boolean => {
         const rawPath = wtIdx.workspacePathById.get(id);
-        return Boolean(rawPath && normalizeWorktreePath(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries) === targetHost);
+        return Boolean(rawPath && normalizeWorktreePath(rawPath) === targetNorm && matchesHost(id, entries));
       };
       const scan = (entries: readonly OrcaCliHostEntry[]): string | null => {
         const hint = workspaceIdHint?.trim() || "";
         if (hint && matchesRow(hint, entries)) return hint;
         for (const [id, rawPath] of wtIdx.workspacePathById) {
-          if (normalizeWorktreePath(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries) === targetHost) return id;
+          if (normalizeWorktreePath(rawPath) === targetNorm && matchesHost(id, entries)) return id;
         }
         return null;
       };
