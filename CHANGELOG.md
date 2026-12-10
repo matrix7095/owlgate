@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.1.0
+
+### Minor Changes
+
+- 53b928f: Add per-agent dual-window (5-hour session and weekly) quota-aware model fallback powered by `orca account list --json`, add the `owlgate quotas` CLI command, add the collapsible `额度保底` settings UI with live per-agent remaining windows (including Antigravity dual-pool support), and replace the candidate row `⋯` menu with direct inline reorder/delete icon buttons.
+
+### Patch Changes
+
+- 5895c2e: Adopt shipped Orca Host API 1.10 / Manifest v2 capabilities in the OwlGate plugin without requiring new manifest permissions or raising `engines.orca`:
+
+  - **Live status bar state**: keep the `owlgate` status bar item synchronized via guarded, deduplicated `statusBar.update` calls using design-system semantic tones (`未连接`/`需人工` danger, `已离线`/`已暂停` warning, `进行中`/`托管中`/idle neutral).
+  - **Clickable finding file links**: add `v1.openFile` backed by guarded `editor.open({ workspaceId, path })` (strict 2-field payload, worktree traversal validation, optional `workspace.open` when unfocused) and render finding `file:line` labels in the Timeline detail view as clickable ghost accent buttons.
+  - **Structured event subscriptions**: subscribe to `workspace.created` and `workspace.removed` to invalidate Host API workspace caches and coalesce workspace index refreshes; parse structured `agent.status.changed` payloads to filter cross-host noise, forward metadata on paired hosts, and maintain a host-scoped `liveTerminalBySessionId` fallback for `v1.jump`.
+  - **Host API 1.10 typing & guards**: sync `src/apps/plugin/orca-types.d.ts` with Host API 1.10 / Declarative UI Catalog 4, unify `hasHostMethod` checks, and gate `agents.list({ workspaceId })` on Host API `>= 1.10`.
+
+- 990ceff: Fix slow session resume and invalid session ID errors when clicking "恢复会话 · 会重启 agent" on paired remote hosts:
+
+  - **Provider-native session ID resolution**: stop persisting Orca's internal `orcaSessionId` into `rounds.session_id`, resolve the real provider session ID (Claude JSONL, Codex rollout, Antigravity transcript) via dispatch-needle-verified transcript matching on round completion and in `owlgate status`, and inherit session IDs across reused terminals without double-counting tokens.
+  - **Fast paired-host jump path**: reuse cached paired-host entries and active `workspaceId` hints in `v1.jump` instead of spawning `orca host list` / `orca environment list` CLI subprocesses on every click (while preserving cold-cache `ssh:` vs `runtime:` host isolation), skip dead-handle `terminal switch` on explicit closed-session CLI fallback, and support `antigravity` / `opencode` resume commands.
+  - **Immediate UI feedback & duplicate-click guard**: show a disabled `正在恢复…` / `正在打开…` state with a `Spinner` while `v1.jump` is in flight to prevent accidental repeated clicks.
+
 ## 3.0.0
 
 ### Major Changes
