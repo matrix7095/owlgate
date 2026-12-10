@@ -15,7 +15,7 @@ import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js"
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
-export const CLI_VERSION = "3.1.0";
+export const CLI_VERSION = "3.1.1";
 
 export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
   init: { stability: "stable", summary: "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check" },
@@ -36,7 +36,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
   quotas: { stability: "stable", summary: "Show live per-agent subscription quotas from Orca (`orca account list --json`)" },
   remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },
-  upgrade: { stability: "stable", summary: "Self-upgrade OwlGate CLI to a pinned or latest verified release (`--version`, `--check`, `--force`)" },
+  upgrade: { stability: "stable", summary: "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
 };
 
