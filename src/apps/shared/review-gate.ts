@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
-import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
-import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
+import { parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { findRetiredPolicyKeyIssue, loadBundledL2Rules, resolvePolicyForHook, type RetiredPolicyKey } from "../../adapters/fs/policy.js";
+import {
+  findRetiredPolicyKeyIssue, isDelegationRelaxationOnlyError, loadBundledL2Rules, loadTrustedBaselineL2Rules,
+  resolvePolicyForHook, type RetiredPolicyKey,
+} from "../../adapters/fs/policy.js";
 import {
   getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
   resolvePrimaryRepoName, resolveRepoRoot, runGit,
@@ -57,20 +59,37 @@ function buildGlobalNotice(
   return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0]! : "owlgate: 策略告警（多层生效）", notifyBody: bodies.join("\n") };
 }
 
+function mergeL2Monotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {
+  const dedupe = <T,>(base: readonly T[], add: readonly T[], keyFn: (x: T) => string): readonly T[] => {
+    const seen = new Set(base.map(keyFn));
+    const out = [...base];
+    for (const item of add) {
+      const k = keyFn(item);
+      if (!seen.has(k)) { seen.add(k); out.push(item); }
+    }
+    return out;
+  };
+  return {
+    version: 1,
+    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
+    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`),
+  };
+}
+
 function loadPackagedOrEmptyL2(): L2RuleSet {
-  const p = resolvePackagedAsset("policy", "l2-rules.yaml");
-  if (p && existsSync(p)) { try { return loadL2RulesFromYaml(p); } catch {} }
-  return EMPTY_L2;
+  try { return loadTrustedBaselineL2Rules(); } catch { return EMPTY_L2; }
 }
 
 function loadL2RulesForGate(repoRoot: string, headSha: string, useTarget: boolean): { l2Rules: L2RuleSet; relaxed: boolean } {
   if (!useTarget) {
     try { return { l2Rules: loadBundledL2Rules(repoRoot), relaxed: false }; } catch { return { l2Rules: loadPackagedOrEmptyL2(), relaxed: true }; }
   }
+  const baseline = loadPackagedOrEmptyL2();
   const entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
-  if (entry.status !== "found") return { l2Rules: loadPackagedOrEmptyL2(), relaxed: entry.status === "broken" };
-  try { return { l2Rules: parseL2RulesYaml(entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`), relaxed: false }; }
-  catch { return { l2Rules: loadPackagedOrEmptyL2(), relaxed: true }; }
+  if (entry.status !== "found") return { l2Rules: baseline, relaxed: entry.status === "broken" };
+  try { return { l2Rules: mergeL2Monotonic(baseline, parseL2RulesYaml(entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`)), relaxed: false }; }
+  catch { return { l2Rules: baseline, relaxed: true }; }
 }
 
 export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResult {
@@ -89,6 +108,8 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const policyOpts = input.env ? { env: input.env } : undefined;
 
     let hookPol: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>;
+    let forcedDelegationConflictRelaxed = false;
+    let delegationConflictNotice: { readonly notifyTitle: string; readonly notifyBody: string } | null = null;
     if (useTarget) {
       const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
       if (!refPol.ok) {
@@ -97,9 +118,20 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           const msg = retiredKeyDenyMsg(refPol.path, retiredKey);
           return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
         }
-        return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: 策略配置无效（放行）", notifyBody: refPol.error, elapsedMs: elapsed() };
+        if (isDelegationRelaxationOnlyError(refPol.issues ?? [])) {
+          const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
+          if (fallback.passThrough) {
+            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已继续拦截审查）", notifyBody: refPol.error, elapsedMs: elapsed() };
+          }
+          hookPol = fallback;
+          forcedDelegationConflictRelaxed = true;
+          delegationConflictNotice = { notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已按全局严格边界继续拦截）", notifyBody: refPol.error };
+        } else {
+          return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: 策略配置无效（放行）", notifyBody: refPol.error, elapsedMs: elapsed() };
+        }
+      } else {
+        hookPol = refPol.hook;
       }
-      hookPol = refPol.hook;
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
       if (res.passThrough) {
@@ -108,12 +140,28 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           const msg = retiredKeyDenyMsg(res.path, retiredKey);
           return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
         }
-        return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+        if (isDelegationRelaxationOnlyError(res.issues)) {
+          const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
+          if (fallback.passThrough) {
+            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已继续拦截审查）", notifyBody: res.notifyBody, elapsedMs: elapsed() };
+          }
+          hookPol = fallback;
+          forcedDelegationConflictRelaxed = true;
+          delegationConflictNotice = { notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已按全局严格边界继续拦截）", notifyBody: res.notifyBody };
+        } else {
+          return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+        }
+      } else {
+        hookPol = res;
       }
-      hookPol = res;
     }
     const effectivePolicy = hookPol.policy;
-    const globalNotice = buildGlobalNotice(hookPol);
+    const baseGlobalNotice = buildGlobalNotice(hookPol);
+    const globalNotice = delegationConflictNotice
+      ? baseGlobalNotice
+        ? { notifyTitle: "owlgate: 策略告警（多层生效）", notifyBody: `${delegationConflictNotice.notifyBody}\n${baseGlobalNotice.notifyBody}` }
+        : delegationConflictNotice
+      : baseGlobalNotice;
     const allow = (reason: ReviewGateResult["reason"], extra: Partial<ReviewGateResult> = {}): ReviewGateResult =>
       ({ decision: "allow", reason, headSha, ...(globalNotice ?? {}), ...extra, elapsedMs: elapsed() });
 
@@ -154,7 +202,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       baseSha = diffBaseTree = branchBaseDetails.baseSha;
     }
 
-    let gateRelaxed = false, policyDiffChecked = false;
+    let gateRelaxed = forcedDelegationConflictRelaxed, policyDiffChecked = false;
     let lazyGlob: PicomatchGlobMatcher | null = null;
     const ensurePolicyDiff = () => {
       if (policyDiffChecked || !diffBaseTree) return;

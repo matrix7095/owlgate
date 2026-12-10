@@ -464,7 +464,13 @@ export async function handleOracle(
 
       const loadedPol = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       if (!loadedPol.ok) return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPol.error, 2);
-      const l2Rules = loadBundledL2Rules(repoRoot), glob = new PicomatchGlobMatcher(), nowMs = Date.now();
+      let l2Rules: ReturnType<typeof loadBundledL2Rules>;
+      try {
+        l2Rules = loadBundledL2Rules(repoRoot);
+      } catch (err) {
+        return errorOutput("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+      }
+      const glob = new PicomatchGlobMatcher(), nowMs = Date.now();
       const preRoute = await syncAndResolveDelegation({ store, policy: loadedPol.policy, repo, nowMs, ...(ctx.env ? { env: ctx.env } : {}) });
       const pep = evaluateDelegationPep({
         policy: loadedPol.policy,

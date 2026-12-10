@@ -143,14 +143,14 @@ function findVerifiedCaseCommits(
 ): { readonly totalCommits: number; readonly verifiedShas: readonly string[] } {
   const raw = runGit(["log", "--format=%H%x00%B%x1e", `${baseSha}..HEAD`]);
   const records = raw.split("\x1e").map((r) => r.trim()).filter(Boolean);
-  const caseRe = new RegExp(`(?:^|\\b)${escapeRegExp(caseId)}(?:\\b|$)`, "i");
+  const trailerRe = new RegExp(`^\\s*OwlGate-Decision\\s*:\\s*${escapeRegExp(caseId)}\\s*$`, "im");
   const verifiedShas: string[] = [];
   for (const rec of records) {
     const sep = rec.indexOf("\x00");
     if (sep <= 0) continue;
     const sha = rec.slice(0, sep).trim();
     const body = rec.slice(sep + 1);
-    if (/^[0-9a-f]{7,40}$/i.test(sha) && caseRe.test(body)) {
+    if (/^[0-9a-f]{7,40}$/i.test(sha) && trailerRe.test(body)) {
       verifiedShas.push(sha);
     }
   }
@@ -291,8 +291,13 @@ export function handleDecideReview(
       };
     }
 
-    // Never pass LLM-authored shell commands to a shell; validate against trusted baseline L2 command patterns.
-    const l2Rules = loadBundledL2Rules(caseRec.worktreePath);
+    // Never pass LLM-authored shell commands to a shell; validate against trusted baseline + repo L2 command patterns.
+    let l2Rules: ReturnType<typeof loadBundledL2Rules>;
+    try {
+      l2Rules = loadBundledL2Rules(caseRec.worktreePath);
+    } catch (err) {
+      return errorOutput("decide-review", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+    }
     if (comp.command) {
       const hit = l2Rules.command_patterns.find((r) => new RegExp(r.regex, "i").test(comp.command!));
       if (hit) {

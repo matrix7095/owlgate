@@ -14263,16 +14263,13 @@ function loadTrustedBaselineL2Rules() {
   if (embedded) return parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>");
   throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
 }
+var isDelegationRelaxationOnlyError = (issues) => issues.length > 0 && issues.every((i) => i.path === "/delegation" && i.keyword === "gate_relaxation");
 function loadBundledL2Rules(repoRoot) {
   const baseline = loadTrustedBaselineL2Rules();
   if (!repoRoot) return baseline;
   const repoRules = join3(repoRoot, "policy", "l2-rules.yaml");
   if (!existsSync3(repoRules)) return baseline;
-  try {
-    return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
-  } catch {
-    return baseline;
-  }
+  return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
 }
 
 // src/adapters/probe/index.ts
@@ -17165,14 +17162,14 @@ function escapeRegExp(s) {
 function findVerifiedCaseCommits(runGit2, baseSha, caseId) {
   const raw = runGit2(["log", "--format=%H%x00%B%x1e", `${baseSha}..HEAD`]);
   const records = raw.split("").map((r) => r.trim()).filter(Boolean);
-  const caseRe = new RegExp(`(?:^|\\b)${escapeRegExp(caseId)}(?:\\b|$)`, "i");
+  const trailerRe = new RegExp(`^\\s*OwlGate-Decision\\s*:\\s*${escapeRegExp(caseId)}\\s*$`, "im");
   const verifiedShas = [];
   for (const rec of records) {
     const sep = rec.indexOf("\0");
     if (sep <= 0) continue;
     const sha = rec.slice(0, sep).trim();
     const body = rec.slice(sep + 1);
-    if (/^[0-9a-f]{7,40}$/i.test(sha) && caseRe.test(body)) {
+    if (/^[0-9a-f]{7,40}$/i.test(sha) && trailerRe.test(body)) {
       verifiedShas.push(sha);
     }
   }
@@ -17313,7 +17310,12 @@ function handleDecideReview(args, ctx) {
 `
       };
     }
-    const l2Rules = loadBundledL2Rules(caseRec.worktreePath);
+    let l2Rules;
+    try {
+      l2Rules = loadBundledL2Rules(caseRec.worktreePath);
+    } catch (err) {
+      return errorOutput("decide-review", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+    }
     if (comp.command) {
       const hit = l2Rules.command_patterns.find((r) => new RegExp(r.regex, "i").test(comp.command));
       if (hit) {
@@ -18422,15 +18424,32 @@ function buildGlobalNotice(p) {
   }
   return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0] : "owlgate: \u7B56\u7565\u544A\u8B66\uFF08\u591A\u5C42\u751F\u6548\uFF09", notifyBody: bodies.join("\n") };
 }
-function loadPackagedOrEmptyL2() {
-  const p = resolvePackagedAsset("policy", "l2-rules.yaml");
-  if (p && existsSync13(p)) {
-    try {
-      return loadL2RulesFromYaml(p);
-    } catch {
+function mergeL2Monotonic(baseline, extra) {
+  const dedupe = (base, add, keyFn) => {
+    const seen = new Set(base.map(keyFn));
+    const out = [...base];
+    for (const item of add) {
+      const k = keyFn(item);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
     }
+    return out;
+  };
+  return {
+    version: 1,
+    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
+    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`)
+  };
+}
+function loadPackagedOrEmptyL2() {
+  try {
+    return loadTrustedBaselineL2Rules();
+  } catch {
+    return EMPTY_L2;
   }
-  return EMPTY_L2;
 }
 function loadL2RulesForGate(repoRoot, headSha, useTarget) {
   if (!useTarget) {
@@ -18440,12 +18459,13 @@ function loadL2RulesForGate(repoRoot, headSha, useTarget) {
       return { l2Rules: loadPackagedOrEmptyL2(), relaxed: true };
     }
   }
+  const baseline = loadPackagedOrEmptyL2();
   const entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
-  if (entry.status !== "found") return { l2Rules: loadPackagedOrEmptyL2(), relaxed: entry.status === "broken" };
+  if (entry.status !== "found") return { l2Rules: baseline, relaxed: entry.status === "broken" };
   try {
-    return { l2Rules: parseL2RulesYaml(entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`), relaxed: false };
+    return { l2Rules: mergeL2Monotonic(baseline, parseL2RulesYaml(entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`)), relaxed: false };
   } catch {
-    return { l2Rules: loadPackagedOrEmptyL2(), relaxed: true };
+    return { l2Rules: baseline, relaxed: true };
   }
 }
 function evaluateLocalReviewGate(input) {
@@ -18463,6 +18483,8 @@ function evaluateLocalReviewGate(input) {
     const openStore = () => store ?? (dbPath !== ":memory:" && !existsSync13(dbPath) ? null : store = new SqliteV1Store(dbPath));
     const policyOpts = input.env ? { env: input.env } : void 0;
     let hookPol;
+    let forcedDelegationConflictRelaxed = false;
+    let delegationConflictNotice = null;
     if (useTarget) {
       const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
       if (!refPol.ok) {
@@ -18471,9 +18493,20 @@ function evaluateLocalReviewGate(input) {
           const msg = retiredKeyDenyMsg(refPol.path, retiredKey);
           return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: \u7B56\u7565\u542B\u5DF2\u79FB\u9664\u914D\u7F6E\u952E\uFF08\u5DF2\u62E6\u622A\uFF09", notifyBody: msg, elapsedMs: elapsed() };
         }
-        return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+        if (isDelegationRelaxationOnlyError(refPol.issues ?? [])) {
+          const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
+          if (fallback.passThrough) {
+            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u7EE7\u7EED\u62E6\u622A\u5BA1\u67E5\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+          }
+          hookPol = fallback;
+          forcedDelegationConflictRelaxed = true;
+          delegationConflictNotice = { notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u6309\u5168\u5C40\u4E25\u683C\u8FB9\u754C\u7EE7\u7EED\u62E6\u622A\uFF09", notifyBody: refPol.error };
+        } else {
+          return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+        }
+      } else {
+        hookPol = refPol.hook;
       }
-      hookPol = refPol.hook;
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
       if (res.passThrough) {
@@ -18482,12 +18515,25 @@ function evaluateLocalReviewGate(input) {
           const msg = retiredKeyDenyMsg(res.path, retiredKey);
           return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: \u7B56\u7565\u542B\u5DF2\u79FB\u9664\u914D\u7F6E\u952E\uFF08\u5DF2\u62E6\u622A\uFF09", notifyBody: msg, elapsedMs: elapsed() };
         }
-        return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+        if (isDelegationRelaxationOnlyError(res.issues)) {
+          const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
+          if (fallback.passThrough) {
+            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u7EE7\u7EED\u62E6\u622A\u5BA1\u67E5\uFF09", notifyBody: res.notifyBody, elapsedMs: elapsed() };
+          }
+          hookPol = fallback;
+          forcedDelegationConflictRelaxed = true;
+          delegationConflictNotice = { notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u6309\u5168\u5C40\u4E25\u683C\u8FB9\u754C\u7EE7\u7EED\u62E6\u622A\uFF09", notifyBody: res.notifyBody };
+        } else {
+          return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+        }
+      } else {
+        hookPol = res;
       }
-      hookPol = res;
     }
     const effectivePolicy = hookPol.policy;
-    const globalNotice = buildGlobalNotice(hookPol);
+    const baseGlobalNotice = buildGlobalNotice(hookPol);
+    const globalNotice = delegationConflictNotice ? baseGlobalNotice ? { notifyTitle: "owlgate: \u7B56\u7565\u544A\u8B66\uFF08\u591A\u5C42\u751F\u6548\uFF09", notifyBody: `${delegationConflictNotice.notifyBody}
+${baseGlobalNotice.notifyBody}` } : delegationConflictNotice : baseGlobalNotice;
     const allow = (reason, extra = {}) => ({ decision: "allow", reason, headSha, ...globalNotice ?? {}, ...extra, elapsedMs: elapsed() });
     const st0 = openStore();
     if (st0) {
@@ -18537,7 +18583,7 @@ function evaluateLocalReviewGate(input) {
       branchBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
       baseSha = diffBaseTree = branchBaseDetails.baseSha;
     }
-    let gateRelaxed = false, policyDiffChecked = false;
+    let gateRelaxed = forcedDelegationConflictRelaxed, policyDiffChecked = false;
     let lazyGlob = null;
     const ensurePolicyDiff = () => {
       if (policyDiffChecked || !diffBaseTree) return;
@@ -23825,7 +23871,32 @@ function createPluginWorker(deps = {}) {
       }
       if (req?.syncRemoteHosts) {
         const discoveredHosts = await discoverHostEntries(false).catch(() => []);
-        const primaryRepoName = scopeType === "repo" ? resolveLocalRepoSlug(req.repoRoot)?.split("/").pop()?.toLowerCase() || (req.repoRoot ? req.repoRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? null : null) : null;
+        const isVerifiedSlug = (s) => typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim());
+        const normalizeSlug = (s) => s.trim().toLowerCase();
+        const resolvePrimaryRepoSlug = async () => {
+          if (scopeType !== "repo") return null;
+          if (isVerifiedSlug(primary.lease?.repo)) return primary.lease.repo.trim();
+          const parsedPrimary = parseHostKey(targetHost);
+          if (parsedPrimary.kind === "local") {
+            const localSlug = resolveLocalRepoSlug(req.repoRoot);
+            return isVerifiedSlug(localSlug) ? localSlug.trim() : null;
+          }
+          if (req.repoRoot) {
+            const stRes = await defaultRunRemote(effectiveRemoteOps)(parsedPrimary.envName, ["status", "--repo-root", req.repoRoot]).catch(() => null);
+            const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
+            if (isVerifiedSlug(rawSlug)) return rawSlug.trim();
+          }
+          return null;
+        };
+        const resolveRemoteRepoSlug = async (envName, repoPath, cachedSnap) => {
+          const normPath2 = normalizeWorktreePath2(repoPath);
+          const fromPipe = cachedSnap?.pipelines.find((p) => normalizeWorktreePath2(p.worktreePath) === normPath2)?.repo;
+          if (isVerifiedSlug(fromPipe)) return fromPipe.trim();
+          const stRes = await defaultRunRemote(effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
+          const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
+          return isVerifiedSlug(rawSlug) ? rawSlug.trim() : null;
+        };
+        const primaryRepoSlug = await resolvePrimaryRepoSlug();
         const seenRemoteLower = /* @__PURE__ */ new Set([toHostKey(targetHost).toLowerCase()]);
         const allRemoteHostIds = [];
         for (const rawHk of [
@@ -23843,8 +23914,8 @@ function createPluginWorker(deps = {}) {
           const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
           let remoteRepoRoot = null;
           if (scopeType === "repo") {
-            if (!primaryRepoName) {
-              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "\u65E0\u6CD5\u8BC6\u522B\u5F53\u524D\u4ED3\u5E93\u540D\u79F0\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4ED3\u5E93\u7EA7\u79DF\u7EA6\u4E0D\u4F1A\u81EA\u52A8\u653E\u5927\u4E3A\u5168\u5C40\uFF09" });
+            if (!primaryRepoSlug) {
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "\u6E90\u4ED3\u5E93\u7F3A\u5C11\u53EF\u9A8C\u8BC1\u7684 owner/repo \u8EAB\u4EFD\uFF0C\u5DF2\u8DF3\u8FC7\u8FDC\u7AEF\u540C\u6B65\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u6309\u76EE\u5F55\u540D\u731C\u6D4B\u6216\u653E\u5927\u4E3A\u5168\u5C40\uFF09" });
               continue;
             }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
@@ -23852,17 +23923,21 @@ function createPluginWorker(deps = {}) {
             if (remoteRepos.length === 0 && parsedRemote.kind === "paired") {
               remoteRepos = (await effectiveRemoteOps.listRepos?.(parsedRemote.envName).catch(() => []) ?? []).map((r) => ({ path: r.path, name: r.name }));
             }
-            const matches = remoteRepos.filter((r) => {
-              const rName = r.name.trim().toLowerCase();
-              const rLeaf = r.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
-              return rName === primaryRepoName || rLeaf === primaryRepoName;
-            });
+            const matches = [];
+            if (parsedRemote.kind === "paired") {
+              await ensurePairedHostIdentity(parsedRemote);
+              const wantSlug = normalizeSlug(primaryRepoSlug);
+              for (const r of remoteRepos) {
+                const slug = await resolveRemoteRepoSlug(parsedRemote.envName, r.path, existingSnap);
+                if (slug && normalizeSlug(slug) === wantSlug) matches.push(r.path);
+              }
+            }
             if (matches.length !== 1) {
-              const detail = matches.length === 0 ? `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u672A\u627E\u5230\u4ED3\u5E93 ${primaryRepoName}\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u653E\u5927\u4E3A\u5168\u5C40\uFF09` : `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u5B58\u5728\u591A\u4E2A\u540C\u540D\u4ED3\u5E93 ${primaryRepoName}\uFF0C\u65E0\u6CD5\u552F\u4E00\u8BC6\u522B\uFF0C\u5DF2\u8DF3\u8FC7`;
+              const detail = matches.length === 0 ? `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u672A\u9A8C\u8BC1\u5230\u5339\u914D\u4ED3\u5E93 ${primaryRepoSlug}\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u6309\u76EE\u5F55\u540D\u731C\u6D4B\u6216\u653E\u5927\u4E3A\u5168\u5C40\uFF09` : `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u5B58\u5728\u591A\u4E2A\u5339\u914D\u4ED3\u5E93 ${primaryRepoSlug}\uFF0C\u65E0\u6CD5\u552F\u4E00\u8BC6\u522B\uFF0C\u5DF2\u8DF3\u8FC7`;
               skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
               continue;
             }
-            remoteRepoRoot = matches[0].path;
+            remoteRepoRoot = matches[0];
           }
           const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null);
           if (!synced.ok && !("unsupported" in synced && synced.unsupported)) {

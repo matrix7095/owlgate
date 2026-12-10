@@ -12,6 +12,7 @@ import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { buildV1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { grantBoundedDelegationLease, syncPresenceMirror } from "../../src/apps/shared/delegation-state.js";
+import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   evaluateDelegationPep,
@@ -456,20 +457,22 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(decideRes.output.data?.["option_id"]).toBe("opt_a");
       const decidedCaseId = String(decideRes.output.data?.["caseId"]);
 
-      // Make a commit attributed to this decision followed by an unrelated commit on another file (F1)
+      // Make a commit attributed via exact trailer followed by an unrelated commit mentioning the caseId only in prose (F1)
       writeFileSync(join(repoDir, "src.ts"), "export const v = 2;\n", "utf8");
       execFileSync("git", ["add", "src.ts"], { cwd: repoDir });
       execFileSync("git", ["commit", "-m", `apply opt_a\n\nOwlGate-Decision: ${decidedCaseId}`], { cwd: repoDir, stdio: "ignore" });
       writeFileSync(join(repoDir, "unrelated.ts"), "export const keep = true;\n", "utf8");
       execFileSync("git", ["add", "unrelated.ts"], { cwd: repoDir });
-      execFileSync("git", ["commit", "-m", "unrelated work"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", `docs: follow-up notes mentioning ${decidedCaseId} in prose only`], { cwd: repoDir, stdio: "ignore" });
 
-      // Report lists the pending delegation decision
+      // Report lists the pending delegation decision and describes bounded rollback (not base..HEAD) (F1)
       const reportRes = await runCli(["report", "--since", "2020-01-01T00:00:00Z"], {
         cwd: repoDir,
         v1DbPath: dbPath,
       });
       expect(reportRes.exitCode).toBe(0);
+      expect(reportRes.plainText).toContain("按提交归属回滚");
+      expect(reportRes.plainText).not.toContain("..HEAD");
       const reportDecisions = (reportRes.output.data?.["delegationDecisions"] ?? []) as Array<{ caseId: string }>;
       expect(reportDecisions.some((d) => d.caseId === decidedCaseId)).toBe(true);
 
@@ -695,6 +698,19 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const decBlocked = await runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: join(stateDir, "v1.sqlite"), env });
       expect(decBlocked.exitCode).toBe(2);
 
+      // F14: Rejecting the conflicting repo delegation overlay must NOT allow an unreviewed push (working-tree AND target-ref)
+      writeFileSync(join(repoDir, "app-unreviewed.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "unreviewed change with repo delegation override"], { cwd: repoDir, stdio: "ignore" });
+      const headShaF14 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+      const gateDb = join(stateDir, "f14-gate.sqlite");
+      const workingGate = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: gateDb, env });
+      expect(workingGate.decision).toBe("deny");
+      expect(workingGate.reason).toBe("unreviewed_head");
+      const targetRefGate = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: gateDb, targetHeadSha: headShaF14, env });
+      expect(targetRefGate.decision).toBe("deny");
+      expect(targetRefGate.reason).toBe("unreviewed_head");
+
       // 2. Global allowlist ["src/ui/**"] -> repo widening ["src/**"] or emptying [] rejected; valid narrowing ["src/ui/btn.ts"] accepted
       writeFileSync(globalPath, "delegation:\n  enabled: true\n  allowed_paths:\n    - src/ui/**\n", "utf8");
       writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), "delegation:\n  allowed_paths:\n    - src/**\n", "utf8");
@@ -825,6 +841,38 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         bundleExit = (err as { status?: number }).status ?? 1;
       }
       expect(bundleExit).toBe(3);
+
+      // F15: Malformed repo policy/l2-rules.yaml must NOT silently fall back: stops oracle decide (0 dispatches), policy test, decide-review, and blocks review policy_skip
+      writeFileSync(
+        join(repoDir, "policy", "l2-rules.yaml"),
+        "version: 1\npath_globs:\n  - id: REPO-ONLY\n    pattern: custom-secret/**\n    reason: repo secret\n  - id: BROKEN\n    pattern: [invalid\ncommand_patterns: []\nchange_types: []\n",
+        "utf8",
+      );
+      let f15Dispatches = 0;
+      const customSecretOpt = join(stateDir, "repo-secret.yaml");
+      writeFileSync(customSecretOpt, "question: q\naffected_paths:\n  - custom-secret/key.txt\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n", "utf8");
+      const f15Decide = await runCli(["oracle", "decide", customSecretOpt], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        env,
+        orca: { workerStart: async () => { f15Dispatches += 1; throw new Error("must not dispatch"); } } as unknown as OrcaPort,
+      });
+      expect(f15Decide.exitCode).toBe(2);
+      expect(f15Decide.output.error?.code).toBe("L2_RULES_INVALID");
+      expect(f15Dispatches).toBe(0);
+
+      const f15PolicyTest = await runCli(["policy", "test"], { cwd: repoDir, v1DbPath: dbPath, env });
+      expect(f15PolicyTest.exitCode).toBe(2);
+      expect(f15PolicyTest.output.error?.code).toBe("L2_RULES_INVALID");
+
+      // Docs-only commit must NOT policy_skip when policy/l2-rules.yaml is malformed
+      mkdirSync(join(repoDir, "docs"), { recursive: true });
+      writeFileSync(join(repoDir, "docs", "note.md"), "# note\n", "utf8");
+      execFileSync("git", ["add", "docs/note.md"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "docs only"], { cwd: repoDir, stdio: "ignore" });
+      const f15Gate = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: dbPath, env });
+      expect(f15Gate.decision).toBe("deny");
+      expect(f15Gate.reason).not.toBe("policy_skip");
     } finally {
       clearDelegationProbeCache();
       rmSync(repoDir, { recursive: true, force: true });

@@ -221,7 +221,7 @@ export function handleV1Report(
           const compText = typeof d.compensation?.["command"] === "string"
             ? d.compensation["command"]
             : typeof d.compensation?.["base_sha"] === "string"
-              ? `git revert ${String(d.compensation["base_sha"]).slice(0, 7)}..HEAD`
+              ? `按提交归属回滚（基准 ${String(d.compensation["base_sha"]).slice(0, 7)} · 仅回滚本决策提交）`
               : typeof d.compensation?.["summary"] === "string" ? d.compensation["summary"] : "无";
           return `  · [${d.reviewStatus}] ${d.caseId} (${d.branch ?? d.repo ?? "-"}) 选 ${d.optionId ?? "-"} · 补偿：${compText}`;
         }),

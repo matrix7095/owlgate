@@ -457,7 +457,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     }
   });
 
-  it("preserves repo-only scope on remote sync and skips remotes lacking the repo (F4), and surfaces manualRequired on remote/panel rollback (F5)", async () => {
+  it("verifies owner/repo identity across hosts on repo-only sync (F4), and surfaces manualRequired on remote/panel rollback (F5)", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4f5-"));
     const remoteCmds: Array<{ env: string; args: string[] }> = [];
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
@@ -467,22 +467,30 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
-            { hostId: "env:HasRepo", label: "HasRepo", kind: "environment", envName: "HasRepo" },
-            { hostId: "env:NoRepo", label: "NoRepo", kind: "environment", envName: "NoRepo" },
+            { hostId: "env:ExactMatchRenamed", label: "ExactMatchRenamed", kind: "environment", envName: "ExactMatchRenamed" },
+            { hostId: "env:WrongOwnerSameName", label: "WrongOwnerSameName", kind: "environment", envName: "WrongOwnerSameName" },
+            { hostId: "env:MissingIdentity", label: "MissingIdentity", kind: "environment", envName: "MissingIdentity" },
           ],
         }),
         remoteOps: {
-          listRepos: async (envName) =>
-            envName === "HasRepo" ? [{ path: "/srv/owlgate", name: "owlgate" }] : [{ path: "/srv/other", name: "other" }],
+          listRepos: async (envName) => {
+            if (envName === "ExactMatchRenamed") return [{ path: "/srv/renamed-checkout", name: "renamed-checkout" }];
+            if (envName === "WrongOwnerSameName") return [{ path: "/srv/owlgate", name: "owlgate" }];
+            return [{ path: "/srv/unidentified", name: "owlgate" }];
+          },
           runRemote: async (envName, args) => {
             remoteCmds.push({ env: envName, args: [...args] });
             if (args[0] === "status") {
+              const repoSlug =
+                envName === "ExactMatchRenamed" ? "matrix7095/owlgate"
+                  : envName === "WrongOwnerSameName" ? "other-org/owlgate"
+                    : "owlgate";
               return {
                 ok: true,
                 output: {
                   schema_version: 1, ok: true, command: "status", protocol_version: 1,
                   data: {
-                    cliVersion: "3.1.0", presence: "online", paused: false, pipelines: [],
+                    cliVersion: "3.1.0", repo: repoSlug, presence: "online", paused: false, pipelines: [],
                     delegation: { supported: true, presence: "online", route: "default_online" },
                     policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
                   },
@@ -496,7 +504,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                   schema_version: 1, ok: true, command: "presence", protocol_version: 1,
                   data: {
                     presence: "resting",
-                    lease: { leaseId: "l-rem", scopeType: args.includes("--repo") ? "repo" : "global", repo: args.includes("--repo") ? "owlgate" : null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00Z", expiresAt: "2026-12-09T04:00:00Z" },
+                    lease: { leaseId: "l-rem", scopeType: args.includes("--repo") ? "repo" : "global", repo: args.includes("--repo") ? "matrix7095/owlgate" : null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00Z", expiresAt: "2026-12-09T04:00:00Z" },
                   },
                 },
               };
@@ -512,7 +520,8 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // F4 Case 1: Repo-only sync -> HasRepo gets --repo --repo-root /srv/owlgate; NoRepo is skipped (never widened to --global!)
+      // F4 Case 1: Repo-only sync -> exact verified owner/repo under renamed checkout gets --repo --repo-root /srv/renamed-checkout;
+      // same basename with different owner AND missing identity are BOTH skipped (zero presence resting calls!)
       const repoSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
         repoRoot: process.cwd(),
@@ -521,15 +530,16 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         syncRemoteHosts: true,
       })) as V1DelegationLeaseActionResult;
       expect(repoSync.ok).toBe(true);
-      const hasRepoGrant = remoteCmds.find((c) => c.env === "HasRepo" && c.args[0] === "presence" && c.args[1] === "resting");
-      expect(hasRepoGrant?.args).toContain("--repo");
-      expect(hasRepoGrant?.args).toContain("--repo-root");
-      expect(hasRepoGrant?.args).toContain("/srv/owlgate");
-      expect(hasRepoGrant?.args).not.toContain("--global");
-      expect(remoteCmds.some((c) => c.env === "NoRepo" && c.args[0] === "presence")).toBe(false);
-      expect(repoSync.skippedHosts?.some((s) => s.hostId === "env:NoRepo")).toBe(true);
+      const exactGrant = remoteCmds.find((c) => c.env === "ExactMatchRenamed" && c.args[0] === "presence" && c.args[1] === "resting");
+      expect(exactGrant?.args).toContain("--repo");
+      expect(exactGrant?.args).toContain("--repo-root");
+      expect(exactGrant?.args).toContain("/srv/renamed-checkout");
+      expect(exactGrant?.args).not.toContain("--global");
+      expect(remoteCmds.some((c) => c.env === "WrongOwnerSameName" && c.args[0] === "presence")).toBe(false);
+      expect(remoteCmds.some((c) => c.env === "MissingIdentity" && c.args[0] === "presence")).toBe(false);
+      expect(repoSync.skippedHosts?.map((s) => s.hostId).sort()).toEqual(["env:MissingIdentity", "env:WrongOwnerSameName"]);
 
-      // F4 Case 2: Explicit global sync -> both remotes receive --global
+      // F4 Case 2: Explicit global sync -> all 3 capable remotes receive --global
       remoteCmds.length = 0;
       const globalSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
@@ -538,7 +548,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         syncRemoteHosts: true,
       })) as V1DelegationLeaseActionResult;
       expect(globalSync.ok).toBe(true);
-      expect(remoteCmds.filter((c) => c.args[0] === "presence" && c.args[1] === "resting" && c.args.includes("--global"))).toHaveLength(2);
+      expect(remoteCmds.filter((c) => c.args[0] === "presence" && c.args[1] === "resting" && c.args.includes("--global"))).toHaveLength(3);
 
       // F5: Remote reviewDecision inspects executed/manualRequired before res.ok (real CLI envelope for manual rollback vs executed Git rollback)
       const manualRes = await reviewRemoteDelegationDecision("HasRepo", "dec-manual", "rollback", {

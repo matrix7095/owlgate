@@ -1503,10 +1503,33 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
       if (req?.syncRemoteHosts) {
         const discoveredHosts = await discoverHostEntries(false).catch(() => []);
-        const primaryRepoName = scopeType === "repo"
-          ? (resolveLocalRepoSlug(req.repoRoot)?.split("/").pop()?.toLowerCase()
-            || (req.repoRoot ? req.repoRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? null : null))
-          : null;
+        const isVerifiedSlug = (s: string | null | undefined): s is string =>
+          typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim());
+        const normalizeSlug = (s: string): string => s.trim().toLowerCase();
+        const resolvePrimaryRepoSlug = async (): Promise<string | null> => {
+          if (scopeType !== "repo") return null;
+          if (isVerifiedSlug(primary.lease?.repo)) return primary.lease!.repo!.trim();
+          const parsedPrimary = parseHostKey(targetHost);
+          if (parsedPrimary.kind === "local") {
+            const localSlug = resolveLocalRepoSlug(req.repoRoot);
+            return isVerifiedSlug(localSlug) ? localSlug.trim() : null;
+          }
+          if (req.repoRoot) {
+            const stRes = await defaultRunRemote(effectiveRemoteOps)(parsedPrimary.envName, ["status", "--repo-root", req.repoRoot]).catch(() => null);
+            const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
+            if (isVerifiedSlug(rawSlug)) return rawSlug.trim();
+          }
+          return null;
+        };
+        const resolveRemoteRepoSlug = async (envName: string, repoPath: string, cachedSnap: V1PanelSnapshot | null): Promise<string | null> => {
+          const normPath = normalizeWorktreePath(repoPath);
+          const fromPipe = cachedSnap?.pipelines.find((p) => normalizeWorktreePath(p.worktreePath) === normPath)?.repo;
+          if (isVerifiedSlug(fromPipe)) return fromPipe.trim();
+          const stRes = await defaultRunRemote(effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
+          const rawSlug = stRes?.ok && typeof stRes.output?.data?.["repo"] === "string" ? stRes.output.data["repo"] : null;
+          return isVerifiedSlug(rawSlug) ? rawSlug.trim() : null;
+        };
+        const primaryRepoSlug = await resolvePrimaryRepoSlug();
         const seenRemoteLower = new Set<string>([toHostKey(targetHost).toLowerCase()]);
         const allRemoteHostIds: string[] = [];
         for (const rawHk of [
@@ -1524,8 +1547,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
           let remoteRepoRoot: string | null = null;
           if (scopeType === "repo") {
-            if (!primaryRepoName) {
-              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "无法识别当前仓库名称，已跳过（仓库级租约不会自动放大为全局）" });
+            if (!primaryRepoSlug) {
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "源仓库缺少可验证的 owner/repo 身份，已跳过远端同步（仅当前仓库租约不会按目录名猜测或放大为全局）" });
               continue;
             }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
@@ -1533,19 +1556,23 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             if (remoteRepos.length === 0 && parsedRemote.kind === "paired") {
               remoteRepos = (await effectiveRemoteOps.listRepos?.(parsedRemote.envName).catch(() => []) ?? []).map((r) => ({ path: r.path, name: r.name }));
             }
-            const matches = remoteRepos.filter((r) => {
-              const rName = r.name.trim().toLowerCase();
-              const rLeaf = r.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
-              return rName === primaryRepoName || rLeaf === primaryRepoName;
-            });
+            const matches: string[] = [];
+            if (parsedRemote.kind === "paired") {
+              await ensurePairedHostIdentity(parsedRemote);
+              const wantSlug = normalizeSlug(primaryRepoSlug);
+              for (const r of remoteRepos) {
+                const slug = await resolveRemoteRepoSlug(parsedRemote.envName, r.path, existingSnap);
+                if (slug && normalizeSlug(slug) === wantSlug) matches.push(r.path);
+              }
+            }
             if (matches.length !== 1) {
               const detail = matches.length === 0
-                ? `远端主机 ${lbl} 未找到仓库 ${primaryRepoName}，已跳过（仅当前仓库租约不会放大为全局）`
-                : `远端主机 ${lbl} 存在多个同名仓库 ${primaryRepoName}，无法唯一识别，已跳过`;
+                ? `远端主机 ${lbl} 未验证到匹配仓库 ${primaryRepoSlug}，已跳过（仅当前仓库租约不会按目录名猜测或放大为全局）`
+                : `远端主机 ${lbl} 存在多个匹配仓库 ${primaryRepoSlug}，无法唯一识别，已跳过`;
               skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
               continue;
             }
-            remoteRepoRoot = matches[0]!.path;
+            remoteRepoRoot = matches[0]!;
           }
           const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null);
           if (!synced.ok && !("unsupported" in synced && synced.unsupported)) {

@@ -338,14 +338,13 @@ export function loadTrustedBaselineL2Rules(): L2RuleSet {
   throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
 }
 
+export const isDelegationRelaxationOnlyError = (issues: readonly PolicyFieldIssue[]): boolean =>
+  issues.length > 0 && issues.every((i) => i.path === "/delegation" && i.keyword === "gate_relaxation");
+
 export function loadBundledL2Rules(repoRoot?: string): L2RuleSet {
   const baseline = loadTrustedBaselineL2Rules();
   if (!repoRoot) return baseline;
   const repoRules = join(repoRoot, "policy", "l2-rules.yaml");
   if (!existsSync(repoRules)) return baseline;
-  try {
-    return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
-  } catch {
-    return baseline;
-  }
+  return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
 }

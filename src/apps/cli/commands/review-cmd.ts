@@ -151,7 +151,13 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha), changedPaths = changedFiles.map((f) => f.path);
     const changedPathSet = new Set(changedPaths.map(normPath).filter((p): p is string => Boolean(p)));
     const glob = new PicomatchGlobMatcher(), policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha, undefined, envOpt);
-    const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, loadBundledL2Rules(repoRoot), glob);
+    let l2Rules: ReturnType<typeof loadBundledL2Rules>;
+    try {
+      l2Rules = loadBundledL2Rules(repoRoot);
+    } catch (err) {
+      return errorOutput("review", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+    }
+    const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
     const available = await listAvailableModels(orca), explicitFrom = stringFlag(args.flags, "from");
     const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
     const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
