@@ -20685,22 +20685,38 @@ var createTrackedSubprocessTerminal = (opts) => trackCreate((async () => {
 })());
 async function pollSubprocessTerminal(opts) {
   let pollAttempt = 0;
+  let consecutiveReadTimeouts = 0;
+  let lastHasCursors = false;
   let truncated = false;
   while (true) {
     opts.checkAborted?.();
+    const remainingMs = opts.deadline - Date.now();
+    if (remainingMs <= 0) return { done: false, hasCursors: lastHasCursors, truncated };
+    const readTimeoutMs = Math.min(12e3, Math.max(2e3, remainingMs));
     const tRead = Date.now();
     let readRes;
     try {
-      readRes = await opts.runJson(opts.orcaBin, subTermArgs("read", opts.envName, opts.handle, ...opts.state.cursor !== null ? ["--cursor", String(opts.state.cursor)] : [], "--limit", "2000"), 8e3);
+      readRes = await opts.runJson(opts.orcaBin, subTermArgs("read", opts.envName, opts.handle, ...opts.state.cursor !== null ? ["--cursor", String(opts.state.cursor)] : [], "--limit", "2000"), readTimeoutMs);
+    } catch (err) {
+      opts.checkAborted?.();
+      if (isExecTimeoutError(err) && consecutiveReadTimeouts < 2 && Date.now() < opts.deadline) {
+        consecutiveReadTimeouts += 1;
+        const retryWaitMs = Math.min(opts.sleepStep(pollAttempt++), Math.max(0, opts.deadline - Date.now()));
+        if (retryWaitMs > 0) await sleep(retryWaitMs);
+        continue;
+      }
+      throw err;
     } finally {
       opts.onRead?.(Date.now() - tRead);
     }
+    consecutiveReadTimeouts = 0;
     opts.checkAborted?.();
     if (readRes?.ok === false) throw new Error("terminal read failed");
     const term = readRes?.result?.terminal;
     const tail = term?.tail ?? [];
     const [nextCur, oldestCur, latestCur] = [parseTerminalCursor(term?.nextCursor), parseTerminalCursor(term?.oldestCursor), parseTerminalCursor(term?.latestCursor)];
     const hasCursors = nextCur !== null;
+    lastHasCursors = hasCursors;
     if (opts.state.cursor === opts.rewindInitialCursor && !opts.state.rewound && term?.limited && oldestCur !== null && (opts.rewindInitialCursor === null || oldestCur > 0) && Date.now() < opts.deadline) {
       if (opts.rewindInitialCursor === 0 && oldestCur > 0) truncated = true;
       opts.state.rewound = true;
@@ -20718,6 +20734,9 @@ async function pollSubprocessTerminal(opts) {
     for (let i = 0; i < sliceCount && opts.accumulated.length < MAX_TERMINAL_LINES; i += 1) opts.accumulated.push(tail[i]);
     if (hasCursors) opts.state.cursor = nextCur;
     if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
+    if (term?.status === "exited" && !term?.limited && tail.length === 0 && (latestCur === null || opts.state.cursor === latestCur)) {
+      throw new Error("\u8FDC\u7AEF\u540C\u6B65\u7EC8\u7AEF\u5DF2\u9000\u51FA");
+    }
     if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) continue;
     if (opts.pollIntervalMs <= 0) return { done: false, hasCursors, truncated };
@@ -20806,7 +20825,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
           pollState.cursor = envSyncTerminals.get(envName).cursor;
           if (pollState.cursor === null) {
             ctx.addSpawn();
-            const p = await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), 8e3);
+            const p = await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), 12e3);
             if (p?.ok === false) throw new Error("probe");
             pollState.cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
           }
@@ -20850,7 +20869,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
         } catch (err) {
           envWorktreeCache.delete(envName);
           envProjectSetupsCache.delete(envName);
-          return { ok: false, fallback: false, error: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${err instanceof Error ? err.message : String(err)}` };
+          return { ok: false, fallback: false, error: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${extractExecErrorDetail(err)}` };
         } finally {
           ctx.setStageMs(Date.now() - tCreate);
         }
@@ -20870,6 +20889,9 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
             deadline: Date.now() + opts.timeoutMs,
             pollIntervalMs: opts.pollIntervalMs,
             sleepStep: (a) => a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs,
+            checkAborted: () => {
+              if (ctx.isAborted()) throw new Error("\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002");
+            },
             onRead: (ms) => {
               ctx.addSpawn();
               ctx.addRead(ms);
@@ -20877,7 +20899,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
           });
           return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
         } catch (err) {
-          return { ok: false, fallback: false, error: err instanceof Error ? err.message : String(err) };
+          return { ok: false, fallback: false, error: extractExecErrorDetail(err) };
         }
       },
       saveReusable: (handle) => {
@@ -21008,11 +21030,16 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
       poll: async (terminalId, reusable) => {
         const deadline = Date.now() + opts.timeoutMs;
         let pollAttempt = 0;
+        let consecutiveReadTimeouts = 0;
+        let lastLines = [], lastTruncated = false;
         while (true) {
+          if (ctx.isAborted()) return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002" };
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           const tRead = Date.now();
           let res;
           try {
-            res = await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2e3 }), Math.min(8e3, Math.max(1e3, deadline - Date.now())), "terminal.read");
+            res = await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2e3 }), Math.min(12e3, Math.max(1e3, remainingMs)), "terminal.read");
           } catch (err) {
             ctx.addRead(Date.now() - tRead);
             const retryAfterMs = extractRateLimitRetryAfterMs(err);
@@ -21020,10 +21047,20 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
               await sleep(Math.min(retryAfterMs, Math.max(50, deadline - Date.now())));
               continue;
             }
+            const isReadTimeout = err instanceof Error && (err.message.startsWith("terminal.read timed out") || isExecTimeoutError(err));
+            if (isReadTimeout && consecutiveReadTimeouts < 2 && Date.now() < deadline && !ctx.isAborted()) {
+              consecutiveReadTimeouts += 1;
+              const retryWaitMs = Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs, Math.max(0, deadline - Date.now()));
+              if (retryWaitMs > 0) await sleep(retryWaitMs);
+              pollAttempt += 1;
+              continue;
+            }
             return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read \u5931\u8D25: ${extractExecErrorDetail(err)}` };
           }
+          consecutiveReadTimeouts = 0;
           ctx.addRead(Date.now() - tRead);
-          const [lastLines, lastTruncated] = [Array.isArray(res?.lines) ? res.lines : [], Boolean(res?.truncated)];
+          lastLines = Array.isArray(res?.lines) ? res.lines : [];
+          lastTruncated = Boolean(res?.truncated);
           const done = opts.isDone(lastLines);
           if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
           if (ctx.isAborted()) return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002" };
@@ -23118,12 +23155,13 @@ var DIAG_COPY_MAX_CHARS = 256e3;
 var MODEL_TTL_MS = 6e5;
 var GUIDANCE_TTL_MS = 6e5;
 var QUOTA_TTL_MS = 12e4;
+var POLICY_TEST_TTL_MS = 3e4;
 var AGENT_DEBOUNCE_MS = 500;
 var WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200;
 var DIAG_FLUSH_MS = 1e3;
 var REMOTE_BG_STATUS_COOLDOWN_MS = 5e3;
 var MAX_LIVE_TERMINAL_ENTRIES = 200;
-var FAIL_COOLDOWN_MS = 6e4;
+var FAIL_COOLDOWN_MS = 1e4;
 var MAX_FAIL_BACKOFF_MS = 3e5;
 var REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"];
 var LOCAL_AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
@@ -23363,6 +23401,9 @@ function createPluginWorker(deps = {}) {
     const goodHostSnap = /* @__PURE__ */ new Map(), goodRepoSnap = /* @__PURE__ */ new Map();
     const lastScopedPolicyByHostRepo = /* @__PURE__ */ new Map();
     const inFlightSnapshot = /* @__PURE__ */ new Map(), inFlightModels = /* @__PURE__ */ new Map(), inFlightGuidance = /* @__PURE__ */ new Map();
+    const inFlightPolicyTest = /* @__PURE__ */ new Map();
+    const policyTestCache = /* @__PURE__ */ new Map();
+    const policyTestCacheGenByHost = /* @__PURE__ */ new Map();
     const hostFetchSeq = /* @__PURE__ */ new Map(), hostPlatformById = /* @__PURE__ */ new Map(), execDiagSeqByHost = /* @__PURE__ */ new Map();
     const hostBackoff = /* @__PURE__ */ new Map();
     const persistChains = /* @__PURE__ */ new Map();
@@ -23668,8 +23709,23 @@ function createPluginWorker(deps = {}) {
       return [...out];
     };
     const isRepoFamilyWriteInFlight = (hostId, repoRoot, extraRepos) => Boolean(configWriteLanes.get(`${hostId}\0global\0`)?.inFlight) || relatedRepoRootsFor(hostId, repoRoot, extraRepos).some((p) => Boolean(configWriteLanes.get(`${hostId}\0repo\0${p}`)?.inFlight));
+    const policyTestCacheKey = (hostId, repoRoot) => `${hostId}\0${normRepoPathKey(repoRoot) || repoRoot}`;
+    const invalidatePolicyTestCache = (hostId, repoRoot) => {
+      policyTestCacheGenByHost.set(hostId, (policyTestCacheGenByHost.get(hostId) ?? 0) + 1);
+      if (repoRoot) {
+        for (const p of relatedRepoRootsFor(hostId, repoRoot)) {
+          policyTestCache.delete(policyTestCacheKey(hostId, p));
+        }
+        return;
+      }
+      const prefix = `${hostId}\0`;
+      for (const k of [...policyTestCache.keys()]) {
+        if (k.startsWith(prefix)) policyTestCache.delete(k);
+      }
+    };
     const invalidateRelatedRepoPolicyCaches = (hostId, targetRepoRoot, keepExact = false) => {
       if (!targetRepoRoot) return;
+      invalidatePolicyTestCache(hostId, targetRepoRoot);
       for (const p of relatedRepoRootsFor(hostId, targetRepoRoot)) {
         if (keepExact && p === targetRepoRoot) continue;
         goodRepoSnap.delete(`${hostId}\0${p}`);
@@ -24008,6 +24064,7 @@ function createPluginWorker(deps = {}) {
     };
     const buildSnapshotForHost = async (req) => {
       const targetHost = setActiveHost(req.hostId, req.repoRoot);
+      if (req.force) invalidatePolicyTestCache(targetHost);
       if (!cacheHydrated) await ensureCacheHydrated();
       const parsed = parseHostKey(targetHost), effectiveRepo = req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
       const dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
@@ -24243,6 +24300,7 @@ function createPluginWorker(deps = {}) {
       while (configWriteLanes.get(key)?.inFlight && configWriteLanes.get(key)?.idlePromise) await configWriteLanes.get(key).idlePromise;
     };
     const invalidateHostRepoPolicyCaches = (hostId, exceptRepoRoot) => {
+      invalidatePolicyTestCache(hostId);
       const prefix = `${hostId}\0`, keepKey = exceptRepoRoot ? `${prefix}${exceptRepoRoot}` : null, globalKey = `${prefix}${GLOBAL_SCOPE_KEY}`;
       for (const k of [...goodRepoSnap.keys()]) if (k.startsWith(prefix) && k !== keepKey) goodRepoSnap.delete(k);
       let deleted = false;
@@ -25027,6 +25085,7 @@ function createPluginWorker(deps = {}) {
       if (!force && cached && isFresh(cached.atMs, QUOTA_TTL_MS)) {
         return { ok: true, hostId: targetHost, agents: cached.agents, ...cached.installedAgents ? { installedAgents: cached.installedAgents } : {}, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true };
       }
+      if (force) invalidatePolicyTestCache(targetHost);
       const parsed = parseHostKey(targetHost);
       return dedupeInFlight(inFlightQuotas, targetHost, force, async () => {
         if (parsed.kind === "local") {
@@ -25275,32 +25334,52 @@ function createPluginWorker(deps = {}) {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
       const repoRoot = req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
       if (!repoRoot) return { ok: false, error: "\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002" };
-      if (parsed.kind === "paired") {
-        await ensurePairedHostIdentity(parsed);
-        return runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
-      }
-      const cached = modelCacheByHost.get("local");
-      const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs ? cached.models : void 0;
-      return runV1PolicyTest(repoRoot, {
-        ...freshModels ? { availableModels: freshModels } : {},
-        listModels: async () => {
-          const res = await listModelsFn(null);
-          storeModelCache("local", res);
-          return res.models;
-        },
-        listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
-        listWorktreeAgents: async () => {
-          const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
-          if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
-            try {
-              const raw = await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {});
-              const mapped = (raw?.agents ?? []).filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot)).map((a) => ({ agent: a.agent.trim(), ...a.state ? { state: a.state } : {} }));
-              if (mapped.length > 0) return mapped;
-            } catch {
-            }
-          }
-          return listWorktreeAgentsAsync(`path:${repoRoot}`);
+      const force = Boolean(req?.force);
+      const cacheKey = policyTestCacheKey(targetHost, repoRoot);
+      if (!force) {
+        const cachedEntry = policyTestCache.get(cacheKey);
+        if (cachedEntry && cachedEntry.result.ok && isFresh(cachedEntry.atMs, POLICY_TEST_TTL_MS)) {
+          return cachedEntry.result;
         }
+      } else {
+        policyTestCache.delete(cacheKey);
+        policyTestCacheGenByHost.set(targetHost, (policyTestCacheGenByHost.get(targetHost) ?? 0) + 1);
+      }
+      return dedupeInFlight(inFlightPolicyTest, cacheKey, force, async () => {
+        const startGen = policyTestCacheGenByHost.get(targetHost) ?? 0;
+        let res;
+        if (parsed.kind === "paired") {
+          await ensurePairedHostIdentity(parsed);
+          res = await runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
+        } else {
+          const cached = modelCacheByHost.get("local");
+          const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs ? cached.models : void 0;
+          res = await runV1PolicyTest(repoRoot, {
+            ...freshModels ? { availableModels: freshModels } : {},
+            listModels: async () => {
+              const r = await listModelsFn(null);
+              storeModelCache("local", r);
+              return r.models;
+            },
+            listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
+            listWorktreeAgents: async () => {
+              const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
+              if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
+                try {
+                  const raw = await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {});
+                  const mapped = (raw?.agents ?? []).filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot)).map((a) => ({ agent: a.agent.trim(), ...a.state ? { state: a.state } : {} }));
+                  if (mapped.length > 0) return mapped;
+                } catch {
+                }
+              }
+              return listWorktreeAgentsAsync(`path:${repoRoot}`);
+            }
+          });
+        }
+        if (res.ok && (policyTestCacheGenByHost.get(targetHost) ?? 0) === startGen) {
+          policyTestCache.set(cacheKey, { atMs: nowFn(), result: res });
+        }
+        return res;
       });
     });
     const setLiveTerminal = (hostId, sessionId, terminalId, workspaceId) => {

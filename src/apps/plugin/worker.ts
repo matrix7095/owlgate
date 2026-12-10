@@ -52,9 +52,9 @@ const STORAGE = {
 } as const;
 const GLOBAL_SCOPE_KEY = "__global__";
 const MAX_PERSISTED_HOSTS = 12, MAX_SCOPED_REPOS = 10, MAX_PERSISTED_PIPELINES = 50, DIAG_COPY_MAX_CHARS = 256_000;
-const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1_000, REMOTE_BG_STATUS_COOLDOWN_MS = 5_000;
+const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, POLICY_TEST_TTL_MS = 30_000, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1_000, REMOTE_BG_STATUS_COOLDOWN_MS = 5_000;
 const MAX_LIVE_TERMINAL_ENTRIES = 200;
-const FAIL_COOLDOWN_MS = 60_000, MAX_FAIL_BACKOFF_MS = 300_000;
+const FAIL_COOLDOWN_MS = 10_000, MAX_FAIL_BACKOFF_MS = 300_000;
 const REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
 const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 const activeWorkerCleanups = new Set<() => Promise<void> | void>();
@@ -314,6 +314,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const goodHostSnap = new Map<string, GoodSnapEntry>(), goodRepoSnap = new Map<string, GoodSnapEntry>();
     const lastScopedPolicyByHostRepo = new Map<string, CachedScopedPolicy>();
     const inFlightSnapshot = new Map<string, Promise<V1PanelSnapshot>>(), inFlightModels = new Map<string, Promise<V1ModelsListResponse>>(), inFlightGuidance = new Map<string, Promise<V1GuidanceStatusResponse>>();
+    const inFlightPolicyTest = new Map<string, Promise<PolicyTestView>>();
+    const policyTestCache = new Map<string, { readonly atMs: number; readonly result: PolicyTestView }>();
+    const policyTestCacheGenByHost = new Map<string, number>();
     const hostFetchSeq = new Map<string, number>(), hostPlatformById = new Map<string, string>(), execDiagSeqByHost = new Map<string, number>();
     const hostBackoff = new Map<string, { consecutiveFailures: number; nextRetryAtMs: number; lastError: string; reachableOutdatedCli?: boolean }>();
     const persistChains = new Map<string, Promise<void>>();
@@ -610,8 +613,25 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       Boolean(configWriteLanes.get(`${hostId}\0global\0`)?.inFlight) ||
       relatedRepoRootsFor(hostId, repoRoot, extraRepos).some((p) => Boolean(configWriteLanes.get(`${hostId}\0repo\0${p}`)?.inFlight));
 
+    const policyTestCacheKey = (hostId: string, repoRoot: string): string => `${hostId}\0${normRepoPathKey(repoRoot) || repoRoot}`;
+
+    const invalidatePolicyTestCache = (hostId: string, repoRoot?: string | null): void => {
+      policyTestCacheGenByHost.set(hostId, (policyTestCacheGenByHost.get(hostId) ?? 0) + 1);
+      if (repoRoot) {
+        for (const p of relatedRepoRootsFor(hostId, repoRoot)) {
+          policyTestCache.delete(policyTestCacheKey(hostId, p));
+        }
+        return;
+      }
+      const prefix = `${hostId}\0`;
+      for (const k of [...policyTestCache.keys()]) {
+        if (k.startsWith(prefix)) policyTestCache.delete(k);
+      }
+    };
+
     const invalidateRelatedRepoPolicyCaches = (hostId: string, targetRepoRoot: string | null | undefined, keepExact = false): void => {
       if (!targetRepoRoot) return;
+      invalidatePolicyTestCache(hostId, targetRepoRoot);
       for (const p of relatedRepoRootsFor(hostId, targetRepoRoot)) {
         if (keepExact && p === targetRepoRoot) continue;
         goodRepoSnap.delete(`${hostId}\0${p}`);
@@ -943,6 +963,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     const buildSnapshotForHost = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number }): Promise<V1PanelSnapshot> => {
       const targetHost = setActiveHost(req.hostId, req.repoRoot);
+      if (req.force) invalidatePolicyTestCache(targetHost);
       if (!cacheHydrated) await ensureCacheHydrated();
       const parsed = parseHostKey(targetHost), effectiveRepo = req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
       const dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
@@ -1175,6 +1196,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const waitConfigLaneIdle = async (key: string) => { while (configWriteLanes.get(key)?.inFlight && configWriteLanes.get(key)?.idlePromise) await configWriteLanes.get(key)!.idlePromise; };
 
     const invalidateHostRepoPolicyCaches = (hostId: string, exceptRepoRoot?: string | null): void => {
+      invalidatePolicyTestCache(hostId);
       const prefix = `${hostId}\0`, keepKey = exceptRepoRoot ? `${prefix}${exceptRepoRoot}` : null, globalKey = `${prefix}${GLOBAL_SCOPE_KEY}`;
       for (const k of [...goodRepoSnap.keys()]) if (k.startsWith(prefix) && k !== keepKey) goodRepoSnap.delete(k);
       let deleted = false;
@@ -1993,6 +2015,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (!force && cached && isFresh(cached.atMs, QUOTA_TTL_MS)) {
         return { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.installedAgents ? { installedAgents: cached.installedAgents } : {}), ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true };
       }
+      if (force) invalidatePolicyTestCache(targetHost);
       const parsed = parseHostKey(targetHost);
       return dedupeInFlight(inFlightQuotas, targetHost, force, async () => {
         if (parsed.kind === "local") {
@@ -2232,30 +2255,53 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
     });
 
-    on<{ readonly hostId?: string; readonly repoRoot?: string }, PolicyTestView>("v1.policyTest", async (req) => {
+    on<{ readonly hostId?: string; readonly repoRoot?: string; readonly force?: boolean }, PolicyTestView>("v1.policyTest", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
       const repoRoot = req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
       if (!repoRoot) return { ok: false, error: "当前没有打开的仓库工作区。" };
-      if (parsed.kind === "paired") { await ensurePairedHostIdentity(parsed); return runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps); }
-      const cached = modelCacheByHost.get("local");
-      const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs ? cached.models : undefined;
-      return runV1PolicyTest(repoRoot, {
-        ...(freshModels ? { availableModels: freshModels } : {}),
-        listModels: async () => { const res = await listModelsFn(null); storeModelCache("local", res); return res.models; },
-        listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
-        listWorktreeAgents: async () => {
-          const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
-          if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
-            try {
-              const raw = (await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {})) as { readonly agents?: ReadonlyArray<{ readonly agent?: string | null; readonly state?: string; readonly workspaceId?: string; readonly worktreePath?: string }> } | null;
-              const mapped = (raw?.agents ?? [])
-                .filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot))
-                .map((a) => ({ agent: a.agent!.trim(), ...(a.state ? { state: a.state } : {}) }));
-              if (mapped.length > 0) return mapped;
-            } catch {}
-          }
-          return listWorktreeAgentsAsync(`path:${repoRoot}`);
-        },
+      const force = Boolean(req?.force);
+      const cacheKey = policyTestCacheKey(targetHost, repoRoot);
+      if (!force) {
+        const cachedEntry = policyTestCache.get(cacheKey);
+        if (cachedEntry && cachedEntry.result.ok && isFresh(cachedEntry.atMs, POLICY_TEST_TTL_MS)) {
+          return cachedEntry.result;
+        }
+      } else {
+        policyTestCache.delete(cacheKey);
+        policyTestCacheGenByHost.set(targetHost, (policyTestCacheGenByHost.get(targetHost) ?? 0) + 1);
+      }
+      return dedupeInFlight(inFlightPolicyTest, cacheKey, force, async () => {
+        const startGen = policyTestCacheGenByHost.get(targetHost) ?? 0;
+        let res: PolicyTestView;
+        if (parsed.kind === "paired") {
+          await ensurePairedHostIdentity(parsed);
+          res = await runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
+        } else {
+          const cached = modelCacheByHost.get("local");
+          const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs ? cached.models : undefined;
+          res = await runV1PolicyTest(repoRoot, {
+            ...(freshModels ? { availableModels: freshModels } : {}),
+            listModels: async () => { const r = await listModelsFn(null); storeModelCache("local", r); return r.models; },
+            listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
+            listWorktreeAgents: async () => {
+              const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
+              if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
+                try {
+                  const raw = (await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {})) as { readonly agents?: ReadonlyArray<{ readonly agent?: string | null; readonly state?: string; readonly workspaceId?: string; readonly worktreePath?: string }> } | null;
+                  const mapped = (raw?.agents ?? [])
+                    .filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot))
+                    .map((a) => ({ agent: a.agent!.trim(), ...(a.state ? { state: a.state } : {}) }));
+                  if (mapped.length > 0) return mapped;
+                } catch {}
+              }
+              return listWorktreeAgentsAsync(`path:${repoRoot}`);
+            },
+          });
+        }
+        if (res.ok && (policyTestCacheGenByHost.get(targetHost) ?? 0) === startGen) {
+          policyTestCache.set(cacheKey, { atMs: nowFn(), result: res });
+        }
+        return res;
       });
     });
 

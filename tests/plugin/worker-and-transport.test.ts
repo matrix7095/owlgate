@@ -52,6 +52,7 @@ import {
   wrapWindowsHostApiCommand,
   type HostApiBridge,
   type RemoteExecDiag,
+  type RunOrcaJsonFn,
 } from "../../src/apps/plugin/orca-env.js";
 import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, installRemoteCli, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
 import {
@@ -1435,22 +1436,36 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(failed1.hostError).toContain("remote timeout");
       expect(failed1.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
 
-      nowMs += 30_000;
+      nowMs += 5_000;
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
       expect(statusCalls).toBe(2);
 
-      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate", force: true });
+      nowMs += 6_000;
+      shouldFail = false;
+      const selfHealed = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" })) as { dataStale?: boolean };
       expect(statusCalls).toBe(3);
+      expect(selfHealed.dataStale).toBe(false);
+
+      shouldFail = true;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      expect(statusCalls).toBe(4);
+
+      nowMs += 5_000;
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
+      expect(statusCalls).toBe(4);
+
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate", force: true });
+      expect(statusCalls).toBe(5);
       expect(discoverForceFlags.every((f) => f === false)).toBe(true);
 
-      nowMs += 90_000;
+      nowMs += 15_000;
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
-      expect(statusCalls).toBe(3);
+      expect(statusCalls).toBe(5);
 
-      nowMs += 35_000;
+      nowMs += 6_000;
       shouldFail = false;
       const recovered = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" })) as { dataStale?: boolean };
-      expect(statusCalls).toBe(4);
+      expect(statusCalls).toBe(6);
       expect(recovered.dataStale).toBe(false);
 
       await fake.handlers.get("v1.models.list")!({ hostId: "local" });
@@ -1461,7 +1476,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       shouldFail = true;
       const neverOk1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
       expect(neverOk1.lastSuccessAt).toBeNull();
-      nowMs += 10_000;
+      nowMs += 5_000;
       const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
       expect(neverOkCooldown.lastSuccessAt).toBeNull();
 
@@ -8808,6 +8823,316 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(primaryAfterUnset.policy.review.max_rounds).toBe(3);
       }
     } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries transient terminal read timeouts without destroying sync terminal, sanitizes exhausted timeout errors, and fast-fails exited terminals", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const makeGzPayload = (nonce: string, n: number) => {
+      const sfx = nonce ? `:${nonce}` : "";
+      const json = JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { n, pipelines: [] } });
+      const b64 = gzipSync(Buffer.from(json, "utf8")).toString("base64");
+      return [`@@OG-BEGIN-GZB64${sfx}`, b64, `@@OG-END${sfx} 0`];
+    };
+    const makeExecTimeoutErr = () =>
+      Object.assign(
+        new Error("Command failed: /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents terminal read --environment Gcp --terminal term-1 --cursor 0 --limit 2000 --json"),
+        { killed: true, signal: "SIGTERM", stdout: "", stderr: "" },
+      );
+
+    try {
+      const readTimeoutsPassed: number[] = [];
+      let creates = 0, sends = 0, closes = 0, readAttempt = 0, cursor = 0, lastNonce = "";
+      let failRemainingReads = 1;
+      const runTransient: RunOrcaJsonFn = async (_bin, args, timeoutMs) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/repo" }] } };
+        if (args[0] === "terminal" && args[1] === "create") {
+          creates += 1;
+          cursor = 0;
+          const raw = args[args.indexOf("--command") + 1] ?? "";
+          lastNonce = /-END:([0-9a-f]+)/.exec(raw)?.[1] ?? "";
+          return { ok: true, result: { terminal: { handle: `term-retry-${creates}` } } };
+        }
+        if (args[0] === "terminal" && args[1] === "send") {
+          sends += 1;
+          const raw = args[args.indexOf("--text") + 1] ?? "";
+          lastNonce = /-END:([0-9a-f]+)/.exec(raw)?.[1] ?? "";
+          return { ok: true };
+        }
+        if (args[0] === "terminal" && args[1] === "close") {
+          closes += 1;
+          return { ok: true };
+        }
+        if (args[0] === "terminal" && args[1] === "read") {
+          readAttempt += 1;
+          readTimeoutsPassed.push(timeoutMs);
+          if (failRemainingReads > 0) {
+            failRemainingReads -= 1;
+            throw makeExecTimeoutErr();
+          }
+          cursor += 3;
+          return { ok: true, result: { terminal: { tail: makeGzPayload(lastNonce, readAttempt), nextCursor: cursor, latestCursor: cursor, oldestCursor: 0 } } };
+        }
+        return { ok: true };
+      };
+
+      const recovered = await runCliOnPairedEnv("GcpRetry", ["status"], { runJson: runTransient, pollIntervalMs: 5, timeoutMs: 20_000, sweepOrphans: false });
+      expect(recovered.ok).toBe(true);
+      expect(creates).toBe(1);
+      expect(closes).toBe(0);
+      expect(readAttempt).toBe(2);
+      expect(readTimeoutsPassed[0]).toBe(12_000);
+
+      // Next command reuses the surviving terminal via send mode
+      const reused = await runCliOnPairedEnv("GcpRetry", ["status"], { runJson: runTransient, pollIntervalMs: 5, timeoutMs: 20_000, sweepOrphans: false });
+      expect(reused.ok).toBe(true);
+      expect(creates).toBe(1);
+      expect(sends).toBe(1);
+      expect(closes).toBe(0);
+
+      // Exceeding retry limit (3 consecutive timeouts) returns sanitized message and closes reused terminal
+      failRemainingReads = 5;
+      const exhausted = await runCliOnPairedEnv("GcpRetry", ["status"], { runJson: runTransient, pollIntervalMs: 5, timeoutMs: 20_000, sweepOrphans: false });
+      expect(exhausted.ok).toBe(false);
+      expect(exhausted.error).toContain("命令执行超时");
+      expect(exhausted.error).not.toContain("Command failed: /Applications/Orca.app/");
+      expect(closes).toBe(1);
+
+      // Exited terminal with no unread tail fast-fails without waiting for full timeoutMs
+      let exitedReads = 0;
+      const runExited: RunOrcaJsonFn = async (_bin, args) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-e", path: "/remote/repo" }] } };
+        if (args[0] === "terminal" && args[1] === "create") return { ok: true, result: { terminal: { handle: "term-exited-1" } } };
+        if (args[0] === "terminal" && args[1] === "read") {
+          exitedReads += 1;
+          return { ok: true, result: { terminal: { status: "exited", tail: [], limited: false, nextCursor: 0, latestCursor: 0, oldestCursor: 0 } } };
+        }
+        return { ok: true };
+      };
+      const t0 = Date.now();
+      const exitedRes = await runCliOnPairedEnv("GcpExited", ["status"], { runJson: runExited, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
+      const elapsedMs = Date.now() - t0;
+      expect(exitedRes.ok).toBe(false);
+      expect(exitedRes.error).toContain("远端同步终端已退出");
+      expect(exitedReads).toBe(1);
+      expect(elapsedMs).toBeLessThan(2_000);
+
+      // Host API path also retries transient terminal.read timeout without recreating terminal
+      let hostCreates = 0, hostReads = 0, hostNonce = "";
+      const hostApiRetry: HostApiBridge = {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "workspace.list") return { workspaces: [{ id: "ws-hr", path: "/remote/repo", hostId: "env:HostApiRetry" }] };
+          if (method === "terminal.create") {
+            hostCreates += 1;
+            return { terminalId: `ht-${hostCreates}` };
+          }
+          if (method === "terminal.sendText") {
+            const raw = String(params?.["text"] ?? "");
+            hostNonce = /-END:([0-9a-f]+)/.exec(raw)?.[1] ?? "";
+            return { accepted: true };
+          }
+          if (method === "terminal.read") {
+            hostReads += 1;
+            if (hostReads === 1) throw new Error("terminal.read timed out after 12000ms");
+            return { lines: makeGzPayload(hostNonce, hostReads), truncated: false };
+          }
+          if (method === "terminal.close") return { closed: true };
+          return null;
+        },
+      };
+      const hostRecovered = await runCliOnPairedEnv("HostApiRetry", ["status"], { hostApi: hostApiRetry, pollIntervalMs: 5, timeoutMs: 20_000 });
+      expect(hostRecovered.ok).toBe(true);
+      expect(hostCreates).toBe(1);
+      expect(hostReads).toBe(2);
+    } finally {
+      clearOrcaEnvCaches();
+      await clearSyncTerminals({ close: false });
+    }
+  });
+
+  it("dedupes concurrent v1.policyTest, caches successful results for 30s, skips caching failures, and invalidates on mutations and force refreshes", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-policy-test-cache-"));
+    try {
+      let nowMs = Date.parse("2026-12-10T10:00:00.000Z");
+      let policyTestCalls = 0;
+      let nextPolicyTestOk = true;
+      let releaseFirstPolicyTest: (() => void) | null = null;
+      const fake = createFakeOrca({});
+
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "state.sqlite"),
+        now: () => nowMs,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:GcpCache", label: "GcpCache", kind: "environment", envName: "GcpCache" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/remote/repo", name: "repo", aliasPaths: ["/remote/wt/child"] }],
+          runRemote: async (_env, args) => {
+            if (args[0] === "policy" && args[1] === "test") {
+              policyTestCalls += 1;
+              const callNo = policyTestCalls;
+              if (callNo === 1 && releaseFirstPolicyTest === null) {
+                await new Promise<void>((r) => { releaseFirstPolicyTest = r; });
+              }
+              if (!nextPolicyTestOk) {
+                return { ok: false, output: null, error: "policy test transient error" };
+              }
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "policy",
+                  protocol_version: 1,
+                  data: { action: "review", reason: `call-${callNo}`, agent: "codex", model: "gpt-6.2-astra", effort: "high" },
+                },
+              };
+            }
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: { cliVersion: "1.11.0", pipelines: [] },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: {
+                    source: "repo",
+                    path: "/remote/repo/.owlgate/policy.yaml",
+                    policy: { version: 1, roles: { reviewer: [], oracle: [] }, cross_family: { reviewer: "any", oracle: "any" }, rules: [] },
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && (args[1] === "set" || args[1] === "unset")) {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: { ok: true, hash: `h-${nowMs}`, path: "/remote/repo/.owlgate/policy.yaml" },
+                },
+              };
+            }
+            if (args[0] === "quotas") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "quotas",
+                  protocol_version: 1,
+                  data: { agents: [], installedAgents: ["codex"], fetchedAt: new Date(nowMs).toISOString() },
+                },
+              };
+            }
+            return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+          },
+        },
+      })(fake.api);
+
+      // Hydrate repo alias mapping via initial snapshot
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
+
+      // 1. Concurrent dedupe for identical (hostId, repoRoot)
+      const p1 = fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
+      const p2 = fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
+      await new Promise((r) => setTimeout(r, 10));
+      releaseFirstPolicyTest!();
+      const [r1, r2] = (await Promise.all([p1, p2])) as [{ ok: boolean; reason?: string }, { ok: boolean; reason?: string }];
+      expect(r1.ok && r2.ok).toBe(true);
+      expect(r1.reason).toBe("call-1");
+      expect(r2.reason).toBe("call-1");
+      expect(policyTestCalls).toBe(1);
+
+      // 2. Within 30s TTL -> cache hit (including trailing-slash normalized key)
+      nowMs += 20_000;
+      const rCached = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo/" })) as { ok: boolean; reason?: string };
+      expect(rCached.ok).toBe(true);
+      expect(rCached.reason).toBe("call-1");
+      expect(policyTestCalls).toBe(1);
+
+      // 3. Past 30s TTL -> cache expired, re-executes
+      nowMs += 11_000;
+      const rExpired = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" })) as { ok: boolean; reason?: string };
+      expect(rExpired.ok).toBe(true);
+      expect(rExpired.reason).toBe("call-2");
+      expect(policyTestCalls).toBe(2);
+
+      // 4. Policy save invalidates cache (including sibling alias worktree)
+      await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/wt/child" });
+      expect(policyTestCalls).toBe(3);
+      await fake.handlers.get("v1.config.save")!({ hostId: "env:GcpCache", scope: "repo", repoRoot: "/remote/repo", patch: { review: { max_rounds: 6 } } });
+      const rAfterSavePrimary = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" })) as { ok: boolean; reason?: string };
+      const rAfterSaveAlias = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/wt/child" })) as { ok: boolean; reason?: string };
+      expect(rAfterSavePrimary.ok && rAfterSaveAlias.ok).toBe(true);
+      expect(policyTestCalls).toBe(5);
+
+      // 5. Policy unset invalidates cache
+      await fake.handlers.get("v1.config.unset")!({ hostId: "env:GcpCache", scope: "repo", repoRoot: "/remote/repo", keys: ["review.max_rounds"] });
+      await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
+      expect(policyTestCalls).toBe(6);
+
+      // 6. Force snapshot invalidates cache
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo", force: true });
+      await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
+      expect(policyTestCalls).toBe(7);
+
+      // 7. Force quota refresh invalidates cache
+      await fake.handlers.get("v1.quotas.list")!({ hostId: "env:GcpCache", force: true });
+      await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
+      expect(policyTestCalls).toBe(8);
+
+      // 8. Explicit force: true on v1.policyTest bypasses cache
+      await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo", force: true });
+      expect(policyTestCalls).toBe(9);
+
+      // 9. Failed policy test ({ ok: false }) is NOT cached (both cold key and after force)
+      nextPolicyTestOk = false;
+      const rColdFail = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/cold-fail" })) as { ok: boolean };
+      expect(rColdFail.ok).toBe(false);
+      expect(policyTestCalls).toBe(10);
+
+      nextPolicyTestOk = true;
+      const rColdRecover = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/cold-fail" })) as { ok: boolean; reason?: string };
+      expect(rColdRecover.ok).toBe(true);
+      expect(rColdRecover.reason).toBe("call-11");
+      expect(policyTestCalls).toBe(11);
+
+      nextPolicyTestOk = false;
+      const rFail = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo", force: true })) as { ok: boolean };
+      expect(rFail.ok).toBe(false);
+      expect(policyTestCalls).toBe(12);
+
+      nextPolicyTestOk = true;
+      const rRetryAfterFail = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" })) as { ok: boolean; reason?: string };
+      expect(rRetryAfterFail.ok).toBe(true);
+      expect(rRetryAfterFail.reason).toBe("call-13");
+      expect(policyTestCalls).toBe(13);
+    } finally {
+      await deactivate();
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });

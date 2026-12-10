@@ -2387,7 +2387,7 @@ export default function Panel() {
       if (read(emptyPreviewAtom).key === reqKey) return;
       set(emptyPreviewAtom, { key: reqKey, preview: null });
       try {
-        const res = await plugin.request<PolicyTestView>("v1.policyTest", { hostId: reqHost, repoRoot: reqPath }, { timeoutMs: 8_000 });
+        const res = await plugin.request<PolicyTestView>("v1.policyTest", { hostId: reqHost, repoRoot: reqPath }, { timeoutMs: reqHost === "local" ? 8_000 : 25_000 });
         if (read(emptyPreviewAtom).key === reqKey && res?.ok) set(emptyPreviewAtom, { key: reqKey, preview: res });
       } catch {}
     });
