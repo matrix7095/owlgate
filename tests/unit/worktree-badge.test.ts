@@ -13,9 +13,9 @@ import {
   refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig, settleWorktreeBadge,
 } from "../../src/apps/cli/worktree-badge-service.js";
 import {
-  applyWorktreeBadgePrefix, computeRestoredWorktreeDisplay, formatWorkerTerminalTitle,
-  formatWorktreeBadgePrefix, parseWorktreeBadgeConfig, stripManagedWorktreeBadgePrefix,
-  type WorktreeBadgeLease,
+  applyWorktreeBadgePrefix, computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent,
+  formatWorkerTerminalTitle, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,
+  stripManagedWorktreeBadgePrefix, type WorktreeBadgeLease,
 } from "../../src/kernel/worktree-badge.js";
 import type { OrcaPort, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../src/ports/orca.js";
 import type { CaseRecord } from "../../src/ports/store.js";
@@ -577,6 +577,65 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(state.get("/repo/wt-fixed")?.displayNameMode).toBe("fixed");
       expect(state.get("/repo/wt-ideas")?.displayName).toBe("💡 Ideas");
       expect(state.get("/repo/wt-ideas")?.displayNameMode).toBe("fixed");
+
+      // (d) Operator resets a fixed worktree title back to auto during an active lease:
+      // style refresh, stage transitions (arbitrate/human), settlement, badge off, and expiry must all restore auto mode.
+      expect(extractUserBaselineFromCurrent("feature/alpha", "auto", {
+        worktreePath: "/repo/wt-reset", worktreeId: "r1::/repo/wt-reset", caseId: "rev-r", stage: "review", round: 1,
+        originalDisplayName: "My label", originalDisplayNameMode: "fixed", decoratedDisplayName: "🔦 My label",
+        appliedPrefix: "🔦 ", markedUnread: false, updatedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T01:00:00.000Z",
+      })).toEqual({ originalDisplayName: "feature/alpha", originalDisplayNameMode: "auto" });
+
+      const resetState = createFakeWorktreeOrca({
+        reset: { id: "r1::/repo/wt-reset", path: "/repo/wt-reset", displayName: "My label", displayNameMode: "fixed" },
+      });
+      const storeReset = new SqliteV1Store(dbPath);
+      try {
+        saveWorktreeBadgeConfig(storeReset, { enabled: true, style: "emoji" });
+        // Sub-case 1: clear fixed title to auto -> style refresh -> normal settle restores auto mode
+        storeReset.upsertCase(makeCase({ caseId: "rev-reset-1", worktreePath: "/repo/wt-reset", status: "running" }));
+        await acquireWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-1", stage: "review", round: 1, nowMs: t0 });
+        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("🔦 My label");
+        resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "feature/alpha", displayNameMode: "auto" });
+        await refreshActiveWorktreeBadgesForStyle(storeReset, resetState.orca, "minimal", { nowMs: t0 + 500 });
+        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("◎ feature/alpha");
+        await settleWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-1", outcome: "clear" });
+        expect(resetState.state.get("/repo/wt-reset")?.displayNameMode).toBe("auto");
+
+        // Sub-case 2: clear fixed title to auto -> review-to-arbitration -> human handoff -> badge off restores auto mode
+        resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "My label", displayNameMode: "fixed" });
+        storeReset.upsertCase(makeCase({ caseId: "rev-reset-2", worktreePath: "/repo/wt-reset", status: "running" }));
+        await acquireWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-2", stage: "review", round: 1, nowMs: Date.now() });
+        resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "feature/alpha", displayNameMode: "auto" });
+        storeReset.upsertCase(makeCase({ caseId: "arb-reset-2", role: "oracle", kind: "arbitrate", worktreePath: "/repo/wt-reset", status: "running" }));
+        await acquireWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "arb-reset-2", stage: "arbitrate", round: 1, nowMs: Date.now() });
+        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("🧭 feature/alpha");
+        storeReset.upsertCase(makeCase({ caseId: "rev-reset-2", worktreePath: "/repo/wt-reset", status: "human" }));
+        await settleWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-2", outcome: "human", round: 1, nowMs: Date.now() });
+        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("❗ feature/alpha");
+      } finally {
+        storeReset.close();
+      }
+      const offResetRes = await dispatchCli(["badge", "off", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca: resetState.orca });
+      expect(offResetRes.exitCode).toBe(0);
+      expect(resetState.state.get("/repo/wt-reset")?.displayNameMode).toBe("auto");
+
+      // Sub-case 3: clear fixed title to auto -> style refresh -> expiry reconcile restores auto mode
+      const storeReset2 = new SqliteV1Store(dbPath);
+      try {
+        saveWorktreeBadgeConfig(storeReset2, { enabled: true, style: "emoji" });
+        resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "My label", displayNameMode: "fixed" });
+        storeReset2.upsertCase(makeCase({ caseId: "rev-reset-3", worktreePath: "/repo/wt-reset", status: "running" }));
+        await acquireWorktreeBadge(storeReset2, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-3", stage: "review", round: 1, nowMs: t0 });
+        resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "feature/alpha", displayNameMode: "auto" });
+        await refreshActiveWorktreeBadgesForStyle(storeReset2, resetState.orca, "text", { nowMs: t0 + 500 });
+        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("[审R1] feature/alpha");
+        storeReset2.upsertCase(makeCase({ caseId: "rev-reset-3", worktreePath: "/repo/wt-reset", status: "pass" }));
+        expect(await reconcileWorktreeBadges(storeReset2, resetState.orca, { nowMs: t0 + 30_000 })).toBe(1);
+        expect(resetState.state.get("/repo/wt-reset")?.displayNameMode).toBe("auto");
+      } finally {
+        storeReset2.close();
+      }
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

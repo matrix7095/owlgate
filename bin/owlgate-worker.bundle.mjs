@@ -10887,6 +10887,9 @@ function extractUserBaselineFromCurrent(currentDisplayName, currentMode, existin
   if (!existingLease) {
     return { originalDisplayName: currentDisplayName, originalDisplayNameMode: currentMode };
   }
+  if (currentMode === "auto") {
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: "auto" };
+  }
   if (currentDisplayName === existingLease.decoratedDisplayName) {
     return {
       originalDisplayName: existingLease.originalDisplayName,
