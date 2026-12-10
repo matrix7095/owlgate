@@ -46,6 +46,7 @@ export interface PolicySavePatch {
 }
 export interface V1QuotasListResponse {
   readonly ok: boolean; readonly hostId: string; readonly agents: readonly OrcaAgentQuotaSnapshot[];
+  readonly installedAgents?: readonly string[];
   readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string; readonly cached?: boolean;
 }
 export interface V1ModelsListResponse { readonly ok: boolean; readonly hostId: string; readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string; readonly cached?: boolean }

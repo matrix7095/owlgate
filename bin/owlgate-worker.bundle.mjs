@@ -9555,7 +9555,7 @@ function isWindowActive(win, nowMs) {
 function toPoolSource(p) {
   return {
     ...p.session !== void 0 ? { session: p.session } : {},
-    ...p.weekly !== void 0 ? { weekly: p.weekly } : {},
+    weeklyWindows: [p.weekly],
     ...p.monthly !== void 0 ? { monthly: p.monthly } : {},
     ...p.label ? { poolLabel: p.label } : {}
   };
@@ -9563,30 +9563,33 @@ function toPoolSource(p) {
 function selectQuotaPool(agent, model, family, snapshot) {
   const normAgent = normalizeQuotaAgentKey(agent);
   const pools = snapshot.pools ?? [];
-  if (pools.length > 0) {
-    if (normAgent === "antigravity") {
-      const fam = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase();
-      const targetPoolId = fam === "gemini" ? "gemini" : "3p";
-      const matched = pools.find((p) => p.poolId === targetPoolId);
-      if (matched) return toPoolSource(matched);
-    } else if (normAgent === "claude") {
-      if (model.toLowerCase().includes("fable")) {
-        const fablePool = pools.find((p) => p.poolId === "fable");
-        if (fablePool) return toPoolSource(fablePool);
-      }
-    }
+  if (normAgent === "antigravity" && pools.length > 0) {
+    const fam = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase();
+    const targetPoolId = fam === "gemini" ? "gemini" : "3p";
+    const matched = pools.find((p) => p.poolId === targetPoolId);
+    return matched ? toPoolSource(matched) : null;
   }
+  const isClaudeFable = normAgent === "claude" && model.toLowerCase().includes("fable");
   return {
     ...snapshot.session !== void 0 ? { session: snapshot.session } : {},
-    ...snapshot.weekly !== void 0 ? { weekly: snapshot.weekly } : {},
+    weeklyWindows: isClaudeFable ? [snapshot.weekly, snapshot.fableWeekly] : [snapshot.weekly],
     ...snapshot.monthly !== void 0 ? { monthly: snapshot.monthly } : {}
   };
+}
+function pickMostRestrictiveActiveWindow(windows, nowMs) {
+  let best = null;
+  for (const w of windows) {
+    if (!isWindowActive(w, nowMs)) continue;
+    if (!best || w.usedPercent > best.usedPercent) best = w;
+  }
+  return best;
 }
 function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) {
   const normAgent = normalizeQuotaAgentKey(agent);
   const snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok");
   if (!snap) return void 0;
   const source = selectQuotaPool(normAgent, model, family, snap);
+  if (!source) return void 0;
   const out = {};
   let hasAny = false;
   if (isWindowActive(source.session, nowMs)) {
@@ -9596,11 +9599,12 @@ function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) 
     out.sessionResetsAt = source.session.resetsAt ?? null;
     hasAny = true;
   }
-  if (isWindowActive(source.weekly, nowMs)) {
-    const r = computeRemainingPctFromUsed(source.weekly.usedPercent);
+  const activeWeekly = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs);
+  if (activeWeekly) {
+    const r = computeRemainingPctFromUsed(activeWeekly.usedPercent);
     out.weeklyRemainingPct = r.remainingPct;
     out.weeklyExhausted = r.exhausted;
-    out.weeklyResetsAt = source.weekly.resetsAt ?? null;
+    out.weeklyResetsAt = activeWeekly.resetsAt ?? null;
     hasAny = true;
   }
   if (isWindowActive(source.monthly, nowMs)) {
@@ -10114,24 +10118,20 @@ function parseOrcaRateLimits(jsonRaw) {
       const status = rawStatus === "ok" ? "ok" : rawStatus === "error" ? "error" : "unavailable";
       const session = parseQuotaWindow(entry["session"]);
       const weekly = parseQuotaWindow(entry["weekly"]);
+      const fableWeekly = agent === "claude" ? parseQuotaWindow(entry["fableWeekly"]) : null;
       const monthly = parseQuotaWindow(entry["monthly"]);
       const updatedAt = typeof entry["updatedAt"] === "number" && Number.isFinite(entry["updatedAt"]) ? entry["updatedAt"] : null;
       let pools;
       if (agent === "antigravity") {
         const parsedPools = parseAntigravityBuckets(entry["buckets"]);
         if (parsedPools.length > 0) pools = parsedPools;
-      } else if (agent === "claude") {
-        const fableWeekly = parseQuotaWindow(entry["fableWeekly"]);
-        if (fableWeekly) {
-          const effWeekly = weekly && weekly.usedPercent > fableWeekly.usedPercent ? weekly : fableWeekly;
-          pools = [{ poolId: "fable", label: "Fable", session, weekly: effWeekly }];
-        }
       }
       out.push({
         agent,
         status,
         session,
         weekly,
+        ...fableWeekly ? { fableWeekly } : {},
         monthly,
         ...pools ? { pools } : {},
         updatedAt
@@ -20271,8 +20271,10 @@ async function loadRemoteQuotas(envName, ops = {}) {
   }
   const rawAgents = res.output.data["agents"];
   const agents = Array.isArray(rawAgents) ? rawAgents : [];
+  const rawInstalled = res.output.data["installedAgents"];
+  const installedAgents = Array.isArray(rawInstalled) ? Array.from(new Set(rawInstalled.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim().toLowerCase()))) : void 0;
   const fetchedAt = typeof res.output.data["fetchedAt"] === "string" ? res.output.data["fetchedAt"] : void 0;
-  return { ok: true, agents, ...fetchedAt ? { fetchedAt } : {} };
+  return { ok: true, agents, ...installedAgents ? { installedAgents } : {}, ...fetchedAt ? { fetchedAt } : {} };
 }
 var isAllowedSelfUpgradeFallback = (res) => {
   if (res.cliMissing) return true;
@@ -21743,38 +21745,53 @@ function createPluginWorker(deps = {}) {
     };
     const quotaCacheByHost = /* @__PURE__ */ new Map();
     const inFlightQuotas = /* @__PURE__ */ new Map();
-    on("v1.quotas.list", async (req) => {
-      const targetHost = resolveTargetHost(req?.hostId), cached = quotaCacheByHost.get(targetHost), force = Boolean(req?.force);
-      if (req?.cachedOnly) {
-        return cached ? { ok: true, hostId: targetHost, agents: cached.agents, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true } : { ok: false, hostId: targetHost, agents: [], cached: false };
+    const fetchHostQuotas = async (targetHost, force, cachedOnly = false) => {
+      const cached = quotaCacheByHost.get(targetHost);
+      if (cachedOnly) {
+        return cached ? { ok: true, hostId: targetHost, agents: cached.agents, ...cached.installedAgents ? { installedAgents: cached.installedAgents } : {}, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true } : { ok: false, hostId: targetHost, agents: [], cached: false };
       }
       if (!force && cached && isFresh(cached.atMs, QUOTA_TTL_MS)) {
-        return { ok: true, hostId: targetHost, agents: cached.agents, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true };
+        return { ok: true, hostId: targetHost, agents: cached.agents, ...cached.installedAgents ? { installedAgents: cached.installedAgents } : {}, ...cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}, cached: true };
       }
       const parsed = parseHostKey(targetHost);
       return dedupeInFlight(inFlightQuotas, targetHost, force, async () => {
         if (parsed.kind === "local") {
           try {
-            const agents = deps.listRateLimits ? await deps.listRateLimits() : await new OrcaCliPort().listRateLimits();
+            const [agents, installedRaw] = await Promise.all([
+              deps.listRateLimits ? deps.listRateLimits() : new OrcaCliPort().listRateLimits(),
+              resolveLocalInstalledAgentsAsync(force).catch(() => [])
+            ]);
+            const installedAgents = Array.from(new Set(installedRaw.map((a) => a.id.trim().toLowerCase()).filter(Boolean)));
             const fetchedAt = new Date(nowFn()).toISOString();
-            quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, fetchedAt });
-            return { ok: true, hostId: targetHost, agents, fetchedAt };
+            quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, installedAgents, fetchedAt });
+            return { ok: true, hostId: targetHost, agents, installedAgents, fetchedAt };
           } catch (err) {
             return { ok: false, hostId: targetHost, agents: [], error: errText(err, "\u8BFB\u53D6\u672C\u673A\u914D\u989D\u5931\u8D25") };
           }
         }
         await ensurePairedHostIdentity(parsed);
         const r = await loadRemoteQuotas(parsed.envName, effectiveRemoteOps);
-        if (r.ok) quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents: r.agents, ...r.fetchedAt ? { fetchedAt: r.fetchedAt } : {} });
+        if (r.ok) {
+          quotaCacheByHost.set(targetHost, {
+            atMs: nowFn(),
+            agents: r.agents,
+            ...r.installedAgents ? { installedAgents: r.installedAgents } : {},
+            ...r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}
+          });
+        }
         return {
           ok: r.ok,
           hostId: targetHost,
           agents: r.agents,
+          ...r.installedAgents ? { installedAgents: r.installedAgents } : {},
           ...r.fetchedAt ? { fetchedAt: r.fetchedAt } : {},
           ...r.unsupported ? { unsupported: true } : {},
           ...r.error ? { error: r.error } : {}
         };
       });
+    };
+    on("v1.quotas.list", async (req) => {
+      return fetchHostQuotas(resolveTargetHost(req?.hostId), Boolean(req?.force), Boolean(req?.cachedOnly));
     });
     on("v1.guidance.status", async (req) => {
       await ensureCacheHydrated();
@@ -21942,6 +21959,7 @@ function createPluginWorker(deps = {}) {
           storeModelCache("local", res);
           return res.models;
         },
+        listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
         listWorktreeAgents: async () => {
           const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
           if (targetWsId) {

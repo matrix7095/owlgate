@@ -25,6 +25,7 @@ export interface OrcaAgentQuotaSnapshot {
   readonly status: "ok" | "unavailable" | "error";
   readonly session?: OrcaQuotaWindow | null;
   readonly weekly?: OrcaQuotaWindow | null;
+  readonly fableWeekly?: OrcaQuotaWindow | null;
   readonly monthly?: OrcaQuotaWindow | null;
   readonly pools?: readonly OrcaQuotaPool[];
   readonly updatedAt?: number | null;

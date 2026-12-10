@@ -10397,4 +10397,163 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
   });
+
+  it("F4: deferred repo quota reset does not restore Claude override when Codex is edited while reset is in-flight", async () => {
+    const savedPatches: Array<Record<string, unknown>> = [];
+    let resolveUnset!: (res: unknown) => void;
+    const repoPol = {
+      source: "repo" as const,
+      path: "/repo/.owlgate/policy.yaml",
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/repo/.owlgate/policy.yaml" },
+      fieldSources: { "quota.agents.claude": "repo" as const, "roles.reviewer": "global" as const, "roles.oracle": "global" as const },
+      hashes: { global: "g1", repo: "r1" },
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      quota: { agents: { claude: { session: 30, weekly: 0 } } },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    };
+    const afterResetPol = {
+      ...repoPol,
+      source: "global" as const,
+      fieldSources: { "quota.agents.claude": "global" as const, "roles.reviewer": "global" as const, "roles.oracle": "global" as const },
+      hashes: { global: "g1", repo: "r2" },
+      quota: { agents: { claude: { session: 10, weekly: 0 } } },
+    };
+    const snap = {
+      hostId: "local",
+      hosts: [{ hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false }],
+      repos: [{ path: "/repo", name: "owlgate", hasOverride: true }],
+      repoRoot: "/repo",
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online" as const,
+      paused: false,
+      pipelines: [],
+      policy: repoPol,
+      refreshedAt: "2026-12-10T00:00:00.000Z",
+    };
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: "/repo", worktreePath: "/repo" }),
+        "v1.snapshot": () => snap,
+        "v1.config.show": () => ({ ok: true, scope: "repo", policy: repoPol }),
+        "v1.models.list": () => ({
+          ok: true,
+          hostId: "local",
+          models: [
+            { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", efforts: ["high"] },
+            { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
+          ],
+        }),
+        "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [], installedAgents: ["claude", "codex"] }),
+        "v1.config.unset": () => new Promise((res) => { resolveUnset = res; }),
+        "v1.config.save": (req: unknown) => {
+          savedPatches.push((req as { patch: Record<string, unknown> }).patch);
+          return { ok: true, message: "策略配置已保存", policy: afterResetPol, snapshot: snap };
+        },
+      },
+      { initialStorage: { activeHost: "local", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", followWorkspace: false } },
+    );
+    h.setup({ subscriptions: [] });
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+    // Start non-blocking repo quota reset
+    const resetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
+    const resetPromise = (resetBtn.props["onPress"] as () => Promise<void>)();
+
+    // While reset is still pending, user edits Codex weekly quota to 15%
+    const codexWeekly = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Codex 周额度阈值")[0]!;
+    (codexWeekly.props["onChange"] as (v: string) => void)("15");
+
+    // Reset completes with Claude back to global 10%
+    resolveUnset({ ok: true, message: "已恢复继承全局设置", policy: afterResetPol, snapshot: { ...snap, policy: afterResetPol } });
+    await resetPromise;
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+    // Save now must send ONLY Codex, never restoring Claude at 30%
+    const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    await (saveBtn.props["onPress"] as () => Promise<void>)();
+    await Promise.resolve();
+    expect(savedPatches).toHaveLength(1);
+    expect(savedPatches[0]).toEqual({ quota: { agents: { codex: { session: 0, weekly: 15 } } } });
+  });
+
+  it("F5: discovers and persists thresholds for a 5th installed agent with no candidate, rule, or model-catalog entry on local and paired hosts", async () => {
+    for (const hostId of ["local", "env:Gcp"] as const) {
+      const savedPatches: Array<Record<string, unknown>> = [];
+      const basePol = {
+        source: "global" as const,
+        path: "/home/dev/.config/owlgate/policy.yaml",
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        quota: { agents: {} },
+        oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+        rules: [],
+      };
+      const snap = {
+        hostId,
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
+        ],
+        repos: [],
+        repoRoot: "/repo",
+        pluginVersion: "2.0.0",
+        cliVersion: "2.0.0",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online" as const,
+        paused: false,
+        pipelines: [],
+        policy: basePol,
+        globalPolicy: basePol,
+        refreshedAt: "2026-12-10T00:00:00.000Z",
+      };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({ hostId, workspaceId: null, repoRoot: "/repo", worktreePath: "/repo" }),
+          "v1.snapshot": () => snap,
+          "v1.config.show": () => ({ ok: true, scope: "global", policy: basePol }),
+          // Model catalog only contains claude & codex (production 4-agent allowlist excludes cursor)
+          "v1.models.list": () => ({
+            ok: true,
+            hostId,
+            models: [
+              { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", efforts: ["high"] },
+              { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
+            ],
+          }),
+          // Installed agents from host include 5th agent "cursor" with a live quota snapshot
+          "v1.quotas.list": () => ({
+            ok: true,
+            hostId,
+            installedAgents: ["claude", "codex", "cursor"],
+            agents: [{ agent: "cursor", status: "ok", weekly: { remainingPct: 65, usedPercent: 35, windowMinutes: 10080 } }],
+          }),
+          "v1.config.save": (req: unknown) => {
+            savedPatches.push((req as { patch: Record<string, unknown> }).patch);
+            return { ok: true, message: "策略配置已保存", policy: basePol, snapshot: snap };
+          },
+        },
+        { initialStorage: { activeHost: hostId, panelTab: "settings", settingsTab: "review", settingsScope: "__global__", followWorkspace: false } },
+      );
+      h.setup({ subscriptions: [] });
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+
+      const tree = h.Panel();
+      expect(collectText(tree)).toContain("cursor");
+      expect(collectText(tree)).toContain("周剩 65%");
+      const cursorWeekly = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "cursor 周额度阈值")[0]!;
+      (cursorWeekly.props["onChange"] as (v: string) => void)("20");
+      const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+      await (saveBtn.props["onPress"] as () => Promise<void>)();
+      await Promise.resolve();
+      expect(savedPatches).toEqual([{ quota: { agents: { cursor: { session: 0, weekly: 20 } } } }]);
+    }
+  });
 });

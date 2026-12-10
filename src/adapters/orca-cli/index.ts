@@ -169,21 +169,18 @@ export function parseOrcaRateLimits(jsonRaw: string): readonly OrcaAgentQuotaSna
       const status: OrcaAgentQuotaSnapshot["status"] = rawStatus === "ok" ? "ok" : rawStatus === "error" ? "error" : "unavailable";
       const session = parseQuotaWindow(entry["session"]);
       const weekly = parseQuotaWindow(entry["weekly"]);
+      const fableWeekly = agent === "claude" ? parseQuotaWindow(entry["fableWeekly"]) : null;
       const monthly = parseQuotaWindow(entry["monthly"]);
       const updatedAt = typeof entry["updatedAt"] === "number" && Number.isFinite(entry["updatedAt"]) ? entry["updatedAt"] : null;
       let pools: readonly OrcaQuotaPool[] | undefined;
       if (agent === "antigravity") {
         const parsedPools = parseAntigravityBuckets(entry["buckets"]);
         if (parsedPools.length > 0) pools = parsedPools;
-      } else if (agent === "claude") {
-        const fableWeekly = parseQuotaWindow(entry["fableWeekly"]);
-        if (fableWeekly) {
-          const effWeekly = weekly && weekly.usedPercent > fableWeekly.usedPercent ? weekly : fableWeekly;
-          pools = [{ poolId: "fable", label: "Fable", session, weekly: effWeekly }];
-        }
       }
       out.push({
-        agent, status, session, weekly, monthly,
+        agent, status, session, weekly,
+        ...(fableWeekly ? { fableWeekly } : {}),
+        monthly,
         ...(pools ? { pools } : {}),
         updatedAt,
       });

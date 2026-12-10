@@ -148,7 +148,7 @@ export const hashPromptTemplate = (template: string): string => createHash("sha2
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
 
-const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop"]);
+const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop", "listRateLimits"]);
 
 export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { readonly orca: OrcaPort; readonly isFake: boolean } {
   const fallback = new OrcaCliPort({ defaultCwd: repoRoot });

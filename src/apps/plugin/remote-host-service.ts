@@ -356,7 +356,7 @@ export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHos
 export async function loadRemoteQuotas(
   envName: string,
   ops: RemoteHostOps = {},
-): Promise<{ readonly ok: boolean; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string }> {
+): Promise<{ readonly ok: boolean; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents?: readonly string[]; readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string }> {
   const res = await defaultRunRemote(ops)(envName, ["quotas"]);
   if (res.output?.error?.code === "UNKNOWN_COMMAND") {
     return { ok: false, agents: [], unsupported: true };
@@ -366,8 +366,12 @@ export async function loadRemoteQuotas(
   }
   const rawAgents = res.output.data["agents"];
   const agents = Array.isArray(rawAgents) ? (rawAgents as OrcaAgentQuotaSnapshot[]) : [];
+  const rawInstalled = res.output.data["installedAgents"];
+  const installedAgents = Array.isArray(rawInstalled)
+    ? Array.from(new Set(rawInstalled.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim().toLowerCase())))
+    : undefined;
   const fetchedAt = typeof res.output.data["fetchedAt"] === "string" ? res.output.data["fetchedAt"] : undefined;
-  return { ok: true, agents, ...(fetchedAt ? { fetchedAt } : {}) };
+  return { ok: true, agents, ...(installedAgents ? { installedAgents } : {}), ...(fetchedAt ? { fetchedAt } : {}) };
 }
 export interface RemoteInstallOptions {
   readonly reinstall?: boolean;

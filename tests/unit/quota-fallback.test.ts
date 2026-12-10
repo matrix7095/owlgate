@@ -106,6 +106,146 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     expect(claudeFable?.weeklyRemainingPct).toBe(8);
   });
 
+  it("F2: evaluates both Claude general weekly and fableWeekly at selection time plus shared monthly cap", () => {
+    const nowMs = 1_900_000_000_000;
+    const past = nowMs - 60_000;
+    const future = nowMs + 60_000;
+    const mkRaw = (claudeObj: Record<string, unknown>) =>
+      JSON.stringify({ ok: true, result: { rateLimits: { claude: { provider: "claude", status: "ok", ...claudeObj } } } });
+
+    // Ordering 1: general weekly 100% (future reset) + fableWeekly 100% (past reset) -> Fable must be exhausted
+    const s1 = parseOrcaRateLimits(mkRaw({
+      session: { usedPercent: 5, windowMinutes: 300, resetsAt: future },
+      weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: future },
+      fableWeekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: past },
+    }));
+    const q1 = resolveModelQuotaFromSnapshots("claude", "claude-fable-1", "claude", s1, nowMs);
+    expect(classifyModelQuota(q1, { session: 20, weekly: 10 }).state).toBe("exhausted");
+
+    // Ordering 2: general weekly 100% (past reset) + fableWeekly 100% (future reset) -> Fable exhausted, non-Fable healthy
+    const s2 = parseOrcaRateLimits(mkRaw({
+      session: { usedPercent: 5, windowMinutes: 300, resetsAt: future },
+      weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: past },
+      fableWeekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: future },
+    }));
+    const q2Fable = resolveModelQuotaFromSnapshots("claude", "claude-fable-1", "claude", s2, nowMs);
+    const q2Opus = resolveModelQuotaFromSnapshots("claude", "claude-opus-5-5", "claude", s2, nowMs);
+    expect(classifyModelQuota(q2Fable, { session: 20, weekly: 10 }).state).toBe("exhausted");
+    expect(classifyModelQuota(q2Opus, { session: 20, weekly: 10 }).state).toBe("healthy");
+
+    // Shared monthly 100% while both weekly caps healthy -> Fable must be exhausted
+    const s3 = parseOrcaRateLimits(mkRaw({
+      session: { usedPercent: 5, windowMinutes: 300, resetsAt: future },
+      weekly: { usedPercent: 10, windowMinutes: 10080, resetsAt: future },
+      fableWeekly: { usedPercent: 10, windowMinutes: 10080, resetsAt: future },
+      monthly: { usedPercent: 100, windowMinutes: 43200, resetsAt: future },
+    }));
+    const q3Fable = resolveModelQuotaFromSnapshots("claude", "claude-fable-1", "claude", s3, nowMs);
+    expect(classifyModelQuota(q3Fable, { session: 20, weekly: 10 }).state).toBe("exhausted");
+
+    // Selection check: exhausted Fable is skipped in decide() while healthy non-Fable or next candidate wins
+    const fablePolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      roles: {
+        ...BASE_POLICY.roles,
+        reviewer: [
+          { agent: "claude", model: "claude-fable-1", effort: "high" },
+          { agent: "claude", model: "claude-opus-5-5", effort: "high" },
+        ],
+      },
+    };
+    const d = decide(fablePolicy, {
+      event: "manual",
+      changedFiles: [{ path: "src/a.ts", added: 3, deleted: 0 }],
+      risk: "L0",
+      authorAgent: "codex",
+      authorFamily: "openai",
+      available: [
+        { agent: "claude", model: "claude-fable-1", family: "claude", ...(q2Fable ? { quota: q2Fable } : {}) },
+        { agent: "claude", model: "claude-opus-5-5", family: "claude", ...(q2Opus ? { quota: q2Opus } : {}) },
+      ],
+      reviewState: null,
+    }, glob);
+    expect(d.action).toBe("review");
+    if (d.action === "review") expect(d.pick.model).toBe("claude-opus-5-5");
+  });
+
+  it("F3: never borrows top-level Antigravity quota across families when bucket data exists, while keeping legacy fallback", () => {
+    const nowMs = 1_900_000_000_000;
+    const future = nowMs + 60_000;
+
+    // Gemini-only bucket (exhausted) with mirrored exhausted top-level weekly -> 3p (Claude/GPT) must fail-open healthy
+    const geminiOnly = parseOrcaRateLimits(JSON.stringify({
+      ok: true,
+      result: {
+        rateLimits: {
+          antigravity: {
+            provider: "antigravity",
+            status: "ok",
+            session: { usedPercent: 100, windowMinutes: 300, resetsAt: future },
+            weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: future },
+            buckets: [{ id: "gemini-weekly", group: "Gemini Models", usedPercent: 100, windowMinutes: 10080, resetsAt: future }],
+          },
+        },
+      },
+    }));
+    const qGem = resolveModelQuotaFromSnapshots("antigravity", "gemini-4-carbon", "gemini", geminiOnly, nowMs);
+    const q3p = resolveModelQuotaFromSnapshots("antigravity", "claude-opus-5-5", "claude", geminiOnly, nowMs);
+    expect(classifyModelQuota(qGem, { session: 20, weekly: 15 }).state).toBe("exhausted");
+    expect(q3p).toBeUndefined();
+    expect(classifyModelQuota(q3p, { session: 20, weekly: 15 }).state).toBe("healthy");
+
+    // Oracle picks Antigravity Claude when Gemini-only bucket is exhausted
+    const agyPolicy: OwlGatePolicy = {
+      ...BASE_POLICY,
+      roles: {
+        ...BASE_POLICY.roles,
+        oracle: [
+          { agent: "antigravity", model: "gemini-4-carbon", effort: "xhigh" },
+          { agent: "antigravity", model: "claude-opus-5-5", effort: "xhigh" },
+        ],
+      },
+    };
+    const oPick = pickOracleModel(agyPolicy, [
+      { agent: "antigravity", model: "gemini-4-carbon", family: "gemini", ...(qGem ? { quota: qGem } : {}) },
+      { agent: "antigravity", model: "claude-opus-5-5", family: "claude", ...(q3p ? { quota: q3p } : {}) },
+    ], { authorFamily: "openai" });
+    expect(oPick?.model).toBe("claude-opus-5-5");
+
+    // 3p-only bucket (exhausted) -> Gemini must fail-open healthy
+    const threePOnly = parseOrcaRateLimits(JSON.stringify({
+      ok: true,
+      result: {
+        rateLimits: {
+          antigravity: {
+            provider: "antigravity",
+            status: "ok",
+            weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: future },
+            buckets: [{ id: "3p-weekly", group: "Claude and GPT models", usedPercent: 100, windowMinutes: 10080, resetsAt: future }],
+          },
+        },
+      },
+    }));
+    expect(resolveModelQuotaFromSnapshots("antigravity", "gemini-4-carbon", "gemini", threePOnly, nowMs)).toBeUndefined();
+    expect(classifyModelQuota(resolveModelQuotaFromSnapshots("antigravity", "claude-opus-5-5", "claude", threePOnly, nowMs), { session: 20, weekly: 15 }).state).toBe("exhausted");
+
+    // Legacy snapshot with NO buckets -> uses top-level weekly for both families
+    const legacy = parseOrcaRateLimits(JSON.stringify({
+      ok: true,
+      result: {
+        rateLimits: {
+          antigravity: {
+            provider: "antigravity",
+            status: "ok",
+            weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: future },
+          },
+        },
+      },
+    }));
+    expect(classifyModelQuota(resolveModelQuotaFromSnapshots("antigravity", "gemini-4-carbon", "gemini", legacy, nowMs), { session: 20, weekly: 15 }).state).toBe("exhausted");
+    expect(classifyModelQuota(resolveModelQuotaFromSnapshots("antigravity", "claude-opus-5-5", "claude", legacy, nowMs), { session: 20, weekly: 15 }).state).toBe("exhausted");
+  });
+
   it("ignores expired resetsAt windows and does not round 99.6% used to exhausted 0%", () => {
     expect(computeRemainingPctFromUsed(99.6)).toEqual({ remainingPct: 1, exhausted: false });
     expect(computeRemainingPctFromUsed(100)).toEqual({ remainingPct: 0, exhausted: true });

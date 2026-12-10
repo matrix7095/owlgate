@@ -15,7 +15,7 @@ import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatTokensCompact } from "./panel/format.js";
 import {
   buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
-  formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, sameQuotaMaps, type QuotaDraftMap,
+  formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
 } from "./panel/quota.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
 
@@ -63,8 +63,8 @@ interface DraftState {
 }
 interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string; }
 interface ModelsHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null; }
-interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly unsupported: boolean; readonly error: string | null; }
-interface CachedQuotasEntry { readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly fetchedAt: number; readonly unsupported: boolean; }
+interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly unsupported: boolean; readonly error: string | null; }
+interface CachedQuotasEntry { readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly fetchedAt: number; readonly unsupported: boolean; }
 interface ActiveWorktreeView { readonly hostId: string; readonly path: string; readonly repoRoot?: string | null; readonly displayName: string; readonly branch?: string | null; }
 interface PanelHostCacheEntry { readonly snapshot: V1PanelSnapshot; readonly liveAtMs: number | null; }
 interface DiagHostState { readonly hostId: string | null; readonly loading: boolean; readonly count: number; readonly warnCount: number; readonly reportText: string; }
@@ -154,7 +154,7 @@ const configSaveInFlightAtom = atom<number>(0);
 const noticeAtom = atom<NoticeView | null>(null);
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
 const modelsStateAtom = atom<ModelsHostState>({ hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
-const quotasStateAtom = atom<QuotasHostState>({ hostId: null, loading: false, fetchedAt: null, agents: [], unsupported: false, error: null });
+const quotasStateAtom = atom<QuotasHostState>({ hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], unsupported: false, error: null });
 const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false, count: 0, warnCount: 0, reportText: "" });
 const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false, status: null, error: null });
 const draftAtom = atom<DraftState>(EMPTY_DRAFT);
@@ -483,14 +483,13 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
   const pick = <K extends keyof DraftState>(f: K): DraftState[K] => !oldBase ? curDraft[f]
     : (f === "oracle" || f === "reviewer"
       ? sameCandidates(curDraft[f] as readonly CandidateDraft[], oldBase[f] as readonly CandidateDraft[])
-      : f === "quota"
-        ? sameQuotaMaps(curDraft.quota, oldBase.quota)
-        : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
+      : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
   return {
     ...curDraft, dirty: true, scope: scopeKey, baseline: { hostId, scopeKey, policy: nextPol },
     reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
     arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
-    rotateTokens: pick("rotateTokens"), quota: pick("quota"), oracle: pick("oracle"), reviewer: pick("reviewer"),
+    rotateTokens: pick("rotateTokens"), quota: rebaseQuotaMap(curDraft.quota, oldBase?.quota ?? null, nextBase.quota),
+    oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
 const sanitizePolicyForPanel = (pol: PolicySummaryView): PolicySummaryView => {
@@ -813,7 +812,7 @@ async function loadModels(force = false): Promise<void> {
 async function loadQuotas(force = false): Promise<void> {
   const hostId = curHost(), cached = quotasCache.get(hostId);
   if (!force && cached && isFreshAge(cached.fetchedAt, PANEL_QUOTA_TTL_MS)) {
-    set(quotasStateAtom, { hostId, loading: false, fetchedAt: cached.fetchedAt, agents: cached.agents, unsupported: cached.unsupported, error: null });
+    set(quotasStateAtom, { hostId, loading: false, fetchedAt: cached.fetchedAt, agents: cached.agents, installedAgents: cached.installedAgents ?? [], unsupported: cached.unsupported, error: null });
     return;
   }
   const seq = ++seqs.quotas, prev = read(quotasStateAtom);
@@ -821,6 +820,7 @@ async function loadQuotas(force = false): Promise<void> {
     hostId, loading: true,
     fetchedAt: prev.hostId === hostId ? prev.fetchedAt : (cached?.fetchedAt ?? null),
     agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []),
+    installedAgents: prev.hostId === hostId ? prev.installedAgents : (cached?.installedAgents ?? []),
     unsupported: prev.hostId === hostId ? prev.unsupported : (cached?.unsupported ?? false),
     error: null,
   });
@@ -830,13 +830,21 @@ async function loadQuotas(force = false): Promise<void> {
     const fetchedAt = Date.now();
     if (res?.ok) {
       const agents = Array.isArray(res.agents) ? res.agents : [];
-      quotasCache.set(hostId, { agents, fetchedAt, unsupported: false });
-      set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents, unsupported: false, error: null });
+      const installedAgents = Array.isArray(res.installedAgents)
+        ? res.installedAgents.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim().toLowerCase())
+        : [];
+      quotasCache.set(hostId, { agents, installedAgents, fetchedAt, unsupported: false });
+      set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents, installedAgents, unsupported: false, error: null });
       return;
     }
     const unsupported = Boolean(res?.unsupported);
-    if (unsupported) quotasCache.set(hostId, { agents: [], fetchedAt, unsupported: true });
-    set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []), unsupported, error: unsupported ? null : (res?.error ?? "额度暂不可用") });
+    if (unsupported) quotasCache.set(hostId, { agents: [], installedAgents: [], fetchedAt, unsupported: true });
+    set(quotasStateAtom, {
+      hostId, loading: false, fetchedAt,
+      agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []),
+      installedAgents: prev.hostId === hostId ? prev.installedAgents : (cached?.installedAgents ?? []),
+      unsupported, error: unsupported ? null : (res?.error ?? "额度暂不可用"),
+    });
   } catch (err) {
     if (seq !== seqs.quotas || curHost() !== hostId) return;
     set(quotasStateAtom, { ...read(quotasStateAtom), hostId, loading: false, error: errMsg(err, "额度暂不可用") });
@@ -990,10 +998,10 @@ function hydrateHostSubCaches(target: string, resetOnMiss: boolean): { readonly 
   const cQuotas = quotasCache.get(target);
   if (cQuotas) {
     if (resetOnMiss || read(quotasStateAtom).hostId !== target) {
-      set(quotasStateAtom, { hostId: target, loading: false, fetchedAt: cQuotas.fetchedAt, agents: cQuotas.agents, unsupported: cQuotas.unsupported, error: null });
+      set(quotasStateAtom, { hostId: target, loading: false, fetchedAt: cQuotas.fetchedAt, agents: cQuotas.agents, installedAgents: cQuotas.installedAgents ?? [], unsupported: cQuotas.unsupported, error: null });
     }
   } else if (resetOnMiss) {
-    set(quotasStateAtom, { hostId: null, loading: false, fetchedAt: null, agents: [], unsupported: false, error: null });
+    set(quotasStateAtom, { hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], unsupported: false, error: null });
   }
   return { hasModels: Boolean(cModels), hasDiag: Boolean(cDiag) };
 }
@@ -2043,7 +2051,7 @@ export default function Panel() {
       if (read(emptyPreviewAtom).key === reqKey) return;
       set(emptyPreviewAtom, { key: reqKey, preview: null });
       try {
-        const res = await plugin.request<PolicyTestView>("v1.policyTest", { hostId: reqHost, repoRoot: reqPath }, { timeoutMs: 2_000 });
+        const res = await plugin.request<PolicyTestView>("v1.policyTest", { hostId: reqHost, repoRoot: reqPath }, { timeoutMs: 8_000 });
         if (read(emptyPreviewAtom).key === reqKey && res?.ok) set(emptyPreviewAtom, { key: reqKey, preview: res });
       } catch {}
     });
@@ -2268,14 +2276,17 @@ export default function Panel() {
     const locked = isBusy || !hostReady || scopeLoading;
     const qState = read(quotasStateAtom);
     const quotaSnapshots = qState.hostId === hostId ? qState.agents : (quotasCache.get(hostId)?.agents ?? []);
+    const quotaInstalledAgents = qState.hostId === hostId ? qState.installedAgents : (quotasCache.get(hostId)?.installedAgents ?? []);
     const quotaLoading = qState.hostId === hostId && qState.loading && quotaSnapshots.length === 0;
     const quotaUnavailable = Boolean(
       !hostReady || isStaleSnapshot
       || (qState.hostId === hostId && !qState.loading && (qState.unsupported || Boolean(qState.error)) && quotaSnapshots.length === 0),
     );
     const discoveredAgents = Array.from(new Set(models.map((m) => m.agent.trim().toLowerCase()).filter(Boolean)));
+    const liveOkQuotaAgents = quotaSnapshots.filter((s) => s.status === "ok").map((s) => s.agent.trim().toLowerCase()).filter(Boolean);
+    const baseDiscovered = Array.from(new Set([...quotaInstalledAgents, ...discoveredAgents, ...liveOkQuotaAgents]));
     const orderedQuotaAgents = Array.from(new Set([
-      ...(discoveredAgents.length > 0 ? discoveredAgents : [...KNOWN_AGENTS]),
+      ...(baseDiscovered.length > 0 ? baseDiscovered : [...KNOWN_AGENTS]),
       ...draft.reviewer.map((c) => c.agent.trim().toLowerCase()).filter(Boolean),
       ...draft.oracle.map((c) => c.agent.trim().toLowerCase()).filter(Boolean),
       ...Object.keys(draft.quota),

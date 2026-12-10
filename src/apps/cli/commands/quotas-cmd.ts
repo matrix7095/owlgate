@@ -25,21 +25,19 @@ function formatQuotaLine(q: OrcaAgentQuotaSnapshot): string {
 }
 
 export async function handleQuotas(ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
-  let agents: readonly OrcaAgentQuotaSnapshot[] = [];
-  try {
-    agents = ctx.orca?.listRateLimits
-      ? await ctx.orca.listRateLimits()
-      : await new OrcaCliPort({ defaultCwd: ctx.cwd }).listRateLimits();
-  } catch {
-    agents = [];
-  }
+  const port = new OrcaCliPort({ defaultCwd: ctx.cwd });
+  const [agents, installedRaw] = await Promise.all([
+    (ctx.orca?.listRateLimits ? ctx.orca.listRateLimits() : port.listRateLimits()).catch(() => [] as readonly OrcaAgentQuotaSnapshot[]),
+    (ctx.orca?.listInstalledAgents ? ctx.orca.listInstalledAgents() : port.listInstalledAgents()).catch(() => [] as readonly { readonly id: string }[]),
+  ]);
+  const installedAgents = Array.from(new Set(installedRaw.map((a) => a.id.trim().toLowerCase()).filter(Boolean)));
   const fetchedAt = new Date().toISOString();
   const lines = [
     `OwlGate quotas (${agents.length} agent(s), ${fetchedAt}):`,
     ...(agents.length > 0 ? agents.map(formatQuotaLine) : ["  (unavailable)"]),
   ];
   return {
-    ...okOutput("quotas", { agents, fetchedAt }),
+    ...okOutput("quotas", { agents, installedAgents, fetchedAt }),
     plainText: `${lines.join("\n")}\n`,
   };
 }

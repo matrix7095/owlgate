@@ -1,9 +1,15 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { OrcaWorkerApi } from "orca/worker";
 import {
   buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
-  formatQuotaSectionSummary, normalizeQuotaMap,
+  formatQuotaSectionSummary, normalizeQuotaMap, rebaseQuotaMap,
 } from "../../src/apps/plugin/panel/quota.js";
 import { loadRemoteQuotas } from "../../src/apps/plugin/remote-host-service.js";
+import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import type { OrcaAgentQuotaSnapshot } from "../../src/ports/orca.js";
 
 const SAMPLE_QUOTAS: readonly OrcaAgentQuotaSnapshot[] = [
@@ -114,5 +120,182 @@ describe("panel quota helpers & remote quota transport", () => {
     });
     expect(okRes.ok).toBe(true);
     expect(okRes.agents).toHaveLength(4);
+  });
+
+  it("F2 & F3: panel candidate hints match kernel on Claude Fable resets, shared monthly, and Antigravity partial/legacy buckets", () => {
+    const now = 1_900_000_000_000;
+    const past = now - 60_000;
+    const future = now + 60_000;
+    const draft = normalizeQuotaMap({ claude: { session: 20, weekly: 10 }, antigravity: { session: 20, weekly: 15 } });
+
+    const claudeOrdering1: readonly OrcaAgentQuotaSnapshot[] = [{
+      agent: "claude", status: "ok",
+      session: { remainingPct: 90, usedPercent: 10, resetsAt: future },
+      weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future },
+      fableWeekly: { remainingPct: 0, usedPercent: 100, resetsAt: past },
+    }];
+    expect(evaluateCandidateQuotaHint("claude", "claude-fable-1", "claude", claudeOrdering1, draft, now).state).toBe("exhausted");
+
+    const claudeOrdering2: readonly OrcaAgentQuotaSnapshot[] = [{
+      agent: "claude", status: "ok",
+      session: { remainingPct: 90, usedPercent: 10, resetsAt: future },
+      weekly: { remainingPct: 0, usedPercent: 100, resetsAt: past },
+      fableWeekly: { remainingPct: 0, usedPercent: 100, resetsAt: future },
+    }];
+    expect(evaluateCandidateQuotaHint("claude", "claude-fable-1", "claude", claudeOrdering2, draft, now).state).toBe("exhausted");
+    expect(evaluateCandidateQuotaHint("claude", "claude-opus-5-5", "claude", claudeOrdering2, draft, now).state).toBe("healthy");
+
+    const claudeMonthly: readonly OrcaAgentQuotaSnapshot[] = [{
+      agent: "claude", status: "ok",
+      weekly: { remainingPct: 90, usedPercent: 10, resetsAt: future },
+      fableWeekly: { remainingPct: 90, usedPercent: 10, resetsAt: future },
+      monthly: { remainingPct: 0, usedPercent: 100, resetsAt: future },
+    }];
+    expect(evaluateCandidateQuotaHint("claude", "claude-fable-1", "claude", claudeMonthly, draft, now).state).toBe("exhausted");
+
+    const agyGeminiOnly: readonly OrcaAgentQuotaSnapshot[] = [{
+      agent: "antigravity", status: "ok",
+      weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future },
+      pools: [{ poolId: "gemini", label: "Gemini", weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future } }],
+    }];
+    expect(evaluateCandidateQuotaHint("antigravity", "gemini-4-carbon", "gemini", agyGeminiOnly, draft, now).state).toBe("exhausted");
+    expect(evaluateCandidateQuotaHint("antigravity", "claude-opus-5-5", "claude", agyGeminiOnly, draft, now).state).toBe("healthy");
+
+    const agy3pOnly: readonly OrcaAgentQuotaSnapshot[] = [{
+      agent: "antigravity", status: "ok",
+      weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future },
+      pools: [{ poolId: "3p", label: "Claude/GPT", weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future } }],
+    }];
+    expect(evaluateCandidateQuotaHint("antigravity", "gemini-4-carbon", "gemini", agy3pOnly, draft, now).state).toBe("healthy");
+    expect(evaluateCandidateQuotaHint("antigravity", "claude-opus-5-5", "claude", agy3pOnly, draft, now).state).toBe("exhausted");
+
+    const agyLegacy: readonly OrcaAgentQuotaSnapshot[] = [{
+      agent: "antigravity", status: "ok",
+      weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future },
+    }];
+    expect(evaluateCandidateQuotaHint("antigravity", "claude-opus-5-5", "claude", agyLegacy, draft, now).state).toBe("exhausted");
+  });
+
+  it("F4: rebaseQuotaMap preserves only edited agents without restoring reset overrides", () => {
+    const oldBase = normalizeQuotaMap({ claude: { session: 30, weekly: 0 } });
+    const curDraft = normalizeQuotaMap({ claude: { session: 30, weekly: 0 }, codex: { session: 0, weekly: 15 } });
+    const nextBase = normalizeQuotaMap({ claude: { session: 10, weekly: 0 } });
+    const rebased = rebaseQuotaMap(curDraft, oldBase, nextBase);
+    expect(rebased["claude"]).toEqual({ session: 10, weekly: 0 });
+    expect(rebased["codex"]).toEqual({ session: 0, weekly: 15 });
+    expect(diffQuotaPatch(rebased, nextBase)).toEqual({ agents: { codex: { session: 0, weekly: 15 } } });
+  });
+
+  it("F1 & F5: worker v1.policyTest consults quotas on both warm and cold model cache, and v1.quotas.list discovers a 5th installed agent on local and paired hosts", async () => {
+    const base = mkdtempSync(join(tmpdir(), "owlgate-worker-quota-"));
+    try {
+      const repoDir = join(base, "repo");
+      mkdirSync(join(repoDir, ".owlgate"), { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), [
+        "version: 1",
+        "roles:",
+        "  reviewer:",
+        "    - { agent: codex, model: gpt-6.2-astra, effort: high }",
+        "    - { agent: claude, model: claude-opus-5-5, effort: high }",
+        "  oracle:",
+        "    - { agent: claude, model: claude-opus-5-5, effort: xhigh }",
+        "cross_family:",
+        "  reviewer: any",
+        "  oracle: any",
+        "rules:",
+        "  - when: { risk: L2 }",
+        "    then: { action: human }",
+        "  - default:",
+        "    then: { action: review }",
+      ].join("\n"), "utf8");
+      writeFileSync(join(repoDir, "src.ts"), "export const a = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+      writeFileSync(join(repoDir, "src.ts"), "export const a = 2;\n", "utf8");
+
+      const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
+      const store = new Map<string, unknown>();
+      const orca: OrcaWorkerApi = {
+        log: () => {},
+        host: { call: async () => ({ workspaces: [], projects: [], agents: [], sessions: [] }) },
+        panels: { handle: (m, fn) => { handlers.set(m, fn as (payload: unknown) => Promise<unknown> | unknown); }, post: () => {} },
+        hooks: { on: () => {} },
+        events: { on: () => {} },
+        storage: { get: async (k) => store.get(k), set: async (k, v) => { store.set(k, v); } },
+      };
+
+      const future = Date.now() + 60_000;
+      let rateLimitCalls = 0;
+      createPluginWorker({
+        v1DbPath: join(base, "state.sqlite"),
+        discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" }] }),
+        listModels: async () => ({
+          models: [
+            { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
+            { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", efforts: ["high"] },
+          ],
+        }),
+        listInstalledAgents: async () => [
+          { id: "claude", name: "Claude" },
+          { id: "codex", name: "Codex" },
+          { id: "cursor", name: "Cursor" },
+        ],
+        listRateLimits: async () => {
+          rateLimitCalls += 1;
+          return [
+            { agent: "codex", status: "ok", weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future } },
+            { agent: "claude", status: "ok", weekly: { remainingPct: 80, usedPercent: 20, resetsAt: future } },
+            { agent: "cursor", status: "ok", weekly: { remainingPct: 75, usedPercent: 25, resetsAt: future } },
+          ];
+        },
+        remoteOps: {
+          runRemote: async (_env: string, args: readonly string[]) => {
+            if (args[0] === "quotas") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "quotas", protocol_version: 1,
+                  data: {
+                    agents: [{ agent: "cursor", status: "ok", weekly: { remainingPct: 60, usedPercent: 40, resetsAt: future } }],
+                    installedAgents: ["claude", "codex", "cursor"],
+                    fetchedAt: "2026-12-10T00:00:00.000Z",
+                  },
+                },
+              };
+            }
+            return { ok: false, output: null, error: "unexpected" };
+          },
+        },
+      })(orca);
+      try {
+        // Cold model cache -> v1.policyTest skips exhausted codex and selects claude
+        const coldRes = (await handlers.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
+        expect(coldRes.ok).toBe(true);
+        expect(coldRes.agent).toBe("claude");
+        expect(rateLimitCalls).toBe(1);
+
+        // Warm model cache (after v1.models.list) -> v1.policyTest STILL skips exhausted codex and selects claude
+        await handlers.get("v1.models.list")!({ hostId: "local" });
+        const warmRes = (await handlers.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
+        expect(warmRes.ok).toBe(true);
+        expect(warmRes.agent).toBe("claude");
+
+        // F5: 5th installed agent ("cursor") returned by v1.quotas.list on both local and paired hosts
+        const localQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "local" })) as { ok: boolean; installedAgents?: string[] };
+        expect(localQuotas.ok).toBe(true);
+        expect(localQuotas.installedAgents).toContain("cursor");
+
+        const remoteQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "env:Gcp" })) as { ok: boolean; installedAgents?: string[] };
+        expect(remoteQuotas.ok).toBe(true);
+        expect(remoteQuotas.installedAgents).toContain("cursor");
+      } finally {
+        deactivate();
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

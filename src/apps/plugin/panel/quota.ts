@@ -37,6 +37,27 @@ export function sameQuotaMaps(a: QuotaDraftMap, b: QuotaDraftMap): boolean {
   return true;
 }
 
+export function rebaseQuotaMap(
+  curDraft: QuotaDraftMap,
+  oldBase: QuotaDraftMap | null,
+  nextBase: QuotaDraftMap,
+): QuotaDraftMap {
+  if (!oldBase) return curDraft;
+  const out: Record<string, QuotaDraftRule> = {};
+  const keys = new Set([...Object.keys(curDraft), ...Object.keys(oldBase), ...Object.keys(nextBase)]);
+  for (const k of keys) {
+    const cur = getQuotaRule(curDraft, k);
+    const oldR = getQuotaRule(oldBase, k);
+    const nextR = getQuotaRule(nextBase, k);
+    const session = cur.session === oldR.session ? nextR.session : cur.session;
+    const weekly = cur.weekly === oldR.weekly ? nextR.weekly : cur.weekly;
+    if (session > 0 || weekly > 0 || k in nextBase || cur.session !== oldR.session || cur.weekly !== oldR.weekly) {
+      out[k] = { session, weekly };
+    }
+  }
+  return out;
+}
+
 export function diffQuotaPatch(
   draft: QuotaDraftMap,
   baseline: QuotaDraftMap | null,
@@ -121,24 +142,38 @@ function pickPoolForModel(
   model: string,
   family: string | undefined,
   snap: OrcaAgentQuotaSnapshot,
-): { readonly session?: OrcaQuotaWindow | null; readonly weekly?: OrcaQuotaWindow | null; readonly monthly?: OrcaQuotaWindow | null } {
+): { readonly session?: OrcaQuotaWindow | null; readonly weeklyWindows: readonly (OrcaQuotaWindow | null | undefined)[]; readonly monthly?: OrcaQuotaWindow | null } | null {
   const norm = agent.trim().toLowerCase();
   const pools = snap.pools ?? [];
-  if (pools.length > 0) {
-    if (norm === "antigravity") {
-      const fam = inferFamilySimple(model, family);
-      const matched = pools.find((p: OrcaQuotaPool) => p.poolId === (fam === "gemini" ? "gemini" : "3p"));
-      if (matched) return matched;
-    } else if (norm === "claude" && model.toLowerCase().includes("fable")) {
-      const fable = pools.find((p: OrcaQuotaPool) => p.poolId === "fable");
-      if (fable) return fable;
-    }
+  if (norm === "antigravity" && pools.length > 0) {
+    const fam = inferFamilySimple(model, family);
+    const matched = pools.find((p: OrcaQuotaPool) => p.poolId === (fam === "gemini" ? "gemini" : "3p"));
+    return matched
+      ? {
+          ...(matched.session !== undefined ? { session: matched.session } : {}),
+          weeklyWindows: [matched.weekly],
+          ...(matched.monthly !== undefined ? { monthly: matched.monthly } : {}),
+        }
+      : null;
   }
+  const isClaudeFable = norm === "claude" && model.toLowerCase().includes("fable");
   return {
     ...(snap.session !== undefined ? { session: snap.session } : {}),
-    ...(snap.weekly !== undefined ? { weekly: snap.weekly } : {}),
+    weeklyWindows: isClaudeFable ? [snap.weekly, snap.fableWeekly] : [snap.weekly],
     ...(snap.monthly !== undefined ? { monthly: snap.monthly } : {}),
   };
+}
+
+function pickMostRestrictiveActive(
+  windows: readonly (OrcaQuotaWindow | null | undefined)[],
+  nowMs: number,
+): OrcaQuotaWindow | null {
+  let best: OrcaQuotaWindow | null = null;
+  for (const w of windows) {
+    if (!isWindowActive(w, nowMs)) continue;
+    if (!best || w.usedPercent > best.usedPercent) best = w;
+  }
+  return best;
 }
 
 export function evaluateCandidateQuotaHint(
@@ -153,8 +188,10 @@ export function evaluateCandidateQuotaHint(
   const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm && s.status === "ok");
   if (!snap) return { state: "healthy" };
   const src = pickPoolForModel(norm, model, family, snap);
+  if (!src) return { state: "healthy" };
   const sess = isWindowActive(src.session, nowMs) ? windowRemaining(src.session) : null;
-  const week = isWindowActive(src.weekly, nowMs) ? windowRemaining(src.weekly) : null;
+  const activeWeekly = pickMostRestrictiveActive(src.weeklyWindows, nowMs);
+  const week = activeWeekly ? windowRemaining(activeWeekly) : null;
   const mon = isWindowActive(src.monthly, nowMs) ? windowRemaining(src.monthly) : null;
   if (sess?.exhausted || week?.exhausted || mon?.exhausted) return { state: "exhausted", hint: "额度已耗尽" };
   const rule = getQuotaRule(draftQuota, norm);

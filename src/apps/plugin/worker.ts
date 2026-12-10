@@ -50,7 +50,7 @@ type CachedModelEntry = { readonly atMs: number; readonly ttlMs: number; readonl
 type CachedScopedPolicy = { readonly policy: PolicySummaryView; readonly fetchedAtMs: number };
 type PersistedHostPolicies = { readonly global?: CachedScopedPolicy; readonly repos?: Record<string, CachedScopedPolicy> };
 type CachedGuidanceEntry = { readonly atMs: number; readonly status: GuidanceStatusPayload };
-type CachedQuotaEntry = { readonly atMs: number; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly fetchedAt?: string };
+type CachedQuotaEntry = { readonly atMs: number; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents?: readonly string[]; readonly fetchedAt?: string };
 type WorktreeHostIndex = { readonly byWorktreeId: Record<string, string>; readonly byRepoId: Record<string, string>; readonly byPath: Record<string, string> };
 type GoodSnapEntry = { readonly snap: V1PanelSnapshot; readonly liveAt?: number };
 type PendingConfigSave = { patch: PolicySavePatch; readonly reqScope: PolicyScope | undefined; readonly expectHash: string | undefined; readonly expectPath: string | undefined; readonly resolveList: Array<(r: V1ActionResult) => void> };
@@ -1379,38 +1379,53 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const quotaCacheByHost = new Map<string, CachedQuotaEntry>();
     const inFlightQuotas = new Map<string, Promise<V1QuotasListResponse>>();
 
-    on<{ readonly hostId?: string; readonly force?: boolean; readonly cachedOnly?: boolean }, V1QuotasListResponse>("v1.quotas.list", async (req) => {
-      const targetHost = resolveTargetHost(req?.hostId), cached = quotaCacheByHost.get(targetHost), force = Boolean(req?.force);
-      if (req?.cachedOnly) {
+    const fetchHostQuotas = async (targetHost: string, force: boolean, cachedOnly = false): Promise<V1QuotasListResponse> => {
+      const cached = quotaCacheByHost.get(targetHost);
+      if (cachedOnly) {
         return cached
-          ? { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true }
+          ? { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.installedAgents ? { installedAgents: cached.installedAgents } : {}), ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true }
           : { ok: false, hostId: targetHost, agents: [], cached: false };
       }
       if (!force && cached && isFresh(cached.atMs, QUOTA_TTL_MS)) {
-        return { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true };
+        return { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.installedAgents ? { installedAgents: cached.installedAgents } : {}), ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true };
       }
       const parsed = parseHostKey(targetHost);
       return dedupeInFlight(inFlightQuotas, targetHost, force, async () => {
         if (parsed.kind === "local") {
           try {
-            const agents = deps.listRateLimits ? await deps.listRateLimits() : await new OrcaCliPort().listRateLimits();
+            const [agents, installedRaw] = await Promise.all([
+              deps.listRateLimits ? deps.listRateLimits() : new OrcaCliPort().listRateLimits(),
+              resolveLocalInstalledAgentsAsync(force).catch(() => [] as readonly { readonly id: string }[]),
+            ]);
+            const installedAgents = Array.from(new Set(installedRaw.map((a) => a.id.trim().toLowerCase()).filter(Boolean)));
             const fetchedAt = new Date(nowFn()).toISOString();
-            quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, fetchedAt });
-            return { ok: true, hostId: targetHost, agents, fetchedAt };
+            quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, installedAgents, fetchedAt });
+            return { ok: true, hostId: targetHost, agents, installedAgents, fetchedAt };
           } catch (err) {
             return { ok: false, hostId: targetHost, agents: [], error: errText(err, "读取本机配额失败") };
           }
         }
         await ensurePairedHostIdentity(parsed);
         const r = await loadRemoteQuotas(parsed.envName, effectiveRemoteOps);
-        if (r.ok) quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents: r.agents, ...(r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}) });
+        if (r.ok) {
+          quotaCacheByHost.set(targetHost, {
+            atMs: nowFn(), agents: r.agents,
+            ...(r.installedAgents ? { installedAgents: r.installedAgents } : {}),
+            ...(r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}),
+          });
+        }
         return {
           ok: r.ok, hostId: targetHost, agents: r.agents,
+          ...(r.installedAgents ? { installedAgents: r.installedAgents } : {}),
           ...(r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}),
           ...(r.unsupported ? { unsupported: true } : {}),
           ...(r.error ? { error: r.error } : {}),
         };
       });
+    };
+
+    on<{ readonly hostId?: string; readonly force?: boolean; readonly cachedOnly?: boolean }, V1QuotasListResponse>("v1.quotas.list", async (req) => {
+      return fetchHostQuotas(resolveTargetHost(req?.hostId), Boolean(req?.force), Boolean(req?.cachedOnly));
     });
 
     on<{ readonly hostId?: string; readonly force?: boolean; readonly cachedOnly?: boolean }, V1GuidanceStatusResponse>("v1.guidance.status", async (req) => {
@@ -1567,6 +1582,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return runV1PolicyTest(repoRoot, {
         ...(freshModels ? { availableModels: freshModels } : {}),
         listModels: async () => { const res = await listModelsFn(null); storeModelCache("local", res); return res.models; },
+        listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
         listWorktreeAgents: async () => {
           const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
           if (targetWsId) {

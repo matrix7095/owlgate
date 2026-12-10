@@ -86,10 +86,17 @@ function isWindowActive(win: OrcaQuotaWindow | null | undefined, nowMs?: number)
   return true;
 }
 
-function toPoolSource(p: OrcaQuotaPool): { readonly session?: OrcaQuotaWindow | null; readonly weekly?: OrcaQuotaWindow | null; readonly monthly?: OrcaQuotaWindow | null; readonly poolLabel?: string } {
+interface SelectedQuotaSource {
+  readonly session?: OrcaQuotaWindow | null;
+  readonly weeklyWindows: readonly (OrcaQuotaWindow | null | undefined)[];
+  readonly monthly?: OrcaQuotaWindow | null;
+  readonly poolLabel?: string;
+}
+
+function toPoolSource(p: OrcaQuotaPool): SelectedQuotaSource {
   return {
     ...(p.session !== undefined ? { session: p.session } : {}),
-    ...(p.weekly !== undefined ? { weekly: p.weekly } : {}),
+    weeklyWindows: [p.weekly],
     ...(p.monthly !== undefined ? { monthly: p.monthly } : {}),
     ...(p.label ? { poolLabel: p.label } : {}),
   };
@@ -100,27 +107,33 @@ function selectQuotaPool(
   model: string,
   family: string | undefined,
   snapshot: OrcaAgentQuotaSnapshot,
-): { readonly session?: OrcaQuotaWindow | null; readonly weekly?: OrcaQuotaWindow | null; readonly monthly?: OrcaQuotaWindow | null; readonly poolLabel?: string } {
+): SelectedQuotaSource | null {
   const normAgent = normalizeQuotaAgentKey(agent);
   const pools = snapshot.pools ?? [];
-  if (pools.length > 0) {
-    if (normAgent === "antigravity") {
-      const fam = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase();
-      const targetPoolId = fam === "gemini" ? "gemini" : "3p";
-      const matched = pools.find((p: OrcaQuotaPool) => p.poolId === targetPoolId);
-      if (matched) return toPoolSource(matched);
-    } else if (normAgent === "claude") {
-      if (model.toLowerCase().includes("fable")) {
-        const fablePool = pools.find((p: OrcaQuotaPool) => p.poolId === "fable");
-        if (fablePool) return toPoolSource(fablePool);
-      }
-    }
+  if (normAgent === "antigravity" && pools.length > 0) {
+    const fam = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase();
+    const targetPoolId = fam === "gemini" ? "gemini" : "3p";
+    const matched = pools.find((p: OrcaQuotaPool) => p.poolId === targetPoolId);
+    return matched ? toPoolSource(matched) : null;
   }
+  const isClaudeFable = normAgent === "claude" && model.toLowerCase().includes("fable");
   return {
     ...(snapshot.session !== undefined ? { session: snapshot.session } : {}),
-    ...(snapshot.weekly !== undefined ? { weekly: snapshot.weekly } : {}),
+    weeklyWindows: isClaudeFable ? [snapshot.weekly, snapshot.fableWeekly] : [snapshot.weekly],
     ...(snapshot.monthly !== undefined ? { monthly: snapshot.monthly } : {}),
   };
+}
+
+function pickMostRestrictiveActiveWindow(
+  windows: readonly (OrcaQuotaWindow | null | undefined)[],
+  nowMs?: number,
+): OrcaQuotaWindow | null {
+  let best: OrcaQuotaWindow | null = null;
+  for (const w of windows) {
+    if (!isWindowActive(w, nowMs)) continue;
+    if (!best || w.usedPercent > best.usedPercent) best = w;
+  }
+  return best;
 }
 
 export function resolveModelQuotaFromSnapshots(
@@ -134,6 +147,7 @@ export function resolveModelQuotaFromSnapshots(
   const snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok");
   if (!snap) return undefined;
   const source = selectQuotaPool(normAgent, model, family, snap);
+  if (!source) return undefined;
   const out: {
     sessionRemainingPct?: number; sessionExhausted?: boolean; sessionResetsAt?: number | null;
     weeklyRemainingPct?: number; weeklyExhausted?: boolean; weeklyResetsAt?: number | null;
@@ -148,11 +162,12 @@ export function resolveModelQuotaFromSnapshots(
     out.sessionResetsAt = source.session.resetsAt ?? null;
     hasAny = true;
   }
-  if (isWindowActive(source.weekly, nowMs)) {
-    const r = computeRemainingPctFromUsed(source.weekly.usedPercent);
+  const activeWeekly = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs);
+  if (activeWeekly) {
+    const r = computeRemainingPctFromUsed(activeWeekly.usedPercent);
     out.weeklyRemainingPct = r.remainingPct;
     out.weeklyExhausted = r.exhausted;
-    out.weeklyResetsAt = source.weekly.resetsAt ?? null;
+    out.weeklyResetsAt = activeWeekly.resetsAt ?? null;
     hasAny = true;
   }
   if (isWindowActive(source.monthly, nowMs)) {
